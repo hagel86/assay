@@ -344,6 +344,22 @@ def test_lease_is_exclusive_until_release_or_expiry(tmp_path: Path) -> None:
         assert first.acquire_lease("run-3", ttl=TTL) is LeaseStatus.ACQUIRED
 
 
+def test_only_the_holder_can_release_the_lease(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    with (
+        FileCatalog(tmp_path, clock=clock) as first,
+        FileCatalog(tmp_path, clock=clock) as second,
+    ):
+        assert first.acquire_lease("run-1", ttl=TTL) is LeaseStatus.ACQUIRED
+
+        second.release_lease("run-2")  # not the holder: nothing is released
+        first.release_lease("never-held")
+        assert second.acquire_lease("run-2", ttl=TTL) is LeaseStatus.UNAVAILABLE
+
+        first.release_lease("run-1")  # the holder: now it is free
+        assert second.acquire_lease("run-2", ttl=TTL) is LeaseStatus.ACQUIRED
+
+
 def test_lease_waits_for_another_process_to_release_it(tmp_path: Path) -> None:
     source_root = Path(assay.__file__).resolve().parent.parent
     env = dict(
