@@ -293,7 +293,7 @@ def test_durations_parse_to_timedeltas(tmp_path: Path, text: str, expected: time
     assert load(tmp_path, data).sources[0].environment.test_timeout == expected
 
 
-@pytest.mark.parametrize("text", ["soon", "15", "m", "-3d", "0s"])
+@pytest.mark.parametrize("text", ["soon", "15", "m", "-3d", "0s", "99999999999w", "1000000000d"])
 def test_unparseable_duration_is_an_error_naming_the_key(tmp_path: Path, text: str) -> None:
     data = document()
     set_path(data, ("sources", 0, "environment", "test_timeout"), text)
@@ -321,6 +321,30 @@ def test_empty_file_and_non_mapping_root_are_errors(tmp_path: Path) -> None:
     assert problems_of(listing) == ["collector.yaml: expected a mapping at the root"]
     assert problems_of(absent) == ["missing.yaml: file not found"]
     assert re.fullmatch(r"collector\.yaml:2: invalid YAML \(.*\)", problems_of(syntax)[0])
+
+
+def test_a_file_yaml_cannot_read_is_a_config_error(tmp_path: Path) -> None:
+    latin1 = "schema_version: 1\ncatalog: file:///var/lib/assay/caf\xe9\n".encode("latin-1")
+    cases = [
+        (
+            b"schema_version: 1\nx: \x07\n",
+            "collector.yaml: invalid YAML (special characters are not allowed)",
+        ),
+        (latin1, "collector.yaml: cannot be read (not UTF-8 text)"),
+        (None, "collector.yaml: cannot be read (Is a directory)"),  # None: a directory of that name
+    ]
+    for index, (content, problem) in enumerate(cases):
+        path = tmp_path / str(index) / "collector.yaml"
+        path.parent.mkdir()
+        if content is None:
+            path.mkdir()
+        else:
+            path.write_bytes(content)
+
+        with pytest.raises(ConfigError) as exc:
+            load_config(path)
+
+        assert problems_of(exc) == [problem]
 
 
 # --- validation -----------------------------------------------------------------
@@ -586,6 +610,11 @@ VALIDATION_CASES: list[Case] = [
         "collector_version not a version",
         lambda d: set_path(d, ("collector_version",), "latest"),
         "collector_version: expected a version such as 1.0.0",
+    ),
+    (
+        "catalog URI that does not parse",
+        lambda d: set_path(d, ("catalog",), "file://[abc/x"),
+        "catalog: expected a file:// URI with an absolute path",
     ),
 ]
 
