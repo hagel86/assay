@@ -219,6 +219,8 @@ class FileCatalog:
                 current,
                 admission_status=status,
                 rejection_code=rejection_code,
+                collector_version=collector_version,
+                config_hash=config_hash,
                 updated_at=self.clock(),
             )
             self._store(conn, moved)
