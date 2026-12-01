@@ -575,6 +575,16 @@ VALIDATION_CASES: list[Case] = [
         "catalog: expected a file:// URI with an absolute path",
     ),
     (
+        "catalog naming a host",
+        lambda d: set_path(d, ("catalog",), "file://evilhost/x"),
+        "catalog: a file:// URI must not name a host (write file:///path)",
+    ),
+    (
+        "catalog naming localhost",
+        lambda d: set_path(d, ("catalog",), "file://localhost/var/lib/assay"),
+        "catalog: a file:// URI must not name a host (write file:///path)",
+    ),
+    (
         "duplicate source id",
         lambda d: set_path(d, ("sources", 1, "id"), "payments-core"),
         "sources[1].id: duplicate source id 'payments-core' (already defined at sources[0])",
