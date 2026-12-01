@@ -17,6 +17,6 @@ Spec only. See [docs/SPEC.md](docs/SPEC.md) for the eval harness and [docs/COLLE
 
 ## Phases
 
-1. **MVP pilot:** about 10 tasks, 2 harnesses, one scorecard. Directional results only.
-2. **v2:** 60 tasks, 3+ harnesses, human baseline, framing and cheat checks, UX rubric.
-3. **v3:** 150+ tasks with continuous intake, release-triggered reports and drift alerts.
+1. **MVP:** the collector plus about 60 admitted tasks from one or two configured repos, 2 harnesses, and a scorecard. Detects correctness gaps of about 15 points in the best case (see the power table in the spec).
+2. **v2:** 150 tasks across more repos, 3+ harnesses, human baseline, framing and cheat checks, UX rubric.
+3. **v3:** 400+ tasks with continuous intake, release-triggered reports and drift alerts.
