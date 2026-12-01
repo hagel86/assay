@@ -1,18 +1,27 @@
-"""File-backed catalog store (PLAN T04): a stub of the public API, without behavior.
+"""File-backed catalog store (PLAN T04): a SQLite database for metadata, a directory tree
+of content-addressed blobs.
 
-The real store keeps task records and watermarks in a SQLite database under the
-catalog root and bytes in a :class:`~assay.catalog.blobs.BlobStore`. Every method
-here only declares its signature, so the acceptance tests fail on assertions.
+The database lives at ``<root>/catalog.sqlite`` and holds one row per ``task_id``, however
+many sources have produced that id. Status changes are guarded wherever they come from, and
+a single lease row lets only one collector run at a time.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
+from assay.catalog import migrations
+from assay.catalog.blobs import BlobStore
 from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
+from assay.serde import from_json_dict, to_json_dict
 
 
 class CatalogError(Exception):
@@ -34,8 +43,31 @@ class LeaseStatus(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+# Where a record may move (COLLECTOR sections 8 and 12). Staying put is not a transition.
+_TRANSITIONS = frozenset(
+    {
+        (AdmissionStatus.CANDIDATE, AdmissionStatus.PENDING_REVIEW),
+        (AdmissionStatus.CANDIDATE, AdmissionStatus.REJECTED),
+        (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.ADMITTED),
+        (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.REJECTED),
+        (AdmissionStatus.ADMITTED, AdmissionStatus.RETIRED),
+        (AdmissionStatus.ADMITTED, AdmissionStatus.ORPHANED),
+        (AdmissionStatus.ORPHANED, AdmissionStatus.ADMITTED),
+    }
+)
+# Statuses that keep a task in the skip set: it was decided, so the miner need not look again.
+_SETTLED = ("admitted", "rejected", "retired")
+
+_BUSY_TIMEOUT_SECONDS = 5.0
+_LEASE_POLL_SECONDS = 0.1
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _same_except_updated_at(current: TaskRecord, new: TaskRecord) -> bool:
+    return replace(current, updated_at=new.updated_at) == new
 
 
 class FileCatalog:
@@ -44,6 +76,17 @@ class FileCatalog:
     def __init__(self, root: Path, *, clock: Callable[[], datetime] = _utc_now) -> None:
         self.root = Path(root)
         self.clock = clock
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(
+                self.root / "catalog.sqlite",
+                isolation_level=None,
+                timeout=_BUSY_TIMEOUT_SECONDS,
+            )
+            migrations.apply(self._conn)
+            self._blobs = BlobStore(self.root / "blobs")
+        except (OSError, sqlite3.OperationalError) as exc:
+            raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
 
     def __enter__(self) -> FileCatalog:
         return self
@@ -52,44 +95,159 @@ class FileCatalog:
         self.close()
 
     def close(self) -> None:
-        pass
+        self._conn.close()
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """Run a write inside one ``BEGIN IMMEDIATE`` transaction, so writers take turns."""
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.rollback()
+                raise
+            self._conn.commit()
+        except sqlite3.OperationalError as exc:
+            raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
+
+    def _load(self, conn: sqlite3.Connection, task_id: str) -> TaskRecord | None:
+        row = conn.execute(
+            "SELECT record_json FROM records WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        return None if row is None else from_json_dict(TaskRecord, json.loads(row[0]))
+
+    @staticmethod
+    def _store(conn: sqlite3.Connection, record: TaskRecord) -> None:
+        conn.execute(
+            "INSERT OR REPLACE INTO records"
+            " (task_id, source_id, content_hash, admission_status, collected_at, record_json)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                record.task_id,
+                record.source.source_id,
+                record.content_hash,
+                record.admission_status.value,
+                record.collected_at.isoformat(),
+                json.dumps(to_json_dict(record)),
+            ),
+        )
 
     def put_blob(self, data: bytes) -> str:
-        return ""
+        try:
+            return self._blobs.put(data)
+        except OSError as exc:
+            raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
 
     def get_blob(self, ref: str) -> bytes:
-        return b""
+        return self._blobs.get(ref)
 
     def upsert_record(self, record: TaskRecord) -> TaskRecord:
-        return None
+        with self._transaction() as conn:
+            current = self._load(conn, record.task_id)
+            if current is None:
+                self._store(conn, record)
+                return record
+            if _same_except_updated_at(current, record):
+                return current
+            self._check_transition(
+                record.task_id, current.admission_status, record.admission_status
+            )
+            moved = replace(record, updated_at=self.clock())
+            self._store(conn, moved)
+            return moved
 
     def get_record(self, task_id: str) -> TaskRecord | None:
-        return None
+        return self._load(self._conn, task_id)
 
     def set_status(
         self, task_id: str, status: AdmissionStatus, *, rejection_code: str | None = None
     ) -> TaskRecord:
-        return None
+        with self._transaction() as conn:
+            current = self._load(conn, task_id)
+            if current is None:
+                raise CatalogError(f"no record is stored for {task_id}")
+            self._check_transition(task_id, current.admission_status, status)
+            moved = replace(
+                current,
+                admission_status=status,
+                rejection_code=rejection_code,
+                updated_at=self.clock(),
+            )
+            self._store(conn, moved)
+            return moved
+
+    @staticmethod
+    def _check_transition(
+        task_id: str, current: AdmissionStatus, requested: AdmissionStatus
+    ) -> None:
+        if current is not requested and (current, requested) not in _TRANSITIONS:
+            raise InvalidTransition(
+                f"cannot move {task_id} from {current.value} to {requested.value}"
+            )
 
     def get_watermark(self, source_id: str) -> Watermark | None:
-        return None
+        row = self._conn.execute(
+            "SELECT watermark_json FROM watermarks WHERE source_id = ?", (source_id,)
+        ).fetchone()
+        return None if row is None else from_json_dict(Watermark, json.loads(row[0]))
 
     def set_watermark(self, source_id: str, watermark: Watermark) -> None:
-        pass
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO watermarks (source_id, watermark_json) VALUES (?, ?)",
+                (source_id, json.dumps(to_json_dict(watermark))),
+            )
 
     def task_ids_for_source(self, source_id: str) -> tuple[str, ...]:
-        return ()
+        rows = self._conn.execute(
+            "SELECT task_id FROM records WHERE source_id = ? AND admission_status IN (?, ?, ?)"
+            " ORDER BY task_id",
+            (source_id, *_SETTLED),
+        ).fetchall()
+        return tuple(row[0] for row in rows)
 
     def find_by_content_hash(self, content_hash: str) -> TaskRecord | None:
-        return None
+        rows = self._conn.execute(
+            "SELECT collected_at, task_id, record_json FROM records WHERE content_hash = ?",
+            (content_hash,),
+        ).fetchall()
+        if not rows:
+            return None
+        # Datetime strings are not ordered chronologically unless written in one format.
+        oldest = min(rows, key=lambda row: (datetime.fromisoformat(row[0]), row[1]))
+        record: TaskRecord = from_json_dict(TaskRecord, json.loads(oldest[2]))
+        return record
 
     def acquire_lease(
         self, holder: str, *, ttl: timedelta, wait: timedelta = timedelta(0)
     ) -> LeaseStatus:
-        return LeaseStatus.UNAVAILABLE
+        """Hold the lease as ``holder`` for ``ttl``, waiting up to ``wait`` for it."""
+        deadline = time.monotonic() + wait.total_seconds()
+        while True:
+            if self._take_lease(holder, ttl):
+                return LeaseStatus.ACQUIRED
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return LeaseStatus.UNAVAILABLE
+            time.sleep(min(_LEASE_POLL_SECONDS, remaining))
+
+    def _take_lease(self, holder: str, ttl: timedelta) -> bool:
+        """Take or renew the lease if it is free, expired or already ours."""
+        now = self.clock()
+        with self._transaction() as conn:
+            row = conn.execute("SELECT holder, expires_at FROM lease WHERE id = 1").fetchone()
+            if row is not None and row[0] != holder and datetime.fromisoformat(row[1]) > now:
+                return False
+            conn.execute(
+                "INSERT OR REPLACE INTO lease (id, holder, expires_at) VALUES (1, ?, ?)",
+                (holder, (now + ttl).isoformat()),
+            )
+            return True
 
     def release_lease(self, holder: str) -> None:
-        pass
+        with self._transaction() as conn:
+            conn.execute("DELETE FROM lease WHERE id = 1 AND holder = ?", (holder,))
 
 
 __all__ = [
