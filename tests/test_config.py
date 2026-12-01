@@ -425,6 +425,16 @@ def _auth_none(data: dict[str, Any]) -> None:
 
 VALIDATION_CASES: list[Case] = [
     (
+        "schema_version true",
+        lambda d: set_path(d, ("schema_version",), True),
+        "schema_version: unsupported value True (this collector reads schema version 1)",
+    ),
+    (
+        "schema_version 1.0",
+        lambda d: set_path(d, ("schema_version",), 1.0),
+        "schema_version: unsupported value 1.0 (this collector reads schema version 1)",
+    ),
+    (
         "unknown provider",
         lambda d: set_path(d, ("sources", 0, "provider"), "githubh"),
         "sources[0].provider: unknown value 'githubh' "
