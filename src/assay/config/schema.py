@@ -328,11 +328,16 @@ def _catalog(value: Any, path: str, r: _Collector) -> str | None:
     if not isinstance(value, str):
         r.add(path, "expected a file:// URI with an absolute path")
         return None
-    scheme = urlsplit(value).scheme.lower()
+    try:
+        uri = urlsplit(value)
+    except ValueError:  # a bracketed host that never closes, for instance
+        r.add(path, "expected a file:// URI with an absolute path")
+        return None
+    scheme = uri.scheme.lower()
     if scheme not in ("", "file"):
         r.add(path, f"'{scheme}' catalogs are not supported in the MVP (expected a file:// URI)")
         return None
-    if not value.startswith("file://") or not urlsplit(value).path.startswith("/"):
+    if not value.startswith("file://") or not uri.path.startswith("/"):
         r.add(path, "expected a file:// URI with an absolute path")
         return None
     return value

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from yaml.reader import ReaderError
 
 from assay import __version__
 from assay.config.schema import (
@@ -37,8 +38,13 @@ def load_config(path: Path | str, running_version: str = __version__) -> Collect
         raise ConfigError([f"{name}: file not found"]) from None
     except OSError as exc:
         raise ConfigError([f"{name}: cannot be read ({exc.strerror})"]) from None
+    except UnicodeDecodeError:
+        raise ConfigError([f"{name}: cannot be read (not UTF-8 text)"]) from None
     try:
         data = yaml.safe_load(text)
+    except ReaderError as exc:
+        # The reader stops on a character YAML cannot hold; there is no mark to point at yet.
+        raise ConfigError([f"{name}: invalid YAML ({exc.reason})"]) from None
     except yaml.YAMLError as exc:
         raise ConfigError([f"{_where(name, exc)}: invalid YAML ({exc.problem})"]) from None
     return build_config(data, running_version=running_version, origin=name)

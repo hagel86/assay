@@ -15,9 +15,12 @@ def parse_duration(text: str) -> timedelta:
     """Parse ``15m``-style text into a timedelta; raise ValueError for anything else."""
     match = _DURATION.fullmatch(text)
     seconds = 0 if match is None else _seconds(match)
-    if seconds <= 0:
-        raise ValueError(_INVALID.format(repr(text)))
-    return timedelta(seconds=seconds)
+    if seconds > 0:
+        try:
+            return timedelta(seconds=seconds)
+        except OverflowError:
+            pass  # more days than a timedelta holds
+    raise ValueError(_INVALID.format(repr(text)))
 
 
 def _seconds(match: re.Match[str]) -> int:
