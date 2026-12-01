@@ -39,10 +39,10 @@ def apply(conn: sqlite3.Connection) -> int:
                     conn.execute(statement)
             version = number
         conn.execute(f"PRAGMA user_version = {version}")
+        conn.commit()
     except BaseException:
-        conn.rollback()
+        conn.rollback()  # also when the COMMIT itself fails: it leaves the transaction open
         raise
-    conn.commit()
     return version
 
 

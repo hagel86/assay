@@ -104,10 +104,11 @@ class FileCatalog:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
+                self._conn.commit()
             except BaseException:
+                # A COMMIT that fails (the database is held) leaves the transaction open.
                 self._conn.rollback()
                 raise
-            self._conn.commit()
         except sqlite3.OperationalError as exc:
             raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
 
