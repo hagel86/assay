@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 import yaml
+
 from assay.config import (
     ConfigError,
     RemovePolicy,
@@ -729,8 +730,7 @@ HASH_CHANGES: list[Change] = [
     (("sources", 0, "environment", "test_timeout"), "30m"),
     (("sources", 0, "cutoff_date"), date(2025, 2, 1)),
     (("sources", 0, "retention", "on_remove"), "retire"),
-    (("sources", 0, "acl", "read"), "everyone"),
-    (("sources", 0, "acl", "read"), "everyone"),
+    (("sources", 0, "acl", "read"), ["payments", "ai-enablement"]),
 ]
 
 
