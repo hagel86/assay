@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Iterator, Mapping
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -583,6 +583,16 @@ VALIDATION_CASES: list[Case] = [
         "catalog naming localhost",
         lambda d: set_path(d, ("catalog",), "file://localhost/var/lib/assay"),
         "catalog: a file:// URI must not name a host (write file:///path)",
+    ),
+    (
+        "cutoff_date with a time of day",
+        lambda d: set_path(d, ("sources", 0, "cutoff_date"), datetime(2025, 1, 1, 10, 30)),
+        "sources[0].cutoff_date: expected an ISO date such as 2025-01-01",
+    ),
+    (
+        "cutoff_date at midnight with an offset",
+        lambda d: set_path(d, ("sources", 0, "cutoff_date"), datetime(2025, 1, 1, tzinfo=UTC)),
+        "sources[0].cutoff_date: expected an ISO date such as 2025-01-01",
     ),
     (
         "duplicate source id",
