@@ -116,13 +116,15 @@ class FileCatalog:
 
     @contextmanager
     def _translated(self) -> Iterator[None]:
-        """Report a SQLite failure as the catalog error it means: busy or unwritable."""
+        """Report a SQLite failure as the catalog error it means: busy, corrupt or unwritable."""
         try:
             yield
         except sqlite3.Error as exc:
             primary = getattr(exc, "sqlite_errorcode", 0) & 0xFF
             if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise CatalogBusy(f"the catalog at {self.root} is in use: {exc}") from exc
+            if primary in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                raise CatalogCorrupt(f"the catalog at {self.root} is not usable: {exc}") from exc
             if isinstance(exc, sqlite3.OperationalError):
                 raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
             raise
