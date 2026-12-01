@@ -25,6 +25,7 @@ from assay.catalog import store as store_module
 from assay.catalog.blobs import BlobCorrupt
 from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
 from assay.catalog.store import (
+    CatalogBusy,
     CatalogError,
     CatalogUnwritable,
     FileCatalog,
@@ -467,6 +468,52 @@ def test_a_migration_commit_that_fails_does_not_leave_its_transaction_open(
     assert conn.in_transaction is False
     assert migrations.apply(conn) == conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
+
+
+def hold_write_lock(root: Path, *, mode: str = "IMMEDIATE") -> sqlite3.Connection:
+    """A second connection that took the write lock (``EXCLUSIVE`` also blocks readers)."""
+    other = sqlite3.connect(root / "catalog.sqlite", isolation_level=None, check_same_thread=False)
+    other.execute(f"BEGIN {mode}")
+    return other
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_a_held_database_is_reported_as_busy_not_as_unwritable(tmp_path: Path) -> None:
+    record = make_record("github:acme/payments-core:1", "payments-core")
+    with FileCatalog(tmp_path) as catalog:
+        other = hold_write_lock(tmp_path)
+        try:
+            written = attempt(lambda: catalog.upsert_record(record))
+            marked = attempt(lambda: catalog.set_watermark("payments-core", record.watermark))
+            opened = attempt(lambda: FileCatalog(tmp_path).close())
+        finally:
+            other.rollback()
+            other.close()
+
+    for failure in (written, marked, opened):
+        assert type(failure) is CatalogBusy, failure
+        assert failure.code == "catalog_busy"  # type: ignore[attr-defined]
+        assert not isinstance(failure, CatalogUnwritable)
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_a_read_blocked_by_an_exclusive_lock_is_reported_as_busy(tmp_path: Path) -> None:
+    record = make_record("github:acme/payments-core:1", "payments-core")
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(record)
+        other = hold_write_lock(tmp_path, mode="EXCLUSIVE")
+        try:
+            failures = [
+                attempt(lambda: catalog.get_record(record.task_id)),
+                attempt(lambda: catalog.get_watermark("payments-core")),
+                attempt(lambda: catalog.task_ids_for_source("payments-core")),
+                attempt(lambda: catalog.find_by_content_hash(record.content_hash)),
+            ]
+        finally:
+            other.rollback()
+            other.close()
+
+    assert [type(failure) for failure in failures] == [CatalogBusy] * 4
 
 
 def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> None:
