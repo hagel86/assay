@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from assay.config import (
+    CollectorConfig,
     ConfigError,
     RemovePolicy,
     SecretRef,
@@ -791,6 +792,23 @@ def test_source_hash_ignores_unrelated_sources_and_the_catalog(tmp_path: Path) -
     assert config_hash(effective_source_config(load(tmp_path, inherited), "docs-site")) != before
 
 
+def test_source_hash_does_not_depend_on_where_the_source_sits(tmp_path: Path) -> None:
+    def hashes(config: CollectorConfig) -> dict[str, str]:
+        return {s.id: config_hash(effective_source_config(config, s.id)) for s in config.sources}
+
+    data = document()
+    data["sources"].insert(0, entry(id="ledger", repo="acme/ledger"))
+    before = hashes(load(tmp_path, data))
+
+    reordered = document()
+    reordered["sources"] = [data["sources"][0], *reversed(document()["sources"])]
+    assert hashes(load(tmp_path, reordered)) == before
+
+    without_first = document()  # ledger gone: payments-core and docs-site move up one place
+    del before["ledger"]
+    assert hashes(load(tmp_path, without_first)) == before
+
+
 def test_secret_values_do_not_affect_the_hash(tmp_path: Path) -> None:
     config = load(tmp_path, document())
 
@@ -842,6 +860,27 @@ def test_unset_variables_are_all_reported_by_name_and_path(tmp_path: Path) -> No
         "sources[0].issue_tracker.auth.token_env: environment variable 'MISSING_TWO' is not set",
     ]
     assert SECRET not in str(exc.value)
+
+
+def test_secrets_of_a_moved_source_are_reported_at_its_new_position(tmp_path: Path) -> None:
+    data = document()
+    data["sources"].insert(0, entry(id="ledger", repo="acme/ledger"))
+    config = load(tmp_path, data)
+
+    removed = remove_source(config, "ledger")
+
+    with pytest.raises(ConfigError) as exc:
+        resolve_secrets(removed.config, {})
+    assert sorted(problems_of(exc)) == [
+        "sources[0].auth.token_env: environment variable 'ASSAY_GH_TOKEN' is not set",
+        "sources[0].issue_tracker.auth.token_env: environment variable 'ASSAY_JIRA_TOKEN' "
+        "is not set",
+        "sources[0].issue_tracker.auth.username_env: environment variable 'ASSAY_JIRA_USER' "
+        "is not set",
+    ]
+    env = {"ASSAY_GH_TOKEN": SECRET, "ASSAY_JIRA_USER": "u", "ASSAY_JIRA_TOKEN": "t"}
+    secrets = resolve_secrets(removed.config, env)
+    assert secrets.get(removed.config.sources[0].auth.ref("token_env")) == SECRET
 
 
 def test_file_and_vault_references_are_unsupported() -> None:
