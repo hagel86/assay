@@ -595,7 +595,7 @@ def _source_rules(data: dict, values: dict[str, Any], path: str, r: _Collector) 
     # An auth block that was rejected left ``auth`` as None; it is not reported again here.
     auth, visibility = values["auth"], values["visibility"]
     restricted = visibility in _CLOSED_VISIBILITIES
-    if restricted and "auth" not in data:
+    if restricted and data.get("auth") is None:  # absent, or explicitly null
         r.add(_at(path, "auth"), f"required for a {visibility} repository")
     if restricted and auth is not None and auth.method == "none":
         r.add(
