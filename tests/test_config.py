@@ -1082,6 +1082,16 @@ def test_remove_source_rewrites_the_file_and_keeps_the_rest_intact(tmp_path: Pat
     assert path.read_text(encoding="utf-8") == text
 
 
+def test_remove_source_takes_the_comment_that_introduces_the_entry(tmp_path: Path) -> None:
+    path = write(tmp_path, SPEC_EXAMPLE)
+
+    remove_source(load_config(path, running_version=RUNNING), "docs-site", path=path)
+
+    text = path.read_text(encoding="utf-8")
+    assert "# Repository 2: public self-hosted GitLab repository" not in text
+    assert "# Repository 1: private GitHub repository, tracked in Jira Cloud." in text
+
+
 def test_add_source_appends_to_the_file_and_keeps_the_rest_intact(tmp_path: Path) -> None:
     path = write(tmp_path, SPEC_EXAMPLE)
     config = load_config(path, running_version=RUNNING)
