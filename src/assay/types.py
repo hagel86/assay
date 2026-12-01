@@ -117,6 +117,8 @@ class TaskSpec:
 
     def __post_init__(self) -> None:
         require_task_id(self.task_id, "TaskSpec.task_id")
+        if self.variant_of is not None:
+            require_task_id(self.variant_of, "TaskSpec.variant_of")
         require_non_negative(self.human_minutes, "TaskSpec.human_minutes")
         require_test_lists(self.fail_to_pass, self.pass_to_pass, "TaskSpec")
         if not isinstance(self.image, str) or not _IMAGE_AT_DIGEST.fullmatch(self.image):
