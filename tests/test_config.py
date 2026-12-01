@@ -293,7 +293,9 @@ def test_durations_parse_to_timedeltas(tmp_path: Path, text: str, expected: time
     assert load(tmp_path, data).sources[0].environment.test_timeout == expected
 
 
-@pytest.mark.parametrize("text", ["soon", "15", "m", "-3d", "0s", "99999999999w", "1000000000d"])
+@pytest.mark.parametrize(
+    "text", ["soon", "15", "m", "-3d", "0s", "99999999999w", "1000000000d", "hunter2"]
+)
 def test_unparseable_duration_is_an_error_naming_the_key(tmp_path: Path, text: str) -> None:
     data = document()
     set_path(data, ("sources", 0, "environment", "test_timeout"), text)
@@ -301,13 +303,14 @@ def test_unparseable_duration_is_an_error_naming_the_key(tmp_path: Path, text: s
     with pytest.raises(ConfigError) as exc:
         load(tmp_path, data)
 
+    # The value is never echoed: a duration field is as likely to hold a pasted secret as a typo.
     assert problems_of(exc) == [
-        f"sources[0].environment.test_timeout: invalid duration {text!r} "
+        "sources[0].environment.test_timeout: invalid duration "
         "(expected a whole number of s, m, h, d or w, such as '15m' or '7d')"
     ]
 
 
-def test_an_invalid_duration_never_echoes_a_pasted_credential(tmp_path: Path) -> None:
+def test_an_invalid_duration_never_echoes_a_pasted_value_of_any_shape(tmp_path: Path) -> None:
     pasted = "ghp_" + SECRET
     data = document()
     set_path(data, ("sources", 0, "environment", "test_timeout"), pasted)
@@ -316,7 +319,7 @@ def test_an_invalid_duration_never_echoes_a_pasted_credential(tmp_path: Path) ->
         load(tmp_path, data)
 
     assert problems_of(exc) == [
-        "sources[0].environment.test_timeout: invalid duration str "
+        "sources[0].environment.test_timeout: invalid duration "
         "(expected a whole number of s, m, h, d or w, such as '15m' or '7d')"
     ]
     assert pasted not in str(exc.value)
