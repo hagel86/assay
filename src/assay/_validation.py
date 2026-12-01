@@ -18,8 +18,9 @@ from typing import Literal, NoReturn, get_args, get_origin
 _SHA256_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 # ``{provider}:{owner}/{repo}:{pull_number}`` (COLLECTOR 5.9); owner/repo may nest, as GitLab
-# subgroups do: ``gitlab:platform/group/docs-site:12``.
-_TASK_ID = re.compile(r"[a-z][a-z0-9_]*:[^\s:/]+(?:/[^\s:/]+)+:[0-9]+")
+# subgroups do: ``gitlab:platform/group/docs-site:12``. Owner and repo are lowercase: GitHub
+# treats them as case-insensitive, and rejecting mixed case is smaller than rewriting the id.
+_TASK_ID = re.compile(r"[a-z][a-z0-9_]*:[^\s:/A-Z]+(?:/[^\s:/A-Z]+)+:[1-9][0-9]*")
 
 
 def fail(where: str, requirement: str, value: object) -> NoReturn:
