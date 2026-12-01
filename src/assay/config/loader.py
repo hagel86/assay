@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from dataclasses import dataclass, fields, is_dataclass
+from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from assay import __version__
-from assay.config.schema import CollectorConfig, ConfigError, build_config
+from assay.config.schema import (
+    CollectorConfig,
+    ConfigError,
+    RateLimitConfig,
+    RetryConfig,
+    ReviewConfig,
+    SourceConfig,
+    build_config,
+)
 
 
 def parse_config(data: object, running_version: str = __version__) -> CollectorConfig:
@@ -35,3 +48,68 @@ def _where(name: str, exc: yaml.YAMLError) -> str:
     """``file:line`` when the parser knows where the document broke, else just the file name."""
     mark = getattr(exc, "problem_mark", None)
     return f"{name}:{mark.line + 1}" if mark is not None else name
+
+
+# --- config hash -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EffectiveSourceConfig:
+    """One source with the document-level settings its records depend on.
+
+    ``catalog`` and ``concurrency`` say where and how fast a run works; they shape no
+    record, so they are left out: the hash of a source survives moving the catalog.
+    """
+
+    source: SourceConfig
+    collector_version: str
+    flake_runs: int
+    flake_policy: str
+    review: ReviewConfig
+    max_pulls_per_run: int
+    retry: RetryConfig
+    rate_limit: RateLimitConfig
+
+
+def effective_source_config(config: CollectorConfig, source_id: str) -> EffectiveSourceConfig:
+    """The config one source's records are produced under; ConfigError names an unknown id."""
+    source = next((s for s in config.sources if s.id == source_id), None)
+    if source is None:
+        raise ConfigError([f"sources: no source with id {source_id!r}"])
+    return EffectiveSourceConfig(
+        source=source,
+        collector_version=config.collector_version,
+        flake_runs=config.flake_runs,
+        flake_policy=config.flake_policy,
+        review=config.review,
+        max_pulls_per_run=config.max_pulls_per_run,
+        retry=config.retry,
+        rate_limit=config.rate_limit,
+    )
+
+
+def config_hash(config: CollectorConfig | EffectiveSourceConfig) -> str:
+    """The SHA-256 of the config's canonical JSON.
+
+    Equal effective values give equal hashes whatever the key order, and defaults set
+    explicitly hash the same as defaults applied. A config holds secret *references*;
+    their names are hashed, and no value is ever read.
+    """
+    canonical = json.dumps(_plain(config), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _plain(value: Any) -> Any:
+    """Recursively reduce a config to the JSON types, with keys that sort canonically."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, timedelta):
+        seconds = value.total_seconds()
+        return int(seconds) if seconds.is_integer() else seconds
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, tuple):
+        return [_plain(item) for item in value]
+    if is_dataclass(value):
+        return {field.name: _plain(getattr(value, field.name)) for field in fields(value)}
+    raise TypeError(f"cannot hash a {type(value).__name__}")
