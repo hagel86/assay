@@ -625,6 +625,32 @@ def test_acquire_lease_without_a_wait_does_not_sit_out_the_busy_timeout(tmp_path
     assert waited < 2  # the busy timeout is five seconds
 
 
+def test_a_short_lease_wait_does_not_sleep_past_its_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_module, "_LEASE_POLL_SECONDS", 5.0)
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.acquire_lease("run-1", ttl=TTL) is LeaseStatus.ACQUIRED
+        started = time.monotonic()
+        status = catalog.acquire_lease("run-2", ttl=TTL, wait=timedelta(milliseconds=50))
+        waited = time.monotonic() - started
+
+    assert status is LeaseStatus.UNAVAILABLE
+    assert waited < 2  # one poll interval is five seconds
+
+
+def test_acquire_lease_leaves_the_connections_busy_timeout_as_it_found_it(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.acquire_lease("run-1", ttl=TTL, wait=timedelta(0)) is LeaseStatus.ACQUIRED
+        timer = release_later(hold_write_lock(tmp_path), 0.5)
+        failure = attempt(lambda: catalog.release_lease("run-1"))  # waits out the held database
+        timer.join()
+
+    assert failure is None
+
+
 def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> None:
     if os.geteuid() == 0:  # root writes anywhere, whatever the mode bits say
         pytest.skip("running as root")
