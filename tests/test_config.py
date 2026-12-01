@@ -502,6 +502,19 @@ VALIDATION_CASES: list[Case] = [
         "sources[0].auth: required for a private repository",
     ),
     (
+        "auth missing on private",
+        lambda d: drop(d, ("sources", 0, "auth")),
+        "sources[0].auth: required for a private repository",
+    ),
+    (
+        "auth missing on held_out",
+        lambda d: (
+            set_path(d, ("sources", 0, "visibility"), "held_out"),
+            drop(d, ("sources", 0, "auth")),
+        ),
+        "sources[0].auth: required for a held_out repository",
+    ),
+    (
         "auth null on held_out",
         lambda d: (
             set_path(d, ("sources", 0, "visibility"), "held_out"),
