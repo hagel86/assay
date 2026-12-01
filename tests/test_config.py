@@ -718,7 +718,7 @@ Change = tuple[tuple[Any, ...], Any]
 
 HASH_CHANGES: list[Change] = [
     (("catalog",), "file:///elsewhere/catalog"),
-    (("collector_version",), "0.1.1"),
+    (("collector_version",), "0.0.9"),
     (("flake_runs",), 5),
     (("flake_policy",), "test"),
     (("review", "required"), False),
