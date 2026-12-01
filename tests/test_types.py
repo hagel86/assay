@@ -310,6 +310,66 @@ def test_variant_of_accepts_none_or_a_well_formed_id(variant_of: str | None) -> 
     assert record.variant_of == variant_of
 
 
+# --- enum fields take members, not their string values ----------------------------------
+# These enums subclass str, so "passed" == Outcome.PASSED and a plain string would slip past
+# every ``is`` check below it (RunResult(outcome="passed", valid_reward=False) was accepted).
+
+
+def make_event(**overrides: object) -> Event:
+    fields: dict[str, object] = {
+        "seq": 3,
+        "ts": AWARE,
+        "kind": EventKind.TOOL_RESULT,
+        "span_id": "s3",
+        "parent_span_id": "s0",
+    }
+    fields.update(overrides)
+    return Event(**fields)  # type: ignore[arg-type]
+
+
+ENUM_FIELDS: list[tuple[Callable[..., Any], str, str, object]] = [
+    pytest.param(make_task_spec, "TaskSpec.tier", "tier", Tier.MEDIUM, id="TaskSpec.tier"),
+    pytest.param(
+        make_task_spec,
+        "TaskSpec.test_access",
+        "test_access",
+        TestAccess.READ_ONLY,
+        id="TaskSpec.test_access",
+    ),
+    pytest.param(
+        make_task_spec,
+        "TaskSpec.network",
+        "network",
+        NetworkPolicy.MODEL_API_ONLY,
+        id="TaskSpec.network",
+    ),
+    pytest.param(
+        make_run_result,
+        "RunResult.outcome",
+        "outcome",
+        Outcome.FAILED_TESTS,
+        id="RunResult.outcome",
+    ),
+    pytest.param(make_event, "Event.kind", "kind", EventKind.TOOL_RESULT, id="Event.kind"),
+]
+
+
+@pytest.mark.parametrize(("build", "where", "field", "member"), ENUM_FIELDS)
+def test_an_enum_field_rejects_the_plain_string_of_a_member(
+    build: Callable[..., Any], where: str, field: str, member: Any
+) -> None:
+    with pytest.raises(ValueError, match=f"^{re.escape(where)} "):
+        build(**{field: member.value})
+    with pytest.raises(ValueError, match=f"^{re.escape(where)} "):
+        build(**{field: "not-a-member"})
+    assert getattr(build(**{field: member}), field) is member
+
+
+def test_a_plain_passed_string_cannot_bypass_the_valid_reward_rule() -> None:
+    with pytest.raises(ValueError, match=r"^RunResult\.outcome "):
+        make_run_result(outcome="passed", valid_reward=False)
+
+
 # --- TokenUsage, Timing, Event -------------------------------------------------------
 
 
