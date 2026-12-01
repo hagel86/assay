@@ -12,8 +12,18 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, Literal, get_type_hints
 from uuid import UUID
+
+from assay._validation import (
+    fail,
+    require,
+    require_aware,
+    require_literal,
+    require_non_negative,
+    require_task_id,
+    require_test_lists,
+)
 
 # ``name@sha256:<64 hex>``, where the name may carry a registry host and a tag.
 _IMAGE_AT_DIGEST = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}")
@@ -47,11 +57,35 @@ class Resources:
     cpu_limit: float
     mem_limit_gb: float  # separate hard kill threshold [ST-21]
 
+    def __post_init__(self) -> None:
+        for guaranteed_field, limit_field, guaranteed, limit in (
+            ("cpu_guaranteed", "cpu_limit", self.cpu_guaranteed, self.cpu_limit),
+            ("mem_guaranteed_gb", "mem_limit_gb", self.mem_guaranteed_gb, self.mem_limit_gb),
+        ):
+            require(guaranteed > 0, f"Resources.{guaranteed_field}", "be > 0", guaranteed)
+            require(
+                limit >= guaranteed,
+                f"Resources.{limit_field}",
+                f"be >= {guaranteed_field}",
+                limit,
+            )
+
 
 @dataclass(frozen=True)
 class TimeBudget:
     wall_seconds: int  # always set alongside the working limit [IN-19]
     working_seconds: int  # counts work, not retries or waiting [IN-19]
+
+    def __post_init__(self) -> None:
+        require(
+            self.working_seconds > 0, "TimeBudget.working_seconds", "be > 0", self.working_seconds
+        )
+        require(
+            self.wall_seconds >= self.working_seconds,
+            "TimeBudget.wall_seconds",
+            "be >= working_seconds",
+            self.wall_seconds,
+        )
 
 
 @dataclass(frozen=True)
@@ -81,6 +115,19 @@ class TaskSpec:
     impossible: bool = False  # canary variant [FR-20]
     canary_id: str = ""  # registry key [BM-24]
 
+    def __post_init__(self) -> None:
+        require_task_id(self.task_id, "TaskSpec.task_id")
+        require_non_negative(self.human_minutes, "TaskSpec.human_minutes")
+        require_test_lists(self.fail_to_pass, self.pass_to_pass, "TaskSpec")
+        if not isinstance(self.image, str) or not _IMAGE_AT_DIGEST.fullmatch(self.image):
+            fail(
+                "TaskSpec.image",
+                "be an image reference pinned as name@sha256:<64 hex digits>",
+                self.image,
+            )
+        require_aware(self.created_at, "TaskSpec.created_at")
+        require_aware(self.merged_at, "TaskSpec.merged_at")
+
 
 @dataclass(frozen=True)
 class ModelPin:
@@ -109,6 +156,10 @@ class RunConfig:
     limits: TimeBudget
     labels: Mapping[str, str]
 
+    def __post_init__(self) -> None:
+        require_task_id(self.task_id, "RunConfig.task_id")
+        require_non_negative(self.epoch, "RunConfig.epoch")
+
 
 @dataclass(frozen=True)
 class AdapterCapabilities:
@@ -124,6 +175,11 @@ class AdapterCapabilities:
     tool_counts_verified: bool  # False => tool-call counts are lower bounds [IN-03]
     integrations: tuple[str, ...]  # e.g. ("ide", "browser_extension")
     declared_confound: str | None  # a capability we cannot control [IN-05]
+
+    def __post_init__(self) -> None:
+        hints = get_type_hints(self.__class__)
+        for name in ("transcript_source", "exposes_reasoning"):
+            require_literal(getattr(self, name), hints[name], f"AdapterCapabilities.{name}")
 
 
 class EventKind(str, Enum):
@@ -153,6 +209,10 @@ class Event:
     data: Mapping[str, Any] | None = None  # numbers and short strings only
     content_ref: str | None = None  # payloads stay in the content store [TR-16]
 
+    def __post_init__(self) -> None:
+        require(self.seq >= 0, "Event.seq", "be >= 0", self.seq)
+        require_aware(self.ts, "Event.ts")
+
 
 class Outcome(str, Enum):
     PASSED = "passed"
@@ -167,6 +227,13 @@ class Outcome(str, Enum):
     INVALID = "invalid"  # exit-status disagreement or tampering [BM-25], [FR-14]
 
 
+def _require_non_negative(record: object, *names: str) -> None:
+    """Check that each named numeric field of ``record`` is >= 0 (NaN fails)."""
+    cls = type(record).__name__
+    for name in names:
+        require_non_negative(getattr(record, name), f"{cls}.{name}")
+
+
 @dataclass(frozen=True)
 class TokenUsage:
     input: int  # includes cache reads and writes [TR-07], [TR-18]
@@ -174,6 +241,9 @@ class TokenUsage:
     reasoning: int  # [TR-18]
     cache_read: int
     cache_write: int
+
+    def __post_init__(self) -> None:
+        _require_non_negative(self, "input", "output", "reasoning", "cache_read", "cache_write")
 
 
 @dataclass(frozen=True)
@@ -183,6 +253,16 @@ class Timing:
     provider_wait_seconds: float  # rate limits and retries [IN-19]
     permission_wait_seconds: float  # [TR-05]
     human_active_seconds: float  # [IN-24]
+
+    def __post_init__(self) -> None:
+        _require_non_negative(
+            self,
+            "wall_seconds",
+            "working_seconds",
+            "provider_wait_seconds",
+            "permission_wait_seconds",
+            "human_active_seconds",
+        )
 
 
 @dataclass(frozen=True)
@@ -214,6 +294,41 @@ class RunResult:
     config_fingerprint: str
     event_log_ref: str
     error: str | None = None
+
+    def __post_init__(self) -> None:
+        require_task_id(self.task_id, "RunResult.task_id")
+        _require_non_negative(self, "epoch")
+        # A passed trial always counts; dropping it from the mean would understate the score.
+        require(
+            self.valid_reward or self.outcome is not Outcome.PASSED,
+            "RunResult.valid_reward",
+            "be True when outcome is passed",
+            self.valid_reward,
+        )
+        _require_non_negative(
+            self,
+            "f2p_total",
+            "p2p_total",
+            "permission_denials",
+            "human_interventions",
+            "cost_usd",
+            "model_calls",
+            "tool_calls",
+            "turns",
+            "protocol_retries",
+            "files_changed",
+            "lines_changed",
+        )
+        for prefix, passed, total in (
+            ("f2p", self.f2p_passed, self.f2p_total),
+            ("p2p", self.p2p_passed, self.p2p_total),
+        ):
+            require(
+                0 <= passed <= total,
+                f"RunResult.{prefix}_passed",
+                f"be between 0 and {prefix}_total",
+                passed,
+            )
 
 
 @dataclass(frozen=True)
