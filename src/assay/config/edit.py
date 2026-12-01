@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from assay.config.errors import ConfigError
+from assay.config.loader import parse_yaml, read_config_text
 from assay.config.schema import (
     CollectorConfig,
     RemovePolicy,
@@ -103,9 +104,8 @@ def _rewrite(
     """Change the file's ``sources`` list; the result must load as ``after`` before writing."""
     name = path.name
     # newline="" keeps the file's line endings as they are, CRLF included.
-    with path.open(encoding="utf-8", newline="") as source:
-        text = source.read()
-    items = _list_items(text)
+    text = read_config_text(path, newline="")
+    items = _list_items(parse_yaml(text, name, yaml.compose))
     if items is None:
         raise ConfigError([f"{name}: {_UNEDITABLE}"])
     lines = text.splitlines(keepends=True)
@@ -134,7 +134,7 @@ def _rewrite(
     edited = "".join(lines)
     try:
         loaded = build_config(
-            yaml.safe_load(edited), running_version=after.collector_version, origin=name
+            parse_yaml(edited, name), running_version=after.collector_version, origin=name
         )
     except ConfigError as exc:
         raise ConfigError(
@@ -165,9 +165,8 @@ def _replace_file(path: Path, text: str) -> None:
         raise
 
 
-def _list_items(text: str) -> list[yaml.Node] | None:
+def _list_items(root: yaml.Node | None) -> list[yaml.Node] | None:
     """The nodes of the file's ``sources`` entries; None unless the list is block-style."""
-    root = yaml.compose(text)
     if not isinstance(root, yaml.MappingNode):
         return None
     node = next((value for key, value in root.value if key.value == "sources"), None)

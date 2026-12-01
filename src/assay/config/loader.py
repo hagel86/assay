@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -32,8 +33,19 @@ def parse_config(data: object, running_version: str = __version__) -> CollectorC
 def load_config(path: Path | str, running_version: str = __version__) -> CollectorConfig:
     """Read and validate a YAML config file."""
     name = Path(path).name
+    text = read_config_text(Path(path))
+    return build_config(parse_yaml(text, name), running_version=running_version, origin=name)
+
+
+def read_config_text(path: Path, newline: str | None = None) -> str:
+    """The file's text; ConfigError, named by the file, says why it cannot be read.
+
+    ``newline=""`` keeps the line endings as they are, for callers that edit the text.
+    """
+    name = path.name
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        with path.open(encoding="utf-8", newline=newline) as source:
+            return source.read()
     except FileNotFoundError:
         raise ConfigError([f"{name}: file not found"]) from None
     except OSError as exc:
@@ -42,8 +54,12 @@ def load_config(path: Path | str, running_version: str = __version__) -> Collect
         raise ConfigError([f"{name}: cannot be read (not UTF-8 text)"]) from None
     except ValueError as exc:
         raise ConfigError([f"{name}: cannot be read ({exc})"]) from None
+
+
+def parse_yaml(text: str, name: str, parse: Callable[[str], Any] = yaml.safe_load) -> Any:
+    """Run a YAML parser over ``text``; whatever it cannot take becomes a ConfigError."""
     try:
-        data = yaml.safe_load(text)
+        return parse(text)
     except RecursionError:
         raise ConfigError([f"{name}: invalid YAML (the document is nested too deeply)"]) from None
     except ValueError as exc:
@@ -53,7 +69,6 @@ def load_config(path: Path | str, running_version: str = __version__) -> Collect
         raise ConfigError([f"{name}: invalid YAML ({exc.reason})"]) from None
     except yaml.MarkedYAMLError as exc:
         raise ConfigError([f"{_where(name, exc)}: invalid YAML ({exc.problem})"]) from None
-    return build_config(data, running_version=running_version, origin=name)
 
 
 def _where(name: str, exc: yaml.MarkedYAMLError) -> str:
