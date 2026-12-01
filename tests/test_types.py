@@ -370,6 +370,12 @@ def test_a_plain_passed_string_cannot_bypass_the_valid_reward_rule() -> None:
         make_run_result(outcome="passed", valid_reward=False)
 
 
+def test_task_id_error_shows_the_expected_shape_with_single_braces() -> None:
+    with pytest.raises(ValueError) as exc:
+        make_task_spec(task_id="garbage")
+    assert "be a '{provider}:{owner}/{repo}:{pull_number}' task id" in str(exc.value)
+
+
 # --- TokenUsage, Timing, Event -------------------------------------------------------
 
 
