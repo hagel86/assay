@@ -34,6 +34,18 @@ class CatalogUnwritable(CatalogError):
     code = "catalog_unwritable"
 
 
+class CatalogBusy(CatalogError):
+    """Another connection holds the catalog database; retry later."""
+
+    code = "catalog_busy"
+
+
+class CatalogCorrupt(CatalogError):
+    """The catalog database is not a usable SQLite database."""
+
+    code = "catalog_corrupt"
+
+
 class InvalidTransition(CatalogError):
     """A status change that the admission lifecycle does not allow."""
 
@@ -252,6 +264,8 @@ class FileCatalog:
 
 
 __all__ = [
+    "CatalogBusy",
+    "CatalogCorrupt",
     "CatalogError",
     "CatalogUnwritable",
     "FileCatalog",
