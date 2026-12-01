@@ -516,6 +516,44 @@ def test_a_read_blocked_by_an_exclusive_lock_is_reported_as_busy(tmp_path: Path)
     assert [type(failure) for failure in failures] == [CatalogBusy] * 4
 
 
+class FailingConnection:
+    """Stands in for the catalog's connection and fails every statement with one SQLite code."""
+
+    def __init__(self, code: int) -> None:
+        self.code = code
+
+    def execute(self, *_args: object) -> sqlite3.Cursor:
+        error = sqlite3.OperationalError("simulated")
+        error.sqlite_errorcode = self.code
+        raise error
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (sqlite3.SQLITE_BUSY, CatalogBusy),
+        (sqlite3.SQLITE_LOCKED, CatalogBusy),
+        (sqlite3.SQLITE_BUSY | (1 << 8), CatalogBusy),  # BUSY_RECOVERY
+        (sqlite3.SQLITE_BUSY | (2 << 8), CatalogBusy),  # BUSY_SNAPSHOT
+        (sqlite3.SQLITE_LOCKED | (1 << 8), CatalogBusy),  # LOCKED_SHAREDCACHE
+        (sqlite3.SQLITE_READONLY, CatalogUnwritable),
+        (sqlite3.SQLITE_IOERR, CatalogUnwritable),
+    ],
+)
+def test_sqlite_error_codes_map_to_their_catalog_errors(
+    tmp_path: Path, code: int, expected: type[CatalogError]
+) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        real = catalog._conn
+        catalog._conn = FailingConnection(code)  # type: ignore[assignment]
+        try:
+            failure = attempt(lambda: catalog.get_watermark("payments-core"))
+        finally:
+            catalog._conn = real
+
+    assert type(failure) is expected
+
+
 def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> None:
     if os.geteuid() == 0:  # root writes anywhere, whatever the mode bits say
         pytest.skip("running as root")
