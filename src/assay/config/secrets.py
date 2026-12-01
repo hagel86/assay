@@ -72,20 +72,15 @@ def resolve_secret(ref: SecretRef, env: Mapping[str, str]) -> str:
 def resolve_secrets(config: object, env: Mapping[str, str]) -> ResolvedSecrets:
     """Resolve every credential reference of ``config`` from ``env`` and nothing else.
 
-    Every reference is read once; all unset variables are reported together, by path.
+    All unset variables are reported together, by path.
     """
     values: dict[SecretRef, str] = {}
     problems: list[str] = []
     for ref in _references(config):
-        if ref in values:
-            continue
-        if ref.kind != "env":
-            raise _unsupported(ref)
-        value = env.get(ref.name, "")
-        if value:
-            values[ref] = value
-        else:
-            problems.append(_unset(ref))
+        try:
+            values[ref] = resolve_secret(ref, env)
+        except ConfigError as exc:
+            problems.extend(exc.problems)
     if problems:
         raise ConfigError(problems)
     return ResolvedSecrets(values)
