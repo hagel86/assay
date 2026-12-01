@@ -1,0 +1,1029 @@
+"""Collector config: loading, validation errors, config hash, secrets and source edits."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable, Iterator, Mapping
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from assay.config import (
+    ConfigError,
+    RemovePolicy,
+    SecretRef,
+    add_source,
+    config_hash,
+    effective_source_config,
+    load_config,
+    parse_config,
+    remove_source,
+    resolve_secret,
+    resolve_secrets,
+)
+
+SECRET = "ghp_16ZkcQqfX7YwR2T1vB3nLmA8dE5sHjKp"
+RUNNING = "1.0.0"  # the build the spec example's collector_version targets
+
+SPEC_EXAMPLE = """\
+# assay-collector.yaml — proposal. Names only: no credential value ever appears in this file.
+schema_version: 1
+collector_version: 1.0.0                      # minimum collector build this config requires
+catalog: file:///var/lib/assay/catalog        # or postgres://… plus blob_store: s3://…
+concurrency: {sources: 4, candidates_per_source: 8}
+flake_runs: 3                                 # 3 as in SWE-rebench V2 [CN-08]
+flake_policy: instance
+review: {required: true, mode: human, reviewers: 1}    # mode: human | auto
+retention: {rejected_candidates: 180d, clone_cache: 14d}
+
+sources:
+  # Repository 1: private GitHub repository, tracked in Jira Cloud.
+  - id: payments-core
+    provider: github                          # github.com; host: github.example.com for Enterprise
+    repo: acme/payments-core
+    visibility: private
+    tenant: payments
+    data_classification: internal              # never sent to a hosted agent
+    default_branch: main
+    merge_targets: [main]
+    auth: {method: token, token_env: ASSAY_GH_PAYMENTS_TOKEN}
+    paths:
+      include: ["services/**", "pkg/**"]
+      exclude: ["**/vendor/**"]
+    test_paths: ["**/test_*.py", "tests/**", "**/*_test.go"]
+    pull_links: ['\\b([A-Z][A-Z0-9]+-\\d+)\\b']
+    issue_tracker:
+      type: jira
+      host: https://acme.atlassian.net
+      auth: {method: basic, username_env: ASSAY_JIRA_USER, token_env: ASSAY_JIRA_PAYMENTS_TOKEN}
+      project_keys: [PAY]
+      link_patterns: ['\\b(PAY-\\d+)\\b']
+      include_hints: false
+    environment:
+      dockerfile: env/payments-core.Dockerfile
+      test_cmd: [python, -m, pytest, tests, --json-report]
+      log_parser: pytest_json
+      resources: {cpu: "4", memory: 16Gi}
+      test_timeout: 15m
+    cutoff_date: 2025-01-01
+    watermark_overlap: 7d
+    schedule: "17 2 * * *"                    # daily, processed by the run starting 02:17 UTC
+    acl: {read: [payments, ai-enablement]}
+    retention: {on_remove: keep}
+
+  # Repository 2: public self-hosted GitLab repository with GitLab issues.
+  - id: docs-site
+    provider: gitlab
+    host: https://gitlab.example.net
+    repo: platform/docs-site
+    visibility: public
+    tenant: platform
+    data_classification: public
+    default_branch: main
+    auth: {method: none}                      # public; a shared token may be named via token_env
+    paths:
+      include: ["**"]
+      exclude: ["docs/generated/**"]
+    test_paths: ["tests/**", "e2e/**"]
+    pull_links:
+      - '(?i)\\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\\s+#(\\d+)\\b'
+      - 'https://gitlab\\.example\\.net/platform/docs-site/-/issues/(\\d+)'
+    issue_tracker:
+      type: gitlab_issues
+      host: https://gitlab.example.net
+      auth: {method: none}
+    environment:
+      image: registry.example.net/assay/docs-site@sha256:<digest>
+      test_cmd: [npm, test, --, --reporter=json]
+      log_parser: mocha_json
+      resources: {cpu: "2", memory: 4Gi}
+    cutoff_date: 2025-06-01
+    schedule: "17 2 * * 1"                    # weekly
+    acl: {read: "*"}
+    retention: {on_remove: retire}
+"""
+
+
+def entry(**overrides: Any) -> dict[str, Any]:
+    """A private GitHub repository tracked in Jira: the MVP's source combination."""
+    base: dict[str, Any] = {
+        "id": "payments-core",
+        "provider": "github",
+        "repo": "acme/payments-core",
+        "visibility": "private",
+        "tenant": "payments",
+        "default_branch": "main",
+        "auth": {"method": "token", "token_env": "ASSAY_GH_TOKEN"},
+        "pull_links": [r"\b([A-Z][A-Z0-9]+-\d+)\b"],
+        "issue_tracker": {
+            "type": "jira",
+            "host": "https://acme.atlassian.net",
+            "auth": {
+                "method": "basic",
+                "username_env": "ASSAY_JIRA_USER",
+                "token_env": "ASSAY_JIRA_TOKEN",
+            },
+            "project_keys": ["PAY"],
+            "link_patterns": [r"\b(PAY-\d+)\b"],
+        },
+        "environment": {
+            "dockerfile": "env/payments-core.Dockerfile",
+            "test_cmd": ["python", "-m", "pytest", "tests"],
+            "log_parser": "pytest_json",
+        },
+        "cutoff_date": date(2025, 1, 1),
+    }
+    for key, value in overrides.items():
+        if value is None:
+            del base[key]
+        elif isinstance(value, Mapping) and isinstance(base.get(key), dict):
+            base[key] = {**base[key], **value}
+        else:
+            base[key] = value
+    return base
+
+
+def public_entry() -> dict[str, Any]:
+    return entry(
+        id="docs-site",
+        repo="platform/docs-site",
+        visibility="public",
+        tenant="platform",
+        auth=None,
+        issue_tracker={"type": "none", "auth": None, "project_keys": None, "link_patterns": None},
+    )
+
+
+def document() -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "collector_version": "0.1.0",
+        "catalog": "file:///var/lib/assay/catalog",
+        "sources": [entry(), public_entry()],
+    }
+
+
+def write(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "collector.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def load(tmp_path: Path, data: Mapping[str, Any]) -> Any:
+    return load_config(write(tmp_path, yaml.safe_dump(dict(data), sort_keys=False)))
+
+
+def problems_of(exc: pytest.ExceptionInfo[ConfigError]) -> list[str]:
+    return list(exc.value.problems)
+
+
+def set_path(data: dict[str, Any], path: tuple[Any, ...], value: Any) -> None:
+    """Replace the value at ``path``, creating missing mapping keys along the way."""
+    node: Any = data
+    for step in path[:-1]:
+        node = node.setdefault(step, {}) if isinstance(node, dict) else node[step]
+    node[path[-1]] = value
+
+
+def drop(data: dict[str, Any], path: tuple[Any, ...]) -> None:
+    node: Any = data
+    for step in path[:-1]:
+        node = node[step]
+    del node[path[-1]]
+
+
+def reverse_order(value: Any) -> Any:
+    """The same mapping with every key order reversed: semantically identical YAML."""
+    if isinstance(value, dict):
+        return {key: reverse_order(value[key]) for key in reversed(list(value))}
+    if isinstance(value, list):
+        return [reverse_order(item) for item in value]
+    return value
+
+
+class RecordingEnv(Mapping[str, str]):
+    """A fake environment that records which variables were read."""
+
+    def __init__(self, values: dict[str, str]) -> None:
+        self._values = values
+        self.read: list[str] = []
+
+    def __getitem__(self, key: str) -> str:
+        self.read.append(key)
+        return self._values[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+
+# --- loading and defaults -------------------------------------------------------
+
+
+def test_spec_example_loads_both_sources(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, SPEC_EXAMPLE), running_version=RUNNING)
+
+    assert [source.id for source in config.sources] == ["payments-core", "docs-site"]
+    gh, gl = config.sources
+    assert (gh.provider, gh.repo, gh.visibility, gh.tenant) == (
+        "github",
+        "acme/payments-core",
+        "private",
+        "payments",
+    )
+    assert (gh.issue_tracker.type, gh.issue_tracker.host) == (
+        "jira",
+        "https://acme.atlassian.net",
+    )
+    assert gh.auth.ref("token_env") is not None
+    assert gh.environment.test_cmd == ("python", "-m", "pytest", "tests", "--json-report")
+    assert (gl.provider, gl.host, gl.issue_tracker.type) == (
+        "gitlab",
+        "https://gitlab.example.net",
+        "gitlab_issues",
+    )
+    assert gl.acl_read == ("*",)
+    assert gl.retention.on_remove is RemovePolicy.RETIRE
+    assert (config.concurrency.sources, config.concurrency.candidates_per_source) == (4, 8)
+    assert config.flake_policy == "instance"
+
+
+def test_defaults_are_applied_when_optional_keys_are_omitted(tmp_path: Path) -> None:
+    source = load(tmp_path, document()).sources[0]
+
+    assert source.watermark_overlap == timedelta(days=7)
+    assert source.merge_targets == ()
+    assert source.environment.test_timeout == timedelta(minutes=15)
+
+
+def test_document_defaults(tmp_path: Path) -> None:
+    config = load(tmp_path, document())
+
+    assert config.flake_runs == 3
+    assert config.flake_policy == "instance"
+    assert config.review.reviewers == 1
+    assert config.review.required is True
+    assert config.sources[1].retention.on_remove is RemovePolicy.KEEP
+    assert config.retention.rejected_candidates == timedelta(days=180)
+    assert config.retention.clone_cache == timedelta(days=14)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("15m", timedelta(minutes=15)),
+        ("7d", timedelta(days=7)),
+        ("180d", timedelta(days=180)),
+        ("2h", timedelta(hours=2)),
+        ("90s", timedelta(seconds=90)),
+        ("1h30m", timedelta(minutes=90)),
+    ],
+)
+def test_durations_parse_to_timedeltas(tmp_path: Path, text: str, expected: timedelta) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "environment", "test_timeout"), text)
+
+    assert load(tmp_path, data).sources[0].environment.test_timeout == expected
+
+
+@pytest.mark.parametrize("text", ["soon", "15", "m", "-3d", "0s"])
+def test_unparseable_duration_is_an_error_naming_the_key(tmp_path: Path, text: str) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "environment", "test_timeout"), text)
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        f"sources[0].environment.test_timeout: invalid duration {text!r} "
+        "(expected a whole number of s, m, h, d or w, such as '15m' or '7d')"
+    ]
+
+
+def test_empty_file_and_non_mapping_root_are_errors(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as empty:
+        load_config(write(tmp_path, "# nothing here\n"))
+    with pytest.raises(ConfigError) as listing:
+        load_config(write(tmp_path, "- a\n- b\n"))
+    with pytest.raises(ConfigError) as syntax:
+        load_config(write(tmp_path, "sources: [\n"))
+    with pytest.raises(ConfigError) as absent:
+        load_config(tmp_path / "missing.yaml")
+
+    assert problems_of(empty) == ["collector.yaml: expected a mapping at the root"]
+    assert problems_of(listing) == ["collector.yaml: expected a mapping at the root"]
+    assert problems_of(absent) == ["collector.yaml: file not found"]
+    assert re.fullmatch(r"collector\.yaml:2: invalid YAML \(.*\)", problems_of(syntax)[0])
+
+
+# --- validation -----------------------------------------------------------------
+
+
+def test_every_missing_required_key_is_reported_with_its_path(tmp_path: Path) -> None:
+    data = document()
+    drop(data, ("sources", 1, "environment", "test_cmd"))
+    drop(data, ("sources", 1, "default_branch"))
+    drop(data, ("sources", 0, "repo"))
+    drop(data, ("sources", 0, "issue_tracker"))
+    drop(data, ("sources", 0, "auth", "method"))
+    drop(data, ("catalog",))
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "catalog: required",
+        "sources[0].repo: required",
+        "sources[0].auth.method: required",
+        "sources[0].issue_tracker: required",
+        "sources[1].default_branch: required",
+        "sources[1].environment.test_cmd: required",
+    ]
+    assert str(exc.value) == (
+        "invalid config:\n"
+        "  - catalog: required\n"
+        "  - sources[0].repo: required\n"
+        "  - sources[0].auth.method: required\n"
+        "  - sources[0].issue_tracker: required\n"
+        "  - sources[1].default_branch: required\n"
+        "  - sources[1].environment.test_cmd: required"
+    )
+
+
+def test_a_broken_value_does_not_hide_errors_in_its_siblings(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "issue_tracker", "type"), "jiraa")
+    set_path(data, ("sources", 0, "environment", "test_cmd"), "pytest")
+    set_path(data, ("flake_runs"), 0)
+    set_path(data, ("typo"), True)
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert sorted(problems_of(exc)) == [
+        "flake_runs: must be >= 1, got 0",
+        "sources[0].environment.test_cmd: expected a list of strings",
+        "sources[0].issue_tracker.type: unknown value 'jiraa' "
+        "(expected one of jira, github_issues, gitlab_issues, linear, none)",
+        "typo: unknown key",
+    ]
+
+
+Case = tuple[str, Callable[[dict[str, Any]], None], str]
+
+
+def _auth_none(data: dict[str, Any]) -> None:
+    set_path(data, ("sources", 0, "auth"), {"method": "none"})
+
+
+VALIDATION_CASES: list[Case] = [
+    (
+        "unknown provider",
+        lambda d: set_path(d, ("sources", 0, "provider"), "githubh"),
+        "sources[0].provider: unknown value 'githubh' "
+        "(expected one of github, gitlab, bitbucket_cloud, bitbucket_dc, git_http)",
+    ),
+    (
+        "unknown tracker",
+        lambda d: set_path(d, ("sources", 1, "issue_tracker", "type"), "jiraa"),
+        "sources[1].issue_tracker.type: unknown value 'jiraa' "
+        "(expected one of jira, github_issues, gitlab_issues, linear, none)",
+    ),
+    (
+        "unknown visibility",
+        lambda d: set_path(d, ("sources", 0, "visibility"), "secret"),
+        "sources[0].visibility: unknown value 'secret' (expected one of private, public, held_out)",
+    ),
+    (
+        "auth none on private",
+        _auth_none,
+        "sources[0].auth.method: method 'none' is not allowed for a private repository",
+    ),
+    (
+        "environment neither",
+        lambda d: set_path(d, ("sources", 0, "environment", "dockerfile"), None),
+        "sources[0].environment: exactly one of dockerfile, image is required",
+    ),
+    (
+        "environment both",
+        lambda d: set_path(d, ("sources", 0, "environment", "image"), "python:3"),
+        "sources[0].environment: exactly one of dockerfile, image is required",
+    ),
+    (
+        "bad pull_links regex",
+        lambda d: set_path(d, ("sources", 0, "pull_links"), [r"\b(PAY-\d+"]),
+        "sources[0].pull_links[0]: invalid regular expression",
+    ),
+    (
+        "bad link_patterns regex",
+        lambda d: set_path(d, ("sources", 0, "issue_tracker", "link_patterns", 0), "("),
+        "sources[0].issue_tracker.link_patterns[0]: invalid regular expression",
+    ),
+    (
+        "collector_version above build",
+        lambda d: set_path(d, ("collector_version"), "99.0.0"),
+        "collector_version: this config requires collector 99.0.0, "
+        "which is newer than the running build",
+    ),
+    ("unknown top-level key", lambda d: d.update(flake_run=3), "flake_run: unknown key"),
+    (
+        "unknown source key",
+        lambda d: d["sources"][0].update(licence="MIT"),
+        "sources[0].licence: unknown key",
+    ),
+    (
+        "unknown environment key",
+        lambda d: d["sources"][0]["environment"].update(image_name="x"),
+        "sources[0].environment.image_name: unknown key",
+    ),
+    (
+        "unsupported schema version",
+        lambda d: set_path(d, ("schema_version"), 2),
+        "schema_version: unsupported value 2 (this collector reads schema version 1)",
+    ),
+    (
+        "postgres catalog",
+        lambda d: set_path(d, ("catalog"), "postgres://db/assay"),
+        "catalog: 'postgres' catalogs are not supported in the MVP (expected a file:// URI)",
+    ),
+    (
+        "relative catalog",
+        lambda d: set_path(d, ("catalog"), "file://catalog"),
+        "catalog: expected a file:// URI with an absolute path",
+    ),
+    (
+        "duplicate source id",
+        lambda d: set_path(d, ("sources", 1, "id"), "payments-core"),
+        "sources[1].id: duplicate source id 'payments-core' (already defined at sources[0])",
+    ),
+    (
+        "token with two references",
+        lambda d: set_path(
+            d, ("sources", 0, "auth"), {"method": "token", "token_env": "A", "token_secret": "B"}
+        ),
+        "sources[0].auth.token_secret: method 'token' takes exactly one of token_env, "
+        "token_file, token_secret",
+    ),
+    (
+        "token with no reference",
+        lambda d: set_path(d, ("sources", 0, "auth"), {"method": "token"}),
+        "sources[0].auth: method 'token' takes exactly one of token_env, token_file, token_secret",
+    ),
+    (
+        "basic without username",
+        lambda d: set_path(d, ("sources", 0, "auth"), {"method": "basic", "token_env": "A"}),
+        "sources[0].auth: method 'basic' requires username_env and token_env",
+    ),
+    (
+        "reference outside the method",
+        lambda d: set_path(
+            d,
+            ("sources", 0, "auth"),
+            {"method": "basic", "username_env": "A", "token_env": "B", "app_id_env": "C"},
+        ),
+        "sources[0].auth.app_id_env: not a reference field of method 'basic'",
+    ),
+    (
+        "github app auth",
+        lambda d: set_path(
+            d,
+            ("sources", 0, "auth"),
+            {"method": "app", "app_id_env": "A", "installation_id": 1, "private_key_secret": "B"},
+        ),
+        "sources[0].auth.method: method 'app' is not supported in the MVP",
+    ),
+    (
+        "file secret",
+        lambda d: set_path(
+            d, ("sources", 0, "auth"), {"method": "token", "token_file": "/run/secrets/token"}
+        ),
+        "sources[0].auth.token_file: secret kind 'file' is not supported in the MVP "
+        "(reference an environment variable with token_env)",
+    ),
+    (
+        "vault secret",
+        lambda d: set_path(
+            d, ("sources", 0, "auth"), {"method": "token", "token_secret": "vault:secret/data/gh"}
+        ),
+        "sources[0].auth.token_secret: secret kind 'vault' is not supported in the MVP "
+        "(reference an environment variable with token_env)",
+    ),
+    (
+        "use_source_auth on the host",
+        lambda d: set_path(d, ("sources", 0, "auth"), {"use_source_auth": True}),
+        "sources[0].auth.use_source_auth: only issue_tracker.auth may reuse the host credential",
+    ),
+    (
+        "tracker auth mixed with use_source_auth",
+        lambda d: set_path(
+            d, ("sources", 0, "issue_tracker", "auth"), {"use_source_auth": True, "method": "none"}
+        ),
+        "sources[0].issue_tracker.auth: use_source_auth cannot be combined with method",
+    ),
+    (
+        "use_source_auth without host credential",
+        lambda d: set_path(d, ("sources", 1, "issue_tracker", "auth"), {"use_source_auth": True}),
+        "sources[1].issue_tracker.auth.use_source_auth: "
+        "the host source names no credential to reuse",
+    ),
+    (
+        "bad cron",
+        lambda d: set_path(d, ("sources", 0, "schedule"), "daily"),
+        "sources[0].schedule: expected a cron expression with 5 fields",
+    ),
+    (
+        "empty test command",
+        lambda d: set_path(d, ("sources", 0, "environment", "test_cmd"), []),
+        "sources[0].environment.test_cmd: must contain at least one argument",
+    ),
+    (
+        "flake_runs zero",
+        lambda d: set_path(d, ("flake_runs"), 0),
+        "flake_runs: must be >= 1, got 0",
+    ),
+    (
+        "flake_policy",
+        lambda d: set_path(d, ("flake_policy"), "rerun"),
+        "flake_policy: unknown value 'rerun' (expected one of instance, test)",
+    ),
+    (
+        "review mode",
+        lambda d: set_path(d, ("review", "mode"), "llm"),
+        "review.mode: unknown value 'llm' (expected one of human, auto)",
+    ),
+    (
+        "reviewers zero",
+        lambda d: set_path(d, ("review", "reviewers"), 0),
+        "review.reviewers: must be >= 1, got 0",
+    ),
+    (
+        "on_remove policy",
+        lambda d: set_path(d, ("sources", 0, "retention", "on_remove"), "delete"),
+        "sources[0].retention.on_remove: unknown value 'delete' "
+        "(expected one of keep, retire, purge)",
+    ),
+    (
+        "collector_version not a version",
+        lambda d: set_path(d, ("collector_version"), "latest"),
+        "collector_version: expected a version such as 1.0.0",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "mutate", "problem"),
+    VALIDATION_CASES,
+    ids=[case[0] for case in VALIDATION_CASES],
+)
+def test_validation_errors_name_the_offending_path(
+    tmp_path: Path, name: str, mutate: Callable[[dict[str, Any]], None], problem: str
+) -> None:
+    data = document()
+    mutate(data)
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [problem]
+
+
+def test_collector_version_at_or_below_the_running_build_loads(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("collector_version"), "1.2.0")
+
+    config = load_config(
+        write(tmp_path, yaml.safe_dump(data, sort_keys=False)), running_version="1.2.0"
+    )
+
+    assert config.collector_version == "1.2.0"
+    with pytest.raises(ConfigError):
+        load_config(tmp_path / "collector.yaml", running_version="1.1.9")
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d["sources"][0].update(
+            auth={"method": "token", "token_env": "ASSAY_GH_TOKEN", "token": SECRET}
+        ),
+        lambda d: d["sources"][0].update(auth={"method": "token", "token_env": SECRET}),
+        lambda d: d["sources"][0].update(
+            auth={"method": "basic", "username_env": "u", "token_env": "sk-" + SECRET}
+        ),
+        lambda d: d["sources"][0]["issue_tracker"].update(
+            auth={"method": "token", "token": SECRET}
+        ),
+    ],
+    ids=["inline token key", "token in an env name", "api key as env name", "inline tracker token"],
+)
+def test_inline_credentials_are_rejected_and_never_echoed(
+    tmp_path: Path, mutate: Callable[[dict[str, Any]], None]
+) -> None:
+    data = document()
+    mutate(data)
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert len(problems_of(exc)) == 1
+    assert problems_of(exc)[0].startswith("sources[0].")
+    assert SECRET not in str(exc.value)
+    assert SECRET not in repr(exc.value)
+
+
+def test_reference_names_must_be_environment_variable_names(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "auth", "token_env"), "https://user:pw@host/token")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[0].auth.token_env: expected an environment variable name "
+        "(names only: credential values never belong in config)"
+    ]
+
+
+def test_tracker_may_reuse_the_host_credential(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "issue_tracker", "auth"), {"use_source_auth": True})
+
+    source = load(tmp_path, data).sources[0]
+
+    assert source.issue_tracker.auth.use_source_auth is True
+    assert source.issue_tracker.auth.method is None
+
+
+def test_bad_values_are_described_by_type_not_by_content(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "repo"), [SECRET])
+    set_path(data, ("sources", 0, "cutoff_date"), SECRET)
+    set_path(data, ("sources", 0, "tenant"), {"name": SECRET})
+    set_path(data, ("sources", 0, "acl", "read"), 5)
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[0].repo: expected a string",
+        "sources[0].cutoff_date: expected an ISO date such as 2025-01-01",
+        "sources[0].tenant: expected a string",
+        'sources[0].acl.read: expected "*" or a list of tenant names',
+    ]
+
+
+# --- config hash ----------------------------------------------------------------
+
+
+def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
+    data = document()
+
+    digest = config_hash(load(tmp_path, data))
+
+    assert digest.startswith("sha256:")
+    assert len(digest) == len("sha256:") + 64
+    int(digest[len("sha256:") :], 16)
+
+
+def test_hash_is_stable_across_key_order_whitespace_and_comments(tmp_path: Path) -> None:
+    first = yaml.safe_dump(document(), sort_keys=True)
+    second = "# a hand-edited file\n\n" + yaml.safe_dump(
+        reverse_order(document()), sort_keys=False, width=20
+    ).replace("tenant: payments", "tenant: payments   # owning team")
+    assert second != first
+
+    assert config_hash(load_config(write(tmp_path, first))) == config_hash(
+        load_config(write(tmp_path, second))
+    )
+
+
+def test_hash_ignores_an_explicit_default(tmp_path: Path) -> None:
+    explicit = document()
+    explicit["sources"][0]["retention"] = {"on_remove": "keep"}
+    explicit["sources"][0]["watermark_overlap"] = "7d"
+    explicit["sources"][0]["environment"]["test_timeout"] = "15m"
+    explicit["review"] = {"reviewers": 1}
+
+    assert config_hash(load(tmp_path, explicit)) == config_hash(load(tmp_path, document()))
+
+
+Change = tuple[tuple[Any, ...], Any]
+
+
+HASH_CHANGES: list[Change] = [
+    (("catalog",), "file:///elsewhere/catalog"),
+    (("collector_version",), "0.1.1"),
+    (("flake_runs",), 5),
+    (("flake_policy",), "test"),
+    (("review", "required"), False),
+    (("sources", 0, "default_branch"), "develop"),
+    (("sources", 0, "auth", "token_env"), "ASSAY_GH_OTHER_TOKEN"),
+    (("sources", 1, "schedule"), "0 3 * * *"),
+    (("sources", 0, "pull_links", 0), r"\bPAY-(\d+)\b"),
+    (("sources", 0, "environment", "test_cmd", 2), "unittest"),
+    (("sources", 0, "environment", "test_timeout"), "30m"),
+    (("sources", 0, "cutoff_date"), date(2025, 2, 1)),
+    (("sources", 0, "retention", "on_remove"), "retire"),
+    (("sources", 0, "acl", "read"), "everyone"),
+    (("sources", 0, "acl", "read"), "everyone"),
+]
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    HASH_CHANGES,
+    ids=[".".join(map(str, path)) for path, _ in HASH_CHANGES],
+)
+def test_hash_changes_when_a_setting_changes(
+    tmp_path: Path, path: tuple[Any, ...], value: Any
+) -> None:
+    data = document()
+    set_path(data, path, value)
+    before = config_hash(load(tmp_path, document()))
+
+    assert config_hash(load(tmp_path, data)) != before
+
+
+def test_hash_covers_every_source(tmp_path: Path) -> None:
+    data = document()
+    data["sources"].append(public_entry() | {"id": "third"})
+
+    assert config_hash(load(tmp_path, data)) != config_hash(load(tmp_path, document()))
+
+
+def test_effective_source_config_merges_inherited_defaults(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("flake_runs"), 7)
+    config = load(tmp_path, data)
+
+    effective = effective_source_config(config, "docs-site")
+
+    assert effective.source is config.sources[1]
+    assert (effective.flake_runs, effective.flake_policy) == (7, "instance")
+    assert effective.review is config.review
+    assert effective.max_pulls_per_run == 500
+    with pytest.raises(ConfigError) as exc:
+        effective_source_config(config, "nobody")
+    assert problems_of(exc) == ["sources: no source with id 'nobody'"]
+
+
+def test_source_hash_ignores_unrelated_sources_and_the_catalog(tmp_path: Path) -> None:
+    data = document()
+    config = load(tmp_path, data)
+    before = config_hash(effective_source_config(config, "docs-site"))
+
+    edited = document()
+    edited["sources"][0]["default_branch"] = "develop"
+    edited["catalog"] = "file:///somewhere/else"
+    assert config_hash(effective_source_config(load(tmp_path, edited), "docs-site")) == before
+
+    own = document()
+    own["sources"][1]["environment"]["test_timeout"] = "20m"
+    assert config_hash(effective_source_config(load(tmp_path, own), "docs-site")) != before
+
+    inherited = document()
+    inherited["flake_runs"] = 4
+    assert config_hash(effective_source_config(load(tmp_path, inherited), "docs-site")) != before
+
+
+def test_secret_values_do_not_affect_the_hash(tmp_path: Path) -> None:
+    config = load(tmp_path, document())
+
+    resolve_secrets(
+        config, {"ASSAY_GH_TOKEN": SECRET, "ASSAY_JIRA_USER": "u", "ASSAY_JIRA_TOKEN": "t"}
+    )
+
+    assert config_hash(config) == config_hash(load(tmp_path, document()))
+
+
+# --- secrets --------------------------------------------------------------------
+
+
+def test_secrets_resolve_from_the_given_environment_only(tmp_path: Path) -> None:
+    config = load(tmp_path, document())
+    env = RecordingEnv(
+        {
+            "ASSAY_GH_TOKEN": SECRET,
+            "ASSAY_JIRA_USER": "svc-assay",
+            "ASSAY_JIRA_TOKEN": "jira-token-value",
+            "UNRELATED": "never-read",
+        }
+    )
+
+    secrets = resolve_secrets(config, env)
+    tracker_auth = config.sources[0].issue_tracker.auth
+
+    assert secrets.get(config.sources[0].auth.ref("token_env")) == SECRET
+    assert secrets.get(tracker_auth.ref("username_env")) == "svc-assay"
+    assert secrets.get(tracker_auth.ref("token_env")) == "jira-token-value"
+    assert sorted(set(env.read)) == ["ASSAY_GH_TOKEN", "ASSAY_JIRA_TOKEN", "ASSAY_JIRA_USER"]
+    assert (
+        resolve_secret(config.sources[0].auth.ref("token_env"), {"ASSAY_GH_TOKEN": SECRET})
+        == SECRET
+    )
+
+
+def test_unset_variables_are_all_reported_by_name_and_path(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "auth", "token_env"), "MISSING_ONE")
+    set_path(data, ("sources", 0, "issue_tracker", "auth", "token_env"), "MISSING_TWO")
+    config = load(tmp_path, data)
+
+    with pytest.raises(ConfigError) as exc:
+        resolve_secrets(config, {"ASSAY_JIRA_USER": SECRET})
+
+    assert sorted(problems_of(exc)) == [
+        "sources[0].auth.token_env: environment variable 'MISSING_ONE' is not set",
+        "sources[0].issue_tracker.auth.token_env: environment variable 'MISSING_TWO' is not set",
+    ]
+    assert SECRET not in str(exc.value)
+
+
+def test_file_and_vault_references_are_unsupported() -> None:
+    for kind in ("file", "vault"):
+        ref = SecretRef(
+            kind, "secret/data/gh", path="sources[0].auth.token_secret", field="token_secret"
+        )
+
+        with pytest.raises(ConfigError) as exc:
+            resolve_secret(ref, {"secret/data/gh": SECRET})
+
+        assert problems_of(exc) == [
+            f"sources[0].auth.token_secret: secret kind '{kind}' is not supported in the MVP"
+        ]
+        assert SECRET not in str(exc.value)
+
+
+def test_secrets_never_appear_in_repr_or_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ASSAY_GH_TOKEN", SECRET)
+    data = document()
+    set_path(data, ("sources", 0, "issue_tracker", "auth", "token_env"), "NOT_SET_ANYWHERE")
+    config = load(tmp_path, data)
+
+    with pytest.raises(ConfigError) as exc:
+        resolve_secrets(config, os.environ)
+
+    secrets = resolve_secrets(
+        load(tmp_path, document()),
+        {"ASSAY_GH_TOKEN": SECRET, "ASSAY_JIRA_USER": "u", "ASSAY_JIRA_TOKEN": "t"},
+    )
+
+    for text in (
+        repr(config),
+        str(config),
+        repr(secrets),
+        str(secrets),
+        str(exc.value),
+        repr(exc.value),
+    ):
+        assert SECRET not in text
+    stray = SecretRef("env", "ASSAY_GH_TOKEN", path="sources[9].auth.token_env", field="token_env")
+    with pytest.raises(KeyError) as unknown:
+        secrets.get(stray)
+    assert SECRET not in str(unknown.value)
+
+
+def test_an_empty_variable_is_reported_as_unset() -> None:
+    config = parse_config(dict(document()))
+    env = RecordingEnv({"ASSAY_GH_TOKEN": "", "ASSAY_JIRA_USER": "u", "ASSAY_JIRA_TOKEN": "t"})
+
+    with pytest.raises(ConfigError) as exc:
+        resolve_secrets(config, env)
+
+    assert problems_of(exc) == [
+        "sources[0].auth.token_env: environment variable 'ASSAY_GH_TOKEN' is not set"
+    ]
+
+
+# --- adding and removing sources ------------------------------------------------
+
+
+def test_add_source_appends_and_rejects_a_duplicate_id(tmp_path: Path) -> None:
+    config = load(tmp_path, document())
+
+    added = add_source(config, entry(id="ledger", repo="acme/ledger"))
+
+    assert isinstance(added, type(config))
+    assert [source.id for source in added.sources] == ["payments-core", "docs-site", "ledger"]
+    assert [source.id for source in config.sources] == ["payments-core", "docs-site"]
+
+    with pytest.raises(ConfigError) as exc:
+        add_source(added, entry(id="docs-site"))
+    assert problems_of(exc) == [
+        "sources[2].id: duplicate source id 'docs-site' (already defined at sources[1])"
+    ]
+
+
+def test_add_source_reports_every_problem_of_the_new_entry(tmp_path: Path) -> None:
+    config = load(tmp_path, document())
+    bad = entry(
+        id="ledger",
+        visibility=None,
+        environment={"test_cmd": None},
+        auth={"method": "none", "token": SECRET},
+    )
+
+    with pytest.raises(ConfigError) as exc:
+        add_source(config, bad)
+
+    assert sorted(problems_of(exc)) == [
+        "sources[2].auth.token: unexpected key; auth holds credential references "
+        "(method, token_env, ...) and never a value",
+        "sources[2].environment.test_cmd: required",
+        "sources[2].visibility: required",
+    ]
+    assert SECRET not in str(exc.value)
+
+
+def test_remove_source_deletes_by_id_and_reports_the_policy(tmp_path: Path) -> None:
+    config = load(tmp_path, document())
+
+    removed = remove_source(config, "payments-core")
+
+    assert [source.id for source in removed.config.sources] == ["docs-site"]
+    assert removed.policy is RemovePolicy.KEEP
+    assert removed.source_id == "payments-core"
+    assert [source.id for source in config.sources] == ["payments-core", "docs-site"]
+    assert remove_source(config, "docs-site").policy is RemovePolicy.RETIRE
+
+    with pytest.raises(ConfigError) as exc:
+        remove_source(config, "nobody")
+    assert problems_of(exc) == ["sources: no source with id 'nobody'"]
+
+
+def test_remove_source_rewrites_the_file_and_keeps_the_rest_intact(tmp_path: Path) -> None:
+    path = write(tmp_path, SPEC_EXAMPLE)
+
+    removed = remove_source(load_config(path, running_version=RUNNING), "payments-core", path=path)
+
+    text = path.read_text(encoding="utf-8")
+    assert "payments-core" not in text
+    assert "# Repository 2: public self-hosted GitLab repository with GitLab issues." in text
+    assert 'schedule: "17 2 * * 1"                    # weekly' in text
+    assert "collector_version: 1.0.0                      # minimum collector build" in text
+    assert "flake_policy: instance\nreview:" in text
+    assert removed.config == load_config(path, running_version=RUNNING)
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_add_source_appends_to_the_file_and_keeps_the_rest_intact(tmp_path: Path) -> None:
+    path = write(tmp_path, SPEC_EXAMPLE)
+    config = load_config(path, running_version=RUNNING)
+
+    added = add_source(config, entry(id="ledger", repo="acme/ledger"), path=path)
+
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith(SPEC_EXAMPLE)
+    assert "# Repository 1: private GitHub repository" in text
+    assert added == load_config(path, running_version=RUNNING)
+    assert [source.id for source in added.sources] == ["payments-core", "docs-site", "ledger"]
+
+
+def test_add_and_remove_work_when_sources_is_not_the_last_key(tmp_path: Path) -> None:
+    text = SPEC_EXAMPLE + "\n# tuning\nmax_pulls_per_run: 50\n"
+    path = write(tmp_path, text)
+    config = load_config(path, running_version=RUNNING)
+
+    with_id = add_source(config, entry(id="ledger", repo="acme/ledger"), path=path)
+    after = remove_source(with_id, "docs-site", path=path)
+
+    assert [s.id for s in with_id.sources] == ["payments-core", "docs-site", "ledger"]
+    assert [s.id for s in after.config.sources] == ["payments-core", "ledger"]
+    assert after.config.max_pulls_per_run == 50
+    assert load_config(path, running_version=RUNNING) == after.config
+    assert "max_pulls_per_run: 50" in path.read_text(encoding="utf-8")
+
+
+def test_edits_refuse_to_leave_a_file_that_would_not_load(tmp_path: Path) -> None:
+    path = write(
+        tmp_path,
+        "schema_version: 1\ncollector_version: 0.1.0\ncatalog: file:///tmp/c\nsources: []\n",
+    )
+    original = path.read_bytes()
+    config = load_config(path)
+
+    with pytest.raises(ConfigError) as invalid:
+        add_source(config, entry(id="ledger", repo="acme/ledger", tenant=None), path=path)
+    with pytest.raises(ConfigError) as uneditable:
+        add_source(config, entry(id="ledger", repo="acme/ledger"), path=path)
+
+    assert problems_of(invalid) == ["sources[0].tenant: required"]
+    assert problems_of(uneditable) == [
+        "collector.yaml: sources is not a block-style list, so the file cannot be edited "
+        "while preserving its formatting"
+    ]
+    assert path.read_bytes() == original
+
+
+def test_parse_config_takes_an_already_loaded_mapping() -> None:
+    assert parse_config(dict(document())) == parse_config(dict(reverse_order(document())))
+    with pytest.raises(ConfigError) as exc:
+        parse_config(["not", "a", "mapping"])
+    assert problems_of(exc) == ["expected a mapping at the root"]
