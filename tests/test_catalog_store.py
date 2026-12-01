@@ -478,6 +478,14 @@ def hold_write_lock(root: Path, *, mode: str = "IMMEDIATE") -> sqlite3.Connectio
     return other
 
 
+def release_later(other: sqlite3.Connection, seconds: float) -> threading.Timer:
+    """End the other connection's transaction after ``seconds``, from another thread."""
+    # check_same_thread is off for this connection, so the timer thread may close it.
+    timer = threading.Timer(seconds, lambda: (other.rollback(), other.close()))
+    timer.start()
+    return timer
+
+
 @pytest.mark.usefixtures("short_busy_timeout")
 def test_a_held_database_is_reported_as_busy_not_as_unwritable(tmp_path: Path) -> None:
     record = make_record("github:acme/payments-core:1", "payments-core")
@@ -567,6 +575,54 @@ def test_a_corrupt_database_file_is_a_catalog_error(tmp_path: Path) -> None:
     assert failure.code == "catalog_corrupt"  # type: ignore[attr-defined]
     assert str(tmp_path) in str(failure)
     assert not isinstance(failure, sqlite3.Error)
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_acquire_lease_waits_while_the_database_is_held(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        timer = release_later(hold_write_lock(tmp_path), 1.0)
+        started = time.monotonic()
+        status = attempt(
+            lambda: catalog.acquire_lease("run-1", ttl=TTL, wait=timedelta(seconds=10))
+        )
+        waited = time.monotonic() - started
+        timer.join()
+
+    assert status is LeaseStatus.ACQUIRED
+    assert 0.5 < waited < 5
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_acquire_lease_gives_up_at_its_deadline_with_unavailable(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        other = hold_write_lock(tmp_path)
+        try:
+            started = time.monotonic()
+            status = attempt(
+                lambda: catalog.acquire_lease("run-1", ttl=TTL, wait=timedelta(seconds=1))
+            )
+            waited = time.monotonic() - started
+        finally:
+            other.rollback()
+            other.close()
+
+    assert status is LeaseStatus.UNAVAILABLE
+    assert 0.8 < waited < 4
+
+
+def test_acquire_lease_without_a_wait_does_not_sit_out_the_busy_timeout(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        other = hold_write_lock(tmp_path)
+        try:
+            started = time.monotonic()
+            status = attempt(lambda: catalog.acquire_lease("run-1", ttl=TTL, wait=timedelta(0)))
+            waited = time.monotonic() - started
+        finally:
+            other.rollback()
+            other.close()
+
+    assert status is LeaseStatus.UNAVAILABLE
+    assert waited < 2  # the busy timeout is five seconds
 
 
 def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> None:
