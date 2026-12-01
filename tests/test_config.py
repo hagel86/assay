@@ -1130,6 +1130,30 @@ def test_edits_write_through_a_symlink_instead_of_replacing_it(tmp_path: Path) -
     assert "id: ledger" in target.read_text(encoding="utf-8")
 
 
+def test_edits_keep_the_line_endings_of_a_crlf_file(tmp_path: Path) -> None:
+    crlf = SPEC_EXAMPLE.replace("\n", "\r\n")
+    path = tmp_path / "collector.yaml"
+    path.write_bytes(crlf.encode("utf-8"))
+
+    added = add_source(
+        load_config(path, running_version=RUNNING),
+        entry(id="ledger", repo="acme/ledger"),
+        path=path,
+    )
+
+    after_add = path.read_bytes()
+
+    assert after_add.startswith(crlf.encode("utf-8"))  # every byte that was there still is
+    assert "id: ledger\r\n" in after_add.decode("utf-8")
+    assert load_config(path, running_version=RUNNING) == added
+    removed = remove_source(added, "docs-site", path=path)
+
+    after_remove = path.read_bytes()
+    assert b"docs-site" not in after_remove
+    assert b"\n" not in after_remove.replace(b"\r\n", b"")  # no line ending became a bare LF
+    assert load_config(path, running_version=RUNNING) == removed.config
+
+
 def test_add_and_remove_work_when_sources_is_not_the_last_key(tmp_path: Path) -> None:
     text = SPEC_EXAMPLE + "\n# tuning\nmax_pulls_per_run: 50\n"
     path = write(tmp_path, text)
