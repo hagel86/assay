@@ -294,11 +294,21 @@ def test_task_id_is_matched_whole_in_ascii_with_a_lowercase_provider(
         build(task_id=task_id)
 
 
+@pytest.mark.parametrize(
+    "task_id",
+    [
+        "github:acme/payments-core:0",
+        "github:acme/payments-core:00",
+        "github:acme/payments-core:01",  # leading zeros are not a pull number
+    ],
+)
 @pytest.mark.parametrize(("build", "where"), TASK_ID_HOLDERS)
-def test_task_id_rejects_pull_number_zero(build: Callable[..., Any], where: str) -> None:
+def test_task_id_rejects_pull_number_zero(
+    build: Callable[..., Any], where: str, task_id: str
+) -> None:
     # Intended spec change: a pull number is a positive integer, so 0 is not a pull.
     with pytest.raises(ValueError, match=f"^{re.escape(where)} "):
-        build(task_id="github:acme/payments-core:0")
+        build(task_id=task_id)
 
 
 @pytest.mark.parametrize(("build", "where"), TASK_ID_HOLDERS)
