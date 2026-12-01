@@ -407,6 +407,19 @@ VALIDATION_CASES: list[Case] = [
         "sources[0].auth.method: method 'none' is not allowed for a private repository",
     ),
     (
+        "auth null on private",
+        lambda d: set_path(d, ("sources", 0, "auth"), None),
+        "sources[0].auth: required for a private repository",
+    ),
+    (
+        "auth null on held_out",
+        lambda d: (
+            set_path(d, ("sources", 0, "visibility"), "held_out"),
+            set_path(d, ("sources", 0, "auth"), None),
+        ),
+        "sources[0].auth: required for a held_out repository",
+    ),
+    (
         "environment neither",
         lambda d: set_path(d, ("sources", 0, "environment", "dockerfile"), None),
         "sources[0].environment: exactly one of dockerfile, image is required",
