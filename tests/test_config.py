@@ -318,7 +318,7 @@ def test_empty_file_and_non_mapping_root_are_errors(tmp_path: Path) -> None:
 
     assert problems_of(empty) == ["collector.yaml: expected a mapping at the root"]
     assert problems_of(listing) == ["collector.yaml: expected a mapping at the root"]
-    assert problems_of(absent) == ["collector.yaml: file not found"]
+    assert problems_of(absent) == ["missing.yaml: file not found"]
     assert re.fullmatch(r"collector\.yaml:2: invalid YAML \(.*\)", problems_of(syntax)[0])
 
 
@@ -360,8 +360,8 @@ def test_a_broken_value_does_not_hide_errors_in_its_siblings(tmp_path: Path) -> 
     data = document()
     set_path(data, ("sources", 0, "issue_tracker", "type"), "jiraa")
     set_path(data, ("sources", 0, "environment", "test_cmd"), "pytest")
-    set_path(data, ("flake_runs"), 0)
-    set_path(data, ("typo"), True)
+    set_path(data, ("flake_runs",), 0)
+    set_path(data, ("typo",), True)
 
     with pytest.raises(ConfigError) as exc:
         load(tmp_path, data)
@@ -427,7 +427,7 @@ VALIDATION_CASES: list[Case] = [
     ),
     (
         "collector_version above build",
-        lambda d: set_path(d, ("collector_version"), "99.0.0"),
+        lambda d: set_path(d, ("collector_version",), "99.0.0"),
         "collector_version: this config requires collector 99.0.0, "
         "which is newer than the running build",
     ),
@@ -444,17 +444,17 @@ VALIDATION_CASES: list[Case] = [
     ),
     (
         "unsupported schema version",
-        lambda d: set_path(d, ("schema_version"), 2),
+        lambda d: set_path(d, ("schema_version",), 2),
         "schema_version: unsupported value 2 (this collector reads schema version 1)",
     ),
     (
         "postgres catalog",
-        lambda d: set_path(d, ("catalog"), "postgres://db/assay"),
+        lambda d: set_path(d, ("catalog",), "postgres://db/assay"),
         "catalog: 'postgres' catalogs are not supported in the MVP (expected a file:// URI)",
     ),
     (
         "relative catalog",
-        lambda d: set_path(d, ("catalog"), "file://catalog"),
+        lambda d: set_path(d, ("catalog",), "file://catalog"),
         "catalog: expected a file:// URI with an absolute path",
     ),
     (
@@ -544,12 +544,12 @@ VALIDATION_CASES: list[Case] = [
     ),
     (
         "flake_runs zero",
-        lambda d: set_path(d, ("flake_runs"), 0),
+        lambda d: set_path(d, ("flake_runs",), 0),
         "flake_runs: must be >= 1, got 0",
     ),
     (
         "flake_policy",
-        lambda d: set_path(d, ("flake_policy"), "rerun"),
+        lambda d: set_path(d, ("flake_policy",), "rerun"),
         "flake_policy: unknown value 'rerun' (expected one of instance, test)",
     ),
     (
@@ -570,7 +570,7 @@ VALIDATION_CASES: list[Case] = [
     ),
     (
         "collector_version not a version",
-        lambda d: set_path(d, ("collector_version"), "latest"),
+        lambda d: set_path(d, ("collector_version",), "latest"),
         "collector_version: expected a version such as 1.0.0",
     ),
 ]
@@ -595,7 +595,7 @@ def test_validation_errors_name_the_offending_path(
 
 def test_collector_version_at_or_below_the_running_build_loads(tmp_path: Path) -> None:
     data = document()
-    set_path(data, ("collector_version"), "1.2.0")
+    set_path(data, ("collector_version",), "1.2.0")
 
     config = load_config(
         write(tmp_path, yaml.safe_dump(data, sort_keys=False)), running_version="1.2.0"
@@ -758,7 +758,7 @@ def test_hash_covers_every_source(tmp_path: Path) -> None:
 
 def test_effective_source_config_merges_inherited_defaults(tmp_path: Path) -> None:
     data = document()
-    set_path(data, ("flake_runs"), 7)
+    set_path(data, ("flake_runs",), 7)
     config = load(tmp_path, data)
 
     effective = effective_source_config(config, "docs-site")
