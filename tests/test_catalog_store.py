@@ -32,6 +32,7 @@ from assay.catalog.store import (
     FileCatalog,
     InvalidTransition,
     LeaseStatus,
+    Stamp,
 )
 
 PATCH = b"diff --git a/tests/test_refund.py b/tests/test_refund.py\n+def test_retry_twice(): ...\n"
@@ -294,6 +295,69 @@ def test_set_status_refuses_a_malformed_config_hash_and_changes_nothing(tmp_path
         stored = catalog.get_record(task_id)
         assert stored is not None
         assert stored.admission_status is AdmissionStatus.CANDIDATE
+
+
+def test_set_watermark_records_the_writers_build_and_config_per_source(tmp_path: Path) -> None:
+    other = {"collector_version": "2.0.0+sha.0a1b2c3", "config_hash": sha256(b"other config")}
+    mark = Watermark(last_merged_at=COLLECTED, last_pull_number=7)
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", mark, **WRITER)
+        catalog.set_watermark("billing", mark, **other)
+
+        assert catalog.get_watermark_stamp("checkout") is None
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+        assert catalog.get_watermark_stamp("billing") == Stamp(**other)
+        assert catalog.get_watermark("payments-core") == mark
+
+
+def test_a_later_watermark_write_replaces_the_stamp(tmp_path: Path) -> None:
+    newer = {"collector_version": "1.9.1+sha.9e8d7c6", "config_hash": sha256(b"newer config")}
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
+        catalog.set_watermark("payments-core", Watermark(None, 2), **newer)
+
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**newer)
+        assert catalog.get_watermark("payments-core") == Watermark(None, 2)
+
+
+def test_set_watermark_refuses_a_malformed_config_hash_and_changes_nothing(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
+
+        with pytest.raises(ValueError, match="config_hash"):
+            catalog.set_watermark(
+                "payments-core", Watermark(None, 2), collector_version="1.9.0", config_hash="x"
+            )
+
+        assert catalog.get_watermark("payments-core") == Watermark(None, 1)
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+
+def test_a_catalog_written_before_stamps_opens_with_its_watermarks_and_no_stamp(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "blobs").mkdir()
+    old = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None)
+    first_migration = migrations._migrations()[0][1]
+    for statement in first_migration.split(";"):
+        if statement.strip():
+            old.execute(statement)
+    old.execute("PRAGMA user_version = 1")
+    old.execute(
+        "INSERT INTO watermarks (source_id, watermark_json) VALUES (?, ?)",
+        ("payments-core", '{"last_merged_at": null, "last_pull_number": 5}'),
+    )
+    old.close()
+
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_watermark("payments-core") == Watermark(None, 5)
+        assert catalog.get_watermark_stamp("payments-core") is None
+        catalog.set_watermark("payments-core", Watermark(None, 6), **WRITER)
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+    check = sqlite3.connect(tmp_path / "catalog.sqlite")
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+    check.close()
 
 
 def test_task_ids_for_source_lists_admitted_rejected_and_retired_ids_sorted(
