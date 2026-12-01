@@ -9,9 +9,11 @@ Assay is a harness-agnostic evaluation harness for coding agents. It runs the sa
 - **Statistics:** paired per-task differences, clustered bootstrap CIs, and a minimum detectable effect printed on every report.
 - **Replay:** normalized trajectories mapped to OpenTelemetry GenAI spans, with per-run session replays reviewers can scrub through.
 
+The **task collector** ([docs/COLLECTOR.md](docs/COLLECTOR.md)) periodically mines fresh tasks from any configured git host, with the issue tracker as a separate adapter (Jira, GitHub Issues, GitLab, Linear, or none). Repositories are added or removed in config, with no code changes.
+
 ## Status
 
-Spec only. See [docs/SPEC.md](docs/SPEC.md). Every external claim in it is cited by claim ID and was independently re-fetched and verified; the verification appendix lists what was corrected.
+Spec only. See [docs/SPEC.md](docs/SPEC.md) for the eval harness and [docs/COLLECTOR.md](docs/COLLECTOR.md) for the task collector. Every external claim is cited by claim ID and was independently re-fetched and verified; each document's verification appendix lists what was corrected.
 
 ## Phases
 
