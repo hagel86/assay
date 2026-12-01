@@ -310,7 +310,8 @@ def _date(value: Any, path: str, r: _Collector) -> date | None:
 
 
 def _schema_version(value: Any, path: str, r: _Collector) -> int | None:
-    if value != SCHEMA_VERSION:
+    # type() rather than ==: True == 1 and 1.0 == 1, and neither names the schema version.
+    if type(value) is not int or value != SCHEMA_VERSION:
         r.add(
             path,
             f"unsupported value {value} (this collector reads schema version {SCHEMA_VERSION})",
