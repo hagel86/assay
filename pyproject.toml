@@ -32,6 +32,10 @@ extend-exclude = ["docs"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.per-file-ignores]
+# SPEC 3.1 spells its enums `class X(str, Enum)`; keep the spec's form.
+"src/assay/types.py" = ["UP042"]
+
 [tool.mypy]
 strict = true
 python_version = "3.11"
@@ -39,6 +43,9 @@ files = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests are functions. Collecting classes would make pytest try to import spec types
+# such as `TestAccess` as test cases.
+python_classes = ""
 markers = [
     "integration: needs docker or network; opt-in",
 ]
