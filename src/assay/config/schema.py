@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from assay import __version__
 from assay.config.duration import parse_duration
-from assay.config.errors import ConfigError
+from assay.config.errors import ConfigError as ConfigError  # re-exported: the config's error type
 from assay.config.secrets import SecretRef
 
 PROVIDERS = ("github", "gitlab", "bitbucket_cloud", "bitbucket_dc", "git_http")
@@ -199,14 +199,16 @@ class _Field:
 
 def _mapping(
     value: Any, path: str, r: _Collector, message: str = "expected a mapping"
-) -> dict | None:
+) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         r.add(path, message)
         return None
     return value
 
 
-def _fields(data: dict, path: str, r: _Collector, spec: Sequence[_Field]) -> dict[str, Any]:
+def _fields(
+    data: dict[str, Any], path: str, r: _Collector, spec: Sequence[_Field]
+) -> dict[str, Any]:
     """Parse the known keys of one mapping in the order they are declared."""
     values: dict[str, Any] = {}
     for field in spec:
@@ -465,7 +467,13 @@ def _auth(value: Any, path: str, r: _Collector, *, tracker: bool) -> AuthConfig 
         key: _reference(key, data[key], _at(path, key), r, path) if key in data else None
         for key in _METHOD_FIELDS[method]
     }
-    return AuthConfig(method=method, **refs)
+    return AuthConfig(
+        method=method,
+        token_env=refs.get("token_env"),
+        token_file=refs.get("token_file"),
+        token_secret=refs.get("token_secret"),
+        username_env=refs.get("username_env"),
+    )
 
 
 def _reference(key: str, item: Any, path: str, r: _Collector, block: str) -> SecretRef | None:
@@ -591,7 +599,7 @@ def _readers(values: dict[str, Any], path: str, r: _Collector) -> None:
         r.add(_at(path, "acl.read"), 'expected "*" or a list of tenant names')
 
 
-def _source_rules(data: dict, values: dict[str, Any], path: str, r: _Collector) -> None:
+def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _Collector) -> None:
     """Rules that relate fields of one source to each other."""
     environment = values["environment"]
     if environment is not None and (environment.dockerfile is None) == (environment.image is None):

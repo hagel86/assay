@@ -45,12 +45,12 @@ def load_config(path: Path | str, running_version: str = __version__) -> Collect
     except ReaderError as exc:
         # The reader stops on a character YAML cannot hold; there is no mark to point at yet.
         raise ConfigError([f"{name}: invalid YAML ({exc.reason})"]) from None
-    except yaml.YAMLError as exc:
+    except yaml.MarkedYAMLError as exc:
         raise ConfigError([f"{_where(name, exc)}: invalid YAML ({exc.problem})"]) from None
     return build_config(data, running_version=running_version, origin=name)
 
 
-def _where(name: str, exc: yaml.YAMLError) -> str:
+def _where(name: str, exc: yaml.MarkedYAMLError) -> str:
     """``file:line`` when the parser knows where the document broke, else just the file name."""
     mark = getattr(exc, "problem_mark", None)
     return f"{name}:{mark.line + 1}" if mark is not None else name
