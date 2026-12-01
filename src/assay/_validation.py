@@ -50,7 +50,7 @@ def require_sha256(value: str, where: str) -> None:
 def require_task_id(value: str, where: str) -> None:
     """Require a ``{provider}:{owner}/{repo}:{pull_number}`` task id, the catalog's primary key."""
     if not isinstance(value, str) or not _TASK_ID.fullmatch(value):
-        fail(where, "be a '{{provider}}:{{owner}}/{{repo}}:{{pull_number}}' task id", value)
+        fail(where, "be a '{provider}:{owner}/{repo}:{pull_number}' task id", value)
 
 
 def require_enum(value: object, enum_type: type[Enum], where: str) -> None:
