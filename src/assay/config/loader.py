@@ -111,5 +111,7 @@ def _plain(value: Any) -> Any:
     if isinstance(value, tuple):
         return [_plain(item) for item in value]
     if is_dataclass(value):
-        return {field.name: _plain(getattr(value, field.name)) for field in fields(value)}
+        # A field that does not take part in equality is a label (SecretRef.path), not a value.
+        compared = [field.name for field in fields(value) if field.compare]
+        return {name: _plain(getattr(value, name)) for name in compared}
     raise TypeError(f"cannot hash a {type(value).__name__}")

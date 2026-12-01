@@ -923,7 +923,10 @@ def test_secrets_never_appear_in_repr_or_errors(
         repr(exc.value),
     ):
         assert SECRET not in text
-    stray = SecretRef("env", "ASSAY_GH_TOKEN", path="sources[9].auth.token_env", field="token_env")
+    # A reference nobody resolved; where it claims to sit no longer tells references apart.
+    stray = SecretRef(
+        "env", "NOT_SET_ANYWHERE", path="sources[9].auth.token_env", field="token_env"
+    )
     with pytest.raises(KeyError) as unknown:
         secrets.get(stray)
     assert SECRET not in str(unknown.value)

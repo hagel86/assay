@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from assay.config.errors import ConfigError
 
@@ -13,13 +13,14 @@ class SecretRef:
     """A pointer to a credential.
 
     ``path`` is the config path of the ``auth`` block and ``field`` the key inside it, so
-    an error can name where the reference came from.
+    an error can name where the reference came from. They are a label only: two references
+    to the same secret are equal wherever they sit in the config.
     """
 
     kind: str  # env | file | vault
     name: str  # env var name, file path or secret-store path
-    path: str = ""
-    field: str = ""
+    path: str = field(default="", compare=False)
+    field: str = field(default="", compare=False)
 
     @property
     def where(self) -> str:
@@ -92,10 +93,14 @@ def _references(config: object) -> Iterator[SecretRef]:
 
     if not isinstance(config, CollectorConfig):
         return
-    for source in config.sources:
-        for auth in (source.auth, source.issue_tracker.auth if source.issue_tracker else None):
+    for index, source in enumerate(config.sources):
+        # Named by where the reference sits now, not by the path it was parsed at.
+        blocks = [(f"sources[{index}].auth", source.auth)]
+        if source.issue_tracker:
+            blocks.append((f"sources[{index}].issue_tracker.auth", source.issue_tracker.auth))
+        for path, auth in blocks:
             if isinstance(auth, AuthConfig):
                 for field in ("username_env", "token_env", "token_file", "token_secret"):
                     ref = auth.ref(field)
                     if ref is not None:
-                        yield ref
+                        yield replace(ref, path=path)
