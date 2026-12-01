@@ -259,13 +259,25 @@ class FileCatalog:
     ) -> LeaseStatus:
         """Hold the lease as ``holder`` for ``ttl``, waiting up to ``wait`` for it."""
         deadline = time.monotonic() + wait.total_seconds()
-        while True:
-            if self._take_lease(holder, ttl):
-                return LeaseStatus.ACQUIRED
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return LeaseStatus.UNAVAILABLE
-            time.sleep(min(_LEASE_POLL_SECONDS, remaining))
+        try:
+            while True:
+                # A held database waits no longer than this call may, not the full busy timeout.
+                remaining = max(deadline - time.monotonic(), 0.0)
+                self._set_busy_timeout(min(remaining, _BUSY_TIMEOUT_SECONDS))
+                try:
+                    if self._take_lease(holder, ttl):
+                        return LeaseStatus.ACQUIRED
+                except CatalogBusy:
+                    pass
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return LeaseStatus.UNAVAILABLE
+                time.sleep(min(_LEASE_POLL_SECONDS, remaining))
+        finally:
+            self._set_busy_timeout(_BUSY_TIMEOUT_SECONDS)
+
+    def _set_busy_timeout(self, seconds: float) -> None:
+        self._conn.execute(f"PRAGMA busy_timeout = {round(seconds * 1000)}")
 
     def _take_lease(self, holder: str, ttl: timedelta) -> bool:
         """Take or renew the lease if it is free, expired or already ours."""
