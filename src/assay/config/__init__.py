@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from pathlib import Path
-from typing import Any
-
+from assay.config.edit import RemovedSource as RemovedSource  # re-exported for type hints
+from assay.config.edit import add_source, remove_source
 from assay.config.loader import (
     EffectiveSourceConfig,
     config_hash,
@@ -32,11 +30,3 @@ __all__ = [
     "resolve_secret",
     "resolve_secrets",
 ]
-
-
-def add_source(config: CollectorConfig, entry: Mapping[str, Any], path: Path | None = None) -> Any:
-    return config
-
-
-def remove_source(config: CollectorConfig, source_id: str, path: Path | None = None) -> Any:
-    return config
