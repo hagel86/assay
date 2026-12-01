@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +11,6 @@ import yaml
 
 from assay.config.errors import ConfigError
 from assay.config.schema import (
-    AuthConfig,
     CollectorConfig,
     RemovePolicy,
     SourceConfig,
@@ -20,7 +19,6 @@ from assay.config.schema import (
     _source,
     build_config,
 )
-from assay.config.secrets import SecretRef
 
 _UNEDITABLE = (
     "sources is not a block-style list, so the file cannot be edited while preserving its "
@@ -65,9 +63,7 @@ def remove_source(
     if index is None:
         raise ConfigError([f"sources: no source with id {source_id!r}"])
     source = config.sources[index]
-    kept = tuple(
-        _moved(s, n if n < index else n - 1) for n, s in enumerate(config.sources) if n != index
-    )
+    kept = tuple(s for s in config.sources if s.id != source_id)
     removed = RemovedSource(replace(config, sources=kept), source_id, source.retention.on_remove)
     if path is not None:
         _rewrite(path, removed.config, drop=source_id)
@@ -89,30 +85,6 @@ def _checked_source(entry: dict[str, Any], at: str, config: CollectorConfig) -> 
         raise ConfigError(r.items)
     assert source is not None  # an entry with problems raised above
     return source
-
-
-def _moved(source: SourceConfig, index: int) -> SourceConfig:
-    """The same source, now at ``sources[index]``: its secret references name that path."""
-    where = f"sources[{index}]"
-    return replace(
-        source,
-        auth=_repath(source.auth, f"{where}.auth"),
-        issue_tracker=replace(
-            source.issue_tracker,
-            auth=_repath(source.issue_tracker.auth, f"{where}.issue_tracker.auth"),
-        ),
-    )
-
-
-def _repath(auth: AuthConfig | None, path: str) -> AuthConfig | None:
-    if auth is None:
-        return None
-    refs = {
-        field.name: replace(ref, path=path)
-        for field in fields(auth)
-        if isinstance(ref := getattr(auth, field.name), SecretRef)
-    }
-    return replace(auth, **refs)
 
 
 # --- editing the text -------------------------------------------------------------
