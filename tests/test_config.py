@@ -307,6 +307,22 @@ def test_unparseable_duration_is_an_error_naming_the_key(tmp_path: Path, text: s
     ]
 
 
+def test_an_invalid_duration_never_echoes_a_pasted_credential(tmp_path: Path) -> None:
+    pasted = "ghp_" + SECRET
+    data = document()
+    set_path(data, ("sources", 0, "environment", "test_timeout"), pasted)
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[0].environment.test_timeout: invalid duration str "
+        "(expected a whole number of s, m, h, d or w, such as '15m' or '7d')"
+    ]
+    assert pasted not in str(exc.value)
+    assert pasted not in repr(exc.value)
+
+
 def test_empty_file_and_non_mapping_root_are_errors(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as empty:
         load_config(write(tmp_path, "# nothing here\n"))
