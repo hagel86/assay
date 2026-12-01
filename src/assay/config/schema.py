@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from assay import __version__
 from assay.config.duration import parse_duration
+from assay.config.errors import ConfigError
 from assay.config.secrets import SecretRef
 
 PROVIDERS = ("github", "gitlab", "bitbucket_cloud", "bitbucket_dc", "git_http")
@@ -28,14 +29,6 @@ FLAKE_POLICIES = ("instance", "test")
 REVIEW_MODES = ("human", "auto")
 
 SCHEMA_VERSION = 1
-
-
-class ConfigError(Exception):
-    """Every problem found in a config; ``problems`` holds one path-led message each."""
-
-    def __init__(self, problems: Sequence[str]) -> None:
-        self.problems = tuple(problems)
-        super().__init__("invalid config:\n" + "\n".join(f"  - {p}" for p in self.problems))
 
 
 class RemovePolicy(StrEnum):

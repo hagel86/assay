@@ -8,7 +8,8 @@ from typing import Any
 
 from assay.config.loader import load_config, parse_config
 from assay.config.schema import CollectorConfig, ConfigError, RemovePolicy
-from assay.config.secrets import SecretRef
+from assay.config.secrets import ResolvedSecrets as ResolvedSecrets
+from assay.config.secrets import SecretRef, resolve_secret, resolve_secrets
 
 __all__ = [
     "CollectorConfig",
@@ -32,14 +33,6 @@ def config_hash(config: CollectorConfig) -> str:
 
 def effective_source_config(config: CollectorConfig, source_id: str) -> Any:
     return None
-
-
-def resolve_secrets(config: CollectorConfig, env: Mapping[str, str]) -> Any:
-    return None
-
-
-def resolve_secret(ref: SecretRef, env: Mapping[str, str]) -> str:
-    return ""
 
 
 def add_source(config: CollectorConfig, entry: Mapping[str, Any], path: Path | None = None) -> Any:
