@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
+from assay._validation import require_sha256
 from assay.catalog import migrations
 from assay.catalog.blobs import BlobStore
 from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
@@ -241,15 +242,23 @@ class FileCatalog:
 
     def get_watermark_stamp(self, source_id: str) -> Stamp | None:
         """The collector build and config that last wrote this source's watermark."""
-        return None
+        with self._translated():
+            row = self._conn.execute(
+                "SELECT collector_version, config_hash FROM watermarks WHERE source_id = ?",
+                (source_id,),
+            ).fetchone()
+        # A watermark written before stamps existed has none.
+        return None if row is None or row[0] is None else Stamp(*row)
 
     def set_watermark(
         self, source_id: str, watermark: Watermark, *, collector_version: str, config_hash: str
     ) -> None:
+        require_sha256(config_hash, "config_hash")
         with self._transaction() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO watermarks (source_id, watermark_json) VALUES (?, ?)",
-                (source_id, json.dumps(to_json_dict(watermark))),
+                "INSERT OR REPLACE INTO watermarks"
+                " (source_id, watermark_json, collector_version, config_hash) VALUES (?, ?, ?, ?)",
+                (source_id, json.dumps(to_json_dict(watermark)), collector_version, config_hash),
             )
 
     def task_ids_for_source(self, source_id: str) -> tuple[str, ...]:
