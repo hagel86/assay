@@ -1068,6 +1068,35 @@ def test_file_and_vault_references_are_unsupported() -> None:
         assert SECRET not in str(exc.value)
 
 
+def test_resolve_secret_reads_only_the_env_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The process environment holds the very variable, but the caller passed an env without it.
+    monkeypatch.setenv("ASSAY_GH_TOKEN", SECRET)
+    ref = SecretRef("env", "ASSAY_GH_TOKEN", path="sources[0].auth", field="token_env")
+
+    with pytest.raises(ConfigError) as exc:
+        resolve_secret(ref, {})
+    assert problems_of(exc) == [
+        "sources[0].auth.token_env: environment variable 'ASSAY_GH_TOKEN' is not set"
+    ]
+    assert SECRET not in str(exc.value)
+
+    assert resolve_secret(ref, {"ASSAY_GH_TOKEN": "from-the-given-env"}) == "from-the-given-env"
+
+
+def test_resolve_secrets_does_not_fall_back_to_the_process_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("ASSAY_GH_TOKEN", "ASSAY_JIRA_USER", "ASSAY_JIRA_TOKEN"):
+        monkeypatch.setenv(name, SECRET)
+    config = load(tmp_path, document())
+
+    with pytest.raises(ConfigError) as exc:
+        resolve_secrets(config, {})
+
+    assert len(problems_of(exc)) == 3
+    assert SECRET not in str(exc.value)
+
+
 def test_secrets_never_appear_in_repr_or_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
