@@ -19,7 +19,7 @@ _SHA256_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 # ``{provider}:{owner}/{repo}:{pull_number}`` (COLLECTOR 5.9); owner/repo may nest, as GitLab
 # subgroups do: ``gitlab:platform/group/docs-site:12``.
-_TASK_ID = re.compile(r"[a-z][a-z0-9_]*:[^\s:/]+(?:/[^\s:/]+)+:[0-9]+")
+_TASK_ID = re.compile(r"[a-z][a-z0-9_]*:[^\s:/]+(?:/[^\s:/]+)+:[1-9][0-9]*")
 
 
 def fail(where: str, requirement: str, value: object) -> NoReturn:
