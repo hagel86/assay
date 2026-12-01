@@ -311,10 +311,24 @@ def test_task_id_rejects_pull_number_zero(
         build(task_id=task_id)
 
 
+@pytest.mark.parametrize(
+    "task_id",
+    [
+        "github:Acme/Payments-Core:12",
+        "github:Acme/payments-core:12",  # only the owner
+        "github:acme/Payments-Core:12",  # only the repo
+        "github:acme/group/Payments-Core:12",  # a nested segment
+    ],
+)
 @pytest.mark.parametrize(("build", "where"), TASK_ID_HOLDERS)
-def test_task_id_accepts_mixed_case_owner_and_repo(build: Callable[..., Any], where: str) -> None:
-    task_id = "github:Acme/Payments-Core:12"
-    assert build(task_id=task_id).task_id == task_id
+def test_task_id_rejects_mixed_case_owner_and_repo(
+    build: Callable[..., Any], where: str, task_id: str
+) -> None:
+    # GitHub treats owner and repo as case-insensitive. Rejecting mixed case is
+    # the smaller change: the stored id is exactly what was accepted, so
+    # equality and serde round-trips stay consistent without rewriting the field.
+    with pytest.raises(ValueError, match=f"^{re.escape(where)} "):
+        build(task_id=task_id)
 
 
 # --- variant_of (SPEC 6.1) -----------------------------------------------------------
@@ -332,6 +346,7 @@ def test_task_id_accepts_mixed_case_owner_and_repo(build: Callable[..., Any], wh
         "github:acme/payments-core",  # no pull number
         "github:acme/payments-core:x",  # the pull number is not an integer
         "github:acme/payments-core:0",  # a pull number is a positive integer
+        "github:Acme/Payments-Core:12",  # owner and repo are lowercase
         "github:payments-core:4821",  # no owner/repo separator
         "acme/payments-core:4821",  # no provider
         "github:4821",  # no owner/repo
