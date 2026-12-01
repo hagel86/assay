@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import stat
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -136,7 +139,24 @@ def _rewrite(
         ) from None
     if loaded != after:
         raise ConfigError([f"{name}: the edit would change settings other than the sources"])
-    path.write_text(edited, encoding="utf-8")
+    _replace_file(path, edited)
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Write ``text`` to a temporary file beside ``path`` and swap it in.
+
+    os.replace is atomic, so the file is either the old text or the new one, never a
+    half-written mix; the temporary file keeps the file's mode and is removed on failure.
+    """
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with open(handle, "w", encoding="utf-8") as out:
+            out.write(text)
+        os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
 
 
 def _list_items(text: str) -> list[yaml.Node] | None:
