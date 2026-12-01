@@ -13,10 +13,23 @@ The **task collector** ([docs/COLLECTOR.md](docs/COLLECTOR.md)) periodically min
 
 ## Status
 
-Spec only. See [docs/SPEC.md](docs/SPEC.md) for the eval harness and [docs/COLLECTOR.md](docs/COLLECTOR.md) for the task collector. Every external claim is cited by claim ID and was independently re-fetched and verified; each document's verification appendix lists what was corrected.
+The specs are [docs/SPEC.md](docs/SPEC.md) for the eval harness and [docs/COLLECTOR.md](docs/COLLECTOR.md) for the task collector. Every external claim is cited by claim ID and was independently re-fetched and verified; each document's verification appendix lists what was corrected.
 
 ## Phases
 
 1. **MVP:** the collector plus about 60 admitted tasks from one or two configured repos, 2 harnesses, and a scorecard. Detects correctness gaps of about 15 points in the best case (see the power table in the spec).
 2. **v2:** 150 tasks across more repos, 3+ harnesses, human baseline, framing and cheat checks, UX rubric.
 3. **v3:** 400+ tasks with continuous intake, release-triggered reports and drift alerts.
+
+## Development
+
+The project uses [uv](https://docs.astral.sh/uv/) for dependency management. Python 3.11+ is required.
+
+```bash
+uv sync --all-groups   # create .venv and install the dev dependencies
+uv run pytest          # run the test suite (integration tests are opt-in)
+uv run ruff check .    # lint
+uv run ruff format .   # format
+```
+
+Run the CLI locally with `uv run assay --version`.
