@@ -1104,6 +1104,22 @@ def test_edits_replace_the_file_instead_of_rewriting_it_in_place(tmp_path: Path)
     assert [item.name for item in tmp_path.iterdir()] == ["collector.yaml"]
 
 
+def test_edits_write_through_a_symlink_instead_of_replacing_it(tmp_path: Path) -> None:
+    target = tmp_path / "real-collector.yaml"
+    target.write_text(SPEC_EXAMPLE, encoding="utf-8")
+    path = tmp_path / "collector.yaml"
+    path.symlink_to(target.name)
+
+    add_source(
+        load_config(path, running_version=RUNNING),
+        entry(id="ledger", repo="acme/ledger"),
+        path=path,
+    )
+
+    assert path.is_symlink()
+    assert "id: ledger" in target.read_text(encoding="utf-8")
+
+
 def test_add_and_remove_work_when_sources_is_not_the_last_key(tmp_path: Path) -> None:
     text = SPEC_EXAMPLE + "\n# tuning\nmax_pulls_per_run: 50\n"
     path = write(tmp_path, text)
