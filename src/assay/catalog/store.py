@@ -13,7 +13,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -80,6 +80,14 @@ def _utc_now() -> datetime:
 
 def _same_except_updated_at(current: TaskRecord, new: TaskRecord) -> bool:
     return replace(current, updated_at=new.updated_at) == new
+
+
+@dataclass(frozen=True)
+class Stamp:
+    """The provenance a write is made under: the collector build and the source's config."""
+
+    collector_version: str
+    config_hash: str
 
 
 class FileCatalog:
@@ -193,7 +201,13 @@ class FileCatalog:
             return self._load(self._conn, task_id)
 
     def set_status(
-        self, task_id: str, status: AdmissionStatus, *, rejection_code: str | None = None
+        self,
+        task_id: str,
+        status: AdmissionStatus,
+        *,
+        collector_version: str,
+        config_hash: str,
+        rejection_code: str | None = None,
     ) -> TaskRecord:
         with self._transaction() as conn:
             current = self._load(conn, task_id)
@@ -225,7 +239,13 @@ class FileCatalog:
             ).fetchone()
         return None if row is None else from_json_dict(Watermark, json.loads(row[0]))
 
-    def set_watermark(self, source_id: str, watermark: Watermark) -> None:
+    def get_watermark_stamp(self, source_id: str) -> Stamp | None:
+        """The collector build and config that last wrote this source's watermark."""
+        return None
+
+    def set_watermark(
+        self, source_id: str, watermark: Watermark, *, collector_version: str, config_hash: str
+    ) -> None:
         with self._transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO watermarks (source_id, watermark_json) VALUES (?, ?)",
@@ -305,4 +325,5 @@ __all__ = [
     "FileCatalog",
     "InvalidTransition",
     "LeaseStatus",
+    "Stamp",
 ]

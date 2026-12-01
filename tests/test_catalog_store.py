@@ -35,6 +35,10 @@ from assay.catalog.store import (
 )
 
 PATCH = b"diff --git a/tests/test_refund.py b/tests/test_refund.py\n+def test_retry_twice(): ...\n"
+WRITER = {
+    "collector_version": "1.9.0+sha.7d3f2aa",
+    "config_hash": "sha256:" + hashlib.sha256(b"writer config").hexdigest(),
+}
 HOUR = timedelta(hours=1)
 TTL = timedelta(minutes=5)
 
@@ -182,7 +186,7 @@ def test_allowed_status_transition_is_stored_and_persists(
     with FileCatalog(tmp_path) as catalog:
         catalog.upsert_record(make_record(task_id, "payments-core", status=start))
 
-        moved = catalog.set_status(task_id, target, rejection_code=rejection_code)
+        moved = catalog.set_status(task_id, target, rejection_code=rejection_code, **WRITER)
 
         assert moved is not None
         assert moved.admission_status is target
@@ -209,7 +213,7 @@ def test_forbidden_status_transition_names_both_statuses_and_changes_nothing(
         catalog.upsert_record(make_record(task_id, "payments-core", status=current))
 
         with pytest.raises(InvalidTransition) as info:
-            catalog.set_status(task_id, requested)
+            catalog.set_status(task_id, requested, **WRITER)
 
         assert current.value in str(info.value)
         assert requested.value in str(info.value)
@@ -233,7 +237,7 @@ def test_upsert_cannot_bypass_the_status_guard(tmp_path: Path) -> None:
 
 def test_set_status_of_an_unknown_task_is_a_catalog_error(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog, pytest.raises(CatalogError) as info:
-        catalog.set_status("github:acme/payments-core:9999", AdmissionStatus.ADMITTED)
+        catalog.set_status("github:acme/payments-core:9999", AdmissionStatus.ADMITTED, **WRITER)
 
     assert not isinstance(info.value, InvalidTransition)
 
@@ -242,8 +246,8 @@ def test_watermarks_are_kept_per_source_and_persist(tmp_path: Path) -> None:
     payments = Watermark(last_merged_at=COLLECTED, last_pull_number=4821)
     billing = Watermark(last_merged_at=None, last_pull_number=0)
     with FileCatalog(tmp_path) as catalog:
-        catalog.set_watermark("payments-core", payments)
-        catalog.set_watermark("billing", billing)
+        catalog.set_watermark("payments-core", payments, **WRITER)
+        catalog.set_watermark("billing", billing, **WRITER)
 
         assert catalog.get_watermark("payments-core") == payments
         assert catalog.get_watermark("billing") == billing
@@ -493,7 +497,9 @@ def test_a_held_database_is_reported_as_busy_not_as_unwritable(tmp_path: Path) -
         other = hold_write_lock(tmp_path)
         try:
             written = attempt(lambda: catalog.upsert_record(record))
-            marked = attempt(lambda: catalog.set_watermark("payments-core", record.watermark))
+            marked = attempt(
+                lambda: catalog.set_watermark("payments-core", record.watermark, **WRITER)
+            )
             opened = attempt(lambda: FileCatalog(tmp_path).close())
         finally:
             other.rollback()
