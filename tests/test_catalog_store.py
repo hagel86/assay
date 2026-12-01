@@ -258,6 +258,44 @@ def test_watermarks_are_kept_per_source_and_persist(tmp_path: Path) -> None:
         assert catalog.get_watermark("checkout") is None
 
 
+def test_set_status_stamps_the_record_with_the_writers_build_and_config(tmp_path: Path) -> None:
+    task_id = "github:acme/payments-core:4821"
+    first = make_record(task_id, "payments-core", status=AdmissionStatus.CANDIDATE)
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(first)
+
+        moved = catalog.set_status(task_id, AdmissionStatus.PENDING_REVIEW, **WRITER)
+
+        assert moved.collector_version == WRITER["collector_version"]
+        assert moved.config_hash == WRITER["config_hash"]
+    with FileCatalog(tmp_path) as catalog:
+        stored = catalog.get_record(task_id)
+        assert stored is not None
+        assert (stored.collector_version, stored.config_hash) == tuple(WRITER.values())
+        assert stored.collector_version != first.collector_version
+        assert stored.config_hash != first.config_hash
+
+
+def test_set_status_refuses_a_malformed_config_hash_and_changes_nothing(tmp_path: Path) -> None:
+    task_id = "github:acme/payments-core:4821"
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(
+            make_record(task_id, "payments-core", status=AdmissionStatus.CANDIDATE)
+        )
+
+        with pytest.raises(ValueError, match="config_hash"):
+            catalog.set_status(
+                task_id,
+                AdmissionStatus.PENDING_REVIEW,
+                collector_version="1.9.0",
+                config_hash="not-a-hash",
+            )
+
+        stored = catalog.get_record(task_id)
+        assert stored is not None
+        assert stored.admission_status is AdmissionStatus.CANDIDATE
+
+
 def test_task_ids_for_source_lists_admitted_rejected_and_retired_ids_sorted(
     tmp_path: Path,
 ) -> None:
