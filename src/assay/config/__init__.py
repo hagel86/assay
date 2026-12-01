@@ -1,18 +1,14 @@
-"""Collector configuration: schema, loader, hash and secret resolution (COLLECTOR 9).
-
-Stub: the public names exist with no behavior yet, so the acceptance tests fail on
-their assertions rather than on import.
-"""
+"""Collector configuration: schema, loader, hash and secret resolution (COLLECTOR 9)."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from assay import __version__
+from assay.config.loader import load_config, parse_config
+from assay.config.schema import CollectorConfig, ConfigError, RemovePolicy
+from assay.config.secrets import SecretRef
 
 __all__ = [
     "CollectorConfig",
@@ -30,42 +26,7 @@ __all__ = [
 ]
 
 
-class ConfigError(Exception):
-    """Every problem found in a config, each led by a dotted path."""
-
-    def __init__(self, problems: list[str]) -> None:
-        self.problems = tuple(problems)
-        super().__init__("\n".join(problems))
-
-
-class RemovePolicy(StrEnum):
-    KEEP = "keep"
-    RETIRE = "retire"
-    PURGE = "purge"
-
-
-@dataclass(frozen=True)
-class SecretRef:
-    kind: str
-    name: str
-    path: str = ""
-    field: str = ""
-
-
-@dataclass(frozen=True)
-class CollectorConfig:
-    sources: tuple[Any, ...] = ()
-
-
-def parse_config(data: Any) -> CollectorConfig:
-    return CollectorConfig()
-
-
-def load_config(path: Path, running_version: str = __version__) -> CollectorConfig:
-    return CollectorConfig()
-
-
-def config_hash(config: Any) -> str:
+def config_hash(config: CollectorConfig) -> str:
     return ""
 
 

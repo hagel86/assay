@@ -1,0 +1,727 @@
+"""The collector config document: frozen dataclasses, and validation that reports every problem.
+
+Each problem is led by the dotted path of the offending key (``sources[0].auth.method``).
+A config holds credential *references* only; messages describe bad values by their type,
+never by their content.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from enum import StrEnum
+from typing import Any, TypeAlias
+from urllib.parse import urlsplit
+
+from assay import __version__
+from assay.config.duration import parse_duration
+from assay.config.secrets import SecretRef
+
+PROVIDERS = ("github", "gitlab", "bitbucket_cloud", "bitbucket_dc", "git_http")
+VISIBILITIES = ("private", "public", "held_out")
+_CLOSED_VISIBILITIES = ("private", "held_out")  # these must name a credential
+TRACKER_TYPES = ("jira", "github_issues", "gitlab_issues", "linear", "none")
+AUTH_METHODS = ("none", "token", "basic", "app")
+FLAKE_POLICIES = ("instance", "test")
+REVIEW_MODES = ("human", "auto")
+
+SCHEMA_VERSION = 1
+
+
+class ConfigError(Exception):
+    """Every problem found in a config; ``problems`` holds one path-led message each."""
+
+    def __init__(self, problems: Sequence[str]) -> None:
+        self.problems = tuple(problems)
+        super().__init__("invalid config:\n" + "\n".join(f"  - {p}" for p in self.problems))
+
+
+class RemovePolicy(StrEnum):
+    KEEP = "keep"
+    RETIRE = "retire"
+    PURGE = "purge"
+
+
+# --- the document ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AuthConfig:
+    """Credential references for one host or tracker. Values are resolved at run time."""
+
+    method: str | None  # None only when an issue tracker reuses the host credential
+    use_source_auth: bool = False
+    token_env: SecretRef | None = None
+    token_file: SecretRef | None = None
+    token_secret: SecretRef | None = None
+    username_env: SecretRef | None = None
+
+    def ref(self, field: str) -> SecretRef | None:
+        """The reference stored in ``field``, or None for any other field name."""
+        return getattr(self, field) if field in _REFERENCE_KINDS else None
+
+
+@dataclass(frozen=True)
+class IssueTrackerConfig:
+    type: str
+    host: str = ""
+    auth: AuthConfig | None = None
+    project_keys: tuple[str, ...] = ()
+    link_patterns: tuple[str, ...] = ()
+    include_hints: bool = True
+
+
+@dataclass(frozen=True)
+class Resources:
+    cpu: str | None = None
+    memory: str | None = None
+
+
+@dataclass(frozen=True)
+class EnvironmentConfig:
+    dockerfile: str | None = None
+    image: str | None = None
+    test_cmd: tuple[str, ...] = ()
+    log_parser: str = ""
+    resources: Resources = Resources()
+    test_timeout: timedelta = timedelta(minutes=15)
+    test_parallelism: int = 1
+
+
+@dataclass(frozen=True)
+class PathFilters:
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SourceRetention:
+    on_remove: RemovePolicy = RemovePolicy.KEEP
+
+
+@dataclass(frozen=True)
+class SourceConfig:
+    id: str
+    provider: str
+    repo: str
+    visibility: str
+    tenant: str
+    default_branch: str
+    issue_tracker: IssueTrackerConfig
+    environment: EnvironmentConfig
+    host: str = ""
+    data_classification: str = ""
+    merge_targets: tuple[str, ...] = ()
+    auth: AuthConfig | None = None
+    paths: PathFilters = PathFilters()
+    test_paths: tuple[str, ...] = ()
+    pull_links: tuple[str, ...] = ()
+    cutoff_date: date | None = None
+    watermark_overlap: timedelta = timedelta(days=7)
+    schedule: str | None = None
+    acl_read: tuple[str, ...] = ()  # tenants allowed to read the records, or ("*",)
+    clone_url: str | None = None
+    raw_file_url: str | None = None
+    commit_link_patterns: tuple[str, ...] = ()
+    retention: SourceRetention = SourceRetention()
+
+
+@dataclass(frozen=True)
+class Concurrency:
+    sources: int = 4
+    candidates_per_source: int = 8
+
+
+@dataclass(frozen=True)
+class ReviewConfig:
+    required: bool = True
+    mode: str = "human"
+    reviewers: int = 1
+
+
+@dataclass(frozen=True)
+class RetentionConfig:
+    rejected_candidates: timedelta = timedelta(days=180)
+    clone_cache: timedelta = timedelta(days=14)
+
+
+@dataclass(frozen=True)
+class RetryConfig:
+    max_attempts: int = 6
+
+
+@dataclass(frozen=True)
+class RateLimitConfig:
+    reserve: int = 100
+    max_wait: timedelta = timedelta(minutes=30)
+
+
+@dataclass(frozen=True)
+class CollectorConfig:
+    schema_version: int
+    collector_version: str
+    catalog: str
+    concurrency: Concurrency
+    flake_runs: int
+    flake_policy: str
+    review: ReviewConfig
+    retention: RetentionConfig
+    max_pulls_per_run: int
+    retry: RetryConfig
+    rate_limit: RateLimitConfig
+    sources: tuple[SourceConfig, ...]
+
+
+# --- validation ------------------------------------------------------------------
+
+_Parse: TypeAlias = Callable[[Any, str, "_Collector"], Any]
+
+
+@dataclass
+class _Collector:
+    """Every problem in the document, in the order it was met, so none hides a sibling."""
+
+    items: list[str]
+
+    def add(self, path: str, message: str) -> None:
+        self.items.append(f"{path}: {message}")
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+
+def _at(path: str, key: object) -> str:
+    return f"{path}.{key}" if path else str(key)
+
+
+@dataclass(frozen=True)
+class _Field:
+    name: str
+    parse: _Parse
+    default: Any = None
+    required: bool = False
+
+
+def _mapping(
+    value: Any, path: str, r: _Collector, message: str = "expected a mapping"
+) -> dict | None:
+    if not isinstance(value, dict):
+        r.add(path, message)
+        return None
+    return value
+
+
+def _fields(data: dict, path: str, r: _Collector, spec: Sequence[_Field]) -> dict[str, Any]:
+    """Parse the known keys of one mapping in the order they are declared."""
+    values: dict[str, Any] = {}
+    for field in spec:
+        value = data.get(field.name)
+        if value is None:
+            if field.required:
+                r.add(_at(path, field.name), "required")
+            values[field.name] = field.default
+        else:
+            values[field.name] = field.parse(value, _at(path, field.name), r)
+    known = {field.name for field in spec}
+    for key in data:
+        if key not in known:
+            r.add(_at(path, key), "unknown key")
+    return values
+
+
+def _string(value: Any, path: str, r: _Collector) -> str | None:
+    if not isinstance(value, str):
+        r.add(path, "expected a string")
+        return None
+    return value
+
+
+def _boolean(value: Any, path: str, r: _Collector) -> bool | None:
+    if not isinstance(value, bool):
+        r.add(path, "expected a boolean")
+        return None
+    return value
+
+
+def _integer(minimum: int) -> _Parse:
+    def parse(value: Any, path: str, r: _Collector) -> int | None:
+        if type(value) is not int:
+            r.add(path, "expected a whole number")
+            return None
+        if value < minimum:
+            r.add(path, f"must be >= {minimum}, got {value}")
+            return None
+        return value
+
+    return parse
+
+
+def _one_of(options: Sequence[str]) -> _Parse:
+    def parse(value: Any, path: str, r: _Collector) -> str | None:
+        if not isinstance(value, str):
+            r.add(path, "expected a string")
+        elif value not in options:
+            names = ", ".join(options)
+            r.add(path, f"unknown value {_shown(value)} (expected one of {names})")
+        else:
+            return value
+        return None
+
+    return parse
+
+
+def _string_list(value: Any, path: str, r: _Collector) -> tuple[str, ...] | None:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        r.add(path, "expected a list of strings")
+        return None
+    return tuple(value)
+
+
+def _regex_list(value: Any, path: str, r: _Collector) -> tuple[str, ...] | None:
+    items = _string_list(value, path, r)
+    if items is not None:
+        for index, pattern in enumerate(items):
+            try:
+                re.compile(pattern)
+            except re.error:
+                r.add(f"{path}[{index}]", "invalid regular expression")
+    return items
+
+
+def _duration(value: Any, path: str, r: _Collector) -> timedelta | None:
+    if not isinstance(value, str):
+        r.add(path, "expected a duration such as '15m' or '7d'")
+        return None
+    try:
+        return parse_duration(value)
+    except ValueError as exc:
+        r.add(path, str(exc))
+        return None
+
+
+def _date(value: Any, path: str, r: _Collector) -> date | None:
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    r.add(path, "expected an ISO date such as 2025-01-01")
+    return None
+
+
+def _schema_version(value: Any, path: str, r: _Collector) -> int | None:
+    if value != SCHEMA_VERSION:
+        r.add(
+            path,
+            f"unsupported value {value} (this collector reads schema version {SCHEMA_VERSION})",
+        )
+        return None
+    return SCHEMA_VERSION
+
+
+def _version(value: Any, path: str, r: _Collector) -> str | None:
+    text = _string(value, path, r)
+    if text is not None and _VERSION.fullmatch(text) is None:
+        r.add(path, "expected a version such as 1.0.0")
+        return None
+    return text
+
+
+def _catalog(value: Any, path: str, r: _Collector) -> str | None:
+    if not isinstance(value, str):
+        r.add(path, "expected a file:// URI with an absolute path")
+        return None
+    scheme = urlsplit(value).scheme.lower()
+    if scheme not in ("", "file"):
+        r.add(path, f"'{scheme}' catalogs are not supported in the MVP (expected a file:// URI)")
+        return None
+    if not value.startswith("file://") or not urlsplit(value).path.startswith("/"):
+        r.add(path, "expected a file:// URI with an absolute path")
+        return None
+    return value
+
+
+def _cron(value: Any, path: str, r: _Collector) -> str | None:
+    text = _string(value, path, r)
+    if text is not None and len(text.split()) != 5:
+        r.add(path, "expected a cron expression with 5 fields")
+        return None
+    return text
+
+
+def _block(cls: type, spec: Sequence[_Field]) -> _Parse:
+    def parse(value: Any, path: str, r: _Collector) -> Any:
+        data = _mapping(value, path, r)
+        return None if data is None else cls(**_fields(data, path, r, spec))
+
+    return parse
+
+
+# --- credentials -----------------------------------------------------------------
+
+_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Well-known credential prefixes: a value starting with one is a secret, not a name.
+_TOKEN_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-", "xox")
+
+
+def _looks_like_credential(text: str) -> bool:
+    """True for text that is more plausibly a pasted credential than a reference name."""
+    mixed_case = (
+        any(c.islower() for c in text)
+        and any(c.isupper() for c in text)
+        and any(c.isdigit() for c in text)
+    )
+    return text.lower().startswith(_TOKEN_PREFIXES) or (len(text) >= 20 and mixed_case)
+
+
+def _shown(value: str) -> str:
+    """Quote a value for a message, unless it looks like a credential."""
+    return repr(value) if not _looks_like_credential(value) else "str"
+
+
+# Reference key -> the kind of secret it names.
+_REFERENCE_KINDS = {
+    "token_env": "env",
+    "username_env": "env",
+    "token_file": "file",
+    "token_secret": "vault",
+}
+# The reference fields of each method, as the spec lists them.
+_METHOD_FIELDS = {
+    "none": (),
+    "token": ("token_env", "token_file", "token_secret"),
+    "basic": ("username_env", "token_env"),
+    "app": ("app_id_env", "installation_id", "private_key_secret"),
+}
+_KNOWN_KEYS = {"method", "use_source_auth"} | {
+    key for keys in _METHOD_FIELDS.values() for key in keys
+}
+_UNEXPECTED_KEY = (
+    "unexpected key; auth holds credential references (method, token_env, ...) and never a value"
+)
+_NOT_ENV = (
+    "secret kind '{}' is not supported in the MVP "
+    "(reference an environment variable with token_env)"
+)
+_NOT_AN_ENV_NAME = (
+    "expected an environment variable name (names only: credential values never belong in config)"
+)
+
+
+def _auth(value: Any, path: str, r: _Collector, *, tracker: bool) -> AuthConfig | None:
+    """Parse one ``auth`` block; ``tracker`` selects the rules of ``issue_tracker.auth``."""
+    data = _mapping(value, path, r)
+    if data is None:
+        return None
+
+    if not tracker and "use_source_auth" in data:
+        r.add(_at(path, "use_source_auth"), "only issue_tracker.auth may reuse the host credential")
+        return None
+    reuse = data.get("use_source_auth")
+    if "use_source_auth" in data and not isinstance(reuse, bool):
+        r.add(_at(path, "use_source_auth"), "expected a boolean")
+        return None
+    if tracker and reuse is True:
+        if len(data) > 1:
+            r.add(path, "use_source_auth cannot be combined with method")
+            return None
+        return AuthConfig(method=None, use_source_auth=True)
+
+    if data.get("method") is None:
+        r.add(_at(path, "method"), "required")
+        return None
+    method = _one_of(AUTH_METHODS)(data["method"], _at(path, "method"), r)
+    if method is None:
+        return None
+    if method == "app":
+        r.add(_at(path, "method"), "method 'app' is not supported in the MVP")
+        return None
+
+    before = len(r)
+    for key in data:
+        if key in ("method", "use_source_auth"):
+            continue
+        if key not in _KNOWN_KEYS:
+            r.add(_at(path, key), _UNEXPECTED_KEY)
+        elif key not in _METHOD_FIELDS[method]:
+            r.add(_at(path, key), f"not a reference field of method {method!r}")
+    if len(r) > before:
+        return None  # the combination rule would only repeat what the keys already said
+
+    if method == "token":
+        present = [key for key in _METHOD_FIELDS["token"] if key in data]
+        if len(present) != 1:
+            where = _at(path, present[-1]) if present else path
+            r.add(where, "method 'token' takes exactly one of token_env, token_file, token_secret")
+            return None
+    elif method == "basic" and not {"username_env", "token_env"} <= data.keys():
+        r.add(path, "method 'basic' requires username_env and token_env")
+        return None
+
+    refs = {
+        key: _reference(key, data[key], _at(path, key), r, path) if key in data else None
+        for key in _METHOD_FIELDS[method]
+    }
+    return AuthConfig(method=method, **refs)
+
+
+def _reference(key: str, item: Any, path: str, r: _Collector, block: str) -> SecretRef | None:
+    kind = _REFERENCE_KINDS[key]
+    if not isinstance(item, str):
+        r.add(path, "expected a string")
+    elif kind != "env":
+        r.add(path, _NOT_ENV.format(kind))
+    elif not _ENV_NAME.fullmatch(item) or _looks_like_credential(item):
+        r.add(path, _NOT_AN_ENV_NAME)
+    else:
+        return SecretRef(kind, item, path=block, field=key)
+    return None
+
+
+# --- sources ---------------------------------------------------------------------
+
+
+def _raw(value: Any, path: str, r: _Collector) -> Any:
+    """Pass a value through; _readers checks it together with its sibling."""
+    return value
+
+
+def _host_auth(value: Any, path: str, r: _Collector) -> AuthConfig | None:
+    return _auth(value, path, r, tracker=False)
+
+
+def _tracker_auth(value: Any, path: str, r: _Collector) -> AuthConfig | None:
+    return _auth(value, path, r, tracker=True)
+
+
+def _policy(value: Any, path: str, r: _Collector) -> RemovePolicy | None:
+    name = _one_of(("keep", "retire", "purge"))(value, path, r)
+    return None if name is None else RemovePolicy(name)
+
+
+_RESOURCES_SPEC = (
+    _Field("cpu", _string),
+    _Field("memory", _string),
+)
+_ENVIRONMENT_SPEC = (
+    _Field("dockerfile", _string),
+    _Field("image", _string),
+    _Field("test_cmd", _string_list, required=True),
+    _Field("log_parser", _string),
+    _Field("resources", _block(Resources, _RESOURCES_SPEC), Resources()),
+    _Field("test_timeout", _duration, timedelta(minutes=15)),
+    _Field("test_parallelism", _integer(1), 1),
+)
+_TRACKER_SPEC = (
+    _Field("type", _one_of(TRACKER_TYPES), required=True),
+    _Field("host", _string),
+    _Field("auth", _tracker_auth),
+    _Field("project_keys", _string_list, ()),
+    _Field("link_patterns", _regex_list, ()),
+    _Field("include_hints", _boolean, True),
+)
+_PATHS_SPEC = (
+    _Field("include", _string_list, ()),
+    _Field("exclude", _string_list, ()),
+)
+_SOURCE_RETENTION_SPEC = (_Field("on_remove", _policy, RemovePolicy.KEEP),)
+
+
+def _environment(value: Any, path: str, r: _Collector) -> EnvironmentConfig | None:
+    data = _mapping(value, path, r)
+    if data is None:
+        return None
+    values = _fields(data, path, r, _ENVIRONMENT_SPEC)
+    if values["test_cmd"] == ():  # None means the list itself was malformed
+        r.add(_at(path, "test_cmd"), "must contain at least one argument")
+    return EnvironmentConfig(**values)
+
+
+_SOURCE_SPEC = (
+    _Field("id", _string, required=True),
+    _Field("provider", _one_of(PROVIDERS), required=True),
+    _Field("host", _string),
+    _Field("repo", _string, required=True),
+    _Field("visibility", _one_of(VISIBILITIES), required=True),
+    _Field("data_classification", _string),
+    _Field("default_branch", _string, required=True),
+    _Field("merge_targets", _string_list, ()),
+    _Field("auth", _host_auth),
+    _Field("paths", _block(PathFilters, _PATHS_SPEC), PathFilters()),
+    _Field("test_paths", _string_list, ()),
+    _Field("pull_links", _regex_list, ()),
+    _Field("issue_tracker", _block(IssueTrackerConfig, _TRACKER_SPEC), required=True),
+    _Field("environment", _environment, required=True),
+    _Field("cutoff_date", _date),
+    _Field("watermark_overlap", _duration, timedelta(days=7)),
+    _Field("schedule", _cron),
+    _Field("clone_url", _string),
+    _Field("raw_file_url", _string),
+    _Field("commit_link_patterns", _string_list, ()),
+    _Field("retention", _block(SourceRetention, _SOURCE_RETENTION_SPEC), SourceRetention()),
+    _Field("tenant", _raw, required=True),  # checked with acl.read, see _readers
+    _Field("acl", _raw),
+)
+
+
+def _readers(values: dict[str, Any], path: str, r: _Collector) -> None:
+    """Check ``tenant`` and ``acl.read``: a tenant name, and "*" or a list of tenant names."""
+    tenant = values["tenant"]
+    if tenant is not None and not isinstance(tenant, str):
+        r.add(_at(path, "tenant"), "expected a string")
+    acl = values.pop("acl")
+    values["acl_read"] = ()
+    if acl is None:
+        return
+    if not isinstance(acl, dict):
+        r.add(_at(path, "acl"), "expected a mapping")
+        return
+    for key in acl:
+        if key != "read":
+            r.add(_at(path, f"acl.{key}"), "unknown key")
+    read = acl.get("read", ())
+    if read == "*":
+        values["acl_read"] = ("*",)
+    elif isinstance(read, list) and all(isinstance(item, str) for item in read):
+        values["acl_read"] = tuple(read)
+    else:
+        r.add(_at(path, "acl.read"), 'expected "*" or a list of tenant names')
+
+
+def _source_rules(data: dict, values: dict[str, Any], path: str, r: _Collector) -> None:
+    """Rules that relate fields of one source to each other."""
+    environment = values["environment"]
+    if environment is not None and (environment.dockerfile is None) == (environment.image is None):
+        r.add(_at(path, "environment"), "exactly one of dockerfile, image is required")
+
+    # An auth block that was rejected left ``auth`` as None; it is not reported again here.
+    auth, visibility = values["auth"], values["visibility"]
+    restricted = visibility in _CLOSED_VISIBILITIES
+    if restricted and "auth" not in data:
+        r.add(_at(path, "auth"), f"required for a {visibility} repository")
+    if restricted and auth is not None and auth.method == "none":
+        r.add(
+            _at(path, "auth.method"),
+            f"method 'none' is not allowed for a {visibility} repository",
+        )
+
+    tracker_auth = None if values["issue_tracker"] is None else values["issue_tracker"].auth
+    names_credential = "auth" in data and auth is not None and auth.method != "none"
+    if tracker_auth is not None and tracker_auth.use_source_auth and not names_credential:
+        r.add(
+            _at(path, "issue_tracker.auth.use_source_auth"),
+            "the host source names no credential to reuse",
+        )
+
+
+def _source(value: Any, path: str, r: _Collector) -> SourceConfig | None:
+    data = _mapping(value, path, r)
+    if data is None:
+        return None
+    values = _fields(data, path, r, _SOURCE_SPEC)
+    _readers(values, path, r)
+    _source_rules(data, values, path, r)
+    return SourceConfig(**values)
+
+
+def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
+    if not isinstance(value, list):
+        r.add(path, "expected a list")
+        return ()
+    sources: list[SourceConfig] = []
+    first_seen: dict[str, str] = {}
+    for index, item in enumerate(value):
+        at = f"{path}[{index}]"
+        source = _source(item, at, r)
+        if source is None:
+            continue
+        if source.id in first_seen:
+            r.add(
+                _at(at, "id"),
+                f"duplicate source id {source.id!r} (already defined at {first_seen[source.id]})",
+            )
+        else:
+            first_seen[source.id] = at
+        sources.append(source)
+    return tuple(sources)
+
+
+# --- the document ----------------------------------------------------------------
+
+_CONCURRENCY_SPEC = (
+    _Field("sources", _integer(1), 4),
+    _Field("candidates_per_source", _integer(1), 8),
+)
+_REVIEW_SPEC = (
+    _Field("required", _boolean, True),
+    _Field("mode", _one_of(REVIEW_MODES), "human"),
+    _Field("reviewers", _integer(1), 1),
+)
+_RETENTION_SPEC = (
+    _Field("rejected_candidates", _duration, timedelta(days=180)),
+    _Field("clone_cache", _duration, timedelta(days=14)),
+)
+_RETRY_SPEC = (_Field("max_attempts", _integer(1), 6),)
+_RATE_LIMIT_SPEC = (
+    _Field("reserve", _integer(0), 100),
+    _Field("max_wait", _duration, timedelta(minutes=30)),
+)
+_DOCUMENT_SPEC = (
+    _Field("schema_version", _schema_version, required=True),
+    _Field("collector_version", _version, required=True),
+    _Field("catalog", _catalog, required=True),
+    _Field("concurrency", _block(Concurrency, _CONCURRENCY_SPEC), Concurrency()),
+    _Field("flake_runs", _integer(1), 3),
+    _Field("flake_policy", _one_of(FLAKE_POLICIES), "instance"),
+    _Field("review", _block(ReviewConfig, _REVIEW_SPEC), ReviewConfig()),
+    _Field("retention", _block(RetentionConfig, _RETENTION_SPEC), RetentionConfig()),
+    _Field("max_pulls_per_run", _integer(1), 500),
+    _Field("retry", _block(RetryConfig, _RETRY_SPEC), RetryConfig()),
+    _Field("rate_limit", _block(RateLimitConfig, _RATE_LIMIT_SPEC), RateLimitConfig()),
+    _Field("sources", _sources, required=True),
+)
+
+
+def _version_tuple(text: str | None) -> tuple[int, ...] | None:
+    match = (
+        None if text is None else _VERSION.match(text)
+    )  # a prefix: a build may carry a pre-release suffix
+    return tuple(int(part) for part in match.group().split(".")) if match else None
+
+
+def _comparable(version: tuple[int, ...], other: tuple[int, ...]) -> tuple[int, ...]:
+    return version + (0,) * (len(other) - len(version))
+
+
+def build_config(
+    data: Any, running_version: str = __version__, origin: str = ""
+) -> CollectorConfig:
+    """Validate an already loaded document; raise ConfigError listing every problem."""
+    r = _Collector([])
+    if not isinstance(data, dict):
+        raise ConfigError(
+            [
+                f"{origin}: expected a mapping at the root"
+                if origin
+                else "expected a mapping at the root"
+            ]
+        )
+    values = _fields(data, "", r, _DOCUMENT_SPEC)
+
+    required_text = values["collector_version"]
+    required = _version_tuple(required_text)
+    running = _version_tuple(running_version)
+    if required and running and _comparable(required, running) > _comparable(running, required):
+        r.add(
+            "collector_version",
+            f"this config requires collector {required_text}, "
+            "which is newer than the running build",
+        )
+    if r.items:
+        raise ConfigError(r.items)
+    return CollectorConfig(**values)
