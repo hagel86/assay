@@ -915,7 +915,7 @@ def test_add_source_appends_and_rejects_a_duplicate_id(tmp_path: Path) -> None:
     assert [source.id for source in config.sources] == ["payments-core", "docs-site"]
 
     with pytest.raises(ConfigError) as exc:
-        add_source(added, entry(id="docs-site"))
+        add_source(config, entry(id="docs-site"))
     assert problems_of(exc) == [
         "sources[2].id: duplicate source id 'docs-site' (already defined at sources[1])"
     ]
@@ -923,12 +923,9 @@ def test_add_source_appends_and_rejects_a_duplicate_id(tmp_path: Path) -> None:
 
 def test_add_source_reports_every_problem_of_the_new_entry(tmp_path: Path) -> None:
     config = load(tmp_path, document())
-    bad = entry(
-        id="ledger",
-        visibility=None,
-        environment={"test_cmd": None},
-        auth={"method": "none", "token": SECRET},
-    )
+    bad = entry(id="ledger", visibility=None)
+    bad["auth"] = {"method": "none", "token": SECRET}
+    del bad["environment"]["test_cmd"]
 
     with pytest.raises(ConfigError) as exc:
         add_source(config, bad)
@@ -943,7 +940,9 @@ def test_add_source_reports_every_problem_of_the_new_entry(tmp_path: Path) -> No
 
 
 def test_remove_source_deletes_by_id_and_reports_the_policy(tmp_path: Path) -> None:
-    config = load(tmp_path, document())
+    data = document()
+    data["sources"][1]["retention"] = {"on_remove": "retire"}
+    config = load(tmp_path, data)
 
     removed = remove_source(config, "payments-core")
 
