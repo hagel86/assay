@@ -147,7 +147,10 @@ def _replace_file(path: Path, text: str) -> None:
 
     os.replace is atomic, so the file is either the old text or the new one, never a
     half-written mix; the temporary file keeps the file's mode and is removed on failure.
+    A symlink is followed, as writing in place would have: the file it points to is
+    replaced and the link stays.
     """
+    path = Path(os.path.realpath(path))
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with open(handle, "w", encoding="utf-8") as out:
