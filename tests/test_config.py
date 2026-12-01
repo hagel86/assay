@@ -1171,6 +1171,54 @@ def test_remove_source_takes_the_comment_that_introduces_the_entry(tmp_path: Pat
     assert "# Repository 1: private GitHub repository, tracked in Jira Cloud." in text
 
 
+def _add_ledger(config: CollectorConfig, path: Path) -> object:
+    return add_source(config, entry(id="ledger", repo="acme/ledger"), path=path)
+
+
+def _remove_docs_site(config: CollectorConfig, path: Path) -> object:
+    return remove_source(config, "docs-site", path=path)
+
+
+@pytest.mark.parametrize("edit", [_add_ledger, _remove_docs_site])
+@pytest.mark.parametrize(
+    ("damage", "problem"),
+    [
+        pytest.param(
+            lambda path: path.write_text(SPEC_EXAMPLE + "\n  - [unclosed\n", encoding="utf-8"),
+            r"collector\.yaml:\d+: invalid YAML \(.+\)",
+            id="file no longer parses",
+        ),
+        pytest.param(
+            lambda path: path.write_bytes(b"\xff\xfe" + SPEC_EXAMPLE.encode()),
+            r"collector\.yaml: cannot be read \(not UTF-8 text\)",
+            id="file is no longer UTF-8",
+        ),
+        pytest.param(
+            lambda path: path.unlink(),
+            r"collector\.yaml: file not found",
+            id="file was deleted",
+        ),
+    ],
+)
+def test_editing_a_file_that_changed_since_loading_is_a_config_error(
+    tmp_path: Path,
+    edit: Callable[[CollectorConfig, Path], object],
+    damage: Callable[[Path], object],
+    problem: str,
+) -> None:
+    path = write(tmp_path, SPEC_EXAMPLE)
+    config = load_config(path, running_version=RUNNING)
+    damage(path)
+    before = path.read_bytes() if path.exists() else None
+
+    with pytest.raises(ConfigError) as exc:
+        edit(config, path)
+
+    assert len(problems_of(exc)) == 1
+    assert re.fullmatch(problem, problems_of(exc)[0])
+    assert (path.read_bytes() if path.exists() else None) == before
+
+
 def test_add_source_appends_to_the_file_and_keeps_the_rest_intact(tmp_path: Path) -> None:
     path = write(tmp_path, SPEC_EXAMPLE)
     config = load_config(path, running_version=RUNNING)
