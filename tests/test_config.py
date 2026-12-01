@@ -363,6 +363,46 @@ def test_a_file_yaml_cannot_read_is_a_config_error(tmp_path: Path) -> None:
         assert problems_of(exc) == [problem]
 
 
+def test_a_deeply_nested_document_is_a_config_error(tmp_path: Path) -> None:
+    # Deep enough to overflow the parser's call stack (observed around 500 levels).
+    lines = ["x: 1"]
+    for _ in range(800):
+        lines = ["a:"] + ["  " + line for line in lines]
+    with pytest.raises(ConfigError) as exc:
+        load_config(write(tmp_path, "\n".join(lines) + "\n"))
+    assert problems_of(exc) == ["collector.yaml: invalid YAML (the document is nested too deeply)"]
+
+
+def test_an_integer_with_thousands_of_digits_in_a_file_is_a_config_error(tmp_path: Path) -> None:
+    text = "schema_version: " + "1" + "0" * 5000 + "\n"
+    with pytest.raises(ConfigError) as exc:
+        load_config(write(tmp_path, text))
+    assert problems_of(exc) == ["collector.yaml: invalid YAML (an integer has too many digits)"]
+
+
+def test_an_integer_with_thousands_of_digits_is_a_config_error() -> None:
+    data = document()
+    data["schema_version"] = 10**5000
+    with pytest.raises(ConfigError) as exc:
+        parse_config(data)
+    assert problems_of(exc) == [
+        "schema_version: unsupported value (an integer with too many digits) "
+        "(this collector reads schema version 1)"
+    ]
+
+    data = document()
+    data["flake_runs"] = -(10**5000)
+    with pytest.raises(ConfigError) as exc:
+        parse_config(data)
+    assert problems_of(exc) == ["flake_runs: must be >= 1, got (an integer with too many digits)"]
+
+
+def test_a_path_containing_a_nul_is_a_config_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as exc:
+        load_config(tmp_path / "collector.yaml\0x")
+    assert problems_of(exc) == ["collector.yaml\0x: cannot be read (embedded null byte)"]
+
+
 # --- validation -----------------------------------------------------------------
 
 

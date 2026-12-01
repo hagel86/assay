@@ -227,6 +227,14 @@ def _fields(
     return values
 
 
+def _shown_value(value: object) -> str:
+    """Format a value for an error message. A very large integer cannot be stringified."""
+    try:
+        return f"{value}"
+    except ValueError:
+        return "(an integer with too many digits)"
+
+
 def _string(value: Any, path: str, r: _Collector) -> str | None:
     if not isinstance(value, str):
         r.add(path, "expected a string")
@@ -247,7 +255,7 @@ def _integer(minimum: int) -> _Parse:
             r.add(path, "expected a whole number")
             return None
         if value < minimum:
-            r.add(path, f"must be >= {minimum}, got {value}")
+            r.add(path, f"must be >= {minimum}, got {_shown_value(value)}")
             return None
         return value
 
@@ -314,7 +322,8 @@ def _schema_version(value: Any, path: str, r: _Collector) -> int | None:
     if type(value) is not int or value != SCHEMA_VERSION:
         r.add(
             path,
-            f"unsupported value {value} (this collector reads schema version {SCHEMA_VERSION})",
+            "unsupported value "
+            f"{_shown_value(value)} (this collector reads schema version {SCHEMA_VERSION})",
         )
         return None
     return SCHEMA_VERSION

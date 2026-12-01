@@ -40,8 +40,14 @@ def load_config(path: Path | str, running_version: str = __version__) -> Collect
         raise ConfigError([f"{name}: cannot be read ({exc.strerror})"]) from None
     except UnicodeDecodeError:
         raise ConfigError([f"{name}: cannot be read (not UTF-8 text)"]) from None
+    except ValueError as exc:
+        raise ConfigError([f"{name}: cannot be read ({exc})"]) from None
     try:
         data = yaml.safe_load(text)
+    except RecursionError:
+        raise ConfigError([f"{name}: invalid YAML (the document is nested too deeply)"]) from None
+    except ValueError as exc:
+        raise ConfigError([f"{name}: invalid YAML ({_yaml_value_error(exc)})"]) from None
     except ReaderError as exc:
         # The reader stops on a character YAML cannot hold; there is no mark to point at yet.
         raise ConfigError([f"{name}: invalid YAML ({exc.reason})"]) from None
@@ -54,6 +60,14 @@ def _where(name: str, exc: yaml.MarkedYAMLError) -> str:
     """``file:line`` when the parser knows where the document broke, else just the file name."""
     mark = getattr(exc, "problem_mark", None)
     return f"{name}:{mark.line + 1}" if mark is not None else name
+
+
+def _yaml_value_error(exc: ValueError) -> str:
+    """Keep huge-integer errors short: Python's default message names the digit limit."""
+    message = str(exc)
+    if "int_max_str_digits" in message or "integer string conversion" in message:
+        return "an integer has too many digits"
+    return message
 
 
 # --- config hash -----------------------------------------------------------------
