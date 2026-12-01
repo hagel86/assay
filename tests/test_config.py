@@ -800,6 +800,32 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
     int(digest[len("sha256:") :], 16)
 
 
+# Golden digests: they pin the algorithm, the "sha256:" prefix, the canonical form (sorted keys,
+# compact separators, ASCII escapes) and every field that takes part. A hash recorded in a
+# catalog stops matching if any of these moves, so changing one of them is a deliberate act:
+# update these values in the same commit and say why.
+GOLDEN_DOCUMENT_HASH = "sha256:731a71afb70c41b677e41be306f85e7d4ff08a01287ac44200eac27b6d46b5af"
+GOLDEN_NON_ASCII_HASH = "sha256:fcd20d833eac31a0382659af4f2326c191b8bba2d302f9f3f2c78ef6621de631"
+GOLDEN_DOCS_SITE_HASH = "sha256:bbaa86eafd8ec4a112783d64105f71e5f3a7349df074755fda626d7f86a7f624"
+
+
+def test_config_hash_of_the_reference_document_is_a_known_value() -> None:
+    assert config_hash(parse_config(document())) == GOLDEN_DOCUMENT_HASH
+
+
+def test_config_hash_escapes_non_ascii_text_in_the_canonical_form() -> None:
+    data = document()
+    data["sources"][0]["tenant"] = "pa\u00ffments \u2603"
+
+    assert config_hash(parse_config(data)) == GOLDEN_NON_ASCII_HASH
+
+
+def test_the_hash_of_one_source_is_a_known_value() -> None:
+    config = parse_config(document())
+
+    assert config_hash(effective_source_config(config, "docs-site")) == GOLDEN_DOCS_SITE_HASH
+
+
 def test_hash_is_stable_across_key_order_whitespace_and_comments(tmp_path: Path) -> None:
     first = yaml.safe_dump(document(), sort_keys=True)
     second = "# a hand-edited file\n\n" + yaml.safe_dump(
