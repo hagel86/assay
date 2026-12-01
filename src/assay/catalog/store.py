@@ -90,14 +90,19 @@ class FileCatalog:
         self.clock = clock
         try:
             self.root.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(
-                self.root / "catalog.sqlite",
-                isolation_level=None,
-                timeout=_BUSY_TIMEOUT_SECONDS,
-            )
-            migrations.apply(self._conn)
+            with self._translated():
+                self._conn = sqlite3.connect(
+                    self.root / "catalog.sqlite",
+                    isolation_level=None,
+                    timeout=_BUSY_TIMEOUT_SECONDS,
+                )
+                try:
+                    migrations.apply(self._conn)
+                except BaseException:
+                    self._conn.close()
+                    raise
             self._blobs = BlobStore(self.root / "blobs")
-        except (OSError, sqlite3.OperationalError) as exc:
+        except OSError as exc:
             raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
 
     def __enter__(self) -> FileCatalog:
@@ -110,9 +115,22 @@ class FileCatalog:
         self._conn.close()
 
     @contextmanager
+    def _translated(self) -> Iterator[None]:
+        """Report a SQLite failure as the catalog error it means: busy or unwritable."""
+        try:
+            yield
+        except sqlite3.Error as exc:
+            primary = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise CatalogBusy(f"the catalog at {self.root} is in use: {exc}") from exc
+            if isinstance(exc, sqlite3.OperationalError):
+                raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
+            raise
+
+    @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         """Run a write inside one ``BEGIN IMMEDIATE`` transaction, so writers take turns."""
-        try:
+        with self._translated():
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
@@ -121,8 +139,6 @@ class FileCatalog:
                 # A COMMIT that fails (the database is held) leaves the transaction open.
                 self._conn.rollback()
                 raise
-        except sqlite3.OperationalError as exc:
-            raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
 
     def _load(self, conn: sqlite3.Connection, task_id: str) -> TaskRecord | None:
         row = conn.execute(
@@ -171,7 +187,8 @@ class FileCatalog:
             return moved
 
     def get_record(self, task_id: str) -> TaskRecord | None:
-        return self._load(self._conn, task_id)
+        with self._translated():
+            return self._load(self._conn, task_id)
 
     def set_status(
         self, task_id: str, status: AdmissionStatus, *, rejection_code: str | None = None
@@ -200,9 +217,10 @@ class FileCatalog:
             )
 
     def get_watermark(self, source_id: str) -> Watermark | None:
-        row = self._conn.execute(
-            "SELECT watermark_json FROM watermarks WHERE source_id = ?", (source_id,)
-        ).fetchone()
+        with self._translated():
+            row = self._conn.execute(
+                "SELECT watermark_json FROM watermarks WHERE source_id = ?", (source_id,)
+            ).fetchone()
         return None if row is None else from_json_dict(Watermark, json.loads(row[0]))
 
     def set_watermark(self, source_id: str, watermark: Watermark) -> None:
@@ -213,18 +231,20 @@ class FileCatalog:
             )
 
     def task_ids_for_source(self, source_id: str) -> tuple[str, ...]:
-        rows = self._conn.execute(
-            "SELECT task_id FROM records WHERE source_id = ? AND admission_status IN (?, ?, ?)"
-            " ORDER BY task_id",
-            (source_id, *_SETTLED),
-        ).fetchall()
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT task_id FROM records WHERE source_id = ? AND admission_status IN (?, ?, ?)"
+                " ORDER BY task_id",
+                (source_id, *_SETTLED),
+            ).fetchall()
         return tuple(row[0] for row in rows)
 
     def find_by_content_hash(self, content_hash: str) -> TaskRecord | None:
-        rows = self._conn.execute(
-            "SELECT collected_at, task_id, record_json FROM records WHERE content_hash = ?",
-            (content_hash,),
-        ).fetchall()
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT collected_at, task_id, record_json FROM records WHERE content_hash = ?",
+                (content_hash,),
+            ).fetchall()
         if not rows:
             return None
         # Datetime strings are not ordered chronologically unless written in one format.
