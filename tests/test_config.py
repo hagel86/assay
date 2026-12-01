@@ -27,7 +27,7 @@ from assay.config import (
     resolve_secrets,
 )
 
-SECRET = "ghp_16ZkcQqfX7YwR2T1vB3nLmA8dE5sHjKp"
+SECRET = "fakesecret2fd41c9e7ba6"  # made up: no real credential has this shape
 RUNNING = "1.0.0"  # the build the spec example's collector_version targets
 
 SPEC_EXAMPLE = """\
@@ -681,7 +681,7 @@ def test_collector_version_at_or_below_the_running_build_loads(tmp_path: Path) -
         lambda d: d["sources"][0].update(
             auth={"method": "token", "token_env": "ASSAY_GH_TOKEN", "token": SECRET}
         ),
-        lambda d: d["sources"][0].update(auth={"method": "token", "token_env": SECRET}),
+        lambda d: d["sources"][0].update(auth={"method": "token", "token_env": "ghp_" + SECRET}),
         lambda d: d["sources"][0].update(
             auth={"method": "basic", "username_env": "u", "token_env": "sk-" + SECRET}
         ),
