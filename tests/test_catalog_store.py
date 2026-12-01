@@ -26,6 +26,7 @@ from assay.catalog.blobs import BlobCorrupt
 from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
 from assay.catalog.store import (
     CatalogBusy,
+    CatalogCorrupt,
     CatalogError,
     CatalogUnwritable,
     FileCatalog,
@@ -536,6 +537,9 @@ class FailingConnection:
         (sqlite3.SQLITE_BUSY | (1 << 8), CatalogBusy),  # BUSY_RECOVERY
         (sqlite3.SQLITE_BUSY | (2 << 8), CatalogBusy),  # BUSY_SNAPSHOT
         (sqlite3.SQLITE_LOCKED | (1 << 8), CatalogBusy),  # LOCKED_SHAREDCACHE
+        (sqlite3.SQLITE_CORRUPT, CatalogCorrupt),
+        (sqlite3.SQLITE_CORRUPT | (1 << 8), CatalogCorrupt),  # CORRUPT_VTAB
+        (sqlite3.SQLITE_NOTADB, CatalogCorrupt),
         (sqlite3.SQLITE_READONLY, CatalogUnwritable),
         (sqlite3.SQLITE_IOERR, CatalogUnwritable),
     ],
@@ -552,6 +556,17 @@ def test_sqlite_error_codes_map_to_their_catalog_errors(
             catalog._conn = real
 
     assert type(failure) is expected
+
+
+def test_a_corrupt_database_file_is_a_catalog_error(tmp_path: Path) -> None:
+    (tmp_path / "catalog.sqlite").write_bytes(b"not a database, only junk bytes " * 50)
+
+    failure = attempt(lambda: FileCatalog(tmp_path).close())
+
+    assert type(failure) is CatalogCorrupt, failure
+    assert failure.code == "catalog_corrupt"  # type: ignore[attr-defined]
+    assert str(tmp_path) in str(failure)
+    assert not isinstance(failure, sqlite3.Error)
 
 
 def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> None:
