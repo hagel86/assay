@@ -353,6 +353,9 @@ def _catalog(value: Any, path: str, r: _Collector) -> str | None:
     if not value.startswith("file://") or not uri.path.startswith("/"):
         r.add(path, "expected a file:// URI with an absolute path")
         return None
+    if uri.netloc:  # file://host/x names another machine; the catalog is a local path
+        r.add(path, "a file:// URI must not name a host (write file:///path)")
+        return None
     return value
 
 
