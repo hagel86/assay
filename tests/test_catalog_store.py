@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import os
 import queue
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -18,6 +20,8 @@ import pytest
 from conftest import COLLECTED, make_task_record
 
 import assay
+from assay.catalog import migrations
+from assay.catalog import store as store_module
 from assay.catalog.blobs import BlobCorrupt
 from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
 from assay.catalog.store import (
@@ -398,6 +402,71 @@ def test_lease_waits_for_another_process_to_release_it(tmp_path: Path) -> None:
         if child.poll() is None:
             child.kill()
             child.communicate()
+
+
+# --- another connection holds the database ------------------------------------------------
+
+
+@pytest.fixture
+def short_busy_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make a held database give up after a fraction of a second instead of five."""
+    monkeypatch.setattr(store_module, "_BUSY_TIMEOUT_SECONDS", 0.2)
+
+
+def hold_read_lock(root: Path) -> sqlite3.Connection:
+    """A second connection inside a read transaction: writers cannot commit until it ends."""
+    other = sqlite3.connect(root / "catalog.sqlite", isolation_level=None)
+    other.execute("BEGIN")
+    other.execute("SELECT count(*) FROM records").fetchall()
+    return other
+
+
+def attempt(action: Callable[[], object]) -> object:
+    """What ``action`` returned, or the exception it raised, so a test can assert on either."""
+    try:
+        return action()
+    except Exception as exc:
+        return exc
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_a_commit_that_fails_leaves_no_trace_and_the_catalog_usable(tmp_path: Path) -> None:
+    kept = make_record("github:acme/payments-core:1", "payments-core")
+    lost = make_record("github:acme/payments-core:2", "payments-core")
+    later = make_record("github:acme/payments-core:3", "payments-core")
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(kept)
+        reader = hold_read_lock(tmp_path)
+        try:
+            failure = attempt(lambda: catalog.upsert_record(lost))
+        finally:
+            reader.close()
+
+        assert isinstance(failure, CatalogError)
+        assert catalog.get_record(lost.task_id) is None  # the failed write is not visible
+        assert catalog.upsert_record(later) == later  # and the next write goes through
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_record(kept.task_id) == kept
+        assert catalog.get_record(lost.task_id) is None
+        assert catalog.get_record(later.task_id) == later
+
+
+def test_a_migration_commit_that_fails_does_not_leave_its_transaction_open(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    conn = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None, timeout=0.2)
+    reader = hold_read_lock(tmp_path)
+    try:
+        failure = attempt(lambda: migrations.apply(conn))
+    finally:
+        reader.close()
+
+    assert isinstance(failure, sqlite3.OperationalError)
+    assert conn.in_transaction is False
+    assert migrations.apply(conn) == conn.execute("PRAGMA user_version").fetchone()[0]
+    conn.close()
 
 
 def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> None:
