@@ -1085,6 +1085,25 @@ def test_add_source_appends_to_the_file_and_keeps_the_rest_intact(tmp_path: Path
     assert [source.id for source in added.sources] == ["payments-core", "docs-site", "ledger"]
 
 
+def test_edits_replace_the_file_instead_of_rewriting_it_in_place(tmp_path: Path) -> None:
+    path = write(tmp_path, SPEC_EXAMPLE)
+    original = path.read_text(encoding="utf-8")
+    path.chmod(0o640)
+
+    with path.open(encoding="utf-8") as reader:
+        add_source(
+            load_config(path, running_version=RUNNING),
+            entry(id="ledger", repo="acme/ledger"),
+            path=path,
+        )
+        # A reader that opened the file before the edit never sees it half written.
+        assert reader.read() == original
+
+    assert "id: ledger" in path.read_text(encoding="utf-8")
+    assert path.stat().st_mode & 0o777 == 0o640
+    assert [item.name for item in tmp_path.iterdir()] == ["collector.yaml"]
+
+
 def test_add_and_remove_work_when_sources_is_not_the_last_key(tmp_path: Path) -> None:
     text = SPEC_EXAMPLE + "\n# tuning\nmax_pulls_per_run: 50\n"
     path = write(tmp_path, text)
