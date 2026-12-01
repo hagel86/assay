@@ -19,6 +19,7 @@ from assay._validation import (
     fail,
     require,
     require_aware,
+    require_enum,
     require_literal,
     require_non_negative,
     require_task_id,
@@ -117,6 +118,9 @@ class TaskSpec:
 
     def __post_init__(self) -> None:
         require_task_id(self.task_id, "TaskSpec.task_id")
+        require_enum(self.tier, Tier, "TaskSpec.tier")
+        require_enum(self.test_access, TestAccess, "TaskSpec.test_access")
+        require_enum(self.network, NetworkPolicy, "TaskSpec.network")
         if self.variant_of is not None:
             require_task_id(self.variant_of, "TaskSpec.variant_of")
         require_non_negative(self.human_minutes, "TaskSpec.human_minutes")
@@ -212,6 +216,7 @@ class Event:
     content_ref: str | None = None  # payloads stay in the content store [TR-16]
 
     def __post_init__(self) -> None:
+        require_enum(self.kind, EventKind, "Event.kind")
         require(self.seq >= 0, "Event.seq", "be >= 0", self.seq)
         require_aware(self.ts, "Event.ts")
 
@@ -300,6 +305,7 @@ class RunResult:
     def __post_init__(self) -> None:
         require_task_id(self.task_id, "RunResult.task_id")
         _require_non_negative(self, "epoch")
+        require_enum(self.outcome, Outcome, "RunResult.outcome")
         # A passed trial always counts; dropping it from the mean would understate the score.
         require(
             self.valid_reward or self.outcome is not Outcome.PASSED,

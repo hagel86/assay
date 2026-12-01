@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Iterator, Mapping
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -293,7 +293,9 @@ def test_durations_parse_to_timedeltas(tmp_path: Path, text: str, expected: time
     assert load(tmp_path, data).sources[0].environment.test_timeout == expected
 
 
-@pytest.mark.parametrize("text", ["soon", "15", "m", "-3d", "0s", "99999999999w", "1000000000d"])
+@pytest.mark.parametrize(
+    "text", ["soon", "15", "m", "-3d", "0s", "99999999999w", "1000000000d", "hunter2"]
+)
 def test_unparseable_duration_is_an_error_naming_the_key(tmp_path: Path, text: str) -> None:
     data = document()
     set_path(data, ("sources", 0, "environment", "test_timeout"), text)
@@ -301,13 +303,14 @@ def test_unparseable_duration_is_an_error_naming_the_key(tmp_path: Path, text: s
     with pytest.raises(ConfigError) as exc:
         load(tmp_path, data)
 
+    # The value is never echoed: a duration field is as likely to hold a pasted secret as a typo.
     assert problems_of(exc) == [
-        f"sources[0].environment.test_timeout: invalid duration {text!r} "
+        "sources[0].environment.test_timeout: invalid duration "
         "(expected a whole number of s, m, h, d or w, such as '15m' or '7d')"
     ]
 
 
-def test_an_invalid_duration_never_echoes_a_pasted_credential(tmp_path: Path) -> None:
+def test_an_invalid_duration_never_echoes_a_pasted_value_of_any_shape(tmp_path: Path) -> None:
     pasted = "ghp_" + SECRET
     data = document()
     set_path(data, ("sources", 0, "environment", "test_timeout"), pasted)
@@ -316,7 +319,7 @@ def test_an_invalid_duration_never_echoes_a_pasted_credential(tmp_path: Path) ->
         load(tmp_path, data)
 
     assert problems_of(exc) == [
-        "sources[0].environment.test_timeout: invalid duration str "
+        "sources[0].environment.test_timeout: invalid duration "
         "(expected a whole number of s, m, h, d or w, such as '15m' or '7d')"
     ]
     assert pasted not in str(exc.value)
@@ -502,6 +505,19 @@ VALIDATION_CASES: list[Case] = [
         "sources[0].auth: required for a private repository",
     ),
     (
+        "auth missing on private",
+        lambda d: drop(d, ("sources", 0, "auth")),
+        "sources[0].auth: required for a private repository",
+    ),
+    (
+        "auth missing on held_out",
+        lambda d: (
+            set_path(d, ("sources", 0, "visibility"), "held_out"),
+            drop(d, ("sources", 0, "auth")),
+        ),
+        "sources[0].auth: required for a held_out repository",
+    ),
+    (
         "auth null on held_out",
         lambda d: (
             set_path(d, ("sources", 0, "visibility"), "held_out"),
@@ -560,6 +576,26 @@ VALIDATION_CASES: list[Case] = [
         "relative catalog",
         lambda d: set_path(d, ("catalog",), "file://catalog"),
         "catalog: expected a file:// URI with an absolute path",
+    ),
+    (
+        "catalog naming a host",
+        lambda d: set_path(d, ("catalog",), "file://evilhost/x"),
+        "catalog: a file:// URI must not name a host (write file:///path)",
+    ),
+    (
+        "catalog naming localhost",
+        lambda d: set_path(d, ("catalog",), "file://localhost/var/lib/assay"),
+        "catalog: a file:// URI must not name a host (write file:///path)",
+    ),
+    (
+        "cutoff_date with a time of day",
+        lambda d: set_path(d, ("sources", 0, "cutoff_date"), datetime(2025, 1, 1, 10, 30)),
+        "sources[0].cutoff_date: expected an ISO date such as 2025-01-01",
+    ),
+    (
+        "cutoff_date at midnight with an offset",
+        lambda d: set_path(d, ("sources", 0, "cutoff_date"), datetime(2025, 1, 1, tzinfo=UTC)),
+        "sources[0].cutoff_date: expected an ISO date such as 2025-01-01",
     ),
     (
         "duplicate source id",
@@ -800,6 +836,32 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
     int(digest[len("sha256:") :], 16)
 
 
+# Golden digests: they pin the algorithm, the "sha256:" prefix, the canonical form (sorted keys,
+# compact separators, ASCII escapes) and every field that takes part. A hash recorded in a
+# catalog stops matching if any of these moves, so changing one of them is a deliberate act:
+# update these values in the same commit and say why.
+GOLDEN_DOCUMENT_HASH = "sha256:731a71afb70c41b677e41be306f85e7d4ff08a01287ac44200eac27b6d46b5af"
+GOLDEN_NON_ASCII_HASH = "sha256:fcd20d833eac31a0382659af4f2326c191b8bba2d302f9f3f2c78ef6621de631"
+GOLDEN_DOCS_SITE_HASH = "sha256:bbaa86eafd8ec4a112783d64105f71e5f3a7349df074755fda626d7f86a7f624"
+
+
+def test_config_hash_of_the_reference_document_is_a_known_value() -> None:
+    assert config_hash(parse_config(document())) == GOLDEN_DOCUMENT_HASH
+
+
+def test_config_hash_escapes_non_ascii_text_in_the_canonical_form() -> None:
+    data = document()
+    data["sources"][0]["tenant"] = "pa\u00ffments \u2603"
+
+    assert config_hash(parse_config(data)) == GOLDEN_NON_ASCII_HASH
+
+
+def test_the_hash_of_one_source_is_a_known_value() -> None:
+    config = parse_config(document())
+
+    assert config_hash(effective_source_config(config, "docs-site")) == GOLDEN_DOCS_SITE_HASH
+
+
 def test_hash_is_stable_across_key_order_whitespace_and_comments(tmp_path: Path) -> None:
     first = yaml.safe_dump(document(), sort_keys=True)
     second = "# a hand-edited file\n\n" + yaml.safe_dump(
@@ -1006,6 +1068,35 @@ def test_file_and_vault_references_are_unsupported() -> None:
         assert SECRET not in str(exc.value)
 
 
+def test_resolve_secret_reads_only_the_env_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The process environment holds the very variable, but the caller passed an env without it.
+    monkeypatch.setenv("ASSAY_GH_TOKEN", SECRET)
+    ref = SecretRef("env", "ASSAY_GH_TOKEN", path="sources[0].auth", field="token_env")
+
+    with pytest.raises(ConfigError) as exc:
+        resolve_secret(ref, {})
+    assert problems_of(exc) == [
+        "sources[0].auth.token_env: environment variable 'ASSAY_GH_TOKEN' is not set"
+    ]
+    assert SECRET not in str(exc.value)
+
+    assert resolve_secret(ref, {"ASSAY_GH_TOKEN": "from-the-given-env"}) == "from-the-given-env"
+
+
+def test_resolve_secrets_does_not_fall_back_to_the_process_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("ASSAY_GH_TOKEN", "ASSAY_JIRA_USER", "ASSAY_JIRA_TOKEN"):
+        monkeypatch.setenv(name, SECRET)
+    config = load(tmp_path, document())
+
+    with pytest.raises(ConfigError) as exc:
+        resolve_secrets(config, {})
+
+    assert len(problems_of(exc)) == 3
+    assert SECRET not in str(exc.value)
+
+
 def test_secrets_never_appear_in_repr_or_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1130,6 +1221,54 @@ def test_remove_source_takes_the_comment_that_introduces_the_entry(tmp_path: Pat
     text = path.read_text(encoding="utf-8")
     assert "# Repository 2: public self-hosted GitLab repository" not in text
     assert "# Repository 1: private GitHub repository, tracked in Jira Cloud." in text
+
+
+def _add_ledger(config: CollectorConfig, path: Path) -> object:
+    return add_source(config, entry(id="ledger", repo="acme/ledger"), path=path)
+
+
+def _remove_docs_site(config: CollectorConfig, path: Path) -> object:
+    return remove_source(config, "docs-site", path=path)
+
+
+@pytest.mark.parametrize("edit", [_add_ledger, _remove_docs_site])
+@pytest.mark.parametrize(
+    ("damage", "problem"),
+    [
+        pytest.param(
+            lambda path: path.write_text(SPEC_EXAMPLE + "\n  - [unclosed\n", encoding="utf-8"),
+            r"collector\.yaml:\d+: invalid YAML \(.+\)",
+            id="file no longer parses",
+        ),
+        pytest.param(
+            lambda path: path.write_bytes(b"\xff\xfe" + SPEC_EXAMPLE.encode()),
+            r"collector\.yaml: cannot be read \(not UTF-8 text\)",
+            id="file is no longer UTF-8",
+        ),
+        pytest.param(
+            lambda path: path.unlink(),
+            r"collector\.yaml: file not found",
+            id="file was deleted",
+        ),
+    ],
+)
+def test_editing_a_file_that_changed_since_loading_is_a_config_error(
+    tmp_path: Path,
+    edit: Callable[[CollectorConfig, Path], object],
+    damage: Callable[[Path], object],
+    problem: str,
+) -> None:
+    path = write(tmp_path, SPEC_EXAMPLE)
+    config = load_config(path, running_version=RUNNING)
+    damage(path)
+    before = path.read_bytes() if path.exists() else None
+
+    with pytest.raises(ConfigError) as exc:
+        edit(config, path)
+
+    assert len(problems_of(exc)) == 1
+    assert re.fullmatch(problem, problems_of(exc)[0])
+    assert (path.read_bytes() if path.exists() else None) == before
 
 
 def test_add_source_appends_to_the_file_and_keeps_the_rest_intact(tmp_path: Path) -> None:
