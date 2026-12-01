@@ -271,6 +271,45 @@ def test_task_id_accepts_well_formed_ids(
     assert record.task_id == task_id
 
 
+# --- variant_of (SPEC 6.1) -----------------------------------------------------------
+
+# When set, variant_of names another task and uses the same id shape as task_id.
+# None is the unset value and is accepted.
+
+
+@pytest.mark.parametrize(
+    "variant_of",
+    [
+        "",
+        "garbage",
+        "not-a-task-id",
+        "github:acme/payments-core",  # no pull number
+        "github:acme/payments-core:x",  # the pull number is not an integer
+        "github:payments-core:4821",  # no owner/repo separator
+        "acme/payments-core:4821",  # no provider
+        "github:4821",  # no owner/repo
+        4821,  # type: ignore[list-item]
+    ],
+)
+def test_variant_of_must_have_the_provider_owner_repo_pull_shape(variant_of: object) -> None:
+    with pytest.raises(ValueError, match=r"^TaskSpec\.variant_of "):
+        make_task_spec(variant_of=variant_of)
+
+
+@pytest.mark.parametrize(
+    "variant_of",
+    [
+        None,
+        "github:acme/payments-core:4821",
+        "gitlab:platform/group/docs-site:12",
+        "bitbucket_server:acme/payments_core:7",
+    ],
+)
+def test_variant_of_accepts_none_or_a_well_formed_id(variant_of: str | None) -> None:
+    record = make_task_spec(variant_of=variant_of)
+    assert record.variant_of == variant_of
+
+
 # --- TokenUsage, Timing, Event -------------------------------------------------------
 
 
