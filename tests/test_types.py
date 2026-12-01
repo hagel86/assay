@@ -271,6 +271,42 @@ def test_task_id_accepts_well_formed_ids(
     assert record.task_id == task_id
 
 
+@pytest.mark.parametrize(
+    "task_id",
+    [
+        "GitHub:acme/payments-core:4821",  # the provider is lowercase
+        "github:acme/payments-core:4821\n",  # the whole string must match, not a prefix
+        "github:acme/payments-core:4821 ",
+        "github:acme/payments-core:48x",
+        "github:acme/payments-core:\u0664\u0668",  # Arabic-Indic digits are not [0-9]
+        "github:acme/:4821",  # empty repo
+        "github:/payments-core:4821",  # empty owner
+        "github:/:4821",
+        "github:acme//payments-core:4821",  # empty path segment
+    ],
+)
+@pytest.mark.parametrize(("build", "where"), TASK_ID_HOLDERS)
+def test_task_id_is_matched_whole_in_ascii_with_a_lowercase_provider(
+    build: Callable[..., Any], where: str, task_id: str
+) -> None:
+    with pytest.raises(ValueError, match=f"^{re.escape(where)} "):
+        build(task_id=task_id)
+
+
+@pytest.mark.parametrize(
+    "task_id",
+    [
+        "github:acme/payments-core:0",  # a pull number is any run of ASCII digits
+        "github:Acme/Payments-Core:12",  # owner and repo keep the case the host gives them
+    ],
+)
+@pytest.mark.parametrize(("build", "where"), TASK_ID_HOLDERS)
+def test_task_id_accepts_pull_zero_and_mixed_case_owner_and_repo(
+    build: Callable[..., Any], where: str, task_id: str
+) -> None:
+    assert build(task_id=task_id).task_id == task_id
+
+
 # --- variant_of (SPEC 6.1) -----------------------------------------------------------
 
 # When set, variant_of names another task and uses the same id shape as task_id.
@@ -308,6 +344,73 @@ def test_variant_of_must_have_the_provider_owner_repo_pull_shape(variant_of: obj
 def test_variant_of_accepts_none_or_a_well_formed_id(variant_of: str | None) -> None:
     record = make_task_spec(variant_of=variant_of)
     assert record.variant_of == variant_of
+
+
+# --- enum fields take members, not their string values ----------------------------------
+# These enums subclass str, so "passed" == Outcome.PASSED and a plain string would slip past
+# every ``is`` check below it (RunResult(outcome="passed", valid_reward=False) was accepted).
+
+
+def make_event(**overrides: object) -> Event:
+    fields: dict[str, object] = {
+        "seq": 3,
+        "ts": AWARE,
+        "kind": EventKind.TOOL_RESULT,
+        "span_id": "s3",
+        "parent_span_id": "s0",
+    }
+    fields.update(overrides)
+    return Event(**fields)  # type: ignore[arg-type]
+
+
+ENUM_FIELDS: list[tuple[Callable[..., Any], str, str, object]] = [
+    pytest.param(make_task_spec, "TaskSpec.tier", "tier", Tier.MEDIUM, id="TaskSpec.tier"),
+    pytest.param(
+        make_task_spec,
+        "TaskSpec.test_access",
+        "test_access",
+        TestAccess.READ_ONLY,
+        id="TaskSpec.test_access",
+    ),
+    pytest.param(
+        make_task_spec,
+        "TaskSpec.network",
+        "network",
+        NetworkPolicy.MODEL_API_ONLY,
+        id="TaskSpec.network",
+    ),
+    pytest.param(
+        make_run_result,
+        "RunResult.outcome",
+        "outcome",
+        Outcome.FAILED_TESTS,
+        id="RunResult.outcome",
+    ),
+    pytest.param(make_event, "Event.kind", "kind", EventKind.TOOL_RESULT, id="Event.kind"),
+]
+
+
+@pytest.mark.parametrize(("build", "where", "field", "member"), ENUM_FIELDS)
+def test_an_enum_field_rejects_the_plain_string_of_a_member(
+    build: Callable[..., Any], where: str, field: str, member: Any
+) -> None:
+    with pytest.raises(ValueError, match=f"^{re.escape(where)} ") as exc:
+        build(**{field: member.value})
+    assert f"be a {type(member).__name__} member" in str(exc.value)
+    with pytest.raises(ValueError, match=f"^{re.escape(where)} "):
+        build(**{field: "not-a-member"})
+    assert getattr(build(**{field: member}), field) is member
+
+
+def test_a_plain_passed_string_cannot_bypass_the_valid_reward_rule() -> None:
+    with pytest.raises(ValueError, match=r"^RunResult\.outcome "):
+        make_run_result(outcome="passed", valid_reward=False)
+
+
+def test_task_id_error_shows_the_expected_shape_with_single_braces() -> None:
+    with pytest.raises(ValueError) as exc:
+        make_task_spec(task_id="garbage")
+    assert "be a '{provider}:{owner}/{repo}:{pull_number}' task id" in str(exc.value)
 
 
 # --- TokenUsage, Timing, Event -------------------------------------------------------
