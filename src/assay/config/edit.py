@@ -102,7 +102,9 @@ def _rewrite(
 ) -> None:
     """Change the file's ``sources`` list; the result must load as ``after`` before writing."""
     name = path.name
-    text = path.read_text(encoding="utf-8")
+    # newline="" keeps the file's line endings as they are, CRLF included.
+    with path.open(encoding="utf-8", newline="") as source:
+        text = source.read()
     items = _list_items(text)
     if items is None:
         raise ConfigError([f"{name}: {_UNEDITABLE}"])
@@ -121,10 +123,11 @@ def _rewrite(
         assert insert is not None
         node = items[-1]
         at = _last_line(node, lines) + 1
-        if at > 0 and not lines[at - 1].endswith("\n"):
-            lines[at - 1] += "\n"
+        ending = "\r\n" if lines[at - 1].endswith("\r\n") else "\n"
+        if not lines[at - 1].endswith("\n"):
+            lines[at - 1] += ending
         pad = " " * lines[node.start_mark.line].index("-")
-        block = yaml.safe_dump(insert, sort_keys=False)
+        block = yaml.safe_dump(insert, sort_keys=False).replace("\r\n", "\n").replace("\n", ending)
         first, *rest = block.splitlines(keepends=True)
         lines[at:at] = [pad + "- " + first, *(pad + "  " + line for line in rest)]
 
@@ -153,7 +156,7 @@ def _replace_file(path: Path, text: str) -> None:
     path = Path(os.path.realpath(path))
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        with open(handle, "w", encoding="utf-8") as out:
+        with open(handle, "w", encoding="utf-8", newline="") as out:
             out.write(text)
         os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
         os.replace(temporary, path)
