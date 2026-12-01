@@ -218,6 +218,7 @@ def test_task_record_invariants(
         "not-a-task-id",
         "github:acme/payments-core",
         "github:acme/payments-core:x",
+        "github:acme/payments-core:0",
         "github:payments-core:4821",
         None,
         4821,
