@@ -1105,6 +1105,49 @@ def test_edits_refuse_to_leave_a_file_that_would_not_load(tmp_path: Path) -> Non
     assert path.read_bytes() == original
 
 
+def test_add_source_writes_nothing_when_the_entry_is_invalid(tmp_path: Path) -> None:
+    path = write(tmp_path, SPEC_EXAMPLE)
+    original = path.read_bytes()
+    config = load_config(path, running_version=RUNNING)
+
+    with pytest.raises(ConfigError) as exc:
+        add_source(config, entry(id="ledger", repo="acme/ledger", tenant=None), path=path)
+
+    assert problems_of(exc) == ["sources[2].tenant: required"]
+    assert path.read_bytes() == original
+
+
+def test_remove_source_writes_nothing_when_the_result_would_not_load(tmp_path: Path) -> None:
+    path = write(tmp_path, yaml.safe_dump(document() | {"sources": [entry()]}, sort_keys=False))
+    original = path.read_bytes()
+
+    with pytest.raises(ConfigError) as exc:
+        remove_source(load_config(path), "payments-core", path=path)
+
+    assert problems_of(exc) == ["collector.yaml: the edit would not load (sources: required)"]
+    assert path.read_bytes() == original
+
+
+def test_edits_refuse_when_the_file_no_longer_matches_the_config(tmp_path: Path) -> None:
+    """The config was loaded, then the file on disk changed: an edit must not go by stale state."""
+    path = write(tmp_path, yaml.safe_dump(document(), sort_keys=False))
+    config = load_config(path)
+    extra = entry(id="added-meanwhile", repo="acme/added")
+    for change in ({"flake_runs": 5}, {"sources": [entry(), public_entry(), extra]}):
+        path.write_text(yaml.safe_dump(document() | change, sort_keys=False), encoding="utf-8")
+        changed = path.read_bytes()
+
+        with pytest.raises(ConfigError) as added:
+            add_source(config, entry(id="ledger", repo="acme/ledger"), path=path)
+        with pytest.raises(ConfigError) as removed:
+            remove_source(config, "docs-site", path=path)
+
+        expected = ["collector.yaml: the edit would change settings other than the sources"]
+        assert problems_of(added) == expected
+        assert problems_of(removed) == expected
+        assert path.read_bytes() == changed
+
+
 def test_parse_config_takes_an_already_loaded_mapping() -> None:
     assert parse_config(dict(document())) == parse_config(dict(reverse_order(document())))
     with pytest.raises(ConfigError) as exc:
