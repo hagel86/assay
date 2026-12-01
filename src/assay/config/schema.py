@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from assay import __version__
 from assay.config.duration import parse_duration
 from assay.config.errors import ConfigError as ConfigError  # re-exported: the config's error type
+from assay.config.redact import looks_like_credential, shown
 from assay.config.secrets import SecretRef
 
 PROVIDERS = ("github", "gitlab", "bitbucket_cloud", "bitbucket_dc", "git_http")
@@ -259,7 +260,7 @@ def _one_of(options: Sequence[str]) -> _Parse:
             r.add(path, "expected a string")
         elif value not in options:
             names = ", ".join(options)
-            r.add(path, f"unknown value {_shown(value)} (expected one of {names})")
+            r.add(path, f"unknown value {shown(value)} (expected one of {names})")
         else:
             return value
         return None
@@ -365,23 +366,6 @@ def _block(cls: type, spec: Sequence[_Field]) -> _Parse:
 
 _VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# Well-known credential prefixes: a value starting with one is a secret, not a name.
-_TOKEN_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-", "xox")
-
-
-def _looks_like_credential(text: str) -> bool:
-    """True for text that is more plausibly a pasted credential than a reference name."""
-    mixed_case = (
-        any(c.islower() for c in text)
-        and any(c.isupper() for c in text)
-        and any(c.isdigit() for c in text)
-    )
-    return text.lower().startswith(_TOKEN_PREFIXES) or (len(text) >= 20 and mixed_case)
-
-
-def _shown(value: str) -> str:
-    """Quote a value for a message, unless it looks like a credential."""
-    return repr(value) if not _looks_like_credential(value) else "str"
 
 
 # Reference key -> the kind of secret it names.
@@ -482,7 +466,7 @@ def _reference(key: str, item: Any, path: str, r: _Collector, block: str) -> Sec
         r.add(path, "expected a string")
     elif kind != "env":
         r.add(path, _NOT_ENV.format(kind))
-    elif not _ENV_NAME.fullmatch(item) or _looks_like_credential(item):
+    elif not _ENV_NAME.fullmatch(item) or looks_like_credential(item):
         r.add(path, _NOT_AN_ENV_NAME)
     else:
         return SecretRef(kind, item, path=block, field=key)

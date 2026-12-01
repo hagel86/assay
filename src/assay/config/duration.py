@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from datetime import timedelta
 
+from assay.config.redact import shown
+
 # Units in descending order, each optional, e.g. 15m, 7d, 180d, 2h, 90s, 1h30m or 1w.
 _DURATION = re.compile(r"(?:([0-9]+)w)?(?:([0-9]+)d)?(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?")
 _UNIT_SECONDS = (7 * 24 * 60 * 60, 24 * 60 * 60, 60 * 60, 60, 1)
@@ -20,7 +22,7 @@ def parse_duration(text: str) -> timedelta:
             return timedelta(seconds=seconds)
         except OverflowError:
             pass  # more days than a timedelta holds
-    raise ValueError(_INVALID.format(repr(text)))
+    raise ValueError(_INVALID.format(shown(text)))
 
 
 def _seconds(match: re.Match[str]) -> int:
