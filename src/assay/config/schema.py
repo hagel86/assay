@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, TypeAlias
 from urllib.parse import urlsplit
@@ -306,7 +306,7 @@ def _duration(value: Any, path: str, r: _Collector) -> timedelta | None:
 
 
 def _date(value: Any, path: str, r: _Collector) -> date | None:
-    if isinstance(value, date):
+    if isinstance(value, date) and not isinstance(value, datetime):  # a datetime is a date too
         return value
     if isinstance(value, str):
         try:
@@ -352,6 +352,9 @@ def _catalog(value: Any, path: str, r: _Collector) -> str | None:
         return None
     if not value.startswith("file://") or not uri.path.startswith("/"):
         r.add(path, "expected a file:// URI with an absolute path")
+        return None
+    if uri.netloc:  # file://host/x names another machine; the catalog is a local path
+        r.add(path, "a file:// URI must not name a host (write file:///path)")
         return None
     return value
 

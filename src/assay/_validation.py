@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from datetime import datetime
+from enum import Enum
 from types import NoneType
 from typing import Literal, NoReturn, get_args, get_origin
 
@@ -49,7 +50,14 @@ def require_sha256(value: str, where: str) -> None:
 def require_task_id(value: str, where: str) -> None:
     """Require a ``{provider}:{owner}/{repo}:{pull_number}`` task id, the catalog's primary key."""
     if not isinstance(value, str) or not _TASK_ID.fullmatch(value):
-        fail(where, "be a '{{provider}}:{{owner}}/{{repo}}:{{pull_number}}' task id", value)
+        fail(where, "be a '{provider}:{owner}/{repo}:{pull_number}' task id", value)
+
+
+def require_enum(value: object, enum_type: type[Enum], where: str) -> None:
+    """Require a member of ``enum_type``: the spec's enums subclass str, so a plain string would
+    compare equal to a member and slip past every ``is`` check."""
+    if not isinstance(value, enum_type):
+        fail(where, f"be a {enum_type.__name__} member", value)
 
 
 def require_one_of(value: str, allowed: Iterable[str], where: str) -> None:
