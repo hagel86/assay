@@ -1093,6 +1093,8 @@ def test_the_real_github_factory_uses_a_configured_api_base(
             source_entry(
                 "a",
                 "acme/a",
+                # the base names the source's own host: the loader binds them
+                host="ghe.example",
                 api_base_url="https://ghe.example/api/v3",
                 auth={"method": "token", "token_env": "ASSAY_TOKEN_A"},
             )

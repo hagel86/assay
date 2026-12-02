@@ -1193,8 +1193,7 @@ def test_an_api_base_url_on_another_host_than_the_source_is_refused(tmp_path: Pa
         load(tmp_path, data)
 
     assert problems_of(exc) == [
-        "sources[1].api_base_url: expected an https:// URL on ghe.corp.example"
-        " (the source's host)"
+        "sources[1].api_base_url: expected an https:// URL on ghe.corp.example (the source's host)"
     ]
 
 
@@ -1231,8 +1230,7 @@ def test_an_api_base_url_on_a_port_the_host_does_not_name_is_refused(tmp_path: P
         load(tmp_path, data)
 
     assert problems_of(exc) == [
-        "sources[1].api_base_url: expected an https:// URL on ghe.example.com"
-        " (the source's host)"
+        "sources[1].api_base_url: expected an https:// URL on ghe.example.com (the source's host)"
     ]
 
 
@@ -1283,7 +1281,10 @@ def test_the_api_base_url_is_a_value_of_the_source_in_the_config_hash(tmp_path: 
     base["sources"][1] = public_entry() | entry
     named = all_public_document()
     named["sources"][1] = (
-        public_entry() | entry | {"api_base_url": "https://ghe.example.com/api/v3"}
+        public_entry()
+        | entry
+        # the base names the source's own host: the loader binds them
+        | {"host": "ghe.example.com", "api_base_url": "https://ghe.example.com/api/v3"}
     )
     assert base["sources"][1] != named["sources"][1]
 
