@@ -838,7 +838,7 @@ def test_unset_references_are_reported_together_in_one_error(
 def test_a_source_without_a_prebuilt_image_is_a_config_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """This build runs a prebuilt image only; a Dockerfile source is refused with 1."""
+    """A Dockerfile source whose recipe cannot be used is refused with 1."""
     entry = source_entry("a", "acme/a")
     entry["environment"] = {
         "dockerfile": "env/a.Dockerfile",
