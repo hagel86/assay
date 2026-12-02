@@ -352,3 +352,7 @@ def test_an_inspect_that_answers_nothing_usable_refuses_the_build(tmp_path: Path
 def test_a_digest_with_trailing_garbage_is_not_a_pin() -> None:
     assert [f.rule for f in findings(f"FROM python@{PIN}extra\n")] == ["unpinned_base"]
     assert [f.rule for f in findings(f"FROM python@sha256:{PIN[7:]}zz\n")] == ["unpinned_base"]
+
+
+def test_a_stage_declared_with_a_lowercase_as_is_a_stage() -> None:
+    assert findings(f"FROM python@{PIN} as builder\nFROM builder\n") == ()
