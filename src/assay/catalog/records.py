@@ -17,6 +17,7 @@ from assay._validation import (
     require_aware,
     require_literal,
     require_non_negative,
+    require_positive,
     require_sha256,
     require_task_id,
     require_test_lists,
@@ -49,7 +50,7 @@ class SourceInfo:
     first_commit_at: datetime | None
 
     def __post_init__(self) -> None:
-        require_non_negative(self.pull_id, "SourceInfo.pull_id")
+        require_positive(self.pull_id, "SourceInfo.pull_id")
         require_aware(self.created_at, "SourceInfo.created_at")
         require_aware(self.merged_at, "SourceInfo.merged_at")
         if self.first_commit_at is not None:

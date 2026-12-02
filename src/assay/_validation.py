@@ -83,6 +83,10 @@ def require_non_negative(value: int | float, where: str) -> None:
     require(value >= 0, where, "be >= 0", value)
 
 
+def require_positive(value: int | float, where: str) -> None:
+    require(value > 0, where, "be > 0", value)
+
+
 def require_test_lists(
     fail_to_pass: tuple[str, ...], pass_to_pass: tuple[str, ...], where: str
 ) -> None:
