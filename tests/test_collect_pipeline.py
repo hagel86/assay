@@ -1021,6 +1021,33 @@ def test_a_patch_that_does_not_apply_is_rejected_at_the_split_stage(
     run_once(history, catalog, runner, tmp_path)
 
     decision = decision_of(catalog, 1)
-    assert (decision.outcome, decision.stage) == ("rejected", "split")
-    assert decision.code == "binary_test_patch"
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "patch_does_not_apply",
+        "split",
+    )
+    assert runner.calls == []
+
+
+def test_a_gold_patch_that_does_not_apply_is_rejected_as_patch_does_not_apply(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The test patch applies cleanly; the gold patch is stale. Its failure is its own
+    # code, not the binary-file code of the side it happened to land on.
+    landed = history.land(1)
+    stale = [
+        landed.files[0],
+        replace(landed.files[1], diff="@@ -1 +1 @@\n-never there\n+x\n", status="modified"),
+    ]
+    history.source.add_pull(landed.pull, files=stale, merge_base=landed.merge_base)
+    runner = FakeTestRunner([])
+
+    run_once(history, catalog, runner, tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "patch_does_not_apply",
+        "split",
+    )
     assert runner.calls == []
