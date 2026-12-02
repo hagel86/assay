@@ -21,7 +21,7 @@ import pytest
 from conftest import COLLECTED, make_task_record
 
 import assay
-from assay.catalog import migrations
+from assay.catalog import migrations, records
 from assay.catalog import store as store_module
 from assay.catalog.blobs import BlobCorrupt
 from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
@@ -44,6 +44,7 @@ WRITER = {
     "config_hash": "sha256:" + hashlib.sha256(b"writer config").hexdigest(),
 }
 HOUR = timedelta(hours=1)
+LATEST_SCHEMA = migrations._migrations()[-1][0]  # the version a current catalog is at
 TTL = timedelta(minutes=5)
 
 # The child of the cross-process lease test: acquire, announce, hold, release.
@@ -408,7 +409,7 @@ def test_a_catalog_written_before_stamps_opens_with_its_watermarks_and_no_stamp(
         catalog.set_watermark("payments-core", Watermark(None, 6), **WRITER)
         assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert check.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA
     check.close()
 
 
@@ -424,8 +425,9 @@ def test_a_catalog_newer_than_the_shipped_schema_is_a_clear_error(tmp_path: Path
 
     assert isinstance(info.value, CatalogError)
     assert info.value.code == "catalog_schema_too_new"
-    assert "99" in str(info.value)
-    assert "up to 3" in str(info.value)
+    assert str(info.value) == (
+        f"catalog schema version 99 is newer than this code supports (up to {LATEST_SCHEMA})"
+    )
     # The file must be left at 99, not rewritten down to what this code ships.
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
     assert check.execute("PRAGMA user_version").fetchone()[0] == 99
@@ -477,7 +479,7 @@ def test_opening_a_current_catalog_does_not_rewrite_user_version(tmp_path: Path)
     before = int.from_bytes(path.read_bytes()[24:28], "big")
 
     with FileCatalog(tmp_path) as catalog:
-        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA
 
     assert int.from_bytes(path.read_bytes()[24:28], "big") == before
 
@@ -718,7 +720,7 @@ def test_a_migration_commit_that_fails_does_not_leave_its_transaction_open(
 
     assert isinstance(failure, sqlite3.OperationalError)
     assert conn.in_transaction is False
-    assert migrations.apply(conn) == 3
+    assert migrations.apply(conn) == LATEST_SCHEMA
     conn.close()
 
 
@@ -998,9 +1000,12 @@ def test_a_second_decision_for_the_same_id_replaces_the_first(tmp_path: Path) ->
     assert rows == 1
 
 
-def test_a_decision_for_an_id_that_has_a_record_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("status", list(AdmissionStatus), ids=lambda status: status.value)
+def test_a_decision_for_an_id_that_has_a_record_is_refused(
+    tmp_path: Path, status: AdmissionStatus
+) -> None:
     with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
-        catalog.upsert_record(make_record(PULL_7, "payments-core"))
+        catalog.upsert_record(make_record(PULL_7, "payments-core", status=status))
 
         with pytest.raises(CatalogError) as info:
             decide(catalog)
@@ -1022,11 +1027,15 @@ def test_a_decision_for_an_id_that_has_a_record_is_refused(tmp_path: Path) -> No
         {"outcome": "duplicate"},
         {"outcome": "rejected", "duplicate_of": PULL_8},
         {"outcome": "duplicate", "duplicate_of": "not a task id"},
+        {"config_hash": "abc"},
+        {"config_hash": "sha256:" + "x" * 64},
+        {"outcome": "duplicate", "duplicate_of": PULL_7},
     ],
     ids=[
         "old-spelling-skip", "unknown-outcome", "empty-code", "empty-stage", "empty-source",
         "empty-version", "empty-config-hash", "duplicate-without-target",
-        "target-without-duplicate", "bad-target",
+        "target-without-duplicate", "bad-target", "config-hash-not-a-digest",
+        "config-hash-not-hex", "duplicate-of-itself",
     ],
 )  # fmt: skip
 def test_a_malformed_decision_is_refused_and_stores_nothing(
@@ -1081,5 +1090,17 @@ def test_a_version_2_catalog_migrates_to_3_and_keeps_its_records_and_watermarks(
         decide(catalog, PULL_8)
         assert catalog.get_decision(PULL_8) is not None
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert check.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA
     check.close()
+
+
+def test_a_naive_decision_time_is_refused_and_stores_nothing(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED.replace(tzinfo=None))) as catalog:
+        with pytest.raises(ValueError, match="decided_at"):
+            decide(catalog)
+
+        assert catalog.get_decision(PULL_7) is None
+
+
+def test_a_decision_is_public_API_of_the_records_module() -> None:
+    assert "Decision" in records.__all__
