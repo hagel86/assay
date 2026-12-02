@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -63,6 +64,15 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _is_version_4_guid(value: str) -> bool:
+    """A canonical lower-case version 4 UUID string, as the schema seeds the canary id."""
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return False
+    return str(parsed) == value and parsed.version == 4
+
+
 def _same_apart_from_timestamps(current: TaskRecord, new: TaskRecord) -> bool:
     """Equal once both timestamps are set alike, so a re-pull changes only what it changed."""
     return replace(current, updated_at=new.updated_at, collected_at=new.collected_at) == new
@@ -110,10 +120,20 @@ class FileCatalog:
 
     @property
     def canary_id(self) -> str:
-        """The id this catalog was seeded with when its schema was created or migrated."""
+        """The id this catalog was seeded with when its schema was created or migrated.
+
+        A catalog without a well-formed canary id is damaged, not canary-less: reading one
+        that way would look like a fresh pull instead of a corrupted catalog.
+        """
         with self._translated():
             row = self._conn.execute("SELECT canary_id FROM catalog_meta WHERE id = 1").fetchone()
-        return "" if row is None else str(row[0])
+        value = "" if row is None else str(row[0])
+        if not _is_version_4_guid(value):
+            raise CatalogCorrupt(
+                f"the catalog at {self.root} is missing its canary id or it is not a valid GUID:"
+                f" {value!r}"
+            )
+        return value
 
     @contextmanager
     def _translated(self) -> Iterator[None]:
@@ -194,7 +214,8 @@ class FileCatalog:
             self._check_transition(
                 record.task_id, current.admission_status, record.admission_status
             )
-            moved = replace(record, updated_at=self.clock())
+            # The first collection time is the record's: an update moves only updated_at.
+            moved = replace(record, collected_at=current.collected_at, updated_at=self.clock())
             self._store(conn, moved)
             return moved
 
