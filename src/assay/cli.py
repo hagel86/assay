@@ -2,14 +2,24 @@
 
 import argparse
 import sys
+from typing import NoReturn
 
 from assay import __version__
 from assay.collect.run import run_collect
 from assay.config import ConfigError, load_config
 
 
+class _Parser(argparse.ArgumentParser):
+    """An argument parser whose usage errors exit 1, not argparse's 2 (COLLECTOR 10)."""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: error: {message}", file=sys.stderr)
+        raise SystemExit(1)
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="assay",
         description="Harness-agnostic evaluation harness for coding agents.",
     )
