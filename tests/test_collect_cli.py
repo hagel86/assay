@@ -651,3 +651,19 @@ def test_a_failing_source_is_named_on_stderr(
     err = capsys.readouterr().err
     assert rc == 2
     assert "source a" in err
+
+
+def test_every_config_problem_reaches_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The CLI reports every loader problem, not only the first."""
+    first = source_entry("a", "acme/a", auth={"method": "token", "token_env": "sk-live-0123456789"})
+    second = source_entry("b", "acme/b", pull_links=["(unclosed"])
+    config = write_config(tmp_path, [first, second])
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "token_env" in err
+    assert "pull_links" in err
