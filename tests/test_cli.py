@@ -55,6 +55,30 @@ def test_unknown_subcommand_is_an_error(
     assert "definitely-not-a-subcommand" in out.err
 
 
+def test_unknown_flag_exits_1_with_a_usage_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unrecognized flag is a usage error: exit 1, not argparse's 2 (COLLECTOR 10)."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect", "--config", "collector.yaml", "--bogus"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--bogus" in out.err
+
+
+def test_collect_without_config_exits_1_with_a_usage_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`assay collect` with no arguments is a usage error: exit 1 and a usage message."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--config" in out.err
+
+
 def _console_script() -> str:
     """Return the path of the installed `assay` console script."""
     script = Path(sys.executable).parent / "assay"
