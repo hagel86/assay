@@ -39,12 +39,13 @@ from assay.catalog.store import (
     CatalogError,
     CatalogSchemaGap,
     CatalogUnwritable,
+    DuplicateContent,
     FileCatalog,
     InvalidTransition,
     LeaseStatus,
     Stamp,
 )
-from assay.serde import to_json_dict
+from assay.serde import from_json_dict, to_json_dict
 
 PATCH = b"diff --git a/tests/test_refund.py b/tests/test_refund.py\n+def test_retry_twice(): ...\n"
 WRITER = {
@@ -167,20 +168,25 @@ def test_upsert_updates_a_changed_record_and_leaves_an_identical_one_alone(tmp_p
         assert catalog.get_record(first.task_id) == after_change
 
 
-def test_same_task_id_from_two_sources_is_one_record_owned_by_the_later_source(
-    tmp_path: Path,
-) -> None:
+def test_a_second_source_cannot_take_over_an_existing_task_id(tmp_path: Path) -> None:
     task_id = "github:acme/payments-core:4821"
     earlier = make_record(task_id, "payments-core")
     later = make_record(task_id, "payments-core-mirror")
     clock = FakeClock(COLLECTED)
     with FileCatalog(tmp_path, clock=clock) as catalog:
         catalog.upsert_record(earlier)
-        catalog.upsert_record(later)
 
-        assert catalog.get_record(task_id) == later
-        assert catalog.task_ids_for_source("payments-core") == ()
-        assert catalog.task_ids_for_source("payments-core-mirror") == (task_id,)
+        with pytest.raises(CatalogError) as info:
+            catalog.upsert_record(later)
+
+        assert type(info.value) is CatalogError
+        assert str(info.value) == (
+            "cannot upsert a record for github:acme/payments-core:4821:"
+            " its source is payments-core, not payments-core-mirror"
+        )
+        assert catalog.get_record(task_id) == earlier
+        assert catalog.task_ids_for_source("payments-core") == (task_id,)
+        assert catalog.task_ids_for_source("payments-core-mirror") == ()
 
 
 @pytest.mark.parametrize(
@@ -524,6 +530,52 @@ def test_task_ids_for_source_lists_admitted_rejected_and_retired_ids_sorted(
 
         assert catalog.task_ids_for_source("payments-core") == listed
         assert catalog.task_ids_for_source("billing") == (other.task_id,)
+
+
+def test_upsert_unique_refuses_a_hash_another_task_holds_and_stores_nothing(
+    tmp_path: Path,
+) -> None:
+    older = make_record(PULL_7, "payments-core")
+    twin = make_record(PULL_8, "payments-core", content_hash=older.content_hash)
+    clock = FakeClock(COLLECTED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(older)
+
+        with pytest.raises(DuplicateContent) as info:
+            catalog.upsert_unique_record(twin)
+
+        assert info.value.duplicate_of == PULL_7
+        assert str(info.value) == (
+            "cannot upsert a record for github:acme/payments-core:8:"
+            " github:acme/payments-core:7 already holds this content"
+        )
+        assert catalog.get_record(PULL_8) is None
+        assert catalog.get_record(PULL_7) == older
+
+        # The holder itself is not its own twin: its re-upsert is an ordinary one.
+        clock.advance(HOUR)
+        moved = catalog.upsert_unique_record(replace(older, flake_runs=9))
+        assert moved.flake_runs == 9
+        assert catalog.get_record(PULL_7) == replace(older, flake_runs=9, updated_at=clock.now)
+
+
+def test_upsert_unique_names_the_oldest_of_two_holders(tmp_path: Path) -> None:
+    # Two tasks hold one hash, collected an hour apart: the refusal names the oldest
+    # of the two by (collected_at, task_id), not the newest.
+    content_hash = sha256(b"the same task text collected twice")
+    oldest = make_record("github:acme/payments-core:4821", "payments-core", content_hash)
+    newer = make_record(
+        "github:acme/billing:77", "billing", content_hash, collected_at=COLLECTED + HOUR
+    )
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(oldest)
+        catalog.upsert_record(newer)
+
+        with pytest.raises(DuplicateContent) as info:
+            catalog.upsert_unique_record(make_record(PULL_8, "payments-core", content_hash))
+
+        assert info.value.duplicate_of == oldest.task_id
+        assert catalog.get_record(PULL_8) is None
 
 
 @pytest.mark.parametrize("upserted_first", ["older", "newer"])
@@ -1215,13 +1267,12 @@ def test_a_missing_or_malformed_canary_id_is_a_catalog_error_not_an_empty_string
     raw.close()
 
     with FileCatalog(tmp_path) as catalog:
-        returned: str | None = None
-        try:
-            returned = catalog.canary_id
-        except CatalogError:
-            pass
+        with pytest.raises(CatalogCorrupt) as caught:
+            _ = catalog.canary_id
 
-        assert returned is None, repr(returned)
+    assert str(caught.value).startswith(
+        f"the catalog at {tmp_path} is missing its canary id or it is not a valid GUID: "
+    )
 
 
 def test_two_catalogs_have_different_canary_ids(tmp_path: Path) -> None:
@@ -1326,16 +1377,20 @@ def test_known_task_ids_are_a_sorted_tuple_without_repeats(tmp_path: Path) -> No
     assert known == tuple(sorted(ids))
 
 
-def test_known_task_ids_count_a_record_the_later_source_took_over_for_that_source_only(
+def test_a_refused_second_source_leaves_the_id_with_the_first_source_only(
     tmp_path: Path,
 ) -> None:
     task_id = "github:acme/payments-core:4821"
+    earlier = make_record(task_id, "payments-core")
     with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(make_record(task_id, "payments-core"))
-        catalog.upsert_record(make_record(task_id, "payments-core-mirror"))
+        catalog.upsert_record(earlier)
 
-        assert catalog.known_task_ids("payments-core") == ()
-        assert catalog.known_task_ids("payments-core-mirror") == (task_id,)
+        with pytest.raises(CatalogError, match="payments-core-mirror"):
+            catalog.upsert_record(make_record(task_id, "payments-core-mirror"))
+
+        assert catalog.get_record(task_id) == earlier
+        assert catalog.known_task_ids("payments-core") == (task_id,)
+        assert catalog.known_task_ids("payments-core-mirror") == ()
 
 
 # --- a task id is a record or a decision, never both --------------------------------------
@@ -1539,3 +1594,33 @@ def test_a_record_collected_at_six_is_still_collected_at_six_after_an_update(
         assert stored.updated_at == later
         assert catalog.get_record(PULL_7) == stored
     assert stored_collected_at(tmp_path, PULL_7) == SIX_AM.isoformat()
+
+
+# --- validation_ref (Gauntlet-29) -----------------------------------------------------------
+
+
+def test_a_record_without_a_validation_ref_key_loads_with_none() -> None:
+    record = make_record(PULL_7, "payments-core")
+    assert record.validation_ref is None
+    wire = to_json_dict(record)
+    del wire["validation_ref"]  # as a record stored before the field existed reads back
+
+    loaded = from_json_dict(TaskRecord, wire)
+
+    assert loaded == record
+    assert loaded.validation_ref is None
+
+
+def test_a_set_validation_ref_round_trips_through_the_store_and_json(tmp_path: Path) -> None:
+    ref = sha256(b"a validation blob")
+    record = replace(make_record(PULL_7, "payments-core"), validation_ref=ref)
+    with FileCatalog(tmp_path, clock=FakeClock(COLLECTED)) as catalog:
+        catalog.upsert_record(record)
+    assert from_json_dict(TaskRecord, to_json_dict(record)) == record
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_record(PULL_7) == record
+
+
+def test_a_malformed_validation_ref_is_refused() -> None:
+    with pytest.raises(ValueError, match="validation_ref"):
+        replace(make_record(PULL_7, "payments-core"), validation_ref="sha256:nothex")

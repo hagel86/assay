@@ -177,6 +177,7 @@ class TaskRecord:
     collected_at: datetime
     updated_at: datetime
     data_classification: str = ""  # read by the runner's hosted-agent check (section 11)
+    validation_ref: str | None = None  # the stored validation blob; absent on older records
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
@@ -195,6 +196,8 @@ class TaskRecord:
             require_sha256(getattr(self, ref_field), f"{where}.{ref_field}")
         if self.hints_ref is not None:
             require_sha256(self.hints_ref, f"{where}.hints_ref")
+        if self.validation_ref is not None:
+            require_sha256(self.validation_ref, f"{where}.validation_ref")
         if not isinstance(self.admission_status, AdmissionStatus):
             fail(f"{where}.admission_status", "be an AdmissionStatus member", self.admission_status)
         if self.admission_status is AdmissionStatus.REJECTED:

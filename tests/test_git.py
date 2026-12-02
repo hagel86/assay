@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import signal
@@ -706,13 +707,53 @@ def process_is_gone(pid: int, wait: float = 3.0) -> bool:
     while True:
         try:
             state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # Reading /proc/<pid> of a process that exits mid-read raises ESRCH, not ENOENT.
             return True
         if state == "Z":
             return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
+
+
+def write_pid(pid_file: Path, expression: str) -> str:
+    """Shell lines that publish ``expression`` in ``pid_file`` whole, by rename."""
+    return f'echo {expression} > "{pid_file}.tmp"\nmv "{pid_file}.tmp" "{pid_file}"'
+
+
+def read_pid(pid_file: Path, wait: float = 10.0) -> int:
+    """The pid in ``pid_file``, once the fake git has finished writing it (it renames it in)."""
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            text = pid_file.read_text().strip()
+        except FileNotFoundError:
+            text = ""
+        if text.isdigit():
+            return int(text)
+        time.sleep(0.01)
+    raise AssertionError(f"the fake git never wrote {pid_file}")
+
+
+def kill_quietly(pid: int) -> None:
+    """SIGKILL ``pid`` unless it is already gone (it may exit between the check and the kill)."""
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+
+
+def start_before_the_clock_runs(monkeypatch: pytest.MonkeyPatch, pid_file: Path) -> None:
+    """Hold git's timeout clock until the fake git has started its child, however loaded the box."""
+    real = subprocess.Popen
+
+    class Patient(real):  # type: ignore[misc, valid-type]
+        def communicate(self, input: Any = None, timeout: Any = None) -> Any:
+            deadline = time.monotonic() + 10
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            return super().communicate(input, timeout)
+
+    monkeypatch.setattr(subprocess, "Popen", Patient)
 
 
 def test_a_timeout_also_kills_the_children_git_started(
@@ -724,20 +765,21 @@ def test_a_timeout_also_kills_the_children_git_started(
     pid_file = tmp_path / "child.pid"
     # The child ignores SIGTERM, so only a SIGKILL of the whole group stops it, and the
     # call must return long before the child's own 30 seconds are up.
-    fake_git(f'trap "" TERM\nsleep 30 &\necho $! > "{pid_file}"\nwait')
+    fake_git(f'trap "" TERM\nsleep 30 &\n{write_pid(pid_file, "$!")}\nwait')
     monkeypatch.setattr(git, "_TIMEOUT_SECONDS", 1.0)
+    start_before_the_clock_runs(monkeypatch, pid_file)
     child = 0
     started = time.monotonic()
     try:
         raised(lambda: git.clone(str(git_repo.path), tmp_path / "clone"), GitError)
         elapsed = time.monotonic() - started
-        child = int(pid_file.read_text())
+        child = read_pid(pid_file)
 
         assert elapsed < 10, f"the timeout waited {elapsed:.0f}s for git's child"
         assert process_is_gone(child), f"git's child {child} outlived the timeout"
     finally:
         if child and not process_is_gone(child, wait=0):
-            os.kill(child, signal.SIGKILL)
+            kill_quietly(child)
 
 
 def test_an_interrupt_while_git_runs_kills_git_and_is_not_swallowed(
@@ -747,7 +789,7 @@ def test_an_interrupt_while_git_runs_kills_git_and_is_not_swallowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pid_file = tmp_path / "git.pid"
-    fake_git(f'echo $$ > "{pid_file}"\nexec sleep 30')
+    fake_git(f"{write_pid(pid_file, '$$')}\nexec sleep 30")
     real = subprocess.Popen
 
     class Interrupted(real):  # type: ignore[misc, valid-type]
@@ -762,12 +804,12 @@ def test_an_interrupt_while_git_runs_kills_git_and_is_not_swallowed(
     try:
         with pytest.raises(KeyboardInterrupt):
             git.clone(str(git_repo.path), tmp_path / "clone")
-        pid = int(pid_file.read_text())
+        pid = read_pid(pid_file)
 
         assert process_is_gone(pid, wait=2.0), f"git {pid} outlived the interrupt"
     finally:
         if pid and not process_is_gone(pid, wait=0):
-            os.kill(pid, signal.SIGKILL)
+            kill_quietly(pid)
 
 
 def test_an_interrupt_while_git_runs_also_kills_the_children_git_started(
@@ -777,7 +819,7 @@ def test_an_interrupt_while_git_runs_also_kills_the_children_git_started(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pid_file = tmp_path / "child.pid"
-    fake_git(f'sleep 30 &\necho $! > "{pid_file}"\nwait')
+    fake_git(f"sleep 30 &\n{write_pid(pid_file, '$!')}\nwait")
     real = subprocess.Popen
 
     class Interrupted(real):  # type: ignore[misc, valid-type]
@@ -792,12 +834,45 @@ def test_an_interrupt_while_git_runs_also_kills_the_children_git_started(
     try:
         with pytest.raises(KeyboardInterrupt):
             git.clone(str(git_repo.path), tmp_path / "clone")
-        child = int(pid_file.read_text())
+        child = read_pid(pid_file)
 
         assert process_is_gone(child, wait=2.0), f"git's child {child} outlived the interrupt"
     finally:
         if child and not process_is_gone(child, wait=0):
-            os.kill(child, signal.SIGKILL)
+            kill_quietly(child)
+
+
+def test_the_wait_after_an_interrupt_is_bounded_when_a_process_escaped_the_group(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    fake_git: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid_file = tmp_path / "escaped.pid"
+    fake_git(f"setsid sleep 10 &\n{write_pid(pid_file, '$!')}\nwait")
+    monkeypatch.setattr(git, "_KILL_WAIT_SECONDS", 0.5)
+    real = subprocess.Popen
+
+    class Interrupted(real):  # type: ignore[misc, valid-type]
+        def communicate(self, input: Any = None, timeout: Any = None) -> Any:
+            deadline = time.monotonic() + 5
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    escaped = 0
+    started = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            git.clone(str(git_repo.path), tmp_path / "clone")
+        elapsed = time.monotonic() - started
+        escaped = read_pid(pid_file)
+
+        assert elapsed < 4, f"the interrupt waited {elapsed:.0f}s for an escaped process"
+    finally:
+        if escaped:
+            kill_quietly(escaped)
 
 
 def test_the_wait_after_a_timeout_kill_is_bounded_when_a_process_escaped_the_group(
@@ -808,21 +883,22 @@ def test_the_wait_after_a_timeout_kill_is_bounded_when_a_process_escaped_the_gro
 ) -> None:
     pid_file = tmp_path / "escaped.pid"
     # A process in its own session survives the group kill and keeps git's output pipe open.
-    fake_git(f'setsid sleep 10 &\necho $! > "{pid_file}"\nwait')
+    fake_git(f"setsid sleep 10 &\n{write_pid(pid_file, '$!')}\nwait")
     monkeypatch.setattr(git, "_TIMEOUT_SECONDS", 0.5)
     monkeypatch.setattr(git, "_KILL_WAIT_SECONDS", 0.5, raising=False)
+    start_before_the_clock_runs(monkeypatch, pid_file)
     escaped = 0
     started = time.monotonic()
     try:
         error = raised(lambda: git.clone(str(git_repo.path), tmp_path / "clone"), GitError)
         elapsed = time.monotonic() - started
-        escaped = int(pid_file.read_text())
+        escaped = read_pid(pid_file)
 
         assert elapsed < 4, f"the call waited {elapsed:.0f}s for an escaped process"
         assert error.returncode == 124
     finally:
         if escaped and not process_is_gone(escaped, wait=0):
-            os.kill(escaped, signal.SIGKILL)
+            kill_quietly(escaped)
 
 
 @pytest.mark.parametrize(
