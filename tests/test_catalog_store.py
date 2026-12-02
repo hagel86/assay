@@ -3,38 +3,50 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import queue
+import re
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import IO
+from typing import IO, Any, cast
 
 import pytest
 from conftest import COLLECTED, make_task_record
 
 import assay
-from assay.catalog import migrations
+from assay.catalog import migrations, records
 from assay.catalog import store as store_module
 from assay.catalog.blobs import BlobCorrupt
-from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
+from assay.catalog.records import (
+    DECISION_STAGES,
+    AdmissionStatus,
+    Decision,
+    TaskRecord,
+    Watermark,
+)
 from assay.catalog.store import (
     CatalogBusy,
     CatalogCorrupt,
     CatalogError,
     CatalogSchemaGap,
+    CatalogSchemaTooNew,
     CatalogUnwritable,
+    DuplicateContent,
     FileCatalog,
     InvalidTransition,
     LeaseStatus,
     Stamp,
 )
+from assay.serde import from_json_dict, to_json_dict
 
 PATCH = b"diff --git a/tests/test_refund.py b/tests/test_refund.py\n+def test_retry_twice(): ...\n"
 WRITER = {
@@ -42,12 +54,14 @@ WRITER = {
     "config_hash": "sha256:" + hashlib.sha256(b"writer config").hexdigest(),
 }
 HOUR = timedelta(hours=1)
+LATEST_SCHEMA = migrations._migrations()[-1][0]  # the version a current catalog is at
 TTL = timedelta(minutes=5)
 
 # The child of the cross-process lease test: acquire, announce, hold, release.
 LEASE_HOLDER_SCRIPT = """
 import sys
 import time
+import uuid
 from datetime import timedelta
 from pathlib import Path
 
@@ -155,20 +169,25 @@ def test_upsert_updates_a_changed_record_and_leaves_an_identical_one_alone(tmp_p
         assert catalog.get_record(first.task_id) == after_change
 
 
-def test_same_task_id_from_two_sources_is_one_record_owned_by_the_later_source(
-    tmp_path: Path,
-) -> None:
+def test_a_second_source_cannot_take_over_an_existing_task_id(tmp_path: Path) -> None:
     task_id = "github:acme/payments-core:4821"
     earlier = make_record(task_id, "payments-core")
     later = make_record(task_id, "payments-core-mirror")
     clock = FakeClock(COLLECTED)
     with FileCatalog(tmp_path, clock=clock) as catalog:
         catalog.upsert_record(earlier)
-        catalog.upsert_record(later)
 
-        assert catalog.get_record(task_id) == later
-        assert catalog.task_ids_for_source("payments-core") == ()
-        assert catalog.task_ids_for_source("payments-core-mirror") == (task_id,)
+        with pytest.raises(CatalogError) as info:
+            catalog.upsert_record(later)
+
+        assert type(info.value) is CatalogError
+        assert str(info.value) == (
+            "cannot upsert a record for github:acme/payments-core:4821:"
+            " its source is payments-core, not payments-core-mirror"
+        )
+        assert catalog.get_record(task_id) == earlier
+        assert catalog.task_ids_for_source("payments-core") == (task_id,)
+        assert catalog.task_ids_for_source("payments-core-mirror") == ()
 
 
 @pytest.mark.parametrize(
@@ -371,6 +390,40 @@ def test_a_later_watermark_write_replaces_the_stamp(tmp_path: Path) -> None:
         assert catalog.get_watermark("payments-core") == Watermark(None, 2)
 
 
+def test_set_watermark_ignores_a_mark_older_than_or_equal_to_the_stored_one(
+    tmp_path: Path,
+) -> None:
+    # A pull merged before the stored mark, and the stored mark itself, are both stale:
+    # neither write lands, so the watermark and its stamp stay the stored ones.
+    older = {"collector_version": "1.8.0+sha.0a1b2c3", "config_hash": sha256(b"older config")}
+    stored = Watermark(last_merged_at=COLLECTED + HOUR, last_pull_number=2)
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", stored, **WRITER)
+
+        catalog.set_watermark("payments-core", Watermark(COLLECTED, 1), **older)
+        assert catalog.get_watermark("payments-core") == stored
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+        catalog.set_watermark("payments-core", stored, **older)
+        assert catalog.get_watermark("payments-core") == stored
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+
+def test_set_watermark_ignores_a_mark_without_a_merge_time_over_a_dated_one(
+    tmp_path: Path,
+) -> None:
+    # A mark that carries no merge time cannot be ordered against the stored one, so it
+    # is never after it: a dated watermark survives the write, stamp included.
+    stored = Watermark(last_merged_at=COLLECTED + HOUR, last_pull_number=2)
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", stored, **WRITER)
+
+        catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
+
+        assert catalog.get_watermark("payments-core") == stored
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+
 def test_set_watermark_refuses_a_malformed_config_hash_and_changes_nothing(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
         catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
@@ -406,7 +459,7 @@ def test_a_catalog_written_before_stamps_opens_with_its_watermarks_and_no_stamp(
         catalog.set_watermark("payments-core", Watermark(None, 6), **WRITER)
         assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert check.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA
     check.close()
 
 
@@ -421,9 +474,10 @@ def test_a_catalog_newer_than_the_shipped_schema_is_a_clear_error(tmp_path: Path
         FileCatalog(tmp_path)
 
     assert isinstance(info.value, CatalogError)
-    assert info.value.code == "catalog_schema_too_new"
-    assert "99" in str(info.value)
-    assert "2" in str(info.value)
+    assert cast("CatalogSchemaTooNew", info.value).code == "catalog_schema_too_new"
+    assert str(info.value) == (
+        f"catalog schema version 99 is newer than this code supports (up to {LATEST_SCHEMA})"
+    )
     # The file must be left at 99, not rewritten down to what this code ships.
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
     assert check.execute("PRAGMA user_version").fetchone()[0] == 99
@@ -444,7 +498,7 @@ def test_a_newer_schema_is_rejected_without_waiting_on_a_held_database(
         with pytest.raises(Exception, match="newer") as info:
             FileCatalog(tmp_path)
         assert isinstance(info.value, CatalogError)
-        assert info.value.code == "catalog_schema_too_new"
+        assert cast("CatalogSchemaTooNew", info.value).code == "catalog_schema_too_new"
     finally:
         other.rollback()
         other.close()
@@ -475,7 +529,7 @@ def test_opening_a_current_catalog_does_not_rewrite_user_version(tmp_path: Path)
     before = int.from_bytes(path.read_bytes()[24:28], "big")
 
     with FileCatalog(tmp_path) as catalog:
-        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA
 
     assert int.from_bytes(path.read_bytes()[24:28], "big") == before
 
@@ -511,6 +565,52 @@ def test_task_ids_for_source_lists_admitted_rejected_and_retired_ids_sorted(
 
         assert catalog.task_ids_for_source("payments-core") == listed
         assert catalog.task_ids_for_source("billing") == (other.task_id,)
+
+
+def test_upsert_unique_refuses_a_hash_another_task_holds_and_stores_nothing(
+    tmp_path: Path,
+) -> None:
+    older = make_record(PULL_7, "payments-core")
+    twin = make_record(PULL_8, "payments-core", content_hash=older.content_hash)
+    clock = FakeClock(COLLECTED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(older)
+
+        with pytest.raises(DuplicateContent) as info:
+            catalog.upsert_unique_record(twin)
+
+        assert info.value.duplicate_of == PULL_7
+        assert str(info.value) == (
+            "cannot upsert a record for github:acme/payments-core:8:"
+            " github:acme/payments-core:7 already holds this content"
+        )
+        assert catalog.get_record(PULL_8) is None
+        assert catalog.get_record(PULL_7) == older
+
+        # The holder itself is not its own twin: its re-upsert is an ordinary one.
+        clock.advance(HOUR)
+        moved = catalog.upsert_unique_record(replace(older, flake_runs=9))
+        assert moved.flake_runs == 9
+        assert catalog.get_record(PULL_7) == replace(older, flake_runs=9, updated_at=clock.now)
+
+
+def test_upsert_unique_names_the_oldest_of_two_holders(tmp_path: Path) -> None:
+    # Two tasks hold one hash, collected an hour apart: the refusal names the oldest
+    # of the two by (collected_at, task_id), not the newest.
+    content_hash = sha256(b"the same task text collected twice")
+    oldest = make_record("github:acme/payments-core:4821", "payments-core", content_hash)
+    newer = make_record(
+        "github:acme/billing:77", "billing", content_hash, collected_at=COLLECTED + HOUR
+    )
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(oldest)
+        catalog.upsert_record(newer)
+
+        with pytest.raises(DuplicateContent) as info:
+            catalog.upsert_unique_record(make_record(PULL_8, "payments-core", content_hash))
+
+        assert info.value.duplicate_of == oldest.task_id
+        assert catalog.get_record(PULL_8) is None
 
 
 @pytest.mark.parametrize("upserted_first", ["older", "newer"])
@@ -716,7 +816,7 @@ def test_a_migration_commit_that_fails_does_not_leave_its_transaction_open(
 
     assert isinstance(failure, sqlite3.OperationalError)
     assert conn.in_transaction is False
-    assert migrations.apply(conn) == 2
+    assert migrations.apply(conn) == LATEST_SCHEMA
     conn.close()
 
 
@@ -730,7 +830,10 @@ def hold_write_lock(root: Path, *, mode: str = "IMMEDIATE") -> sqlite3.Connectio
 def release_later(other: sqlite3.Connection, seconds: float) -> threading.Timer:
     """End the other connection's transaction after ``seconds``, from another thread."""
     # check_same_thread is off for this connection, so the timer thread may close it.
-    timer = threading.Timer(seconds, lambda: (other.rollback(), other.close()))
+    timer = threading.Timer(
+        seconds,
+        lambda: (other.rollback(), other.close()),  # type: ignore[func-returns-value]
+    )
     timer.start()
     return timer
 
@@ -752,7 +855,7 @@ def test_a_held_database_is_reported_as_busy_not_as_unwritable(tmp_path: Path) -
 
     for failure in (written, marked):
         assert type(failure) is CatalogBusy, failure
-        assert failure.code == "catalog_busy"  # type: ignore[attr-defined]
+        assert failure.code == "catalog_busy"
         assert not isinstance(failure, CatalogUnwritable)
     # Opening a current catalog is no longer a write, so a held lock does not block it.
     assert opened is None
@@ -826,7 +929,7 @@ def test_a_corrupt_database_file_is_a_catalog_error(tmp_path: Path) -> None:
     failure = attempt(lambda: FileCatalog(tmp_path).close())
 
     assert type(failure) is CatalogCorrupt, failure
-    assert failure.code == "catalog_corrupt"  # type: ignore[attr-defined]
+    assert failure.code == "catalog_corrupt"
     assert str(tmp_path) in str(failure)
     assert not isinstance(failure, sqlite3.Error)
 
@@ -920,3 +1023,642 @@ def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> N
 
     assert isinstance(info.value, CatalogError)
     assert info.value.code == "catalog_unwritable"
+
+
+# --- decisions (C4.5) ---
+
+PULL_7 = "github:acme/payments-core:7"
+PULL_8 = "github:acme/payments-core:8"
+DECIDED = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+
+
+def decide(catalog: FileCatalog, task_id: str = PULL_7, **overrides: object) -> Decision:
+    fields: dict[str, object] = {
+        "source_id": "payments-core",
+        "outcome": "rejected",
+        "code": "empty_gold_patch",
+        "stage": "split",
+        **WRITER,
+    }
+    fields.update(overrides)
+    return catalog.record_decision(task_id, **fields)  # type: ignore[arg-type]
+
+
+def test_a_rejection_decision_round_trips_and_persists(tmp_path: Path) -> None:
+    clock = FakeClock(DECIDED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        stored = decide(catalog)
+
+    expected = Decision(
+        PULL_7, "payments-core", "rejected", "empty_gold_patch", "split", None,
+        WRITER["collector_version"], WRITER["config_hash"], DECIDED,
+    )  # fmt: skip
+    assert stored == expected
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        assert catalog.get_decision(PULL_7) == expected
+        assert catalog.get_decision(PULL_8) is None
+
+
+def test_a_skipped_decision_with_merge_kind_unknown_round_trips(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decide(catalog, outcome="skipped", code="merge_kind_unknown", stage="merge_base")
+
+        got = catalog.get_decision(PULL_7)
+
+    assert got is not None
+    assert (got.outcome, got.code, got.stage, got.duplicate_of) == (
+        "skipped",
+        "merge_kind_unknown",
+        "merge_base",
+        None,
+    )
+
+
+def test_a_duplicate_decision_names_the_older_task(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decide(
+            catalog, outcome="duplicate", code="content_hash", stage="dedup", duplicate_of=PULL_8
+        )
+
+        got = catalog.get_decision(PULL_7)
+
+    assert got is not None
+    assert (got.outcome, got.duplicate_of) == ("duplicate", PULL_8)
+
+
+def test_a_second_decision_for_the_same_id_replaces_the_first(tmp_path: Path) -> None:
+    clock = FakeClock(DECIDED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        decide(catalog, outcome="skipped", code="merge_kind_unknown", stage="merge_base")
+        clock.advance(HOUR)
+        second = decide(catalog)
+
+        assert catalog.get_decision(PULL_7) == second
+        assert second.decided_at == DECIDED + HOUR
+        rows = catalog._conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
+    assert rows == 1
+
+
+@pytest.mark.parametrize("status", list(AdmissionStatus), ids=lambda status: status.value)
+def test_a_decision_for_an_id_that_has_a_record_is_refused(
+    tmp_path: Path, status: AdmissionStatus
+) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        catalog.upsert_record(make_record(PULL_7, "payments-core", status=status))
+
+        with pytest.raises(CatalogError) as info:
+            decide(catalog)
+
+        assert PULL_7 in str(info.value)
+        assert catalog.get_decision(PULL_7) is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"outcome": "skip"},
+        {"outcome": "admitted"},
+        {"code": ""},
+        {"stage": ""},
+        {"source_id": ""},
+        {"collector_version": ""},
+        {"config_hash": ""},
+        {"outcome": "duplicate"},
+        {"outcome": "rejected", "duplicate_of": PULL_8},
+        {"outcome": "duplicate", "duplicate_of": "not a task id"},
+        {"config_hash": "abc"},
+        {"config_hash": "sha256:" + "x" * 64},
+        {"outcome": "duplicate", "duplicate_of": PULL_7},
+    ],
+    ids=[
+        "old-spelling-skip", "unknown-outcome", "empty-code", "empty-stage", "empty-source",
+        "empty-version", "empty-config-hash", "duplicate-without-target",
+        "target-without-duplicate", "bad-target", "config-hash-not-a-digest",
+        "config-hash-not-hex", "duplicate-of-itself",
+    ],
+)  # fmt: skip
+def test_a_malformed_decision_is_refused_and_stores_nothing(
+    tmp_path: Path, overrides: dict[str, Any]
+) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        with pytest.raises(ValueError):
+            decide(catalog, **overrides)
+
+        assert catalog.get_decision(PULL_7) is None
+
+
+def test_a_malformed_task_id_is_refused(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog, pytest.raises(ValueError):
+        decide(catalog, "7")
+
+
+def test_a_version_2_catalog_migrates_to_3_and_keeps_its_records_and_watermarks(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "blobs").mkdir()
+    old = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None)
+    for _, script in migrations._migrations()[:2]:
+        for statement in script.split(";"):
+            if statement.strip():
+                old.execute(statement)
+    old.execute("PRAGMA user_version = 2")
+    record = make_record(PULL_7, "payments-core")
+    old.execute(
+        "INSERT INTO records (task_id, source_id, content_hash, admission_status, collected_at,"
+        " record_json) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            record.task_id,
+            "payments-core",
+            record.content_hash,
+            record.admission_status.value,
+            record.collected_at.isoformat(),
+            json.dumps(to_json_dict(record)),
+        ),
+    )
+    old.execute(
+        "INSERT INTO watermarks (source_id, watermark_json, collector_version, config_hash)"
+        " VALUES (?, ?, ?, ?)",
+        ("payments-core", '{"last_merged_at": null, "last_pull_number": 5}', "1.9.0", "x"),
+    )
+    old.close()
+
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        assert catalog.get_record(PULL_7) == record
+        assert catalog.get_watermark("payments-core") == Watermark(None, 5)
+        assert catalog.get_decision(PULL_8) is None
+        decide(catalog, PULL_8)
+        assert catalog.get_decision(PULL_8) is not None
+    check = sqlite3.connect(tmp_path / "catalog.sqlite")
+    assert check.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA
+    check.close()
+
+
+def test_a_naive_decision_time_is_refused_and_stores_nothing(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED.replace(tzinfo=None))) as catalog:
+        with pytest.raises(ValueError, match="decided_at"):
+            decide(catalog)
+
+        assert catalog.get_decision(PULL_7) is None
+
+
+def test_a_decision_is_public_API_of_the_records_module() -> None:
+    assert "Decision" in records.__all__
+
+
+# --- decision stages (C5) ---
+
+STAGES = ("gate", "merge_base", "split", "validate", "dedup")
+
+
+def test_the_decision_stages_are_the_five_settled_names() -> None:
+    assert DECISION_STAGES == STAGES
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_each_settled_decision_stage_is_accepted_and_round_trips(
+    tmp_path: Path, stage: str
+) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        stored = decide(catalog, stage=stage)
+
+        assert stored.stage == stage
+        assert catalog.get_decision(PULL_7) == stored
+
+
+@pytest.mark.parametrize(
+    "stage", ["Gate", "merge-base", "pre_gate", "skip", "split ", "validation", "stage"]
+)
+def test_any_other_decision_stage_is_refused_and_stores_nothing(tmp_path: Path, stage: str) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        with pytest.raises(ValueError, match="stage"):
+            decide(catalog, stage=stage)
+
+        assert catalog.get_decision(PULL_7) is None
+
+
+def test_collector_documents_the_decision_stage_names() -> None:
+    text = (Path(__file__).parent.parent / "docs" / "COLLECTOR.md").read_text()
+    (line,) = [line for line in text.splitlines() if line.startswith("**Decision stages.**")]
+
+    assert re.findall(r"`([a-z_]+)`", line) == list(STAGES)
+
+
+# --- catalog meta: the canary id ---------------------------------------------------------
+
+
+def migrate_to_version_3(root: Path) -> sqlite3.Connection:
+    """A catalog database as the third migration leaves it: tables only, no canary yet."""
+    (root / "blobs").mkdir()
+    old = sqlite3.connect(root / "catalog.sqlite", isolation_level=None)
+    for _, script in migrations._migrations()[:3]:
+        for statement in script.split(";"):
+            if statement.strip():
+                old.execute(statement)
+    old.execute("PRAGMA user_version = 3")
+    return old
+
+
+def is_guid(value: str) -> bool:
+    """True for a canonical lower-case version 4 UUID string."""
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return False
+    return str(parsed) == value and parsed.version == 4
+
+
+def test_a_new_catalog_has_a_canary_id_that_is_a_guid(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        canary = catalog.canary_id
+
+    assert is_guid(canary), canary
+
+
+def test_the_canary_id_is_stable_across_reopens(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        first = catalog.canary_id
+        assert is_guid(first), first
+        assert catalog.canary_id == first
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.canary_id == first
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.canary_id == first
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DELETE FROM catalog_meta",
+        "UPDATE catalog_meta SET canary_id = ''",
+        "UPDATE catalog_meta SET canary_id = 'not-a-guid'",
+        "UPDATE catalog_meta SET canary_id = upper(canary_id)",
+        "UPDATE catalog_meta SET canary_id = '123e4567-e89b-12d3-a456-426614174000'",
+    ],
+)
+def test_a_missing_or_malformed_canary_id_is_a_catalog_error_not_an_empty_string(
+    tmp_path: Path, damage: str
+) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    raw = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None)
+    raw.execute(damage)
+    raw.close()
+
+    with FileCatalog(tmp_path) as catalog:
+        with pytest.raises(CatalogCorrupt) as caught:
+            _ = catalog.canary_id
+
+    assert str(caught.value).startswith(
+        f"the catalog at {tmp_path} is missing its canary id or it is not a valid GUID: "
+    )
+
+
+def test_two_catalogs_have_different_canary_ids(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path / "one") as one, FileCatalog(tmp_path / "two") as two:
+        assert is_guid(one.canary_id), one.canary_id
+        assert is_guid(two.canary_id), two.canary_id
+        assert one.canary_id != two.canary_id
+
+
+def test_a_version_3_catalog_migrates_to_the_latest_keeping_everything_and_gets_one_canary(
+    tmp_path: Path,
+) -> None:
+    old = migrate_to_version_3(tmp_path)
+    record = make_record(PULL_7, "payments-core")
+    old.execute(
+        "INSERT INTO records (task_id, source_id, content_hash, admission_status, collected_at,"
+        " record_json) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            record.task_id,
+            "payments-core",
+            record.content_hash,
+            record.admission_status.value,
+            record.collected_at.isoformat(),
+            json.dumps(to_json_dict(record)),
+        ),
+    )
+    old.execute(
+        "INSERT INTO decisions (task_id, source_id, outcome, code, stage, duplicate_of,"
+        " collector_version, config_hash, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (PULL_8, "payments-core", "rejected", "empty_gold_patch", "split", None,
+         WRITER["collector_version"], WRITER["config_hash"], DECIDED.isoformat()),
+    )  # fmt: skip
+    old.execute(
+        "INSERT INTO watermarks (source_id, watermark_json, collector_version, config_hash)"
+        " VALUES (?, ?, ?, ?)",
+        ("payments-core", '{"last_merged_at": null, "last_pull_number": 5}', "1.9.0", "x"),
+    )
+    old.close()
+
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        canary = catalog.canary_id
+        assert catalog.get_record(PULL_7) == record
+        decision = catalog.get_decision(PULL_8)
+        assert decision is not None
+        assert decision.code == "empty_gold_patch"
+        assert catalog.get_watermark("payments-core") == Watermark(None, 5)
+    assert is_guid(canary), canary
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.canary_id == canary
+    check = sqlite3.connect(tmp_path / "catalog.sqlite")
+    assert check.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA
+    assert check.execute("SELECT COUNT(*) FROM catalog_meta").fetchone()[0] == 1
+    check.close()
+
+
+# --- known_task_ids -----------------------------------------------------------------------
+
+
+def test_known_task_ids_hold_every_record_status_and_every_decision_of_the_source(
+    tmp_path: Path,
+) -> None:
+    record_ids = {}
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        for number, status in enumerate(AdmissionStatus, start=10):
+            task_id = f"github:acme/payments-core:{number}"
+            record_ids[status] = task_id
+            catalog.upsert_record(make_record(task_id, "payments-core", status=status))
+        decide(catalog, PULL_7)
+        decide(catalog, PULL_8, outcome="skipped", code="merge_kind_unknown", stage="gate")
+
+        known = catalog.known_task_ids("payments-core")
+
+    assert known == tuple(sorted([*record_ids.values(), PULL_7, PULL_8]))
+
+
+def test_known_task_ids_leave_out_another_sources_records_and_decisions(tmp_path: Path) -> None:
+    other_record = "github:acme/billing:5"
+    other_decision = "github:acme/billing:6"
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        catalog.upsert_record(make_record(PULL_7, "payments-core"))
+        catalog.upsert_record(make_record(other_record, "billing"))
+        decide(catalog, PULL_8)
+        decide(catalog, other_decision, source_id="billing")
+
+        assert catalog.known_task_ids("payments-core") == (PULL_7, PULL_8)
+        assert catalog.known_task_ids("billing") == (other_record, other_decision)
+        assert catalog.known_task_ids("nobody") == ()
+
+
+def test_known_task_ids_are_a_sorted_tuple_without_repeats(tmp_path: Path) -> None:
+    ids = [f"github:acme/payments-core:{n}" for n in (30, 4, 21, 100, 9)]
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        for task_id in ids[:3]:
+            catalog.upsert_record(make_record(task_id, "payments-core"))
+        for task_id in ids[3:]:
+            decide(catalog, task_id)
+        decide(catalog, ids[3])  # a second decision replaces the first
+
+        known = catalog.known_task_ids("payments-core")
+
+    assert isinstance(known, tuple)
+    assert known == tuple(sorted(ids))
+
+
+def test_a_refused_second_source_leaves_the_id_with_the_first_source_only(
+    tmp_path: Path,
+) -> None:
+    task_id = "github:acme/payments-core:4821"
+    earlier = make_record(task_id, "payments-core")
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(earlier)
+
+        with pytest.raises(CatalogError, match="payments-core-mirror"):
+            catalog.upsert_record(make_record(task_id, "payments-core-mirror"))
+
+        assert catalog.get_record(task_id) == earlier
+        assert catalog.known_task_ids("payments-core") == (task_id,)
+        assert catalog.known_task_ids("payments-core-mirror") == ()
+
+
+# --- a task id is a record or a decision, never both --------------------------------------
+
+
+def test_upsert_refuses_an_id_that_already_has_a_decision_and_stores_nothing(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decision = decide(catalog, PULL_7)
+        record = make_record(PULL_7, "payments-core")
+
+        with pytest.raises(CatalogError, match="decision") as info:
+            catalog.upsert_record(record)
+
+        assert type(info.value) is CatalogError
+        assert str(info.value) == (
+            "cannot upsert a record for github:acme/payments-core:7: it already has a decision"
+        )
+        assert catalog.get_record(PULL_7) is None
+        assert catalog.get_decision(PULL_7) == decision
+
+
+def test_a_refused_upsert_leaves_other_ids_writable(tmp_path: Path) -> None:
+    other = make_record(PULL_8, "payments-core")
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decide(catalog, PULL_7)
+        with pytest.raises(CatalogError):
+            catalog.upsert_record(make_record(PULL_7, "payments-core"))
+
+        assert catalog.upsert_record(other) == other
+        assert catalog.get_record(PULL_8) == other
+
+
+def test_upsert_refuses_a_decision_made_by_another_source(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decide(catalog, PULL_7, source_id="payments-core-mirror")
+
+        with pytest.raises(CatalogError, match="decision"):
+            catalog.upsert_record(make_record(PULL_7, "payments-core"))
+
+        assert catalog.get_record(PULL_7) is None
+
+
+def test_an_existing_record_is_still_upserted_when_the_id_has_no_decision(tmp_path: Path) -> None:
+    first = make_record(PULL_7, "payments-core")
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        catalog.upsert_record(first)
+        decide(catalog, PULL_8)
+
+        assert catalog.upsert_record(first) == first
+        assert catalog.upsert_record(replace(first, flake_runs=9)).flake_runs == 9
+
+
+# --- upsert equality ignores collected_at and updated_at -----------------------------------
+
+
+def test_reupserting_a_record_that_differs_only_in_collected_at_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(COLLECTED)
+    first = make_record(PULL_7, "payments-core")
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(first)
+
+        clock.advance(3 * HOUR)
+        again = replace(first, collected_at=COLLECTED + 2 * HOUR, updated_at=COLLECTED + 2 * HOUR)
+        returned = catalog.upsert_record(again)
+
+        assert returned == first
+        assert returned.updated_at == first.updated_at
+        assert returned.collected_at == COLLECTED
+        assert catalog.get_record(PULL_7) == first
+
+
+def test_a_later_collected_at_and_updated_at_together_change_nothing(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    first = make_record(PULL_7, "payments-core")
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(first)
+
+        clock.advance(HOUR)
+        later = replace(first, collected_at=clock.now, updated_at=clock.now)
+
+        assert catalog.upsert_record(later) == first
+        assert catalog.get_record(PULL_7) == first
+
+
+def test_reupserting_with_an_earlier_collected_at_changes_nothing_either(tmp_path: Path) -> None:
+    first = make_record(PULL_7, "payments-core", collected_at=COLLECTED + HOUR)
+    with FileCatalog(tmp_path, clock=FakeClock(COLLECTED + 3 * HOUR)) as catalog:
+        catalog.upsert_record(first)
+
+        assert catalog.upsert_record(replace(first, collected_at=COLLECTED)) == first
+        assert catalog.get_record(PULL_7) == first
+
+
+def test_a_record_that_differs_in_another_field_as_well_is_still_stored(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    first = make_record(PULL_7, "payments-core")
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(first)
+
+        clock.advance(3 * HOUR)
+        later = COLLECTED + 2 * HOUR
+        stored = catalog.upsert_record(
+            replace(first, collected_at=later, updated_at=later, flake_runs=9)
+        )
+
+        assert stored.flake_runs == 9
+        assert stored.updated_at == clock.now
+        assert catalog.get_record(PULL_7) == stored
+
+
+# --- the status matrix ----------------------------------------------------------------------
+
+S = AdmissionStatus
+# Written out, not read from the store: every pair a record may move through, nothing implied.
+ALLOWED_MOVES = {
+    (S.CANDIDATE, S.PENDING_REVIEW),
+    (S.CANDIDATE, S.REJECTED),
+    (S.CANDIDATE, S.ADMITTED),
+    (S.PENDING_REVIEW, S.ADMITTED),
+    (S.PENDING_REVIEW, S.REJECTED),
+    (S.ADMITTED, S.RETIRED),
+    (S.ADMITTED, S.ORPHANED),
+    (S.ORPHANED, S.ADMITTED),
+}
+ALL_MOVES = [(start, target) for start in S for target in S if start is not target]
+
+
+def attempt_move(root: Path, start: AdmissionStatus, target: AdmissionStatus, how: str) -> bool:
+    """True when the catalog stores the move, False when it refuses it as a bad transition."""
+    task_id = "github:acme/payments-core:4821"
+    code = "g2_pre_fix_failure" if target is S.REJECTED else None
+    with FileCatalog(root, clock=FakeClock(COLLECTED + HOUR)) as catalog:
+        catalog.upsert_record(make_record(task_id, "payments-core", status=start))
+        try:
+            if how == "set_status":
+                catalog.set_status(task_id, target, rejection_code=code, **WRITER)
+            else:
+                catalog.upsert_record(
+                    make_record(task_id, "payments-core", status=target, rejection_code=code)
+                )
+        except InvalidTransition:
+            stored = catalog.get_record(task_id)
+            assert stored is not None
+            assert stored.admission_status is start
+            return False
+        stored = catalog.get_record(task_id)
+        assert stored is not None
+        assert stored.admission_status is target
+        return True
+
+
+@pytest.mark.parametrize("how", ["set_status", "upsert_record"])
+@pytest.mark.parametrize(("start", "target"), ALL_MOVES, ids=lambda s: s.value)
+def test_a_status_move_is_stored_exactly_when_the_matrix_allows_it(
+    tmp_path: Path, start: AdmissionStatus, target: AdmissionStatus, how: str
+) -> None:
+    assert attempt_move(tmp_path, start, target, how) is ((start, target) in ALLOWED_MOVES)
+
+
+def test_candidate_to_admitted_is_allowed_for_auto_admit(tmp_path: Path) -> None:
+    assert attempt_move(tmp_path, S.CANDIDATE, S.ADMITTED, "set_status") is True
+
+
+# --- an update keeps the stored collected_at (Code Boss, G5) -----------------------------------
+
+SIX_AM = datetime(2026, 12, 1, 6, 0, tzinfo=UTC)
+
+
+def stored_collected_at(root: Path, task_id: str) -> str:
+    raw = sqlite3.connect(root / "catalog.sqlite")
+    try:
+        row = raw.execute(
+            "SELECT collected_at FROM records WHERE task_id = ?", (task_id,)
+        ).fetchone()
+    finally:
+        raw.close()
+    return str(row[0])
+
+
+@pytest.mark.parametrize("change", [{"flake_runs": 9}, {"admission_status": S.ADMITTED}])
+def test_a_record_collected_at_six_is_still_collected_at_six_after_an_update(
+    tmp_path: Path, change: dict[str, object]
+) -> None:
+    clock = FakeClock(SIX_AM)
+    first = make_record(PULL_7, "payments-core", status=S.PENDING_REVIEW, collected_at=SIX_AM)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(first)
+
+        clock.advance(3 * HOUR)
+        later = clock.now
+        stored = catalog.upsert_record(
+            replace(first, collected_at=later, updated_at=later, **change)  # type: ignore[arg-type]
+        )
+
+        assert stored != first
+        assert stored.collected_at == SIX_AM
+        assert stored.updated_at == later
+        assert catalog.get_record(PULL_7) == stored
+    assert stored_collected_at(tmp_path, PULL_7) == SIX_AM.isoformat()
+
+
+# --- validation_ref (Gauntlet-29) -----------------------------------------------------------
+
+
+def test_a_record_without_a_validation_ref_key_loads_with_none() -> None:
+    record = make_record(PULL_7, "payments-core")
+    assert record.validation_ref is None
+    wire = to_json_dict(record)
+    del wire["validation_ref"]  # as a record stored before the field existed reads back
+
+    loaded = from_json_dict(TaskRecord, wire)
+
+    assert loaded == record
+    assert loaded.validation_ref is None
+
+
+def test_a_set_validation_ref_round_trips_through_the_store_and_json(tmp_path: Path) -> None:
+    ref = sha256(b"a validation blob")
+    record = replace(make_record(PULL_7, "payments-core"), validation_ref=ref)
+    with FileCatalog(tmp_path, clock=FakeClock(COLLECTED)) as catalog:
+        catalog.upsert_record(record)
+    assert from_json_dict(TaskRecord, to_json_dict(record)) == record
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_record(PULL_7) == record
+
+
+def test_a_malformed_validation_ref_is_refused() -> None:
+    with pytest.raises(ValueError, match="validation_ref"):
+        replace(make_record(PULL_7, "payments-core"), validation_ref="sha256:nothex")

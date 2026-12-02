@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -28,9 +29,10 @@ from assay.catalog.errors import (
     CatalogSchemaGap,
     CatalogSchemaTooNew,
     CatalogUnwritable,
+    DuplicateContent,
     InvalidTransition,
 )
-from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
+from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
 from assay.serde import from_json_dict, to_json_dict
 
 
@@ -39,11 +41,26 @@ class LeaseStatus(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+def _mark_is_after(mark: Watermark, stored: Watermark | None) -> bool:
+    """Whether ``mark`` is strictly after ``stored`` in (merged at, pull number) order —
+    the order the collector walks its window in; any mark is after none, and an equal or
+    older mark never is."""
+    if stored is None or stored.last_merged_at is None:
+        return True
+    if mark.last_merged_at is None:
+        return False
+    return (mark.last_merged_at, mark.last_pull_number) > (
+        stored.last_merged_at,
+        stored.last_pull_number,
+    )
+
+
 # Where a record may move (COLLECTOR sections 8 and 12). Staying put is not a transition.
 _TRANSITIONS = frozenset(
     {
         (AdmissionStatus.CANDIDATE, AdmissionStatus.PENDING_REVIEW),
         (AdmissionStatus.CANDIDATE, AdmissionStatus.REJECTED),
+        (AdmissionStatus.CANDIDATE, AdmissionStatus.ADMITTED),
         (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.ADMITTED),
         (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.REJECTED),
         (AdmissionStatus.ADMITTED, AdmissionStatus.RETIRED),
@@ -62,8 +79,18 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _same_except_updated_at(current: TaskRecord, new: TaskRecord) -> bool:
-    return replace(current, updated_at=new.updated_at) == new
+def _is_version_4_guid(value: str) -> bool:
+    """A canonical lower-case version 4 UUID string, as the schema seeds the canary id."""
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return False
+    return str(parsed) == value and parsed.version == 4
+
+
+def _same_apart_from_timestamps(current: TaskRecord, new: TaskRecord) -> bool:
+    """Equal once both timestamps are set alike, so a re-pull changes only what it changed."""
+    return replace(current, updated_at=new.updated_at, collected_at=new.collected_at) == new
 
 
 @dataclass(frozen=True)
@@ -105,6 +132,23 @@ class FileCatalog:
 
     def close(self) -> None:
         self._conn.close()
+
+    @property
+    def canary_id(self) -> str:
+        """The id this catalog was seeded with when its schema was created or migrated.
+
+        A catalog without a well-formed canary id is damaged, not canary-less: reading one
+        that way would look like a fresh pull instead of a corrupted catalog.
+        """
+        with self._translated():
+            row = self._conn.execute("SELECT canary_id FROM catalog_meta WHERE id = 1").fetchone()
+        value = "" if row is None else str(row[0])
+        if not _is_version_4_guid(value):
+            raise CatalogCorrupt(
+                f"the catalog at {self.root} is missing its canary id or it is not a valid GUID:"
+                f" {value!r}"
+            )
+        return value
 
     @contextmanager
     def _translated(self) -> Iterator[None]:
@@ -166,19 +210,67 @@ class FileCatalog:
         return self._blobs.get(ref)
 
     def upsert_record(self, record: TaskRecord) -> TaskRecord:
+        """Store ``record``, or return the stored one; takes any content hash."""
         with self._transaction() as conn:
-            current = self._load(conn, record.task_id)
-            if current is None:
-                self._store(conn, record)
-                return record
-            if _same_except_updated_at(current, record):
-                return current
-            self._check_transition(
-                record.task_id, current.admission_status, record.admission_status
+            return self._upsert(conn, record)
+
+    def upsert_unique_record(self, record: TaskRecord) -> TaskRecord:
+        """Like :meth:`upsert_record`, but refuses content another task already holds.
+
+        The twin lookup and the store run in one transaction, so a record that would
+        duplicate an existing one is never written, not even by a writer that lands
+        between the caller's own lookup and this call. Re-upserting the holder itself
+        is not a duplicate.
+        """
+        with self._transaction() as conn:
+            return self._upsert(conn, record, unique=True)
+
+    def _upsert(
+        self, conn: sqlite3.Connection, record: TaskRecord, *, unique: bool = False
+    ) -> TaskRecord:
+        if (
+            conn.execute("SELECT 1 FROM decisions WHERE task_id = ?", (record.task_id,)).fetchone()
+            is not None
+        ):
+            raise CatalogError(
+                f"cannot upsert a record for {record.task_id}: it already has a decision"
             )
-            moved = replace(record, updated_at=self.clock())
-            self._store(conn, moved)
-            return moved
+        current = self._load(conn, record.task_id)
+        if current is None:
+            if unique:
+                self._raise_if_twin(conn, record)
+            self._store(conn, record)
+            return record
+        if current.source.source_id != record.source.source_id:
+            # A task id belongs to the source that first stored it; another
+            # source may not take it over, whatever the record otherwise says.
+            raise CatalogError(
+                f"cannot upsert a record for {record.task_id}:"
+                f" its source is {current.source.source_id},"
+                f" not {record.source.source_id}"
+            )
+        if _same_apart_from_timestamps(current, record):
+            return current
+        self._check_transition(record.task_id, current.admission_status, record.admission_status)
+        # The first collection time is the record's: an update moves only updated_at.
+        moved = replace(record, collected_at=current.collected_at, updated_at=self.clock())
+        self._store(conn, moved)
+        return moved
+
+    @staticmethod
+    def _raise_if_twin(conn: sqlite3.Connection, record: TaskRecord) -> None:
+        """Refuse content another task already holds, naming the oldest holder.
+
+        The holder is the oldest by ``(collected_at, task_id)``, as
+        :meth:`find_by_content_hash` picks.
+        """
+        rows = conn.execute(
+            "SELECT collected_at, task_id FROM records WHERE content_hash = ? AND task_id != ?",
+            (record.content_hash, record.task_id),
+        ).fetchall()
+        if rows:
+            oldest = min(rows, key=lambda row: (datetime.fromisoformat(row[0]), row[1]))
+            raise DuplicateContent(record.task_id, str(oldest[1]))
 
     def get_record(self, task_id: str) -> TaskRecord | None:
         with self._translated():
@@ -240,10 +332,18 @@ class FileCatalog:
     def set_watermark(
         self, source_id: str, watermark: Watermark, *, collector_version: str, config_hash: str
     ) -> None:
+        """Store ``watermark`` as the source's resume point, ignoring a mark older than the
+        stored one, or the stored one again: the watermark never moves backwards."""
         require_str(collector_version, "collector_version")
         require_str(config_hash, "config_hash")
         require_sha256(config_hash, "config_hash")
         with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT watermark_json FROM watermarks WHERE source_id = ?", (source_id,)
+            ).fetchone()
+            stored = None if row is None else from_json_dict(Watermark, json.loads(row[0]))
+            if not _mark_is_after(watermark, stored):
+                return
             conn.execute(
                 "INSERT OR REPLACE INTO watermarks"
                 " (source_id, watermark_json, collector_version, config_hash) VALUES (?, ?, ?, ?)",
@@ -259,6 +359,17 @@ class FileCatalog:
             ).fetchall()
         return tuple(row[0] for row in rows)
 
+    def known_task_ids(self, source_id: str) -> tuple[str, ...]:
+        """Every task id the source is known by: a record of any status, or a decision, or both."""
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT task_id FROM records WHERE source_id = ?"
+                " UNION SELECT task_id FROM decisions WHERE source_id = ?"
+                " ORDER BY task_id",
+                (source_id, source_id),
+            ).fetchall()
+        return tuple(row[0] for row in rows)
+
     def find_by_content_hash(self, content_hash: str) -> TaskRecord | None:
         with self._translated():
             rows = self._conn.execute(
@@ -271,6 +382,76 @@ class FileCatalog:
         oldest = min(rows, key=lambda row: (datetime.fromisoformat(row[0]), row[1]))
         record: TaskRecord = from_json_dict(TaskRecord, json.loads(oldest[2]))
         return record
+
+    def record_decision(
+        self,
+        task_id: str,
+        *,
+        source_id: str,
+        outcome: str,
+        code: str,
+        stage: str,
+        collector_version: str,
+        config_hash: str,
+        duplicate_of: str | None = None,
+    ) -> Decision:
+        decision = Decision(
+            task_id,
+            source_id,
+            outcome,
+            code,
+            stage,
+            duplicate_of,
+            collector_version,
+            config_hash,
+            self.clock(),
+        )
+        with self._transaction() as conn:
+            if (
+                conn.execute("SELECT 1 FROM records WHERE task_id = ?", (task_id,)).fetchone()
+                is not None
+            ):
+                raise CatalogError(
+                    f"cannot record a decision for {task_id}: it already has a record"
+                )
+            conn.execute(
+                "INSERT OR REPLACE INTO decisions"
+                " (task_id, source_id, outcome, code, stage, duplicate_of, collector_version,"
+                " config_hash, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    decision.task_id,
+                    decision.source_id,
+                    decision.outcome,
+                    decision.code,
+                    decision.stage,
+                    decision.duplicate_of,
+                    decision.collector_version,
+                    decision.config_hash,
+                    decision.decided_at.isoformat(),
+                ),
+            )
+        return decision
+
+    def get_decision(self, task_id: str) -> Decision | None:
+        with self._translated():
+            row = self._conn.execute(
+                "SELECT task_id, source_id, outcome, code, stage, duplicate_of, collector_version,"
+                " config_hash, decided_at FROM decisions WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return Decision(
+            task_id=row[0],
+            source_id=row[1],
+            outcome=row[2],
+            code=row[3],
+            stage=row[4],
+            duplicate_of=row[5],
+            collector_version=row[6],
+            config_hash=row[7],
+            decided_at=datetime.fromisoformat(row[8]),
+        )
 
     def acquire_lease(
         self, holder: str, *, ttl: timedelta, wait: timedelta = timedelta(0)
@@ -302,13 +483,25 @@ class FileCatalog:
         now = self.clock()
         with self._transaction() as conn:
             row = conn.execute("SELECT holder, expires_at FROM lease WHERE id = 1").fetchone()
-            if row is not None and row[0] != holder and datetime.fromisoformat(row[1]) > now:
+            if row is not None and row[0] != holder and self._lease_expiry(row[1]) > now:
                 return False
             conn.execute(
                 "INSERT OR REPLACE INTO lease (id, holder, expires_at) VALUES (1, ?, ?)",
                 (holder, (now + ttl).isoformat()),
             )
             return True
+
+    @staticmethod
+    def _lease_expiry(stored: str) -> datetime:
+        """The expiry a lease row holds; an unreadable or offset-naive one means the
+        catalog is not usable — an exception the run reports, never a crash."""
+        try:
+            expiry = datetime.fromisoformat(stored)
+        except ValueError as exc:
+            raise CatalogCorrupt(f"the lease row's expiry is not a timestamp: {stored!r}") from exc
+        if expiry.tzinfo is None:
+            raise CatalogCorrupt(f"the lease row's expiry carries no offset: {stored!r}")
+        return expiry
 
     def release_lease(self, holder: str) -> None:
         with self._transaction() as conn:
@@ -322,6 +515,7 @@ __all__ = [
     "CatalogSchemaGap",
     "CatalogSchemaTooNew",
     "CatalogUnwritable",
+    "DuplicateContent",
     "FileCatalog",
     "InvalidTransition",
     "LeaseStatus",

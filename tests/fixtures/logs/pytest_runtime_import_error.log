@@ -1,0 +1,25 @@
+FF.                                                                      [100%]
+=================================== FAILURES ===================================
+____________________________ test_body_import_error ____________________________
+
+    def test_body_import_error():
+>       from pkg import new_symbol  # noqa
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       ImportError: cannot import name 'new_symbol' from 'pkg' (/work/pkg/__init__.py)
+
+tests/test_runtime.py:2: ImportError
+__________________________ test_body_attribute_error ___________________________
+
+    def test_body_attribute_error():
+        import pkg
+    
+>       pkg.new_function()
+        ^^^^^^^^^^^^^^^^
+E       AttributeError: module 'pkg' has no attribute 'new_function'
+
+tests/test_runtime.py:8: AttributeError
+=========================== short test summary info ============================
+FAILED tests/test_runtime.py::test_body_import_error - ImportError: cannot im...
+FAILED tests/test_runtime.py::test_body_attribute_error - AttributeError: mod...
+2 failed, 1 passed in 0.01s
+{"created": 1796206668.8831658, "duration": 0.01408696174621582, "exitcode": 1, "root": "/work", "environment": {}, "summary": {"failed": 2, "passed": 1, "total": 3, "collected": 3}, "collectors": [{"nodeid": "", "outcome": "passed", "result": [{"nodeid": ".", "type": "Dir"}]}, {"nodeid": "pkg", "outcome": "passed", "result": []}, {"nodeid": "tests/test_runtime.py", "outcome": "passed", "result": [{"nodeid": "tests/test_runtime.py::test_body_import_error", "type": "Function", "lineno": 0}, {"nodeid": "tests/test_runtime.py::test_body_attribute_error", "type": "Function", "lineno": 4}, {"nodeid": "tests/test_runtime.py::test_fine", "type": "Function", "lineno": 10}]}, {"nodeid": "tests", "outcome": "passed", "result": [{"nodeid": "tests/test_runtime.py", "type": "Module"}]}, {"nodeid": ".", "outcome": "passed", "result": [{"nodeid": "pkg", "type": "Package"}, {"nodeid": "tests", "type": "Dir"}]}], "tests": [{"nodeid": "tests/test_runtime.py::test_body_import_error", "lineno": 0, "outcome": "failed", "keywords": ["test_body_import_error", "test_runtime.py", "tests", "rt", ""], "setup": {"duration": 8.737800089875236e-05, "outcome": "passed"}, "call": {"duration": 0.0006985579966567457, "outcome": "failed", "crash": {"path": "/work/tests/test_runtime.py", "lineno": 2, "message": "ImportError: cannot import name 'new_symbol' from 'pkg' (/work/pkg/__init__.py)"}, "traceback": [{"path": "tests/test_runtime.py", "lineno": 2, "message": "ImportError"}], "longrepr": "def test_body_import_error():\n>       from pkg import new_symbol  # noqa\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^\nE       ImportError: cannot import name 'new_symbol' from 'pkg' (/work/pkg/__init__.py)\n\ntests/test_runtime.py:2: ImportError"}, "teardown": {"duration": 7.953299791552126e-05, "outcome": "passed"}}, {"nodeid": "tests/test_runtime.py::test_body_attribute_error", "lineno": 4, "outcome": "failed", "keywords": ["test_body_attribute_error", "test_runtime.py", "tests", "rt", ""], "setup": {"duration": 6.470700463978574e-05, "outcome": "passed"}, "call": {"duration": 8.42059962451458e-05, "outcome": "failed", "crash": {"path": "/work/tests/test_runtime.py", "lineno": 8, "message": "AttributeError: module 'pkg' has no attribute 'new_function'"}, "traceback": [{"path": "tests/test_runtime.py", "lineno": 8, "message": "AttributeError"}], "longrepr": "def test_body_attribute_error():\n        import pkg\n    \n>       pkg.new_function()\n        ^^^^^^^^^^^^^^^^\nE       AttributeError: module 'pkg' has no attribute 'new_function'\n\ntests/test_runtime.py:8: AttributeError"}, "teardown": {"duration": 6.91539971739985e-05, "outcome": "passed"}}, {"nodeid": "tests/test_runtime.py::test_fine", "lineno": 10, "outcome": "passed", "keywords": ["test_fine", "test_runtime.py", "tests", "rt", ""], "setup": {"duration": 5.9827005316037685e-05, "outcome": "passed"}, "call": {"duration": 8.856199565343559e-05, "outcome": "passed"}, "teardown": {"duration": 7.642900163773447e-05, "outcome": "passed"}}]}

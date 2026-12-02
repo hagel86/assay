@@ -1,0 +1,297 @@
+"""The docker ``TestRunner`` for a prebuilt image (COLLECTOR 5.4, 5.5).
+
+:class:`DockerTestRunner` implements the :class:`~assay.collect.validation.TestRunner`
+protocol by running the tree's test command inside one pinned image:
+
+.. code-block:: text
+
+    docker run --rm --network none --name assay-<uuid> \
+        -v <tree>:/work -w /work <image> <test_cmd...>
+
+Every piece of docker is behind :class:`ProcessRunner`, an injectable callable taking
+``(argv, env, timeout seconds)`` and returning ``(code, stdout, stderr)``; the default
+implementation :func:`subprocess_runner` shells out over ``subprocess.Popen`` with an
+argv list (never a shell), the docker CLI leading its own session so a timeout kills it
+together with every process it started, the wait after that kill bounded, and output
+decoded as text where a byte that is not UTF-8 becomes U+FFFD (a log is text for the
+parser, never re-encoded).
+
+Decisions this module owns:
+
+- **Digest-only.** The image is pinned by digest — ``name@sha256:<64 hex digits>`` as
+  ``environment.image`` holds, or the bare ``sha256:<64 hex digits>`` a catalog
+  ``EnvironmentRef.image_digest`` holds — and is passed to ``docker run`` verbatim,
+  never a tag. Anything else is a :class:`ValueError` before any process runs, because
+  a tag would silently change what is tested.
+- **A scrubbed child environment.** The docker CLI gets only ``PATH``, ``HOME``,
+  ``DOCKER_HOST`` and ``DOCKER_CONFIG`` of the caller's environment, when set, and
+  nothing else: no ``ASSAY_*`` variable, no token, no secret. The two ``DOCKER_``
+  variables are how an operator points the CLI at another daemon or config directory;
+  ``PATH`` finds the CLI and its credential helpers, ``HOME`` their own configuration.
+- **A timeout kills the container.** The container is named ``assay-<uuid>`` so that a
+  run over its time box can ``docker kill`` and ``docker rm -f`` exactly it — killing
+  only the client would leave the container running — and then raise
+  :class:`~assay.collect.validation.RunnerTimeout`. The kill is best effort: no
+  failure of the cleanup — a kill that fails, a second Ctrl-C mid-kill — is a second
+  error on top of the one that got us here. The tree is validated before any process
+  runs: an absolute path without ``:``, the only spelling the mount spec carries.
+- **The report starts a line.** The parser (:mod:`assay.parsers.pytest_json`) reads a
+  pytest-json report only where ``{`` is the first character of a line, and pytest
+  prints its progress dots without a trailing newline — a report written straight
+  after them is lost. The returned log is stdout and stderr joined with a newline
+  between them, and a newline is pushed in before any text that decodes as a report
+  but would not start a line (:func:`_report_lines`), so a report the container prints
+  reaches the parser at a line start.
+
+A docker CLI that cannot be started, an inspect that fails, and an inspect whose
+output is not a readable image record raise
+:class:`~assay.collect.validation.RunnerInstallError`; docker's own exit code —
+including 125, which the validation reads as an install failure — is returned as it
+is. :func:`resolve_image_digest` turns a configured ``environment.image`` into the
+``sha256:`` digest a catalog ``EnvironmentRef.image_digest`` stores, checking that the
+daemon really holds that digest.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import signal
+import subprocess
+import uuid
+from collections.abc import Mapping, Sequence
+from datetime import timedelta
+from pathlib import Path
+from typing import ClassVar, Protocol
+
+from assay.collect.validation import RunnerInstallError, RunnerTimeout
+
+__all__ = ["DockerTestRunner", "ProcessRunner", "resolve_image_digest", "subprocess_runner"]
+
+# A digest-pinned reference: ``name@sha256:<64 hex digits>`` or the bare digest.
+_PINNED = re.compile(r"(?:.+@)?(sha256:[0-9a-f]{64})")
+_CHILD_ENV_KEYS = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG")
+_KILL_WAIT_SECONDS = 5.0
+_KILL_TIMEOUT_SECONDS = 10.0
+_INSPECT_TIMEOUT_SECONDS = 60.0
+
+
+def _child_env() -> dict[str, str]:
+    """The environment for a docker CLI call: ``PATH``, ``HOME``, ``DOCKER_HOST`` and
+    ``DOCKER_CONFIG`` of the caller's environment, when set, and nothing else — no
+    ``ASSAY_*`` variable, no token, no secret reaches the docker CLI."""
+    return {name: value for name in _CHILD_ENV_KEYS if (value := os.environ.get(name)) is not None}
+
+
+def subprocess_runner(
+    argv: Sequence[str], env: Mapping[str, str], timeout: float
+) -> tuple[int, str, str]:
+    """The default :class:`ProcessRunner`: run ``argv`` with ``env`` over ``subprocess``,
+    capture both streams as text, and kill the whole process group when ``timeout``
+    seconds pass, re-raising :class:`subprocess.TimeoutExpired`."""
+    with subprocess.Popen(
+        list(argv),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=dict(env),
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout_bytes, stderr_bytes = proc.communicate(timeout=timeout)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                # A process that escaped the group may hold the pipes open; wait bounded.
+                proc.communicate(timeout=_KILL_WAIT_SECONDS)
+            raise
+    return (
+        proc.returncode,
+        stdout_bytes.decode("utf-8", "replace"),
+        stderr_bytes.decode("utf-8", "replace"),
+    )
+
+
+class ProcessRunner(Protocol):
+    """One docker CLI call: ``(argv, env, timeout seconds)`` -> ``(code, stdout, stderr)``.
+
+    A call that outlives ``timeout`` raises :class:`subprocess.TimeoutExpired`; one that
+    cannot start the process at all raises :class:`OSError`.
+    """
+
+    def __call__(
+        self, argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]: ...
+
+
+def _pinned(image: str) -> tuple[str, str]:
+    """The digest-pinned reference ``image`` and its ``sha256:`` digest.
+
+    ``name@sha256:<64 hex digits>`` and the bare ``sha256:<64 hex digits>`` are pinned;
+    anything else — a bare name, a tag — raises :class:`ValueError` before any process
+    runs, because a tag would silently change what is tested. A reference starting with
+    ``-`` is refused the same way: ``docker`` would read it as an option, not an image.
+    """
+    if image.startswith("-"):
+        raise ValueError(f"image {image!r} starts with '-' and would be read as a docker option")
+    match = _PINNED.fullmatch(image)
+    if match is None:
+        raise ValueError(
+            "image must be pinned by digest — 'name@sha256:<64 hex digits>' or"
+            f" 'sha256:<64 hex digits>' — got {image!r}"
+        )
+    return image, match.group(1)
+
+
+def _report_lines(log: str) -> str:
+    """The log with a newline pushed before any report that would not start a line.
+
+    pytest prints its progress dots without a trailing newline, so a report written
+    straight after them arrives mid-line and the parser — which only tries a ``{``
+    that starts a line — would never read it. Every ``{`` that begins a decodable
+    report object (an object with a list ``tests``) mid-line gets its own line; a
+    report already at a line start is left alone.
+    """
+    if "{" not in log:
+        return log
+    decoder = json.JSONDecoder()
+    lines: list[str] = []
+    for line in log.split("\n"):
+        cuts: list[int] = []
+        start = 0
+        while True:
+            index = line.find("{", start)
+            if index < 0:
+                break
+            try:
+                candidate, _end = decoder.raw_decode(line, index)
+            except json.JSONDecodeError:
+                start = index + 1
+                continue
+            if (
+                index > 0
+                and isinstance(candidate, dict)
+                and isinstance(candidate.get("tests"), list)
+            ):
+                cuts.append(index)
+            start = index + 1
+        for cut in reversed(cuts):
+            line = line[:cut] + "\n" + line[cut:]
+        lines.append(line)
+    return "\n".join(lines)
+
+
+class DockerTestRunner:
+    """The :class:`~assay.collect.validation.TestRunner` for a prebuilt image: one
+    ``docker run`` per call, no network, the tree mounted at ``/work``, the time box
+    enforced by killing the container."""
+
+    __test__: ClassVar[bool] = False  # the protocol's marker: never a pytest collection target
+
+    def __init__(self, *, process: ProcessRunner = subprocess_runner) -> None:
+        self._process = process
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]:
+        ref, _digest = _pinned(image_digest)
+        if not tree.is_absolute() or ":" in str(tree):
+            # A relative tree becomes a docker named volume; a ':' breaks the mount spec.
+            raise ValueError(f"tree {str(tree)!r} must be an absolute path without ':'")
+        name = f"assay-{uuid.uuid4()}"
+        argv = [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--name",
+            name,
+            "-v",
+            f"{tree}:/work",
+            "-w",
+            "/work",
+            ref,
+            *test_cmd,
+        ]
+        env = _child_env()
+        try:
+            code, stdout, stderr = self._process(argv, env, timeout.total_seconds())
+        except subprocess.TimeoutExpired:
+            self._kill(name, env)
+            raise RunnerTimeout(
+                f"the test run went over its {timeout} time box; container {name} was killed"
+            ) from None
+        except OSError as error:
+            raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
+        except BaseException:
+            self._kill(name, env)
+            raise
+        return code, _report_lines(stdout + "\n" + stderr)
+
+    def _kill(self, name: str, env: Mapping[str, str]) -> None:
+        """``docker kill`` then ``docker rm -f`` the named container, best effort: no
+        failure of the cleanup — a second Ctrl-C, any exception — is raised on top of
+        the error that got us here; the original is what surfaces."""
+        for argv in (["docker", "kill", name], ["docker", "rm", "-f", name]):
+            with contextlib.suppress(BaseException):
+                self._process(argv, env, _KILL_TIMEOUT_SECONDS)
+
+
+def _inspect_digests(stdout: str, ref: str) -> frozenset[str]:
+    """Every ``sha256:`` digest the inspect record reports: its ``Id`` and ``RepoDigests``.
+
+    Output that is not a readable image record raises :class:`RunnerInstallError`: an
+    inspect that answers nothing usable cannot confirm the digest.
+    """
+    try:
+        records = json.loads(stdout)
+    except json.JSONDecodeError as error:
+        raise RunnerInstallError(
+            f"docker image inspect {ref} printed a record that is not JSON: {error}"
+        ) from None
+    digests: set[str] = set()
+    if isinstance(records, list):
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            ident = record.get("Id")
+            if isinstance(ident, str):
+                digests.add(ident)
+            repo_digests = record.get("RepoDigests")
+            if isinstance(repo_digests, list):
+                for entry in repo_digests:
+                    if isinstance(entry, str):
+                        digests.add(entry.rpartition("@")[2])
+    if not digests:
+        raise RunnerInstallError(f"docker image inspect {ref} printed no readable image record")
+    return frozenset(digests)
+
+
+def resolve_image_digest(image: str, *, process: ProcessRunner = subprocess_runner) -> str:
+    """The ``sha256:`` digest of a configured ``environment.image``, for
+    ``EnvironmentRef.image_digest``: refused before any process runs unless the image
+    is pinned by digest, and refused unless :command:`docker image inspect` reports
+    that digest back."""
+    ref, digest = _pinned(image)
+    try:
+        code, stdout, stderr = process(
+            ["docker", "image", "inspect", ref], _child_env(), _INSPECT_TIMEOUT_SECONDS
+        )
+    except OSError as error:
+        raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
+    except subprocess.TimeoutExpired:
+        raise RunnerInstallError(f"docker image inspect {ref} went over its time box") from None
+    if code != 0:
+        raise RunnerInstallError(
+            f"docker image inspect {ref} failed (exit {code}): {(stderr or '').strip()}"
+        )
+    reported = _inspect_digests(stdout, ref)
+    if digest not in reported:
+        raise RunnerInstallError(
+            f"docker image inspect {ref} does not report {digest}: it reports {sorted(reported)}"
+        )
+    return digest

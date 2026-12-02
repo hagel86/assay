@@ -1,0 +1,18 @@
+{
+  "number": 7,
+  "title": "Retry a timed-out refund at most once",
+  "body": null,
+  "state": "closed",
+  "created_at": "2026-10-02T09:14:23Z",
+  "updated_at": "2026-10-02T15:47:36Z",
+  "merged_at": "2026-10-02T15:47:31Z",
+  "merge_commit_sha": "7c1e5a9b3d8f0264a9e3c7b1d5f8034792b6d0e4",
+  "head": {
+    "ref": "fix/refund-retry",
+    "sha": "d95b0f2c7a4e8316b5d9f3a7c1e5082496b0d4f8"
+  },
+  "base": {
+    "ref": "main",
+    "sha": "18e4c0a6b2d9f5370e4a8c2b6d0f9473e5a1c9b3"
+  }
+}

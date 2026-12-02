@@ -1,0 +1,1662 @@
+"""``collect_source``: one source, one run (COLLECTOR 5.8), over a real git repository."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from conftest import GitRepo
+
+import assay
+from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
+from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
+from assay.collect.pipeline import LEASE_TTL, CollectResult, collect_source, split_rejection_code
+from assay.config.errors import ConfigError
+from assay.config.loader import EffectiveSourceConfig, config_hash
+from assay.config.schema import (
+    EnvironmentConfig,
+    IssueTrackerConfig,
+    RateLimitConfig,
+    RetryConfig,
+    ReviewConfig,
+    SourceConfig,
+)
+from assay.git import GitError
+from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest
+from assay.testing.fake_source import FakeSource
+from assay.testing.fake_testrunner import FakeTestRunner
+
+IMAGE = "sha256:" + "5c9d" * 16
+T0 = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
+START = datetime(2026, 11, 25, 6, 0, tzinfo=UTC)
+HOUR = timedelta(hours=1)
+SOURCE_ID = "payments-core"
+
+
+class Clock:
+    def __init__(self, now: datetime = START) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def make_effective(max_pulls_per_run: int = 50, **source: object) -> EffectiveSourceConfig:
+    base = SourceConfig(
+        id=SOURCE_ID,
+        provider="github",
+        repo="acme/payments-core",
+        host="github.com",
+        visibility="private",
+        tenant="payments",
+        default_branch="main",
+        data_classification="internal",
+        issue_tracker=IssueTrackerConfig(type="none"),
+        environment=EnvironmentConfig(
+            test_cmd=("python", "-m", "pytest", "tests"), log_parser="pytest_json"
+        ),
+    )
+    return EffectiveSourceConfig(
+        source=replace(base, **source),  # type: ignore[arg-type]
+        collector_version="0.1.0",
+        flake_runs=3,
+        flake_policy="instance",
+        review=ReviewConfig(),
+        max_pulls_per_run=max_pulls_per_run,
+        retry=RetryConfig(),
+        rate_limit=RateLimitConfig(),
+    )
+
+
+# --- a real repository and the pulls that landed in it ---------------------------------------
+
+
+def hunks_of(repo: GitRepo, parent: str, merge: str, path: str) -> str:
+    """The text of ``path``'s diff from its first hunk on, as a host sends it."""
+    text = repo.git("diff", parent, merge, "--", path)
+    return text[text.index("@@") :]
+
+
+@dataclass
+class Landed:
+    """A pull merged into the repository, as the provider reports it."""
+
+    pull: PullRequest
+    files: list[PatchFile]
+    merge_base: MergeBase
+
+
+class History:
+    """Pulls squash-merged one after the other into a repository on ``main``."""
+
+    def __init__(self, repo: GitRepo) -> None:
+        self.repo = repo
+        self.source = FakeSource(clone_url=str(repo.path))
+        repo.commit({"README.md": "base\n"}, "base")
+        self.landed: dict[int, Landed] = {}
+
+    def land(
+        self,
+        number: int,
+        files: dict[str, str] | None = None,
+        *,
+        merged_at: datetime | None = None,
+        base_ref: str = "main",
+        executable: Sequence[str] = (),
+    ) -> Landed:
+        """Merge pull ``number``: by default one new test file and one new source file."""
+        changes = files or {
+            f"tests/test_n{number}.py": "def test_it(): ...\n",
+            f"src/mod{number}.py": f"N = {number}\n",
+        }
+        parent = self.repo.git("rev-parse", "HEAD").strip()
+        for name, text in changes.items():
+            target = self.repo.path / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+            if name in executable:
+                os.chmod(target, 0o755)
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-q", "-m", f"pull {number}")
+        merge = self.repo.git("rev-parse", "HEAD").strip()
+        patch_files = [
+            PatchFile(
+                path=name,
+                status="added",
+                before_blob="0" * 40,
+                after_blob="1" * 40,
+                is_binary=False,
+                diff=hunks_of(self.repo, parent, merge, name),
+            )
+            for name in changes
+        ]
+        when = merged_at or T0 + number * HOUR
+        pull = PullRequest(
+            number=number,
+            title=f"Pull {number}",
+            body="",
+            head_ref=f"fix/{number}",
+            base_ref=base_ref,
+            base_sha=parent,
+            head_sha=merge,
+            merge_commit_sha=merge,
+            created_at=when - HOUR,
+            updated_at=when,
+            merged_at=when,
+            is_merged=True,
+        )
+        commit = Commit(merge, (parent,), when - HOUR, when - HOUR, f"pull {number}")
+        merge_base = MergeBase(parent, (merge,), parent, "squash")
+        landed = Landed(pull, patch_files, merge_base)
+        self.source.add_pull(pull, files=patch_files, commits=[commit], merge_base=merge_base)
+        self.landed[number] = landed
+        return landed
+
+    def calls(self, name: str) -> list[tuple[str, ...]]:
+        return [call for call in self.source.calls if call[0] == name]
+
+
+def report(outcomes: dict[str, str]) -> str:
+    tests = [{"nodeid": nodeid, "outcome": outcome} for nodeid, outcome in outcomes.items()]
+    return json.dumps({"tests": tests, "collectors": []})
+
+
+def good(number: int) -> list[tuple[int, str]]:
+    """The runner's seven answers for a pull whose one test fails before the fix, passes after."""
+    test = f"tests/test_n{number}.py::test_it"
+    return [(0, ""), *[(1, report({test: "failed"}))] * 3, *[(0, report({test: "passed"}))] * 3]
+
+
+def never_fails(number: int) -> list[tuple[int, str]]:
+    test = f"tests/test_n{number}.py::test_it"
+    return [(0, ""), *[(0, report({test: "passed"}))] * 6]
+
+
+class SnapshotRunner(FakeTestRunner):
+    """A fake runner that also remembers which files each tree held when it was run."""
+
+    def __init__(
+        self,
+        script: Sequence[tuple[int, str] | Exception],
+        before_call: Callable[[int], None] | None = None,
+    ) -> None:
+        super().__init__(script)
+        self.trees: list[list[str]] = []
+        self.before_call = before_call
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]:
+        self.trees.append(sorted(str(p.relative_to(tree)) for p in tree.rglob("*") if p.is_file()))
+        if self.before_call is not None:
+            self.before_call(len(self.calls) + 1)
+        return super().run(image_digest, tree, test_cmd, timeout)
+
+
+class CountingCatalog(FileCatalog):
+    """A catalog that counts its watermark writes, delegating everything else."""
+
+    def __init__(self, inner: FileCatalog) -> None:
+        self._inner = inner
+        self.writes = 0
+
+    def set_watermark(
+        self, source_id: str, watermark: Watermark, *, collector_version: str, config_hash: str
+    ) -> None:
+        self.writes += 1
+        self._inner.set_watermark(
+            source_id, watermark, collector_version=collector_version, config_hash=config_hash
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class NowhereSource(FakeSource):
+    """A source whose clone URL points nowhere until ``clonable`` is set."""
+
+    def __init__(self, clonable_url: str, nowhere: str) -> None:
+        super().__init__(clone_url=clonable_url)
+        self.clonable = False
+        self._nowhere = nowhere
+
+    def clone_url(self) -> str:
+        self.calls.append(("clone_url",))
+        return self._clone_url if self.clonable else self._nowhere
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def catalog(tmp_path: Path, clock: Clock) -> Iterator[FileCatalog]:
+    with FileCatalog(tmp_path / "catalog", clock=clock) as opened:
+        yield opened
+
+
+@pytest.fixture
+def history(git_repo: GitRepo) -> History:
+    return History(git_repo)
+
+
+def run_once(
+    history: History,
+    catalog: FileCatalog,
+    runner: FakeTestRunner,
+    tmp_path: Path,
+    *,
+    effective: EffectiveSourceConfig | None = None,
+    holder: str = "run-1",
+) -> CollectResult:
+    workdir = tmp_path / "work"
+    workdir.mkdir(exist_ok=True)
+    return collect_source(
+        effective or make_effective(),
+        history.source,
+        catalog,
+        runner,  # type: ignore[arg-type]  # pytest's __test__ attribute, set per instance
+        image_digest=IMAGE,
+        workdir=workdir,
+        holder=holder,
+    )
+
+
+def decision_of(catalog: FileCatalog, number: int) -> Decision:
+    found = catalog.get_decision(f"github:acme/payments-core:{number}")
+    assert found is not None
+    return found
+
+
+def record_of(catalog: FileCatalog, number: int) -> TaskRecord:
+    found = catalog.get_record(f"github:acme/payments-core:{number}")
+    assert found is not None
+    return found
+
+
+def three_kinds(history: History) -> None:
+    """Pull 1 is good, pull 2 touches no test file, pull 3 never fails before its fix."""
+    history.land(1)
+    history.land(2, {"src/only.py": "X = 2\n"})
+    history.land(3)
+
+
+def three_kinds_script() -> list[tuple[int, str]]:
+    return [*good(1), *never_fails(3)]
+
+
+# --- the whole run -----------------------------------------------------------------------------
+
+
+def test_three_pulls_give_one_record_and_two_decisions_and_the_watermark_moves_to_the_newest(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    three_kinds(history)
+
+    result = run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+
+    assert result.stopped == "done"
+    assert result.records == ("github:acme/payments-core:1",)
+    assert result.decisions == (
+        ("github:acme/payments-core:2", "no_test_change"),
+        ("github:acme/payments-core:3", "no_fail_to_pass"),
+    )
+    assert record_of(catalog, 1).admission_status is AdmissionStatus.PENDING_REVIEW
+    gate = decision_of(catalog, 2)
+    assert (gate.outcome, gate.code, gate.stage) == ("skipped", "no_test_change", "gate")
+    validation = decision_of(catalog, 3)
+    assert (validation.outcome, validation.code, validation.stage) == (
+        "rejected",
+        "no_fail_to_pass",
+        "validate",
+    )
+    newest = history.landed[3].pull
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(newest.merged_at, 3)
+    assert result.watermark == Watermark(newest.merged_at, 3)
+
+
+def test_decisions_and_the_watermark_carry_the_build_and_config_stamp(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    three_kinds(history)
+    effective = make_effective()
+
+    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path, effective=effective)
+
+    for number in (2, 3):
+        decision = decision_of(catalog, number)
+        assert decision.collector_version == assay.__version__
+        assert decision.config_hash == config_hash(effective)
+    stamp = catalog.get_watermark_stamp(SOURCE_ID)
+    assert stamp is not None
+    assert (stamp.collector_version, stamp.config_hash) == (
+        assay.__version__,
+        config_hash(effective),
+    )
+
+
+def test_the_runner_sees_the_base_the_base_plus_tests_and_the_fixed_tree(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    runner = SnapshotRunner(good(1))
+
+    run_once(history, catalog, runner, tmp_path)
+
+    base = ["README.md"]
+    with_tests = ["README.md", "tests/test_n1.py"]
+    with_fix = ["README.md", "src/mod1.py", "tests/test_n1.py"]
+    assert runner.trees == [base, *[with_tests] * 3, *[with_fix] * 3]
+    assert {call.image_digest for call in runner.calls} == {IMAGE}
+    assert {call.test_cmd for call in runner.calls} == {("python", "-m", "pytest", "tests")}
+
+
+def test_the_record_holds_the_validated_tests_and_the_image(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    landed = history.land(1)
+
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+
+    record = record_of(catalog, 1)
+    assert record.fail_to_pass == ("tests/test_n1.py::test_it",)
+    assert record.environment.image_digest == IMAGE
+    assert record.source.base_commit == landed.merge_base.base_commit
+    assert record.source.merge_commit == landed.pull.merge_commit_sha
+    assert record.source.first_commit_at == landed.pull.created_at
+
+
+def test_a_run_leaves_only_its_cache_in_the_work_directory(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    three_kinds(history)
+
+    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+
+    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == ["cache"]
+
+
+def test_a_run_with_nothing_to_validate_never_clones(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, {"src/only.py": "X = 1\n"})
+
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert history.calls("clone_url") == []
+    assert list((tmp_path / "work").iterdir()) == []
+
+
+# --- the skip set ------------------------------------------------------------------------------
+
+
+def snapshot(catalog: FileCatalog) -> tuple[object, ...]:
+    ids = catalog.known_task_ids(SOURCE_ID)
+    return (
+        ids,
+        [catalog.get_record(task_id) for task_id in ids],
+        [catalog.get_decision(task_id) for task_id in ids],
+        catalog.get_watermark(SOURCE_ID),
+        catalog.get_watermark_stamp(SOURCE_ID),
+    )
+
+
+def test_a_second_run_with_no_new_merges_fetches_no_diff_and_changes_no_row(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    three_kinds(history)
+    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+    before = snapshot(catalog)
+    diffs_before = len(history.calls("get_diff"))
+    clock.now += 3 * HOUR
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, holder="run-2")
+
+    assert len(history.calls("get_diff")) == diffs_before
+    assert snapshot(catalog) == before
+    assert (result.records, result.decisions) == ((), ())
+    assert result.known == (1, 2, 3)
+    assert result.stopped == "done"
+
+
+def test_a_second_run_over_a_reopened_catalog_fetches_no_diff_and_changes_no_row(
+    history: History, clock: Clock, tmp_path: Path
+) -> None:
+    # The skip set lives in the catalog, not in the process: with the catalog closed and
+    # reopened on the same directory, a pull the first run recorded and pulls it decided
+    # are still skipped without a fetch and without a row change.
+    three_kinds(history)
+    with FileCatalog(tmp_path / "catalog", clock=clock) as first:
+        first_run = run_once(history, first, FakeTestRunner(three_kinds_script()), tmp_path)
+
+    assert first_run.records == ("github:acme/payments-core:1",)
+    assert (first_run.known, first_run.decisions) == (
+        (),
+        (
+            ("github:acme/payments-core:2", "no_test_change"),
+            ("github:acme/payments-core:3", "no_fail_to_pass"),
+        ),
+    )
+
+    with FileCatalog(tmp_path / "catalog", clock=clock) as second:
+        before = snapshot(second)
+        diffs_before = len(history.calls("get_diff"))
+        clock.now += 3 * HOUR
+
+        result = run_once(history, second, FakeTestRunner([]), tmp_path, holder="run-2")
+
+        assert len(history.calls("get_diff")) == diffs_before
+        assert snapshot(second) == before
+
+    assert (result.records, result.decisions) == ((), ())
+    assert result.known == (1, 2, 3)
+    assert result.stopped == "done"
+
+
+def test_the_provider_is_asked_since_the_cutoff_then_the_watermark_less_the_overlap(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The listing window reaches the provider as ``since``: a first run asks from the
+    # cutoff at midnight UTC and a pull merged before it is never listed; a later run
+    # asks from the stored watermark less the overlap.
+    cutoff = datetime(2026, 11, 1, 0, 0, tzinfo=UTC)
+    effective = make_effective(cutoff_date=date(2026, 11, 1), watermark_overlap=timedelta(hours=12))
+    history.land(9, merged_at=datetime(2026, 10, 20, 9, 0, tzinfo=UTC))  # before the cutoff
+    history.land(2)  # T0 + 2h = 2026-11-20 10:00 UTC
+
+    first = run_once(history, catalog, FakeTestRunner(good(2)), tmp_path, effective=effective)
+
+    assert history.calls("list_merged_pulls") == [("list_merged_pulls", str(cutoff))]
+    assert first.records == ("github:acme/payments-core:2",)
+    assert first.known == ()
+    assert catalog.get_record("github:acme/payments-core:9") is None
+    assert catalog.get_decision("github:acme/payments-core:9") is None
+    assert first.watermark == Watermark(datetime(2026, 11, 20, 10, 0, tzinfo=UTC), 2)
+
+    history.land(3)  # T0 + 3h = 2026-11-20 11:00 UTC
+    later = run_once(history, catalog, FakeTestRunner(good(3)), tmp_path, effective=effective)
+
+    assert history.calls("list_merged_pulls") == [
+        ("list_merged_pulls", str(cutoff)),
+        ("list_merged_pulls", "2026-11-19 22:00:00+00:00"),
+    ]
+    assert later.records == ("github:acme/payments-core:3",)
+    assert later.known == (2,)
+    assert later.watermark == Watermark(datetime(2026, 11, 20, 11, 0, tzinfo=UTC), 3)
+
+
+def test_a_pull_merged_after_the_first_run_is_the_only_one_the_second_run_processes(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    three_kinds(history)
+    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+    history.land(4)
+    mark = len(history.calls("get_diff"))
+    runner = FakeTestRunner(good(4))
+
+    result = run_once(history, catalog, runner, tmp_path, holder="run-2")
+
+    assert [call[1] for call in history.calls("get_diff")[mark:]] == ["4"]
+    assert result.records == ("github:acme/payments-core:4",)
+    assert len(runner.calls) == 7
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[4].pull.merged_at, 4)
+
+
+# --- the bound and the watermark ---------------------------------------------------------------
+
+
+def test_max_pulls_per_run_stops_the_watermark_at_the_last_pull_it_took(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2, 3):
+        history.land(number)
+    effective = make_effective(max_pulls_per_run=2)
+
+    first = run_once(
+        history, catalog, FakeTestRunner([*good(1), *good(2)]), tmp_path, effective=effective
+    )
+
+    assert first.stopped == "max_pulls"
+    assert first.records == ("github:acme/payments-core:1", "github:acme/payments-core:2")
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[2].pull.merged_at, 2)
+    assert catalog.get_record("github:acme/payments-core:3") is None
+
+    second = run_once(
+        history, catalog, FakeTestRunner(good(3)), tmp_path, effective=effective, holder="run-2"
+    )
+
+    assert second.stopped == "done"
+    assert second.records == ("github:acme/payments-core:3",)
+    assert second.known == (1, 2)
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[3].pull.merged_at, 3)
+
+
+def test_the_bound_counts_pulls_the_run_decides_not_pulls_the_catalog_already_holds(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2, 3, 4):
+        history.land(number)
+    effective = make_effective(max_pulls_per_run=2)
+    run_once(history, catalog, FakeTestRunner([*good(1), *good(2)]), tmp_path, effective=effective)
+
+    second = run_once(
+        history,
+        catalog,
+        FakeTestRunner([*good(3), *good(4)]),
+        tmp_path,
+        effective=effective,
+        holder="run-2",
+    )
+
+    assert second.records == ("github:acme/payments-core:3", "github:acme/payments-core:4")
+    assert second.known == (1, 2)
+    assert second.stopped == "done"
+
+
+def test_a_crash_in_the_runner_leaves_no_row_for_the_pull_and_the_next_run_redoes_it(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2):
+        history.land(number)
+    crash: list[tuple[int, str] | Exception] = [
+        *good(1),
+        (0, ""),
+        RuntimeError("the machine went away"),
+    ]
+
+    with pytest.raises(RuntimeError, match="went away"):
+        run_once(history, catalog, FakeTestRunner(crash), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:2") is None
+    assert catalog.get_decision("github:acme/payments-core:2") is None
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+
+    again = run_once(history, catalog, FakeTestRunner(good(2)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:2",)
+    assert again.known == (1,)
+
+
+# --- clone failures are source-level ----------------------------------------------------------
+
+
+def test_a_failed_cache_clone_aborts_the_run_and_the_pull_is_retried(
+    history: History, catalog: FileCatalog, clock: Clock, git_repo: GitRepo, tmp_path: Path
+) -> None:
+    source = NowhereSource(str(git_repo.path), str(tmp_path / "nowhere"))
+    history.source = source
+    history.land(1)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+    with second_catalog(tmp_path, clock) as other:
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+        other.release_lease("other")
+
+    source.clonable = True
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def test_a_failed_candidate_clone_aborts_the_run_and_the_pull_is_retried(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2):
+        history.land(number)
+
+    def wreck(call: int) -> None:
+        if call == 7:  # the first candidate's last run: break the cache clone in place
+            shutil.rmtree(tmp_path / "work" / "cache" / ".git")
+
+    runner = SnapshotRunner([*good(1), *good(2)], before_call=wreck)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, runner, tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:2") is None
+    assert catalog.get_decision("github:acme/payments-core:2") is None
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+
+    again = run_once(history, catalog, FakeTestRunner(good(2)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:2",)
+    assert again.known == (1,)
+
+
+def test_the_watermark_never_moves_back(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2, 3):
+        history.land(number, {"src/only.py": f"X = {number}\n"})
+    ahead = Watermark(cast("datetime", history.landed[3].pull.merged_at) + HOUR, 99)
+    catalog.set_watermark(
+        SOURCE_ID, ahead, collector_version="0.0.1", config_hash=config_hash(make_effective())
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert [code for _, code in result.decisions] == ["no_test_change"] * 3
+    assert catalog.get_watermark(SOURCE_ID) == ahead
+    assert result.watermark == ahead
+
+
+def test_a_watermark_with_the_same_time_but_a_lower_number_is_not_written_back(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    when = T0 + HOUR
+    history.land(1, {"src/a.py": "A = 1\n"}, merged_at=when)
+    history.land(2, {"src/b.py": "B = 1\n"}, merged_at=when)
+    ahead = Watermark(when, 2)
+    catalog.set_watermark(
+        SOURCE_ID, ahead, collector_version="0.0.1", config_hash=config_hash(make_effective())
+    )
+
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert catalog.get_watermark(SOURCE_ID) == ahead
+
+
+def test_a_second_run_over_a_known_pull_writes_no_watermark(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The pull's mark equals the stored one, so the stored row is not written back.
+    history.land(1)
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+    counting = CountingCatalog(catalog)
+
+    result = run_once(history, counting, FakeTestRunner([]), tmp_path, holder="run-2")
+
+    assert result.known == (1,)
+    assert counting.writes == 0
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+
+
+def test_the_watermark_takes_the_pull_that_merged_last_not_the_higher_number(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The listing walks merge order: pull 2 merged an hour before pull 1.
+    history.land(1, {"src/a.py": "A = 1\n"}, merged_at=T0 + 3 * HOUR)
+    history.land(2, {"src/b.py": "B = 2\n"}, merged_at=T0 + 1 * HOUR)
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert result.decisions == (
+        ("github:acme/payments-core:2", "no_test_change"),
+        ("github:acme/payments-core:1", "no_test_change"),
+    )
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(T0 + 3 * HOUR, 1)
+    assert result.watermark == Watermark(T0 + 3 * HOUR, 1)
+
+
+def test_a_known_pull_ahead_of_a_rewound_watermark_moves_the_watermark_forward(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+    rewound = Watermark(T0, 0)
+    catalog.set_watermark(
+        SOURCE_ID, rewound, collector_version="0.0.1", config_hash=config_hash(make_effective())
+    )
+    mark = len(history.calls("get_diff"))
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, holder="run-2")
+
+    assert result.known == (1,)
+    assert history.calls("get_diff")[mark:] == []
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+    assert result.watermark == Watermark(history.landed[1].pull.merged_at, 1)
+
+
+def test_a_run_that_stops_lease_lost_does_not_regress_a_stored_watermark(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    # The watermark is stored at pull 2 before the run, and pull 1 — merged an hour
+    # earlier — is still in the window. Settling pull 1 must leave the watermark at 2:
+    # the pipeline never asks (its own newer-check against the stored mark), and the
+    # store would refuse the write if it did. Pin: both guards already hold.
+    for number in (1, 2):
+        history.land(number)
+    ahead = Watermark(history.landed[2].pull.merged_at, 2)
+    catalog.set_watermark(
+        SOURCE_ID, ahead, collector_version="0.0.1", config_hash=config_hash(make_effective())
+    )
+    counting = CountingCatalog(catalog)
+    with second_catalog(tmp_path, clock) as other:
+        timeout = make_effective().source.environment.test_timeout
+
+        def steal(call: int) -> None:
+            if call == 7:  # the first candidate's last runner call
+                clock.now += LEASE_TTL + timeout + timedelta(minutes=1)
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        runner = SnapshotRunner([*good(1), *good(2)], before_call=steal)
+
+        result = run_once(history, counting, runner, tmp_path)
+
+        assert result.stopped == "lease_lost"
+        assert result.records == ("github:acme/payments-core:1",)
+        assert counting.writes == 0
+        assert catalog.get_watermark(SOURCE_ID) == ahead
+        assert result.watermark == ahead
+        assert catalog.get_watermark_stamp(SOURCE_ID) == Stamp(
+            "0.0.1", config_hash(make_effective())
+        )
+
+
+# --- the lease ---------------------------------------------------------------------------------
+
+
+def second_catalog(tmp_path: Path, clock: Clock) -> FileCatalog:
+    return FileCatalog(tmp_path / "catalog", clock=clock)
+
+
+def test_a_long_run_keeps_the_lease_because_it_is_renewed_before_each_candidate(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    for number in (1, 2, 3):
+        history.land(number)
+    probes: list[LeaseStatus] = []
+    with second_catalog(tmp_path, clock) as other:
+
+        def tick(call: int) -> None:
+            clock.now += timedelta(minutes=1)
+            probes.append(other.acquire_lease("other", ttl=LEASE_TTL))
+
+        runner = SnapshotRunner([*good(1), *good(2), *good(3)], before_call=tick)
+        result = run_once(history, catalog, runner, tmp_path)
+
+        assert result.stopped == "done"
+        assert len(probes) == 21
+        assert probes == [LeaseStatus.UNAVAILABLE] * 21
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+def test_a_run_that_lost_its_lease_stops_before_the_next_candidate(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    for number in (1, 2):
+        history.land(number)
+    with second_catalog(tmp_path, clock) as other:
+        timeout = make_effective().source.environment.test_timeout
+
+        def stall(call: int) -> None:
+            if call == 7:  # the last run of the first candidate
+                clock.now += LEASE_TTL + timeout + timedelta(minutes=1)
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        runner = SnapshotRunner([*good(1), *good(2)], before_call=stall)
+        mark = len(history.calls("get_diff"))
+
+        result = run_once(history, catalog, runner, tmp_path)
+
+        assert result.stopped == "lease_lost"
+        assert result.records == ("github:acme/payments-core:1",)
+        assert [call[1] for call in history.calls("get_diff")[mark:]] == ["1"]
+        assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+        assert len(runner.calls) == 7
+
+
+def test_a_validation_longer_than_the_ttl_keeps_the_lease_by_renewing_before_every_call(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    probes: list[LeaseStatus] = []
+    with second_catalog(tmp_path, clock) as other:
+
+        def tick(call: int) -> None:
+            # The probe sees the lease a renewal has just refreshed; the tick then
+            # pushes the clock past the TTL, so only a renewal before every call
+            # keeps the lease from one call to the next.
+            probes.append(other.acquire_lease("other", ttl=LEASE_TTL))
+            clock.now += LEASE_TTL + timedelta(minutes=1)
+
+        result = run_once(history, catalog, SnapshotRunner(good(1), before_call=tick), tmp_path)
+
+        assert result.stopped == "done"
+        assert result.records == ("github:acme/payments-core:1",)
+        assert probes == [LeaseStatus.UNAVAILABLE] * 7
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+def test_a_runner_call_that_lasts_the_test_timeout_leaves_the_lease_held(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    timeout = make_effective().source.environment.test_timeout
+    with second_catalog(tmp_path, clock) as other:
+
+        def tick(call: int) -> None:
+            if call == 1:
+                clock.now += timeout
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE
+
+        run_once(history, catalog, SnapshotRunner(good(1), before_call=tick), tmp_path)
+
+
+def test_a_validation_that_loses_the_lease_stops_the_run_and_writes_nothing_for_the_pull(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    for number in (1, 2):
+        history.land(number)
+    with second_catalog(tmp_path, clock) as other:
+        timeout = make_effective().source.environment.test_timeout
+
+        def steal(call: int) -> None:
+            if call == 8:  # the second candidate's first runner call
+                clock.now += LEASE_TTL + timeout + timedelta(minutes=1)
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        runner = SnapshotRunner([*good(1), *good(2)], before_call=steal)
+        mark = len(history.calls("get_diff"))
+
+        result = run_once(history, catalog, runner, tmp_path)
+
+        assert result.stopped == "lease_lost"
+        assert result.records == ("github:acme/payments-core:1",)
+        assert [call[1] for call in history.calls("get_diff")[mark:]] == ["1", "2"]
+        assert catalog.get_record("github:acme/payments-core:2") is None
+        assert catalog.get_decision("github:acme/payments-core:2") is None
+        assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+        assert len(runner.calls) == 8
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+def test_a_candidate_loses_the_lease_mid_run_and_its_directory_is_removed(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    # The candidate's directory is removed when the pull is done, on a lease_lost as on
+    # any other end: the run's workdir holds nothing but the run's clone cache.
+    for number in (1, 2):
+        history.land(number)
+    with second_catalog(tmp_path, clock) as other:
+        timeout = make_effective().source.environment.test_timeout
+
+        def steal(call: int) -> None:
+            if call == 8:  # the second candidate's first runner call
+                clock.now += LEASE_TTL + timeout + timedelta(minutes=1)
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        runner = SnapshotRunner([*good(1), *good(2)], before_call=steal)
+
+        result = run_once(history, catalog, runner, tmp_path)
+
+        assert result.stopped == "lease_lost"
+        assert sorted(entry.name for entry in (tmp_path / "work").iterdir()) == ["cache"]
+
+
+def test_a_run_that_cannot_take_the_lease_does_nothing(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    with second_catalog(tmp_path, clock) as other:
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert result == CollectResult("lease_unavailable", (), (), (), None)
+    assert history.source.calls == []
+    assert catalog.known_task_ids(SOURCE_ID) == ()
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+
+def test_the_lease_is_released_when_the_run_ends_and_when_it_crashes(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    with second_catalog(tmp_path, clock) as other:
+        run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+        other.release_lease("other")
+
+        history.land(2)
+        with pytest.raises(RuntimeError):
+            run_once(history, catalog, FakeTestRunner([(0, ""), RuntimeError("boom")]), tmp_path)
+
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+def test_the_lease_ttl_is_ten_minutes() -> None:
+    assert LEASE_TTL == timedelta(minutes=10)
+
+
+def test_a_source_with_a_tracker_and_no_linker_fails_before_the_lease_or_any_fetch(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    effective = make_effective(issue_tracker=IssueTrackerConfig(type="github_issues"))
+
+    with pytest.raises(ConfigError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    assert history.source.calls == []
+    with second_catalog(tmp_path, clock) as other:
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+def test_a_source_with_a_glob_ending_in_a_slash_fails_before_the_lease_or_any_fetch(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    effective = make_effective(paths=replace(make_effective().source.paths, include=("src/",)))
+
+    with pytest.raises(ConfigError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    assert history.source.calls == []
+    with second_catalog(tmp_path, clock) as other:
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+# --- the gates ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "files", "code"),
+    [
+        ({"base_ref": "dev"}, None, "merge_target"),
+        ({}, {"tests/test_x.py": "def test_x(): ...\n", "docs/a.md": "a\n"}, "path_filtered"),
+    ],
+)
+def test_a_gate_rejection_is_a_skipped_decision_at_the_gate(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    kwargs: dict[str, object],
+    files: dict[str, str] | None,
+    code: str,
+) -> None:
+    history.land(1, files, **kwargs)  # type: ignore[arg-type]
+    effective = make_effective(paths=replace(make_effective().source.paths, exclude=("docs/**",)))
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == ("skipped", code, "gate")
+    assert result.decisions == (("github:acme/payments-core:1", code),)
+
+
+def test_a_pull_failing_both_gates_is_decided_by_the_metadata_gate_without_a_fetch(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A wrong merge target and no test change: whichever gate runs first writes the code.
+    history.land(1, {"src/only.py": "X = 1\n"}, base_ref="dev")
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "merge_target",
+        "gate",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "merge_target"),)
+    assert history.calls("get_diff") == []
+
+
+def test_a_pull_whose_merge_kind_is_unknown_is_skipped_at_the_merge_base_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    landed = history.land(1)
+    history.source.add_pull(
+        landed.pull,
+        files=landed.files,
+        merge_base=MergeBase(None, (), landed.pull.base_sha, "unknown"),
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "merge_kind_unknown",
+        "merge_base",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "merge_kind_unknown"),)
+
+
+def test_an_unknown_merge_kind_is_skipped_even_when_a_base_commit_is_reported(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A provider may break MergeBase's own rule and report a base alongside an unknown
+    # kind; the stage checks the base as well as the kind, so the pull is still skipped.
+    landed = history.land(1, {"src/anchor.py": "A = 1\n"})
+    hostile = object.__new__(MergeBase)
+    object.__setattr__(hostile, "base_commit", landed.pull.base_sha)
+    object.__setattr__(hostile, "landed", ())
+    object.__setattr__(hostile, "base_sha_reported", landed.pull.base_sha)
+    object.__setattr__(hostile, "kind", "unknown")
+    history.source.add_pull(
+        landed.pull,
+        files=[text("tests/test_a.py"), text("src/a.py"), no_text("src/__init__.py")],
+        merge_base=hostile,
+    )
+
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "merge_kind_unknown",
+        "merge_base",
+    )
+
+
+def test_a_pull_whose_split_would_reject_is_still_decided_at_the_merge_base_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The pull passes both gates, but its gold side holds a binary file and its merge kind
+    # is unknown: whichever stage runs first writes the decision the run keeps.
+    landed = history.land(1, {"src/anchor.py": "A = 1\n"})
+    history.source.add_pull(
+        landed.pull,
+        files=[text("tests/test_a.py"), binary("src/logo.png")],
+        merge_base=MergeBase(None, (), landed.pull.base_sha, "unknown"),
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "merge_kind_unknown",
+        "merge_base",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "merge_kind_unknown"),)
+
+
+# --- the split stage: reproduction and patch text ----------------------------------------------
+
+
+def test_a_pull_whose_patches_do_not_rebuild_the_merge_tree_is_rejected_at_the_split_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A new executable script: the text diff cannot carry the mode, so the rebuilt tree differs.
+    history.land(
+        1,
+        {"tests/test_n1.py": "def test_it(): ...\n", "src/run.sh": "#!/bin/sh\necho hi\n"},
+        executable=("src/run.sh",),
+    )
+    runner = FakeTestRunner([])
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+    assert catalog.get_record("github:acme/payments-core:1") is None
+
+
+def test_a_tree_mismatch_enters_the_skip_set(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(
+        1,
+        {"tests/test_n1.py": "def test_it(): ...\n", "src/run.sh": "#!/bin/sh\necho hi\n"},
+        executable=("src/run.sh",),
+    )
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    mark = len(history.calls("get_diff"))
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, holder="run-2")
+
+    assert history.calls("get_diff")[mark:] == []
+    assert result.known == (1,)
+
+
+def test_a_base_commit_git_cannot_check_out_rejects_the_pull_as_git_error(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A base commit the repository does not hold: checkout fails, and the pull is
+    # decided like any other git failure instead of crashing the run.
+    landed = history.land(1)
+    ghost = "b" * 40
+    history.source.add_pull(
+        landed.pull,
+        files=landed.files,
+        merge_base=MergeBase(
+            ghost, landed.merge_base.landed, landed.merge_base.base_sha_reported, "squash"
+        ),
+    )
+    runner = FakeTestRunner([])
+
+    try:
+        result = run_once(history, catalog, runner, tmp_path)
+    except GitError:
+        raise AssertionError(
+            "a checkout GitError aborted the run instead of deciding the pull"
+        ) from None
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+    assert catalog.get_record("github:acme/payments-core:1") is None
+
+    again = run_once(history, catalog, FakeTestRunner([]), tmp_path, holder="run-2")
+
+    assert again.known == (1,)
+    assert again.decisions == ()
+
+
+def test_a_merge_commit_git_cannot_compare_rejects_the_pull_as_git_error(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The rebuilt trees would be compared with a merge commit the repository does not
+    # hold: git fails at the comparison, and the pull is decided like any other git
+    # failure, not as one whose trees match.
+    landed = history.land(1)
+    history.source.add_pull(
+        replace(landed.pull, merge_commit_sha="f" * 40),
+        files=landed.files,
+        merge_base=landed.merge_base,
+    )
+    runner = FakeTestRunner([])
+
+    try:
+        result = run_once(history, catalog, runner, tmp_path)
+    except GitError:
+        raise AssertionError(
+            "a tree_mismatch GitError aborted the run instead of deciding the pull"
+        ) from None
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+
+
+def test_a_checkout_timeout_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A timeout is git's transient failure (returncode 124), not the pull's: the run
+    # aborts like a clone failure, writes nothing for the pull, and the pull is retried.
+    history.land(1)
+
+    def timed_out(*args: object, **kwargs: object) -> object:
+        raise GitError("git checkout timed out after 600s", 124, "")
+
+    monkeypatch.setattr("assay.git.checkout", timed_out)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def test_a_tree_comparison_timeout_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A timeout is git's transient failure (returncode 124), not the pull's: the run
+    # aborts like a clone failure, writes nothing for the pull, and the pull is retried.
+    history.land(1)
+
+    def timed_out(*args: object, **kwargs: object) -> object:
+        raise GitError("git diff-tree timed out after 600s", 124, "")
+
+    monkeypatch.setattr("assay.git.tree_mismatch", timed_out)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def test_a_checkout_git_error_caused_by_a_full_disk_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A full disk is the machine's failure, not the pull's: like a timeout, a git
+    # failure with an OSError underneath it aborts the run with nothing written for the
+    # pull, and the source retries next run.
+    history.land(1)
+
+    def full_disk(*args: object, **kwargs: object) -> object:
+        try:
+            raise OSError(28, "No space left on device")
+        except OSError as cause:
+            raise GitError("git checkout failed (exit 1): write error", 1, "write error") from cause
+
+    monkeypatch.setattr("assay.git.checkout", full_disk)
+
+    try:
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    except GitError:
+        pass
+    else:
+        raise AssertionError(
+            "a checkout GitError caused by a full disk decided the pull instead of aborting"
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def test_a_tree_comparison_git_error_caused_by_a_full_disk_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A full disk is the machine's failure, not the pull's: like a timeout, a git
+    # failure with an OSError underneath it aborts the run with nothing written for the
+    # pull, instead of the git_error a genuine mismatch earns.
+    history.land(1)
+
+    def full_disk(*args: object, **kwargs: object) -> object:
+        try:
+            raise OSError(28, "No space left on device")
+        except OSError as cause:
+            raise GitError(
+                "git write-tree failed (exit 1): write error", 1, "write error"
+            ) from cause
+
+    monkeypatch.setattr("assay.git.tree_mismatch", full_disk)
+
+    try:
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    except GitError:
+        pass
+    else:
+        raise AssertionError(
+            "a tree_mismatch GitError caused by a full disk decided the pull instead of aborting"
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+FULL_DISK_STDERR = [
+    "Out of diskspace",
+    "fatal: unable to write file: No space left on device",
+    "error: Disk quota exceeded",
+]
+
+
+@pytest.mark.parametrize("stderr", FULL_DISK_STDERR)
+def test_a_checkout_git_error_whose_stderr_names_a_full_disk_aborts_and_retries(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stderr: str,
+) -> None:
+    # A disk full can reach the error as git's own stderr text under a plain exit code
+    # (a probe on a full tmpfs gives exit 128), with no OSError beneath the error: the
+    # stderr text alone must say the machine failed, not the pull.
+    history.land(1)
+
+    def disk_full(*args: object, **kwargs: object) -> object:
+        raise GitError(f"git checkout failed (exit 128): {stderr}", 128, stderr)
+
+    monkeypatch.setattr("assay.git.checkout", disk_full)
+
+    try:
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    except GitError:
+        pass
+    else:
+        raise AssertionError(
+            "a checkout GitError whose stderr names a full disk decided the pull"
+            " instead of aborting"
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+@pytest.mark.parametrize("stderr", FULL_DISK_STDERR)
+def test_a_tree_comparison_git_error_whose_stderr_names_a_full_disk_aborts_and_retries(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stderr: str,
+) -> None:
+    # Like at checkout: git's disk-full stderr under a plain exit code, no OSError
+    # beneath the error, aborts the run instead of the git_error a real mismatch earns.
+    history.land(1)
+
+    def disk_full(*args: object, **kwargs: object) -> object:
+        raise GitError(f"git write-tree failed (exit 128): {stderr}", 128, stderr)
+
+    monkeypatch.setattr("assay.git.tree_mismatch", disk_full)
+
+    try:
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    except GitError:
+        pass
+    else:
+        raise AssertionError(
+            "a tree_mismatch GitError whose stderr names a full disk decided the pull"
+            " instead of aborting"
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def test_a_checkout_git_error_whose_message_names_a_full_disk_but_whose_stderr_does_not_is_decided(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # Only the stderr is the machine's word: a message that happens to say "disk full"
+    # while the stderr is blank carries no git wording to match, so the pull is decided
+    # git_error like any other checkout failure instead of aborting the run.
+    history.land(1)
+
+    def talkative(*args: object, **kwargs: object) -> object:
+        raise GitError("git checkout failed: no space left on device somewhere", 1, "")
+
+    monkeypatch.setattr("assay.git.checkout", talkative)
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == ("rejected", "git_error", "split")
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert result.stopped == "done"
+
+
+def no_text(path: str, status: str = "added", **extra: object) -> PatchFile:
+    """A file the host sends without patch text, though it is not binary."""
+    return PatchFile(
+        path=path,
+        status=status,  # type: ignore[arg-type]
+        before_blob="2" * 40,
+        after_blob="2" * 40 if status == "renamed" else "3" * 40,
+        is_binary=False,
+        diff=None,
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+def text(path: str) -> PatchFile:
+    return PatchFile(path, "added", "0" * 40, "1" * 40, False, "@@ -0,0 +1 @@\n+x\n")
+
+
+def binary(path: str) -> PatchFile:
+    return PatchFile(path, "added", "0" * 40, "1" * 40, True, None)
+
+
+def seeded(history: History, files: list[PatchFile]) -> None:
+    landed = history.land(1, {"src/anchor.py": "A = 1\n"})
+    history.source.add_pull(landed.pull, files=files, merge_base=landed.merge_base)
+
+
+@pytest.mark.parametrize(
+    ("files", "code"),
+    [
+        (
+            [
+                text("tests/test_a.py"),
+                text("src/a.py"),
+                no_text("src/b.py", "renamed", previous_filename="src/old.py"),
+            ],
+            "no_patch_text",
+        ),
+        ([text("tests/test_a.py"), text("src/a.py"), no_text("src/__init__.py")], "no_patch_text"),
+        (
+            [text("tests/test_a.py"), no_text("tests/__init__.py"), text("src/a.py")],
+            "no_patch_text",
+        ),
+        (
+            [
+                text("tests/test_a.py"),
+                no_text("tests/test_b.py", "renamed", previous_filename="tests/old.py"),
+                text("src/a.py"),
+            ],
+            "no_patch_text",
+        ),
+        ([text("tests/test_a.py"), text("src/a.py"), binary("src/logo.png")], "binary_gold_patch"),
+        (
+            [text("tests/test_a.py"), text("src/a.py"), binary("tests/data.bin")],
+            "binary_test_patch",
+        ),
+        (
+            [
+                text("tests/test_a.py"),
+                text("src/a.py"),
+                binary("src/logo.png"),
+                no_text("src/__init__.py"),
+            ],
+            "binary_gold_patch",
+        ),
+        (
+            [text("tests/test_a.py"), text("src/a.py"), no_text("src/gone.py", "removed")],
+            "binary_gold_patch",
+        ),
+        (
+            [text("tests/test_a.py"), text("src/a.py"), no_text("src/big.py", "modified")],
+            "binary_gold_patch",
+        ),
+    ],
+    ids=[
+        "pure rename (gold)",
+        "empty added file (gold)",
+        "empty added file (test)",
+        "pure rename (test)",
+        "real binary (gold)",
+        "real binary (test)",
+        "binary beside an empty file",
+        "empty removed file",
+        "modified file without text",
+    ],
+)
+def test_files_without_patch_text_are_told_apart_from_binary_files(
+    history: History, catalog: FileCatalog, tmp_path: Path, files: list[PatchFile], code: str
+) -> None:
+    seeded(history, files)
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == ("rejected", code, "split")
+    assert result.decisions == (("github:acme/payments-core:1", code),)
+
+
+def test_a_rename_only_on_the_custom_test_side_is_no_patch_text(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The split's sides follow the source's test_paths, and so must the code a rejection
+    # is told apart under: a pure rename that only a custom test_paths puts on the test
+    # side rejects as no_patch_text, not as binary_test_patch.
+    effective = make_effective(test_paths=("specs/**",))
+    seeded(
+        history,
+        [
+            text("tests/test_a.py"),
+            text("specs/feature.py"),
+            no_text("specs/renamed.md", "renamed", previous_filename="specs/old.md"),
+        ],
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "no_patch_text",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "no_patch_text"),)
+
+
+def test_a_default_test_file_the_custom_test_paths_demote_to_gold_is_no_patch_text(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The gold side of the rejection is the source's gold side: a textless rename that
+    # only the default matcher would call a test file is not a binary_gold_patch.
+    effective = make_effective(test_paths=("tests/**",))
+    seeded(
+        history,
+        [
+            text("tests/test_a.py"),
+            no_text("pkg/test_x.py", "renamed", previous_filename="pkg/old.py"),
+        ],
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "no_patch_text",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "no_patch_text"),)
+
+
+@pytest.mark.parametrize(
+    ("files", "code"),
+    [
+        # empty_test_patch is not here: a pull split would call test-side-empty is the
+        # same pull the diff gate rejects first as no_test_change (one matcher, both
+        # stages), so no pull reaches the split stage carrying that code.
+        ([text("tests/test_a.py")], "empty_gold_patch"),
+        (
+            [text("tests/test_a.py"), text("src/a.py"), no_text("src/m.py", "changed")],
+            "mode_change",
+        ),
+    ],
+)
+def test_the_other_split_codes_pass_through_unchanged(
+    history: History, catalog: FileCatalog, tmp_path: Path, files: list[PatchFile], code: str
+) -> None:
+    seeded(history, files)
+
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert decision_of(catalog, 1).code == code
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["empty_test_patch", "empty_gold_patch", "mode_change", "a_code_a_future_split_may_add"],
+)
+def test_split_codes_the_stage_does_not_reinterpret_pass_through(code: str) -> None:
+    # Only the two binary codes are re-read against the source's test_paths; every
+    # other code — empty_test_patch included, though no live pull carries it — passes
+    # through unchanged.
+    files = [text("tests/test_a.py"), text("src/a.py")]
+
+    assert split_rejection_code(files, code, ("tests/**",)) == code
+
+
+def test_a_patch_that_does_not_apply_is_rejected_at_the_split_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    landed = history.land(1)
+    stale = [
+        replace(landed.files[0], diff="@@ -1 +1 @@\n-never there\n+x\n", status="modified"),
+        landed.files[1],
+    ]
+    history.source.add_pull(landed.pull, files=stale, merge_base=landed.merge_base)
+    runner = FakeTestRunner([])
+
+    run_once(history, catalog, runner, tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "patch_does_not_apply",
+        "split",
+    )
+    assert runner.calls == []
+
+
+def test_a_gold_patch_that_does_not_apply_is_rejected_as_patch_does_not_apply(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The test patch applies cleanly; the gold patch is stale. Its failure is its own
+    # code, not the binary-file code of the side it happened to land on.
+    landed = history.land(1)
+    stale = [
+        landed.files[0],
+        replace(landed.files[1], diff="@@ -1 +1 @@\n-never there\n+x\n", status="modified"),
+    ]
+    history.source.add_pull(landed.pull, files=stale, merge_base=landed.merge_base)
+    runner = FakeTestRunner([])
+
+    run_once(history, catalog, runner, tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "patch_does_not_apply",
+        "split",
+    )
+    assert runner.calls == []

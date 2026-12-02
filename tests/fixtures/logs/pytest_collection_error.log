@@ -1,0 +1,75 @@
+
+==================================== ERRORS ====================================
+______________________ ERROR collecting tests/test_new.py ______________________
+ImportError while importing test module '/work/tests/test_new.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.13/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_new.py:1: in <module>
+    from pkg import brand_new_symbol
+E   ImportError: cannot import name 'brand_new_symbol' from 'pkg' (/work/pkg/__init__.py)
+=========================== short test summary info ============================
+ERROR tests/test_new.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.04s
+{
+  "created": 0.0,
+  "duration": 0.0,
+  "exitcode": 2,
+  "root": "/work",
+  "environment": {},
+  "summary": {
+    "total": 0,
+    "collected": 0
+  },
+  "collectors": [
+    {
+      "nodeid": "",
+      "outcome": "passed",
+      "result": [
+        {
+          "nodeid": ".",
+          "type": "Dir"
+        }
+      ]
+    },
+    {
+      "nodeid": "pkg",
+      "outcome": "passed",
+      "result": []
+    },
+    {
+      "nodeid": "tests/test_new.py",
+      "outcome": "failed",
+      "result": [],
+      "longrepr": "ImportError while importing test module '/work/tests/test_new.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_new.py:1: in <module>\n    from pkg import brand_new_symbol\nE   ImportError: cannot import name 'brand_new_symbol' from 'pkg' (/work/pkg/__init__.py)"
+    },
+    {
+      "nodeid": "tests",
+      "outcome": "passed",
+      "result": [
+        {
+          "nodeid": "tests/test_new.py",
+          "type": "Module"
+        }
+      ]
+    },
+    {
+      "nodeid": ".",
+      "outcome": "passed",
+      "result": [
+        {
+          "nodeid": "pkg",
+          "type": "Package"
+        },
+        {
+          "nodeid": "tests",
+          "type": "Dir"
+        }
+      ]
+    }
+  ],
+  "tests": []
+}

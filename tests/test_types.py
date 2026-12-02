@@ -8,7 +8,8 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
-from typing import Any
+from enum import Enum
+from typing import Any, cast
 
 import pytest
 from conftest import (
@@ -96,7 +97,7 @@ TIMING_FIELDS = (
         ),
     ],
 )
-def test_enum_values_match_the_spec(enum_type: type, expected: set[str]) -> None:
+def test_enum_values_match_the_spec(enum_type: type[Enum], expected: set[str]) -> None:
     assert {member.value for member in enum_type} == expected
 
 
@@ -215,7 +216,7 @@ def test_time_budget_working_limit_fits_inside_wall_limit(
 )
 def test_task_spec_invariants(
     task_spec: TaskSpec,
-    overrides: dict[str, object] | Callable[[TaskSpec], dict[str, object]],
+    overrides: dict[str, Any] | Callable[[TaskSpec], dict[str, Any]],
     accepted: bool,
     offending: str,
 ) -> None:
@@ -227,7 +228,7 @@ def test_task_spec_invariants(
 
 # --- task_id (COLLECTOR 5.9) ---------------------------------------------------------
 
-TASK_ID_HOLDERS: list[tuple[Callable[..., Any], str]] = [
+TASK_ID_HOLDERS: list[pytest.ParameterSet] = [
     pytest.param(make_task_spec, "TaskSpec.task_id", id="TaskSpec"),
     pytest.param(make_run_config, "RunConfig.task_id", id="RunConfig"),
     pytest.param(make_run_result, "RunResult.task_id", id="RunResult"),
@@ -245,8 +246,8 @@ TASK_ID_HOLDERS: list[tuple[Callable[..., Any], str]] = [
         "github:payments-core:4821",  # no owner/repo separator
         "acme/payments-core:4821",  # no provider
         "github:4821",  # no owner/repo
-        None,  # type: ignore[list-item]
-        4821,  # type: ignore[list-item]
+        None,
+        4821,
     ],
 )
 @pytest.mark.parametrize(("build", "where"), TASK_ID_HOLDERS)
@@ -343,7 +344,7 @@ def test_task_id_accepts_mixed_case_owner_and_repo(
 def test_a_mixed_case_task_id_round_trips_through_construction_serde_and_equality() -> None:
     # The id is kept exactly, not lowercased, so construction, JSON and equality agree.
     task_id = "github:Acme/Payments-Core:12"
-    holders: list[tuple[Callable[..., object], type[object]]] = [
+    holders: list[tuple[Callable[..., Any], type[object]]] = [
         (make_task_spec, TaskSpec),
         (make_run_config, RunConfig),
         (make_run_result, RunResult),
@@ -376,7 +377,7 @@ def test_a_mixed_case_task_id_round_trips_through_construction_serde_and_equalit
         "github:payments-core:4821",  # no owner/repo separator
         "acme/payments-core:4821",  # no provider
         "github:4821",  # no owner/repo
-        4821,  # type: ignore[list-item]
+        4821,
     ],
 )
 def test_variant_of_must_have_the_provider_owner_repo_pull_shape(variant_of: object) -> None:
@@ -416,7 +417,7 @@ def make_event(**overrides: object) -> Event:
     return Event(**fields)  # type: ignore[arg-type]
 
 
-ENUM_FIELDS: list[tuple[Callable[..., Any], str, str, object]] = [
+ENUM_FIELDS: list[pytest.ParameterSet] = [
     pytest.param(make_task_spec, "TaskSpec.tier", "tier", Tier.MEDIUM, id="TaskSpec.tier"),
     pytest.param(
         make_task_spec,
@@ -525,9 +526,12 @@ def test_adapter_capabilities_rejects_values_outside_the_literal_set() -> None:
         ("exposes_reasoning", ("raw", "summarized", "none")),
     ):
         with pytest.raises(ValueError, match=field):
-            replace(make_capabilities(), **{field: "whatever"})
+            replace(make_capabilities(), **cast("dict[str, Any]", {field: "whatever"}))
         for good in good_values:
-            assert replace(make_capabilities(), **{field: good}).headless is True
+            assert (
+                replace(make_capabilities(), **cast("dict[str, Any]", {field: good})).headless
+                is True
+            )
 
 
 # --- RunResult -----------------------------------------------------------------------
@@ -555,12 +559,14 @@ def test_run_result_count_invariants(
     run_result: RunResult, field: str, bad: object, boundary: object
 ) -> None:
     with pytest.raises(ValueError, match=field):
-        replace(run_result, **{field: bad})
-    at_boundary = replace(run_result, **{field: boundary})
+        replace(run_result, **cast("dict[str, Any]", {field: bad}))
+    at_boundary = replace(run_result, **cast("dict[str, Any]", {field: boundary}))
     assert getattr(at_boundary, field) == boundary
     # Zero tests means zero passes; the totals' boundary is reachable.
     if field.endswith("_total"):
-        passed = replace(at_boundary, **{field.replace("_total", "_passed"): 0})
+        passed = replace(
+            at_boundary, **cast("dict[str, Any]", {field.replace("_total", "_passed"): 0})
+        )
         assert getattr(passed, field) == boundary
 
 

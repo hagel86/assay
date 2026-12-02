@@ -1,0 +1,42 @@
+[
+  {
+    "filename": "src/assay/refunds/retry.py",
+    "status": "added",
+    "sha": "6b1f2e8d4a7c9035e2b8a1d6f4c09e73a5b2d8c4",
+    "additions": 8,
+    "deletions": 0,
+    "patch": "@@ -0,0 +1,8 @@\n+MAX_REFUND_RETRIES = 1\n+\n+\n+def should_retry(refund: Refund) -> bool:\n+    \"\"\"Retry a timed-out refund at most once.\"\"\"\n+    if refund.attempts >= MAX_REFUND_RETRIES:\n+        return False\n+    return refund.state == \"timed_out\""
+  },
+  {
+    "filename": "src/assay/refunds/client.py",
+    "status": "modified",
+    "sha": "90e3a7c1b5d8f20476e3a5c1b7d8f2a46e9a3c5b",
+    "additions": 5,
+    "deletions": 1,
+    "patch": "@@ -41,3 +41,7 @@ def capture(self, refund: Refund) -> Response:\n     payload = {\"amount\": refund.amount, \"idempotency_key\": refund.id}\n-    return self._post(\"/refunds\", payload)\n+    if refund.attempts > MAX_REFUND_RETRIES:\n+        raise TooManyRetries(refund.id)\n+    response = self._post(\"/refunds\", payload)\n+    refund.mark_attempted()\n+    return response"
+  },
+  {
+    "filename": "src/assay/refunds/legacy_retry.py",
+    "status": "removed",
+    "sha": "4e8d2b6a0c9f1375d4a8e2c6b0f9347a1d5e8b3c",
+    "additions": 0,
+    "deletions": 9,
+    "patch": "@@ -1,9 +0,0 @@\n-import time\n-\n-from assay.refunds.client import capture\n-\n-\n-def retry_forever(refund):\n-    while refund.state == \"timed_out\":\n-        capture(refund)\n-        time.sleep(5)"
+  },
+  {
+    "filename": "src/assay/refunds/backoff.py",
+    "status": "renamed",
+    "sha": "c7a1e5b9d3f8042695e3a7c1d9f5b206e8a4c0d2",
+    "additions": 2,
+    "deletions": 1,
+    "previous_filename": "src/assay/refunds/delay.py",
+    "patch": "@@ -12,5 +12,6 @@ class Backoff:\n     def __init__(self, base: float = 1.5) -> None:\n-        self.factor = base\n+        self.factor: float = base\n+        self.jitter = random.uniform(0, 0.1)\n \n     def next(self, attempt: int) -> float:\n         return self.factor ** attempt"
+  },
+  {
+    "filename": "docs/architecture.png",
+    "status": "added",
+    "sha": "2b6e0a4d8c2f9471e5a3c7b9d1f50628a4e9b3c7",
+    "additions": 0,
+    "deletions": 0
+  }
+]

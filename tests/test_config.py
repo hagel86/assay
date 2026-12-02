@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -26,6 +26,7 @@ from assay.config import (
     resolve_secret,
     resolve_secrets,
 )
+from assay.config.schema import AuthConfig
 
 SECRET = "fakesecret2fd41c9e7ba6"  # made up: no real credential has this shape
 RUNNING = "1.0.0"  # the build the spec example's collector_version targets
@@ -242,7 +243,7 @@ def test_spec_example_loads_both_sources(tmp_path: Path) -> None:
         "jira",
         "https://acme.atlassian.net",
     )
-    assert gh.auth.ref("token_env") is not None
+    assert cast("AuthConfig", gh.auth).ref("token_env") is not None
     assert gh.environment.test_cmd == ("python", "-m", "pytest", "tests", "--json-report")
     assert (gl.provider, gl.host, gl.issue_tracker.type) == (
         "gitlab",
@@ -476,7 +477,7 @@ def test_a_broken_value_does_not_hide_errors_in_its_siblings(tmp_path: Path) -> 
     ]
 
 
-Case = tuple[str, Callable[[dict[str, Any]], None], str]
+Case = tuple[str, Callable[[dict[str, Any]], object], str]
 
 
 def _auth_none(data: dict[str, Any]) -> None:
@@ -529,16 +530,16 @@ VALIDATION_CASES: list[Case] = [
     (
         "auth missing on held_out",
         lambda d: (
-            set_path(d, ("sources", 0, "visibility"), "held_out"),
-            drop(d, ("sources", 0, "auth")),
+            set_path(d, ("sources", 0, "visibility"), "held_out"),  # type: ignore[func-returns-value]
+            drop(d, ("sources", 0, "auth")),  # type: ignore[func-returns-value]
         ),
         "sources[0].auth: required for a held_out repository",
     ),
     (
         "auth null on held_out",
         lambda d: (
-            set_path(d, ("sources", 0, "visibility"), "held_out"),
-            set_path(d, ("sources", 0, "auth"), None),
+            set_path(d, ("sources", 0, "visibility"), "held_out"),  # type: ignore[func-returns-value]
+            set_path(d, ("sources", 0, "auth"), None),  # type: ignore[func-returns-value]
         ),
         "sources[0].auth: required for a held_out repository",
     ),
@@ -1006,6 +1007,211 @@ def test_secret_values_do_not_affect_the_hash(tmp_path: Path) -> None:
     assert config_hash(config) == config_hash(load(tmp_path, document()))
 
 
+# --- review mode and one repository, one host (loader rules, C13) -----------------
+
+
+def all_public_document() -> dict[str, Any]:
+    """A document whose every source is public: the only company auto-admit may run on."""
+    return {
+        "schema_version": 1,
+        "collector_version": "0.1.0",
+        "catalog": "file:///var/lib/assay/catalog",
+        "sources": [
+            public_entry(),
+            public_entry() | {"id": "other", "repo": "platform/other"},
+        ],
+    }
+
+
+def test_auto_mode_with_a_private_source_is_refused(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("review", "mode"), "auto")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert [p for p in problems_of(exc) if p.startswith("review.mode:")] != []
+
+
+def test_auto_mode_with_a_held_out_source_is_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    set_path(data, ("sources", 1, "visibility"), "held_out")
+    set_path(data, ("review", "mode"), "auto")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("review.mode:")]
+    assert problems != []
+    assert "other" in problems[0] and "held_out" in problems[0]
+
+
+def test_auto_mode_with_required_true_is_refused_even_when_every_source_is_public(
+    tmp_path: Path,
+) -> None:
+    data = all_public_document()
+    set_path(data, ("review", "required"), True)
+    set_path(data, ("review", "mode"), "auto")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert [p for p in problems_of(exc) if p.startswith("review.required:")] != []
+
+
+def test_auto_mode_with_the_default_required_is_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    set_path(data, ("review", "mode"), "auto")  # required stays at its default, true
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert [p for p in problems_of(exc) if p.startswith("review.required:")] != []
+
+
+def test_auto_mode_reports_required_and_the_private_sources_together(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("review", "required"), True)
+    set_path(data, ("review", "mode"), "auto")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = problems_of(exc)
+    assert [p for p in problems if p.startswith("review.required:")] != []
+    mode_problems = [p for p in problems if p.startswith("review.mode:")]
+    assert mode_problems != []
+    assert "payments-core" in mode_problems[0]
+
+
+def test_two_sources_on_one_repository_from_two_hosts_are_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "ghe", "host": "github.example.com"}
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems == [
+        "sources[1].repo: repository 'platform/docs-site' is already collected from github.com"
+        " by source 'docs-site'; one repository must not be collected from two hosts"
+    ]
+
+
+def test_an_omitted_first_host_is_named_by_its_default_host_words(tmp_path: Path) -> None:
+    # A provider with no default host, omitted first: the error names the omission in
+    # words, not an empty string, when a second source spells a host for the same
+    # repository.
+    data = all_public_document()
+    data["sources"][0] = public_entry() | {"id": "docs-site", "provider": "git_http"}
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "provider": "git_http",
+        "host": "git.example.com",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems == [
+        "sources[1].repo: repository 'platform/docs-site' is already collected from"
+        " its provider's default host by source 'docs-site'; one repository must not"
+        " be collected from two hosts"
+    ]
+
+
+def test_one_repository_under_two_providers_loads(tmp_path: Path) -> None:
+    # The same-repository rule is per provider: github and git_http are different
+    # collections, not two hosts of one collection.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "other", "provider": "git_http"}
+
+    config = load(tmp_path, data)
+
+    assert [source.id for source in config.sources] == ["docs-site", "other"]
+
+
+def test_two_non_github_sources_with_omitted_hosts_load(tmp_path: Path) -> None:
+    # Two git_http sources with no host at all: both resolve to the same empty
+    # default, and their repositories differ, so nothing collides.
+    data = all_public_document()
+    data["sources"][0] = public_entry() | {"id": "a", "provider": "git_http", "repo": "acme/one"}
+    data["sources"][1] = public_entry() | {"id": "b", "provider": "git_http", "repo": "acme/two"}
+
+    config = load(tmp_path, data)
+
+    assert [source.id for source in config.sources] == ["a", "b"]
+
+
+def test_auto_mode_loads_when_review_is_off_and_every_source_is_public(tmp_path: Path) -> None:
+    data = all_public_document()
+    set_path(data, ("review", "required"), False)
+    set_path(data, ("review", "mode"), "auto")
+
+    config = load(tmp_path, data)
+
+    assert (config.review.required, config.review.mode) == (False, "auto")
+
+
+def test_human_mode_with_a_private_source_still_loads(tmp_path: Path) -> None:
+    config = load(tmp_path, document())  # review omitted entirely: human, required
+
+    assert (config.review.required, config.review.mode) == (True, "human")
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["HTTPS://GitHub.com:443", "GitHub.com", "github.com/", "  github.com  "],
+    ids=["scheme-case-port", "case", "trailing-slash", "surrounding-space"],
+)
+def test_one_repository_from_one_host_in_other_spellings_loads(
+    tmp_path: Path, spelling: str
+) -> None:
+    # HTTPS://GitHub.com:443 names github.com: one host, however it is spelled — with
+    # case, a scheme, an explicit port, a trailing slash or padding — is still one
+    # host. The two sources are one repository on one host, and load; refusing them
+    # would forbid a legal config.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "ghe", "host": spelling}
+
+    config = load(tmp_path, data)
+
+    assert [source.id for source in config.sources] == ["docs-site", "ghe"]
+
+
+def test_two_sources_on_one_repository_in_other_repo_spellings_are_refused(
+    tmp_path: Path,
+) -> None:
+    # Acme/X and acme/x are one repository on every host the adapters serve: case in
+    # the repository name does not evade the same-repository rule, so one repository
+    # spelled two ways is still not two repositories on two hosts.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "Platform/Docs-Site",
+        "host": "github.example.com",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems == [
+        "sources[1].repo: repository 'Platform/Docs-Site' is already collected from github.com"
+        " by source 'docs-site'; one repository must not be collected from two hosts"
+    ]
+
+
+def test_two_sources_on_one_repository_from_one_host_load(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "ghe", "host": "github.com"}
+
+    config = load(tmp_path, data)  # explicit default host agrees with an omitted one too
+
+    assert [source.id for source in config.sources] == ["docs-site", "ghe"]
+
+
 # --- secrets --------------------------------------------------------------------
 
 
@@ -1067,7 +1273,8 @@ def test_secrets_of_a_moved_source_are_reported_at_its_new_position(tmp_path: Pa
     ]
     env = {"ASSAY_GH_TOKEN": SECRET, "ASSAY_JIRA_USER": "u", "ASSAY_JIRA_TOKEN": "t"}
     secrets = resolve_secrets(removed.config, env)
-    assert secrets.get(removed.config.sources[0].auth.ref("token_env")) == SECRET
+    auth = cast("AuthConfig", removed.config.sources[0].auth)
+    assert secrets.get(cast("SecretRef", auth.ref("token_env"))) == SECRET
 
 
 def test_file_and_vault_references_are_unsupported() -> None:
@@ -1510,7 +1717,7 @@ def test_editing_in_a_read_only_directory_is_a_config_error(
         with pytest.raises(Exception) as info:  # noqa: B017
             edit(config, path)
         assert isinstance(info.value, ConfigError)
-        assert path.name in problems_of(info)[0]
+        assert path.name in problems_of(cast("pytest.ExceptionInfo[ConfigError]", info))[0]
     finally:
         tmp_path.chmod(0o755)
 

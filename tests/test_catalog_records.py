@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime
+from typing import Any, Literal, cast
 
 import pytest
 from conftest import make_task_record
@@ -33,7 +34,7 @@ SPEC_STATUSES = {
     "orphaned": "an artifact can no longer be resolved",
 }
 
-Mutate = Callable[[TaskRecord], dict[str, object]]
+Mutate = Callable[[TaskRecord], dict[str, Any]]
 
 
 def test_admission_status_values_match_the_spec() -> None:
@@ -127,7 +128,7 @@ RECORD_CASES: list[tuple[Mutate, bool, str]] = [
         "",
     ),
     (
-        lambda r: {"gates": GateResults(True, True, 3, "not_executed", (), 0)},
+        lambda r: {"gates": GateResults(True, True, 3, cast("Any", "not_executed"), (), 0)},
         False,
         "g4_exploit",
     ),
@@ -171,7 +172,9 @@ RECORD_CASES: list[tuple[Mutate, bool, str]] = [
     ),
     (
         lambda r: {
-            "tracker": TrackerInfo("jira", "https://acme.atlassian.net", None, None, "commit", ()),
+            "tracker": TrackerInfo(
+                "jira", "https://acme.atlassian.net", None, None, cast("Any", "commit"), ()
+            ),
         },
         False,
         "statement_source",
@@ -250,7 +253,9 @@ def test_difficulty_defaults_to_unlabelled() -> None:
 
 @pytest.mark.parametrize("size", ["xs", "s", "m", "l", "xl"])
 @pytest.mark.parametrize("origin", ["estimated", "measured"])
-def test_difficulty_accepts_every_size_and_both_origins(size: str, origin: str) -> None:
+def test_difficulty_accepts_every_size_and_both_origins(
+    size: Literal["xs", "s", "m", "l", "xl"], origin: Literal["estimated", "measured"]
+) -> None:
     unlabelled = Difficulty(size=size)
     labelled = Difficulty(size=size, human_bucket="<15_min", human_minutes=10, human_origin=origin)
     assert unlabelled.human_origin is None

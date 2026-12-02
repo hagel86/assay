@@ -1,0 +1,38 @@
+[
+  {
+    "number": 31,
+    "title": "Emit merged_at for closed pulls in the collector listing",
+    "body": "The listing drops merged_at once a pull is closed, so reports cannot tell merges from plain closes. Add the field back alongside merge_commit_sha.",
+    "state": "closed",
+    "created_at": "2026-11-19T16:42:10Z",
+    "updated_at": "2026-11-20T10:00:05Z",
+    "merged_at": "2026-11-20T10:00:00Z",
+    "merge_commit_sha": "9c2f4e7b1a8d30e6f5c0b4a2d8e1f739c6a4b05d",
+    "head": {
+      "ref": "collector-merged-at",
+      "sha": "4d8b1e6a2c9f0573b8e4a1d6c2f90e45a7b3d8c1"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "e7a4c1f8b2d50936a0e5c3b7d1f84a26c9b0e5d3"
+    }
+  },
+  {
+    "number": 30,
+    "title": "Drop the experimental webhooks listener",
+    "body": "Nothing depends on the listener any more and it keeps a socket open during test runs.",
+    "state": "closed",
+    "created_at": "2026-11-18T14:05:33Z",
+    "updated_at": "2026-11-19T12:00:00Z",
+    "merged_at": null,
+    "merge_commit_sha": null,
+    "head": {
+      "ref": "chore/remove-webhooks-listener",
+      "sha": "b3f70a4e2d8c1569e0b4a7c3f1d85a26e9c4b0f7"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "6d2c9e4b7a0f8351c4e9a2b6d8f10573e2b7c4a9"
+    }
+  }
+]

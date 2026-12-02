@@ -1,0 +1,307 @@
+"""A/B/C validation of one candidate (COLLECTOR 5.5, 5.6): the runner contract and results.
+
+``validate`` runs the test command on the three trees — A (base) once as a smoke run,
+then B (base + test patch) and C (base + both patches) ``flake_runs`` times each — and
+compares the parsed statuses into the fail-to-pass, pass-to-pass, fail-to-fail and
+varying lists. Test ids are compared by their folded key and published under the
+spelling of the first C run. Every runner failure, unreadable log, pre-fix collection
+error, per-run collection error in C, pre-fix import skip that no C run repeats, or
+suspicious status transition rejects the candidate, naming the offending test ids;
+only a candidate whose C runs pass every former failure in every repeat without
+flaking is validated, so the three gates hold on every :class:`Validated`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+from typing import ClassVar, Protocol
+
+from assay.parsers.pytest_json import (
+    ParsedLog,
+    TestStatus,
+    UnparseableLog,
+    normalize_test_id,
+    parse,
+)
+
+DETAIL_LIMIT = 1000
+_EXIT_125_DETAIL = "exit code 125: the environment could not be installed or started"
+_ABNORMAL_TRANSITIONS: frozenset[tuple[TestStatus, TestStatus]] = frozenset(
+    {
+        (TestStatus.PASSED, TestStatus.NONE),
+        (TestStatus.PASSED, TestStatus.SKIPPED),
+        (TestStatus.NONE, TestStatus.FAILED),
+        (TestStatus.SKIPPED, TestStatus.FAILED),
+    }
+)
+
+
+class RunnerTimeout(Exception):
+    """The runner killed a run that went over its time box."""
+
+
+class RunnerInstallError(Exception):
+    """The runner could not install or start the environment for a run."""
+
+
+class TestRunner(Protocol):
+    """Runs the test command on a tree in an image: ``(exit_code, log)``.
+
+    A run over its time box raises :class:`RunnerTimeout`; an install failure raises
+    :class:`RunnerInstallError` or exits 125.
+    """
+
+    __test__: ClassVar[bool] = False
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]: ...
+
+
+@dataclass(frozen=True)
+class Trees:
+    """The three trees of COLLECTOR 5.5: A base, B base + test patch, C base + both patches."""
+
+    base: Path
+    with_tests: Path
+    with_fix: Path
+
+
+@dataclass(frozen=True)
+class Validated:
+    fail_to_pass: tuple[str, ...]
+    pass_to_pass: tuple[str, ...]
+    fail_to_fail: tuple[str, ...]
+    pass_to_fail: tuple[str, ...]
+    varying: tuple[str, ...]
+    flake_runs: int
+    flake_policy: str
+    g1_oracle: bool
+    g2_pre_fix_failure: bool
+    g3_flakiness: bool
+    f2p_from: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Rejected:
+    """A candidate turned down: why (``code``), at which step, and the evidence.
+
+    A detail longer than :data:`DETAIL_LIMIT` characters is cut to the limit,
+    ending in ``...``, so a rejection naming hundreds of tests stays one line.
+    """
+
+    code: str
+    step: str
+    detail: str
+
+    def __post_init__(self) -> None:
+        if len(self.detail) > DETAIL_LIMIT:
+            object.__setattr__(self, "detail", self.detail[: DETAIL_LIMIT - 3] + "...")
+
+
+def _run_parsed(
+    runner: TestRunner,
+    image_digest: str,
+    tree: Path,
+    test_cmd: Sequence[str],
+    timeout: timedelta,
+    step: str,
+) -> ParsedLog | Rejected:
+    """One runner call and its parsed log, or the rejection the run earned."""
+    try:
+        exit_code, log = runner.run(image_digest, tree, test_cmd, timeout)
+    except RunnerTimeout as error:
+        return Rejected("timeout", step, str(error))
+    except RunnerInstallError as error:
+        return Rejected("env_install", step, str(error))
+    if exit_code == 125:
+        return Rejected("env_install", step, _EXIT_125_DETAIL)
+    try:
+        return parse(log)
+    except UnparseableLog as error:
+        return Rejected("unparseable_log", step, str(error))
+
+
+def _first_spellings(runs: Sequence[ParsedLog]) -> dict[str, str]:
+    """Each fold key of the runs mapped to the first spelling it was reported under."""
+    first: dict[str, str] = {}
+    for entry in runs:
+        for test_id in entry.statuses:
+            first.setdefault(normalize_test_id(test_id), test_id)
+    return first
+
+
+def validate(
+    runner: TestRunner,
+    *,
+    image_digest: str,
+    trees: Trees,
+    test_cmd: Sequence[str],
+    timeout: timedelta,
+    flake_runs: int,
+    flake_policy: str = "instance",
+) -> Validated | Rejected:
+    """Run A once, B and C ``flake_runs`` times, then compare the statuses into the lists.
+
+    A is a smoke run whose log is never read. Every B/C log is parsed; a rejection of
+    any kind stops the validation at once, with no further runner call. A B run that
+    fails to collect rejects as ``tests_reference_new_symbols``; a C run that fails to
+    collect rejects as ``unstable_test_ids``. An import skip in B is judged after C:
+    one that no C run repeats rejects as ``tests_reference_new_symbols``, one every C
+    run repeats is carried into the compare like any skip. The compare then folds ids
+    with :func:`normalize_test_id`: two spellings of one test in a single run reject
+    as a case collision, and keys that some run lacks reject as unstable test ids.
+    Every list, ``f2p_from`` key and detail is published under the spelling of the
+    first C run. The remaining checks run in precedence order: flaky tests — including
+    any id a run itself reported twice with two different outcomes — regressions,
+    abnormal transitions, and finally the absence of any fail-to-pass test.
+    """
+    if flake_policy != "instance":
+        raise ValueError(f"unsupported flake policy: {flake_policy!r} (only 'instance')")
+    if flake_runs < 1:
+        raise ValueError(f"flake_runs must be at least 1, got {flake_runs}")
+
+    # Step A is a smoke run: its exceptions and exit code reject, its log is never parsed.
+    try:
+        smoke_code, _ = runner.run(image_digest, trees.base, test_cmd, timeout)
+    except RunnerTimeout as error:
+        return Rejected("timeout", "A", str(error))
+    except RunnerInstallError as error:
+        return Rejected("env_install", "A", str(error))
+    if smoke_code == 125:
+        return Rejected("env_install", "A", _EXIT_125_DETAIL)
+
+    before: list[ParsedLog] = []
+    for _ in range(flake_runs):
+        parsed = _run_parsed(runner, image_digest, trees.with_tests, test_cmd, timeout, "B")
+        if isinstance(parsed, Rejected):
+            return parsed
+        if parsed.collection_errors:
+            failed = ", ".join(sorted(parsed.collection_errors))
+            return Rejected("tests_reference_new_symbols", "B", f"collection failed for: {failed}")
+        before.append(parsed)
+
+    after: list[ParsedLog] = []
+    for _ in range(flake_runs):
+        parsed = _run_parsed(runner, image_digest, trees.with_fix, test_cmd, timeout, "C")
+        if isinstance(parsed, Rejected):
+            return parsed
+        if parsed.collection_errors:
+            failed = ", ".join(sorted(parsed.collection_errors))
+            return Rejected("unstable_test_ids", "C", f"collection failed for: {failed}")
+        after.append(parsed)
+
+    # An import skip in B is judged once C is known: an id the fix makes skippable
+    # again skips in C too, while one C runs — or skips for another reason — means
+    # the tests reference symbols that only the fix defines.
+    b_skips: dict[str, str] = {}
+    for entry in before:
+        for skipped in entry.import_skips:
+            b_skips.setdefault(normalize_test_id(skipped), skipped)
+    c_skips = {normalize_test_id(skipped) for entry in after for skipped in entry.import_skips}
+    unrepeated = sorted(b_skips[key] for key in b_skips if key not in c_skips)
+    if unrepeated:
+        return Rejected(
+            "tests_reference_new_symbols",
+            "B",
+            "skipped by a failed import: " + ", ".join(unrepeated),
+        )
+
+    runs = (*before, *after)
+    keyed: list[dict[str, TestStatus]] = [
+        {normalize_test_id(test_id): status for test_id, status in entry.statuses.items()}
+        for entry in runs
+    ]
+    # The published spelling of a test is the first C run's; a key no C run has
+    # keeps the spelling of the first run that reported it at all.
+    stored: Mapping[str, str] = {**_first_spellings(runs), **_first_spellings(after)}
+
+    # Two spellings of one test inside a single run fold onto each other: a collision.
+    for entry in runs:
+        folded = {normalize_test_id(test_id) for test_id in entry.statuses}
+        if len(folded) != len(entry.statuses):
+            return Rejected("unstable_test_ids", "compare", "case_collision")
+
+    # An id one run itself reported twice with two different outcomes is a flake
+    # wherever it happens: flaky under its stored spelling, in no other list.
+    disputed = {normalize_test_id(test_id) for entry in runs for test_id in entry.disputed}
+
+    union: set[str] = set()
+    for key_sets in keyed:
+        union.update(key_sets)
+    shared = set(union)
+    for key_sets in keyed:
+        shared &= key_sets.keys()
+    if union != shared:
+        differing = sorted(stored[key] for key in union - shared)
+        return Rejected("unstable_test_ids", "compare", ", ".join(differing))
+
+    fail_to_pass: list[str] = []
+    f2p_from: dict[str, str] = {}
+    pass_to_pass: list[str] = []
+    fail_to_fail: list[str] = []
+    regressions: list[str] = []
+    abnormal: list[str] = []
+    varying: list[str] = []
+    flaky: list[str] = []
+    named = {stored[key]: key for key in shared}
+    for name in sorted(named):
+        key = named[name]
+        if key in disputed:
+            flaky.append(name)
+            continue
+        statuses_before = {keyed[i][key] for i in range(flake_runs)}
+        statuses_after = {keyed[flake_runs + i][key] for i in range(flake_runs)}
+        if len(statuses_before) > 1 or len(statuses_after) > 1:
+            # A test that could still pass after the fix is a flake; one that
+            # passed before the fix but never passes after it is a regression;
+            # one that never passes anywhere is merely unstable, named apart.
+            if TestStatus.PASSED in statuses_after:
+                flaky.append(name)
+            elif TestStatus.PASSED in statuses_before:
+                regressions.append(name)
+            else:
+                varying.append(name)
+            continue
+        status_before = next(iter(statuses_before))
+        status_after = next(iter(statuses_after))
+        if status_after is TestStatus.PASSED and status_before is not TestStatus.PASSED:
+            fail_to_pass.append(name)
+            f2p_from[name] = status_before.value.lower()
+        elif status_before is TestStatus.PASSED and status_after is TestStatus.PASSED:
+            pass_to_pass.append(name)
+        elif status_before is TestStatus.FAILED and status_after is TestStatus.FAILED:
+            fail_to_fail.append(name)
+        elif status_before is TestStatus.PASSED and status_after is TestStatus.FAILED:
+            regressions.append(name)
+        elif (status_before, status_after) in _ABNORMAL_TRANSITIONS:
+            abnormal.append(f"{name} {status_before.value}->{status_after.value}")
+        # else skipped or erroring in both trees and their kin: in no list, no error
+
+    if flaky:
+        return Rejected("flaky", "compare", ", ".join(flaky))
+    if regressions:
+        return Rejected("regression", "compare", ", ".join(regressions))
+    if abnormal:
+        return Rejected("abnormal_transition", "compare", ", ".join(abnormal))
+    if not fail_to_pass:
+        return Rejected(
+            "no_fail_to_pass", "compare", "no test failed before the fix and passed after it"
+        )
+
+    return Validated(
+        fail_to_pass=tuple(fail_to_pass),
+        pass_to_pass=tuple(pass_to_pass),
+        fail_to_fail=tuple(fail_to_fail),
+        pass_to_fail=(),
+        varying=tuple(varying),
+        flake_runs=flake_runs,
+        flake_policy=flake_policy,
+        g1_oracle=True,
+        g2_pre_fix_failure=True,
+        g3_flakiness=True,
+        f2p_from=f2p_from,
+    )

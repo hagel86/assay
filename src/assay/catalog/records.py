@@ -17,8 +17,10 @@ from assay._validation import (
     require_aware,
     require_literal,
     require_non_negative,
+    require_one_of,
     require_positive,
     require_sha256,
+    require_str,
     require_task_id,
     require_test_lists,
 )
@@ -175,6 +177,7 @@ class TaskRecord:
     collected_at: datetime
     updated_at: datetime
     data_classification: str = ""  # read by the runner's hosted-agent check (section 11)
+    validation_ref: str | None = None  # the stored validation blob; absent on older records
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
@@ -193,6 +196,8 @@ class TaskRecord:
             require_sha256(getattr(self, ref_field), f"{where}.{ref_field}")
         if self.hints_ref is not None:
             require_sha256(self.hints_ref, f"{where}.hints_ref")
+        if self.validation_ref is not None:
+            require_sha256(self.validation_ref, f"{where}.validation_ref")
         if not isinstance(self.admission_status, AdmissionStatus):
             fail(f"{where}.admission_status", "be an AdmissionStatus member", self.admission_status)
         if self.admission_status is AdmissionStatus.REJECTED:
@@ -215,6 +220,8 @@ class TaskRecord:
 
 __all__ = [
     "AdmissionStatus",
+    "DECISION_STAGES",
+    "Decision",
     "Difficulty",
     "EnvironmentRef",
     "GateResults",
@@ -223,3 +230,56 @@ __all__ = [
     "TrackerInfo",
     "Watermark",
 ]
+
+
+# Where in the pipeline a decision was made. Later stages add their name here.
+DECISION_STAGES = ("gate", "merge_base", "split", "validate", "dedup")
+
+
+@dataclass(frozen=True)
+class Decision:
+    """Why a pull produced no task record (COLLECTOR section 8).
+
+    A task id is a ``TaskRecord`` or a ``Decision``, never both: a pull that yields a
+    task is stored as a record, and a pull that yields none is explained by a decision.
+    The outcome is ``skipped`` (nothing wrong, nothing to mine), ``rejected`` (a gate
+    refused it, named by ``code``) or ``duplicate`` (it repeats ``duplicate_of``).
+    """
+
+    task_id: str
+    source_id: str
+    outcome: str
+    code: str
+    stage: str
+    duplicate_of: str | None
+    collector_version: str
+    config_hash: str
+    decided_at: datetime
+
+    def __post_init__(self) -> None:
+        where = "Decision"
+        require_task_id(self.task_id, f"{where}.task_id")
+        for field in ("source_id", "code", "stage", "collector_version"):
+            require_str(getattr(self, field), f"{where}.{field}")
+        require_sha256(self.config_hash, f"{where}.config_hash")
+        require_one_of(self.stage, DECISION_STAGES, f"{where}.stage")
+        require_one_of(self.outcome, ("skipped", "rejected", "duplicate"), f"{where}.outcome")
+        require_aware(self.decided_at, f"{where}.decided_at")
+        duplicate_of = self.duplicate_of
+        if self.outcome == "duplicate":
+            require(
+                duplicate_of is not None,
+                f"{where}.duplicate_of",
+                "be set when outcome is duplicate",
+                duplicate_of,
+            )
+            if duplicate_of is not None:
+                require_task_id(duplicate_of, f"{where}.duplicate_of")
+                require(
+                    duplicate_of != self.task_id,
+                    f"{where}.duplicate_of",
+                    "name another task, not the decision's own",
+                    duplicate_of,
+                )
+        elif duplicate_of is not None:
+            fail(f"{where}.duplicate_of", "be None unless outcome is duplicate", duplicate_of)

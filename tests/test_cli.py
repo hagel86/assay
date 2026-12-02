@@ -55,6 +55,30 @@ def test_unknown_subcommand_is_an_error(
     assert "definitely-not-a-subcommand" in out.err
 
 
+def test_unknown_flag_exits_1_with_a_usage_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unrecognized flag is a usage error: exit 1, not argparse's 2 (COLLECTOR 10)."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect", "--config", "collector.yaml", "--bogus"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--bogus" in out.err
+
+
+def test_collect_without_config_exits_1_with_a_usage_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`assay collect` with no arguments is a usage error: exit 1 and a usage message."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--config" in out.err
+
+
 def _console_script() -> str:
     """Return the path of the installed `assay` console script."""
     script = Path(sys.executable).parent / "assay"
@@ -80,7 +104,7 @@ def test_console_script_reports_version() -> None:
 
 
 def test_console_script_help_exits_zero() -> None:
-    """The installed `assay --help` prints usage and exits 0."""
+    """The installed `assay --help` prints usage and exits 0, listing `collect`."""
     proc = subprocess.run(
         [_console_script(), "--help"],
         capture_output=True,
@@ -89,3 +113,13 @@ def test_console_script_help_exits_zero() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert "usage: assay" in proc.stdout
+    assert "collect" in proc.stdout  # C13: the collect subcommand is part of the interface
+
+
+def test_help_lists_collect(capsys: pytest.CaptureFixture[str]) -> None:
+    """`assay --help` lists the collect subcommand (C13)."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--help"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 0
+    assert "collect" in out.out

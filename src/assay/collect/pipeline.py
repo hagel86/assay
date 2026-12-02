@@ -1,0 +1,371 @@
+"""The ``collect_source`` pipeline for one source (COLLECTOR 5.8).
+
+``collect_source`` mines one source once. It checks the config first — a source with a
+tracker but no ticket linker, or a glob ending in ``/``, raises ``ConfigError`` before
+the lease and before any provider call. It then takes the catalog's lease: a lease it
+cannot take ends the run at once with ``lease_unavailable``, nothing fetched, nothing
+written. It walks the listing window since the source's watermark in order. A pull the
+catalog already holds is skipped without a fetch, but still moves the watermark
+forward. Every other pull is taken only while the run stays under its
+``max_pulls_per_run`` bound and still holds the lease, renewed before each candidate
+and again before every runner call, so a validation longer than the TTL cannot outlive
+it; past the bound the run stops with ``max_pulls`` before the pull is touched, and a
+renewal it cannot take stops it with ``lease_lost``, before a candidate or between the
+runner calls of one. A taken pull passes, in order, the
+metadata gate, the diff gate, the merge base, the split, the rebuilt trees (cloned
+lazily, once per run, into ``workdir/cache``) and the A/B/C validation — each stage
+writing a skipped or rejected decision — and a pull that passes them all is assembled
+into a task record. A git failure at the checkout or in the reproduction check rejects
+the pull as ``git_error``; a git timeout, and a git failure with an OSError underneath
+it — a full disk, a failing device — are transient: like a clone failure, the source's
+and not the pull's, aborting the run with nothing written, retried next run. The
+watermark moves forward after every settled pull, never backwards. A normal
+end is ``done``. A runner crash other than a timeout or an install failure propagates:
+the pull keeps no row, the watermark stays before it, the lease is released and the
+candidate's directory is removed.
+"""
+
+from __future__ import annotations
+
+import shutil
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import ClassVar, Literal
+
+import assay
+from assay import git
+from assay.catalog.records import Decision, Watermark
+from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
+from assay.collect.diffsplit import Rejected, split_diff
+from assay.collect.gate import TicketLinker, diff_code, metadata_code, require_linker
+from assay.collect.paths import check_globs, is_test_path
+from assay.collect.record import assemble
+from assay.collect.validation import Rejected as ValidationRejected
+from assay.collect.validation import TestRunner, Trees, validate
+from assay.collect.window import window_since
+from assay.config.loader import EffectiveSourceConfig, config_hash
+from assay.git import GitError
+from assay.sources.base import PatchFile, PullRequest, SourceProvider
+
+LEASE_TTL = timedelta(minutes=10)
+_GIT_TIMEOUT = 124  # the code _run gives a git command that ran past its timeout
+
+Stopped = Literal["done", "max_pulls", "lease_unavailable", "lease_lost"]
+
+
+@dataclass(frozen=True)
+class CollectResult:
+    """What one run did: why it stopped, the task ids stored as records, the
+    ``(task id, code)`` of every decision it wrote, the pull numbers the catalog already
+    held, and the source's watermark when it ended."""
+
+    stopped: Stopped
+    records: tuple[str, ...]
+    decisions: tuple[tuple[str, str], ...]
+    known: tuple[int, ...]
+    watermark: Watermark | None
+
+
+def split_rejection_code(files: Sequence[PatchFile], code: str, test_paths: Sequence[str]) -> str:
+    """The decision code for a split rejection ``code`` over ``files``.
+
+    The sides follow the source's ``test_paths``, the same matcher that split the diff.
+    ``binary_test_patch`` and ``binary_gold_patch`` name the side whose file could not
+    be patched. A file without patch text that no patch could carry anyway — a pure
+    rename or an empty added file, neither binary nor a removal or content change — is
+    not that failure: a side holding only such files rejects as ``no_patch_text``
+    instead. Every other code passes through unchanged.
+    """
+    if code == "binary_test_patch":
+        side = [file for file in files if is_test_path(file.path, test_paths)]
+    elif code == "binary_gold_patch":
+        side = [file for file in files if not is_test_path(file.path, test_paths)]
+    else:
+        return code
+    without_text = [file for file in side if not file.diff]
+    renames_or_empty = [
+        file for file in without_text if not file.is_binary and file.status in ("renamed", "added")
+    ]
+    if renames_or_empty and len(renames_or_empty) == len(without_text):
+        return "no_patch_text"
+    return code
+
+
+def _newer(mark: Watermark, stored: Watermark | None) -> bool:
+    """Whether ``mark`` is strictly after ``stored`` in (merged at, pull number) order;
+    any mark is after none, and an equal or older mark never is."""
+    if stored is None or stored.last_merged_at is None:
+        return True
+    if mark.last_merged_at is None:
+        return False
+    return (mark.last_merged_at, mark.last_pull_number) > (
+        stored.last_merged_at,
+        stored.last_pull_number,
+    )
+
+
+_TRANSIENT_STDERR = (
+    # git's own disk-full wordings, reached as plain stderr under an ordinary exit
+    # code, with no OSError beneath the error to vouch for them (a probe on a full
+    # tmpfs fails with exit 128 and "Out of diskspace").
+    "no space left on device",
+    "out of diskspace",
+    "disk quota exceeded",
+)
+
+
+def _transient(error: GitError) -> bool:
+    """Whether a git failure is the machine's rather than the pull's: a timeout (git's
+    exit 124), an OSError underneath the error — a full disk, a failing device — or
+    disk-full text in the error's stderr under an ordinary exit code. Such a failure
+    aborts the run with nothing written, retried next run, instead of deciding the
+    pull."""
+    if error.returncode == _GIT_TIMEOUT:
+        return True
+    cause = error.__cause__ or error.__context__
+    if isinstance(cause, OSError):
+        return True
+    stderr = (error.stderr or "").lower()
+    return any(phrase in stderr for phrase in _TRANSIENT_STDERR)
+
+
+class _LeaseLost(Exception):
+    """The lease could not be renewed before a runner call: the run stops at once."""
+
+
+class _RenewingRunner:
+    """A runner that renews the run's lease before delegating every call, so a
+    validation longer than the TTL cannot lose the lease mid-candidate."""
+
+    __test__: ClassVar[bool] = False
+
+    def __init__(
+        self, runner: TestRunner, catalog: FileCatalog, holder: str, ttl: timedelta
+    ) -> None:
+        self._ttl = ttl
+        self._runner = runner
+        self._catalog = catalog
+        self._holder = holder
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]:
+        if self._catalog.acquire_lease(self._holder, ttl=self._ttl) is LeaseStatus.UNAVAILABLE:
+            raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
+        return self._runner.run(image_digest, tree, test_cmd, timeout)
+
+
+def _take_pull(
+    pull: PullRequest,
+    *,
+    effective: EffectiveSourceConfig,
+    provider: SourceProvider,
+    catalog: FileCatalog,
+    runner: TestRunner,
+    stamp: Stamp,
+    image_digest: str,
+    workdir: Path,
+    linked_tickets: TicketLinker | None,
+) -> tuple[str | None, list[tuple[str, str]]]:
+    """Take one candidate through the stages; return the task id of the record it earned,
+    if any, and the ``(task id, code)`` of every decision a stage wrote for it.
+
+    The candidate's directory under ``workdir`` is removed when it is done, on a
+    rejection as on a crash; a runner crash other than a timeout or an install failure
+    propagates and leaves nothing written for the pull.
+    """
+    source = effective.source
+    task_id = f"{source.provider}:{source.repo}:{pull.number}"
+    decisions: list[tuple[str, str]] = []
+
+    def decide(outcome: str, code: str, stage: str) -> None:
+        """Store the decision the pull just earned and remember it for the result."""
+        catalog.record_decision(
+            task_id,
+            source_id=source.id,
+            outcome=outcome,
+            code=code,
+            stage=stage,
+            collector_version=stamp.collector_version,
+            config_hash=stamp.config_hash,
+        )
+        decisions.append((task_id, code))
+
+    code = metadata_code(pull, source, linked_tickets)
+    if code is not None:
+        decide("skipped", code, "gate")
+        return None, decisions
+    files = provider.get_diff(pull.number)
+    code = diff_code(files, source)
+    if code is not None:
+        decide("skipped", code, "gate")
+        return None, decisions
+    merge_base = provider.resolve_merge_base(pull)
+    base_commit = merge_base.base_commit
+    if merge_base.kind == "unknown" or base_commit is None:
+        decide("skipped", "merge_kind_unknown", "merge_base")
+        return None, decisions
+    split = split_diff(files, source.test_paths)
+    if isinstance(split, Rejected):
+        decide("rejected", split_rejection_code(files, split.code, source.test_paths), "split")
+        return None, decisions
+
+    candidate = workdir / str(pull.number)
+    try:
+        cache = workdir / "cache"
+        if not cache.is_dir():  # one clone per run serves every candidate
+            git.clone(provider.clone_url(), cache)
+        repo = candidate / "repo"
+        git.clone(str(cache), repo)
+        try:
+            git.checkout(repo, base_commit)
+        except GitError as error:
+            if _transient(error):  # the machine's failure: abort, retried next run
+                raise
+            decide("rejected", "git_error", "split")
+            return None, decisions
+        base = candidate / "base"
+        git.export_tree(repo, base)
+        trees = Trees(base, candidate / "with_tests", candidate / "with_fix")
+        for patch, tree in (
+            (split.test_patch, trees.with_tests),
+            (split.gold_patch, trees.with_fix),
+        ):
+            applies, _ = git.apply_check(repo, patch)
+            if not applies:
+                decide("rejected", "patch_does_not_apply", "split")
+                return None, decisions
+            git.apply(repo, patch)
+            shutil.copytree(repo, tree, ignore=shutil.ignore_patterns(".git"))
+        merge_commit = pull.merge_commit_sha
+        assert merge_commit is not None  # a merged pull carries the commit its trees rebuild
+        try:
+            mismatch = git.tree_mismatch(repo, merge_commit)
+        except GitError as error:
+            if _transient(error):  # the machine's failure: abort, retried next run
+                raise
+            # A decision stores a code, not a detail, so this text reaches nothing —
+            # it only has to be truthy: git's real failure text, same git_error as a
+            # genuine mismatch.
+            mismatch = str(error)
+        if mismatch:
+            decide("rejected", "git_error", "split")
+            return None, decisions
+        validation = validate(
+            runner,
+            image_digest=image_digest,
+            trees=trees,
+            test_cmd=source.environment.test_cmd,
+            timeout=source.environment.test_timeout,
+            flake_runs=effective.flake_runs,
+            flake_policy=effective.flake_policy,
+        )
+    finally:
+        shutil.rmtree(candidate, ignore_errors=True)
+    if isinstance(validation, ValidationRejected):
+        decide("rejected", validation.code, "validate")
+        return None, decisions
+    commits = provider.get_commits(pull.number)
+    first_commit_at = min((commit.author_at for commit in commits), default=None)
+    assembled = assemble(
+        catalog,
+        effective=effective,
+        pull=pull,
+        base_commit=base_commit,
+        first_commit_at=first_commit_at,
+        split=split,
+        validation=validation,
+        image_digest=image_digest,
+    )
+    if isinstance(assembled, Decision):
+        decisions.append((task_id, assembled.code))
+        return None, decisions
+    return assembled.task_id, decisions
+
+
+def collect_source(
+    effective: EffectiveSourceConfig,
+    provider: SourceProvider,
+    catalog: FileCatalog,
+    runner: TestRunner,
+    *,
+    image_digest: str,
+    workdir: Path,
+    holder: str,
+    linked_tickets: TicketLinker | None = None,
+) -> CollectResult:
+    """Mine one source once; see the module docs for the order of the stages."""
+    source = effective.source
+    require_linker(source, linked_tickets)
+    check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
+    ttl = LEASE_TTL + source.environment.test_timeout
+    if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
+        return CollectResult("lease_unavailable", (), (), (), None)
+    stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
+    runner = _RenewingRunner(runner, catalog, holder, ttl)
+    known_ids = set(catalog.known_task_ids(source.id))
+    stored = catalog.get_watermark(source.id)
+    since = window_since(stored, source)
+    records: list[str] = []
+    decisions: list[tuple[str, str]] = []
+    known: list[int] = []
+    processed = 0
+    stopped: Stopped = "done"
+    try:
+        # A cache clone left by an earlier run lacks the newest merges: drop it and let
+        # the first candidate that needs trees clone a fresh one.
+        shutil.rmtree(workdir / "cache", ignore_errors=True)
+        for pull in provider.list_merged_pulls(since):
+            task_id = f"{source.provider}:{source.repo}:{pull.number}"
+            if task_id in known_ids:
+                known.append(pull.number)
+            else:
+                if processed >= effective.max_pulls_per_run:
+                    stopped = "max_pulls"
+                    break
+                processed += 1
+                if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
+                    stopped = "lease_lost"
+                    break
+                try:
+                    taken, taken_decisions = _take_pull(
+                        pull,
+                        effective=effective,
+                        provider=provider,
+                        catalog=catalog,
+                        runner=runner,
+                        stamp=stamp,
+                        image_digest=image_digest,
+                        workdir=workdir,
+                        linked_tickets=linked_tickets,
+                    )
+                except _LeaseLost:
+                    stopped = "lease_lost"
+                    break
+                if taken is not None:
+                    records.append(taken)
+                decisions.extend(taken_decisions)
+            mark = Watermark(pull.merged_at, pull.number)
+            if _newer(mark, stored):
+                catalog.set_watermark(
+                    source.id,
+                    mark,
+                    collector_version=stamp.collector_version,
+                    config_hash=stamp.config_hash,
+                )
+                stored = mark
+    finally:
+        catalog.release_lease(holder)
+        if workdir.is_dir():
+            for entry in workdir.iterdir():
+                if entry.is_dir() and entry.name != "cache":
+                    shutil.rmtree(entry, ignore_errors=True)
+    return CollectResult(
+        stopped,
+        tuple(records),
+        tuple(decisions),
+        tuple(known),
+        catalog.get_watermark(source.id),
+    )

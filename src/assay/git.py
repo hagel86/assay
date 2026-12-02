@@ -1,0 +1,251 @@
+"""Git operations on a repository checkout (COLLECTOR 5.2).
+
+Each function shells out to the ``git`` CLI over ``subprocess.Popen`` with an argv list (never a
+shell), git running as the leader of its own session so any error while waiting — a timeout or an
+interrupt, which propagates instead of being swallowed — kills it together with every process it
+started, the wait after that kill bounded so a process that escaped the group cannot hold the call
+open, ``communicate`` under a positive timeout, and an environment that
+strips inherited repository-location variables (so ``GIT_DIR`` and friends in the caller's
+environment cannot redirect the command to another repository), inherited transport overrides
+(``GIT_SSH_COMMAND``, ``GIT_SSH``, ``GIT_PROXY_COMMAND``, so no caller-chosen transport command
+or proxy runs) and every inherited
+configuration variable (``GIT_CONFIG_*``), pins the global and system configuration to
+``/dev/null`` and disables terminal prompts, so no configuration from outside the
+repository — ``hooksPath``, ``fsmonitor``, templates, ... — reaches a command; only the
+transports Assay uses are allowed. Output is captured as bytes and decoded as strict UTF-8;
+output that is not UTF-8 is a :class:`GitError`, never half-decoded text. A failed command
+raises :class:`GitError` carrying the subcommand, the exit code and git's stderr;
+:func:`apply_check` reports failure as a return value instead. :func:`clone` refuses
+remote-helper URLs before git runs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import signal
+import subprocess
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+
+_SHA = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_REMOTE_HELPER = re.compile(r"[A-Za-z0-9+.-]+::")
+_ALLOWED_TRANSPORTS = "file:git:http:https:ssh"
+_TIMEOUT_SECONDS = 600.0
+_KILL_WAIT_SECONDS = 5.0
+_REPO_LOCATION_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+)
+_TRANSPORT_VARS = (
+    "GIT_SSH_COMMAND",
+    "GIT_SSH",
+    "GIT_PROXY_COMMAND",
+)
+
+
+class GitError(Exception):
+    """A git command failed."""
+
+    def __init__(self, message: str, returncode: int = 1, stderr: str = "") -> None:
+        super().__init__(message)
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+def _environment(extra_env: dict[str, str] | None) -> dict[str, str]:
+    """The environment for a git call: the inherited one without repository-location variables,
+    transport overrides (``GIT_SSH_COMMAND``, ``GIT_SSH``, ``GIT_PROXY_COMMAND`` — inherited, they
+    name whatever command git runs for its transport) or configuration variables
+    (``GIT_CONFIG_*``), the global and system configuration pinned to ``/dev/null``, terminal
+    prompts disabled, only the transports Assay uses allowed, and ``extra_env`` applied last."""
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in _REPO_LOCATION_VARS
+        and name not in _TRANSPORT_VARS
+        and not name.startswith("GIT_CONFIG_")
+    }
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = _ALLOWED_TRANSPORTS
+    if extra_env is not None:
+        env.update(extra_env)
+    return env
+
+
+def _run(
+    args: Sequence[str], *, stdin: str | None = None, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git`` with ``args`` (the words after the leading ``git``) and capture its output."""
+    input_bytes = stdin.encode() if stdin is not None else None
+    with subprocess.Popen(
+        ["git", *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_environment(extra_env),
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout_bytes, stderr_bytes = proc.communicate(input_bytes, timeout=_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                # A process that escaped the group may hold the pipes open; wait bounded.
+                proc.communicate(timeout=_KILL_WAIT_SECONDS)
+            raise GitError(
+                f"git {_subcommand(args)} timed out after {_TIMEOUT_SECONDS:g}s", 124, ""
+            ) from None
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_KILL_WAIT_SECONDS)
+            if proc.poll() is None:  # the group kill missed git itself: kill it directly
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+            raise
+    try:
+        stdout = stdout_bytes.decode("utf-8")
+        stderr = stderr_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise GitError(
+            f"git {_subcommand(args)} produced output that is not UTF-8", proc.returncode, ""
+        ) from None
+    return subprocess.CompletedProcess(["git", *args], proc.returncode, stdout, stderr)
+
+
+def _subcommand(args: Sequence[str]) -> str:
+    """The subcommand in ``args``, skipping options and the repository path after ``-C``."""
+    words = iter(args)
+    for word in words:
+        if word == "-C":
+            next(words, None)
+        elif not word.startswith("-"):
+            return word
+    return "git"
+
+
+def _must(
+    args: Sequence[str], *, stdin: str | None = None, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git`` and raise :class:`GitError` if it exits non-zero."""
+    done = _run(args, stdin=stdin, extra_env=extra_env)
+    if done.returncode != 0:
+        stderr = (done.stderr or "").strip()
+        raise GitError(
+            f"git {_subcommand(args)} failed (exit {done.returncode}): {stderr}",
+            done.returncode,
+            stderr,
+        )
+    return done
+
+
+def _check_url(url: str) -> None:
+    """Refuse a ``clone`` URL that names a remote helper (``ext::``, ``fd::``, any ``name::``),
+    carries a query string, a fragment or credentials; userinfo is only allowed as the bare user
+    ``git`` over ``ssh`` or ``git+ssh``. The error says nothing about the URL."""
+    if _REMOTE_HELPER.match(url):  # a remote helper runs an arbitrary command; refuse it first
+        raise ValueError(
+            "refusing to clone: the URL names a remote helper;"
+            " only the file, git, http, https and ssh transports are allowed"
+        )
+    message = (
+        "refusing to clone: the URL carries credentials or a query string;"
+        " only the bare user 'git' is allowed"
+    )
+    if "?" in url or "#" in url:
+        raise ValueError(message)
+    scheme = _SCHEME.match(url)
+    if scheme is not None:  # scheme URL: https://host/... — scp-like and paths fall through
+        netloc = url.split("://", 1)[1].split("/", 1)[0]
+        if "@" in netloc and not (
+            scheme.group(0)[:-3].lower() in ("ssh", "git+ssh")
+            and netloc.rpartition("@")[0] == "git"
+        ):
+            raise ValueError(message)
+    elif re.match(r"[^/]*:", url):  # scp-like: a colon before any slash
+        if "@" in url and not re.fullmatch(r"git@[^@:/]+:[^@]*", url):
+            raise ValueError(message)
+
+
+def clone(url: str, dest: Path) -> None:
+    """Clone ``url`` into ``dest`` with its full history; refuse URLs that name a remote helper
+    or carry credentials or a query string (only the bare user ``git`` is allowed) — helpers run
+    arbitrary commands and credentials are injected separately."""
+    _check_url(url)
+    _must(["clone", "--quiet", "--", url, str(dest)])
+
+
+def checkout(repo: Path, sha: str) -> None:
+    """Detach ``repo``'s HEAD at the commit ``sha``, rejecting anything that is not a SHA."""
+    if not _SHA.fullmatch(sha):
+        raise ValueError(f"{sha!r} is not a commit id: expected 40 or 64 hexadecimal characters")
+    _must(["-C", str(repo), "checkout", "--quiet", "--detach", sha])
+
+
+def apply_check(repo: Path, patch: str) -> tuple[bool, str]:
+    """Could ``patch`` be applied to ``repo``? ``(False, git's stderr)`` when it could not."""
+    done = _run(["-C", str(repo), "apply", "--check", "-"], stdin=patch)
+    if done.returncode != 0:
+        return False, (done.stderr or "").strip()
+    return True, ""
+
+
+def apply(repo: Path, patch: str) -> None:
+    """Apply ``patch`` to ``repo``'s work tree without staging or committing anything."""
+    _must(["-C", str(repo), "apply", "-"], stdin=patch)
+
+
+def export_tree(repo: Path, dest: Path) -> None:
+    """Write the tree committed at ``repo``'s HEAD into ``dest``, without ``.git``.
+
+    The export honours no ``export-ignore`` attribute (unlike ``git archive``) and uses a
+    throw-away index outside the repository, so untracked files, uncommitted changes, and the
+    repository's own index and work tree are left exactly as they are.
+    """
+    if dest.is_dir() and any(dest.iterdir()):
+        raise FileExistsError(f"{dest} is not empty; refusing to export a tree into it")
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        extra_env = {"GIT_INDEX_FILE": f"{tmp}/index"}
+        _must(["-C", str(repo), "read-tree", "HEAD"], extra_env=extra_env)
+        _must(
+            ["-C", str(repo), "checkout-index", "--all", f"--prefix={dest.resolve()}/"],
+            extra_env=extra_env,
+        )
+
+
+def tree_mismatch(repo: Path, commit: str) -> str:
+    """How ``repo``'s work tree differs from ``commit``'s tree, or ``""`` when it does not.
+
+    The work-tree tree is built in a throw-away index outside the repository: it starts from
+    ``HEAD`` (so submodule gitlinks and every other tracked entry are kept) and is then updated
+    with ``git add --all --force`` (tracked, untracked and gitignored files alike, never
+    ``.git``), so the repository's own index and work tree are left exactly as they are. A
+    mismatch is the raw ``git diff-tree`` output: one line per differing path, each ending
+    ``\\t<path>``.
+    """
+    if not _SHA.fullmatch(commit):
+        raise ValueError(f"{commit!r} is not a commit id: expected 40 or 64 hexadecimal characters")
+    with tempfile.TemporaryDirectory() as tmp:
+        extra_env = {"GIT_INDEX_FILE": f"{tmp}/index"}
+        _must(["-C", str(repo), "read-tree", "HEAD"], extra_env=extra_env)
+        _must(["-C", str(repo), "add", "--all", "--force", "."], extra_env=extra_env)
+        work_tree = _must(["-C", str(repo), "write-tree"], extra_env=extra_env).stdout.strip()
+    return _must(
+        ["-C", str(repo), "diff-tree", "-r", "--no-renames", work_tree, f"{commit}^{{tree}}"]
+    ).stdout
