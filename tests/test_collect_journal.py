@@ -178,7 +178,9 @@ def test_pages_candidates_and_the_source_end_are_journaled_in_order(
     assert page["source"] == "a"
     assert page["page"] == 0
     assert page["pulls"] == 2
-    assert page["cursor"] == [history.landed[2].pull.merged_at.isoformat(), 2]
+    merged_at = history.landed[2].pull.merged_at
+    assert merged_at is not None
+    assert page["cursor"] == [merged_at.isoformat(), 2]
     assert events[6]["source"] == "a" and events[6]["stopped"] == "done"
 
 

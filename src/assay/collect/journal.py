@@ -1,15 +1,23 @@
 """The run journal (COLLECTOR 2, 10): one append-only JSON-lines file per run.
 
 ``assay collect`` writes the journal as the run progresses — run start, listing pages,
-candidates, sources, run end — into the catalog's state directory, so a crash leaves a
-readable prefix. ``assay collect status`` and ``assay collect resume`` read it.
+candidates, sources, run end — into the catalog's state directory, one flushed JSON
+line per event, so a crash leaves a readable prefix. Every written line is scrubbed of
+the run's resolved credential values: names only, never tokens. ``assay collect status``
+and ``assay collect resume`` read the journal back; a torn last line — a crash
+mid-line — is dropped, and the prefix stands.
 """
 
 from __future__ import annotations
 
+import json
+import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO
+
+from assay.config.redact import scrub
 
 STATE_DIR = "state"  # the catalog's run-state directory, beside catalog.sqlite and blobs/
 JOURNAL_SUFFIX = ".jsonl"
@@ -29,64 +37,174 @@ class RunJournal:
     """The append-only writer of one run's journal.
 
     Every line is one JSON object, flushed as it is written. The run's resolved
-    credential values are scrubbed from every line, and a write that fails is a warning
-    on stderr, never a lost run.
+    credential values are scrubbed from every line, and a write that fails is one
+    warning on stderr — the journal is a side effect, never a lost run.
     """
 
     def __init__(self, root: Path, run_id: str, *, secrets: Sequence[str] = ()) -> None:
         self.run_id = run_id
         self.path = journal_path(root, run_id)
         self._secrets = tuple(secrets)
+        self._stream: IO[str] | None = None
+        self._warned = False
 
     def append(self, event: dict[str, object]) -> None:
         """Write one event as one flushed JSON line."""
+        try:
+            if self._stream is None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._stream = self.path.open("a", encoding="utf-8")
+            line = scrub(json.dumps(event, sort_keys=True), self._secrets)
+            self._stream.write(line + "\n")
+            self._stream.flush()
+        except OSError:
+            self._warn()
 
     def close(self) -> None:
         """Release the journal's file handle, if one is open."""
+        if self._stream is not None:
+            try:
+                self._stream.close()
+            except OSError:
+                pass
+            self._stream = None
+
+    def _warn(self) -> None:
+        if not self._warned:
+            self._warned = True
+            print(
+                f"assay: the run journal at {self.path} cannot be written; continuing without it",
+                file=sys.stderr,
+            )
+
+    def _emit(self, kind: str, **fields: object) -> None:
+        event: dict[str, object] = {"kind": kind, "ts": datetime.now(UTC).isoformat()}
+        event.update(fields)
+        self.append(event)
 
     def run_start(
         self, *, config_hash: str, sources: Sequence[str], credentials: Sequence[str]
     ) -> None:
         """The run's first line: id, config digest, source ids, credential variable NAMES."""
+        self._emit(
+            "run_start",
+            run_id=self.run_id,
+            config_hash=config_hash,
+            sources=list(sources),
+            credentials=list(credentials),
+        )
 
     def resumed(self, *, config_hash: str, sources: Sequence[str]) -> None:
         """A resume re-entering this run: appended to the same journal."""
+        self._emit("resumed", run_id=self.run_id, config_hash=config_hash, sources=list(sources))
 
     def page(
         self, source: str, number: int, pulls: int, cursor: tuple[datetime | None, int] | None
     ) -> None:
         """A finished listing page: its number, pull count and last-pull cursor."""
+        marked: list[object] | None = None
+        if cursor is not None:
+            merged_at, number_at = cursor
+            marked = [None if merged_at is None else merged_at.isoformat(), number_at]
+        self._emit("page", source=source, page=number, pulls=pulls, cursor=marked)
 
     def candidate_started(self, source: str, task_id: str, pull: int) -> None:
         """A candidate taken: processing has begun, nothing decided yet."""
+        self._emit("candidate_started", source=source, task_id=task_id, pull=pull)
 
     def candidate_finished(
         self, source: str, task_id: str, outcome: str, code: str | None, stage: str | None
     ) -> None:
         """A decided candidate: the outcome kind and the reason code that decided it."""
+        self._emit(
+            "candidate_finished",
+            source=source,
+            task_id=task_id,
+            outcome=outcome,
+            code=code,
+            stage=stage,
+        )
 
     def source_finished(self, source: str, stopped: str) -> None:
         """A source's run ended under its own control: done, max_pulls, lease states."""
+        self._emit("source_finished", source=source, stopped=stopped)
 
     def source_aborted(self, source: str, error_class: str) -> None:
         """A source died mid-run: the error class, retried next run."""
+        self.append(
+            {
+                "kind": "source_aborted",
+                "ts": datetime.now(UTC).isoformat(),
+                "source": source,
+                "class": error_class,
+            }
+        )
 
     def run_end(self, *, state: str) -> None:
         """The run's last line: finished (exit 0 or 2) or aborted (exit 3)."""
+        self._emit("run_end", state=state)
 
 
 def read_events(path: Path) -> list[dict[str, object]]:
     """Every event of the journal at ``path``, in order; a torn last line is dropped."""
-    return []
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise JournalError(f"the journal at {path} cannot be read: {exc.strerror}") from exc
+    lines = data.split(b"\n")
+    if lines:
+        lines.pop()  # the trailing empty piece, or the tail a crash cut short
+    events: list[dict[str, object]] = []
+    for number, line in enumerate(lines, start=1):
+        try:
+            event = json.loads(line)
+        except ValueError as exc:
+            raise JournalError(f"the journal at {path} line {number} is not readable JSON") from exc
+        if not isinstance(event, dict):
+            raise JournalError(f"the journal at {path} line {number} is not an object")
+        events.append(event)
+    return events
 
 
 def find_journal(root: Path, run_id: str | None) -> Path:
     """The journal of ``run_id``, or the latest run's when none is named."""
-    return journal_path(root, run_id or "latest")
+    directory = Path(root) / STATE_DIR
+    if run_id is not None:
+        path = journal_path(root, run_id)
+        if not path.is_file():
+            raise JournalError(f"no journal for run {run_id!r} under {directory}")
+        return path
+    journals = sorted(directory.glob(f"*{JOURNAL_SUFFIX}")) if directory.is_dir() else []
+    if not journals:
+        raise JournalError(f"no run journal under {directory}: `assay collect` has not run")
+    return max(journals, key=_started_at)
+
+
+def _started_at(path: Path) -> datetime:
+    """The run start the journal records; the file's mtime when it records none."""
+    try:
+        with path.open("rb") as source:
+            event = json.loads(source.readline())
+        started = datetime.fromisoformat(str(event["ts"]))
+        if started.tzinfo is not None:
+            return started
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return datetime.fromtimestamp(path.stat().st_mtime, UTC)
 
 
 def page_cursor(events: Sequence[Mapping[str, object]], source_id: str) -> datetime | None:
     """The listing cursor of a source's last finished page: resume lists from there."""
+    for event in reversed(events):
+        if event.get("kind") != "page" or event.get("source") != source_id:
+            continue
+        cursor = event.get("cursor")
+        if isinstance(cursor, (list, tuple)) and cursor and isinstance(cursor[0], str):
+            try:
+                return datetime.fromisoformat(cursor[0])
+            except ValueError:
+                return None
+        return None
     return None
 
 
@@ -95,7 +213,3 @@ def funnel(
 ) -> dict[str, object]:
     """The run's state and funnel counts: per source and total."""
     return {}
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
