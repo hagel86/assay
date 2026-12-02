@@ -122,9 +122,12 @@ def _prepare(
 ) -> _Prepared:
     """Build everything one source's run needs; every problem here is a config error.
 
-    Under ``--no-wait`` the provider's client is built with ``max_wait`` 0: a rate-limit
-    wait longer than none is abandoned at once instead of sleeping (COLLECTOR 10).
+    The unset credential references are resolved first and reported together, so a
+    source with two unset variables is told about both in one run. Under ``--no-wait``
+    the provider's client is built with ``max_wait`` 0: a rate-limit wait longer than
+    none is abandoned at once instead of sleeping (COLLECTOR 10).
     """
+    _resolve_credentials(source, env)
     token, token_name = _host_token(source, env)
     rate_limit = replace(config.rate_limit, max_wait=timedelta(0)) if no_wait else config.rate_limit
     request = registry.ProviderRequest(
@@ -140,7 +143,6 @@ def _prepare(
     linked = registry.linker_for(source.issue_tracker, request)
     require_linker(source, linked)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
-    _resolve_credentials(source, env)
     return _Prepared(
         source=source,
         provider=provider,
