@@ -391,7 +391,7 @@ For Jira and Linear, comment timestamps are compared with the first-commit time:
 
 **Canary.** The BIG-bench README states that all task files contain a canary string that should not be edited, to prevent benchmark tasks from leaking into web-scraped training data [CN-18]. Assay embeds a catalog-specific canary GUID (`canary_id`) in every exported task record, statement and README, and keeps a registry from canary to tenant.
 
-**Binary files.** When a PR modifies binary files (for example `.png`, `.tif`, `.zip`), the patch downloaded from the GitHub API lacks the actual binary content; the pipeline of arXiv:2506.10954 found this affecting 30.43% of instances in Pillow, 27.34% in Manim and 22.10% in matplotlib [CN-19]. MVP: a binary path in the test patch rejects the candidate as `binary_test_patch`; a binary in the gold patch is fetched as a blob at the PR's head commit and stored beside the diff.
+**Binary files.** When a PR modifies binary files (for example `.png`, `.tif`, `.zip`), the patch downloaded from the GitHub API lacks the actual binary content; the pipeline of arXiv:2506.10954 found this affecting 30.43% of instances in Pillow, 27.34% in Manim and 22.10% in matplotlib [CN-19]. MVP: a binary path in the test patch rejects the candidate as `binary_test_patch`; a binary in the gold patch is also rejected, as `binary_gold_patch` (C6). Fetching the gold file as a blob at the PR's `head_sha` and storing it beside the diff is deferred to E5.
 
 ## 8. Catalog schema
 
@@ -636,7 +636,7 @@ The two entries differ in host, tracker, credentials, environment and schedule, 
 | `assay collect [--source ID]... [--dry-run]` | One run over all enabled sources, or the named ones. `--dry-run` lists what would be processed and whether each credential reference resolves, without printing values |
 | `assay collect status [--source ID] [--json]` | Last run, per-source watermark, funnel counters, errors, orphans |
 | `assay collect resume [--run RUN_ID]` | Continue the latest interrupted run from its journal |
-| `assay catalog list [--tenant T] [--status S] [--from D] [--to D] [--visibility V]` | Query the catalog |
+| `assay catalog list [--tenant T] [--status S] [--visibility V]` | Query the catalog. `--from` / `--to` date windows are v2 (out of scope for E9; see §14) |
 | `assay catalog show TASK_ID` | Record, gates, review verdict, validation logs |
 | `assay catalog retire TASK_ID --reason TEXT` | Mark retired |
 | `assay catalog revalidate [--older-than D] [--sample N]` | Re-run G1–G3 on admitted tasks in their pinned images; failures are retired |
@@ -718,7 +718,7 @@ assay:collect:
 **Freshness**
 
 - Every record carries the ticket's creation time and the pull's merge time. SWE-bench-Live restricts its dataset to issues created between January 1, 2024 and April 20, 2025 to reduce pretraining contamination, and builds its 300-instance Lite subset by sampling 50 instances per month [CN-03]. SWE-rebench tracks the creation dates of issues and their pull requests against model release dates and marks any evaluation that includes issues created before a model's release date as potentially contaminated [CN-14].
-- Catalog queries take `--from` and `--to` windows over those dates. The SWE-rebench leaderboard offers a From/To time-window control and reported 111 problems from 65 repositories selected within the window shown [CN-16].
+- In v2, catalog queries take `--from` and `--to` windows over those dates (out of scope for E9; see §14). The SWE-rebench leaderboard offers a From/To time-window control and reported 111 problems from 65 repositories selected within the window shown [CN-16].
 - Each period's accepted tasks are published as an immutable named snapshot (`YYYY_MM`) beside a running aggregate, and an evaluation pins the snapshot or catalog commit it used. The SWE-rebench leaderboard dataset lists 15 month-named splits (2025_01 through 2026_03, 30 to 110 examples each) and an aggregate test split of 860 examples that the monthly splits sum to [CN-15]. SWE-bench-Live adds 50 newly verified issues per month to its test split while keeping its lite and verified splits frozen for fair leaderboard comparison [CN-01].
 
 **Retiring stale tasks.** Triggers:
@@ -802,7 +802,7 @@ Each row states what happens, how the collector records it, and whether the cand
 | 10 | Flaky tests | A test's status varies across repeats | `rejection_code: flaky`, or `flake_pruned` with the dropped tests | Dropped (instance policy) or reviewed (test policy) [CN-08], [SW-11] |
 | 11 | Build failure, unpinned or vanished dependencies | Install step fails | `rejection_code: env_install`, install log | Dropped; source flagged `env_needs_work` when more than half of a run's candidates fail so [CN-05], [SW-15] |
 | 12 | Pre-fix build failure: tests reference new symbols | Collection or import error in run B | `rejection_code: tests_reference_new_symbols` | Dropped [SW-09], [SW-17] |
-| 13 | Binary patch | `git apply` fails or the text diff lacks content | `rejection_code: binary_test_patch` or `binary_gold_patch` | Test patch: dropped. Gold patch: blob fetched [CN-19], [SW-17] |
+| 13 | Binary patch | `git apply` fails or the text diff lacks content | `binary_test_patch` or `binary_gold_patch` | Both dropped in the MVP slice (C6). Fetching a gold blob at `head_sha` is E5 [CN-19], [SW-17] |
 | 14 | Test-count mismatch | Runs B and C report different test sets | `rejection_code: unstable_test_ids` | Dropped [SW-17] |
 | 15 | Unparseable logs | No test-to-status map from the log | `rejection_code: unparseable_log` | Dropped; reviewer picks a machine-readable reporter [SW-17] |
 | 16 | Network-dependent test | Outcome depends on an external service | `leak_flags: network_dependent`, or a flake rejection | Dropped or flagged [SW-18], [CN-10] |

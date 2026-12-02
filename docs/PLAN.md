@@ -78,7 +78,7 @@ Recommended linear order for one implementer: `D2 → C1 → C2 → C3 → C4 �
 | E10 | `assay source add/remove` with `keep` / `retire` | M | E9 | C10, C11 |
 | E11 | Jira Cloud tracker | M | E1 | C4, C7 |
 
-Linear base after C13: `E1 → E2 → E3 → E4 → E5 → E6 → E7 → E8 → E9 → E10`, with E11 stacking on E1 (and merging forward onto E10). E5 needs only C10; E6 needs only C7; E7 needs C8 and E8; E2 needs C12. Those can start earlier and merge forward.
+Linear base after C13: `E1 → E2 → E3 → E4 → E5 → E6 → E8 → E7 → E9 → E10`, with E11 stacking on E1 (and merging forward onto E10). E5 needs only C10; E6 needs only C7; E8 needs only C13 and stacks on E6 in the linear line; E7 stacks on E8 because it routes pruned records to the sign-off queue (it does not need E6); E2 needs C12. Those can start earlier and merge forward.
 
 ### Harness adapters
 
@@ -568,7 +568,9 @@ These complete the collector MVP in COLLECTOR §14. They start after C13 unless 
 - Varying tests are pruned, `flake_pruned: true`, and the record is routed to review.
 - Empty F2P after pruning → `flaky`.
 
-**Deps.** C8, E8. **Base.** E6.
+**Deps.** C8, E8. **Base.** E8.
+
+E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 is the sign-off queue. Shallow-history snapshots (E6) are unrelated.
 
 **Out of scope.** None.
 
@@ -584,7 +586,7 @@ These complete the collector MVP in COLLECTOR §14. They start after C13 unless 
 - Reject moves the record to `rejected` with `rejection_code: review_rejected`.
 - Only pending items accept a verdict; a second verdict on an already decided item is refused.
 
-**Deps.** C13. **Base.** E7.
+**Deps.** C13. **Base.** E6.
 
 **Out of scope.** Multi-reviewer ensembling.
 
@@ -599,9 +601,9 @@ These complete the collector MVP in COLLECTOR §14. They start after C13 unless 
 - `show` prints the record, gates and blob-resolvable statement.
 - `retire TASK_ID --reason TEXT` marks the record retired and leaves its blobs in the store.
 
-**Deps.** C13. **Base.** E8.
+**Deps.** C13. **Base.** E7.
 
-**Out of scope.** `--from` / `--to` (deferred), `assay catalog revalidate`.
+**Out of scope.** `--from` / `--to` (v2, deferred from this task), `assay catalog revalidate`.
 
 #### E10 — `assay source add/remove` with `keep` / `retire` (M)
 
@@ -747,7 +749,7 @@ These complete the collector MVP in COLLECTOR §14. They start after C13 unless 
 - Only `admitted` records with `source_status: active` load; a pending, rejected, retired or orphaned record makes the load fail with the id and status named.
 - A loader over a catalog returns tasks ordered by `task_id`, so two runs on the same catalog pick the same task set.
 
-**Out of scope.** Named snapshots, `--from`/`--to` selection at run time (the catalog CLI already filters), held-out slices.
+**Out of scope.** Named snapshots, v2 `--from`/`--to` catalog date filters (out of scope for E9; the catalog CLI does not filter by date in the MVP), held-out slices.
 
 #### T31 — Grader: F2P/P2P, exit-status cross-check, protected-path diff (H)
 
