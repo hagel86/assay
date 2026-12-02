@@ -130,8 +130,11 @@ def _pinned(image: str) -> tuple[str, str]:
 
     ``name@sha256:<64 hex digits>`` and the bare ``sha256:<64 hex digits>`` are pinned;
     anything else — a bare name, a tag — raises :class:`ValueError` before any process
-    runs, because a tag would silently change what is tested.
+    runs, because a tag would silently change what is tested. A reference starting with
+    ``-`` is refused the same way: ``docker`` would read it as an option, not an image.
     """
+    if image.startswith("-"):
+        raise ValueError(f"image {image!r} starts with '-' and would be read as a docker option")
     match = _PINNED.fullmatch(image)
     if match is None:
         raise ValueError(
@@ -217,6 +220,9 @@ class DockerTestRunner:
             ) from None
         except OSError as error:
             raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
+        except BaseException:
+            self._kill(name, env)
+            raise
         return code, _report_lines(stdout + "\n" + stderr)
 
     def _kill(self, name: str, env: Mapping[str, str]) -> None:

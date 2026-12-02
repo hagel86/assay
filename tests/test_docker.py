@@ -77,7 +77,7 @@ class FakeProcess:
                 f" but its script has {len(self.script)} results"
             )
         item = self.script[number - 1]
-        if isinstance(item, Exception):
+        if isinstance(item, BaseException):
             raise item
         return item
 
@@ -100,15 +100,24 @@ def test_the_run_argv_is_docker_run_with_the_documented_flags() -> None:
     run_once(fake)
 
     assert len(fake.calls) == 1, f"expected one docker call, got {fake.calls}"
-    call = fake.calls[0]
-    argv = call.argv
-    assert argv[:2] == ("docker", "run")
-    assert "--rm" in argv
-    assert argv[argv.index("--network") + 1] == "none"
+    argv = fake.calls[0].argv
     name = argv[argv.index("--name") + 1]
     assert re.fullmatch(r"assay-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", name)
-    assert argv[argv.index("-v") + 1] == f"{TREE}:/work"
-    assert argv[argv.index("-w") + 1] == "/work"
+    assert list(argv) == [
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--name",
+        name,
+        "-v",
+        f"{TREE}:/work",
+        "-w",
+        "/work",
+        IMAGE,
+        "true",
+    ]
 
 
 def test_the_image_by_digest_and_the_test_command_are_separate_argv_items() -> None:
@@ -234,6 +243,25 @@ def test_a_run_within_its_time_box_kills_nothing() -> None:
     assert len(fake.calls) == 1, f"expected only the docker run, got {fake.calls}"
 
 
+@pytest.mark.parametrize(
+    "error",
+    [KeyboardInterrupt(), RuntimeError("the process runner exploded")],
+    ids=["keyboard-interrupt", "runtime-error"],
+)
+def test_any_exception_from_the_run_still_kills_then_removes_its_container(
+    error: BaseException,
+) -> None:
+    fake = FakeProcess([error, (0, "", ""), (0, "", "")])
+
+    raised(lambda: run_once(fake), type(error))
+
+    assert len(fake.calls) == 3, f"expected the run, the kill and the remove, got {fake.calls}"
+    run_call, kill_call, remove_call = fake.calls
+    container = run_call.argv[run_call.argv.index("--name") + 1]
+    assert kill_call.argv == ("docker", "kill", container)
+    assert remove_call.argv == ("docker", "rm", "-f", container)
+
+
 # resolving environment.image to the digest the daemon holds
 
 
@@ -269,10 +297,28 @@ def test_resolve_accepts_a_bare_digest_and_matches_it_against_the_inspect_id() -
         "python",
         "python:3.11-slim",
         "registry.invalid/acme/payments-core:3.2",
+        "registry.invalid/acme/payments-core@sha256:abc123",
         "sha256:" + "AB" * 32,
+        "sha256:" + "a" * 63,
     ],
 )
 def test_an_image_not_pinned_by_digest_is_refused_before_any_process_runs(image: str) -> None:
+    fake = FakeProcess([])
+
+    raised(lambda: resolve_image_digest(image, process=fake), ValueError)
+    raised(lambda: run_once(fake, image=image), ValueError)
+
+    assert fake.calls == [], f"a process ran for {image!r}: {fake.calls}"
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "-" + IMAGE,
+        "--privileged@" + DIGEST,
+    ],
+)
+def test_an_image_ref_starting_with_a_dash_is_refused_before_any_process_runs(image: str) -> None:
     fake = FakeProcess([])
 
     raised(lambda: resolve_image_digest(image, process=fake), ValueError)
