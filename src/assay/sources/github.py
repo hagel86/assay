@@ -155,6 +155,10 @@ class GitHubSource(SourceProvider):
                     raise GitHubDataError(
                         f"{path}: renamed file {filename!r} has no previous_filename"
                     )
+                if status == "renamed" and previous == filename:
+                    raise GitHubDataError(
+                        f"{path}: renamed file {filename!r} is renamed to its own name"
+                    )
                 files.append(
                     PatchFile(
                         path=filename,

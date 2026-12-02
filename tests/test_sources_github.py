@@ -244,6 +244,19 @@ def test_get_diff_rejects_a_renamed_file_without_its_old_name(missing: str) -> N
     )
 
 
+def test_get_diff_rejects_a_renamed_file_whose_old_name_is_its_new_one() -> None:
+    def same_name(payload: Any) -> None:
+        payload[3]["previous_filename"] = payload[3]["filename"]
+
+    source, _ = source_for({FILES_7: rewritten("files_pull_7.json", same_name)})
+    with pytest.raises(GitHubDataError) as info:
+        source.get_diff(7)
+    assert str(info.value) == (
+        "/repos/acme/payments-core/pulls/7/files: "
+        "renamed file 'src/assay/refunds/backoff.py' is renamed to its own name"
+    )
+
+
 def test_get_pull_reads_the_pull_object() -> None:
     raw = json.loads((FIXTURES / "pull_7.json").read_bytes())
     source, backend = source_for({PULL_7: page("pull_7.json")})

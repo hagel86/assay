@@ -186,6 +186,17 @@ def test_patch_file_rejects_a_renamed_file_without_its_old_name(previous: str | 
         make_patch_file(status="renamed", previous_filename=previous)
 
 
+@pytest.mark.parametrize("status", ["added", "modified", "removed"])
+def test_patch_file_rejects_an_old_name_on_a_file_that_was_not_renamed(status: str) -> None:
+    with pytest.raises(ValueError, match=r"^PatchFile\.previous_filename "):
+        make_patch_file(status=status, previous_filename="src/old.py")
+
+
+def test_patch_file_rejects_a_rename_to_the_same_path() -> None:
+    with pytest.raises(ValueError, match=r"^PatchFile\.previous_filename "):
+        make_patch_file(path="src/a.py", status="renamed", previous_filename="src/a.py")
+
+
 def test_patch_file_rejects_a_diff_on_a_binary_file() -> None:
     with pytest.raises(ValueError, match=r"^PatchFile\.diff "):
         make_patch_file(is_binary=True)

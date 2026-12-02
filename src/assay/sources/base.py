@@ -52,6 +52,18 @@ class PatchFile:
             "be set for a renamed file",
             self.previous_filename,
         )
+        require(
+            self.status == "renamed" or self.previous_filename is None,
+            "PatchFile.previous_filename",
+            "be None unless the file was renamed",
+            self.previous_filename,
+        )
+        require(
+            self.status != "renamed" or self.previous_filename != self.path,
+            "PatchFile.previous_filename",
+            "differ from the path",
+            self.previous_filename,
+        )
 
 
 @dataclass(frozen=True)
