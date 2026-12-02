@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import sys
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -19,7 +22,7 @@ from assay.collect.validation import (
     Validated,
     validate,
 )
-from assay.docker import DockerTestRunner, resolve_image_digest
+from assay.docker import DockerTestRunner, resolve_image_digest, subprocess_runner
 from assay.parsers.pytest_json import TestStatus, UnparseableLog, parse
 
 TIMEOUT = timedelta(minutes=15)
@@ -384,3 +387,63 @@ def test_a_report_already_on_its_own_line_is_left_alone() -> None:
     _code, log = run_once(fake)
 
     assert log == body + "\nstderr text"
+
+
+# the default process runner: real subprocesses, no docker needed
+
+
+def alive(pid: int) -> bool:
+    """Whether ``pid`` is still a live process (a not-yet-reaped zombie counts)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_the_default_runner_runs_argv_without_a_shell_and_captures_both_streams() -> None:
+    code, stdout, stderr = subprocess_runner(
+        [
+            sys.executable,
+            "-c",
+            "print('on stdout', end=''); import sys; sys.stderr.write('on stderr')",
+        ],
+        {},
+        60.0,
+    )
+
+    assert (code, stdout, stderr) == (0, "on stdout", "on stderr")
+
+
+def test_a_byte_that_is_not_utf8_becomes_the_replacement_character() -> None:
+    code, stdout, _stderr = subprocess_runner(
+        [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'a\\xffb')"],
+        {},
+        60.0,
+    )
+
+    assert (code, stdout) == (0, "a�b")
+
+
+def test_a_call_over_its_time_box_kills_its_whole_process_group(tmp_path: Path) -> None:
+    pidfile, childfile = tmp_path / "pid", tmp_path / "child"
+    script = (
+        "import os, pathlib, subprocess, time;"
+        "pathlib.Path(os.environ['PIDFILE']).write_text(str(os.getpid()));"
+        "child = subprocess.Popen(['sleep', '30']);"
+        "pathlib.Path(os.environ['CHILDFILE']).write_text(str(child.pid));"
+        "time.sleep(60)"
+    )
+    env = {"PATH": os.environ.get("PATH", ""), "PIDFILE": str(pidfile), "CHILDFILE": str(childfile)}
+
+    raised(
+        lambda: subprocess_runner([sys.executable, "-c", script], env, 3.0),
+        subprocess.TimeoutExpired,
+    )
+
+    for _ in range(50):  # the group kill is asynchronous; wait for both pids to be gone
+        if not alive(int(pidfile.read_text())) and not alive(int(childfile.read_text())):
+            break
+        time.sleep(0.1)
+    assert not alive(int(pidfile.read_text())), "the docker CLI itself survived the timeout"
+    assert not alive(int(childfile.read_text())), "a process the CLI started survived the timeout"
