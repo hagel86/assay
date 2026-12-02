@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Final, Literal, cast
 
 import assay
-from assay.catalog.errors import CatalogError, DuplicateContent
+from assay.catalog.errors import DuplicateContent
 from assay.catalog.records import (
     AdmissionStatus,
     Decision,
@@ -177,21 +177,6 @@ def difficulty_size(gold_patch: str, f2p_count: int) -> Size:
     return _SIZES[reached]
 
 
-def _blob_refs(record: TaskRecord) -> tuple[str, ...]:
-    """The blob refs a record carries, in field order."""
-    return tuple(
-        ref
-        for ref in (
-            record.problem_statement_ref,
-            record.hints_ref,
-            record.test_patch_ref,
-            record.gold_patch_ref,
-            record.validation_ref,
-        )
-        if ref is not None
-    )
-
-
 def assemble(
     catalog: FileCatalog,
     *,
@@ -316,14 +301,10 @@ def assemble(
         collected_at=now,
         updated_at=now,
     )
-    existing = catalog.get_record(task_id)
     try:
-        stored = catalog.upsert_unique_record(record)
+        return catalog.upsert_unique_record(record)
     except DuplicateContent as duplicate:
-        # The twin check inside the upsert saw what the fast path missed; the record
-        # was not stored, so the blobs written this call must not linger either.
-        for ref in _blob_refs(record):
-            catalog.drop_blob(ref)
+        # The twin check inside the upsert saw what the fast path missed.
         return catalog.record_decision(
             task_id,
             source_id=source.id,
@@ -334,15 +315,3 @@ def assemble(
             collector_version=collector_version,
             config_hash=stamp,
         )
-    except CatalogError:
-        # The record was not stored, so the blobs written this call must not linger;
-        # drop_blob keeps any another record still references.
-        for ref in _blob_refs(record):
-            catalog.drop_blob(ref)
-        raise
-    if existing is not None:
-        # Storing an update can retire the previous refs: drop them unless a record
-        # still references them.
-        for ref in set(_blob_refs(existing)) - set(_blob_refs(stored)):
-            catalog.drop_blob(ref)
-    return stored
