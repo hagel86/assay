@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -426,24 +427,41 @@ def test_a_byte_that_is_not_utf8_becomes_the_replacement_character() -> None:
 
 
 def test_a_call_over_its_time_box_kills_its_whole_process_group(tmp_path: Path) -> None:
+    """The call is run in a thread and the pids are checked while it is still blocked:
+    a kill that is dropped would otherwise only show after the child's script ends
+    naturally, which the ``with`` block's bounded-then-unbounded wait rides out."""
     pidfile, childfile = tmp_path / "pid", tmp_path / "child"
     script = (
         "import os, pathlib, subprocess, time;"
         "pathlib.Path(os.environ['PIDFILE']).write_text(str(os.getpid()));"
         "child = subprocess.Popen(['sleep', '30']);"
         "pathlib.Path(os.environ['CHILDFILE']).write_text(str(child.pid));"
-        "time.sleep(60)"
+        "time.sleep(45)"
     )
     env = {"PATH": os.environ.get("PATH", ""), "PIDFILE": str(pidfile), "CHILDFILE": str(childfile)}
+    outcome: list[BaseException | tuple[int, str, str]] = []
 
-    raised(
-        lambda: subprocess_runner([sys.executable, "-c", script], env, 3.0),
-        subprocess.TimeoutExpired,
-    )
+    def call() -> None:
+        try:
+            outcome.append(subprocess_runner([sys.executable, "-c", script], env, 3.0))
+        except BaseException as error:  # the timeout itself is the expected outcome
+            outcome.append(error)
 
-    for _ in range(50):  # the group kill is asynchronous; wait for both pids to be gone
-        if not alive(int(pidfile.read_text())) and not alive(int(childfile.read_text())):
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    for _ in range(50):  # the child writes both pids long before the time box fires
+        if pidfile.exists() and childfile.exists():
             break
         time.sleep(0.1)
-    assert not alive(int(pidfile.read_text())), "the docker CLI itself survived the timeout"
-    assert not alive(int(childfile.read_text())), "a process the CLI started survived the timeout"
+    assert pidfile.exists() and childfile.exists(), "the child never started"
+    python_pid, sleep_pid = int(pidfile.read_text()), int(childfile.read_text())
+
+    for _ in range(100):  # the group kill is asynchronous; wait for both pids to be gone
+        if not alive(python_pid) and not alive(sleep_pid):
+            break
+        time.sleep(0.1)
+    assert not alive(python_pid), "the docker CLI itself survived the timeout"
+    assert not alive(sleep_pid), "a process the CLI started survived the timeout"
+    thread.join(10)
+    assert not thread.is_alive(), "the call never came back"
+    assert isinstance(outcome[0], subprocess.TimeoutExpired), outcome
