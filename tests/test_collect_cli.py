@@ -1721,3 +1721,39 @@ def test_the_hint_cutoff_is_the_first_commit_s_author_time(
         assert record is not None
         assert record.tracker.statement_source == "ticket"
         assert record.hints_ref is None  # the comment postdates the first commit's author time
+
+
+def test_collect_status_without_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`assay collect status` names no config: usage error, exit 1, like collect's."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect", "status"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--config" in out.err
+
+
+def test_collect_resume_without_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`assay collect resume` names no config: usage error, exit 1."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect", "resume"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--config" in out.err
+
+
+def test_status_and_resume_are_listed_in_collects_help(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The nested subcommands are part of the collect interface (E4)."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect", "--help"])
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    assert "status" in out
+    assert "resume" in out
