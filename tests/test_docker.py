@@ -297,7 +297,9 @@ def test_resolve_accepts_a_bare_digest_and_matches_it_against_the_inspect_id() -
         "python",
         "python:3.11-slim",
         "registry.invalid/acme/payments-core:3.2",
+        "registry.invalid/acme/payments-core@sha256:abc123",
         "sha256:" + "AB" * 32,
+        "sha256:" + "a" * 63,
     ],
 )
 def test_an_image_not_pinned_by_digest_is_refused_before_any_process_runs(image: str) -> None:
