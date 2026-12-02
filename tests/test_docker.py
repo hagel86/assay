@@ -194,6 +194,24 @@ def test_the_time_box_reaches_the_process_runner_in_seconds() -> None:
     assert call.timeout == 900.0
 
 
+@pytest.mark.parametrize(
+    "tree",
+    [Path("relative/tree"), Path("/odd:colon/tree")],
+    ids=["relative", "colon"],
+)
+def test_a_tree_that_is_not_an_absolute_path_without_a_colon_is_refused_before_any_process(
+    tree: Path,
+) -> None:
+    # A relative tree becomes a docker named volume and a ':' breaks the mount spec:
+    # refused before any docker call, naming the tree.
+    fake = FakeProcess([])
+
+    error = raised(lambda: run_once(fake, tree=tree), ValueError)
+
+    assert fake.calls == [], f"a process ran for tree {tree}: {fake.calls}"
+    assert str(tree) in str(error)
+
+
 # the time box kills the container
 
 
@@ -262,6 +280,29 @@ def test_any_exception_from_the_run_still_kills_then_removes_its_container(
     container = run_call.argv[run_call.argv.index("--name") + 1]
     assert kill_call.argv == ("docker", "kill", container)
     assert remove_call.argv == ("docker", "rm", "-f", container)
+
+
+@pytest.mark.parametrize(
+    ("original", "from_cleanup"),
+    [
+        (RuntimeError("the docker run was interrupted"), KeyboardInterrupt()),
+        (KeyboardInterrupt(), RuntimeError("the cleanup exploded")),
+    ],
+    ids=["second-ctrl-c", "cleanup-error"],
+)
+def test_an_exception_from_the_cleanup_does_not_replace_the_original_error(
+    original: BaseException,
+    from_cleanup: BaseException,
+) -> None:
+    # The best-effort kill runs inside the handling of the run's own error: even a
+    # second Ctrl-C mid-kill, or any other cleanup failure, must surface the original.
+    fake = FakeProcess(
+        [cast("tuple[int, str, str] | Exception", original), from_cleanup, (0, "", "")]
+    )
+
+    raised(lambda: run_once(fake), type(original))
+
+    assert len(fake.calls) == 3, f"expected the run, the kill and the remove, got {fake.calls}"
 
 
 # resolving environment.image to the digest the daemon holds
