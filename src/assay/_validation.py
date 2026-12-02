@@ -58,7 +58,9 @@ def require_enum(value: object, enum_type: type[Enum], where: str) -> None:
     """Require a member of ``enum_type``: the spec's enums subclass str, so a plain string would
     compare equal to a member and slip past every ``is`` check."""
     if not isinstance(value, enum_type):
-        fail(where, f"be a {enum_type.__name__} member", value)
+        name = enum_type.__name__
+        article = "an" if name[:1].lower() in "aeiou" else "a"
+        fail(where, f"be {article} {name} member", value)
 
 
 def require_one_of(value: str, allowed: Iterable[str], where: str) -> None:
@@ -77,6 +79,12 @@ def require_literal(value: str, literal: object, where: str) -> None:
         elif member is not NoneType:
             members.append(str(member))
     require_one_of(value, members, where)
+
+
+def require_str(value: object, where: str) -> None:
+    """Require a non-empty string."""
+    if not isinstance(value, str) or value == "":
+        fail(where, "be a non-empty string", value)
 
 
 def require_non_negative(value: int | float, where: str) -> None:
