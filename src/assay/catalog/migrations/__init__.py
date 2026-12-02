@@ -11,6 +11,8 @@ import re
 import sqlite3
 from importlib.resources import files
 
+from assay.catalog.errors import CatalogSchemaGap, CatalogSchemaTooNew
+
 _MIGRATION = re.compile(r"(\d{4})_\w+\.sql")
 
 
@@ -24,8 +26,8 @@ def _migrations() -> list[tuple[int, str]]:
     return sorted(found)
 
 
-def _too_new(version: int, latest: int) -> RuntimeError:
-    return RuntimeError(
+def _too_new(version: int, latest: int) -> CatalogSchemaTooNew:
+    return CatalogSchemaTooNew(
         f"catalog schema version {version} is newer than this code supports (up to {latest})"
     )
 
@@ -50,7 +52,9 @@ def apply(conn: sqlite3.Connection) -> int:
             if number <= version:
                 continue
             if number != version + 1:
-                raise RuntimeError(f"catalog schema version {version} has no migration to {number}")
+                raise CatalogSchemaGap(
+                    f"catalog schema version {version} has no migration to {number}"
+                )
             for statement in script.split(";"):
                 if statement.strip():
                     conn.execute(statement)

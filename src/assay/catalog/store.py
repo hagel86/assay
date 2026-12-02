@@ -21,34 +21,17 @@ from pathlib import Path
 from assay._validation import require_sha256, require_str
 from assay.catalog import migrations
 from assay.catalog.blobs import BlobStore
+from assay.catalog.errors import (
+    CatalogBusy,
+    CatalogCorrupt,
+    CatalogError,
+    CatalogSchemaGap,
+    CatalogSchemaTooNew,
+    CatalogUnwritable,
+    InvalidTransition,
+)
 from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
 from assay.serde import from_json_dict, to_json_dict
-
-
-class CatalogError(Exception):
-    """Base class for catalog store errors."""
-
-
-class CatalogUnwritable(CatalogError):
-    """The catalog root cannot be written to."""
-
-    code = "catalog_unwritable"
-
-
-class CatalogBusy(CatalogError):
-    """Another connection holds the catalog database; retry later."""
-
-    code = "catalog_busy"
-
-
-class CatalogCorrupt(CatalogError):
-    """The catalog database is not a usable SQLite database."""
-
-    code = "catalog_corrupt"
-
-
-class InvalidTransition(CatalogError):
-    """A status change that the admission lifecycle does not allow."""
 
 
 class LeaseStatus(StrEnum):
@@ -336,6 +319,8 @@ __all__ = [
     "CatalogBusy",
     "CatalogCorrupt",
     "CatalogError",
+    "CatalogSchemaGap",
+    "CatalogSchemaTooNew",
     "CatalogUnwritable",
     "FileCatalog",
     "InvalidTransition",
