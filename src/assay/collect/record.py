@@ -30,6 +30,7 @@ from assay.catalog.store import FileCatalog
 from assay.collect.diffsplit import Split
 from assay.collect.validation import Validated
 from assay.config.loader import EffectiveSourceConfig, config_hash
+from assay.config.schema import default_host
 from assay.serde import to_json_dict
 from assay.sources.base import PullRequest
 
@@ -240,15 +241,17 @@ def assemble(
     owner, _, repo = source.repo.rpartition("/")
     now = catalog.clock()
     admitted = not effective.review.required and effective.review.mode == "auto"
-    # A config may omit host, data_classification, tracker host and log_parser; the loader
-    # leaves them None (the golden config hashes pin that), but a record holds strings.
+    # A config may omit data_classification, tracker host and log_parser; the loader
+    # leaves them empty (the golden config hashes pin that), but a record holds strings.
+    # An omitted source host is stored as its provider's default — the spelling the
+    # loader's own same-repository rule reads it as — never a second, empty identity.
     record = TaskRecord(
         task_id=task_id,
         content_hash=digest,
         source=SourceInfo(
             source_id=source.id,
             provider=source.provider,
-            host=source.host or "",
+            host=source.host or default_host(source.provider),
             owner=owner,
             repo=repo,
             pull_id=pull.number,

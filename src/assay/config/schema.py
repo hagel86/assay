@@ -26,6 +26,15 @@ PROVIDERS = ("github", "gitlab", "bitbucket_cloud", "bitbucket_dc", "git_http")
 # to github.com (sources/base hosts are mirrored here so cross-source rules can compare).
 _DEFAULT_HOSTS = {"github": "github.com"}
 VISIBILITIES = ("private", "public", "held_out")
+
+
+def default_host(provider: str) -> str:
+    """The host a source of ``provider`` collects from when its entry omits one — the
+    spelling records carry too, so an omitted host and its explicit spelling of the
+    same repository are one identity, not two."""
+    return _DEFAULT_HOSTS.get(provider, "")
+
+
 _CLOSED_VISIBILITIES = ("private", "held_out")  # these must name a credential
 TRACKER_TYPES = ("jira", "github_issues", "gitlab_issues", "linear", "none")
 AUTH_METHODS = ("none", "token", "basic", "app")
@@ -656,7 +665,7 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
             first_seen[source.id] = at
         # One repository collected from two hosts would give one repository two identities
         # and two watermarks; the hosts must agree (Gauntlet #29 design call, 2 Dec 2026).
-        host = source.host or _DEFAULT_HOSTS.get(source.provider, "")
+        host = source.host or default_host(source.provider)
         earlier = first_host.get((source.provider, source.repo))
         if earlier is not None and earlier[0] != host:
             where = earlier[0] or "its provider's default host"
