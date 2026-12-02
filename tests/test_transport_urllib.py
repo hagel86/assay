@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import cast
+from typing import IO, cast
 from urllib.error import HTTPError, URLError
 from urllib.request import OpenerDirector
 
@@ -351,7 +351,7 @@ def test_a_failed_read_of_an_http_error_body_is_a_backend_error() -> None:
             404,
             "Not Found",
             Message(),
-            _ScriptedResponse(TimeoutError("timed out")),
+            cast("IO[bytes]", _ScriptedResponse(TimeoutError("timed out"))),
         )
     )
     with pytest.raises(BackendError) as raised:
