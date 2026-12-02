@@ -17,6 +17,7 @@ assay = "assay.cli:main"
 dev = [
     "mypy>=2.4.1",
     "pytest>=8.3",
+    "pytest-timeout>=2.4.0",
     "ruff>=0.8",
     "types-pyyaml>=6.0.12.20261122",
 ]
@@ -53,3 +54,6 @@ markers = [
     "integration: needs docker or network; opt-in",
 ]
 addopts = '-m "not integration"'
+# A test that hangs — a poll loop whose exit is gone, a listener nobody answers —
+# fails at two minutes instead of hanging the whole suite.
+timeout = 120.0
