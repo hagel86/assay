@@ -688,10 +688,11 @@ def test_a_run_that_lost_its_lease_stops_before_the_next_candidate(
     for number in (1, 2):
         history.land(number)
     with second_catalog(tmp_path, clock) as other:
+        timeout = make_effective().source.environment.test_timeout
 
         def stall(call: int) -> None:
             if call == 7:  # the last run of the first candidate
-                clock.now += LEASE_TTL + timedelta(minutes=1)
+                clock.now += LEASE_TTL + timeout + timedelta(minutes=1)
                 assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
 
         runner = SnapshotRunner([*good(1), *good(2)], before_call=stall)
@@ -749,10 +750,11 @@ def test_a_validation_that_loses_the_lease_stops_the_run_and_writes_nothing_for_
     for number in (1, 2):
         history.land(number)
     with second_catalog(tmp_path, clock) as other:
+        timeout = make_effective().source.environment.test_timeout
 
         def steal(call: int) -> None:
             if call == 8:  # the second candidate's first runner call
-                clock.now += LEASE_TTL + timedelta(minutes=1)
+                clock.now += LEASE_TTL + timeout + timedelta(minutes=1)
                 assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
 
         runner = SnapshotRunner([*good(1), *good(2)], before_call=steal)
@@ -778,10 +780,11 @@ def test_a_candidate_loses_the_lease_mid_run_and_its_directory_is_removed(
     for number in (1, 2):
         history.land(number)
     with second_catalog(tmp_path, clock) as other:
+        timeout = make_effective().source.environment.test_timeout
 
         def steal(call: int) -> None:
             if call == 8:  # the second candidate's first runner call
-                clock.now += LEASE_TTL + timedelta(minutes=1)
+                clock.now += LEASE_TTL + timeout + timedelta(minutes=1)
                 assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
 
         runner = SnapshotRunner([*good(1), *good(2)], before_call=steal)

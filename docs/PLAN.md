@@ -412,7 +412,7 @@ Locked size thresholds (highest bucket any signal reaches):
 
 #### C11 — `collect_source` pipeline (library) with lease and watermark (M)
 
-**Goal.** `src/assay/collect/pipeline.py`. For one source: acquire lease → window → list → skip (`known_task_ids`) → gate → diff → split → clone/checkout → validate (injected runner) → assemble a record or `record_decision` → advance the watermark. The lease TTL is 10 minutes, renewed before each candidate. Bounded by `max_pulls_per_run`. Listing is ascending. The watermark advances to the last pull before the first unsettled one (no record and no decision) and never moves backwards. C11 uses `acquire_lease` / `release_lease`; it does not invent another lease.
+**Goal.** `src/assay/collect/pipeline.py`. For one source: acquire lease → window → list → skip (`known_task_ids`) → gate → diff → split → clone/checkout → validate (injected runner) → assemble a record or `record_decision` → advance the watermark. The lease TTL is 10 minutes plus the source's test_timeout, renewed before each candidate and before every runner call. Bounded by `max_pulls_per_run`. Listing is ascending. The watermark advances to the last pull before the first unsettled one (no record and no decision) and never moves backwards. C11 uses `acquire_lease` / `release_lease`; it does not invent another lease.
 
 **Files.** `src/assay/collect/pipeline.py`, `tests/test_collect_pipeline.py`.
 

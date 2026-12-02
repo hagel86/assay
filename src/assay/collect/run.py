@@ -65,7 +65,15 @@ def run_collect(
     prepared = [_prepare(config, source, environment, no_wait=no_wait) for source in selected]
     with FileCatalog(_catalog_root(config)) as catalog:
         holder = f"assay-{uuid.uuid4().hex}"
-        if prepared and not no_wait and not _wait_for_the_lease(catalog, holder):
+        if (
+            prepared
+            and not no_wait
+            and not _wait_for_the_lease(
+                catalog,
+                holder,
+                max(entry.source.environment.test_timeout for entry in prepared),
+            )
+        ):
             print("the catalog's lease is held by another run")
             return 0
         try:
@@ -195,7 +203,7 @@ def _catalog_root(config: CollectorConfig) -> Path:
     return Path(urlsplit(config.catalog).path)
 
 
-def _wait_for_the_lease(catalog: FileCatalog, holder: str) -> bool:
+def _wait_for_the_lease(catalog: FileCatalog, holder: str, timeout: timedelta) -> bool:
     """Hold the lease before the run starts, polling while another run holds it.
 
     A lease this poll takes is kept: ``collect_source`` renews it as the same holder and
@@ -205,7 +213,7 @@ def _wait_for_the_lease(catalog: FileCatalog, holder: str) -> bool:
     that lost the lease to another run while the run was busy waits again here, the same
     path. Returns whether the lease is ours.
     """
-    give_up_at = time.monotonic() + (LEASE_TTL + LEASE_WAIT_MARGIN).total_seconds()
+    give_up_at = time.monotonic() + (LEASE_TTL + timeout + LEASE_WAIT_MARGIN).total_seconds()
     poll = registry.sleep()
     while catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
         if time.monotonic() >= give_up_at:
@@ -258,7 +266,7 @@ def _run_sources(
                 if no_wait:
                     print(f"{entry.source.id}: the catalog's lease is held by another run")
                     return 0
-                if not _wait_for_the_lease(catalog, holder):
+                if not _wait_for_the_lease(catalog, holder, entry.source.environment.test_timeout):
                     print(f"{entry.source.id}: the catalog's lease is held by another run")
                     return 0
                 continue

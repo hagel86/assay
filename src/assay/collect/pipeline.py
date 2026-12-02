@@ -115,7 +115,10 @@ class _RenewingRunner:
 
     __test__: ClassVar[bool] = False
 
-    def __init__(self, runner: TestRunner, catalog: FileCatalog, holder: str) -> None:
+    def __init__(
+        self, runner: TestRunner, catalog: FileCatalog, holder: str, ttl: timedelta
+    ) -> None:
+        self._ttl = ttl
         self._runner = runner
         self._catalog = catalog
         self._holder = holder
@@ -123,7 +126,7 @@ class _RenewingRunner:
     def run(
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
     ) -> tuple[int, str]:
-        if self._catalog.acquire_lease(self._holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
+        if self._catalog.acquire_lease(self._holder, ttl=self._ttl) is LeaseStatus.UNAVAILABLE:
             raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
         return self._runner.run(image_digest, tree, test_cmd, timeout)
 
@@ -271,10 +274,11 @@ def collect_source(
     source = effective.source
     require_linker(source, linked_tickets)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
-    if catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
+    ttl = LEASE_TTL + source.environment.test_timeout
+    if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
         return CollectResult("lease_unavailable", (), (), (), None)
     stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
-    runner = _RenewingRunner(runner, catalog, holder)
+    runner = _RenewingRunner(runner, catalog, holder, ttl)
     known_ids = set(catalog.known_task_ids(source.id))
     stored = catalog.get_watermark(source.id)
     since = window_since(stored, source)
@@ -296,7 +300,7 @@ def collect_source(
                     stopped = "max_pulls"
                     break
                 processed += 1
-                if catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
+                if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
                     stopped = "lease_lost"
                     break
                 try:

@@ -880,8 +880,8 @@ def test_a_lease_held_past_a_lease_ttl_is_reported_not_polled_forever(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A far-future expiry (a clock-skewed writer) must not be polled forever: the wait
-    # gives up at about one lease TTL plus a margin and reports the lease as held —
-    # the same outcome as --no-wait, and the next run retries.
+    # gives up at about one lease TTL plus the source's test_timeout plus a margin and
+    # reports the lease as held — the same outcome as --no-wait, and the next run retries.
     config = write_config(tmp_path, [source_entry("a", "acme/a")])
     fake_providers(monkeypatch, {"a": gated_source()})
     other = FileCatalog(tmp_path / "catalog")
@@ -900,7 +900,7 @@ def test_a_lease_held_past_a_lease_ttl_is_reported_not_polled_forever(
     def poll_and_advance(seconds: float) -> None:
         polls.append(seconds)
         clock.now += seconds
-        if len(polls) > 700:  # far past any lease TTL: polling on is the bug
+        if len(polls) > 1700:  # far past any lease TTL: polling on is the bug
             raise AssertionError(f"polled {len(polls)} times past the cap")
 
     monkeypatch.setattr(registry, "_SLEEP", poll_and_advance)
@@ -910,7 +910,7 @@ def test_a_lease_held_past_a_lease_ttl_is_reported_not_polled_forever(
 
     assert rc == 0
     assert "held by another run" in capsys.readouterr().out
-    assert len(polls) == 660  # one second per poll: 10 minutes of lease plus a minute
+    assert len(polls) == 1560  # 1s polls: 10m lease + 15m test_timeout + 1m margin
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.get_watermark("a") is None
     other.close()
