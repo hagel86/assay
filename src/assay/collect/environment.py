@@ -26,6 +26,7 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from assay.config.errors import ConfigError
 from assay.config.schema import SourceConfig
 
 __all__ = ["DockerfileFinding", "Recipe", "lint_dockerfile", "linted_dockerfile"]
@@ -376,12 +377,28 @@ def linted_dockerfile(source: SourceConfig, *, config_dir: Path | None = None) -
     """Resolve, read and lint the source's Dockerfile; ConfigError names every problem.
 
     A relative ``environment.dockerfile`` resolves against ``config_dir`` — the config
-    file's directory — and the recipe is read as text there.
+    file's directory — and the recipe is read as text there. The build context is the
+    recipe's own directory, so the whole-context rule fires when a ``tests`` entry sits
+    in it. Every finding is reported, one problem line per finding, in line order — the
+    build never starts while one stands.
     """
     value = source.environment.dockerfile
     assert value is not None  # the loader admits exactly one of dockerfile, image
     path = Path(value)
     if not path.is_absolute():
         path = (config_dir if config_dir is not None else Path.cwd()) / path
-    text = path.read_text(encoding="utf-8")
+    where = f"sources.{source.id}.environment.dockerfile"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ConfigError([f"{where}: file not found"]) from None
+    except UnicodeDecodeError:
+        raise ConfigError([f"{where}: cannot be read (not UTF-8 text)"]) from None
+    except OSError as error:
+        raise ConfigError([f"{where}: cannot be read ({error.strerror})"]) from None
+    findings = lint_dockerfile(text, context_has_tests=path.parent.joinpath("tests").exists())
+    if findings:
+        raise ConfigError(
+            [f"{where}:{finding.line}: {finding.rule}: {finding.message}" for finding in findings]
+        )
     return Recipe(path=path, content_ref="sha256:" + hashlib.sha256(text.encode()).hexdigest())

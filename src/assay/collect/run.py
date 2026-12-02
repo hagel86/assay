@@ -22,14 +22,16 @@ from urllib.parse import urlsplit
 
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
+from assay.collect.environment import Recipe, linted_dockerfile
 from assay.collect.gate import require_linker
 from assay.collect.paths import check_globs
 from assay.collect.pipeline import LEASE_TTL, collect_source
+from assay.collect.validation import RunnerInstallError
 from assay.config.errors import ConfigError
 from assay.config.loader import effective_source_config
 from assay.config.schema import CollectorConfig, SourceConfig
 from assay.config.secrets import resolve_secret, source_references
-from assay.docker import _pinned
+from assay.docker import _pinned, build_image
 from assay.git import GitError
 from assay.sources.base import SourceProvider
 from assay.trackers.base import IssueTracker
@@ -46,8 +48,10 @@ class _Prepared:
     source: SourceConfig
     provider: SourceProvider
     tracker: IssueTracker | None
-    image_digest: str
+    image_digest: str | None  # a prebuilt image: the bare digest environment.image pins
+    recipe: Recipe | None  # a Dockerfile: resolved and linted, built when the source runs
     clone_credential_env: str | None
+    secret_values: tuple[str, ...]  # resolved credential values; only for scrubbing logs
 
 
 def run_collect(
@@ -57,14 +61,22 @@ def run_collect(
     dry_run: bool = False,
     no_wait: bool = False,
     env: Mapping[str, str] | None = None,
+    config_dir: Path | None = None,
 ) -> int:
-    """Run every selected source once and return the process exit code (COLLECTOR 10)."""
+    """Run every selected source once and return the process exit code (COLLECTOR 10).
+
+    ``config_dir`` is the directory of the config file, which a relative
+    ``environment.dockerfile`` resolves against; without it, the working directory.
+    """
     environment = os.environ if env is None else env
     selected = _selected(config, source_ids)
     if dry_run:
         _dry_run(selected, environment)
         return 0
-    prepared = [_prepare(config, source, environment, no_wait=no_wait) for source in selected]
+    prepared = [
+        _prepare(config, source, environment, no_wait=no_wait, config_dir=config_dir)
+        for source in selected
+    ]
     with FileCatalog(_catalog_root(config)) as catalog:
         holder = f"assay-{uuid.uuid4().hex}"
         if (
@@ -128,16 +140,23 @@ def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
 
 
 def _prepare(
-    config: CollectorConfig, source: SourceConfig, env: Mapping[str, str], *, no_wait: bool
+    config: CollectorConfig,
+    source: SourceConfig,
+    env: Mapping[str, str],
+    *,
+    no_wait: bool,
+    config_dir: Path | None,
 ) -> _Prepared:
     """Build everything one source's run needs; every problem here is a config error.
 
     The unset credential references are resolved first and reported together, so a
-    source with two unset variables is told about both in one run. Under ``--no-wait``
-    the provider's client is built with ``max_wait`` 0: a rate-limit wait longer than
-    none is abandoned at once instead of sleeping (COLLECTOR 10).
+    source with two unset variables is told about both in one run. A Dockerfile source
+    has its recipe resolved, read and linted here — every finding is a config error,
+    so the build never starts while one stands. Under ``--no-wait`` the provider's
+    client is built with ``max_wait`` 0: a rate-limit wait longer than none is
+    abandoned at once instead of sleeping (COLLECTOR 10).
     """
-    _resolve_credentials(source, env)
+    secret_values = _resolve_credentials(source, env)
     token, token_name = _host_token(source, env)
     rate_limit = replace(config.rate_limit, max_wait=timedelta(0)) if no_wait else config.rate_limit
     request = registry.ProviderRequest(
@@ -156,12 +175,21 @@ def _prepare(
     )
     require_linker(source, None, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
+    image = source.environment.image
+    digest: str | None = None
+    recipe: Recipe | None = None
+    if image is not None:
+        digest = _pinned_digest(source)
+    else:
+        recipe = linted_dockerfile(source, config_dir=config_dir)
     return _Prepared(
         source=source,
         provider=provider,
         tracker=tracker,
-        image_digest=_image_digest(source),
+        image_digest=digest,
+        recipe=recipe,
         clone_credential_env=token_name,
+        secret_values=secret_values,
     )
 
 
@@ -192,29 +220,25 @@ def _tracker_token(
     return resolve_secret(ref, env), auth.token_env.name
 
 
-def _resolve_credentials(source: SourceConfig, env: Mapping[str, str]) -> None:
-    """Every reference the source names must resolve; the unset ones are reported together."""
+def _resolve_credentials(source: SourceConfig, env: Mapping[str, str]) -> tuple[str, ...]:
+    """Every reference the source names must resolve; the unset ones are reported
+    together, and the resolved values come back for log scrubbing only."""
+    values: list[str] = []
     problems: list[str] = []
     for ref in source_references(source, f"sources.{source.id}"):
         try:
-            resolve_secret(ref, env)
+            values.append(resolve_secret(ref, env))
         except ConfigError as error:
             problems.extend(error.problems)
     if problems:
         raise ConfigError(problems)
+    return tuple(values)
 
 
-def _image_digest(source: SourceConfig) -> str:
+def _pinned_digest(source: SourceConfig) -> str:
     """The bare digest of the source's prebuilt image; anything unpinned is a config error."""
     image = source.environment.image
-    if image is None:
-        raise ConfigError(
-            [
-                f"sources.{source.id}.environment: this build runs a prebuilt image only;"
-                " name one digest-pinned reference in environment.image"
-                " (building a Dockerfile arrives with E2)"
-            ]
-        )
+    assert image is not None  # only called for a source that names one
     try:
         _, digest = _pinned(image)
     except ValueError as error:
@@ -267,6 +291,22 @@ def _run_sources(
     failed = False
     for entry in prepared:
         effective = effective_source_config(config, entry.source.id)
+        digest = entry.image_digest
+        if digest is None:
+            recipe = entry.recipe
+            assert recipe is not None  # a source without an image carries its recipe
+            try:  # a build failure is that source's error: the tail, and nothing secret
+                digest = build_image(
+                    recipe.path,
+                    recipe.path.parent,
+                    f"assay-{entry.source.id}",
+                    process=registry.build_process(),
+                    secrets=entry.secret_values,
+                )
+            except RunnerInstallError as error:
+                print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+                failed = True
+                continue
         while True:
             try:
                 result = collect_source(
@@ -274,7 +314,7 @@ def _run_sources(
                     entry.provider,
                     catalog,
                     registry.runner(),
-                    image_digest=entry.image_digest,
+                    image_digest=digest,
                     workdir=workdir,
                     holder=holder,
                     tracker=entry.tracker,

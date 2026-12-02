@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from pathlib import Path
 from typing import NoReturn
 
 from assay import __version__
@@ -76,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
                 source_ids=args.source,
                 dry_run=args.dry_run,
                 no_wait=args.no_wait,
+                config_dir=Path(args.config).absolute().parent,
             )
         except ConfigError as error:
             for problem in error.problems:
