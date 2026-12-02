@@ -134,6 +134,11 @@ def test_an_empty_report_or_a_log_without_one_is_unparseable(log: str) -> None:
     raised(lambda: parse(log), UnparseableLog)
 
 
+@pytest.mark.parametrize("nodeid", ["", " ", "\t\n"])
+def test_a_test_entry_with_a_blank_id_makes_the_log_unparseable(nodeid: str) -> None:
+    raised(lambda: parse(report((nodeid, "passed"))), UnparseableLog)
+
+
 @pytest.mark.parametrize(
     "entry",
     [{"outcome": "passed"}, {"nodeid": "a.py::t"}, {"nodeid": 7, "outcome": "passed"}, "a.py::t"],
