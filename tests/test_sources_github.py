@@ -201,9 +201,10 @@ def test_get_diff_rejects_a_file_status_it_cannot_read() -> None:
     source, _ = source_for({FILES_7: rewritten("files_pull_7.json", to_copied)})
     with pytest.raises(GitHubDataError) as info:
         source.get_diff(7)
-    assert "/repos/acme/payments-core/pulls/7/files" in str(info.value)
-    assert "7" in str(info.value)
-    assert "copied" in str(info.value)
+    assert str(info.value) == (
+        "/repos/acme/payments-core/pulls/7/files: "
+        "file status 'copied' is not one of added, modified, removed, renamed"
+    )
 
 
 def test_get_pull_reads_the_pull_object() -> None:
@@ -214,6 +215,9 @@ def test_get_pull_reads_the_pull_object() -> None:
     assert backend.calls == [PULL_7]
     assert backend.sent[0].get("Accept") == "application/vnd.github+json"
     assert pull.number == 7
+    assert pull.title == "Retry a timed-out refund at most once"
+    assert pull.created_at == at("2026-10-02T09:14:23Z")
+    assert pull.updated_at == at("2026-10-02T15:47:36Z")
     assert pull.body == ""
     assert (pull.base_sha, pull.head_sha) == (raw["base"]["sha"], raw["head"]["sha"])
     assert pull.merge_commit_sha == "7c1e5a9b3d8f0264a9e3c7b1d5f8034792b6d0e4"
@@ -230,8 +234,7 @@ def test_a_listing_entry_without_merged_at_is_rejected() -> None:
     source, _ = source_for({FIRST_PAGE: first})
     with pytest.raises(GitHubDataError) as info:
         list(source.list_merged_pulls(None))
-    assert "/repos/acme/payments-core/pulls" in str(info.value)
-    assert "31" in str(info.value)
+    assert str(info.value) == "/repos/acme/payments-core/pulls: pull 31 has no merged_at field"
 
 
 def test_get_pull_rejects_a_pull_without_merged_at() -> None:
@@ -241,8 +244,7 @@ def test_get_pull_rejects_a_pull_without_merged_at() -> None:
     source, _ = source_for({PULL_7: rewritten("pull_7.json", without_merged_at)})
     with pytest.raises(GitHubDataError) as info:
         source.get_pull(7)
-    assert "/repos/acme/payments-core/pulls" in str(info.value)
-    assert "7" in str(info.value)
+    assert str(info.value) == "/repos/acme/payments-core/pulls/7: pull 7 has no merged_at field"
 
 
 def test_get_pull_accepts_a_null_merged_at() -> None:
@@ -369,3 +371,60 @@ def test_an_invalid_json_error_names_the_path_and_not_the_query_string() -> None
     message = str(info.value)
     assert "/repos/acme/payments-core/pulls/7/files" in message
     assert "per_page" not in message
+
+
+def test_a_higher_numbered_pull_that_merged_earlier_comes_first() -> None:
+    # Order is by merge time, then number: 40 merged before 5, so [40, 5], not [5, 40].
+    def renumber(payload: Any) -> None:
+        payload[0]["number"] = 5  # merged 2026-11-10
+        payload[1]["number"] = 40  # merged 2026-11-05
+
+    source, _ = source_for({FIRST_PAGE: rewritten("pulls_closed_page3.json", renumber)})
+    assert [pull.number for pull in source.list_merged_pulls(None)] == [40, 5]
+
+
+def test_get_diff_follows_the_link_header_to_the_next_page() -> None:
+    def one_more_file(payload: Any) -> None:
+        del payload[1:]
+        payload[0]["filename"] = "src/assay/refunds/extra.py"
+        payload[0]["status"] = "added"
+
+    second = f"{FILES_7}&page=2"
+    first_page = Response(
+        200,
+        {"Link": f'<{second}>; rel="next"'},
+        (FIXTURES / "files_pull_7.json").read_bytes(),
+    )
+    source, backend = source_for(
+        {FILES_7: first_page, second: rewritten("files_pull_7.json", one_more_file)}
+    )
+    files = source.get_diff(7)
+    assert backend.calls == [FILES_7, second]
+    assert len(files) == 6
+    assert files[-1].path == "src/assay/refunds/extra.py"
+
+
+def test_a_file_that_is_not_renamed_has_no_previous_filename() -> None:
+    def stale_previous_name(payload: Any) -> None:
+        payload[1]["previous_filename"] = "src/assay/refunds/old_client.py"  # a modified file
+
+    source, _ = source_for({FILES_7: rewritten("files_pull_7.json", stale_previous_name)})
+    files = source.get_diff(7)
+    assert files[1].status == "modified"
+    assert files[1].previous_filename is None
+    assert files[3].status == "renamed"
+    assert files[3].previous_filename == "src/assay/refunds/delay.py"
+
+
+def test_get_pull_errors_name_the_path_without_the_host() -> None:
+    source, _ = source_for(
+        {ENTERPRISE_7: Response(200, {}, b"not json")}, host="github.example.com"
+    )
+    with pytest.raises(GitHubDataError) as info:
+        source.get_pull(7)
+    message = str(info.value)
+    assert message.startswith(
+        "/api/v3/repos/acme/payments-core/pulls/7: the body is not valid JSON"
+    )
+    assert "github.example.com" not in message
+    assert "https://" not in message
