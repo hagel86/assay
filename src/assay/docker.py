@@ -217,6 +217,9 @@ class DockerTestRunner:
             ) from None
         except OSError as error:
             raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
+        except BaseException:
+            self._kill(name, env)
+            raise
         return code, _report_lines(stdout + "\n" + stderr)
 
     def _kill(self, name: str, env: Mapping[str, str]) -> None:
