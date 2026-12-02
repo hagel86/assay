@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 
 class RunnerTimeout(Exception):
@@ -27,7 +27,7 @@ class TestRunner(Protocol):
     :class:`RunnerInstallError` or exits 125.
     """
 
-    __test__ = False
+    __test__: ClassVar[bool] = False
 
     def run(
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
