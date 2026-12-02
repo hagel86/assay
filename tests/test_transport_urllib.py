@@ -166,18 +166,35 @@ def test_a_connect_timeout_raises_backend_error_without_the_secret() -> None:
 
 
 class _ScriptedOpener:
-    """The ``opener`` seam, scripted to fail every call the way ``outcome`` does."""
+    """The ``opener`` seam, scripted to fail every call the way ``outcome`` does, and
+    to record every keyword argument it was called with."""
 
     def __init__(self, outcome: Exception) -> None:
         self.outcome = outcome
+        self.kwargs: list[dict[str, object]] = []
 
     def open(self, *args: object, **kwargs: object) -> NoReturn:
+        self.kwargs.append(kwargs)
         raise self.outcome
 
 
 def _opener(fake: object) -> OpenerDirector:
     """``fake`` as the ``opener`` seam: the backend only calls ``open`` on it."""
     return cast(OpenerDirector, fake)
+
+
+def _chain(error: BaseException) -> Iterator[BaseException]:
+    """``error`` plus everything reachable from it through ``__cause__`` and
+    ``__context__``, so a secret hiding in a suppressed link is still seen."""
+    seen: set[int] = {id(error)}
+    pending: list[BaseException] = [error]
+    while pending:
+        current = pending.pop()
+        yield current
+        for link in (current.__cause__, current.__context__):
+            if link is not None and id(link) not in seen:
+                seen.add(id(link))
+                pending.append(link)
 
 
 def test_a_network_failure_names_the_request_without_the_query() -> None:
@@ -191,18 +208,60 @@ def test_a_network_failure_names_the_request_without_the_query() -> None:
 def test_a_url_with_userinfo_fails_with_the_credential_nowhere_in_the_message(
     echo: _Echo,
 ) -> None:
-    # urllib cannot even dial a URL that carries userinfo — the credential never rides
-    # one — so the call fails before anything goes on the wire, and the failure it
-    # reports names the host without the userinfo.
+    # urllib's own failure for a credentialed URL is an accident — the mangled
+    # hostname cannot resolve — so the refusal is explicit: it happens before the
+    # opener runs, and the message it reports carries no part of the URL at all.
     backend = UrllibBackend(timeout=5.0)
     assert backend.request("GET", f"{echo.url}/plain", {}, None).status == 200
     with pytest.raises(BackendError) as raised:
         backend.request("GET", f"http://user:{SECRET}@127.0.0.1:{echo.port}/credentialed", {}, None)
     message = str(raised.value)
-    assert message.startswith(f"GET 127.0.0.1:{echo.port}/credentialed failed: ")
+    assert message == "GET failed: the URL carries userinfo"
     assert SECRET not in message
     assert "user" not in message
     assert echo.paths == ["/plain"]  # the credentialed URL never reached the server
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"http://user:{SECRET}@host.example/p",
+        f"http://user:{SECRET}@host.example:8080/p",
+        "http://ghp_SECRETTOKEN@host.example/p",
+    ],
+    ids=["user-password", "explicit-port", "token-only"],
+)
+def test_a_url_with_userinfo_is_refused_before_the_opener_runs(url: str) -> None:
+    # A credential pasted into a URL never rides a request: the call is refused before
+    # the opener runs, with a fixed message — no part of the URL, the userinfo least
+    # of all, reaches it or anything chained to it.
+    opener = _ScriptedOpener(OSError("connection reset"))
+    with pytest.raises(BackendError) as raised:
+        UrllibBackend(opener=_opener(opener)).request("GET", url, {}, None)
+    assert str(raised.value) == "GET failed: the URL carries userinfo"
+    assert SECRET not in str(raised.value)
+    for link in _chain(raised.value):
+        assert SECRET not in str(link)
+        assert "SECRETTOKEN" not in str(link)
+    assert opener.kwargs == []  # the opener was never called
+
+
+def test_the_refusal_names_the_method() -> None:
+    opener = _ScriptedOpener(OSError("connection reset"))
+    with pytest.raises(BackendError) as raised:
+        UrllibBackend(opener=_opener(opener)).request(
+            "POST", f"http://user:{SECRET}@host.example/p", {}, None
+        )
+    assert str(raised.value) == "POST failed: the URL carries userinfo"
+    assert opener.kwargs == []
+
+
+def test_an_at_sign_outside_the_authority_is_not_userinfo(echo: _Echo) -> None:
+    # ``@`` is legal in a path or a query; only one in the authority is userinfo.
+    backend = UrllibBackend(timeout=5.0)
+    response = backend.request("GET", f"{echo.url}/at@sign?q=a@b", {}, None)
+    assert response.status == 200
+    assert echo.paths[-1] == "/at@sign?q=a@b"
 
 
 def test_an_http_error_object_is_still_a_response() -> None:
