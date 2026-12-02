@@ -46,6 +46,7 @@ class _Prepared:
     provider: SourceProvider
     linked_tickets: TicketLinker | None
     image_digest: str
+    clone_credential_env: str | None
 
 
 def run_collect(
@@ -156,6 +157,7 @@ def _prepare(
         provider=provider,
         linked_tickets=linked,
         image_digest=_image_digest(source),
+        clone_credential_env=token_name,
     )
 
 
@@ -254,6 +256,7 @@ def _run_sources(
                     workdir=workdir,
                     holder=holder,
                     linked_tickets=entry.linked_tickets,
+                    clone_credential_env=entry.clone_credential_env,
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)

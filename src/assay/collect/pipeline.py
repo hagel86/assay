@@ -175,7 +175,9 @@ def _take_pull(
 
     The candidate's directory under ``workdir`` is removed when it is done, on a
     rejection as on a crash; a runner crash other than a timeout or an install failure
-    propagates and leaves nothing written for the pull.
+    propagates and leaves nothing written for the pull. ``clone_credential_env`` names
+    the environment variable the run's cache clone answers from; the per-candidate clone
+    is from the local cache and carries no credential.
     """
     source = effective.source
     task_id = f"{source.provider}:{source.repo}:{pull.number}"
@@ -217,7 +219,7 @@ def _take_pull(
     try:
         cache = workdir / "cache"
         if not cache.is_dir():  # one clone per run serves every candidate
-            git.clone(provider.clone_url(), cache)
+            git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
         repo = candidate / "repo"
         git.clone(str(cache), repo)
         try:
@@ -298,7 +300,12 @@ def collect_source(
     linked_tickets: TicketLinker | None = None,
     clone_credential_env: str | None = None,
 ) -> CollectResult:
-    """Mine one source once; see the module docs for the order of the stages."""
+    """Mine one source once; see the module docs for the order of the stages.
+
+    ``clone_credential_env`` names the environment variable the source's cache clone
+    answers its credential from (the name only; the value reaches git through the
+    environment) — the host token's variable for a private source, ``None`` for a public
+    one."""
     source = effective.source
     require_linker(source, linked_tickets)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
@@ -342,6 +349,7 @@ def collect_source(
                         image_digest=image_digest,
                         workdir=workdir,
                         linked_tickets=linked_tickets,
+                        clone_credential_env=clone_credential_env,
                     )
                 except _LeaseLost:
                     stopped = "lease_lost"
