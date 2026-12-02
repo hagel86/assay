@@ -222,6 +222,10 @@ def test_forbidden_status_transition_names_both_statuses_and_changes_nothing(
         assert stored is not None
         assert stored.admission_status is current
 
+        later = make_record("github:acme/payments-core:7", "payments-core")
+        assert catalog.upsert_record(later) == later
+        assert catalog.get_record(later.task_id) == later
+
 
 def test_upsert_cannot_bypass_the_status_guard(tmp_path: Path) -> None:
     task_id = "github:acme/payments-core:4821"
