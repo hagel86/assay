@@ -300,28 +300,70 @@ def test_a_passed_to_failed_test_rejects_as_regression_naming_it() -> None:
 
 
 @pytest.mark.parametrize(
-    ("before", "after"),
+    ("before", "after", "shown"),
     [
-        ("passed", "error"),
-        ("passed", "skipped"),
-        ("skipped", "failed"),
-        ("error", "failed"),
-        ("failed", "error"),
-        ("failed", "skipped"),
-        ("error", "passed"),
-        ("skipped", "passed"),
+        ("passed", "error", "PASSED->NONE"),
+        ("passed", "skipped", "PASSED->SKIPPED"),
+        ("skipped", "failed", "SKIPPED->FAILED"),
+        ("error", "failed", "NONE->FAILED"),
     ],
 )
-def test_any_other_change_of_status_rejects_as_an_abnormal_transition(
-    before: str, after: str
+def test_exactly_four_changes_of_status_reject_as_an_abnormal_transition(
+    before: str, after: str, shown: str
 ) -> None:
-    result = rejected(
-        check(script({**ALL_PASS}, {**TWO_FAIL, FOUR: before}, {**ALL_PASS, FOUR: after}))[0]
+    outcome, _ = check(script(ALL_PASS, {**TWO_FAIL, FOUR: before}, {**ALL_PASS, FOUR: after}))
+
+    result = rejected(outcome)
+
+    assert (result.code, result.step, result.detail) == (
+        "abnormal_transition",
+        "compare",
+        f"{FOUR} {shown}",
     )
 
-    assert (result.code, result.step) == ("abnormal_transition", "compare")
-    assert FOUR in result.detail
-    assert THREE not in result.detail
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("failed", "error"), ("failed", "skipped"), ("error", "skipped"), ("skipped", "error")],
+)
+def test_the_other_changes_of_status_are_not_abnormal_and_are_in_no_list(
+    before: str, after: str
+) -> None:
+    result = validated(
+        check(script(ALL_PASS, {**TWO_FAIL, FOUR: before}, {**ALL_PASS, FOUR: after}))[0]
+    )
+
+    assert result.fail_to_pass == (ONE, TWO)
+    assert FOUR not in {*result.pass_to_pass, *result.fail_to_fail, *result.varying}
+
+
+def test_a_test_that_errored_or_was_skipped_before_and_passes_after_is_fail_to_pass() -> None:
+    before = {ONE: "failed", TWO: "error", THREE: "skipped", FOUR: "passed", FIVE: "failed"}
+
+    result = validated(check(script(ALL_PASS, before, ALL_PASS))[0])
+
+    assert result.fail_to_pass == (ONE, THREE, TWO)
+    assert result.pass_to_pass == (FOUR,)
+    assert result.f2p_from == {ONE: "failed", TWO: "none", THREE: "skipped"}
+
+
+def test_a_candidate_whose_only_improvement_is_a_setup_error_fixed_is_validated() -> None:
+    before = {ONE: "error", TWO: "passed"}
+    after = {ONE: "passed", TWO: "passed"}
+
+    result = validated(check(script(after, before, after))[0])
+
+    assert (result.fail_to_pass, result.pass_to_pass) == ((ONE,), (TWO,))
+    assert result.f2p_from == {ONE: "none"}
+
+
+def test_f2p_from_names_only_the_fail_to_pass_tests_with_the_spelling_of_c() -> None:
+    before = {"a.py::t": "skipped", "a.py::u": "passed"}
+    after = {"A.PY::T": "passed", "A.PY::U": "passed"}
+
+    result = validated(check(script(after, before, after))[0])
+
+    assert dict(result.f2p_from) == {"A.PY::T": "skipped"}
 
 
 def test_the_abnormal_transition_detail_shows_the_two_statuses() -> None:

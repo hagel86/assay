@@ -11,8 +11,8 @@ flaking is validated, so the three gates hold on every :class:`Validated`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar, Protocol
@@ -65,6 +65,7 @@ class Validated:
     g1_oracle: bool
     g2_pre_fix_failure: bool
     g3_flakiness: bool
+    f2p_from: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
