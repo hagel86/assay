@@ -780,3 +780,16 @@ def test_an_exit_code_other_than_125_is_not_an_environment_failure(
 
     assert validated(outcome).fail_to_pass == (ONE, TWO)
     assert len(runner.calls) == 7
+
+
+def test_when_the_c_runs_spell_an_id_differently_the_first_c_run_wins() -> None:
+    before = {"a.py::t": "failed", "a.py::u": "passed"}
+    spelled = [
+        {"A.PY::T": "passed", "A.PY::U": "passed"},
+        {"a.py::t": "passed", "a.py::u": "passed"},
+        {"A.py::T": "passed", "A.py::U": "passed"},
+    ]
+
+    result = validated(check(varying_script(spelled[0], [before] * 3, spelled))[0])
+
+    assert (result.fail_to_pass, result.pass_to_pass) == (("A.PY::T",), ("A.PY::U",))
