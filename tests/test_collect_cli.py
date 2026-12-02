@@ -1,0 +1,326 @@
+"""`assay collect` through the console entry point: the run, its exit codes, the registry.
+
+The CLI never imports a concrete adapter, so every test injects its fakes through
+``assay.collect.registry`` (``monkeypatch.setattr`` on the module's tables) and talks to
+``assay.cli.main`` the way a user does. No test reaches the network or a docker daemon.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from conftest import GitRepo
+from test_collect_pipeline import History, good
+
+import assay.catalog.migrations as migrations
+import assay.collect.registry as registry
+from assay.catalog.errors import CatalogError, CatalogSchemaGap, CatalogSchemaTooNew
+from assay.catalog.records import AdmissionStatus, Watermark
+from assay.catalog.store import FileCatalog
+from assay.cli import main
+from assay.sources.base import PullRequest, SourceProvider
+from assay.testing.fake_source import FakeSource
+from assay.testing.fake_testrunner import FakeTestRunner
+
+IMAGE = "registry.example.net/assay/payments@sha256:" + "ab12" * 16
+T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+
+
+def source_entry(source_id: str, repo: str, **overrides: Any) -> dict[str, Any]:
+    """A public GitHub source with a prebuilt image: the first-slice combination."""
+    entry: dict[str, Any] = {
+        "id": source_id,
+        "provider": "github",
+        "repo": repo,
+        "visibility": "public",
+        "tenant": "platform",
+        "default_branch": "main",
+        "issue_tracker": {"type": "none"},
+        "environment": {
+            "image": IMAGE,
+            "test_cmd": ["python", "-m", "pytest", "tests"],
+            "log_parser": "pytest_json",
+        },
+    }
+    for key, value in overrides.items():
+        if value is None:
+            entry.pop(key, None)
+        elif isinstance(value, dict) and isinstance(entry.get(key), dict):
+            entry[key] = {**entry[key], **value}
+        else:
+            entry[key] = value
+    return entry
+
+
+def write_config(tmp_path: Path, sources: list[dict[str, Any]], **extra: Any) -> Path:
+    """The first-slice document: auto review (every source public), the catalog beside it."""
+    document: dict[str, Any] = {
+        "schema_version": 1,
+        "collector_version": "1.0.0",
+        "catalog": f"file://{tmp_path / 'catalog'}",
+        "review": {"required": False, "mode": "auto"},
+        "sources": sources,
+    }
+    document.update(extra)
+    path = tmp_path / "collector.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return path
+
+
+def fake_providers(monkeypatch: pytest.MonkeyPatch, by_id: dict[str, SourceProvider]) -> None:
+    """Serve the named fakes from the registry's provider table."""
+    monkeypatch.setattr(
+        registry, "_PROVIDERS", {"github": lambda request: by_id[request.source.id]}
+    )
+
+
+def skipped_pull(number: int) -> PullRequest:
+    """A merged pull whose target is not the default branch: the metadata gate skips it."""
+    return PullRequest(
+        number=number,
+        title=f"Pull {number}",
+        body="",
+        head_ref=f"fix/{number}",
+        base_ref="develop",
+        base_sha="a" * 40,
+        head_sha="b" * 40,
+        merge_commit_sha="c" * 40,
+        created_at=T0,
+        updated_at=T0,
+        merged_at=T0,
+        is_merged=True,
+    )
+
+
+def gated_source() -> FakeSource:
+    """A fake provider with one pull the metadata gate skips: no diff is ever fetched."""
+    return FakeSource().add_pull(skipped_pull(1))
+
+
+class _FailingSource(SourceProvider):
+    """A provider whose listing raises the seeded error as soon as it is advanced."""
+
+    name = "github"
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+        self.listings = 0
+
+    def list_merged_pulls(self, since: datetime | None) -> Iterator[PullRequest]:
+        self.listings += 1
+        raise self._error
+
+    def get_pull(self, number: int) -> PullRequest:
+        raise AssertionError("not reached")
+
+    def get_diff(self, number: int) -> list[Any]:
+        raise AssertionError("not reached")
+
+    def get_commits(self, number: int) -> list[Any]:
+        raise AssertionError("not reached")
+
+    def get_file(self, path: str, ref: str) -> bytes:
+        raise AssertionError("not reached")
+
+    def clone_url(self) -> str:
+        raise AssertionError("not reached")
+
+    def resolve_merge_base(self, pull: PullRequest) -> Any:
+        raise AssertionError("not reached")
+
+
+# --- the run ------------------------------------------------------------------------------------
+
+
+def test_two_sources_are_both_processed_and_exit_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One run processes every configured source and exits 0."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") == Watermark(T0, 1)
+        assert catalog.get_watermark("b") == Watermark(T0, 1)
+    out = capsys.readouterr().out
+    assert "a" in out and "b" in out
+
+
+def test_source_filter_leaves_the_other_watermark_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--source a` processes a and does not touch b's watermark."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+
+    rc = main(["collect", "--config", str(config), "--source", "a"])
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") == Watermark(T0, 1)
+        assert catalog.get_watermark("b") is None
+
+
+def test_dry_run_prints_each_credential_answer_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--dry-run` says yes or no per source and leaves the catalog unwritten."""
+    monkeypatch.delenv("ASSAY_TOKEN_A", raising=False)
+    config = write_config(
+        tmp_path,
+        [
+            source_entry("a", "acme/a", auth={"method": "token", "token_env": "ASSAY_TOKEN_A"}),
+            source_entry("b", "acme/b"),
+        ],
+    )
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "a: credentials: no" in out
+    assert "b: credentials: yes" in out
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_dry_run_reports_resolved_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source whose environment variable is set reads yes, and the value stays hidden."""
+    monkeypatch.setenv("ASSAY_TOKEN_A", "value-not-shown-anywhere")
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", auth={"method": "token", "token_env": "ASSAY_TOKEN_A"})],
+    )
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "a: credentials: yes" in out
+    assert "value-not-shown-anywhere" not in out
+
+
+def test_a_good_pull_is_admitted_under_auto_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """required false + mode auto + all public: a pull that passes every gate is admitted."""
+    history = History(git_repo)
+    history.land(1)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert record.admission_status is AdmissionStatus.ADMITTED
+
+
+# --- config errors: exit 1, nothing written ------------------------------------------------------
+
+
+def test_an_unknown_provider_is_a_config_error_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A provider the loader knows but no factory serves exits 1 before anything is written."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a", provider="gitlab")])
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 1
+    assert "gitlab" in capsys.readouterr().err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_an_inline_token_is_a_config_error_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pasted credential in the config exits 1 at load, before the catalog exists."""
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", auth={"method": "token", "token_env": "sk-live-0123456789"})],
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 1
+    assert "token_env" in capsys.readouterr().err
+    assert not (tmp_path / "catalog").exists()
+
+
+# --- interrupted: exit 3 -------------------------------------------------------------------------
+
+
+def test_keyboard_interrupt_is_reported_as_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signal under way ends the run with 3, not a traceback."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": _FailingSource(KeyboardInterrupt())})
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 3
+
+
+# --- catalog: exit 4 -----------------------------------------------------------------------------
+
+
+def test_an_unwritable_catalog_exits_4(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A catalog that cannot be created ends the run with 4 and names the path."""
+    config = write_config(
+        tmp_path, [source_entry("a", "acme/a")], catalog="file:///dev/null/assay/catalog"
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 4
+    assert "/dev/null" in capsys.readouterr().err
+
+
+def test_a_too_new_catalog_schema_exits_4(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A database at a schema this build does not know ends the run with 4 (F4)."""
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.close()
+    conn = sqlite3.connect(tmp_path / "catalog" / "catalog.sqlite")
+    conn.execute("PRAGMA user_version = 99")
+    conn.close()
+    with pytest.raises(CatalogSchemaTooNew):
+        FileCatalog(tmp_path / "catalog")
+
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 4
+    assert isinstance(CatalogSchemaTooNew(), CatalogError)
+    assert CatalogSchemaTooNew.code == "catalog_schema_too_new"
+
+
+def test_a_gapped_catalog_schema_exits_4(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Migrations that cannot bridge the database's version end the run with 4 (F4)."""
+    gap = CatalogSchemaGap()
+    assert isinstance(gap, CatalogError) and gap.code == "catalog_schema_gap"
+    monkeypatch.setattr(migrations, "apply", lambda conn: (_ for _ in ()).throw(gap))
+
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 4
