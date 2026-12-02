@@ -1135,6 +1135,16 @@ def test_one_repository_under_two_providers_loads(tmp_path: Path) -> None:
 # --- api_base_url (E3): the API root a github source talks to ---------------------
 
 
+def test_an_api_base_url_that_is_not_a_string_is_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "ghe", "repo": "platform/ghe", "api_base_url": 7}
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == ["sources[1].api_base_url: expected a string"]
+
+
 _BAD_API_BASES = [
     "http://ghe.example.com/api/v3",
     "ghe.example.com/api/v3",
@@ -1837,3 +1847,32 @@ def test_parse_config_takes_an_already_loaded_mapping() -> None:
     with pytest.raises(ConfigError) as exc:
         parse_config(["not", "a", "mapping"])
     assert problems_of(exc) == ["expected a mapping at the root"]
+
+
+def test_a_ghe_host_with_an_api_base_url_loads(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com",
+        "api_base_url": "https://ghe.example.com/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://ghe.example.com/api/v3"
+    assert config.sources[1].host == "ghe.example.com"
+
+
+def test_two_sources_on_one_ghe_repository_with_the_same_api_base_load(
+    tmp_path: Path,
+) -> None:
+    # One repository, one host, one API base: one identity, so it loads.
+    data = all_public_document()
+    entry = {"host": "ghe.example.com", "api_base_url": "https://ghe.example.com/api/v3"}
+    data["sources"][0] = public_entry() | entry
+    data["sources"][1] = public_entry() | entry | {"id": "ghe", "repo": "platform/docs-site"}
+
+    config = load(tmp_path, data)
+
+    assert [source.id for source in config.sources] == ["docs-site", "ghe"]
