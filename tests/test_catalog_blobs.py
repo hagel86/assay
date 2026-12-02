@@ -165,3 +165,14 @@ def test_a_blob_file_gets_the_mode_the_umask_allows(blobs: BlobStore, repaired: 
 
     path = blobs.root / ref.removeprefix("sha256:")[:2] / ref.removeprefix("sha256:")
     assert path.stat().st_mode & 0o777 == 0o644
+
+
+def test_a_blob_file_mode_follows_a_restrictive_umask(blobs: BlobStore) -> None:
+    old_mask = os.umask(0o077)
+    try:
+        ref = blobs.put(PATCH)
+    finally:
+        os.umask(old_mask)
+
+    path = blobs.root / ref.removeprefix("sha256:")[:2] / ref.removeprefix("sha256:")
+    assert path.stat().st_mode & 0o777 == 0o600
