@@ -321,6 +321,16 @@ def test_every_file_after_a_hunk_is_counted_however_the_hunk_ends(hunk: str) -> 
     assert difficulty_size(patch, 1) == "s"
 
 
+def test_a_hunk_shorter_than_its_header_says_does_not_hide_the_next_file() -> None:
+    # Each header promises five lines and delivers two; the next ``diff --git`` is still a file.
+    patch = "".join(
+        f"diff --git a/f{n} b/f{n}\n--- a/f{n}\n+++ b/f{n}\n@@ -1,5 +1,5 @@\n-a\n+b\n"
+        for n in range(3)
+    )
+
+    assert difficulty_size(patch, 1) == "s"
+
+
 def test_the_size_comes_from_the_gold_patch_and_the_fail_to_pass_count(
     catalog: FileCatalog,
 ) -> None:
