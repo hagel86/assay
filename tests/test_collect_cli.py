@@ -697,6 +697,38 @@ def test_an_unresolved_username_env_is_a_config_error_on_a_real_run(
     assert not (tmp_path / "catalog").exists()
 
 
+def test_unset_references_are_reported_together_in_one_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The unset ones are reported together: a source with two references and neither
+    # variable set names both in one run, not one at a time per run.
+    monkeypatch.delenv("ASSAY_PAYMENTS_USER", raising=False)
+    monkeypatch.delenv("ASSAY_PAYMENTS_TOKEN", raising=False)
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a",
+                "acme/a",
+                auth={
+                    "method": "basic",
+                    "username_env": "ASSAY_PAYMENTS_USER",
+                    "token_env": "ASSAY_PAYMENTS_TOKEN",
+                },
+            )
+        ],
+    )
+    fake_providers(monkeypatch, {"a": gated_source()})
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "ASSAY_PAYMENTS_USER" in err
+    assert "ASSAY_PAYMENTS_TOKEN" in err
+    assert not (tmp_path / "catalog").exists()
+
+
 def test_a_source_without_a_prebuilt_image_is_a_config_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
