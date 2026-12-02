@@ -297,7 +297,11 @@ def test_an_exception_from_the_cleanup_does_not_replace_the_original_error(
     # The best-effort kill runs inside the handling of the run's own error: even a
     # second Ctrl-C mid-kill, or any other cleanup failure, must surface the original.
     fake = FakeProcess(
-        [cast("tuple[int, str, str] | Exception", original), from_cleanup, (0, "", "")]
+        [
+            cast("tuple[int, str, str] | Exception", original),
+            cast("tuple[int, str, str] | Exception", from_cleanup),
+            (0, "", ""),
+        ]
     )
 
     raised(lambda: run_once(fake), type(original))

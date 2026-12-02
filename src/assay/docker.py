@@ -31,8 +31,10 @@ Decisions this module owns:
 - **A timeout kills the container.** The container is named ``assay-<uuid>`` so that a
   run over its time box can ``docker kill`` and ``docker rm -f`` exactly it — killing
   only the client would leave the container running — and then raise
-  :class:`~assay.collect.validation.RunnerTimeout`. The kill is best effort: a kill
-  that fails is not a second error on top of the timeout.
+  :class:`~assay.collect.validation.RunnerTimeout`. The kill is best effort: no
+  failure of the cleanup — a kill that fails, a second Ctrl-C mid-kill — is a second
+  error on top of the one that got us here. The tree is validated before any process
+  runs: an absolute path without ``:``, the only spelling the mount spec carries.
 - **The report starts a line.** The parser (:mod:`assay.parsers.pytest_json`) reads a
   pytest-json report only where ``{`` is the first character of a line, and pytest
   prints its progress dots without a trailing newline — a report written straight
@@ -196,6 +198,9 @@ class DockerTestRunner:
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
     ) -> tuple[int, str]:
         ref, _digest = _pinned(image_digest)
+        if not tree.is_absolute() or ":" in str(tree):
+            # A relative tree becomes a docker named volume; a ':' breaks the mount spec.
+            raise ValueError(f"tree {str(tree)!r} must be an absolute path without ':'")
         name = f"assay-{uuid.uuid4()}"
         argv = [
             "docker",
@@ -228,10 +233,11 @@ class DockerTestRunner:
         return code, _report_lines(stdout + "\n" + stderr)
 
     def _kill(self, name: str, env: Mapping[str, str]) -> None:
-        """``docker kill`` then ``docker rm -f`` the named container, best effort: a
-        kill that fails is not a second error on top of the timeout."""
+        """``docker kill`` then ``docker rm -f`` the named container, best effort: no
+        failure of the cleanup — a second Ctrl-C, any exception — is raised on top of
+        the error that got us here; the original is what surfaces."""
         for argv in (["docker", "kill", name], ["docker", "rm", "-f", name]):
-            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            with contextlib.suppress(BaseException):
                 self._process(argv, env, _KILL_TIMEOUT_SECONDS)
 
 
