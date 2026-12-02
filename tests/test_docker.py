@@ -12,8 +12,15 @@ from pathlib import Path
 
 import pytest
 
-from assay.collect.validation import RunnerInstallError, RunnerTimeout
+from assay.collect.validation import (
+    RunnerInstallError,
+    RunnerTimeout,
+    Trees,
+    Validated,
+    validate,
+)
 from assay.docker import DockerTestRunner, resolve_image_digest
+from assay.parsers.pytest_json import TestStatus, UnparseableLog, parse
 
 TIMEOUT = timedelta(minutes=15)
 DIGEST = "sha256:" + "5c9d" * 16
@@ -309,3 +316,71 @@ def test_exit_125_passes_through_as_exit_125() -> None:
     code, log = run_once(fake)
 
     assert (code, log) == (125, "docker: Error response from daemon: container start failed\n")
+
+
+# the log: merged streams and a report that starts a line
+
+
+def report(*entries: tuple[str, str]) -> str:
+    """A pytest-json report one-liner with the given ``(nodeid, outcome)`` entries."""
+    return json.dumps(
+        {"tests": [{"nodeid": nodeid, "outcome": outcome} for nodeid, outcome in entries]}
+    )
+
+
+def test_the_log_is_stdout_then_stderr_with_a_newline_between() -> None:
+    fake = FakeProcess([(0, "progress dots and a summary", "a warning on stderr")])
+
+    code, log = run_once(fake)
+
+    assert (code, log) == (0, "progress dots and a summary\na warning on stderr")
+
+
+def test_a_report_after_progress_dots_is_found_by_the_real_parser() -> None:
+    body = "..F." + report(("tests/test_refund.py::test_retry_twice", "failed"))
+    fake = FakeProcess([(1, body, "a warning on stderr\n")])
+
+    _code, log = run_once(fake, test_cmd=("python", "-m", "pytest", "-q"))
+
+    try:
+        parsed = parse(log)
+    except UnparseableLog as error:
+        pytest.fail(f"the report was not found on its own line: {error}")
+    assert parsed.statuses == {"tests/test_refund.py::test_retry_twice": TestStatus.FAILED}
+
+
+def test_a_report_the_dots_would_swallows_still_validates(tmp_path: Path) -> None:
+    before = "..F." + report(
+        ("tests/test_refund.py::test_retry_twice", "failed"),
+        ("tests/test_refund.py::test_void", "passed"),
+    )
+    after = "..." + report(
+        ("tests/test_refund.py::test_retry_twice", "passed"),
+        ("tests/test_refund.py::test_void", "passed"),
+    )
+    fake = FakeProcess([(0, "smoke run", ""), (1, before, ""), (0, after, "")])
+    trees = Trees(base=tmp_path / "a", with_tests=tmp_path / "b", with_fix=tmp_path / "c")
+
+    result = validate(
+        DockerTestRunner(process=fake),
+        image_digest=DIGEST,
+        trees=trees,
+        test_cmd=("python", "-m", "pytest", "-q"),
+        timeout=TIMEOUT,
+        flake_runs=1,
+    )
+
+    assert isinstance(result, Validated), result
+    assert result.fail_to_pass == ("tests/test_refund.py::test_retry_twice",)
+    assert result.f2p_from == {"tests/test_refund.py::test_retry_twice": "failed"}
+    assert result.pass_to_pass == ("tests/test_refund.py::test_void",)
+    assert len(fake.calls) == 3, f"expected the smoke run, B and C, got {fake.calls}"
+
+
+def test_a_report_already_on_its_own_line_is_left_alone() -> None:
+    body = report(("tests/test_refund.py::test_void", "passed"))
+    fake = FakeProcess([(0, body, "stderr text")])
+
+    _code, log = run_once(fake)
+
+    assert log == body + "\nstderr text"
