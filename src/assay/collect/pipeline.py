@@ -7,16 +7,20 @@ cannot take ends the run at once with ``lease_unavailable``, nothing fetched, no
 written. It walks the listing window since the source's watermark in order. A pull the
 catalog already holds is skipped without a fetch, but still moves the watermark
 forward. Every other pull is taken only while the run stays under its
-``max_pulls_per_run`` bound and still holds the lease, renewed before each candidate;
-past the bound the run stops with ``max_pulls``, a renewal it cannot take stops it with
-``lease_lost``, both before the pull is touched. A taken pull passes, in order, the
+``max_pulls_per_run`` bound and still holds the lease, renewed before each candidate
+and again before every runner call, so a validation longer than the TTL cannot outlive
+it; past the bound the run stops with ``max_pulls`` before the pull is touched, and a
+renewal it cannot take stops it with ``lease_lost``, before a candidate or between the
+runner calls of one. A taken pull passes, in order, the
 metadata gate, the diff gate, the merge base, the split, the rebuilt trees (cloned
 lazily, once per run, into ``workdir/cache``) and the A/B/C validation — each stage
 writing a skipped or rejected decision — and a pull that passes them all is assembled
-into a task record. The watermark moves forward after every settled pull, never
-backwards. A normal end is ``done``. A runner crash other than a timeout or an install
-failure propagates: the pull keeps no row, the watermark stays before it, the lease is
-released and the candidate's directory is removed.
+into a task record. A git failure at the checkout or in the reproduction check rejects
+the pull as ``git_error``; a clone failure is the source's, not the pull's, and aborts
+the run. The watermark moves forward after every settled pull, never backwards. A normal
+end is ``done``. A runner crash other than a timeout or an install failure propagates:
+the pull keeps no row, the watermark stays before it, the lease is released and the
+candidate's directory is removed.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 import assay
 from assay import git
@@ -40,6 +44,7 @@ from assay.collect.validation import Rejected as ValidationRejected
 from assay.collect.validation import TestRunner, Trees, validate
 from assay.collect.window import window_since
 from assay.config.loader import EffectiveSourceConfig, config_hash
+from assay.git import GitError
 from assay.sources.base import PatchFile, PullRequest, SourceProvider
 
 LEASE_TTL = timedelta(minutes=10)
@@ -60,9 +65,10 @@ class CollectResult:
     watermark: Watermark | None
 
 
-def split_rejection_code(files: Sequence[PatchFile], code: str) -> str:
+def split_rejection_code(files: Sequence[PatchFile], code: str, test_paths: Sequence[str]) -> str:
     """The decision code for a split rejection ``code`` over ``files``.
 
+    The sides follow the source's ``test_paths``, the same matcher that split the diff.
     ``binary_test_patch`` and ``binary_gold_patch`` name the side whose file could not
     be patched. A file without patch text that no patch could carry anyway — a pure
     rename or an empty added file, neither binary nor a removal or content change — is
@@ -70,9 +76,9 @@ def split_rejection_code(files: Sequence[PatchFile], code: str) -> str:
     instead. Every other code passes through unchanged.
     """
     if code == "binary_test_patch":
-        side = [file for file in files if is_test_path(file.path)]
+        side = [file for file in files if is_test_path(file.path, test_paths)]
     elif code == "binary_gold_patch":
-        side = [file for file in files if not is_test_path(file.path)]
+        side = [file for file in files if not is_test_path(file.path, test_paths)]
     else:
         return code
     without_text = [file for file in side if not file.diff]
@@ -95,6 +101,29 @@ def _newer(mark: Watermark, stored: Watermark | None) -> bool:
         stored.last_merged_at,
         stored.last_pull_number,
     )
+
+
+class _LeaseLost(Exception):
+    """The lease could not be renewed before a runner call: the run stops at once."""
+
+
+class _RenewingRunner:
+    """A runner that renews the run's lease before delegating every call, so a
+    validation longer than the TTL cannot lose the lease mid-candidate."""
+
+    __test__: ClassVar[bool] = False
+
+    def __init__(self, runner: TestRunner, catalog: FileCatalog, holder: str) -> None:
+        self._runner = runner
+        self._catalog = catalog
+        self._holder = holder
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]:
+        if self._catalog.acquire_lease(self._holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
+            raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
+        return self._runner.run(image_digest, tree, test_cmd, timeout)
 
 
 def _take_pull(
@@ -149,7 +178,7 @@ def _take_pull(
         return None, decisions
     split = split_diff(files, source.test_paths)
     if isinstance(split, Rejected):
-        decide("rejected", split_rejection_code(files, split.code), "split")
+        decide("rejected", split_rejection_code(files, split.code, source.test_paths), "split")
         return None, decisions
 
     candidate = workdir / str(pull.number)
@@ -159,24 +188,32 @@ def _take_pull(
             git.clone(provider.clone_url(), cache)
         repo = candidate / "repo"
         git.clone(str(cache), repo)
-        git.checkout(repo, base_commit)
+        try:
+            git.checkout(repo, base_commit)
+        except GitError:
+            decide("rejected", "git_error", "split")
+            return None, decisions
         base = candidate / "base"
         git.export_tree(repo, base)
         trees = Trees(base, candidate / "with_tests", candidate / "with_fix")
-        for patch, binary_code, tree in (
-            (split.test_patch, "binary_test_patch", trees.with_tests),
-            (split.gold_patch, "binary_gold_patch", trees.with_fix),
+        for patch, tree in (
+            (split.test_patch, trees.with_tests),
+            (split.gold_patch, trees.with_fix),
         ):
             applies, _ = git.apply_check(repo, patch)
             if not applies:
-                decide("rejected", binary_code, "split")
+                decide("rejected", "patch_does_not_apply", "split")
                 return None, decisions
             git.apply(repo, patch)
             shutil.copytree(repo, tree, ignore=shutil.ignore_patterns(".git"))
         merge_commit = pull.merge_commit_sha
         assert merge_commit is not None  # a merged pull carries the commit its trees rebuild
-        if git.tree_mismatch(repo, merge_commit):
-            decide("rejected", "tree_mismatch", "split")
+        try:
+            mismatch = git.tree_mismatch(repo, merge_commit)
+        except GitError:
+            mismatch = "the trees could not be compared"  # the same git_error as a mismatch
+        if mismatch:
+            decide("rejected", "git_error", "split")
             return None, decisions
         validation = validate(
             runner,
@@ -228,6 +265,7 @@ def collect_source(
     if catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
         return CollectResult("lease_unavailable", (), (), (), None)
     stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
+    runner = _RenewingRunner(runner, catalog, holder)
     known_ids = set(catalog.known_task_ids(source.id))
     stored = catalog.get_watermark(source.id)
     since = window_since(stored, source)
@@ -252,17 +290,21 @@ def collect_source(
                 if catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
                     stopped = "lease_lost"
                     break
-                taken, taken_decisions = _take_pull(
-                    pull,
-                    effective=effective,
-                    provider=provider,
-                    catalog=catalog,
-                    runner=runner,
-                    stamp=stamp,
-                    image_digest=image_digest,
-                    workdir=workdir,
-                    linked_tickets=linked_tickets,
-                )
+                try:
+                    taken, taken_decisions = _take_pull(
+                        pull,
+                        effective=effective,
+                        provider=provider,
+                        catalog=catalog,
+                        runner=runner,
+                        stamp=stamp,
+                        image_digest=image_digest,
+                        workdir=workdir,
+                        linked_tickets=linked_tickets,
+                    )
+                except _LeaseLost:
+                    stopped = "lease_lost"
+                    break
                 if taken is not None:
                     records.append(taken)
                 decisions.extend(taken_decisions)

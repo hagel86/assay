@@ -78,10 +78,6 @@ class BlobStore:
             raise BlobCorrupt(f"blob {ref} is corrupt: its content hashes to sha256:{actual}")
         return data
 
-    def delete(self, ref: str) -> None:
-        """Remove the blob stored under ``ref``; a missing blob is fine."""
-        self._path(_digest_of(ref)).unlink(missing_ok=True)
-
     def _path(self, digest: str) -> Path:
         return self.root / digest[:2] / digest
 
