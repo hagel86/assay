@@ -1,10 +1,13 @@
 """Git operations on a repository checkout (COLLECTOR 5.2).
 
 Each function shells out to the ``git`` CLI over ``subprocess.run`` with an argv list (never a
-shell), an environment that disables terminal prompts, captured utf-8 output, and ``check=False``
-so the exit code is inspected here. A failed command raises :class:`GitError` carrying the
-subcommand, the exit code and git's stderr; :func:`apply_check` reports failure as a return
-value instead.
+shell), ``check=False`` so the exit code is inspected here, a positive timeout, and an
+environment that strips inherited repository-location variables (so ``GIT_DIR`` and friends in
+the caller's environment cannot redirect the command to another repository) and disables
+terminal prompts. Output is captured as bytes and decoded as strict UTF-8; output that is not
+UTF-8 is a :class:`GitError`, never half-decoded text. A failed command raises
+:class:`GitError` carrying the subcommand, the exit code and git's stderr;
+:func:`apply_check` reports failure as a return value instead.
 """
 
 from __future__ import annotations
@@ -13,12 +16,21 @@ import os
 import re
 import subprocess
 import tempfile
-import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path
 
-_SHA = re.compile(r"[0-9a-fA-F]{4,64}")
-_TIMEOUT_SECONDS = 600.0  # not applied yet
+_SHA = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+_TIMEOUT_SECONDS = 600.0
+_REPO_LOCATION_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+)
 
 
 class GitError(Exception):
@@ -30,15 +42,41 @@ class GitError(Exception):
         self.stderr = stderr
 
 
+def _environment(extra_env: dict[str, str] | None) -> dict[str, str]:
+    """The environment for a git call: the inherited one without repository-location variables,
+    terminal prompts disabled, and ``extra_env`` applied last."""
+    env = {name: value for name, value in os.environ.items() if name not in _REPO_LOCATION_VARS}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if extra_env is not None:
+        env.update(extra_env)
+    return env
+
+
 def _run(
-    args: Sequence[str], *, stdin: str | None = None, env: dict[str, str] | None = None
+    args: Sequence[str], *, stdin: str | None = None, extra_env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git`` with ``args`` (the words after the leading ``git``) and capture its output."""
-    if env is None:
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    return subprocess.run(
-        ["git", *args], input=stdin, env=env, capture_output=True, encoding="utf-8", check=False
-    )
+    try:
+        done = subprocess.run(
+            ["git", *args],
+            input=stdin.encode() if stdin is not None else None,
+            env=_environment(extra_env),
+            timeout=_TIMEOUT_SECONDS,
+            capture_output=True,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise GitError(
+            f"git {_subcommand(args)} timed out after {_TIMEOUT_SECONDS:g}s", 124, ""
+        ) from None
+    try:
+        stdout = done.stdout.decode("utf-8")
+        stderr = done.stderr.decode("utf-8")
+    except UnicodeDecodeError:
+        raise GitError(
+            f"git {_subcommand(args)} produced output that is not UTF-8", done.returncode, ""
+        ) from None
+    return subprocess.CompletedProcess(["git", *args], done.returncode, stdout, stderr)
 
 
 def _subcommand(args: Sequence[str]) -> str:
@@ -53,10 +91,10 @@ def _subcommand(args: Sequence[str]) -> str:
 
 
 def _must(
-    args: Sequence[str], *, stdin: str | None = None, env: dict[str, str] | None = None
+    args: Sequence[str], *, stdin: str | None = None, extra_env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git`` and raise :class:`GitError` if it exits non-zero."""
-    done = _run(args, stdin=stdin, env=env)
+    done = _run(args, stdin=stdin, extra_env=extra_env)
     if done.returncode != 0:
         stderr = (done.stderr or "").strip()
         raise GitError(
@@ -67,21 +105,38 @@ def _must(
     return done
 
 
+def _check_url(url: str) -> None:
+    """Refuse a ``clone`` URL that carries credentials or a query string; only the bare user
+    ``git`` is allowed. The error says nothing about the URL."""
+    message = (
+        "refusing to clone: the URL carries credentials or a query string;"
+        " only the bare user 'git' is allowed"
+    )
+    if "://" in url:
+        netloc = url.split("://", 1)[1].split("/", 1)[0]
+        if "@" in netloc and netloc.rpartition("@")[0] != "git":
+            raise ValueError(message)
+        if "?" in url:
+            raise ValueError(message)
+    elif re.match(r"[^/]*:", url):  # scp-like: a colon before any slash
+        if "?" in url:
+            raise ValueError(message)
+        if "@" in url and not re.fullmatch(r"git@[^@:/]+:[^@]*", url):
+            raise ValueError(message)
+
+
 def clone(url: str, dest: Path) -> None:
-    """Clone ``url`` into ``dest`` with its full history; refuse URLs that embed credentials."""
-    parts = urllib.parse.urlsplit(url)
-    if parts.username is not None or parts.password is not None:
-        raise ValueError(
-            f"refusing to clone from {parts.hostname or 'a URL'}:"
-            " a URL with credentials is not accepted; credentials are injected separately"
-        )
+    """Clone ``url`` into ``dest`` with its full history; refuse URLs that carry credentials or
+    a query string (only the bare user ``git`` is allowed) — credentials are injected
+    separately."""
+    _check_url(url)
     _must(["clone", "--quiet", "--", url, str(dest)])
 
 
 def checkout(repo: Path, sha: str) -> None:
     """Detach ``repo``'s HEAD at the commit ``sha``, rejecting anything that is not a SHA."""
     if not _SHA.fullmatch(sha):
-        raise ValueError(f"{sha!r} is not a commit SHA: expected 4 to 64 hexadecimal characters")
+        raise ValueError(f"{sha!r} is not a commit id: expected 40 or 64 hexadecimal characters")
     _must(["-C", str(repo), "checkout", "--quiet", "--detach", sha])
 
 
@@ -109,25 +164,31 @@ def export_tree(repo: Path, dest: Path) -> None:
         raise FileExistsError(f"{dest} is not empty; refusing to export a tree into it")
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_INDEX_FILE": f"{tmp}/index"}
-        _must(["-C", str(repo), "read-tree", "HEAD"], env=env)
-        _must(["-C", str(repo), "checkout-index", "--all", f"--prefix={dest.resolve()}/"], env=env)
+        extra_env = {"GIT_INDEX_FILE": f"{tmp}/index"}
+        _must(["-C", str(repo), "read-tree", "HEAD"], extra_env=extra_env)
+        _must(
+            ["-C", str(repo), "checkout-index", "--all", f"--prefix={dest.resolve()}/"],
+            extra_env=extra_env,
+        )
 
 
 def tree_mismatch(repo: Path, commit: str) -> str:
     """How ``repo``'s work tree differs from ``commit``'s tree, or ``""`` when it does not.
 
-    The work-tree tree is built in a throw-away index outside the repository with ``git add
-    --all --force`` (tracked, untracked and gitignored files alike, never ``.git``), so the
-    repository's own index and work tree are left exactly as they are. A mismatch is the raw
-    ``git diff-tree`` output: one line per differing path, each ending ``\\t<path>``.
+    The work-tree tree is built in a throw-away index outside the repository: it starts from
+    ``HEAD`` (so submodule gitlinks and every other tracked entry are kept) and is then updated
+    with ``git add --all --force`` (tracked, untracked and gitignored files alike, never
+    ``.git``), so the repository's own index and work tree are left exactly as they are. A
+    mismatch is the raw ``git diff-tree`` output: one line per differing path, each ending
+    ``\\t<path>``.
     """
     if not _SHA.fullmatch(commit):
-        raise ValueError(f"{commit!r} is not a commit SHA: expected 4 to 64 hexadecimal characters")
+        raise ValueError(f"{commit!r} is not a commit id: expected 40 or 64 hexadecimal characters")
     with tempfile.TemporaryDirectory() as tmp:
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_INDEX_FILE": f"{tmp}/index"}
-        _must(["-C", str(repo), "add", "--all", "--force", "."], env=env)
-        work_tree = _must(["-C", str(repo), "write-tree"], env=env).stdout.strip()
+        extra_env = {"GIT_INDEX_FILE": f"{tmp}/index"}
+        _must(["-C", str(repo), "read-tree", "HEAD"], extra_env=extra_env)
+        _must(["-C", str(repo), "add", "--all", "--force", "."], extra_env=extra_env)
+        work_tree = _must(["-C", str(repo), "write-tree"], extra_env=extra_env).stdout.strip()
     return _must(
         ["-C", str(repo), "diff-tree", "-r", "--no-renames", work_tree, f"{commit}^{{tree}}"]
     ).stdout
