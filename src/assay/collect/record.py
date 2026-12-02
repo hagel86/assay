@@ -65,12 +65,17 @@ def canary_line(canary_id: str) -> str:
 
 
 def build_statement(title: str, body: str, canary_id: str) -> str:
-    """The problem statement: the comment-free title, body and canary, blank-line joined."""
+    """The problem statement: the comment-free title, body and canary, blank-line joined.
+
+    An empty part - an absent or comment-only title, or no body - is left out, so the
+    statement never opens with a blank line.
+    """
     canary = canary_line(canary_id)
-    parts = [strip_html_comments(title).strip()]
-    stripped_body = strip_html_comments(body).strip()
-    if stripped_body:
-        parts.append(stripped_body)
+    parts = [
+        part
+        for part in (strip_html_comments(title).strip(), strip_html_comments(body).strip())
+        if part
+    ]
     if all(canary not in part for part in parts):
         parts.append(canary)
     return "\n\n".join(parts)
