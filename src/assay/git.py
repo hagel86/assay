@@ -182,11 +182,14 @@ def _check_url(url: str) -> None:
             raise ValueError(message)
 
 
-def clone(url: str, dest: Path) -> None:
+def clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
     """Clone ``url`` into ``dest`` with its full history; refuse URLs that name a remote helper
     or carry credentials or a query string (only the bare user ``git`` is allowed) — helpers run
-    arbitrary commands and credentials are injected separately."""
+    arbitrary commands and credentials are injected separately.
+
+    Stub: ``credential_env`` is accepted and ignored."""
     _check_url(url)
+    _ = credential_env
     _must(["clone", "--quiet", "--", url, str(dest)])
 
 

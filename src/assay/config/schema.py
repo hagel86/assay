@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dc_field
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, TypeAlias
@@ -118,6 +119,9 @@ class SourceConfig:
     issue_tracker: IssueTrackerConfig
     environment: EnvironmentConfig
     host: str = ""
+    # Stub (E3 in progress): a placeholder that is not yet a value of the source — it
+    # takes part in neither equality nor the config hash, and is not validated yet.
+    api_base_url: str | None = dc_field(default=None, compare=False)
     data_classification: str = ""
     merge_targets: tuple[str, ...] = ()
     auth: AuthConfig | None = None
@@ -561,6 +565,7 @@ _SOURCE_SPEC = (
     _Field("id", _string, required=True),
     _Field("provider", _one_of(PROVIDERS), required=True),
     _Field("host", _string),
+    _Field("api_base_url", _string),  # stub: accepted, not validated yet
     _Field("repo", _string, required=True),
     _Field("visibility", _one_of(VISIBILITIES), required=True),
     _Field("data_classification", _string),

@@ -93,12 +93,19 @@ class GitHubSource(SourceProvider):
     name: ClassVar[str] = "github"
 
     def __init__(
-        self, repo: str, client: HttpClient, *, host: str = "", page_size: int = 100
+        self,
+        repo: str,
+        client: HttpClient,
+        *,
+        host: str = "",
+        page_size: int = 100,
+        api_base: str = "",
     ) -> None:
         self._repo = repo
         self._client = client
         self._host = host
         self._page_size = page_size
+        self._api_base = api_base  # stub: accepted, unused until the API base tests
 
     def _bare_host(self) -> str:
         """The configured host without any userinfo: credentials never go into a URL."""

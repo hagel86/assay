@@ -168,6 +168,7 @@ def _take_pull(
     image_digest: str,
     workdir: Path,
     linked_tickets: TicketLinker | None,
+    clone_credential_env: str | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
@@ -295,6 +296,7 @@ def collect_source(
     workdir: Path,
     holder: str,
     linked_tickets: TicketLinker | None = None,
+    clone_credential_env: str | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages."""
     source = effective.source
