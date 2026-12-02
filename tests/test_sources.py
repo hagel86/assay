@@ -158,7 +158,11 @@ def test_patch_file_accepts_a_mode_only_change_without_a_diff() -> None:
 
 @pytest.mark.parametrize("status", ["copied", "ADDED", ""])
 def test_patch_file_rejects_a_status_outside_the_five(status: str) -> None:
-    with pytest.raises(ValueError, match=r"^PatchFile\.status "):
+    message = (
+        "PatchFile.status must be one of 'added', 'modified', 'removed', 'renamed', 'changed',"
+        f" got {status!r}"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         make_patch_file(status=status)
 
 
@@ -204,7 +208,8 @@ def test_patch_file_rejects_a_rename_to_the_same_path() -> None:
 
 
 def test_patch_file_rejects_a_diff_on_a_binary_file() -> None:
-    with pytest.raises(ValueError, match=r"^PatchFile\.diff "):
+    message = f"PatchFile.diff must be None for a binary file, got {DIFF!r}"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         make_patch_file(is_binary=True)
 
 
