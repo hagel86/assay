@@ -1026,6 +1026,24 @@ def test_a_skip_that_c_repeats_in_only_some_runs_is_flaky_not_a_new_symbol() -> 
     assert (result.code, result.step, result.detail) == ("flaky", "compare", OPTIONAL)
 
 
+def test_a_skip_that_c_repeats_only_after_a_passing_run_is_flaky_not_a_new_symbol() -> None:
+    skipped = import_skip_log(ALL_PASS, [OPTIONAL])
+    passed = log({**ALL_PASS, OPTIONAL: "passed"})
+    b = [(1, import_skip_log(TWO_FAIL, [OPTIONAL]))] * 3
+    results: list[RunResult | Exception] = [
+        ran(ALL_PASS),
+        *b,
+        (0, passed),
+        (0, skipped),
+        (0, passed),
+    ]
+
+    outcome, _ = check(results)
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == ("flaky", "compare", OPTIONAL)
+
+
 def test_import_skips_named_from_different_b_runs_are_listed_sorted() -> None:
     first, second = "tests/test_z.py::test_z", "tests/test_a.py::test_a"
     skipping = [
