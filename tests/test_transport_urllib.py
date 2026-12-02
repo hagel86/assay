@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NoReturn
+from urllib.error import HTTPError
 
 import pytest
 
@@ -68,10 +72,14 @@ class _EchoServer(ThreadingHTTPServer):
 
 @dataclass
 class _Echo:
-    """The local server: its base URL and every request path it received."""
+    """The local server: its port and every request path it received."""
 
-    url: str
+    port: int
     paths: list[str]
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
 
 
 @pytest.fixture
@@ -80,7 +88,7 @@ def echo() -> Iterator[_Echo]:
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
-        yield _Echo(f"http://127.0.0.1:{httpd.server_address[1]}", httpd.paths)
+        yield _Echo(httpd.server_address[1], httpd.paths)
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -152,3 +160,48 @@ def test_a_connect_timeout_raises_backend_error_without_the_secret() -> None:
     message = str(raised.value)
     assert message == "GET 10.255.255.1:81/no-answer failed: timed out"
     assert SECRET not in message  # the query and the header both stay out
+
+
+class _ScriptedOpener:
+    """The ``opener`` seam, scripted to fail every call the way ``outcome`` does."""
+
+    def __init__(self, outcome: Exception) -> None:
+        self.outcome = outcome
+
+    def open(self, *args: object, **kwargs: object) -> NoReturn:
+        raise self.outcome
+
+
+def test_a_network_failure_names_the_request_without_the_query() -> None:
+    backend = UrllibBackend(opener=_ScriptedOpener(OSError("connection reset")))
+    url = f"http://user:{SECRET}@host.example/p/q?token={SECRET}"
+    with pytest.raises(BackendError) as raised:
+        backend.request("GET", url, {}, None)
+    assert str(raised.value) == "GET host.example/p/q failed: connection reset"
+
+
+def test_a_url_with_userinfo_fails_with_the_credential_nowhere_in_the_message(
+    echo: _Echo,
+) -> None:
+    # urllib cannot even dial a URL that carries userinfo — the credential never rides
+    # one — so the call fails before anything goes on the wire, and the failure it
+    # reports names the host without the userinfo.
+    backend = UrllibBackend(timeout=5.0)
+    assert backend.request("GET", f"{echo.url}/plain", {}, None).status == 200
+    with pytest.raises(BackendError) as raised:
+        backend.request("GET", f"http://user:{SECRET}@127.0.0.1:{echo.port}/credentialed", {}, None)
+    message = str(raised.value)
+    assert message.startswith(f"GET 127.0.0.1:{echo.port}/credentialed failed: ")
+    assert SECRET not in message
+    assert "user" not in message
+    assert echo.paths == ["/plain"]  # the credentialed URL never reached the server
+
+
+def test_an_http_error_object_is_still_a_response() -> None:
+    # An opener that carries urllib's own error processor reports a non-2xx by raising
+    # HTTPError; the backend's contract holds anyway: every status is a Response.
+    error = HTTPError("http://host.example/refused", 404, "Not Found", Message(), io.BytesIO(b"b"))
+    backend = UrllibBackend(opener=_ScriptedOpener(error))
+    response = backend.request("GET", "http://host.example/refused", {}, None)
+    assert response.status == 404
+    assert response.body == b"b"
