@@ -1,25 +1,103 @@
 """A real network :class:`~assay.transport.http.Backend` over :mod:`urllib.request`.
 
-The stub holds the names and signatures only; every body returns a harmless wrong
-value so the red tests fail on assertions, never on an error.
+C13's CLI wires it in; the retries, the sleeps and the rate-limit budget stay in
+:class:`~assay.transport.http.HttpClient`, which sits on top of any ``Backend``.
+
+Decisions this module owns:
+
+- **Every HTTP status is a ``Response``.** The opener carries no error processor and
+  no redirect handler, so a 3xx, a 4xx and a 5xx come back as a
+  :class:`~assay.transport.http.Response`, never as an exception — and a redirect is
+  never followed, because urllib's redirect handling re-sends the request headers,
+  the ``Authorization`` header included, to whatever host the ``Location`` names.
+- **No proxies.** The opener carries no ``ProxyHandler``, so ``http_proxy`` and
+  friends in the environment are ignored: an operator's proxy hop must not see the
+  bearer credential. A proxy can be a deliberate choice later (C13 or beyond); it is
+  never an accident.
+- **One attempt per call.** Retries are ``HttpClient``'s job. A failure of the
+  network itself — refused, timed out, reset, a host that never sent a status line —
+  raises :class:`~assay.transport.http.BackendError`, whose message names the method,
+  the host and the path only: the URL's userinfo (``user:password@``) is dropped and
+  the query string and fragment are never included, so a credential pasted into a URL
+  cannot reach a message.
+- **Repeated headers fold into one.** A repeated name keeps all of its values, joined
+  with a ``, `` — the same joining HTTP itself defines — so a ``Link`` header split
+  over two lines is still one value for :meth:`Response.header`, and pagination keeps
+  working.
+- **One request, one socket, closed.** The backend holds no connection pool: every
+  call opens its own connection and closes it again as soon as the body is read, so
+  no file descriptor waits for the garbage collector.
 """
 
 from __future__ import annotations
 
+import http.client
 from collections.abc import Mapping
-from urllib.request import OpenerDirector
+from email.message import Message
+from typing import Any
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPHandler, HTTPSHandler, OpenerDirector, Request
 
-from assay.transport.http import Response
+from assay.transport.http import BackendError, Response
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
 
 __all__ = ["DEFAULT_TIMEOUT_SECONDS", "UrllibBackend"]
 
 
+def _headers(message: Message) -> dict[str, str]:
+    """Every header of ``message``; a repeated name keeps all of its values, folded
+    into one with a ``, ``."""
+    folded: dict[str, str] = {}
+    for name, value in message.items():
+        previous = folded.get(name)
+        folded[name] = f"{previous}, {value}" if previous is not None else str(value)
+    return folded
+
+
+def _describe(method: str, url: str) -> str:
+    """``METHOD host/path`` for an error message: the userinfo is dropped, and the
+    query string and fragment are never included, so no credential in the URL can
+    reach a message."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return method
+    return f"{method} {parts.netloc.rpartition('@')[2]}{parts.path or '/'}"
+
+
+def _bare_opener() -> OpenerDirector:
+    """An opener with exactly the two transport handlers: no ``ProxyHandler`` — the
+    environment's ``http_proxy`` must not route the bearer credential through an
+    operator's hop — and no redirect handler — a 3xx must come back as a ``Response``,
+    never be followed."""
+    opener = OpenerDirector()
+    opener.add_handler(HTTPHandler())
+    if HTTPSHandler is not None:
+        opener.add_handler(HTTPSHandler())
+    return opener
+
+
+def _response(status: int, message: Message, body: Any) -> Response:
+    """Read ``body`` to the end, close it (a socket nobody closes is a file descriptor
+    nobody gets back until the garbage collector runs), and wrap it."""
+    try:
+        payload = body.read()
+    finally:
+        body.close()
+    return Response(status, _headers(message), payload)
+
+
 class UrllibBackend:
-    """The :class:`~assay.transport.http.Backend` for real sockets: one HTTP request per
-    call, every HTTP status back as a :class:`Response`, only a network failure raising
-    :class:`~assay.transport.http.BackendError`. C13's CLI wires it in."""
+    """The :class:`~assay.transport.http.Backend` for real sockets: one HTTP request
+    per call, every HTTP status back as a :class:`Response`, only a network failure
+    raising :class:`~assay.transport.http.BackendError`. C13's CLI wires it in.
+
+    ``opener`` replaces the bare opener — the seam the tests use to script what the
+    network does. It gets no handlers added; whatever handlers it carries are the ones
+    the caller chose.
+    """
 
     def __init__(
         self,
@@ -28,9 +106,19 @@ class UrllibBackend:
         opener: OpenerDirector | None = None,
     ) -> None:
         self._timeout = timeout
-        self._opener = opener
+        self._opener = opener if opener is not None else _bare_opener()
 
     def request(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
     ) -> Response:
-        return Response(status=0, headers={}, body=b"")
+        request = Request(url, data=body, headers=dict(headers), method=method)
+        try:
+            raw = self._opener.open(request, timeout=self._timeout)
+        except HTTPError as error:
+            # An opener with more handlers than ours (say a caller-built one that adds
+            # the standard error processor) reports a non-2xx as this exception; every
+            # HTTP status is still a Response.
+            return _response(error.code, error.headers, error)
+        except (OSError, http.client.HTTPException) as error:
+            raise BackendError(f"{_describe(method, url)} failed: {error}") from error
+        return _response(raw.status, raw.headers, raw)
