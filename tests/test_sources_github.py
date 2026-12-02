@@ -324,3 +324,48 @@ def test_a_null_patch_is_not_a_binary_file() -> None:
     assert files
     assert files[0].is_binary is False
     assert files[0].diff is None
+
+
+def test_a_pull_without_a_merge_commit_sha_key_reads_as_none() -> None:
+    # C4 maps merge_commit_sha None to kind=unknown, so a missing key is data, not an error.
+    def without_sha(payload: Any) -> None:
+        del payload["merge_commit_sha"]
+
+    source, _ = source_for({PULL_7: rewritten("pull_7.json", without_sha)})
+    pull = pull_or_error(source, 7)
+    assert isinstance(pull, PullRequest)
+    assert pull.merge_commit_sha is None
+
+
+def test_a_listing_error_names_the_path_and_not_the_query_string() -> None:
+    def without_merged_at(payload: Any) -> None:
+        del payload[0]["merged_at"]
+
+    source, _ = source_for({FIRST_PAGE: rewritten("pulls_closed_page1.json", without_merged_at)})
+    with pytest.raises(GitHubDataError) as info:
+        list(source.list_merged_pulls(None))
+    message = str(info.value)
+    assert "/repos/acme/payments-core/pulls" in message
+    assert "?" not in message
+    assert "per_page" not in message
+
+
+def test_a_files_error_names_the_path_and_not_the_query_string() -> None:
+    def to_copied(payload: Any) -> None:
+        payload[0]["status"] = "copied"
+
+    source, _ = source_for({FILES_7: rewritten("files_pull_7.json", to_copied)})
+    with pytest.raises(GitHubDataError) as info:
+        source.get_diff(7)
+    message = str(info.value)
+    assert "/repos/acme/payments-core/pulls/7/files" in message
+    assert "?" not in message
+
+
+def test_an_invalid_json_error_names_the_path_and_not_the_query_string() -> None:
+    source, _ = source_for({FILES_7: Response(200, {}, b"not json")})
+    with pytest.raises(GitHubDataError) as info:
+        source.get_diff(7)
+    message = str(info.value)
+    assert "/repos/acme/payments-core/pulls/7/files" in message
+    assert "per_page" not in message
