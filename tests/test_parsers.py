@@ -268,3 +268,37 @@ def test_the_import_skips_are_sorted_and_keep_the_ids_as_reported() -> None:
     second = {"nodeid": "A.py::t", "outcome": "skipped", "call": {"longrepr": IMPORT_SKIP}}
 
     assert parse(skip_report(tests=(first, second))).import_skips == ("A.py::t", "Z.py::t")
+
+
+# --- collection errors: only failed collectors, ids untouched --------------------------------
+
+
+def test_a_skipped_or_errored_collector_that_is_not_failed_is_not_a_collection_error() -> None:
+    parsed = parse(
+        report(
+            ("a.py::t", "passed"),
+            collectors=(
+                ("s.py", "skipped"),
+                ("x.py", "xfailed"),
+                ("e.py", "error"),
+                ("f.py", "failed"),
+            ),
+        )
+    )
+
+    assert parsed.collection_errors == ("f.py",)
+
+
+def test_collection_errors_keep_each_collector_id_exactly_and_in_report_order() -> None:
+    parsed = parse(
+        report(
+            ("a.py::t", "passed"),
+            collectors=(
+                ("Tests/Test_B.py", "failed"),
+                ("tests/a.py", "failed"),
+                (" X.py ", "failed"),
+            ),
+        )
+    )
+
+    assert parsed.collection_errors == ("Tests/Test_B.py", "tests/a.py", " X.py ")
