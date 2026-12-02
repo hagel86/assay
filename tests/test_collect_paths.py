@@ -73,6 +73,8 @@ def test_a_configured_test_paths_list_replaces_the_default() -> None:
         ("src/*.py", "SRC/a.py", False),
         ("*.py", "a.py", True),
         ("*.py", "dir/a.py", False),
+        ("src", "src/a.py", False),
+        ("a/b", "a/bc", False),
     ],
 )
 def test_glob_match(pattern: str, path: str, expected: bool) -> None:
