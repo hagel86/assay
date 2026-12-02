@@ -847,6 +847,27 @@ def test_a_duplicate_names_the_oldest_task_with_that_hash(catalog: FileCatalog) 
     assert outcome.duplicate_of == twin.task_id
 
 
+def test_a_duplicate_behind_a_lost_fast_path_still_decides_and_leaves_no_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A twin that lands between assemble's first lookup and its store: the fast path
+    # sees nothing (stubbed None), so the unique upsert's own twin check must decide.
+    with FileCatalog(tmp_path, clock=Clock()) as catalog:
+        older = assembled(run_assemble(catalog, pull=make_pull(4821)))
+        before = blob_count(tmp_path)
+        monkeypatch.setattr(catalog, "find_by_content_hash", lambda content_hash: None)
+
+        outcome = run_assemble(catalog, pull=make_pull(4822, title="Other", body="Other"))
+
+        after = blob_count(tmp_path)
+
+    assert isinstance(outcome, Decision), outcome
+    assert (outcome.outcome, outcome.code, outcome.stage) == ("duplicate", "duplicate", "dedup")
+    assert outcome.duplicate_of == older.task_id
+    assert catalog.get_record(outcome.task_id) is None
+    assert after == before
+
+
 @pytest.mark.parametrize("changed", ["base", "test", "gold"])
 def test_a_change_in_any_hashed_input_is_not_a_duplicate(
     catalog: FileCatalog, changed: str

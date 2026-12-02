@@ -39,6 +39,7 @@ from assay.catalog.store import (
     CatalogError,
     CatalogSchemaGap,
     CatalogUnwritable,
+    DuplicateContent,
     FileCatalog,
     InvalidTransition,
     LeaseStatus,
@@ -529,6 +530,33 @@ def test_task_ids_for_source_lists_admitted_rejected_and_retired_ids_sorted(
 
         assert catalog.task_ids_for_source("payments-core") == listed
         assert catalog.task_ids_for_source("billing") == (other.task_id,)
+
+
+def test_upsert_unique_refuses_a_hash_another_task_holds_and_stores_nothing(
+    tmp_path: Path,
+) -> None:
+    older = make_record(PULL_7, "payments-core")
+    twin = make_record(PULL_8, "payments-core", content_hash=older.content_hash)
+    clock = FakeClock(COLLECTED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(older)
+
+        with pytest.raises(DuplicateContent) as info:
+            catalog.upsert_unique_record(twin)
+
+        assert info.value.duplicate_of == PULL_7
+        assert str(info.value) == (
+            "cannot upsert a record for github:acme/payments-core:8:"
+            " github:acme/payments-core:7 already holds this content"
+        )
+        assert catalog.get_record(PULL_8) is None
+        assert catalog.get_record(PULL_7) == older
+
+        # The holder itself is not its own twin: its re-upsert is an ordinary one.
+        clock.advance(HOUR)
+        moved = catalog.upsert_unique_record(replace(older, flake_runs=9))
+        assert moved.flake_runs == 9
+        assert catalog.get_record(PULL_7) == replace(older, flake_runs=9, updated_at=clock.now)
 
 
 @pytest.mark.parametrize("upserted_first", ["older", "newer"])
