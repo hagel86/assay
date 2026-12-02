@@ -297,13 +297,13 @@ SWE-bench's validation engine checks out the base commit, installs, applies the 
 | B | base + test patch | Pre-fix outcome; every F2P test must fail here |
 | C | base + test patch + gold patch | Post-fix outcome (oracle) |
 
-- **Test outcomes.** Each log is converted by a repository-specific parser into a test-to-status map. SWE-bench does this for both logs and caches four lists beside each instance: FAIL_TO_FAIL, FAIL_TO_PASS, PASS_TO_FAIL and PASS_TO_PASS [SW-08]. Assay keeps all four in the validation blob and publishes two: `fail_to_pass` (FAILED in B, PASSED in C) and `pass_to_pass` (PASSED in both B and C).
-- **Required transition.** At least one test must go FAILED→PASSED; SWE-bench requires a fail-to-pass test [SW-09].
+- **Test outcomes.** Each log is converted by a repository-specific parser into a test-to-status map. SWE-bench does this for both logs and caches four lists beside each instance: FAIL_TO_FAIL, FAIL_TO_PASS, PASS_TO_FAIL and PASS_TO_PASS [SW-08]. Assay keeps all four in the validation blob and publishes two: `fail_to_pass` (FAILED, NONE or SKIPPED in B, and PASSED in C) and `pass_to_pass` (PASSED in both B and C). NONE here means the test was collected in B but errored (for example, in setup); a test id missing from B is handled by `unstable_test_ids`. The validation blob records each F2P test's B status as `f2p_from` (`failed` | `none` | `skipped`), so stricter subsets can be filtered later. Multi-SWE-bench counts n2p and s2p as fixed [SW-16].
+- **Required transition.** At least one F2P test as defined above [SW-09], subject to the new-symbol rule below.
 - **Automatic rejections**, each recorded with its failing step so that environment and candidate faults can be told apart (the design implication of [SW-07]):
   - an install or runtime error in any step [SW-07];
-  - `ImportError` or `AttributeError` in the pre-fix log [SW-09];
+  - an `ImportError` (including `ModuleNotFoundError`) or `AttributeError` that stops collection of an F2P test in B, or a B skip whose reason is an import failure (`pytest.importorskip`), rejects as `tests_reference_new_symbols` [SW-09]. The same errors raised while the test body runs are ordinary failures and count toward F2P. A runtime reference to a symbol first added by the gold patch is caught by the static new-symbol check (the next bullet), not by matching on the error type;
   - a test that calls a function or class first introduced in the gold patch [SW-09];
-  - any PASSED→FAILED transition, no FAILED→PASSED transition, or an abnormal transition such as PASSED→NONE or SKIPPED→FAILED; Multi-SWE-bench discards all three kinds [SW-16].
+  - any PASSED→FAILED transition, no FAILED→PASSED transition, or an abnormal transition: PASSED→NONE, PASSED→SKIPPED, NONE→FAILED or SKIPPED→FAILED; Multi-SWE-bench discards all three kinds [SW-16].
 - **Pitfalls.** Multi-SWE-bench documents seven [SW-17]; Assay's handling of each:
 
 | Pitfall | Handling |
@@ -312,7 +312,7 @@ SWE-bench's validation engine checks out the base commit, installs, applies the 
 | Pre-fix build failure when the test patch references undefined new symbols | Reject, per [SW-09] |
 | Binary artifacts blocking `git apply` | Clean build artifacts before applying; binary files per section 7 |
 | Thread-concurrency nondeterminism | Default `test_parallelism: 1`; a repository that cannot serialize is flagged |
-| Test-name casing mismatches | The parser trims and case-folds each id (`str.casefold`) and keeps every `::` segment, class names included |
+| Test-name casing mismatches | Ids are stored exactly as the parser reports them. Comparison across runs uses a key of `casefold(strip(id))`. When B and C spell the same key differently, the stored id is C's spelling. Two distinct ids in one run that fold to the same key reject the candidate as `unstable_test_ids` (detail `case_collision`). |
 | Unstable auto-generated test names | Reject as `unstable_test_ids`; Multi-SWE-bench excludes such instances [SW-17] |
 | Interleaved log output | Require a machine-readable reporter (`log_parser`); else reject `unparseable_log` |
 
@@ -321,12 +321,13 @@ SWE-bench's validation engine checks out the base commit, installs, applies the 
 
 #### Parser and validation contract
 
-`assay.parsers.pytest_json.parse(log)` reads the runner's log and returns `ParsedLog(statuses, collection_errors)`.
+`assay.parsers.pytest_json.parse(log)` reads the runner's log and returns `ParsedLog(statuses, collection_errors, import_skips)`.
 
-- **Where the report is.** Every line that starts with `{` is tried as the start of a JSON document, and the last one that decodes to an object with a list `tests` is the report. It may be the whole log, a trailing one-liner or an indented document after other text. Nothing outside it is read: a `PASSED x::y` line in the log gives no status.
-- **Statuses.** `passed`, `failed` and `skipped` map to PASSED, FAILED and SKIPPED. `error` and every other outcome (`xfailed`, `xpassed`, anything unknown) map to NONE. Ids are keyed in their comparison form, `nodeid.strip().casefold()`. Ids that fold together keep their status when the statuses agree and fall to NONE when they differ.
+- **Where the report is.** Every line that starts with `{` is tried as the start of a JSON document, and the last one that decodes to an object with a list `tests` is the report. It may be the whole log, a trailing one-liner or an indented document after other text. The report must start at the beginning of its own line: one printed after other text on the same line (a progress dot, say) is not found, so the runner that wraps pytest must emit it on its own line. Nothing outside it is read: a `PASSED x::y` line in the log gives no status.
+- **Statuses.** `passed`, `failed` and `skipped` map to PASSED, FAILED and SKIPPED. `error` and every other outcome (`xfailed`, `xpassed`, anything unknown) map to NONE. Ids are kept exactly as reported, in the report's order of first appearance; an id that is empty or only whitespace is unparseable. `assay.parsers.pytest_json.normalize_test_id` gives the comparison key, `id.strip().casefold()`, which only `validate` uses.
 - **Collection errors.** The `nodeid` of every `collectors` entry with outcome `failed`, untouched and in order.
-- **Unparseable.** No report in the log, a `tests` entry without a string `nodeid` and `outcome`, or a report with no tests and no failed collector raises `UnparseableLog`.
+- **Import skips.** `import_skips` holds the sorted raw ids of the collectors and tests whose skip reason is a failed import (`pytest.importorskip` reports `Skipped: could not import 'x': …`). A report holding nothing but an import-skipped collector is a report, not an empty one.
+- **Unparseable.** No report in the log, a `tests` entry without a string `nodeid` and `outcome`, or a report with no tests, no failed collector and no import skip raises `UnparseableLog`.
 
 `assay.collect.validation.validate(runner, image_digest=, trees=, test_cmd=, timeout=, flake_runs=, flake_policy=)` runs A once on `trees.base`, then B `flake_runs` times on `trees.with_tests`, then C `flake_runs` times on `trees.with_fix` (7 calls at 3, 11 at 5) and returns `Validated` or `Rejected(code, step, detail)`. The `TestRunner` protocol is `run(image_digest, tree, test_cmd, timeout) -> (exit_code, log)`; `assay.testing.FakeTestRunner` replays a script and records its calls. Only `flake_policy: instance` is built (anything else raises `ValueError` before any run; `test` is E7), and `flake_runs` must be at least 1.
 
@@ -334,17 +335,20 @@ SWE-bench's validation engine checks out the base commit, installs, applies the 
   1. the runner raises `RunnerTimeout`: `timeout`;
   2. the runner raises `RunnerInstallError`, or the exit code is 125 (whatever the log holds): `env_install`;
   3. B and C only: the log cannot be parsed: `unparseable_log`;
-  4. B only: a collection error: `tests_reference_new_symbols`, naming the collectors (a module that cannot be imported before the fix).
+  4. B only: a collection error: `tests_reference_new_symbols`, detail `collection failed for:` and the sorted collectors (a module that cannot be imported before the fix);
+  5. B only: an import skip: `tests_reference_new_symbols`, detail `skipped by a failed import:` and the sorted ids;
+  6. C only: a collection error: `unstable_test_ids`, detail `collection failed for:` and the sorted collectors, even when the id sets would match.
 
-  The step is `A`, `B` or `C`. A is a smoke run: its log is never parsed, so a baseline with no tests does not reject. A collection error in C is not special-cased; its tests are missing from C, so the id sets differ.
+  The step is `A`, `B` or `C`. A is a smoke run: its log is never parsed, so a baseline with no tests does not reject. Only 125 means an environment failure; any other exit code (1 to 4, 124, 126, 137, ...) is read from the log.
 - **After the last run**, in this precedence, with step `compare` and the offending ids in `detail`:
-  1. `unstable_test_ids`: the id sets of the 2N parsed runs are not all equal;
-  2. `flaky`: a test whose status varies across the B repeats or across the C repeats and is PASSED in some C repeat (it could be F2P or P2P). A varying test that is never PASSED in C (FAIL to FAIL, say) does not reject; it is listed in `varying` and in none of the four lists;
-  3. `regression`: a test PASSED in B and FAILED in C;
-  4. `abnormal_transition`: any pair other than the four lists below and SKIPPED to SKIPPED or NONE to NONE, for example PASSED to NONE, SKIPPED to FAILED, NONE to PASSED. The detail shows each as `id PASSED->NONE`;
-  5. `no_fail_to_pass`: no test is FAILED in B and PASSED in C.
-- **Lists.** `fail_to_pass` (FAILED, PASSED), `pass_to_pass` (PASSED, PASSED), `fail_to_fail` (FAILED, FAILED) and `pass_to_fail`, each sorted by id. `pass_to_fail` is always empty on a `Validated` result because such a test rejects as `regression`.
-- **Gates.** A `Validated` result carries `g1_oracle`, `g2_pre_fix_failure` and `g3_flakiness`, all `True`: the result exists only when C passes every F2P and P2P test in every repeat, every F2P test fails in B, and no test is flaky. The do-nothing run of G2 is not part of this step. The result also carries `flake_runs` and `flake_policy` for the record.
+  1. `unstable_test_ids`: two distinct ids in one run fold to the same key (detail `case_collision`), or the key sets of the 2N parsed runs are not all equal (the detail is the ids that are not in every run, not all of them);
+  2. `flaky`: a test whose status varies across the B repeats or across the C repeats and is PASSED in some C repeat (it could be F2P or P2P);
+  3. `regression`: a test PASSED in B and not stable-PASSED in C: either PASSED to FAILED, or a test that varies and PASSED in some B repeat but in no C repeat, however its statuses vary. Only a test that never passes in B or C may vary without rejecting: it is listed, sorted, in `varying` and in none of the four lists;
+  4. `abnormal_transition`: exactly PASSED to NONE, PASSED to SKIPPED, NONE to FAILED and SKIPPED to FAILED. The detail shows each as `id PASSED->NONE`. Every other pair that is not in a list (SKIPPED to SKIPPED, NONE to NONE, FAILED to NONE, FAILED to SKIPPED, NONE to SKIPPED, SKIPPED to NONE) is in no list and is not an error;
+  5. `no_fail_to_pass`: no test is FAILED, NONE or SKIPPED in B and PASSED in C.
+- **Lists.** `fail_to_pass` (FAILED, NONE or SKIPPED in B, PASSED in C; `f2p_from` maps each to `failed`, `none` or `skipped`), `pass_to_pass` (PASSED, PASSED), `fail_to_fail` (FAILED, FAILED) and `pass_to_fail`, each sorted by id, spelled as in the first C run (never folded). `pass_to_fail` is always empty on a `Validated` result because such a test rejects as `regression`.
+- **Gates.** A `Validated` result carries `g1_oracle`, `g2_pre_fix_failure` and `g3_flakiness`, all `True`: the result exists only when C passes every F2P and P2P test in every repeat, every F2P test does not pass in B, and no test is flaky. Run B is G2's do-nothing run: the base commit with only the test patch applied, no fix. No separate empty-patch run exists. The result also carries `flake_runs` and `flake_policy` for the record.
+- **Detail length.** `Rejected.detail` is at most `DETAIL_LIMIT` (1000) characters; a longer one is cut to 997 and ends with `...`.
 
 ### 5.6 Flake rejection
 

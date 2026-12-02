@@ -61,13 +61,14 @@ def test_an_outcome_the_parser_does_not_know_is_none() -> None:
     assert dict(parsed.statuses) == {"a.py::t": N}
 
 
-def test_ids_are_case_folded_and_trimmed() -> None:
+def test_ids_are_stored_as_reported_and_the_comparison_key_folds_case_and_trims() -> None:
     parsed = parse(report(("  Tests/Test_X.py::test_y \n", "passed")))
 
-    assert dict(parsed.statuses) == {"tests/test_x.py::test_y": P}
+    assert dict(parsed.statuses) == {"  Tests/Test_X.py::test_y \n": P}
     assert normalize_test_id("Tests/Test_X.py::test_y") == normalize_test_id(
         "tests/test_x.py::test_y"
     )
+    assert normalize_test_id("  Tests/Test_X.py::test_y \n") == "tests/test_x.py::test_y"
 
 
 def test_a_class_segment_is_not_dropped_from_an_id() -> None:
@@ -81,9 +82,15 @@ def test_a_non_ascii_id_is_case_folded_the_unicode_way() -> None:
     assert normalize_test_id("tests/test_stra\u00dfe.py::T") == "tests/test_strasse.py::t"
 
 
-def test_two_ids_that_fold_together_keep_a_shared_status_and_lose_a_disputed_one() -> None:
-    same = parse(report(("A.py::t", "passed"), ("a.py::T", "passed")))
-    disputed = parse(report(("A.py::t", "passed"), ("a.py::T", "failed")))
+def test_ids_that_fold_together_are_kept_apart_each_with_its_own_status() -> None:
+    parsed = parse(report(("A.py::t", "passed"), ("a.py::T", "failed")))
+
+    assert dict(parsed.statuses) == {"A.py::t": P, "a.py::T": F}
+
+
+def test_the_same_id_twice_keeps_an_agreed_status_and_loses_a_disputed_one() -> None:
+    same = parse(report(("a.py::t", "passed"), ("a.py::t", "passed")))
+    disputed = parse(report(("a.py::t", "passed"), ("a.py::t", "failed")))
 
     assert dict(same.statuses) == {"a.py::t": P}
     assert dict(disputed.statuses) == {"a.py::t": N}
@@ -125,6 +132,11 @@ def test_a_log_with_only_a_passed_line_is_unparseable() -> None:
 )
 def test_an_empty_report_or_a_log_without_one_is_unparseable(log: str) -> None:
     raised(lambda: parse(log), UnparseableLog)
+
+
+@pytest.mark.parametrize("nodeid", ["", " ", "\t\n"])
+def test_a_test_entry_with_a_blank_id_makes_the_log_unparseable(nodeid: str) -> None:
+    raised(lambda: parse(report((nodeid, "passed"))), UnparseableLog)
 
 
 @pytest.mark.parametrize(
@@ -172,3 +184,141 @@ def test_only_a_failed_collector_is_a_collection_error() -> None:
     )
 
     assert parsed.collection_errors == ("b.py",)
+
+
+# --- skips caused by a failed import (pytest.importorskip) ---------------------------------
+
+IMPORT_SKIP = "Skipped: could not import 'brand_new_module': No module named 'brand_new_module'"
+
+
+def skip_report(
+    tests: tuple[dict[str, object], ...] = (), collectors: tuple[dict[str, object], ...] = ()
+) -> str:
+    return json.dumps({"tests": list(tests), "collectors": list(collectors)})
+
+
+def test_the_recorded_import_skips_name_the_skipped_module_and_the_skipped_test() -> None:
+    parsed = parse((LOGS / "pytest_import_skips.log").read_text())
+
+    assert parsed.import_skips == (
+        "tests/test_body.py::test_body_importorskip",
+        "tests/test_mod_skip.py",
+    )
+    assert parsed.collection_errors == ()
+    assert dict(parsed.statuses) == {
+        "tests/test_body.py::test_plain_skip": S,
+        "tests/test_body.py::test_body_importorskip": S,
+        "tests/test_body.py::test_fine": P,
+    }
+
+
+def test_import_errors_raised_while_a_test_runs_are_plain_failures_not_import_skips() -> None:
+    parsed = parse((LOGS / "pytest_runtime_import_error.log").read_text())
+
+    assert dict(parsed.statuses) == {
+        "tests/test_runtime.py::test_body_import_error": F,
+        "tests/test_runtime.py::test_body_attribute_error": F,
+        "tests/test_runtime.py::test_fine": P,
+    }
+    assert parsed.import_skips == ()
+    assert parsed.collection_errors == ()
+
+
+def test_a_skipped_collector_is_an_import_skip_only_when_its_reason_is_an_import_failure() -> None:
+    parsed = parse(
+        skip_report(
+            tests=({"nodeid": "a.py::t", "outcome": "passed"},),
+            collectors=(
+                {
+                    "nodeid": "b.py",
+                    "outcome": "skipped",
+                    "longrepr": f"('b.py', 3, \"{IMPORT_SKIP}\")",
+                },
+                {
+                    "nodeid": "c.py",
+                    "outcome": "skipped",
+                    "longrepr": "('c.py', 3, 'Skipped: no GPU')",
+                },
+                {"nodeid": "d.py", "outcome": "skipped"},
+                {"nodeid": "e.py", "outcome": "passed", "longrepr": IMPORT_SKIP},
+            ),
+        )
+    )
+
+    assert parsed.import_skips == ("b.py",)
+    assert parsed.collection_errors == ()
+
+
+@pytest.mark.parametrize("phase", ["setup", "call"])
+def test_a_skipped_test_is_an_import_skip_when_its_setup_or_call_reason_is_an_import_failure(
+    phase: str,
+) -> None:
+    skipped = {"nodeid": "a.py::t", "outcome": "skipped", phase: {"longrepr": IMPORT_SKIP}}
+    other = {"nodeid": "a.py::u", "outcome": "skipped", phase: {"longrepr": "Skipped: no GPU"}}
+    bare = {"nodeid": "a.py::v", "outcome": "skipped"}
+    passed = {"nodeid": "a.py::w", "outcome": "passed", phase: {"longrepr": IMPORT_SKIP}}
+
+    parsed = parse(skip_report(tests=(skipped, other, bare, passed)))
+
+    assert parsed.import_skips == ("a.py::t",)
+
+
+def test_the_import_skips_are_sorted_and_keep_the_ids_as_reported() -> None:
+    first = {"nodeid": "Z.py::t", "outcome": "skipped", "call": {"longrepr": IMPORT_SKIP}}
+    second = {"nodeid": "A.py::t", "outcome": "skipped", "call": {"longrepr": IMPORT_SKIP}}
+
+    assert parse(skip_report(tests=(first, second))).import_skips == ("A.py::t", "Z.py::t")
+
+
+# --- collection errors: only failed collectors, ids untouched --------------------------------
+
+
+def test_a_skipped_or_errored_collector_that_is_not_failed_is_not_a_collection_error() -> None:
+    parsed = parse(
+        report(
+            ("a.py::t", "passed"),
+            collectors=(
+                ("s.py", "skipped"),
+                ("x.py", "xfailed"),
+                ("e.py", "error"),
+                ("f.py", "failed"),
+            ),
+        )
+    )
+
+    assert parsed.collection_errors == ("f.py",)
+
+
+def test_collection_errors_keep_each_collector_id_exactly_and_in_report_order() -> None:
+    parsed = parse(
+        report(
+            ("a.py::t", "passed"),
+            collectors=(
+                ("Tests/Test_B.py", "failed"),
+                ("tests/a.py", "failed"),
+                (" X.py ", "failed"),
+            ),
+        )
+    )
+
+    assert parsed.collection_errors == ("Tests/Test_B.py", "tests/a.py", " X.py ")
+
+
+def test_a_report_whose_only_content_is_an_import_skipped_module_is_not_empty() -> None:
+    skipped_module = {
+        "nodeid": "tests/test_mod_skip.py",
+        "outcome": "skipped",
+        "longrepr": f"('x.py', 3, \"{IMPORT_SKIP}\")",
+    }
+
+    parsed = parse(skip_report(collectors=(skipped_module,)))
+
+    assert dict(parsed.statuses) == {}
+    assert parsed.import_skips == ("tests/test_mod_skip.py",)
+    assert parsed.collection_errors == ()
+
+
+def test_a_report_with_only_an_ordinary_skipped_collector_is_still_empty() -> None:
+    plain = {"nodeid": "x.py", "outcome": "skipped", "longrepr": "Skipped: no GPU"}
+
+    raised(lambda: parse(skip_report(collectors=(plain,))), UnparseableLog)
