@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import GitRepo
@@ -195,6 +196,25 @@ class SnapshotRunner(FakeTestRunner):
         if self.before_call is not None:
             self.before_call(len(self.calls) + 1)
         return super().run(image_digest, tree, test_cmd, timeout)
+
+
+class CountingCatalog(FileCatalog):
+    """A catalog that counts its watermark writes, delegating everything else."""
+
+    def __init__(self, inner: FileCatalog) -> None:
+        self._inner = inner
+        self.writes = 0
+
+    def set_watermark(
+        self, source_id: str, watermark: Watermark, *, collector_version: str, config_hash: str
+    ) -> None:
+        self.writes += 1
+        self._inner.set_watermark(
+            source_id, watermark, collector_version=collector_version, config_hash=config_hash
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 @pytest.fixture
@@ -511,6 +531,57 @@ def test_a_watermark_with_the_same_time_but_a_lower_number_is_not_written_back(
     run_once(history, catalog, FakeTestRunner([]), tmp_path)
 
     assert catalog.get_watermark(SOURCE_ID) == ahead
+
+
+def test_a_second_run_over_a_known_pull_writes_no_watermark(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The pull's mark equals the stored one, so the stored row is not written back.
+    history.land(1)
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+    counting = CountingCatalog(catalog)
+
+    result = run_once(history, catalog, counting, tmp_path, holder="run-2")
+
+    assert result.known == (1,)
+    assert counting.writes == 0
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+
+
+def test_the_watermark_takes_the_pull_that_merged_last_not_the_higher_number(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The listing walks merge order: pull 2 merged an hour before pull 1.
+    history.land(1, {"src/a.py": "A = 1\n"}, merged_at=T0 + 3 * HOUR)
+    history.land(2, {"src/b.py": "B = 2\n"}, merged_at=T0 + 1 * HOUR)
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert result.decisions == (
+        ("github:acme/payments-core:2", "no_test_change"),
+        ("github:acme/payments-core:1", "no_test_change"),
+    )
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(T0 + 3 * HOUR, 1)
+    assert result.watermark == Watermark(T0 + 3 * HOUR, 1)
+
+
+def test_a_known_pull_ahead_of_a_rewound_watermark_moves_the_watermark_forward(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+    rewound = Watermark(T0, 0)
+    catalog.set_watermark(
+        SOURCE_ID, rewound, collector_version="0.0.1", config_hash=config_hash(make_effective())
+    )
+    mark = len(history.calls("get_diff"))
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, holder="run-2")
+
+    assert result.known == (1,)
+    assert history.calls("get_diff")[mark:] == []
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+    assert result.watermark == Watermark(history.landed[1].pull.merged_at, 1)
 
 
 # --- the lease ---------------------------------------------------------------------------------
