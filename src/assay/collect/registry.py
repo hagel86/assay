@@ -57,7 +57,12 @@ def _github(request: ProviderRequest) -> SourceProvider:
         rate_limit=request.rate_limit,
         sleep=request.sleep,
     )
-    return GitHubSource(request.source.repo, client, host=request.source.host)
+    return GitHubSource(
+        request.source.repo,
+        client,
+        host=request.source.host,
+        api_base=request.source.api_base_url or "",
+    )
 
 
 def _none_tracker(tracker: IssueTrackerConfig, request: ProviderRequest) -> TicketLinker | None:
