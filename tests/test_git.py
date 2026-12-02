@@ -375,6 +375,15 @@ def test_clone_treats_a_url_that_starts_with_a_dash_as_a_repository(
         "git@example.com:o/r?access_token=token",
         "https://example.com?access_token=token",
         "TOK@example.com:o/x://y",
+        "https://git@example.com/r.git",
+        "http://git@example.com/r.git",
+        "file://git@example.com/r.git",
+        "git://git@example.com/r.git",
+        "https://example.com/r.git#token",
+        "ssh://git@example.com/r.git#token",
+        "git@example.com:o/r#token",
+        "relative/r.git#token",
+        "https://example.com/r.git?#token",
     ],
 )
 def test_clone_refuses_a_url_with_credentials_or_a_query_before_running_git(
