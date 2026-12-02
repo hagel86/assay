@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from conftest import GitRepo
@@ -263,7 +263,7 @@ def run_once(
         effective or make_effective(),
         history.source,
         catalog,
-        runner,
+        runner,  # type: ignore[arg-type]  # pytest's __test__ attribute, set per instance
         image_digest=IMAGE,
         workdir=workdir,
         holder=holder,
@@ -500,7 +500,11 @@ def test_a_crash_in_the_runner_leaves_no_row_for_the_pull_and_the_next_run_redoe
 ) -> None:
     for number in (1, 2):
         history.land(number)
-    crash = [*good(1), (0, ""), RuntimeError("the machine went away")]
+    crash: list[tuple[int, str] | Exception] = [
+        *good(1),
+        (0, ""),
+        RuntimeError("the machine went away"),
+    ]
 
     with pytest.raises(RuntimeError, match="went away"):
         run_once(history, catalog, FakeTestRunner(crash), tmp_path)
@@ -571,7 +575,7 @@ def test_the_watermark_never_moves_back(
 ) -> None:
     for number in (1, 2, 3):
         history.land(number, {"src/only.py": f"X = {number}\n"})
-    ahead = Watermark(history.landed[3].pull.merged_at + HOUR, 99)
+    ahead = Watermark(cast("datetime", history.landed[3].pull.merged_at) + HOUR, 99)
     catalog.set_watermark(
         SOURCE_ID, ahead, collector_version="0.0.1", config_hash=config_hash(make_effective())
     )

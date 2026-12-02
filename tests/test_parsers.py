@@ -253,10 +253,22 @@ def test_a_skipped_collector_is_an_import_skip_only_when_its_reason_is_an_import
 def test_a_skipped_test_is_an_import_skip_when_its_setup_or_call_reason_is_an_import_failure(
     phase: str,
 ) -> None:
-    skipped = {"nodeid": "a.py::t", "outcome": "skipped", phase: {"longrepr": IMPORT_SKIP}}
-    other = {"nodeid": "a.py::u", "outcome": "skipped", phase: {"longrepr": "Skipped: no GPU"}}
-    bare = {"nodeid": "a.py::v", "outcome": "skipped"}
-    passed = {"nodeid": "a.py::w", "outcome": "passed", phase: {"longrepr": IMPORT_SKIP}}
+    skipped: dict[str, object] = {
+        "nodeid": "a.py::t",
+        "outcome": "skipped",
+        phase: {"longrepr": IMPORT_SKIP},
+    }
+    other: dict[str, object] = {
+        "nodeid": "a.py::u",
+        "outcome": "skipped",
+        phase: {"longrepr": "Skipped: no GPU"},
+    }
+    bare: dict[str, object] = {"nodeid": "a.py::v", "outcome": "skipped"}
+    passed: dict[str, object] = {
+        "nodeid": "a.py::w",
+        "outcome": "passed",
+        phase: {"longrepr": IMPORT_SKIP},
+    }
 
     parsed = parse(skip_report(tests=(skipped, other, bare, passed)))
 
@@ -264,8 +276,16 @@ def test_a_skipped_test_is_an_import_skip_when_its_setup_or_call_reason_is_an_im
 
 
 def test_the_import_skips_are_sorted_and_keep_the_ids_as_reported() -> None:
-    first = {"nodeid": "Z.py::t", "outcome": "skipped", "call": {"longrepr": IMPORT_SKIP}}
-    second = {"nodeid": "A.py::t", "outcome": "skipped", "call": {"longrepr": IMPORT_SKIP}}
+    first: dict[str, object] = {
+        "nodeid": "Z.py::t",
+        "outcome": "skipped",
+        "call": {"longrepr": IMPORT_SKIP},
+    }
+    second: dict[str, object] = {
+        "nodeid": "A.py::t",
+        "outcome": "skipped",
+        "call": {"longrepr": IMPORT_SKIP},
+    }
 
     assert parse(skip_report(tests=(first, second))).import_skips == ("A.py::t", "Z.py::t")
 
@@ -305,7 +325,7 @@ def test_collection_errors_keep_each_collector_id_exactly_and_in_report_order() 
 
 
 def test_a_report_whose_only_content_is_an_import_skipped_module_is_not_empty() -> None:
-    skipped_module = {
+    skipped_module: dict[str, object] = {
         "nodeid": "tests/test_mod_skip.py",
         "outcome": "skipped",
         "longrepr": f"('x.py', 3, \"{IMPORT_SKIP}\")",
@@ -319,7 +339,11 @@ def test_a_report_whose_only_content_is_an_import_skipped_module_is_not_empty() 
 
 
 def test_a_report_with_only_an_ordinary_skipped_collector_is_still_empty() -> None:
-    plain = {"nodeid": "x.py", "outcome": "skipped", "longrepr": "Skipped: no GPU"}
+    plain: dict[str, object] = {
+        "nodeid": "x.py",
+        "outcome": "skipped",
+        "longrepr": "Skipped: no GPU",
+    }
 
     raised(lambda: parse(skip_report(collectors=(plain,))), UnparseableLog)
 

@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from itertools import islice
+from typing import Any, cast
 
 import pytest
 
@@ -126,7 +127,7 @@ def test_pull_request_accepts_an_unmerged_pull() -> None:
     ],
 )
 def test_pull_request_rejects_an_inconsistent_or_naive_field(
-    overrides: dict[str, object], offending: str
+    overrides: dict[str, Any], offending: str
 ) -> None:
     with pytest.raises(ValueError, match=offending):
         make_pull(**overrides)
@@ -219,7 +220,7 @@ def test_patch_file_rejects_a_diff_on_a_binary_file() -> None:
 @pytest.mark.parametrize("field", ["author_at", "committed_at"])
 def test_commit_rejects_a_naive_datetime(field: str) -> None:
     with pytest.raises(ValueError, match=rf"^Commit\.{field} "):
-        make_commit(**{field: NAIVE})
+        make_commit(**cast("dict[str, Any]", {field: NAIVE}))
 
 
 @pytest.mark.parametrize("kind", ["merge", "squash", "rebase", "unknown"])
@@ -259,22 +260,22 @@ class _WithoutListing(SourceProvider):
 
     name = "without_listing"
 
-    def get_pull(self, number: int) -> PullRequest: ...
+    def get_pull(self, number: int) -> PullRequest: ...  # type: ignore[empty-body]
 
-    def get_diff(self, number: int) -> list[PatchFile]: ...
+    def get_diff(self, number: int) -> list[PatchFile]: ...  # type: ignore[empty-body]
 
-    def get_commits(self, number: int) -> list[Commit]: ...
+    def get_commits(self, number: int) -> list[Commit]: ...  # type: ignore[empty-body]
 
-    def get_file(self, path: str, ref: str) -> bytes: ...
+    def get_file(self, path: str, ref: str) -> bytes: ...  # type: ignore[empty-body]
 
-    def clone_url(self) -> str: ...
+    def clone_url(self) -> str: ...  # type: ignore[empty-body]
 
-    def resolve_merge_base(self, pull: PullRequest) -> MergeBase: ...
+    def resolve_merge_base(self, pull: PullRequest) -> MergeBase: ...  # type: ignore[empty-body]
 
 
 def test_a_provider_without_list_merged_pulls_cannot_be_instantiated() -> None:
     with pytest.raises(TypeError):
-        _WithoutListing()
+        _WithoutListing()  # type: ignore[abstract]
 
 
 PROVIDER_METHODS = (

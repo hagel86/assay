@@ -10,7 +10,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from conftest import GitRepo
@@ -412,7 +412,7 @@ def test_clone_refuses_a_url_with_credentials_or_a_query_before_running_git(
 
 
 @pytest.fixture
-def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Path]:
+def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Path]:
     """Put a ``git`` first on PATH that runs the given shell body. It appends its arguments
     to the returned log file, one line per call."""
 
@@ -444,7 +444,7 @@ def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str],
     ],
 )
 def test_clone_lets_the_bare_git_user_and_credential_free_urls_through(
-    tmp_path: Path, fake_git: Callable[[str], Path], url: str
+    tmp_path: Path, fake_git: Callable[..., Path], url: str
 ) -> None:
     log = fake_git()
 
@@ -481,7 +481,7 @@ def test_no_git_argv_carries_a_url_with_userinfo_and_each_call_is_isolated_and_q
     git_repo: GitRepo,
     tmp_path: Path,
     git_calls: list[tuple[list[str], dict[str, Any]]],
-    fake_git: Callable[[str], Path],
+    fake_git: Callable[..., Path],
 ) -> None:
     base, _ = base_and_later(git_repo)
     mark = len(git_calls)
@@ -672,7 +672,7 @@ def test_tree_mismatch_still_names_a_file_changed_beside_a_submodule(
 def test_a_git_command_that_runs_too_long_is_a_git_error_and_is_cut_off(
     git_repo: GitRepo,
     tmp_path: Path,
-    fake_git: Callable[[str], Path],
+    fake_git: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake_git("exec sleep 5")
@@ -689,7 +689,7 @@ def test_a_git_command_that_runs_too_long_is_a_git_error_and_is_cut_off(
 
 
 def test_apply_check_that_runs_too_long_is_a_git_error_not_a_false(
-    git_repo: GitRepo, fake_git: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+    git_repo: GitRepo, fake_git: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_git("exec sleep 5")
     monkeypatch.setattr(git, "_TIMEOUT_SECONDS", 0.3)
@@ -759,7 +759,7 @@ def start_before_the_clock_runs(monkeypatch: pytest.MonkeyPatch, pid_file: Path)
 def test_a_timeout_also_kills_the_children_git_started(
     git_repo: GitRepo,
     tmp_path: Path,
-    fake_git: Callable[[str], Path],
+    fake_git: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pid_file = tmp_path / "child.pid"
@@ -785,7 +785,7 @@ def test_a_timeout_also_kills_the_children_git_started(
 def test_an_interrupt_while_git_runs_kills_git_and_is_not_swallowed(
     git_repo: GitRepo,
     tmp_path: Path,
-    fake_git: Callable[[str], Path],
+    fake_git: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pid_file = tmp_path / "git.pid"
@@ -815,7 +815,7 @@ def test_an_interrupt_while_git_runs_kills_git_and_is_not_swallowed(
 def test_an_interrupt_while_git_runs_also_kills_the_children_git_started(
     git_repo: GitRepo,
     tmp_path: Path,
-    fake_git: Callable[[str], Path],
+    fake_git: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pid_file = tmp_path / "child.pid"
@@ -845,7 +845,7 @@ def test_an_interrupt_while_git_runs_also_kills_the_children_git_started(
 def test_the_wait_after_an_interrupt_is_bounded_when_a_process_escaped_the_group(
     git_repo: GitRepo,
     tmp_path: Path,
-    fake_git: Callable[[str], Path],
+    fake_git: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pid_file = tmp_path / "escaped.pid"
@@ -878,7 +878,7 @@ def test_the_wait_after_an_interrupt_is_bounded_when_a_process_escaped_the_group
 def test_the_wait_after_a_timeout_kill_is_bounded_when_a_process_escaped_the_group(
     git_repo: GitRepo,
     tmp_path: Path,
-    fake_git: Callable[[str], Path],
+    fake_git: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pid_file = tmp_path / "escaped.pid"
@@ -895,7 +895,7 @@ def test_the_wait_after_a_timeout_kill_is_bounded_when_a_process_escaped_the_gro
         escaped = read_pid(pid_file)
 
         assert elapsed < 4, f"the call waited {elapsed:.0f}s for an escaped process"
-        assert error.returncode == 124
+        assert cast("GitError", error).returncode == 124
     finally:
         if escaped and not process_is_gone(escaped, wait=0):
             kill_quietly(escaped)
@@ -905,7 +905,7 @@ def test_the_wait_after_a_timeout_kill_is_bounded_when_a_process_escaped_the_gro
     "url", ["git+ssh://git@example.com/o/r.git", "git+ssh://git@example.com:2222/o/r.git"]
 )
 def test_clone_lets_the_bare_git_user_through_over_git_plus_ssh(
-    tmp_path: Path, fake_git: Callable[[str], Path], url: str
+    tmp_path: Path, fake_git: Callable[..., Path], url: str
 ) -> None:
     log = fake_git()
     refused = None
@@ -942,7 +942,7 @@ def test_every_git_call_carries_a_positive_timeout(
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_git_output_that_is_not_utf8_is_a_git_error(
-    git_repo: GitRepo, fake_git: Callable[[str], Path], stream: str, exit_code: int
+    git_repo: GitRepo, fake_git: Callable[..., Path], stream: str, exit_code: int
 ) -> None:
     redirect = ">&2" if stream == "stderr" else ""
     fake_git(f"printf '\\377\\376' {redirect}\nexit {exit_code}")
@@ -955,7 +955,7 @@ def test_git_output_that_is_not_utf8_is_a_git_error(
 
 
 def test_apply_check_whose_message_is_not_utf8_is_a_git_error(
-    git_repo: GitRepo, fake_git: Callable[[str], Path]
+    git_repo: GitRepo, fake_git: Callable[..., Path]
 ) -> None:
     fake_git("printf '\\377\\376' >&2\nexit 1")
 
@@ -1276,7 +1276,7 @@ def test_a_helper_url_that_also_carries_credentials_is_refused_for_the_helper(
 def test_every_git_call_allows_only_the_transports_assay_uses(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fake_git: Callable[[str], Path],
+    fake_git: Callable[..., Path],
     git_calls: list[tuple[list[str], dict[str, Any]]],
     inherited: str | None,
 ) -> None:
@@ -1296,7 +1296,7 @@ def test_every_git_call_allows_only_the_transports_assay_uses(
 
 @pytest.mark.parametrize("url", ["https://example.com/o/r.git", "git@example.com:o/r.git", "a:b"])
 def test_a_url_with_a_single_colon_is_not_a_remote_helper(
-    tmp_path: Path, fake_git: Callable[[str], Path], url: str
+    tmp_path: Path, fake_git: Callable[..., Path], url: str
 ) -> None:
     log = fake_git()
 

@@ -344,12 +344,12 @@ def test_parser_rejects_a_non_object_document() -> None:
 
 def test_parser_rejects_a_non_dataclass_class() -> None:
     with pytest.raises(TypeError):
-        from_json_dict(UUID, {"run_id": "x"})  # type: ignore[arg-type]
+        from_json_dict(UUID, {"run_id": "x"})
 
 
 def test_encoder_rejects_a_non_dataclass_value() -> None:
     with pytest.raises(TypeError):
-        to_json_dict({"task_id": "t"})  # type: ignore[arg-type]
+        to_json_dict({"task_id": "t"})
 
 
 def test_encoder_output_is_a_plain_dict_of_json_values(task_spec: TaskSpec) -> None:

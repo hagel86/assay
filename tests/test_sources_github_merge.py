@@ -40,7 +40,7 @@ class FakeGitHub:
 
     def __init__(self) -> None:
         self.commits: dict[str, tuple[tuple[str, ...], str]] = {}
-        self.compare: dict[str, str] = {}
+        self.compare: dict[str, str | None] = {}
         self.pull_commits: dict[int, list[str]] = {}
         self.calls: list[str] = []
         self.sent: list[dict[str, str]] = []

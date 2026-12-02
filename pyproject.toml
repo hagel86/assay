@@ -40,7 +40,9 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["src"]
+# The tests are type-checked too: a scripted fake that no longer matches the seam it
+# stands in for must fail CI, not hide behind a src-only gate.
+files = ["src", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

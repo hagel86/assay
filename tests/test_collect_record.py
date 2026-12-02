@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -748,9 +749,7 @@ def test_assembling_an_auto_admitted_record_again_changes_nothing(tmp_path: Path
         {"merge_commit_sha": None},
     ],
 )
-def test_an_unmerged_pull_cannot_be_assembled(
-    catalog: FileCatalog, fields: dict[str, object]
-) -> None:
+def test_an_unmerged_pull_cannot_be_assembled(catalog: FileCatalog, fields: dict[str, Any]) -> None:
     unmerged = make_pull(**fields)
 
     try:
@@ -785,7 +784,7 @@ def test_a_patch_that_does_not_start_with_diff_git_is_a_structural_rejection(
     catalog: FileCatalog, side: str, bad: str
 ) -> None:
     effective = make_effective()
-    kwargs = {"test_patch": bad} if side == "test" else {"gold_patch": bad}
+    kwargs: dict[str, Any] = {"test_patch": bad} if side == "test" else {"gold_patch": bad}
 
     outcome = run_assemble(catalog, effective=effective, **kwargs)
 
@@ -930,7 +929,7 @@ def test_a_change_in_any_hashed_input_is_not_a_duplicate(
     catalog: FileCatalog, changed: str
 ) -> None:
     assembled(run_assemble(catalog, pull=make_pull(4821)))
-    kwargs: dict[str, str] = {
+    kwargs: dict[str, Any] = {
         "base": {"base_commit": "a" * 40},
         "test": {"test_patch": TEST_PATCH + "+more\n"},
         "gold": {"gold_patch": GOLD_PATCH + "+more\n"},

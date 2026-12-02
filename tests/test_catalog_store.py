@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import IO
+from typing import IO, Any, cast
 
 import pytest
 from conftest import COLLECTED, make_task_record
@@ -38,6 +38,7 @@ from assay.catalog.store import (
     CatalogCorrupt,
     CatalogError,
     CatalogSchemaGap,
+    CatalogSchemaTooNew,
     CatalogUnwritable,
     DuplicateContent,
     FileCatalog,
@@ -439,7 +440,7 @@ def test_a_catalog_newer_than_the_shipped_schema_is_a_clear_error(tmp_path: Path
         FileCatalog(tmp_path)
 
     assert isinstance(info.value, CatalogError)
-    assert info.value.code == "catalog_schema_too_new"
+    assert cast("CatalogSchemaTooNew", info.value).code == "catalog_schema_too_new"
     assert str(info.value) == (
         f"catalog schema version 99 is newer than this code supports (up to {LATEST_SCHEMA})"
     )
@@ -463,7 +464,7 @@ def test_a_newer_schema_is_rejected_without_waiting_on_a_held_database(
         with pytest.raises(Exception, match="newer") as info:
             FileCatalog(tmp_path)
         assert isinstance(info.value, CatalogError)
-        assert info.value.code == "catalog_schema_too_new"
+        assert cast("CatalogSchemaTooNew", info.value).code == "catalog_schema_too_new"
     finally:
         other.rollback()
         other.close()
@@ -795,7 +796,10 @@ def hold_write_lock(root: Path, *, mode: str = "IMMEDIATE") -> sqlite3.Connectio
 def release_later(other: sqlite3.Connection, seconds: float) -> threading.Timer:
     """End the other connection's transaction after ``seconds``, from another thread."""
     # check_same_thread is off for this connection, so the timer thread may close it.
-    timer = threading.Timer(seconds, lambda: (other.rollback(), other.close()))
+    timer = threading.Timer(
+        seconds,
+        lambda: (other.rollback(), other.close()),  # type: ignore[func-returns-value]
+    )
     timer.start()
     return timer
 
@@ -817,7 +821,7 @@ def test_a_held_database_is_reported_as_busy_not_as_unwritable(tmp_path: Path) -
 
     for failure in (written, marked):
         assert type(failure) is CatalogBusy, failure
-        assert failure.code == "catalog_busy"  # type: ignore[attr-defined]
+        assert failure.code == "catalog_busy"
         assert not isinstance(failure, CatalogUnwritable)
     # Opening a current catalog is no longer a write, so a held lock does not block it.
     assert opened is None
@@ -891,7 +895,7 @@ def test_a_corrupt_database_file_is_a_catalog_error(tmp_path: Path) -> None:
     failure = attempt(lambda: FileCatalog(tmp_path).close())
 
     assert type(failure) is CatalogCorrupt, failure
-    assert failure.code == "catalog_corrupt"  # type: ignore[attr-defined]
+    assert failure.code == "catalog_corrupt"
     assert str(tmp_path) in str(failure)
     assert not isinstance(failure, sqlite3.Error)
 
@@ -1100,7 +1104,7 @@ def test_a_decision_for_an_id_that_has_a_record_is_refused(
     ],
 )  # fmt: skip
 def test_a_malformed_decision_is_refused_and_stores_nothing(
-    tmp_path: Path, overrides: dict[str, object]
+    tmp_path: Path, overrides: dict[str, Any]
 ) -> None:
     with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
         with pytest.raises(ValueError):

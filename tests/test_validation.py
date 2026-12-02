@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -57,7 +58,7 @@ def check(
 ) -> tuple[Validated | Rejected, FakeTestRunner]:
     runner = FakeTestRunner(results)
     outcome = validate(
-        runner,
+        runner,  # type: ignore[arg-type]  # pytest's __test__ attribute, set per instance
         image_digest=DIGEST,
         trees=TREES,
         test_cmd=CMD,
@@ -219,7 +220,7 @@ def test_a_flake_policy_other_than_instance_is_refused_before_any_run() -> None:
 
     error = raised(
         lambda: validate(
-            runner,
+            runner,  # type: ignore[arg-type]  # pytest's __test__ attribute, set per instance
             image_digest=DIGEST,
             trees=TREES,
             test_cmd=CMD,
@@ -240,7 +241,7 @@ def test_fewer_than_one_flake_run_is_refused_before_any_run(runs: int) -> None:
 
     raised(
         lambda: validate(
-            runner,
+            runner,  # type: ignore[arg-type]  # pytest's __test__ attribute, set per instance
             image_digest=DIGEST,
             trees=TREES,
             test_cmd=CMD,
@@ -773,7 +774,9 @@ def test_an_exit_code_other_than_125_is_not_an_environment_failure(
     index: int, exit_code: int
 ) -> None:
     results = script(ALL_PASS, TWO_FAIL, ALL_PASS)
-    log_of_that_run = results[index][1] if isinstance(results[index], tuple) else ""
+    log_of_that_run = (
+        cast("RunResult", results[index])[1] if isinstance(results[index], tuple) else ""
+    )
     results = with_run(results, index, (exit_code, log_of_that_run))
 
     outcome, runner = check(results)
@@ -890,7 +893,9 @@ def import_skip_log(
     outcomes: Outcomes, skipped: Sequence[str] = (), modules: Sequence[str] = ()
 ) -> str:
     """A report in which ``skipped`` tests and ``modules`` were skipped by a failed import."""
-    tests = [{"nodeid": nodeid, "outcome": outcome} for nodeid, outcome in outcomes.items()]
+    tests: list[dict[str, object]] = [
+        {"nodeid": nodeid, "outcome": outcome} for nodeid, outcome in outcomes.items()
+    ]
     tests += [
         {"nodeid": nodeid, "outcome": "skipped", "call": {"longrepr": IMPORT_REASON}}
         for nodeid in skipped

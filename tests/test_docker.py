@@ -13,12 +13,14 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from assay.collect.validation import (
     RunnerInstallError,
     RunnerTimeout,
+    TestRunner,
     Trees,
     Validated,
     validate,
@@ -251,7 +253,7 @@ def test_a_run_within_its_time_box_kills_nothing() -> None:
 def test_any_exception_from_the_run_still_kills_then_removes_its_container(
     error: BaseException,
 ) -> None:
-    fake = FakeProcess([error, (0, "", ""), (0, "", "")])
+    fake = FakeProcess([cast("tuple[int, str, str] | Exception", error), (0, "", ""), (0, "", "")])
 
     raised(lambda: run_once(fake), type(error))
 
@@ -412,7 +414,7 @@ def test_a_report_the_dots_would_swallows_still_validates(tmp_path: Path) -> Non
     trees = Trees(base=tmp_path / "a", with_tests=tmp_path / "b", with_fix=tmp_path / "c")
 
     result = validate(
-        DockerTestRunner(process=fake),
+        cast(TestRunner, DockerTestRunner(process=fake)),
         image_digest=DIGEST,
         trees=trees,
         test_cmd=("python", "-m", "pytest", "-q"),

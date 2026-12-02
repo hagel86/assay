@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -26,6 +26,7 @@ from assay.config import (
     resolve_secret,
     resolve_secrets,
 )
+from assay.config.schema import AuthConfig
 
 SECRET = "fakesecret2fd41c9e7ba6"  # made up: no real credential has this shape
 RUNNING = "1.0.0"  # the build the spec example's collector_version targets
@@ -242,7 +243,7 @@ def test_spec_example_loads_both_sources(tmp_path: Path) -> None:
         "jira",
         "https://acme.atlassian.net",
     )
-    assert gh.auth.ref("token_env") is not None
+    assert cast("AuthConfig", gh.auth).ref("token_env") is not None
     assert gh.environment.test_cmd == ("python", "-m", "pytest", "tests", "--json-report")
     assert (gl.provider, gl.host, gl.issue_tracker.type) == (
         "gitlab",
@@ -476,7 +477,7 @@ def test_a_broken_value_does_not_hide_errors_in_its_siblings(tmp_path: Path) -> 
     ]
 
 
-Case = tuple[str, Callable[[dict[str, Any]], None], str]
+Case = tuple[str, Callable[[dict[str, Any]], object], str]
 
 
 def _auth_none(data: dict[str, Any]) -> None:
@@ -529,16 +530,16 @@ VALIDATION_CASES: list[Case] = [
     (
         "auth missing on held_out",
         lambda d: (
-            set_path(d, ("sources", 0, "visibility"), "held_out"),
-            drop(d, ("sources", 0, "auth")),
+            set_path(d, ("sources", 0, "visibility"), "held_out"),  # type: ignore[func-returns-value]
+            drop(d, ("sources", 0, "auth")),  # type: ignore[func-returns-value]
         ),
         "sources[0].auth: required for a held_out repository",
     ),
     (
         "auth null on held_out",
         lambda d: (
-            set_path(d, ("sources", 0, "visibility"), "held_out"),
-            set_path(d, ("sources", 0, "auth"), None),
+            set_path(d, ("sources", 0, "visibility"), "held_out"),  # type: ignore[func-returns-value]
+            set_path(d, ("sources", 0, "auth"), None),  # type: ignore[func-returns-value]
         ),
         "sources[0].auth: required for a held_out repository",
     ),
@@ -1067,7 +1068,8 @@ def test_secrets_of_a_moved_source_are_reported_at_its_new_position(tmp_path: Pa
     ]
     env = {"ASSAY_GH_TOKEN": SECRET, "ASSAY_JIRA_USER": "u", "ASSAY_JIRA_TOKEN": "t"}
     secrets = resolve_secrets(removed.config, env)
-    assert secrets.get(removed.config.sources[0].auth.ref("token_env")) == SECRET
+    auth = cast("AuthConfig", removed.config.sources[0].auth)
+    assert secrets.get(cast("SecretRef", auth.ref("token_env"))) == SECRET
 
 
 def test_file_and_vault_references_are_unsupported() -> None:
@@ -1510,7 +1512,7 @@ def test_editing_in_a_read_only_directory_is_a_config_error(
         with pytest.raises(Exception) as info:  # noqa: B017
             edit(config, path)
         assert isinstance(info.value, ConfigError)
-        assert path.name in problems_of(info)[0]
+        assert path.name in problems_of(cast("pytest.ExceptionInfo[ConfigError]", info))[0]
     finally:
         tmp_path.chmod(0o755)
 

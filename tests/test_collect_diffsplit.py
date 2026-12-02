@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -210,7 +211,9 @@ QUOTED = [
 @pytest.mark.parametrize(("name", "template"), QUOTED)
 def test_a_path_git_would_quote_is_c_quoted_in_every_header_line(name: str, template: str) -> None:
     path = f"src/{name}"
-    quoted = lambda prefix: template.replace("%s", f"{prefix}src/a", 1)  # noqa: E731
+    quoted: Callable[[str], str] = lambda prefix: template.replace(  # noqa: E731
+        "%s", f"{prefix}src/a", 1
+    )
 
     result = split(make_file(path), make_file("tests/test_a.py"))
 

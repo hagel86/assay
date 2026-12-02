@@ -13,8 +13,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import NoReturn
+from typing import NoReturn, cast
 from urllib.error import HTTPError
+from urllib.request import OpenerDirector
 
 import pytest
 
@@ -174,8 +175,13 @@ class _ScriptedOpener:
         raise self.outcome
 
 
+def _opener(fake: object) -> OpenerDirector:
+    """``fake`` as the ``opener`` seam: the backend only calls ``open`` on it."""
+    return cast(OpenerDirector, fake)
+
+
 def test_a_network_failure_names_the_request_without_the_query() -> None:
-    backend = UrllibBackend(opener=_ScriptedOpener(OSError("connection reset")))
+    backend = UrllibBackend(opener=_opener(_ScriptedOpener(OSError("connection reset"))))
     url = f"http://user:{SECRET}@host.example/p/q?token={SECRET}"
     with pytest.raises(BackendError) as raised:
         backend.request("GET", url, {}, None)
@@ -203,7 +209,7 @@ def test_an_http_error_object_is_still_a_response() -> None:
     # An opener that carries urllib's own error processor reports a non-2xx by raising
     # HTTPError; the backend's contract holds anyway: every status is a Response.
     error = HTTPError("http://host.example/refused", 404, "Not Found", Message(), io.BytesIO(b"b"))
-    backend = UrllibBackend(opener=_ScriptedOpener(error))
+    backend = UrllibBackend(opener=_opener(_ScriptedOpener(error)))
     response = backend.request("GET", "http://host.example/refused", {}, None)
     assert response.status == 404
     assert response.body == b"b"
@@ -220,7 +226,7 @@ def test_an_explicit_method_without_a_body_stays_that_method(echo: _Echo) -> Non
 def test_a_host_that_never_sent_a_status_line_is_a_backend_error() -> None:
     # http.client.BadStatusLine is what a host that closes the connection without a
     # status line answers with; that is a network failure, so HttpClient may retry it.
-    backend = UrllibBackend(opener=_ScriptedOpener(http.client.BadStatusLine("")))
+    backend = UrllibBackend(opener=_opener(_ScriptedOpener(http.client.BadStatusLine(""))))
     with pytest.raises(BackendError):
         backend.request("GET", "http://host.example/garbage", {}, None)
 
