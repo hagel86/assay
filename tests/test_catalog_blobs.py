@@ -79,3 +79,24 @@ def test_missing_blob_is_reported_with_its_ref(blobs: BlobStore) -> None:
 def test_malformed_ref_is_rejected_before_any_read(blobs: BlobStore, ref: object) -> None:
     with pytest.raises(ValueError, match="ref"):
         blobs.get(ref)  # type: ignore[arg-type]
+
+
+def test_put_repairs_a_corrupt_blob_with_the_original_bytes(blobs: BlobStore) -> None:
+    ref = blobs.put(PATCH)
+    digest = ref.removeprefix("sha256:")
+    (blobs.root / digest[:2] / digest).write_bytes(STATEMENT)
+
+    assert blobs.put(PATCH) == ref
+    assert blobs.get(ref) == PATCH
+
+
+def test_put_does_not_rewrite_a_blob_that_already_hashes_to_its_ref(blobs: BlobStore) -> None:
+    ref = blobs.put(PATCH)
+    digest = ref.removeprefix("sha256:")
+    path = blobs.root / digest[:2] / digest
+    before = path.stat()
+
+    assert blobs.put(PATCH) == ref
+
+    after = path.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
