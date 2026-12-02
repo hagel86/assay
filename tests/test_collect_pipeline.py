@@ -541,7 +541,7 @@ def test_a_second_run_over_a_known_pull_writes_no_watermark(
     run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
     counting = CountingCatalog(catalog)
 
-    result = run_once(history, catalog, counting, tmp_path, holder="run-2")
+    result = run_once(history, counting, FakeTestRunner([]), tmp_path, holder="run-2")
 
     assert result.known == (1,)
     assert counting.writes == 0
