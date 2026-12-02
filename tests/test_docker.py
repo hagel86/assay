@@ -1,0 +1,159 @@
+"""The docker ``TestRunner`` behind a fake process runner (COLLECTOR 5.4, 5.5)."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from assay.docker import DockerTestRunner, ProcessRunner, resolve_image_digest
+
+TIMEOUT = timedelta(minutes=15)
+DIGEST = "sha256:" + "5c9d" * 16
+IMAGE = "registry.invalid/acme/payments-core@" + DIGEST
+TREE = Path("/trees/candidate")
+
+
+@dataclass(frozen=True)
+class ProcessCall:
+    """One docker CLI call the code under test made: its argv, env and time box."""
+
+    argv: tuple[str, ...]
+    env: dict[str, str]
+    timeout: float
+
+
+class FakeProcess:
+    """A scripted process runner: records every call, answers with the next script item.
+
+    An item is a ``(code, stdout, stderr)`` answer or an exception to raise; a call
+    past the script's end fails loudly, so a test sees any docker call it did not
+    script — including calls a timeout was supposed to make.
+    """
+
+    __test__ = False
+
+    def __init__(self, script: Iterable[tuple[int, str, str] | Exception]) -> None:
+        self.script = list(script)
+        self.calls: list[ProcessCall] = []
+
+    def __call__(
+        self, argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        number = len(self.calls) + 1
+        self.calls.append(ProcessCall(tuple(argv), dict(env), timeout))
+        if number > len(self.script):
+            raise AssertionError(
+                f"the fake process runner was called {number} times"
+                f" but its script has {len(self.script)} results"
+            )
+        item = self.script[number - 1]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def run_once(
+    fake: FakeProcess,
+    image: str = IMAGE,
+    tree: Path = TREE,
+    test_cmd: Sequence[str] = ("true",),
+) -> tuple[int, str]:
+    return DockerTestRunner(process=fake).run(image, tree, test_cmd, TIMEOUT)
+
+
+# the argv and the child environment
+
+
+def test_the_run_argv_is_docker_run_with_the_documented_flags() -> None:
+    fake = FakeProcess([(0, "", "")])
+
+    run_once(fake)
+
+    assert len(fake.calls) == 1, f"expected one docker call, got {fake.calls}"
+    call = fake.calls[0]
+    argv = call.argv
+    assert argv[:2] == ("docker", "run")
+    assert "--rm" in argv
+    assert argv[argv.index("--network") + 1] == "none"
+    name = argv[argv.index("--name") + 1]
+    assert re.fullmatch(r"assay-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", name)
+    assert argv[argv.index("-v") + 1] == f"{TREE}:/work"
+    assert argv[argv.index("-w") + 1] == "/work"
+
+
+def test_the_image_by_digest_and_the_test_command_are_separate_argv_items() -> None:
+    fake = FakeProcess([(0, "", "")])
+
+    run_once(fake, test_cmd=("python", "-c", "print(1)"))
+
+    assert len(fake.calls) == 1, f"expected one docker call, got {fake.calls}"
+    call = fake.calls[0]
+    assert call.argv[-4:] == (IMAGE, "python", "-c", "print(1)")
+
+
+def test_a_bare_digest_image_is_passed_verbatim() -> None:
+    fake = FakeProcess([(0, "", "")])
+
+    run_once(fake, image=DIGEST)
+
+    assert len(fake.calls) == 1, f"expected one docker call, got {fake.calls}"
+    call = fake.calls[0]
+    assert call.argv[-2:] == (DIGEST, "true")
+
+
+def test_the_child_env_is_only_the_docker_plumbing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "/usr/local/bin:/usr/bin")
+    monkeypatch.setenv("HOME", "/home/collector")
+    monkeypatch.setenv("DOCKER_HOST", "unix:///run/docker.sock")
+    monkeypatch.setenv("DOCKER_CONFIG", "/home/collector/.docker")
+    fake = FakeProcess([(0, "", "")])
+
+    run_once(fake)
+
+    assert len(fake.calls) == 1, f"expected one docker call, got {fake.calls}"
+    call = fake.calls[0]
+    assert call.env == {
+        "PATH": "/usr/local/bin:/usr/bin",
+        "HOME": "/home/collector",
+        "DOCKER_HOST": "unix:///run/docker.sock",
+        "DOCKER_CONFIG": "/home/collector/.docker",
+    }
+
+
+def test_no_assay_variable_and_no_secret_reaches_the_child_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setenv("HOME", "/home/collector")
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.delenv("DOCKER_CONFIG", raising=False)
+    monkeypatch.setenv("ASSAY_TASK_ID", "github:acme/payments-core:4821")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_distinctive-token-7f3a9c1e5b2d8f6a")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "distinctive-aws-secret-0d4e8c2a6b9f1e3d")
+    fake = FakeProcess([(0, "", "")])
+
+    run_once(fake)
+
+    assert len(fake.calls) == 1, f"expected one docker call, got {fake.calls}"
+    call = fake.calls[0]
+    assert set(call.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
+    assert not [name for name in call.env if name.startswith("ASSAY_")]
+    rendered = " ".join(f"{name}={value}" for name, value in call.env.items())
+    assert "ghp_distinctive-token-7f3a9c1e5b2d8f6a" not in rendered
+    assert "distinctive-aws-secret-0d4e8c2a6b9f1e3d" not in rendered
+
+
+def test_the_time_box_reaches_the_process_runner_in_seconds() -> None:
+    fake = FakeProcess([(0, "", "")])
+
+    run_once(fake)
+
+    assert len(fake.calls) == 1, f"expected one docker call, got {fake.calls}"
+    call = fake.calls[0]
+    assert call.timeout == 900.0
