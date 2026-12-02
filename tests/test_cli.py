@@ -80,7 +80,7 @@ def test_console_script_reports_version() -> None:
 
 
 def test_console_script_help_exits_zero() -> None:
-    """The installed `assay --help` prints usage and exits 0."""
+    """The installed `assay --help` prints usage and exits 0, listing `collect`."""
     proc = subprocess.run(
         [_console_script(), "--help"],
         capture_output=True,
@@ -89,3 +89,13 @@ def test_console_script_help_exits_zero() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert "usage: assay" in proc.stdout
+    assert "collect" in proc.stdout  # C13: the collect subcommand is part of the interface
+
+
+def test_help_lists_collect(capsys: pytest.CaptureFixture[str]) -> None:
+    """`assay --help` lists the collect subcommand (C13)."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--help"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 0
+    assert "collect" in out.out
