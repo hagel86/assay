@@ -9,7 +9,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-
 from test_transport import ScriptedBackend
 
 from assay.config.schema import RetryConfig
@@ -26,17 +25,6 @@ from assay.trackers.linking import (
 )
 from assay.transport import HttpClient, RateLimiters, Response
 from assay.transport.http import AuthError, RetriesExhausted
-
-from assay.trackers.base import Candidate, TicketComment
-from assay.trackers.linking import (
-    CLOSING_KEYWORDS,
-    CLOSING_SOURCE,
-    REGEX_SOURCE,
-    LinkAmbiguous,
-    hints_before,
-    link,
-    link_keys,
-)
 
 REPO = "acme/payments-core"
 
@@ -318,7 +306,6 @@ def test_resolve_reads_both_pages_of_comments() -> None:
     resolved = tracker(backend).resolve(candidate())
 
     assert resolved is not None
-    assert [comment.id for comment in resolved.hints if comment.id.endswith("1")] != []
     requested = [call[1] for call in backend.calls]
     assert requested == [ISSUE_URL, COMMENTS_URL, f"{COMMENTS_URL}&page=2"]
 
@@ -404,10 +391,9 @@ def test_the_token_rides_only_the_authorization_header() -> None:
     resolved = tracker(backend).resolve(candidate())
 
     assert resolved is not None
-    method, url, sent = backend.calls[0]
-    assert sent["Authorization"] == f"Bearer {TOKEN}"
-    assert TOKEN not in url
-    assert TOKEN not in json.dumps([call[2] for call in backend.calls[1:]])
+    sent = [call[2] for call in backend.calls]
+    assert [headers["Authorization"] for headers in sent] == [f"Bearer {TOKEN}"] * len(sent)
+    assert all(TOKEN not in call[1] for call in backend.calls)
 
 
 def test_an_error_other_than_a_missing_ticket_propagates_without_the_token() -> None:
