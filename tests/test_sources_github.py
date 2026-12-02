@@ -1,13 +1,18 @@
-"""GitHub adapter: listing merged pulls (COLLECTOR 3)."""
+"""GitHub adapter: listing merged pulls, reading a pull and its files (COLLECTOR 3)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
-from assay.sources import GitHubSource
-from assay.transport import HttpClient, RateLimiters, Response
+import pytest
+
+from assay.sources import GitHubDataError, GitHubSource
+from assay.sources.base import PullRequest
+from assay.transport import HttpClient, HttpStatusError, RateLimiters, Response
 
 FIXTURES = Path(__file__).parent / "fixtures" / "github"
 REPO = "acme/payments-core"
@@ -117,3 +122,151 @@ def test_the_first_page_is_requested_with_the_github_accept_header() -> None:
     assert [headers.get("Accept") for headers in backend.sent[:1]] == [
         "application/vnd.github+json"
     ]
+
+
+PULL_7 = "https://api.github.com/repos/acme/payments-core/pulls/7"
+FILES_7 = PULL_7 + "/files?per_page=100"
+ENTERPRISE_7 = "https://github.example.com/api/v3/repos/acme/payments-core/pulls/7"
+
+
+def source_for(pages: dict[str, Response], *, host: str = "") -> tuple[GitHubSource, FakeBackend]:
+    """A source over the given URL -> Response map, with the client make_source builds."""
+    backend = FakeBackend(pages)
+    clock = FakeClock()
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        token=TOKEN,
+        token_name="GITHUB_TOKEN",
+        clock=clock.time,
+        sleep=clock.sleep,
+        rng=lambda: 0.5,
+    )
+    return GitHubSource(REPO, client, host=host, page_size=2), backend
+
+
+def page(name: str) -> Response:
+    """A 200 response carrying a fixture."""
+    return Response(200, {}, (FIXTURES / name).read_bytes())
+
+
+def rewritten(name: str, change: Callable[[Any], None]) -> Response:
+    """A 200 response carrying the fixture after ``change`` edited its parsed JSON."""
+    payload = json.loads((FIXTURES / name).read_bytes())
+    change(payload)
+    return Response(200, {}, json.dumps(payload).encode())
+
+
+def pull_or_error(source: GitHubSource, number: int) -> PullRequest | GitHubDataError:
+    """What ``source.get_pull`` returned, or the GitHubDataError it raised."""
+    try:
+        return source.get_pull(number)
+    except GitHubDataError as error:
+        return error
+
+
+def test_with_an_older_since_the_listing_needs_the_last_page() -> None:
+    # Page 2 ends with a pull last updated 2026-11-18T09:30:05Z, after ``since``: the last page
+    # may still hold a pull merged at or after it.
+    source, backend = make_source()
+    pulls = list(source.list_merged_pulls(at("2026-11-15T00:00:00Z")))
+    assert backend.calls == PAGES
+    assert [pull.number for pull in pulls] == [28, 29, 31]
+
+
+def test_get_diff_reads_the_files_listing() -> None:
+    raw = json.loads((FIXTURES / "files_pull_7.json").read_bytes())
+    source, backend = source_for({FILES_7: page("files_pull_7.json")})
+    files = source.get_diff(7)
+    assert backend.calls == [FILES_7]
+    assert len(files) == len(raw)
+    assert {"added", "modified", "removed", "renamed"} <= {file.status for file in files}
+    for file, entry in zip(files, raw, strict=True):
+        assert (file.status, file.path) == (entry["status"], entry["filename"])
+        assert (file.after_blob, file.before_blob) == (entry["sha"], "")
+        assert file.diff == entry.get("patch")
+        assert file.previous_filename == entry.get("previous_filename")
+        assert file.is_binary == ("patch" not in entry)
+    assert [file.path for file in files if file.previous_filename] == ["backoff.py"]
+    assert [file.path for file in files if file.is_binary] == ["docs/architecture.png"]
+
+
+def test_get_diff_rejects_a_file_status_it_cannot_read() -> None:
+    def to_copied(payload: Any) -> None:
+        payload[1]["status"] = "copied"
+
+    source, _ = source_for({FILES_7: rewritten("files_pull_7.json", to_copied)})
+    with pytest.raises(GitHubDataError) as info:
+        source.get_diff(7)
+    assert "/repos/acme/payments-core/pulls/7/files" in str(info.value)
+    assert "7" in str(info.value)
+    assert "copied" in str(info.value)
+
+
+def test_get_pull_reads_the_pull_object() -> None:
+    raw = json.loads((FIXTURES / "pull_7.json").read_bytes())
+    source, backend = source_for({PULL_7: page("pull_7.json")})
+    pull = pull_or_error(source, 7)
+    assert isinstance(pull, PullRequest)
+    assert backend.calls == [PULL_7]
+    assert pull.number == 7
+    assert pull.body == ""
+    assert (pull.base_sha, pull.head_sha) == (raw["base"]["sha"], raw["head"]["sha"])
+    assert pull.merge_commit_sha == "7c1e5a9b3d8f0264a9e3c7b1d5f8034792b6d0e4"
+    assert (pull.head_ref, pull.base_ref) == ("fix/refund-retry", "main")
+    assert pull.is_merged
+    assert pull.merged_at == at("2026-10-02T15:47:31Z")
+
+
+def test_a_listing_entry_without_merged_at_is_rejected() -> None:
+    def without_merged_at(payload: Any) -> None:
+        del next(pull for pull in payload if pull["number"] == 31)["merged_at"]
+
+    first = rewritten("pulls_closed_page1.json", without_merged_at)
+    source, _ = source_for({FIRST_PAGE: first})
+    with pytest.raises(GitHubDataError) as info:
+        list(source.list_merged_pulls(None))
+    assert "/repos/acme/payments-core/pulls" in str(info.value)
+    assert "31" in str(info.value)
+
+
+def test_get_pull_rejects_a_pull_without_merged_at() -> None:
+    def without_merged_at(payload: Any) -> None:
+        del payload["merged_at"]
+
+    source, _ = source_for({PULL_7: rewritten("pull_7.json", without_merged_at)})
+    with pytest.raises(GitHubDataError) as info:
+        source.get_pull(7)
+    assert "/repos/acme/payments-core/pulls" in str(info.value)
+    assert "7" in str(info.value)
+
+
+def test_get_pull_accepts_a_null_merged_at() -> None:
+    def never_merged(payload: Any) -> None:
+        payload["merged_at"] = None
+
+    source, _ = source_for({PULL_7: rewritten("pull_7.json", never_merged)})
+    pull = pull_or_error(source, 7)
+    assert isinstance(pull, PullRequest)
+    assert pull.is_merged is False
+
+
+@pytest.mark.parametrize(
+    ("host", "url"),
+    [("", PULL_7), ("github.com", PULL_7), ("github.example.com", ENTERPRISE_7)],
+)
+def test_get_pull_requests_the_pull_on_the_host(host: str, url: str) -> None:
+    pull_page = page("pull_7.json")
+    source, backend = source_for({PULL_7: pull_page, ENTERPRISE_7: pull_page}, host=host)
+    pull = pull_or_error(source, 7)
+    assert backend.calls == [url]
+    assert isinstance(pull, PullRequest)
+
+
+def test_a_404_on_the_pull_is_the_transport_error_unchanged() -> None:
+    not_found = Response(404, {}, b'{"message": "Not Found"}')
+    source, backend = source_for({PULL_7: not_found})
+    with pytest.raises(HttpStatusError) as info:
+        source.get_pull(7)
+    assert backend.calls == [PULL_7]
+    assert info.value.status == 404
