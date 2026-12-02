@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
+import unittest.mock
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,6 +19,24 @@ STATEMENT = b"Refunds are retried twice when the gateway times out.\n"
 
 def sha256(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def identity_of(info: os.stat_result) -> tuple[int, int]:
+    """A (device, inode) pair identifying a file or directory on this machine."""
+    return (info.st_dev, info.st_ino)
+
+
+def recording_fsync(seen: list[tuple[bool, os.stat_result]]) -> Callable[[int], None]:
+    """An os.fsync stand-in that records whether each fd it sees is a directory."""
+
+    real = os.fsync
+
+    def fsync(fd: int) -> None:
+        info = os.fstat(fd)
+        seen.append((stat.S_ISDIR(info.st_mode), info))
+        real(fd)
+
+    return fsync
 
 
 def files_under(root: Path) -> list[Path]:
@@ -100,3 +122,30 @@ def test_put_does_not_rewrite_a_blob_that_already_hashes_to_its_ref(blobs: BlobS
 
     after = path.stat()
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_put_fsyncs_the_shard_directory_and_the_new_store_root(blobs: BlobStore) -> None:
+    shard = blobs.root / hashlib.sha256(PATCH).hexdigest()[:2]
+    seen: list[tuple[bool, os.stat_result]] = []
+    with unittest.mock.patch("os.fsync", side_effect=recording_fsync(seen)):
+        blobs.put(PATCH)
+
+    fsynced = {identity_of(info) for is_dir, info in seen if is_dir}
+    assert identity_of(os.stat(shard)) in fsynced
+    assert identity_of(os.stat(blobs.root)) in fsynced
+
+
+def test_put_fsyncs_only_the_shard_directory_when_the_shard_already_exists(
+    blobs: BlobStore,
+) -> None:
+    ref = blobs.put(PATCH)
+    digest = ref.removeprefix("sha256:")
+    shard = blobs.root / digest[:2]
+    (shard / digest).write_bytes(STATEMENT)  # corrupt, so put must rewrite it
+    seen: list[tuple[bool, os.stat_result]] = []
+    with unittest.mock.patch("os.fsync", side_effect=recording_fsync(seen)):
+        blobs.put(PATCH)
+
+    fsynced = {identity_of(info) for is_dir, info in seen if is_dir}
+    assert identity_of(os.stat(shard)) in fsynced
+    assert identity_of(os.stat(blobs.root)) not in fsynced
