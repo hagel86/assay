@@ -633,6 +633,28 @@ def test_a_pull_without_comments_has_no_leak_flag(catalog: FileCatalog) -> None:
     assert record.gates.leak_flags == ()
 
 
+def test_an_unclosed_comment_in_the_body_sets_the_unclosed_leak_flag(
+    catalog: FileCatalog,
+) -> None:
+    # The rest of the body is still dropped (privacy), but the drop must be visible.
+    pull = make_pull(body="Start <!-- reviewer note: secret")
+
+    record = assembled(run_assemble(catalog, pull=pull))
+
+    assert record.gates.leak_flags == ("html_comment", "unclosed_html_comment")
+    assert "secret" not in catalog.get_blob(record.problem_statement_ref).decode()
+
+
+def test_an_unclosed_comment_in_the_title_sets_the_unclosed_leak_flag(
+    catalog: FileCatalog,
+) -> None:
+    pull = make_pull(title="Retry <!-- draft", body="Plain body.")
+
+    record = assembled(run_assemble(catalog, pull=pull))
+
+    assert record.gates.leak_flags == ("html_comment", "unclosed_html_comment")
+
+
 def test_provenance_comes_from_the_build_and_the_source_config(catalog: FileCatalog) -> None:
     effective = make_effective()
 
