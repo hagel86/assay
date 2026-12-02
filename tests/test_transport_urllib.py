@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NoReturn, cast
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import OpenerDirector
 
 import pytest
@@ -262,6 +262,34 @@ def test_an_at_sign_outside_the_authority_is_not_userinfo(echo: _Echo) -> None:
     response = backend.request("GET", f"{echo.url}/at@sign?q=a@b", {}, None)
     assert response.status == 200
     assert echo.paths[-1] == "/at@sign?q=a@b"
+
+
+@pytest.mark.parametrize("character", [" ", "\n"], ids=["space", "newline"])
+def test_a_broken_query_leaves_the_url_out_of_the_error_and_the_chain(character: str) -> None:
+    # http.client refuses a request line that carries control characters and quotes
+    # the whole line — the query string included — in its text. That text is urllib's,
+    # so none of it reaches the message, and the failure is raised with no cause and
+    # no context that could carry it either.
+    backend = UrllibBackend(timeout=5.0)
+    url = f"http://host.example/p?token=SECRET{character}VALUE"
+    with pytest.raises(BackendError) as raised:
+        backend.request("GET", url, {}, None)
+    assert str(raised.value) == "GET host.example/p failed: InvalidURL"
+    for link in _chain(raised.value):
+        assert "SECRETVALUE" not in str(link)
+
+
+def test_a_value_error_reason_leaves_the_url_out_of_the_error_and_the_chain() -> None:
+    # urlsplit and friends raise ValueError with the offending fragment of the URL in
+    # hand; interpolated, that fragment is a credential. The class name stands in.
+    opener = _ScriptedOpener(
+        URLError(ValueError("Port could not be cast to integer value as 'SECRETVALUE'"))
+    )
+    with pytest.raises(BackendError) as raised:
+        UrllibBackend(opener=_opener(opener)).request("GET", "http://host.example/p", {}, None)
+    assert str(raised.value) == "GET host.example/p failed: ValueError"
+    for link in _chain(raised.value):
+        assert "SECRETVALUE" not in str(link)
 
 
 def test_an_http_error_object_is_still_a_response() -> None:
