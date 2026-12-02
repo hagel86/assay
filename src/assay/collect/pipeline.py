@@ -7,9 +7,11 @@ cannot take ends the run at once with ``lease_unavailable``, nothing fetched, no
 written. It walks the listing window since the source's watermark in order. A pull the
 catalog already holds is skipped without a fetch, but still moves the watermark
 forward. Every other pull is taken only while the run stays under its
-``max_pulls_per_run`` bound and still holds the lease, renewed before each candidate;
-past the bound the run stops with ``max_pulls``, a renewal it cannot take stops it with
-``lease_lost``, both before the pull is touched. A taken pull passes, in order, the
+``max_pulls_per_run`` bound and still holds the lease, renewed before each candidate
+and again before every runner call, so a validation longer than the TTL cannot outlive
+it; past the bound the run stops with ``max_pulls`` before the pull is touched, and a
+renewal it cannot take stops it with ``lease_lost``, before a candidate or between the
+runner calls of one. A taken pull passes, in order, the
 metadata gate, the diff gate, the merge base, the split, the rebuilt trees (cloned
 lazily, once per run, into ``workdir/cache``) and the A/B/C validation — each stage
 writing a skipped or rejected decision — and a pull that passes them all is assembled
@@ -28,7 +30,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 import assay
 from assay import git
@@ -99,6 +101,29 @@ def _newer(mark: Watermark, stored: Watermark | None) -> bool:
         stored.last_merged_at,
         stored.last_pull_number,
     )
+
+
+class _LeaseLost(Exception):
+    """The lease could not be renewed before a runner call: the run stops at once."""
+
+
+class _RenewingRunner:
+    """A runner that renews the run's lease before delegating every call, so a
+    validation longer than the TTL cannot lose the lease mid-candidate."""
+
+    __test__: ClassVar[bool] = False
+
+    def __init__(self, runner: TestRunner, catalog: FileCatalog, holder: str) -> None:
+        self._runner = runner
+        self._catalog = catalog
+        self._holder = holder
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]:
+        if self._catalog.acquire_lease(self._holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
+            raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
+        return self._runner.run(image_digest, tree, test_cmd, timeout)
 
 
 def _take_pull(
@@ -240,6 +265,7 @@ def collect_source(
     if catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
         return CollectResult("lease_unavailable", (), (), (), None)
     stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
+    runner = _RenewingRunner(runner, catalog, holder)
     known_ids = set(catalog.known_task_ids(source.id))
     stored = catalog.get_watermark(source.id)
     since = window_since(stored, source)
@@ -264,17 +290,21 @@ def collect_source(
                 if catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
                     stopped = "lease_lost"
                     break
-                taken, taken_decisions = _take_pull(
-                    pull,
-                    effective=effective,
-                    provider=provider,
-                    catalog=catalog,
-                    runner=runner,
-                    stamp=stamp,
-                    image_digest=image_digest,
-                    workdir=workdir,
-                    linked_tickets=linked_tickets,
-                )
+                try:
+                    taken, taken_decisions = _take_pull(
+                        pull,
+                        effective=effective,
+                        provider=provider,
+                        catalog=catalog,
+                        runner=runner,
+                        stamp=stamp,
+                        image_digest=image_digest,
+                        workdir=workdir,
+                        linked_tickets=linked_tickets,
+                    )
+                except _LeaseLost:
+                    stopped = "lease_lost"
+                    break
                 if taken is not None:
                     records.append(taken)
                 decisions.extend(taken_decisions)
