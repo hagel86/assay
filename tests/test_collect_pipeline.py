@@ -612,3 +612,52 @@ def test_a_source_with_a_tracker_and_no_linker_fails_before_the_lease_or_any_fet
     assert history.source.calls == []
     with second_catalog(tmp_path, clock) as other:
         assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+# --- the gates ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "files", "code"),
+    [
+        ({"base_ref": "dev"}, None, "merge_target"),
+        ({}, {"tests/test_x.py": "def test_x(): ...\n", "docs/a.md": "a\n"}, "path_filtered"),
+    ],
+)
+def test_a_gate_rejection_is_a_skipped_decision_at_the_gate(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    kwargs: dict[str, object],
+    files: dict[str, str] | None,
+    code: str,
+) -> None:
+    history.land(1, files, **kwargs)  # type: ignore[arg-type]
+    effective = make_effective(paths=replace(make_effective().source.paths, exclude=("docs/**",)))
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == ("skipped", code, "gate")
+    assert result.decisions == (("github:acme/payments-core:1", code),)
+
+
+def test_a_pull_whose_merge_kind_is_unknown_is_skipped_at_the_merge_base_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    landed = history.land(1)
+    history.source.add_pull(
+        landed.pull,
+        files=landed.files,
+        merge_base=MergeBase(None, (), landed.pull.base_sha, "unknown"),
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "merge_kind_unknown",
+        "merge_base",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "merge_kind_unknown"),)
