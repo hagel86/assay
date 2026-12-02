@@ -101,10 +101,14 @@ class GitHubSource(SourceProvider):
         self._host = host
         self._page_size = page_size
 
+    def _bare_host(self) -> str:
+        """The configured host without any userinfo: credentials never go into a URL."""
+        return (self._host or "github.com").rpartition("@")[2]
+
     def _root(self) -> str:
-        if self._host in ("", "github.com"):
+        if self._bare_host() == "github.com":
             return "https://api.github.com"
-        return f"https://{self._host}/api/v3"
+        return f"https://{self._bare_host()}/api/v3"
 
     def list_merged_pulls(self, since: datetime | None) -> Iterator[PullRequest]:
         url = (
@@ -210,8 +214,7 @@ class GitHubSource(SourceProvider):
             raise GitHubDataError(f"{endpoint}: content is not valid base64 ({error})") from None
 
     def clone_url(self) -> str:
-        host = (self._host or "github.com").rpartition("@")[2]
-        return f"https://{host}/{self._repo}.git"
+        return f"https://{self._bare_host()}/{self._repo}.git"
 
     def resolve_merge_base(self, pull: PullRequest) -> MergeBase:
         # pull.base_sha is what the host reported, never the commit the gold patch applies to.

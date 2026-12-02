@@ -12,7 +12,8 @@ import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, timedelta
+from email.utils import parsedate_to_datetime
 from typing import NoReturn, Protocol
 from urllib.parse import urljoin, urlsplit
 
@@ -22,6 +23,9 @@ from assay.config.schema import RateLimitConfig, RetryConfig
 BACKOFF_BASE_SECONDS = 1.0
 BACKOFF_CAP_SECONDS = 60.0
 SECONDARY_RATE_LIMIT_WAIT = 60.0
+RESET_SOURCE = "the rate-limit reset"
+RETRY_AFTER_SOURCE = "Retry-After"
+SECONDARY_SOURCE = "the secondary rate limit wait"
 
 _LOG = logging.getLogger(__name__)
 
@@ -90,13 +94,19 @@ class RetriesExhausted(TransportError):
 
 
 class RateLimitAbandoned(TransportError):
-    """The quota is spent and its reset is further away than ``rate_limit.max_wait``. The
-    collector checkpoints and exits 3 for it."""
+    """A rate-limit wait is longer than ``rate_limit.max_wait``. ``source`` names where the
+    wait came from. The collector checkpoints and exits 3 for it."""
 
-    def __init__(self, host: str, wait: timedelta, max_wait: timedelta) -> None:
-        self.host, self.wait, self.max_wait = host, wait, max_wait
+    def __init__(
+        self,
+        host: str,
+        wait: timedelta,
+        max_wait: timedelta,
+        source: str = RESET_SOURCE,
+    ) -> None:
+        self.host, self.wait, self.max_wait, self.source = host, wait, max_wait, source
         super().__init__(
-            f"rate limit on {host}: reset is {wait.total_seconds():.0f}s away, "
+            f"rate limit on {host}: {source} is {wait.total_seconds():.0f}s away, "
             f"more than the {max_wait.total_seconds():.0f}s allowed"
         )
 
@@ -131,10 +141,22 @@ def _integer(value: str | None) -> int | None:
         return None
 
 
-def _retry_after(response: Response) -> float | None:
-    """A non-negative ``Retry-After`` in seconds, or None when absent or not an integer."""
-    seconds = _integer(response.header("Retry-After"))
-    return float(seconds) if seconds is not None and seconds >= 0 else None
+def _retry_after(response: Response, now: float) -> float | None:
+    """``Retry-After`` as seconds from ``now``: an integer, or an HTTP-date (a past date is
+    0). None when absent or neither."""
+    value = response.header("Retry-After")
+    seconds = _integer(value)
+    if seconds is not None:
+        return float(seconds) if seconds >= 0 else None
+    if value is None:
+        return None
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, when.timestamp() - now)
 
 
 def _is_secondary(response: Response) -> bool:
@@ -216,6 +238,7 @@ class HttpClient:
         for attempt in range(attempts):
             self._wait_for_quota(budget, host)
             wait: float | None = None
+            source = RETRY_AFTER_SOURCE
             try:
                 response = self._backend.request(method, url, sent, body)
             except BackendError as error:
@@ -227,18 +250,20 @@ class HttpClient:
                     return response
                 if response.status == 401:
                     self._abort(AuthError(method, host, path, response.status))
-                wait = _retry_after(response) if response.status in (403, 429) else None
+                wait = (
+                    _retry_after(response, self._clock()) if response.status in (403, 429) else None
+                )
                 if wait is None:
                     if response.status == 403:
                         if _is_secondary(response):
-                            wait = SECONDARY_RATE_LIMIT_WAIT
+                            wait, source = SECONDARY_RATE_LIMIT_WAIT, SECONDARY_SOURCE
                         else:
                             self._abort(HttpStatusError(method, host, path, response.status))
                     elif response.status != 429 and response.status < 500:
                         self._abort(HttpStatusError(method, host, path, response.status))
             if attempt < attempts - 1:
                 if wait is not None:
-                    self._wait_at_most(wait, host)
+                    self._wait_at_most(wait, host, source)
                 else:
                     backoff = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2**attempt)
                     self._sleep(self._rng() * backoff)
@@ -263,11 +288,11 @@ class HttpClient:
         _LOG.warning("%s", error)
         raise error
 
-    def _wait_at_most(self, wait: float, host: str) -> None:
+    def _wait_at_most(self, wait: float, host: str, source: str = RESET_SOURCE) -> None:
         """Sleep ``wait`` seconds, unless that outlasts ``rate_limit.max_wait``."""
         max_wait = self._rate_limit.max_wait
         if timedelta(seconds=wait) > max_wait:
-            self._abort(RateLimitAbandoned(host, timedelta(seconds=wait), max_wait))
+            self._abort(RateLimitAbandoned(host, timedelta(seconds=wait), max_wait, source))
         self._sleep(wait)
 
     def _wait_for_quota(self, budget: _Budget, host: str) -> None:
