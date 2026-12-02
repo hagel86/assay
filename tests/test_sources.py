@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from itertools import islice
@@ -182,18 +183,23 @@ def test_patch_file_keeps_the_name_a_file_had_before_a_rename() -> None:
 
 @pytest.mark.parametrize("previous", [None, ""])
 def test_patch_file_rejects_a_renamed_file_without_its_old_name(previous: str | None) -> None:
-    with pytest.raises(ValueError, match=r"^PatchFile\.previous_filename "):
+    message = f"PatchFile.previous_filename must be set for a renamed file, got {previous!r}"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         make_patch_file(status="renamed", previous_filename=previous)
 
 
 @pytest.mark.parametrize("status", ["added", "modified", "removed"])
 def test_patch_file_rejects_an_old_name_on_a_file_that_was_not_renamed(status: str) -> None:
-    with pytest.raises(ValueError, match=r"^PatchFile\.previous_filename "):
+    message = (
+        "PatchFile.previous_filename must be None unless the file was renamed, got 'src/old.py'"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         make_patch_file(status=status, previous_filename="src/old.py")
 
 
 def test_patch_file_rejects_a_rename_to_the_same_path() -> None:
-    with pytest.raises(ValueError, match=r"^PatchFile\.previous_filename "):
+    message = "PatchFile.previous_filename must differ from the path, got 'src/a.py'"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         make_patch_file(path="src/a.py", status="renamed", previous_filename="src/a.py")
 
 
