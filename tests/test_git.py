@@ -461,7 +461,10 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], dict[str
 
 
 def test_no_git_argv_carries_a_url_with_userinfo_and_each_call_is_isolated_and_quiet(
-    git_repo: GitRepo, tmp_path: Path, git_calls: list[tuple[list[str], dict[str, Any]]]
+    git_repo: GitRepo,
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[[str], Path],
 ) -> None:
     base, _ = base_and_later(git_repo)
     mark = len(git_calls)
@@ -476,8 +479,14 @@ def test_no_git_argv_carries_a_url_with_userinfo_and_each_call_is_isolated_and_q
     for url in ("https://user:secret@example.com/r.git", "token@example.com:o/r"):
         with pytest.raises(ValueError):
             git.clone(url, tmp_path / "never")
+    # The only URLs with an `@` that may reach git; a fake git stands in for the network.
+    allowed = ["ssh://git@example.com/o/r.git", "git@example.com:o/r.git"]
+    fake_git()
+    for url in allowed:
+        git.clone(url, tmp_path / "remote-clone")
 
     ours = git_calls[mark:]
+    assert [word for argv, _ in ours for word in argv if "@" in word] == allowed
     words = {word for argv, _ in ours for word in argv}
     assert {"clone", "checkout", "apply"} <= words
     for argv, kwargs in ours:
