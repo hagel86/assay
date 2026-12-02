@@ -312,12 +312,39 @@ SWE-bench's validation engine checks out the base commit, installs, applies the 
 | Pre-fix build failure when the test patch references undefined new symbols | Reject, per [SW-09] |
 | Binary artifacts blocking `git apply` | Clean build artifacts before applying; binary files per section 7 |
 | Thread-concurrency nondeterminism | Default `test_parallelism: 1`; a repository that cannot serialize is flagged |
-| Test-name casing mismatches | The parser normalizes case |
+| Test-name casing mismatches | The parser trims and case-folds each id (`str.casefold`) and keeps every `::` segment, class names included |
 | Unstable auto-generated test names | Reject as `unstable_test_ids`; Multi-SWE-bench excludes such instances [SW-17] |
 | Interleaved log output | Require a machine-readable reporter (`log_parser`); else reject `unparseable_log` |
 
 - **Time box.** Default `test_timeout: 15m` per configuration; a candidate over it is rejected as `timeout`. Precedent for time-boxing: SWE-smith discards any candidate whose test run exceeds two minutes [SM-01].
 - **Capacity.** Budget this stage for heavy attrition. SWE-rebench's funnel narrows about 10M pull requests, 6M issues and 32K repositories to about 450K task candidates, then about 150K filtered tasks, then about 21K valid tasks, with install-and-validate accepting only about 14% of what reaches it [CN-06]. SWE-Gym extracted 64,689 raw task instances from 358 repositories and kept 2,438 unit-test-validated instances from 11 repositories, after about 200 human annotation hours and 10,000 CPU core hours [CN-20].
+
+#### Parser and validation contract
+
+`assay.parsers.pytest_json.parse(log)` reads the runner's log and returns `ParsedLog(statuses, collection_errors)`.
+
+- **Where the report is.** Every line that starts with `{` is tried as the start of a JSON document, and the last one that decodes to an object with a list `tests` is the report. It may be the whole log, a trailing one-liner or an indented document after other text. Nothing outside it is read: a `PASSED x::y` line in the log gives no status.
+- **Statuses.** `passed`, `failed` and `skipped` map to PASSED, FAILED and SKIPPED. `error` and every other outcome (`xfailed`, `xpassed`, anything unknown) map to NONE. Ids are keyed in their comparison form, `nodeid.strip().casefold()`. Ids that fold together keep their status when the statuses agree and fall to NONE when they differ.
+- **Collection errors.** The `nodeid` of every `collectors` entry with outcome `failed`, untouched and in order.
+- **Unparseable.** No report in the log, a `tests` entry without a string `nodeid` and `outcome`, or a report with no tests and no failed collector raises `UnparseableLog`.
+
+`assay.collect.validation.validate(runner, image_digest=, trees=, test_cmd=, timeout=, flake_runs=, flake_policy=)` runs A once on `trees.base`, then B `flake_runs` times on `trees.with_tests`, then C `flake_runs` times on `trees.with_fix` (7 calls at 3, 11 at 5) and returns `Validated` or `Rejected(code, step, detail)`. The `TestRunner` protocol is `run(image_digest, tree, test_cmd, timeout) -> (exit_code, log)`; `assay.testing.FakeTestRunner` replays a script and records its calls. Only `flake_policy: instance` is built (anything else raises `ValueError` before any run; `test` is E7), and `flake_runs` must be at least 1.
+
+- **Per run**, in this order, and the first rejection stops the validation with no further runner call:
+  1. the runner raises `RunnerTimeout`: `timeout`;
+  2. the runner raises `RunnerInstallError`, or the exit code is 125 (whatever the log holds): `env_install`;
+  3. B and C only: the log cannot be parsed: `unparseable_log`;
+  4. B only: a collection error: `tests_reference_new_symbols`, naming the collectors (a module that cannot be imported before the fix).
+
+  The step is `A`, `B` or `C`. A is a smoke run: its log is never parsed, so a baseline with no tests does not reject. A collection error in C is not special-cased; its tests are missing from C, so the id sets differ.
+- **After the last run**, in this precedence, with step `compare` and the offending ids in `detail`:
+  1. `unstable_test_ids`: the id sets of the 2N parsed runs are not all equal;
+  2. `flaky`: a test whose status varies across the B repeats or across the C repeats and is PASSED in some C repeat (it could be F2P or P2P). A varying test that is never PASSED in C (FAIL to FAIL, say) does not reject; it is listed in `varying` and in none of the four lists;
+  3. `regression`: a test PASSED in B and FAILED in C;
+  4. `abnormal_transition`: any pair other than the four lists below and SKIPPED to SKIPPED or NONE to NONE, for example PASSED to NONE, SKIPPED to FAILED, NONE to PASSED. The detail shows each as `id PASSED->NONE`;
+  5. `no_fail_to_pass`: no test is FAILED in B and PASSED in C.
+- **Lists.** `fail_to_pass` (FAILED, PASSED), `pass_to_pass` (PASSED, PASSED), `fail_to_fail` (FAILED, FAILED) and `pass_to_fail`, each sorted by id. `pass_to_fail` is always empty on a `Validated` result because such a test rejects as `regression`.
+- **Gates.** A `Validated` result carries `g1_oracle`, `g2_pre_fix_failure` and `g3_flakiness`, all `True`: the result exists only when C passes every F2P and P2P test in every repeat, every F2P test fails in B, and no test is flaky. The do-nothing run of G2 is not part of this step. The result also carries `flake_runs` and `flake_policy` for the record.
 
 ### 5.6 Flake rejection
 
