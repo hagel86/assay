@@ -414,3 +414,41 @@ def test_a_server_error_exhausts_its_retries_and_names_no_token() -> None:
         tracker(backend).resolve(candidate())
 
     assert TOKEN not in str(raised.value)
+
+
+# --- pins: the mutants the first pass let through ---------------------------------
+
+
+def test_the_closing_keyword_set_is_exactly_the_nine_host_keywords() -> None:
+    # Pinned literally: the parametrized tests take this tuple from the module, so a
+    # quietly narrowed set would otherwise shrink its own coverage with it.
+    assert CLOSING_KEYWORDS == (
+        "close",
+        "closes",
+        "closed",
+        "fix",
+        "fixes",
+        "fixed",
+        "resolve",
+        "resolves",
+        "resolved",
+    )
+
+
+def test_a_capture_group_is_the_key_its_surroundings_are_not() -> None:
+    # The key is the group: `PAY-(\d+)` names ticket 7, not "PAY-7".
+    assert keys_of(cand(body="PAY-7"), link_patterns=(r"\bPAY-(\d+)\b",)) == ("7",)
+
+
+def test_comments_from_every_page_reach_the_hints() -> None:
+    # Reading page two's URL is not the point; its comments are.
+    first = page([comment_payload(1, "2026-11-02T09:00:00Z")], link=f"{COMMENTS_URL}&page=2")
+    second = page([comment_payload(2, "2026-11-02T11:00:00Z")])
+    backend = ScriptedBackend(page(issue_payload()), first, second)
+
+    resolved = tracker(backend).resolve(
+        candidate(first_commit_at=datetime(2026, 11, 2, 12, 0, tzinfo=UTC))
+    )
+
+    assert resolved is not None
+    assert [comment.id for comment in resolved.hints] == ["101", "102"]
