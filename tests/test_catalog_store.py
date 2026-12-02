@@ -390,6 +390,25 @@ def test_a_later_watermark_write_replaces_the_stamp(tmp_path: Path) -> None:
         assert catalog.get_watermark("payments-core") == Watermark(None, 2)
 
 
+def test_set_watermark_ignores_a_mark_older_than_or_equal_to_the_stored_one(
+    tmp_path: Path,
+) -> None:
+    # A pull merged before the stored mark, and the stored mark itself, are both stale:
+    # neither write lands, so the watermark and its stamp stay the stored ones.
+    older = {"collector_version": "1.8.0+sha.0a1b2c3", "config_hash": sha256(b"older config")}
+    stored = Watermark(last_merged_at=COLLECTED + HOUR, last_pull_number=2)
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", stored, **WRITER)
+
+        catalog.set_watermark("payments-core", Watermark(COLLECTED, 1), **older)
+        assert catalog.get_watermark("payments-core") == stored
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+        catalog.set_watermark("payments-core", stored, **older)
+        assert catalog.get_watermark("payments-core") == stored
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+
 def test_set_watermark_refuses_a_malformed_config_hash_and_changes_nothing(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
         catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
