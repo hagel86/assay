@@ -26,6 +26,7 @@ from assay.catalog.errors import CatalogError, CatalogSchemaGap, CatalogSchemaTo
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
+from assay.git import GitError
 from assay.sources.base import PullRequest, SourceProvider
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -349,6 +350,46 @@ def test_an_auth_error_fails_one_source_and_the_other_is_processed(
         assert catalog.get_watermark("b") == Watermark(T0, 1)
 
 
+def test_a_git_error_fails_one_source_and_the_other_is_processed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source whose listing dies with a GitError is that source's error: exit 2, named."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(
+        monkeypatch, {"a": _FailingSource(GitError("git ls-remote failed")), "b": gated_source()}
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "source a" in err
+    assert "git ls-remote failed" in err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") is None
+        assert catalog.get_watermark("b") == Watermark(T0, 1)
+
+
+def test_a_value_error_fails_one_source_and_the_other_is_processed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source whose listing dies with a ValueError is that source's error: exit 2, named."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(
+        monkeypatch, {"a": _FailingSource(ValueError("malformed number")), "b": gated_source()}
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "source a" in err
+    assert "malformed number" in err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") is None
+        assert catalog.get_watermark("b") == Watermark(T0, 1)
+
+
 def test_rate_limit_abandoned_interrupts_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -399,7 +440,7 @@ def test_no_secret_value_reaches_stdout_or_stderr(
 def test_waiting_for_the_lease_proceeds_when_it_frees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without --no-wait a run polls until the holder leaves, then processes its sources."""
+    """Without --no-wait a run polls each second until the holder leaves, then processes."""
     config = write_config(tmp_path, [source_entry("a", "acme/a")])
     fake_providers(monkeypatch, {"a": gated_source()})
     other = FileCatalog(tmp_path / "catalog")
@@ -408,14 +449,15 @@ def test_waiting_for_the_lease_proceeds_when_it_frees(
 
     def free_the_lease(seconds: float) -> None:
         sleeps.append(seconds)
-        other.release_lease("another-run")
+        if len(sleeps) == 3:
+            other.release_lease("another-run")
 
     monkeypatch.setattr(registry, "_SLEEP", free_the_lease)
 
     rc = main(["collect", "--config", str(config)])
 
     assert rc == 0
-    assert len(sleeps) >= 1
+    assert sleeps == [1.0, 1.0, 1.0]
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.get_watermark("a") == Watermark(T0, 1)
     other.close()
@@ -665,6 +707,62 @@ def test_a_waited_for_lease_is_kept_for_the_run(
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.get_watermark("a") == Watermark(T0, 1)
     other.close()
+
+
+class _StealsOnRelease(FileCatalog):
+    """Whatever holder releases the lease, another run takes it at once."""
+
+    def release_lease(self, holder: str) -> None:
+        super().release_lease(holder)
+        self.acquire_lease("another-run", ttl=timedelta(minutes=10))
+
+
+def test_a_lease_taken_between_two_sources_is_waited_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source whose lease another run took while the run was busy waits, then runs."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+    monkeypatch.setattr(collect_run, "FileCatalog", _StealsOnRelease)
+    other = FileCatalog(tmp_path / "catalog")
+    sleeps: list[float] = []
+
+    def free_the_lease(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            other.release_lease("another-run")
+
+    monkeypatch.setattr(registry, "_SLEEP", free_the_lease)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") == Watermark(T0, 1)
+        assert catalog.get_watermark("b") == Watermark(T0, 1)
+    assert sleeps == [1.0, 1.0, 1.0]
+    assert "b: done" in capsys.readouterr().out
+    other.close()
+
+
+def test_no_wait_reports_a_later_source_held_after_an_earlier_one_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under `--no-wait` a source whose lease was taken is reported; earlier sources ran."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+    monkeypatch.setattr(collect_run, "FileCatalog", _StealsOnRelease)
+    sleeps: list[float] = []
+    monkeypatch.setattr(registry, "_SLEEP", sleeps.append)
+
+    rc = main(["collect", "--config", str(config), "--no-wait"])
+
+    assert rc == 0
+    assert sleeps == []
+    assert "b: the catalog's lease is held by another run" in capsys.readouterr().out
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") == Watermark(T0, 1)
+        assert catalog.get_watermark("b") is None
 
 
 def test_a_failing_source_is_named_on_stderr(
