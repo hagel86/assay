@@ -409,6 +409,21 @@ def test_set_watermark_ignores_a_mark_older_than_or_equal_to_the_stored_one(
         assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
 
 
+def test_set_watermark_ignores_a_mark_without_a_merge_time_over_a_dated_one(
+    tmp_path: Path,
+) -> None:
+    # A mark that carries no merge time cannot be ordered against the stored one, so it
+    # is never after it: a dated watermark survives the write, stamp included.
+    stored = Watermark(last_merged_at=COLLECTED + HOUR, last_pull_number=2)
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", stored, **WRITER)
+
+        catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
+
+        assert catalog.get_watermark("payments-core") == stored
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+
 def test_set_watermark_refuses_a_malformed_config_hash_and_changes_nothing(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
         catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
