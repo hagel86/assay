@@ -247,6 +247,30 @@ def test_dry_run_reports_resolved_credentials(
     assert "value-not-shown-anywhere" not in out
 
 
+def test_dry_run_touches_no_git_and_no_catalog_or_work_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # --dry-run is read-only past the config: it prints the plan and answers, and no
+    # git command runs, no catalog.sqlite appears, no work directory is made.
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+
+    def no_git(*args: object, **kwargs: object) -> object:
+        raise AssertionError(f"--dry-run ran git or made a work directory: {args} {kwargs}")
+
+    monkeypatch.setattr("assay.git._run", no_git)
+    monkeypatch.setattr("assay.git.clone", no_git)
+    monkeypatch.setattr(tempfile, "mkdtemp", no_git)
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "would process 2 source(s)" in out
+    assert "a: credentials: none needed" in out
+    assert "b: credentials: none needed" in out
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["collector.yaml"]
+
+
 def test_a_good_pull_is_admitted_under_auto_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
 ) -> None:
