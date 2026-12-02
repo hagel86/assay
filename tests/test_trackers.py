@@ -348,15 +348,16 @@ def test_hints_are_the_comments_written_before_the_first_commit() -> None:
     assert [comment.id for comment in resolved.hints] == [str(100 + 1)]
 
 
-def test_a_404_is_the_sources_error_not_a_missing_ticket() -> None:
-    # A ticket that is gone is a refused read, the transient family: the source aborts
-    # with nothing written instead of a permanent `no_linked_ticket` decision.
-    backend = ScriptedBackend(Response(404, {}, b"{}"))
+def test_a_404_issue_is_no_ticket_past_a_good_probe() -> None:
+    # A ticket that is gone is no ticket: the run's repo probe has already vouched for
+    # the repo, so the pull skips as `no_linked_ticket` instead of stalling the source.
+    backend = ScriptedBackend(page({"id": 1, "full_name": REPO}), Response(404, {}, b"{}"))
 
-    with pytest.raises(HttpStatusError) as raised:
-        tracker(backend).resolve(candidate())
+    reader = tracker(backend)
+    reader.probe()
 
-    assert "404" in str(raised.value)
+    assert [call[1] for call in backend.calls][:1] == [REPO_URL]
+    assert reader.resolve(candidate()) is None
 
 
 def test_the_probe_reads_the_tracker_repo_endpoint_once() -> None:

@@ -1236,6 +1236,7 @@ def a_linked_tracker(monkeypatch: pytest.MonkeyPatch) -> ScriptedBackend:
         "created_at": "2026-11-01T10:00:00Z",
     }
     backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
         Response(200, {}, json.dumps(issue).encode("utf-8")),
         Response(200, {}, json.dumps([]).encode("utf-8")),
     )
@@ -1306,7 +1307,7 @@ def test_a_github_issues_source_records_its_ticket(
         assert record.tracker.link_sources == ("closing_reference",)
         statement = catalog.get_blob(record.problem_statement_ref)
         assert statement is not None and b"Ticket body" in statement
-    issue_url, comments_url = backend.calls[0][1], backend.calls[1][1]
+    issue_url, comments_url = backend.calls[1][1], backend.calls[2][1]
     assert issue_url == ISSUE_URL
     assert comments_url == ISSUE_URL + "/comments?per_page=100"
 
@@ -1355,7 +1356,7 @@ def test_a_tracker_on_an_enterprise_host_talks_to_its_api_v3(
 
     assert rc == 0
     assert [call[1] for call in backend.calls][:1] == [
-        "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12"
+        "https://ghe.example.com/api/v3/repos/acme/payments-core"  # the probe
     ]
 
 
@@ -1387,8 +1388,8 @@ def test_a_tracker_calls_the_api_root_its_own_host_names(
     rc = run_a_tracked_pull(tmp_path, monkeypatch, git_repo, entry, backend)
 
     assert rc == 0
-    issue_url = f"{expected_root}/repos/acme/payments-core/issues/12"
-    assert [call[1] for call in backend.calls][:1] == [issue_url]
+    probe_url = f"{expected_root}/repos/acme/payments-core"
+    assert [call[1] for call in backend.calls][:1] == [probe_url]
     if tracker_host is not None:  # the source's api base never crosses to the tracker's host
         assert all("ghe-a.example" not in call[1] for call in backend.calls)
     sent = [call[2].get("Authorization") for call in backend.calls]
@@ -1412,14 +1413,14 @@ def test_a_tracker_that_cannot_authenticate_is_that_source_error_exit_2(
     assert HOST_TOKEN not in err and TRACKER_TOKEN not in err
 
 
-@pytest.mark.parametrize("status", [401, 403, 404])
+@pytest.mark.parametrize("status", [401, 403])
 def test_a_refused_tracker_read_aborts_the_source_with_no_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any, status: int
 ) -> None:
-    """A tracker read the host refuses — a bad credential, a forbidden read, a ticket
-    gone — is the source's error, the transient family: nothing at all is written for
-    the pull (no `no_linked_ticket` decision among it), the watermark stays before it,
-    and the run exits 2."""
+    """A tracker read the host refuses — a bad credential, a forbidden read, on the
+    probe or on the issue — is the source's error, the transient family: nothing at
+    all is written for the pull (no `no_linked_ticket` decision among it), the
+    watermark stays before it, and the run exits 2."""
     backend = ScriptedBackend(Response(status, {}, b'{"message": "refused"}'))
     monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
 
@@ -1594,6 +1595,7 @@ def test_the_hint_cutoff_is_the_first_commit_s_author_time(
         "created_at": "2026-11-01T10:00:00Z",
     }
     backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
         Response(200, {}, json.dumps(issue).encode("utf-8")),
         Response(200, {}, json.dumps([comment]).encode("utf-8")),
     )

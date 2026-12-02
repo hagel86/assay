@@ -232,10 +232,11 @@ def _take_pull(
         return None, decisions
     # The gate found keys; the tracker now resolves the one key it serves: the ticket
     # and the comments that precede the pull's first commit. A key that resolves to a
-    # pull request object rather than an issue resolves to None — no statement can be
-    # built from it, so the pull skips unless the config allows the pull's own text to
-    # stand in. A tracker read the host refuses — 401, 403, a ticket that is gone
-    # (404) — propagates: the source's error, not a decision, retried next run.
+    # pull request object — or, past the run's repo probe, to an issue that is gone
+    # (404) — resolves to None: no statement can be built from it, so the pull skips
+    # unless the config allows the pull's own text to stand in. A tracker read the
+    # host refuses — 401, 403 — propagates: the source's error, not a decision,
+    # retried next run.
     resolved: Resolved | None = None
     if tracker is not None and candidate is not None:
         resolved = tracker.resolve(candidate)
@@ -371,6 +372,11 @@ def collect_source(
     processed = 0
     stopped: Stopped = "done"
     try:
+        if tracker is not None:
+            # One repo probe per run, before the first candidate links: a tracker repo
+            # that is gone or unreadable is the source's error — nothing written,
+            # retried next run — not a refusal to decide per candidate.
+            tracker.probe()
         # A cache clone left by an earlier run lacks the newest merges: drop it and let
         # the first candidate that needs trees clone a fresh one.
         shutil.rmtree(workdir / "cache", ignore_errors=True)
