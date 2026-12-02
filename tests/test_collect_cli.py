@@ -498,6 +498,29 @@ def test_a_held_lease_exits_0_at_once_with_no_wait(
     other.close()
 
 
+def test_a_crash_after_the_lease_is_taken_releases_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A run that dies between taking the lease and its first source — a failing
+    # mkdtemp, a config error mid-loop — must not hold the lease until its TTL runs
+    # out: the next run can take it at once.
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+
+    def explode(prefix: str) -> str:
+        raise OSError("no space left on the temporary filesystem")
+
+    monkeypatch.setattr("tempfile.mkdtemp", explode)
+
+    with pytest.raises(OSError):
+        main(["collect", "--config", str(config)])
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert (
+            catalog.acquire_lease("another-run", ttl=timedelta(minutes=10)) is LeaseStatus.ACQUIRED
+        )
+
+
 def test_losing_the_lease_mid_run_is_interrupted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
