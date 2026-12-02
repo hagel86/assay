@@ -22,6 +22,9 @@ from assay.config.redact import looks_like_credential, shown
 from assay.config.secrets import SecretRef
 
 PROVIDERS = ("github", "gitlab", "bitbucket_cloud", "bitbucket_dc", "git_http")
+# The host a source collects from when its entry omits one; the github adapter defaults
+# to github.com (sources/base hosts are mirrored here so cross-source rules can compare).
+_DEFAULT_HOSTS = {"github": "github.com"}
 VISIBILITIES = ("private", "public", "held_out")
 _CLOSED_VISIBILITIES = ("private", "held_out")  # these must name a credential
 TRACKER_TYPES = ("jira", "github_issues", "gitlab_issues", "linear", "none")
@@ -638,6 +641,7 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
         return ()
     sources: list[SourceConfig] = []
     first_seen: dict[str, str] = {}
+    first_host: dict[tuple[str, str], tuple[str, str]] = {}
     for index, item in enumerate(value):
         at = f"{path}[{index}]"
         source = _source(item, at, r)
@@ -650,6 +654,19 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
             )
         else:
             first_seen[source.id] = at
+        # One repository collected from two hosts would give one repository two identities
+        # and two watermarks; the hosts must agree (Gauntlet #29 design call, 2 Dec 2026).
+        host = source.host or _DEFAULT_HOSTS.get(source.provider, "")
+        earlier = first_host.get((source.provider, source.repo))
+        if earlier is not None and earlier[0] != host:
+            where = earlier[0] or "its provider's default host"
+            r.add(
+                _at(at, "repo"),
+                f"repository {source.repo!r} is already collected from {where} "
+                f"by source {earlier[1]!r}; one repository must not be collected from two hosts",
+            )
+        elif earlier is None:
+            first_host[(source.provider, source.repo)] = (host, source.id)
         sources.append(source)
     return tuple(sources)
 
@@ -701,6 +718,30 @@ def _comparable(version: tuple[int, ...], other: tuple[int, ...]) -> tuple[int, 
     return version + (0,) * (len(other) - len(version))
 
 
+def _review_rules(values: dict[str, Any], r: _Collector) -> None:
+    """Auto-admit runs without a reviewer, so it needs review off and nothing private.
+
+    ``mode: auto`` with ``required`` left at its default is reported as ``review.required``
+    (the explicit default would admit without review); a private or held_out source is
+    reported as ``review.mode``, naming the sources that close it (Q3, COLLECTOR 12).
+    """
+    review = values["review"]
+    if review is None or review.mode != "auto":
+        return
+    if review.required:
+        r.add("review.required", "must be false when review.mode is auto")
+    closed = [
+        f"{source.id} ({source.visibility})"
+        for source in values["sources"]
+        if source.visibility in _CLOSED_VISIBILITIES
+    ]
+    if closed:
+        r.add(
+            "review.mode",
+            "mode auto requires every source to be public (" + ", ".join(closed) + ")",
+        )
+
+
 def build_config(
     data: Any, running_version: str = __version__, origin: str = ""
 ) -> CollectorConfig:
@@ -715,6 +756,7 @@ def build_config(
             ]
         )
     values = _fields(data, "", r, _DOCUMENT_SPEC)
+    _review_rules(values, r)
 
     required_text = values["collector_version"]
     required = _version_tuple(required_text)
