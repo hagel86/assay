@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -58,6 +59,7 @@ TTL = timedelta(minutes=5)
 LEASE_HOLDER_SCRIPT = """
 import sys
 import time
+import uuid
 from datetime import timedelta
 from pathlib import Path
 
@@ -1149,3 +1151,98 @@ def test_collector_documents_the_decision_stage_names() -> None:
     (line,) = [line for line in text.splitlines() if line.startswith("**Decision stages.**")]
 
     assert re.findall(r"`([a-z_]+)`", line) == list(STAGES)
+
+
+# --- catalog meta: the canary id ---------------------------------------------------------
+
+
+def migrate_to_version_3(root: Path) -> sqlite3.Connection:
+    """A catalog database as the third migration leaves it: tables only, no canary yet."""
+    (root / "blobs").mkdir()
+    old = sqlite3.connect(root / "catalog.sqlite", isolation_level=None)
+    for _, script in migrations._migrations()[:3]:
+        for statement in script.split(";"):
+            if statement.strip():
+                old.execute(statement)
+    old.execute("PRAGMA user_version = 3")
+    return old
+
+
+def is_guid(value: str) -> bool:
+    """True for a canonical lower-case version 4 UUID string."""
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return False
+    return str(parsed) == value and parsed.version == 4
+
+
+def test_a_new_catalog_has_a_canary_id_that_is_a_guid(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        canary = catalog.canary_id
+
+    assert is_guid(canary), canary
+
+
+def test_the_canary_id_is_stable_across_reopens(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        first = catalog.canary_id
+        assert is_guid(first), first
+        assert catalog.canary_id == first
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.canary_id == first
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.canary_id == first
+
+
+def test_two_catalogs_have_different_canary_ids(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path / "one") as one, FileCatalog(tmp_path / "two") as two:
+        assert is_guid(one.canary_id), one.canary_id
+        assert is_guid(two.canary_id), two.canary_id
+        assert one.canary_id != two.canary_id
+
+
+def test_a_version_3_catalog_migrates_to_the_latest_keeping_everything_and_gets_one_canary(
+    tmp_path: Path,
+) -> None:
+    old = migrate_to_version_3(tmp_path)
+    record = make_record(PULL_7, "payments-core")
+    old.execute(
+        "INSERT INTO records (task_id, source_id, content_hash, admission_status, collected_at,"
+        " record_json) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            record.task_id,
+            "payments-core",
+            record.content_hash,
+            record.admission_status.value,
+            record.collected_at.isoformat(),
+            json.dumps(to_json_dict(record)),
+        ),
+    )
+    old.execute(
+        "INSERT INTO decisions (task_id, source_id, outcome, code, stage, duplicate_of,"
+        " collector_version, config_hash, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (PULL_8, "payments-core", "rejected", "empty_gold_patch", "split", None,
+         WRITER["collector_version"], WRITER["config_hash"], DECIDED.isoformat()),
+    )  # fmt: skip
+    old.execute(
+        "INSERT INTO watermarks (source_id, watermark_json, collector_version, config_hash)"
+        " VALUES (?, ?, ?, ?)",
+        ("payments-core", '{"last_merged_at": null, "last_pull_number": 5}', "1.9.0", "x"),
+    )
+    old.close()
+
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        canary = catalog.canary_id
+        assert catalog.get_record(PULL_7) == record
+        decision = catalog.get_decision(PULL_8)
+        assert decision is not None
+        assert decision.code == "empty_gold_patch"
+        assert catalog.get_watermark("payments-core") == Watermark(None, 5)
+    assert is_guid(canary), canary
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.canary_id == canary
+    check = sqlite3.connect(tmp_path / "catalog.sqlite")
+    assert check.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA
+    assert check.execute("SELECT COUNT(*) FROM catalog_meta").fetchone()[0] == 1
+    check.close()

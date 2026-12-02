@@ -106,6 +106,11 @@ class FileCatalog:
     def close(self) -> None:
         self._conn.close()
 
+    @property
+    def canary_id(self) -> str:
+        """Not written yet."""
+        return ""
+
     @contextmanager
     def _translated(self) -> Iterator[None]:
         """Report a SQLite failure as the catalog error it means: busy, corrupt or unwritable."""
