@@ -386,6 +386,8 @@ def test_clone_treats_a_url_that_starts_with_a_dash_as_a_repository(
         "git@example.com:o/r#token",
         "relative/r.git#token",
         "https://example.com/r.git?#token",
+        "HTTPS://git@example.com/r.git",
+        "File://git@example.com/r.git",
     ],
 )
 def test_clone_refuses_a_url_with_credentials_or_a_query_before_running_git(
@@ -427,6 +429,7 @@ def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str],
     [
         "ssh://git@example.com/o/r.git",
         "ssh://git@example.com:2222/o/r.git",
+        "SSH://git@example.com/o/r.git",
         "git@example.com:o/r.git",
         "https://example.com/o/r.git",
         "file:///srv/repos/r.git",
@@ -713,13 +716,18 @@ def test_a_timeout_also_kills_the_children_git_started(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pid_file = tmp_path / "child.pid"
-    fake_git(f'sleep 30 &\necho $! > "{pid_file}"\nwait')
+    # The child ignores SIGTERM, so only a SIGKILL of the whole group stops it, and the
+    # call must return long before the child's own 30 seconds are up.
+    fake_git(f'trap "" TERM\nsleep 30 &\necho $! > "{pid_file}"\nwait')
     monkeypatch.setattr(git, "_TIMEOUT_SECONDS", 1.0)
     child = 0
+    started = time.monotonic()
     try:
         raised(lambda: git.clone(str(git_repo.path), tmp_path / "clone"), GitError)
+        elapsed = time.monotonic() - started
         child = int(pid_file.read_text())
 
+        assert elapsed < 10, f"the timeout waited {elapsed:.0f}s for git's child"
         assert process_is_gone(child), f"git's child {child} outlived the timeout"
     finally:
         if child and not process_is_gone(child, wait=0):
