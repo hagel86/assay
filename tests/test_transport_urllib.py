@@ -174,6 +174,73 @@ def test_a_connect_timeout_raises_backend_error_without_the_secret() -> None:
     assert SECRET not in message  # the query and the header both stay out
 
 
+def test_a_scheme_less_url_is_refused_with_a_fixed_message() -> None:
+    # A URL whose scheme urllib cannot name raises a raw ValueError from Request whose
+    # text carries the whole URL — the query string included. The refusal is the
+    # backend's, before anything runs, and says nothing from the URL.
+    opener = _ScriptedOpener(_ScriptedResponse())
+    with pytest.raises(BackendError) as raised:
+        UrllibBackend(opener=_opener(opener)).request(
+            "GET", f"host.example/x?token={SECRET}", {}, None
+        )
+    assert str(raised.value) == "GET failed: only the http and https schemes are allowed"
+    for link in _chain(raised.value):
+        assert SECRET not in str(link)
+    assert opener.kwargs == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["ftp://host.example/p", "data:text/plain,hello"],
+    ids=["ftp", "data"],
+)
+def test_a_non_http_scheme_is_refused_before_the_opener_runs(url: str) -> None:
+    # The bare opener only speaks http and https: anything else would come back from
+    # ``open`` as None and die as an AttributeError one call later. Any scheme but the
+    # two is refused outright, with a fixed message.
+    opener = _ScriptedOpener(_ScriptedResponse())
+    with pytest.raises(BackendError) as raised:
+        UrllibBackend(opener=_opener(opener)).request("GET", url, {}, None)
+    assert str(raised.value) == "GET failed: only the http and https schemes are allowed"
+    assert opener.kwargs == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [f"http://host.example/p?token={SECRET}\n", f"\nhttp://host.example/p?token={SECRET}"],
+    ids=["trailing-newline", "leading-newline"],
+)
+def test_a_url_with_surrounding_whitespace_is_refused_before_anything_runs(url: str) -> None:
+    # urllib strips whitespace at the ends of a URL and sends what is left: a token
+    # URL that ends in a newline would ride the request as if it had been spelled
+    # cleanly. Surrounding whitespace is refused outright instead — mid-string
+    # control characters still die in http.client as InvalidURL, never sent.
+    opener = _ScriptedOpener(_ScriptedResponse())
+    with pytest.raises(BackendError) as raised:
+        UrllibBackend(opener=_opener(opener)).request("GET", url, {}, None)
+    assert str(raised.value) == "GET failed: the URL carries surrounding whitespace"
+    for link in _chain(raised.value):
+        assert SECRET not in str(link)
+    assert opener.kwargs == []
+
+
+def test_headers_fold_case_insensitively_keeping_the_first_spelling() -> None:
+    # HTTP header names are case-insensitive: a proxy may re-spell ``Link`` as ``link``
+    # on the second line, and the two lines are still one value for pagination. The
+    # first spelling seen stands for the folded value.
+    message = Message()
+    message["Link"] = '</page/2>; rel="next"'
+    message["link"] = '</page/1>; rel="prev"'
+    scripted = _ScriptedResponse()
+    scripted.headers = message
+    backend = UrllibBackend(opener=_opener(_ScriptedOpener(scripted)))
+
+    response = backend.request("GET", "http://host.example/p", {}, None)
+
+    assert response.headers == {"Link": '</page/2>; rel="next", </page/1>; rel="prev"'}
+    assert response.header("link") == '</page/2>; rel="next", </page/1>; rel="prev"'
+
+
 class _ScriptedOpener:
     """The ``opener`` seam, scripted to answer every call with ``outcome`` — an
     exception is raised, anything else is returned as the response — and to record
