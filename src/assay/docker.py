@@ -49,7 +49,10 @@ output is not a readable image record raise
 including 125, which the validation reads as an install failure — is returned as it
 is. :func:`resolve_image_digest` turns a configured ``environment.image`` into the
 ``sha256:`` digest a catalog ``EnvironmentRef.image_digest`` stores, checking that the
-daemon really holds that digest.
+daemon really holds that digest. :func:`build_image` is the Dockerfile half of the
+same pin (E2): it builds a configured recipe into a tag, then reads the built image's
+``Id`` back and hands the digest out — never the mutable tag — through the same pin
+check.
 """
 
 from __future__ import annotations
@@ -67,6 +70,7 @@ from pathlib import Path
 from typing import ClassVar, Protocol
 
 from assay.collect.validation import RunnerInstallError, RunnerTimeout
+from assay.config.redact import scrub
 
 __all__ = [
     "DockerTestRunner",
@@ -83,6 +87,8 @@ _KILL_WAIT_SECONDS = 5.0
 _KILL_TIMEOUT_SECONDS = 10.0
 _INSPECT_TIMEOUT_SECONDS = 60.0
 _BUILD_TIMEOUT_SECONDS = 60.0 * 30  # a build pulls and compiles; its own time box
+_LOG_TAIL_LINES = 40  # how much of a failed build's log the error carries
+_LOG_TAIL_CHARACTERS = 4096
 
 
 def _child_env() -> dict[str, str]:
@@ -312,10 +318,80 @@ def build_image(
     process: ProcessRunner = subprocess_runner,
     secrets: Sequence[str] = (),
 ) -> str:
-    """Build the image ``tag`` from ``dockerfile`` in ``context`` and pin the result by
-    digest: the ``sha256:`` image id the daemon reports for the tag, never the mutable
-    tag itself. A failed build raises :class:`RunnerInstallError` whose message carries
-    the tail of the build log, scrubbed of ``secrets``. The stub builds nothing.
+    """Build ``tag`` from ``dockerfile`` in ``context`` and pin the result by digest.
+
+    The build is one ``docker build --file <dockerfile> --tag <tag> <context>`` through
+    ``process`` with the scrubbed child environment — build arguments and secrets are
+    never put in argv, and the CLI sees none of the caller's environment beyond the
+    docker variables — followed by one ``docker image inspect`` of the tag. The returned
+    digest is the record's ``Id`` pushed through the same pin check
+    :func:`resolve_image_digest` pins configured images with, so the caller holds
+    ``sha256:`` and never the mutable tag.
+
+    A build that fails, runs over its time box, or cannot start raises
+    :class:`RunnerInstallError`, whose message carries the tail of the merged build log
+    — the last 40 lines, and at most the last 4096 characters — scrubbed of
+    ``secrets``: enough to say why the build failed, never the whole log, never a
+    credential. An inspect that fails or answers no readable ``Id`` raises it too.
     """
-    _ = dockerfile, context, tag, process, secrets
-    return ""
+    try:
+        code, stdout, stderr = process(
+            ["docker", "build", "--file", str(dockerfile), "--tag", tag, str(context)],
+            _child_env(),
+            _BUILD_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise RunnerInstallError(f"docker build {tag} went over its time box") from None
+    except OSError as error:
+        raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
+    if code != 0:
+        tail = scrub(_log_tail(stdout + "\n" + stderr), secrets)
+        raise RunnerInstallError(f"docker build {tag} failed (exit {code}); log tail:\n{tail}")
+    try:
+        code, stdout, stderr = process(
+            ["docker", "image", "inspect", tag], _child_env(), _INSPECT_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired:
+        raise RunnerInstallError(f"docker image inspect {tag} went over its time box") from None
+    except OSError as error:
+        raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
+    if code != 0:
+        raise RunnerInstallError(
+            f"docker image inspect {tag} failed (exit {code}): {(stderr or '').strip()}"
+        )
+    ident = _inspect_id(stdout, tag)
+    try:  # the read-back Id must survive the same pin a configured image is pinned by
+        _, digest = _pinned(ident)
+    except ValueError as error:
+        raise RunnerInstallError(f"docker image inspect {tag} pins nothing: {error}") from None
+    return digest
+
+
+def _inspect_id(stdout: str, ref: str) -> str:
+    """The ``Id`` of the inspected image: the identity the build is pinned by.
+
+    Output that is not a readable image record, or a record that names no ``Id``,
+    raises :class:`RunnerInstallError`: an inspect that answers nothing usable cannot
+    pin the build.
+    """
+    try:
+        records = json.loads(stdout)
+    except json.JSONDecodeError as error:
+        raise RunnerInstallError(
+            f"docker image inspect {ref} printed a record that is not JSON: {error}"
+        ) from None
+    if isinstance(records, list):
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            ident = record.get("Id")
+            if isinstance(ident, str) and ident:
+                return ident
+    raise RunnerInstallError(f"docker image inspect {ref} printed no image Id")
+
+
+def _log_tail(text: str) -> str:
+    """The tail of a merged build log: the last 40 lines, and at most the last 4096
+    characters of those."""
+    lines = text.strip("\n").split("\n")[-_LOG_TAIL_LINES:]
+    return "\n".join(lines)[-_LOG_TAIL_CHARACTERS:]
