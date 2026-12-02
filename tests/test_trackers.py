@@ -3,9 +3,29 @@ adapter and the wiring that asks a tracker at the gate and resolves its ticket."
 
 from __future__ import annotations
 
+import json
+import time
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
+
+from test_transport import ScriptedBackend
+
+from assay.config.schema import RetryConfig
+from assay.trackers.base import Candidate, TicketComment
+from assay.trackers.github_issues import GitHubIssues
+from assay.trackers.linking import (
+    CLOSING_KEYWORDS,
+    CLOSING_SOURCE,
+    REGEX_SOURCE,
+    LinkAmbiguous,
+    hints_before,
+    link,
+    link_keys,
+)
+from assay.transport import HttpClient, RateLimiters, Response
+from assay.transport.http import AuthError, RetriesExhausted
 
 from assay.trackers.base import Candidate, TicketComment
 from assay.trackers.linking import (
@@ -210,3 +230,201 @@ def test_a_comment_one_second_later_is_excluded_and_so_is_an_equal_one() -> None
 
 def test_no_first_commit_time_means_no_hints() -> None:
     assert hints_before([comment(0)], None) == ()
+
+
+# --- the github_issues adapter: the issue, its comments, and what is no ticket ----
+
+TOKEN = "tok-9f3Qx7LmZ2"  # made up: no real credential has this shape
+ROOT = "https://api.github.com"
+ISSUE_URL = f"{ROOT}/repos/{REPO}/issues/12"
+COMMENTS_URL = f"{ISSUE_URL}/comments?per_page=100"
+
+
+def tracker(backend: ScriptedBackend, **overrides: Any) -> GitHubIssues:
+    """The adapter over the scripted backend; the token rides the client, not URLs."""
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        token=TOKEN,
+        token_name="TRACKER_TOKEN",
+        retry=RetryConfig(max_attempts=2),
+        clock=overrides.pop("clock", time.time),
+        sleep=overrides.pop("sleep", lambda seconds: None),
+        rng=lambda: 0.5,
+    )
+    return GitHubIssues(REPO, client, **overrides)
+
+
+def page(body: Any, *, link: str | None = None) -> Response:
+    headers = {} if link is None else {"Link": f'<{link}>; rel="next"'}
+    return Response(200, headers, json.dumps(body).encode("utf-8"))
+
+
+def issue_payload(number: int = 12, **extra: Any) -> dict[str, Any]:
+    return {
+        "number": number,
+        "title": "Refund lag after a timed-out charge",
+        "body": "Steps to reproduce:\n1. charge\n2. wait",
+        "state": "open",
+        "created_at": "2026-11-01T10:00:00Z",
+        "updated_at": "2026-11-02T10:00:00Z",
+        **extra,
+    }
+
+
+def comment_payload(number: int, created_at: str) -> dict[str, Any]:
+    return {
+        "id": 100 + number,
+        "user": {"login": f"worker{number}"},
+        "created_at": created_at,
+        "updated_at": created_at,
+        "body": f"comment {number}",
+    }
+
+
+def candidate(first_commit_at: datetime | None = None, **kw: Any) -> Candidate:
+    return Candidate(
+        repo=REPO,
+        pull_number=5,
+        title="Fix refund lag",
+        body="closes #12",
+        commit_messages=("fix refund lag",),
+        first_commit_at=first_commit_at,
+        **kw,
+    )
+
+
+def test_resolve_returns_the_linked_ticket_and_its_text() -> None:
+    backend = ScriptedBackend(
+        page(issue_payload()), page([comment_payload(1, "2026-11-02T09:00:00Z")])
+    )
+
+    resolved = tracker(backend).resolve(candidate())
+
+    assert resolved is not None, "a closing reference to a live issue must resolve"
+    assert resolved.ticket.key == "12"
+    assert resolved.ticket.title == "Refund lag after a timed-out charge"
+    assert resolved.ticket.state == "open"
+    assert resolved.ticket.created_at == datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
+    assert resolved.ticket.body.startswith("Steps to reproduce")
+    assert resolved.link_sources == (CLOSING_SOURCE,)
+
+
+def test_resolve_reads_both_pages_of_comments() -> None:
+    first = page([comment_payload(1, "2026-11-02T09:00:00Z")], link=f"{COMMENTS_URL}&page=2")
+    second = page([comment_payload(2, "2026-11-02T11:00:00Z")])
+    backend = ScriptedBackend(page(issue_payload()), first, second)
+
+    resolved = tracker(backend).resolve(candidate())
+
+    assert resolved is not None
+    assert [comment.id for comment in resolved.hints if comment.id.endswith("1")] != []
+    requested = [call[1] for call in backend.calls]
+    assert requested == [ISSUE_URL, COMMENTS_URL, f"{COMMENTS_URL}&page=2"]
+
+
+def test_hints_are_the_comments_written_before_the_first_commit() -> None:
+    early = comment_payload(1, "2026-11-01T09:00:00Z")
+    at_boundary = comment_payload(2, "2026-11-01T10:00:00Z")  # equal: excluded
+    later = comment_payload(3, "2026-11-01T10:00:01Z")  # one second later: excluded
+    backend = ScriptedBackend(page(issue_payload()), page([early, at_boundary, later]))
+
+    resolved = tracker(backend).resolve(
+        candidate(first_commit_at=datetime(2026, 11, 1, 10, 0, tzinfo=UTC))
+    )
+
+    assert resolved is not None
+    assert [comment.id for comment in resolved.hints] == [str(100 + 1)]
+
+
+def test_a_404_is_no_ticket_and_no_error() -> None:
+    backend = ScriptedBackend(Response(404, {}, b"{}"))
+
+    assert tracker(backend).resolve(candidate()) is None
+
+
+def test_an_issue_endpoint_answering_a_pull_request_is_no_ticket() -> None:
+    payload = issue_payload(pull_request={"merged_at": None})
+    backend = ScriptedBackend(page(payload))
+
+    assert tracker(backend).resolve(candidate()) is None
+
+
+def test_no_key_at_all_never_reaches_the_host() -> None:
+    backend = ScriptedBackend()
+
+    assert (
+        tracker(backend).resolve(
+            Candidate(repo=REPO, pull_number=5, title="nothing linked", body="")
+        )
+        is None
+    )
+    assert backend.calls == []
+
+
+def test_the_registrator_reads_patterns_from_the_tracker_configuration() -> None:
+    body_tracker = tracker(ScriptedBackend(), link_patterns=(r"\b(PAY-\d+)\b",))
+
+    assert body_tracker.link_keys(
+        Candidate(repo=REPO, pull_number=5, title="lag", body="See PAY-7")
+    ) == ("PAY-7",)
+
+
+@pytest.mark.parametrize(
+    ("host", "api_base", "expected"),
+    [
+        ("", "", f"{ROOT}/repos/{REPO}/issues/12"),
+        (
+            "ghe.example.com",
+            "",
+            "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12",
+        ),
+        (
+            "https://ghe.example.com",
+            "https://api.example.net",
+            f"https://api.example.net/repos/{REPO}/issues/12",
+        ),
+    ],
+    ids=["cloud default", "enterprise host", "configured base wins"],
+)
+def test_the_api_root_follows_the_host_rule_the_provider_uses(
+    host: str, api_base: str, expected: str
+) -> None:
+    backend = ScriptedBackend(page(issue_payload()), page([]))
+
+    resolved = tracker(backend, host=host, api_base=api_base).resolve(candidate())
+
+    assert resolved is not None
+    assert backend.calls[0][1] == expected
+
+
+def test_the_token_rides_only_the_authorization_header() -> None:
+    backend = ScriptedBackend(page(issue_payload()), page([]))
+
+    resolved = tracker(backend).resolve(candidate())
+
+    assert resolved is not None
+    method, url, sent = backend.calls[0]
+    assert sent["Authorization"] == f"Bearer {TOKEN}"
+    assert TOKEN not in url
+    assert TOKEN not in json.dumps([call[2] for call in backend.calls[1:]])
+
+
+def test_an_error_other_than_a_missing_ticket_propagates_without_the_token() -> None:
+    # A 401 is refused, not retried: the credential is wrong, waiting cannot help.
+    backend = ScriptedBackend(Response(401, {}, b'{"message": "Bad credentials"}'))
+
+    with pytest.raises(AuthError) as raised:
+        tracker(backend).resolve(candidate())
+
+    assert TOKEN not in str(raised.value)
+    assert "401" in str(raised.value)
+
+
+def test_a_server_error_exhausts_its_retries_and_names_no_token() -> None:
+    backend = ScriptedBackend(Response(500, {}, b"nope"), Response(500, {}, b"nope"))
+
+    with pytest.raises(RetriesExhausted) as raised:
+        tracker(backend).resolve(candidate())
+
+    assert TOKEN not in str(raised.value)
