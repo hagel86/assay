@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 from collections.abc import Iterator
 from datetime import datetime
@@ -210,7 +209,7 @@ class GitHubSource(SourceProvider):
             raise GitHubDataError(f"{endpoint}: content is {content!r}, not a string")
         try:
             return base64.b64decode("".join(content.split()), validate=True)
-        except binascii.Error as error:
+        except ValueError as error:  # binascii.Error, and non-ASCII text, are ValueErrors
             raise GitHubDataError(f"{endpoint}: content is not valid base64 ({error})") from None
 
     def clone_url(self) -> str:
