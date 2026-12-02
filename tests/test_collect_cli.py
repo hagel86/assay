@@ -1383,3 +1383,23 @@ def test_a_closing_reference_in_a_commit_message_links(
         record = catalog.get_record("github:acme/payments-core:1")
         assert record is not None
         assert (record.tracker.ticket_id, record.tracker.statement_source) == ("12", "ticket")
+
+
+def test_the_sources_pull_links_link_when_the_tracker_names_no_patterns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """`link_patterns` falls back to the source's own `pull_links`: a bare `#12` is a
+    ticket when the source says what a ticket reference looks like."""
+    backend = a_linked_tracker(monkeypatch)
+    entry = tracked_source()
+    entry["pull_links"] = [r"#(\d+)"]
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, entry, backend, body="see #12, no keyword there"
+    )
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert record.tracker.statement_source == "ticket"
