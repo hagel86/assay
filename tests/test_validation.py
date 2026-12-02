@@ -109,14 +109,44 @@ def test_the_lists_are_sorted_by_id_whatever_the_order_in_the_log() -> None:
     assert result.pass_to_pass == (FOUR, THREE)
 
 
-def test_test_ids_are_case_folded_and_trimmed_when_b_and_c_are_compared() -> None:
+def test_ids_match_across_b_and_c_by_folded_key_and_the_lists_hold_the_spelling_of_c() -> None:
     before = {"Tests/Test_A.py::Test_One": "failed", "tests/test_a.py::test_two": "passed"}
     after = {" tests/test_a.py::test_one": "passed", "TESTS/TEST_A.PY::TEST_TWO": "passed"}
 
     result = validated(check(script(after, before, after))[0])
 
-    assert result.fail_to_pass == ("tests/test_a.py::test_one",)
-    assert result.pass_to_pass == ("tests/test_a.py::test_two",)
+    assert result.fail_to_pass == (" tests/test_a.py::test_one",)
+    assert result.pass_to_pass == ("TESTS/TEST_A.PY::TEST_TWO",)
+
+
+def test_the_spelling_of_c_wins_even_when_b_has_the_lower_case_one() -> None:
+    before = {"a.py::t": "failed", "a.py::u": "passed"}
+    after = {"A.PY::T": "passed", "A.py::U": "passed"}
+
+    result = validated(check(script(after, before, after))[0])
+
+    assert (result.fail_to_pass, result.pass_to_pass) == (("A.PY::T",), ("A.py::U",))
+
+
+@pytest.mark.parametrize("where", ["b", "c"])
+def test_two_ids_in_one_run_that_fold_together_reject_as_a_case_collision(where: str) -> None:
+    clash = {**TWO_FAIL, "tests/test_a.py::TEST_ONE": "failed"}
+    before = [TWO_FAIL] * 3
+    after = [ALL_PASS] * 3
+    if where == "b":
+        before = [TWO_FAIL, clash, TWO_FAIL]
+    else:
+        after = [ALL_PASS, ALL_PASS, {**ALL_PASS, "tests/test_a.py::TEST_ONE": "passed"}]
+
+    outcome, runner = check(varying_script(ALL_PASS, before, after))
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == (
+        "unstable_test_ids",
+        "compare",
+        "case_collision",
+    )
+    assert len(runner.calls) == 7
 
 
 def test_the_result_records_the_repeat_count_and_policy_and_the_three_gates() -> None:
