@@ -951,3 +951,121 @@ def test_a_secondary_limit_429_without_retry_after_waits_60s_not_the_short_backo
     make_client(backend, clock, rng=sequence(0.5)).request("GET", URL)
 
     assert clock.sleeps == [60.0]
+
+
+# --- Gauntlet round 3 (C4.6): a huge X-RateLimit-Reset ---
+
+HUGE = "9" * 400
+
+
+def raised(action: Callable[[], object]) -> BaseException | None:
+    """What ``action`` raised, so a crash shows as a failed assertion and not a traceback."""
+    try:
+        action()
+    except Exception as error:
+        return error
+    return None
+
+
+def test_a_403_with_an_empty_quota_and_a_huge_reset_is_abandoned_not_an_overflow() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(403, X_RateLimit_Remaining="0", X_RateLimit_Reset=HUGE), ok())
+
+    outcome = raised(lambda: make_client(backend, clock).request("GET", URL))
+
+    assert isinstance(outcome, RateLimitAbandoned), repr(outcome)
+    assert clock.sleeps == []
+    assert len(backend.calls) == 1
+    assert "reset" in str(outcome)
+
+
+def test_a_huge_reset_on_a_success_is_no_crash_and_the_next_request_is_abandoned() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(ok(X_RateLimit_Remaining="0", X_RateLimit_Reset=HUGE), ok())
+    client = make_client(backend, clock)
+
+    first = raised(lambda: client.request("GET", URL))
+    second = raised(lambda: client.request("GET", URL))
+
+    assert first is None, repr(first)
+    assert isinstance(second, RateLimitAbandoned), repr(second)
+    assert clock.sleeps == []
+    assert len(backend.calls) == 1
+
+
+# --- Gauntlet round 3 (C4.6): pins that pass on the current code and kill surviving mutants ---
+
+
+def test_an_empty_quota_403_waits_for_the_reset_even_with_a_secondary_limit_body() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(
+        Response(
+            403,
+            {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(NOW + 120))},
+            SECONDARY_RATE_LIMIT_BODY,
+        ),
+        ok(),
+    )
+
+    make_client(backend, clock).request("GET", URL)
+
+    assert clock.sleeps == [120.0]
+
+
+def retry_after_429(seconds: int) -> Response:
+    return status(429, Retry_After=str(seconds))
+
+
+def retry_after_403(seconds: int) -> Response:
+    return status(403, Retry_After=str(seconds))
+
+
+def reset_403(seconds: int) -> Response:
+    return status(403, **quota(0, NOW + seconds))
+
+
+def quota_hold(seconds: int) -> Response:
+    return ok(**quota(0, NOW + seconds))
+
+
+@pytest.mark.parametrize(
+    "first",
+    [retry_after_429, retry_after_403, reset_403, quota_hold],
+    ids=["retry-after-429", "retry-after-403", "reset-403", "quota-hold"],
+)
+def test_a_wait_of_exactly_max_wait_is_slept_and_one_second_more_is_abandoned(
+    first: Callable[[int], Response],
+) -> None:
+    limit = 30 * 60
+    clock = FakeClock()
+    allowed = make_client(
+        ScriptedBackend(first(limit), ok(), ok()), clock, max_wait=timedelta(seconds=limit)
+    )
+    allowed.request("GET", URL)
+    allowed.request("GET", URL)
+    assert clock.sleeps == [float(limit)]
+
+    clock = FakeClock()
+    backend = ScriptedBackend(first(limit + 1), ok(), ok())
+    refused = make_client(backend, clock, max_wait=timedelta(seconds=limit))
+    with pytest.raises(RateLimitAbandoned):
+        refused.request("GET", URL)
+        refused.request("GET", URL)
+    assert clock.sleeps == []
+
+
+def test_the_secondary_limit_wait_is_checked_against_max_wait_exactly() -> None:
+    body = SECONDARY_RATE_LIMIT_BODY
+    clock = FakeClock()
+    make_client(
+        ScriptedBackend(Response(403, {}, body), ok()), clock, max_wait=timedelta(seconds=60)
+    ).request("GET", URL)
+    assert clock.sleeps == [60.0]
+
+    clock = FakeClock()
+    client = make_client(
+        ScriptedBackend(Response(403, {}, body), ok()), clock, max_wait=timedelta(seconds=59)
+    )
+    with pytest.raises(RateLimitAbandoned):
+        client.request("GET", URL)
+    assert clock.sleeps == []
