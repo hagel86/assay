@@ -8,6 +8,7 @@ catalog already holds under another task, becomes the Decision that says why ins
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from datetime import datetime
 from typing import Final, Literal, cast
@@ -28,6 +29,7 @@ from assay.catalog.store import FileCatalog
 from assay.collect.diffsplit import Split
 from assay.collect.validation import Validated
 from assay.config.loader import EffectiveSourceConfig, config_hash
+from assay.serde import to_json_dict
 from assay.sources.base import PullRequest
 
 Size = Literal["xs", "s", "m", "l", "xl"]
@@ -201,6 +203,9 @@ def assemble(
     )
     test_patch_ref = catalog.put_blob(split.test_patch.encode("utf-8"))
     gold_patch_ref = catalog.put_blob(split.gold_patch.encode("utf-8"))
+    validation_ref = catalog.put_blob(
+        json.dumps(to_json_dict(validation), sort_keys=True).encode("utf-8")
+    )
 
     owner, _, repo = source.repo.rpartition("/")
     now = catalog.clock()
@@ -259,6 +264,7 @@ def assemble(
         tenant=source.tenant,
         visibility=cast(Literal["public", "private", "held_out"], source.visibility),
         data_classification=source.data_classification,
+        validation_ref=validation_ref,
         source_status="active",
         collector_version=collector_version,
         config_hash=stamp,
