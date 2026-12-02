@@ -1195,6 +1195,35 @@ def test_the_canary_id_is_stable_across_reopens(tmp_path: Path) -> None:
         assert catalog.canary_id == first
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DELETE FROM catalog_meta",
+        "UPDATE catalog_meta SET canary_id = ''",
+        "UPDATE catalog_meta SET canary_id = 'not-a-guid'",
+        "UPDATE catalog_meta SET canary_id = upper(canary_id)",
+        "UPDATE catalog_meta SET canary_id = '123e4567-e89b-12d3-a456-426614174000'",
+    ],
+)
+def test_a_missing_or_malformed_canary_id_is_a_catalog_error_not_an_empty_string(
+    tmp_path: Path, damage: str
+) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    raw = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None)
+    raw.execute(damage)
+    raw.close()
+
+    with FileCatalog(tmp_path) as catalog:
+        returned: str | None = None
+        try:
+            returned = catalog.canary_id
+        except CatalogError:
+            pass
+
+        assert returned is None, repr(returned)
+
+
 def test_two_catalogs_have_different_canary_ids(tmp_path: Path) -> None:
     with FileCatalog(tmp_path / "one") as one, FileCatalog(tmp_path / "two") as two:
         assert is_guid(one.canary_id), one.canary_id
@@ -1266,7 +1295,6 @@ def test_known_task_ids_hold_every_record_status_and_every_decision_of_the_sourc
         known = catalog.known_task_ids("payments-core")
 
     assert known == tuple(sorted([*record_ids.values(), PULL_7, PULL_8]))
-    assert {AdmissionStatus.PENDING_REVIEW, AdmissionStatus.CANDIDATE} <= set(record_ids)
 
 
 def test_known_task_ids_leave_out_another_sources_records_and_decisions(tmp_path: Path) -> None:
@@ -1323,8 +1351,10 @@ def test_upsert_refuses_an_id_that_already_has_a_decision_and_stores_nothing(
         with pytest.raises(CatalogError, match="decision") as info:
             catalog.upsert_record(record)
 
-        assert not isinstance(info.value, InvalidTransition)
-        assert PULL_7 in str(info.value)
+        assert type(info.value) is CatalogError
+        assert str(info.value) == (
+            "cannot upsert a record for github:acme/payments-core:7: it already has a decision"
+        )
         assert catalog.get_record(PULL_7) is None
         assert catalog.get_decision(PULL_7) == decision
 
@@ -1471,3 +1501,41 @@ def test_a_status_move_is_stored_exactly_when_the_matrix_allows_it(
 
 def test_candidate_to_admitted_is_allowed_for_auto_admit(tmp_path: Path) -> None:
     assert attempt_move(tmp_path, S.CANDIDATE, S.ADMITTED, "set_status") is True
+
+
+# --- an update keeps the stored collected_at (Code Boss, G5) -----------------------------------
+
+SIX_AM = datetime(2026, 12, 1, 6, 0, tzinfo=UTC)
+
+
+def stored_collected_at(root: Path, task_id: str) -> str:
+    raw = sqlite3.connect(root / "catalog.sqlite")
+    try:
+        row = raw.execute(
+            "SELECT collected_at FROM records WHERE task_id = ?", (task_id,)
+        ).fetchone()
+    finally:
+        raw.close()
+    return str(row[0])
+
+
+@pytest.mark.parametrize("change", [{"flake_runs": 9}, {"admission_status": S.ADMITTED}])
+def test_a_record_collected_at_six_is_still_collected_at_six_after_an_update(
+    tmp_path: Path, change: dict[str, object]
+) -> None:
+    clock = FakeClock(SIX_AM)
+    first = make_record(PULL_7, "payments-core", status=S.PENDING_REVIEW, collected_at=SIX_AM)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(first)
+
+        clock.advance(3 * HOUR)
+        later = clock.now
+        stored = catalog.upsert_record(
+            replace(first, collected_at=later, updated_at=later, **change)  # type: ignore[arg-type]
+        )
+
+        assert stored != first
+        assert stored.collected_at == SIX_AM
+        assert stored.updated_at == later
+        assert catalog.get_record(PULL_7) == stored
+    assert stored_collected_at(tmp_path, PULL_7) == SIX_AM.isoformat()

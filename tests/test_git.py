@@ -376,6 +376,10 @@ def test_clone_treats_a_url_that_starts_with_a_dash_as_a_repository(
         "ssh://git@example.com/r.git?access_token=token",
         "git@example.com:o/r?access_token=token",
         "https://example.com?access_token=token",
+        "/srv/repos/r?x.git",
+        "relative/r.git?",
+        "file:///srv/repos/r.git?x=1",
+        "git@example.com:o/r.git?x",
         "TOK@example.com:o/x://y",
         "https://git@example.com/r.git",
         "http://git@example.com/r.git",
@@ -692,6 +696,8 @@ def test_apply_check_that_runs_too_long_is_a_git_error_not_a_false(
     error = raised(lambda: git.apply_check(git_repo.path, GOOD_PATCH), GitError)
 
     assert "timed out" in str(error)
+    assert isinstance(error, GitError)
+    assert error.returncode == 124
 
 
 def process_is_gone(pid: int, wait: float = 3.0) -> bool:
@@ -732,6 +738,109 @@ def test_a_timeout_also_kills_the_children_git_started(
     finally:
         if child and not process_is_gone(child, wait=0):
             os.kill(child, signal.SIGKILL)
+
+
+def test_an_interrupt_while_git_runs_kills_git_and_is_not_swallowed(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    fake_git: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid_file = tmp_path / "git.pid"
+    fake_git(f'echo $$ > "{pid_file}"\nexec sleep 30')
+    real = subprocess.Popen
+
+    class Interrupted(real):  # type: ignore[misc, valid-type]
+        def communicate(self, input: Any = None, timeout: Any = None) -> Any:
+            deadline = time.monotonic() + 5
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    pid = 0
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            git.clone(str(git_repo.path), tmp_path / "clone")
+        pid = int(pid_file.read_text())
+
+        assert process_is_gone(pid, wait=2.0), f"git {pid} outlived the interrupt"
+    finally:
+        if pid and not process_is_gone(pid, wait=0):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_an_interrupt_while_git_runs_also_kills_the_children_git_started(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    fake_git: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid_file = tmp_path / "child.pid"
+    fake_git(f'sleep 30 &\necho $! > "{pid_file}"\nwait')
+    real = subprocess.Popen
+
+    class Interrupted(real):  # type: ignore[misc, valid-type]
+        def communicate(self, input: Any = None, timeout: Any = None) -> Any:
+            deadline = time.monotonic() + 5
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    child = 0
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            git.clone(str(git_repo.path), tmp_path / "clone")
+        child = int(pid_file.read_text())
+
+        assert process_is_gone(child, wait=2.0), f"git's child {child} outlived the interrupt"
+    finally:
+        if child and not process_is_gone(child, wait=0):
+            os.kill(child, signal.SIGKILL)
+
+
+def test_the_wait_after_a_timeout_kill_is_bounded_when_a_process_escaped_the_group(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    fake_git: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid_file = tmp_path / "escaped.pid"
+    # A process in its own session survives the group kill and keeps git's output pipe open.
+    fake_git(f'setsid sleep 10 &\necho $! > "{pid_file}"\nwait')
+    monkeypatch.setattr(git, "_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(git, "_KILL_WAIT_SECONDS", 0.5, raising=False)
+    escaped = 0
+    started = time.monotonic()
+    try:
+        error = raised(lambda: git.clone(str(git_repo.path), tmp_path / "clone"), GitError)
+        elapsed = time.monotonic() - started
+        escaped = int(pid_file.read_text())
+
+        assert elapsed < 4, f"the call waited {elapsed:.0f}s for an escaped process"
+        assert error.returncode == 124
+    finally:
+        if escaped and not process_is_gone(escaped, wait=0):
+            os.kill(escaped, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    "url", ["git+ssh://git@example.com/o/r.git", "git+ssh://git@example.com:2222/o/r.git"]
+)
+def test_clone_lets_the_bare_git_user_through_over_git_plus_ssh(
+    tmp_path: Path, fake_git: Callable[[str], Path], url: str
+) -> None:
+    log = fake_git()
+    refused = None
+
+    try:
+        git.clone(url, tmp_path / "clone")
+    except ValueError as error:
+        refused = str(error)
+
+    assert refused is None, refused
+    assert log.read_text().splitlines() == [f"clone --quiet -- {url} {tmp_path / 'clone'}"]
 
 
 def test_every_git_call_carries_a_positive_timeout(

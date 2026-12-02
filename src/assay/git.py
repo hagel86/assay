@@ -1,8 +1,10 @@
 """Git operations on a repository checkout (COLLECTOR 5.2).
 
 Each function shells out to the ``git`` CLI over ``subprocess.Popen`` with an argv list (never a
-shell), git running as the leader of its own session so a timeout can kill it together with
-every process it started, ``communicate`` under a positive timeout, and an environment that
+shell), git running as the leader of its own session so any error while waiting — a timeout or an
+interrupt, which propagates instead of being swallowed — kills it together with every process it
+started, the wait after that kill bounded so a process that escaped the group cannot hold the call
+open, ``communicate`` under a positive timeout, and an environment that
 strips inherited repository-location variables (so ``GIT_DIR`` and friends in the caller's
 environment cannot redirect the command to another repository) and disables terminal prompts.
 Output is captured as bytes and decoded as strict UTF-8; output that is not UTF-8 is a
@@ -25,6 +27,7 @@ from pathlib import Path
 _SHA = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _TIMEOUT_SECONDS = 600.0
+_KILL_WAIT_SECONDS = 5.0
 _REPO_LOCATION_VARS = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -74,10 +77,16 @@ def _run(
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                # A process that escaped the group may hold the pipes open; wait bounded.
+                proc.communicate(timeout=_KILL_WAIT_SECONDS)
             raise GitError(
                 f"git {_subcommand(args)} timed out after {_TIMEOUT_SECONDS:g}s", 124, ""
             ) from None
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
     try:
         stdout = stdout_bytes.decode("utf-8")
         stderr = stderr_bytes.decode("utf-8")
@@ -116,7 +125,8 @@ def _must(
 
 def _check_url(url: str) -> None:
     """Refuse a ``clone`` URL that carries a query string, a fragment or credentials; userinfo is
-    only allowed as the bare user ``git`` over ``ssh``. The error says nothing about the URL."""
+    only allowed as the bare user ``git`` over ``ssh`` or ``git+ssh``. The error says nothing
+    about the URL."""
     message = (
         "refusing to clone: the URL carries credentials or a query string;"
         " only the bare user 'git' is allowed"
@@ -127,7 +137,8 @@ def _check_url(url: str) -> None:
     if scheme is not None:  # scheme URL: https://host/... — scp-like and paths fall through
         netloc = url.split("://", 1)[1].split("/", 1)[0]
         if "@" in netloc and not (
-            scheme.group(0)[:-3].lower() == "ssh" and netloc.rpartition("@")[0] == "git"
+            scheme.group(0)[:-3].lower() in ("ssh", "git+ssh")
+            and netloc.rpartition("@")[0] == "git"
         ):
             raise ValueError(message)
     elif re.match(r"[^/]*:", url):  # scp-like: a colon before any slash

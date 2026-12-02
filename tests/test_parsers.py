@@ -322,3 +322,78 @@ def test_a_report_with_only_an_ordinary_skipped_collector_is_still_empty() -> No
     plain = {"nodeid": "x.py", "outcome": "skipped", "longrepr": "Skipped: no GPU"}
 
     raised(lambda: parse(skip_report(collectors=(plain,))), UnparseableLog)
+
+
+# --- the same id reported twice in one run -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("entries", "disputed"),
+    [
+        ((("a.py::t", "passed"), ("a.py::t", "failed")), ("a.py::t",)),
+        ((("a.py::t", "failed"), ("a.py::t", "passed")), ("a.py::t",)),
+        ((("a.py::t", "passed"), ("a.py::t", "passed")), ()),
+        ((("a.py::t", "passed"), ("a.py::t", "failed"), ("a.py::t", "passed")), ("a.py::t",)),
+        (
+            (
+                ("b.py::u", "passed"),
+                ("b.py::u", "skipped"),
+                ("a.py::t", "passed"),
+                ("a.py::t", "error"),
+            ),
+            ("a.py::t", "b.py::u"),
+        ),
+        ((("a.py::t", "passed"), ("a.py::T", "failed")), ()),
+        ((("a.py::t", "passed"),), ()),
+    ],
+)
+def test_ids_reported_twice_with_different_outcomes_are_listed_as_disputed(
+    entries: tuple[tuple[str, str], ...], disputed: tuple[str, ...]
+) -> None:
+    assert parse(report(*entries)).disputed == disputed
+
+
+def test_many_disputed_ids_are_listed_sorted_whatever_the_report_order() -> None:
+    names = [f"m{n}.py::t" for n in (7, 3, 9, 1, 5, 8, 2, 6, 4, 0)]
+    entries = [(name, outcome) for name in names for outcome in ("passed", "failed")]
+
+    assert parse(report(*entries)).disputed == tuple(sorted(names))
+
+
+def test_a_disputed_id_still_has_the_status_none() -> None:
+    parsed = parse(report(("a.py::t", "passed"), ("a.py::t", "failed")))
+
+    assert dict(parsed.statuses) == {"a.py::t": N}
+
+
+# --- the import wording is the only signal of an import skip (probe I2) ----------------------
+
+
+def test_a_plain_skip_that_uses_the_import_wording_is_read_as_an_import_skip() -> None:
+    # The report does not say which exception raised the skip, so the wording is all there is.
+    parsed = parse((LOGS / "pytest_plain_skip_wording.log").read_text())
+
+    assert parsed.import_skips == (
+        "tests/test_mod_wording.py",
+        "tests/test_wording.py::test_plain_skip_with_import_wording",
+    )
+    assert dict(parsed.statuses) == {
+        "tests/test_wording.py::test_plain_skip_with_import_wording": S,
+        "tests/test_wording.py::test_fine": P,
+    }
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "('c.py', 3, 'Skipped: needs import of the data file')",
+        "('c.py', 3, 'could not import without the wrapper')",
+        "('c.py', 3, 'Skipped: import could not be done')",
+        "import",
+    ],
+)
+def test_a_skip_reason_that_only_mentions_an_import_is_not_an_import_skip(reason: str) -> None:
+    entry = {"nodeid": "a.py::t", "outcome": "skipped", "call": {"longrepr": reason}}
+    text = json.dumps({"tests": [entry, {"nodeid": "a.py::u", "outcome": "passed"}]})
+
+    assert parse(text).import_skips == ()
