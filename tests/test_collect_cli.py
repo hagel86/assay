@@ -498,3 +498,16 @@ def test_no_wait_builds_a_transport_that_abandons_instead_of_sleeping(
     assert rc == 3
     assert sleeps == []
     assert "rate limit" in capsys.readouterr().err
+
+
+def test_without_no_wait_the_transport_sleeps_and_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same script without --no-wait: the client sleeps out Retry-After and succeeds."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    sleeps = _throttled_listing(monkeypatch)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert sleeps == [7.0]
