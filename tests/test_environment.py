@@ -217,8 +217,6 @@ def test_every_offender_is_reported_in_order() -> None:
     assert "-e" in found[4].message or "editable" in found[4].message
 
 
-
-
 # --- the build: docker build, then the digest read back and pinned -----------------
 
 
@@ -270,8 +268,9 @@ def test_a_failed_build_raises_env_install_with_the_tail_of_the_log(tmp_path: Pa
 
     message = str(error)
     assert "the command exited 1" in message
-    assert "step 21: compiled" in message and "step 60: compiled" in message
-    assert "step 20: compiled" not in message, message[:200]
+    # the 40-line tail counts the merged log, stderr's last line included
+    assert "step 22: compiled" in message and "step 60: compiled" in message
+    assert "step 21: compiled" not in message, message[:200]
     # no inspect after a failed build
     assert [call.argv[1] for call in fake.calls] == ["build"]
 

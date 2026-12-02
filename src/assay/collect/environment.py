@@ -275,8 +275,7 @@ def _install_findings(instruction: _Instruction, start: int) -> list[DockerfileF
                 DockerfileFinding(
                     UNPINNED_PIP,
                     instruction.line_at(file_offset),
-                    f"'{file_token}' is a requirements file;"
-                    " it is only read with --require-hashes",
+                    f"'{file_token}' is a requirements file; it is only read with --require-hashes",
                 )
             )
     return findings
