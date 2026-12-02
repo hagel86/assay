@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from assay.collect.paths import glob_match, is_test_path
+from assay.collect.paths import check_globs, glob_match, is_test_path
+from assay.config.errors import ConfigError
 
 
 @pytest.mark.parametrize(
@@ -35,6 +36,7 @@ def test_the_default_matcher_recognises_test_paths(path: str) -> None:
         "Tests/a.py",
         "pkg/attest.py",
         "pkg/testify.py",
+        "pkg/x_testutil.go",
     ],
 )
 def test_the_default_matcher_ignores_look_alikes(path: str) -> None:
@@ -79,3 +81,43 @@ def test_a_configured_test_paths_list_replaces_the_default() -> None:
 )
 def test_glob_match(pattern: str, path: str, expected: bool) -> None:
     assert glob_match(pattern, path) is expected
+
+
+def raised(action: object) -> BaseException | None:
+    """What ``action`` raised, so a missing error shows as a failed assertion."""
+    try:
+        action()  # type: ignore[operator]
+    except Exception as error:
+        return error
+    return None
+
+
+@pytest.mark.parametrize("pattern", ["src/", "**/", "/"])
+def test_a_glob_ending_in_a_slash_is_a_config_error(pattern: str) -> None:
+    outcome = raised(lambda: glob_match(pattern, "src/a.py"))
+
+    assert type(outcome) is ConfigError, repr(outcome)
+    assert outcome.problems == (
+        f"glob {pattern!r} ends in '/' and can match no file; write {pattern + '**'!r} for "
+        "everything under a directory",
+    )
+
+
+def test_is_test_path_refuses_a_configured_glob_ending_in_a_slash() -> None:
+    outcome = raised(lambda: is_test_path("spec/a.rb", ("spec/",)))
+
+    assert type(outcome) is ConfigError, repr(outcome)
+
+
+def test_check_globs_accepts_good_patterns_and_names_every_bad_one() -> None:
+    check_globs(["src/**", "*.py", "**/vendor/**", "src"])
+
+    outcome = raised(lambda: check_globs(["src/**", "docs/", "lib/"]))
+
+    assert type(outcome) is ConfigError, repr(outcome)
+    assert outcome.problems == (
+        "glob 'docs/' ends in '/' and can match no file; write 'docs/**' for "
+        "everything under a directory",
+        "glob 'lib/' ends in '/' and can match no file; write 'lib/**' for "
+        "everything under a directory",
+    )

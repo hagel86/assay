@@ -30,6 +30,7 @@ MERGE_SHA = "b77e1f2e" * 5
 CREATED = datetime(2026, 11, 14, 9, 12, tzinfo=UTC)
 MERGED = datetime(2026, 11, 16, 15, 40, tzinfo=UTC)
 STAMP = Stamp("1.9.0+sha.7d3f2aa", "sha256:" + hashlib.sha256(b"config").hexdigest())
+WHERE = "sources[payments-core].issue_tracker.type"
 MERGE = MergeBase(BASE_SHA, (MERGE_SHA,), BASE_SHA, "merge")
 UNKNOWN = MergeBase(None, (), BASE_SHA, "unknown")
 
@@ -118,12 +119,37 @@ def test_a_pull_with_no_linked_ticket_is_rejected() -> None:
     assert metadata_code(make_pull(), make_source(), unlinked) == "no_linked_ticket"
 
 
-def test_asking_the_gate_about_a_ticket_without_a_linker_is_a_config_error() -> None:
+def test_a_tracked_source_with_no_linker_is_a_config_error_once_the_gate_reaches_tickets() -> None:
     outcome = raised(lambda: metadata_code(make_pull(), make_source()))
 
-    assert isinstance(outcome, ConfigError), repr(outcome)
-    assert "jira" in str(outcome)
-    assert "ticket linker" in str(outcome)
+    assert type(outcome) is ConfigError, repr(outcome)
+    assert outcome.problems == (f"{WHERE}: 'jira' needs a ticket linker, and none was given",)
+
+
+@pytest.mark.parametrize(
+    ("pull", "source", "code"),
+    [
+        (
+            make_pull(merged_at=None, is_merged=False, merge_commit_sha=None),
+            make_source(),
+            "not_merged",
+        ),
+        (make_pull(base_ref="dev"), make_source(), "merge_target"),
+        (make_pull(), make_source(cutoff_date=date(2026, 12, 1)), "before_cutoff"),
+    ],
+    ids=["not_merged", "merge_target", "before_cutoff"],
+)
+def test_an_earlier_criterion_rejects_before_a_missing_linker_is_noticed(
+    pull: PullRequest, source: SourceConfig, code: str
+) -> None:
+    assert metadata_code(pull, source) == code
+
+
+def test_not_merged_is_checked_before_every_other_criterion() -> None:
+    pull = make_pull(base_ref="dev", merged_at=None, is_merged=False, merge_commit_sha=None)
+    source = make_source(cutoff_date=date(2026, 12, 1))
+
+    assert metadata_code(pull, source, unlinked) == "not_merged"
 
 
 def test_the_linker_is_asked_about_the_pull() -> None:
@@ -236,6 +262,18 @@ def test_a_path_under_exclude_is_path_filtered() -> None:
 
     assert diff_code([CODE, TEST], source) is None
     assert diff_code([CODE, TEST, make_file("src/vendor/x.py")], source) == "path_filtered"
+
+
+def test_include_filters_test_files_as_well_as_code_files() -> None:
+    source = make_source(paths=PathFilters(include=("src/**",)))
+
+    assert diff_code([CODE, TEST], source) == "path_filtered"
+
+
+def test_exclude_filters_test_files_as_well_as_code_files() -> None:
+    source = make_source(paths=PathFilters(exclude=("tests/**",)))
+
+    assert diff_code([CODE, TEST], source) == "path_filtered"
 
 
 def test_a_path_matching_any_one_exclude_pattern_is_path_filtered() -> None:
@@ -559,9 +597,8 @@ def test_a_tracker_without_a_ticket_linker_fails_before_anything_is_fetched(
     with FileCatalog(tmp_path) as catalog:
         outcome = raised(lambda: select_candidates(source, provider, catalog, stamp=STAMP))
 
-        assert isinstance(outcome, ConfigError), repr(outcome)
-        assert "linear" in str(outcome)
-        assert "ticket linker" in str(outcome)
+        assert type(outcome) is ConfigError, repr(outcome)
+        assert outcome.problems == (f"{WHERE}: 'linear' needs a ticket linker, and none was given",)
         assert provider.calls == []
         assert decision_rows(catalog) == 0
         assert catalog.get_record("github:acme/payments-core:7") is None
@@ -577,3 +614,26 @@ def test_a_source_without_a_tracker_needs_no_ticket_linker(tmp_path: Path) -> No
         selection = select_candidates(source, provider, catalog, stamp=STAMP)
 
     assert [c.pull.number for c in selection.candidates] == [7]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"paths": PathFilters(include=("src/",))},
+        {"paths": PathFilters(exclude=("docs/",))},
+        {"test_paths": ("spec/",)},
+    ],
+    ids=["include", "exclude", "test_paths"],
+)
+def test_a_glob_ending_in_a_slash_fails_before_anything_is_fetched(
+    tmp_path: Path, overrides: dict[str, object]
+) -> None:
+    provider = FakeSource()
+    provider.add_pull(make_pull(7), files=[CODE, TEST], merge_base=UNKNOWN)
+
+    with FileCatalog(tmp_path) as catalog:
+        outcome = raised(lambda: select(provider, catalog, make_source(**overrides)))
+
+        assert type(outcome) is ConfigError, repr(outcome)
+        assert provider.calls == []
+        assert decision_rows(catalog) == 0
