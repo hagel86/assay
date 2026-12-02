@@ -393,6 +393,7 @@ def test_clone_refuses_a_url_with_credentials_or_a_query_before_running_git(
 ) -> None:
     calls: list[object] = []
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append((a, k)))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
 
     error = raised(lambda: git.clone(url, tmp_path / "clone"), ValueError)
 
@@ -449,15 +450,22 @@ def test_clone_lets_the_bare_git_user_and_credential_free_urls_through(
 
 @pytest.fixture
 def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], dict[str, Any]]]:
-    """Every ``subprocess.run`` call from here on, as (argv, keyword arguments)."""
+    """Every process started from here on, as (argv, keyword arguments); the ``timeout`` of
+    its ``communicate`` call is recorded among the keyword arguments."""
     calls: list[tuple[list[str], dict[str, Any]]] = []
-    real = subprocess.run
+    real = subprocess.Popen
 
-    def spy(argv: list[str], *args: Any, **kwargs: Any) -> Any:
-        calls.append((list(argv), kwargs))
-        return real(argv, *args, **kwargs)
+    class Spy(real):  # type: ignore[misc, valid-type]
+        def __init__(self, argv: list[str], *args: Any, **kwargs: Any) -> None:
+            self.recorded: dict[str, Any] = dict(kwargs)
+            calls.append((list(argv), self.recorded))
+            super().__init__(argv, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", spy)
+        def communicate(self, input: Any = None, timeout: Any = None) -> Any:
+            self.recorded["timeout"] = timeout
+            return super().communicate(input, timeout)
+
+    monkeypatch.setattr(subprocess, "Popen", Spy)
     return calls
 
 
