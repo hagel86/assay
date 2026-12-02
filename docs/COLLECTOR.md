@@ -139,6 +139,14 @@ class SourceProvider(ABC):
 
 `list_merged_pulls(since)` yields only merged pulls with `merged_at ≥ since` (`since=None` means no lower bound), in ascending (`merged_at`, `number`) order. The GitHub adapter lists closed pulls with `state=closed&sort=updated&direction=desc`, stops requesting once a page's last `updated_at` is before `since`, then filters and re-sorts before yielding. The miner, not the provider, subtracts `watermark_overlap` and applies `cutoff_date`.
 
+**GitHub adapter reads.** One pull is `GET /repos/{repo}/pulls/{number}`; its files are `GET /repos/{repo}/pulls/{number}/files?per_page=100`, followed through the `Link` header. The API root is `https://api.github.com` for `host` empty or `github.com`, and `https://{host}/api/v3` for an Enterprise host. Every request sends `Accept: application/vnd.github+json`.
+
+- GitHub's files listing carries one blob sha and no earlier one, so `after_blob` is that sha and `before_blob` is `""`; the content of the old side comes from `get_file` at the base commit.
+- `status` must be one of `added`, `modified`, `removed`, `renamed`. Any other value (`copied`, `changed`, `unchanged`) raises `GitHubDataError`, which names the endpoint path, the pull number and the value.
+- An entry with no `patch` field is `is_binary=True` and has `diff=None`. GitHub also omits `patch` for a pure rename or an empty file, and for a diff it considers too large; the adapter cannot tell these apart, and the pipeline's binary rule (section 7) treats all of them as content it will not trust from the text diff.
+- A pull object with no `merged_at` key, a body that is not JSON, or a field the adapter needs missing raises `GitHubDataError` naming the endpoint path and the pull number. `merged_at: null` is a pull that was not merged, not an error. HTTP errors are not wrapped: `HttpStatusError`, `AuthError` and the other transport errors reach the caller unchanged.
+- GitHub caps the files listing at 3,000 files. The adapter returns what the API gives it and does not detect the cap; where that is handled is not yet specified (a gap for C11).
+
 **Authentication is per source, not global.** Each source entry has an `auth` block that names a credential; the value is resolved at run time and never appears in config.
 
 | `auth.method` | Reference fields | Use |
