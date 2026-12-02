@@ -577,3 +577,26 @@ def test_a_source_without_a_tracker_needs_no_ticket_linker(tmp_path: Path) -> No
         selection = select_candidates(source, provider, catalog, stamp=STAMP)
 
     assert [c.pull.number for c in selection.candidates] == [7]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"paths": PathFilters(include=("src/",))},
+        {"paths": PathFilters(exclude=("docs/",))},
+        {"test_paths": ("spec/",)},
+    ],
+    ids=["include", "exclude", "test_paths"],
+)
+def test_a_glob_ending_in_a_slash_fails_before_anything_is_fetched(
+    tmp_path: Path, overrides: dict[str, object]
+) -> None:
+    provider = FakeSource()
+    provider.add_pull(make_pull(7), files=[CODE, TEST], merge_base=UNKNOWN)
+
+    with FileCatalog(tmp_path) as catalog:
+        outcome = raised(lambda: select(provider, catalog, make_source(**overrides)))
+
+        assert type(outcome) is ConfigError, repr(outcome)
+        assert provider.calls == []
+        assert decision_rows(catalog) == 0

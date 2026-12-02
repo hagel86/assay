@@ -34,6 +34,10 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(out))
 
 
+def check_globs(patterns: Sequence[str]) -> None:
+    return None
+
+
 def glob_match(pattern: str, path: str) -> bool:
     """Whole-path glob on ``/``-separated paths, case-sensitive."""
     return _glob_regex(pattern).fullmatch(path) is not None
