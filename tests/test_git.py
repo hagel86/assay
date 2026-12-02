@@ -875,6 +875,43 @@ def test_the_wait_after_an_interrupt_is_bounded_when_a_process_escaped_the_group
             kill_quietly(escaped)
 
 
+def test_when_the_group_kill_misses_the_interrupt_still_kills_git_itself(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid_file = tmp_path / "git.pid"
+    fake_git(f"{write_pid(pid_file, '$$')}\nsleep 30")
+    monkeypatch.setattr(git, "_KILL_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(os, "killpg", lambda *args: None)  # the group kill misses
+    real = subprocess.Popen
+    git_pids: list[int] = []
+
+    class Interrupted(real):  # type: ignore[misc, valid-type]
+        def communicate(self, input: Any = None, timeout: Any = None) -> Any:
+            deadline = time.monotonic() + 5
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            git_pids.append(self.pid)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    started = time.monotonic()
+    git_pid = 0
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            git.clone(str(git_repo.path), tmp_path / "clone")
+        elapsed = time.monotonic() - started
+        git_pid = git_pids[-1]
+
+        assert process_is_gone(git_pid, wait=2.0), f"git ({git_pid}) outlived the interrupt"
+        assert elapsed < 4, f"the interrupt took {elapsed:.0f}s to give up on git"
+    finally:
+        if git_pid and not process_is_gone(git_pid, wait=0):
+            kill_quietly(git_pid)
+
+
 def test_the_wait_after_a_timeout_kill_is_bounded_when_a_process_escaped_the_group(
     git_repo: GitRepo,
     tmp_path: Path,
