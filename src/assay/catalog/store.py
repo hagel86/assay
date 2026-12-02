@@ -1,0 +1,344 @@
+"""File-backed catalog store (PLAN T04): a SQLite database for metadata, a directory tree
+of content-addressed blobs.
+
+The database lives at ``<root>/catalog.sqlite`` and holds one row per ``task_id``, however
+many sources have produced that id. Status changes are guarded wherever they come from, and
+a single lease row lets only one collector run at a time.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+
+from assay._validation import require_sha256, require_str
+from assay.catalog import migrations
+from assay.catalog.blobs import BlobStore
+from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
+from assay.serde import from_json_dict, to_json_dict
+
+
+class CatalogError(Exception):
+    """Base class for catalog store errors."""
+
+
+class CatalogUnwritable(CatalogError):
+    """The catalog root cannot be written to."""
+
+    code = "catalog_unwritable"
+
+
+class CatalogBusy(CatalogError):
+    """Another connection holds the catalog database; retry later."""
+
+    code = "catalog_busy"
+
+
+class CatalogCorrupt(CatalogError):
+    """The catalog database is not a usable SQLite database."""
+
+    code = "catalog_corrupt"
+
+
+class InvalidTransition(CatalogError):
+    """A status change that the admission lifecycle does not allow."""
+
+
+class LeaseStatus(StrEnum):
+    ACQUIRED = "acquired"
+    UNAVAILABLE = "unavailable"
+
+
+# Where a record may move (COLLECTOR sections 8 and 12). Staying put is not a transition.
+_TRANSITIONS = frozenset(
+    {
+        (AdmissionStatus.CANDIDATE, AdmissionStatus.PENDING_REVIEW),
+        (AdmissionStatus.CANDIDATE, AdmissionStatus.REJECTED),
+        (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.ADMITTED),
+        (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.REJECTED),
+        (AdmissionStatus.ADMITTED, AdmissionStatus.RETIRED),
+        (AdmissionStatus.ADMITTED, AdmissionStatus.ORPHANED),
+        (AdmissionStatus.ORPHANED, AdmissionStatus.ADMITTED),
+    }
+)
+# Statuses that keep a task in the skip set: it was decided, so the miner need not look again.
+_SETTLED = ("admitted", "rejected", "retired")
+
+_BUSY_TIMEOUT_SECONDS = 5.0
+_LEASE_POLL_SECONDS = 0.1
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _same_except_updated_at(current: TaskRecord, new: TaskRecord) -> bool:
+    return replace(current, updated_at=new.updated_at) == new
+
+
+@dataclass(frozen=True)
+class Stamp:
+    """The provenance a write is made under: the collector build and the source's config."""
+
+    collector_version: str
+    config_hash: str
+
+
+class FileCatalog:
+    """A ``file://`` catalog rooted at a directory."""
+
+    def __init__(self, root: Path, *, clock: Callable[[], datetime] = _utc_now) -> None:
+        self.root = Path(root)
+        self.clock = clock
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            with self._translated():
+                self._conn = sqlite3.connect(
+                    self.root / "catalog.sqlite",
+                    isolation_level=None,
+                    timeout=_BUSY_TIMEOUT_SECONDS,
+                )
+                try:
+                    migrations.apply(self._conn)
+                except BaseException:
+                    self._conn.close()
+                    raise
+            self._blobs = BlobStore(self.root / "blobs")
+        except OSError as exc:
+            raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
+
+    def __enter__(self) -> FileCatalog:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    @contextmanager
+    def _translated(self) -> Iterator[None]:
+        """Report a SQLite failure as the catalog error it means: busy, corrupt or unwritable."""
+        try:
+            yield
+        except sqlite3.Error as exc:
+            primary = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise CatalogBusy(f"the catalog at {self.root} is in use: {exc}") from exc
+            if primary in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                raise CatalogCorrupt(f"the catalog at {self.root} is not usable: {exc}") from exc
+            if isinstance(exc, sqlite3.OperationalError):
+                raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
+            raise
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """Run a write inside one ``BEGIN IMMEDIATE`` transaction, so writers take turns."""
+        with self._translated():
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+                self._conn.commit()
+            except BaseException:
+                # A COMMIT that fails (the database is held) leaves the transaction open.
+                self._conn.rollback()
+                raise
+
+    def _load(self, conn: sqlite3.Connection, task_id: str) -> TaskRecord | None:
+        row = conn.execute(
+            "SELECT record_json FROM records WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        return None if row is None else from_json_dict(TaskRecord, json.loads(row[0]))
+
+    @staticmethod
+    def _store(conn: sqlite3.Connection, record: TaskRecord) -> None:
+        conn.execute(
+            "INSERT OR REPLACE INTO records"
+            " (task_id, source_id, content_hash, admission_status, collected_at, record_json)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                record.task_id,
+                record.source.source_id,
+                record.content_hash,
+                record.admission_status.value,
+                record.collected_at.isoformat(),
+                json.dumps(to_json_dict(record)),
+            ),
+        )
+
+    def put_blob(self, data: bytes) -> str:
+        try:
+            return self._blobs.put(data)
+        except OSError as exc:
+            raise CatalogUnwritable(f"cannot write the catalog at {self.root}: {exc}") from exc
+
+    def get_blob(self, ref: str) -> bytes:
+        return self._blobs.get(ref)
+
+    def upsert_record(self, record: TaskRecord) -> TaskRecord:
+        with self._transaction() as conn:
+            current = self._load(conn, record.task_id)
+            if current is None:
+                self._store(conn, record)
+                return record
+            if _same_except_updated_at(current, record):
+                return current
+            self._check_transition(
+                record.task_id, current.admission_status, record.admission_status
+            )
+            moved = replace(record, updated_at=self.clock())
+            self._store(conn, moved)
+            return moved
+
+    def get_record(self, task_id: str) -> TaskRecord | None:
+        with self._translated():
+            return self._load(self._conn, task_id)
+
+    def set_status(
+        self,
+        task_id: str,
+        status: AdmissionStatus,
+        *,
+        collector_version: str,
+        config_hash: str,
+        rejection_code: str | None = None,
+    ) -> TaskRecord:
+        require_str(collector_version, "collector_version")
+        require_str(config_hash, "config_hash")
+        with self._transaction() as conn:
+            current = self._load(conn, task_id)
+            if current is None:
+                raise CatalogError(f"no record is stored for {task_id}")
+            self._check_transition(task_id, current.admission_status, status)
+            moved = replace(
+                current,
+                admission_status=status,
+                rejection_code=rejection_code,
+                collector_version=collector_version,
+                config_hash=config_hash,
+                updated_at=self.clock(),
+            )
+            self._store(conn, moved)
+            return moved
+
+    @staticmethod
+    def _check_transition(
+        task_id: str, current: AdmissionStatus, requested: AdmissionStatus
+    ) -> None:
+        if current is not requested and (current, requested) not in _TRANSITIONS:
+            raise InvalidTransition(
+                f"cannot move {task_id} from {current.value} to {requested.value}"
+            )
+
+    def get_watermark(self, source_id: str) -> Watermark | None:
+        with self._translated():
+            row = self._conn.execute(
+                "SELECT watermark_json FROM watermarks WHERE source_id = ?", (source_id,)
+            ).fetchone()
+        return None if row is None else from_json_dict(Watermark, json.loads(row[0]))
+
+    def get_watermark_stamp(self, source_id: str) -> Stamp | None:
+        """The collector build and config that last wrote this source's watermark."""
+        with self._translated():
+            row = self._conn.execute(
+                "SELECT collector_version, config_hash FROM watermarks WHERE source_id = ?",
+                (source_id,),
+            ).fetchone()
+        # A watermark written before stamps existed has none.
+        return None if row is None or row[0] is None else Stamp(*row)
+
+    def set_watermark(
+        self, source_id: str, watermark: Watermark, *, collector_version: str, config_hash: str
+    ) -> None:
+        require_str(collector_version, "collector_version")
+        require_str(config_hash, "config_hash")
+        require_sha256(config_hash, "config_hash")
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO watermarks"
+                " (source_id, watermark_json, collector_version, config_hash) VALUES (?, ?, ?, ?)",
+                (source_id, json.dumps(to_json_dict(watermark)), collector_version, config_hash),
+            )
+
+    def task_ids_for_source(self, source_id: str) -> tuple[str, ...]:
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT task_id FROM records WHERE source_id = ? AND admission_status IN (?, ?, ?)"
+                " ORDER BY task_id",
+                (source_id, *_SETTLED),
+            ).fetchall()
+        return tuple(row[0] for row in rows)
+
+    def find_by_content_hash(self, content_hash: str) -> TaskRecord | None:
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT collected_at, task_id, record_json FROM records WHERE content_hash = ?",
+                (content_hash,),
+            ).fetchall()
+        if not rows:
+            return None
+        # Datetime strings are not ordered chronologically unless written in one format.
+        oldest = min(rows, key=lambda row: (datetime.fromisoformat(row[0]), row[1]))
+        record: TaskRecord = from_json_dict(TaskRecord, json.loads(oldest[2]))
+        return record
+
+    def acquire_lease(
+        self, holder: str, *, ttl: timedelta, wait: timedelta = timedelta(0)
+    ) -> LeaseStatus:
+        """Hold the lease as ``holder`` for ``ttl``, waiting up to ``wait`` for it."""
+        deadline = time.monotonic() + wait.total_seconds()
+        try:
+            while True:
+                # A held database waits no longer than this call may, not the full busy timeout.
+                remaining = max(deadline - time.monotonic(), 0.0)
+                self._set_busy_timeout(min(remaining, _BUSY_TIMEOUT_SECONDS))
+                try:
+                    if self._take_lease(holder, ttl):
+                        return LeaseStatus.ACQUIRED
+                except CatalogBusy:
+                    pass
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return LeaseStatus.UNAVAILABLE
+                time.sleep(min(_LEASE_POLL_SECONDS, remaining))
+        finally:
+            self._set_busy_timeout(_BUSY_TIMEOUT_SECONDS)
+
+    def _set_busy_timeout(self, seconds: float) -> None:
+        self._conn.execute(f"PRAGMA busy_timeout = {round(seconds * 1000)}")
+
+    def _take_lease(self, holder: str, ttl: timedelta) -> bool:
+        """Take or renew the lease if it is free, expired or already ours."""
+        now = self.clock()
+        with self._transaction() as conn:
+            row = conn.execute("SELECT holder, expires_at FROM lease WHERE id = 1").fetchone()
+            if row is not None and row[0] != holder and datetime.fromisoformat(row[1]) > now:
+                return False
+            conn.execute(
+                "INSERT OR REPLACE INTO lease (id, holder, expires_at) VALUES (1, ?, ?)",
+                (holder, (now + ttl).isoformat()),
+            )
+            return True
+
+    def release_lease(self, holder: str) -> None:
+        with self._transaction() as conn:
+            conn.execute("DELETE FROM lease WHERE id = 1 AND holder = ?", (holder,))
+
+
+__all__ = [
+    "CatalogBusy",
+    "CatalogCorrupt",
+    "CatalogError",
+    "CatalogUnwritable",
+    "FileCatalog",
+    "InvalidTransition",
+    "LeaseStatus",
+    "Stamp",
+]

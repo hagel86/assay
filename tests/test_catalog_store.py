@@ -1,0 +1,899 @@
+"""SQLite-backed catalog store (PLAN T04)."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import queue
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import IO
+
+import pytest
+from conftest import COLLECTED, make_task_record
+
+import assay
+from assay.catalog import migrations
+from assay.catalog import store as store_module
+from assay.catalog.blobs import BlobCorrupt
+from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
+from assay.catalog.store import (
+    CatalogBusy,
+    CatalogCorrupt,
+    CatalogError,
+    CatalogUnwritable,
+    FileCatalog,
+    InvalidTransition,
+    LeaseStatus,
+    Stamp,
+)
+
+PATCH = b"diff --git a/tests/test_refund.py b/tests/test_refund.py\n+def test_retry_twice(): ...\n"
+WRITER = {
+    "collector_version": "1.9.0+sha.7d3f2aa",
+    "config_hash": "sha256:" + hashlib.sha256(b"writer config").hexdigest(),
+}
+HOUR = timedelta(hours=1)
+TTL = timedelta(minutes=5)
+
+# The child of the cross-process lease test: acquire, announce, hold, release.
+LEASE_HOLDER_SCRIPT = """
+import sys
+import time
+from datetime import timedelta
+from pathlib import Path
+
+from assay.catalog.store import FileCatalog, LeaseStatus
+
+root, holder, seconds = Path(sys.argv[1]), sys.argv[2], float(sys.argv[3])
+with FileCatalog(root) as catalog:
+    if catalog.acquire_lease(holder, ttl=timedelta(minutes=5)) is not LeaseStatus.ACQUIRED:
+        print("unavailable", flush=True)
+        sys.exit(3)
+    print("acquired", flush=True)
+    time.sleep(seconds)
+    catalog.release_lease(holder)
+"""
+
+
+def sha256(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def make_record(
+    task_id: str,
+    source_id: str,
+    content_hash: str | None = None,
+    *,
+    status: AdmissionStatus = AdmissionStatus.ADMITTED,
+    collected_at: datetime = COLLECTED,
+    **overrides: object,
+) -> TaskRecord:
+    """A valid record named by ``task_id`` and ``source_id``, with a distinct content hash."""
+    fields: dict[str, object] = {
+        "task_id": task_id,
+        "source": replace(make_task_record().source, source_id=source_id),
+        "content_hash": content_hash or sha256(task_id.encode()),
+        "collected_at": collected_at,
+        "updated_at": collected_at,
+        "admission_status": status,
+        "rejection_code": "gate_failed" if status is AdmissionStatus.REJECTED else None,
+    }
+    fields.update(overrides)
+    return replace(make_task_record(), **fields)  # type: ignore[arg-type]
+
+
+class FakeClock:
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, delta: timedelta) -> None:
+        self.now += delta
+
+
+def test_blob_round_trips_and_survives_reopening(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        ref = catalog.put_blob(PATCH)
+
+    assert ref == sha256(PATCH)
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_blob(ref) == PATCH
+
+
+def test_corrupted_blob_is_reported_as_corrupt(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        ref = catalog.put_blob(PATCH)
+
+    assert ref == sha256(PATCH)
+    stored = next(tmp_path.rglob(ref.removeprefix("sha256:")))
+    stored.write_bytes(PATCH[:-5])
+    with FileCatalog(tmp_path) as catalog, pytest.raises(BlobCorrupt):
+        catalog.get_blob(ref)
+
+
+def test_record_persists_into_a_new_catalog_and_unknown_id_reads_none(tmp_path: Path) -> None:
+    record = make_record("github:acme/payments-core:4821", "payments-core")
+    clock = FakeClock(COLLECTED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        stored = catalog.upsert_record(record)
+
+    assert stored == record
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        assert catalog.get_record(record.task_id) == record
+        assert catalog.get_record("github:acme/payments-core:9999") is None
+
+
+def test_upsert_updates_a_changed_record_and_leaves_an_identical_one_alone(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    first = make_record("github:acme/payments-core:4821", "payments-core")
+    changed = replace(first, flake_runs=5)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(first)
+
+        clock.advance(HOUR)
+        catalog.upsert_record(changed)
+
+        after_change = catalog.get_record(first.task_id)
+        assert after_change == replace(changed, updated_at=clock.now)
+        assert after_change.flake_runs == 5
+
+        # Same content, but the caller stamped a newer `updated_at`: nothing may move.
+        clock.advance(HOUR)
+        catalog.upsert_record(replace(changed, updated_at=clock.now))
+
+        assert catalog.get_record(first.task_id) == after_change
+
+
+def test_same_task_id_from_two_sources_is_one_record_owned_by_the_later_source(
+    tmp_path: Path,
+) -> None:
+    task_id = "github:acme/payments-core:4821"
+    earlier = make_record(task_id, "payments-core")
+    later = make_record(task_id, "payments-core-mirror")
+    clock = FakeClock(COLLECTED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(earlier)
+        catalog.upsert_record(later)
+
+        assert catalog.get_record(task_id) == later
+        assert catalog.task_ids_for_source("payments-core") == ()
+        assert catalog.task_ids_for_source("payments-core-mirror") == (task_id,)
+
+
+@pytest.mark.parametrize(
+    ("start", "target", "rejection_code"),
+    [
+        (AdmissionStatus.CANDIDATE, AdmissionStatus.PENDING_REVIEW, None),
+        (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.ADMITTED, None),
+        (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.REJECTED, "g2_pre_fix_failure"),
+        (AdmissionStatus.ADMITTED, AdmissionStatus.RETIRED, None),
+        (AdmissionStatus.ADMITTED, AdmissionStatus.ORPHANED, None),
+    ],
+)
+def test_allowed_status_transition_is_stored_and_persists(
+    tmp_path: Path, start: AdmissionStatus, target: AdmissionStatus, rejection_code: str | None
+) -> None:
+    task_id = "github:acme/payments-core:4821"
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(make_record(task_id, "payments-core", status=start))
+
+        moved = catalog.set_status(task_id, target, rejection_code=rejection_code, **WRITER)
+
+        assert moved is not None
+        assert moved.admission_status is target
+        assert moved.rejection_code == rejection_code
+    with FileCatalog(tmp_path) as catalog:
+        stored = catalog.get_record(task_id)
+        assert stored is not None
+        assert stored.admission_status is target
+        assert stored.rejection_code == rejection_code
+
+
+@pytest.mark.parametrize(
+    ("current", "requested"),
+    [
+        (AdmissionStatus.REJECTED, AdmissionStatus.ADMITTED),
+        (AdmissionStatus.RETIRED, AdmissionStatus.CANDIDATE),
+    ],
+)
+def test_forbidden_status_transition_names_both_statuses_and_changes_nothing(
+    tmp_path: Path, current: AdmissionStatus, requested: AdmissionStatus
+) -> None:
+    task_id = "github:acme/payments-core:4821"
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(make_record(task_id, "payments-core", status=current))
+
+        with pytest.raises(InvalidTransition) as info:
+            catalog.set_status(task_id, requested, **WRITER)
+
+        assert current.value in str(info.value)
+        assert requested.value in str(info.value)
+        stored = catalog.get_record(task_id)
+        assert stored is not None
+        assert stored.admission_status is current
+
+        later = make_record("github:acme/payments-core:7", "payments-core")
+        assert catalog.upsert_record(later) == later
+        assert catalog.get_record(later.task_id) == later
+
+
+def test_upsert_cannot_bypass_the_status_guard(tmp_path: Path) -> None:
+    task_id = "github:acme/payments-core:4821"
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(make_record(task_id, "payments-core", status=AdmissionStatus.RETIRED))
+
+        with pytest.raises(InvalidTransition):
+            catalog.upsert_record(make_record(task_id, "payments-core"))
+
+        stored = catalog.get_record(task_id)
+        assert stored is not None
+        assert stored.admission_status is AdmissionStatus.RETIRED
+
+
+def test_set_status_of_an_unknown_task_is_a_catalog_error(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog, pytest.raises(CatalogError) as info:
+        catalog.set_status("github:acme/payments-core:9999", AdmissionStatus.ADMITTED, **WRITER)
+
+    assert not isinstance(info.value, InvalidTransition)
+
+
+def test_watermarks_are_kept_per_source_and_persist(tmp_path: Path) -> None:
+    payments = Watermark(last_merged_at=COLLECTED, last_pull_number=4821)
+    billing = Watermark(last_merged_at=None, last_pull_number=0)
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", payments, **WRITER)
+        catalog.set_watermark("billing", billing, **WRITER)
+
+        assert catalog.get_watermark("payments-core") == payments
+        assert catalog.get_watermark("billing") == billing
+        assert catalog.get_watermark("checkout") is None
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_watermark("payments-core") == payments
+        assert catalog.get_watermark("billing") == billing
+        assert catalog.get_watermark("checkout") is None
+
+
+def test_set_status_stamps_the_record_with_the_writers_build_and_config(tmp_path: Path) -> None:
+    task_id = "github:acme/payments-core:4821"
+    first = make_record(task_id, "payments-core", status=AdmissionStatus.CANDIDATE)
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(first)
+
+        moved = catalog.set_status(task_id, AdmissionStatus.PENDING_REVIEW, **WRITER)
+
+        assert moved.collector_version == WRITER["collector_version"]
+        assert moved.config_hash == WRITER["config_hash"]
+    with FileCatalog(tmp_path) as catalog:
+        stored = catalog.get_record(task_id)
+        assert stored is not None
+        assert (stored.collector_version, stored.config_hash) == tuple(WRITER.values())
+        assert stored.collector_version != first.collector_version
+        assert stored.config_hash != first.config_hash
+
+
+def test_set_status_refuses_a_malformed_config_hash_and_changes_nothing(tmp_path: Path) -> None:
+    task_id = "github:acme/payments-core:4821"
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(
+            make_record(task_id, "payments-core", status=AdmissionStatus.CANDIDATE)
+        )
+
+        with pytest.raises(ValueError, match="config_hash"):
+            catalog.set_status(
+                task_id,
+                AdmissionStatus.PENDING_REVIEW,
+                collector_version="1.9.0",
+                config_hash="not-a-hash",
+            )
+
+        stored = catalog.get_record(task_id)
+        assert stored is not None
+        assert stored.admission_status is AdmissionStatus.CANDIDATE
+
+
+def test_set_status_refuses_a_non_string_stamp_and_changes_nothing(tmp_path: Path) -> None:
+    task_id = "github:acme/payments-core:4821"
+    with FileCatalog(tmp_path) as catalog:
+        original = catalog.upsert_record(
+            make_record(task_id, "payments-core", status=AdmissionStatus.CANDIDATE)
+        )
+        for collector_version, config_hash in (
+            (123, WRITER["config_hash"]),
+            (None, WRITER["config_hash"]),
+            ("", WRITER["config_hash"]),
+            (WRITER["collector_version"], 123),
+            (WRITER["collector_version"], None),
+            (WRITER["collector_version"], ""),
+        ):
+            with pytest.raises(ValueError, match="collector_version|config_hash"):
+                catalog.set_status(
+                    task_id,
+                    AdmissionStatus.PENDING_REVIEW,
+                    collector_version=collector_version,  # type: ignore[arg-type]
+                    config_hash=config_hash,  # type: ignore[arg-type]
+                )
+        assert catalog.get_record(task_id) == original
+
+
+def test_set_watermark_refuses_a_non_string_stamp_and_changes_nothing(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
+        for collector_version, config_hash in (
+            (123, WRITER["config_hash"]),
+            (None, WRITER["config_hash"]),
+            ("", WRITER["config_hash"]),
+            (WRITER["collector_version"], 123),
+            (WRITER["collector_version"], None),
+        ):
+            with pytest.raises(ValueError, match="collector_version|config_hash"):
+                catalog.set_watermark(
+                    "payments-core",
+                    Watermark(None, 2),
+                    collector_version=collector_version,  # type: ignore[arg-type]
+                    config_hash=config_hash,  # type: ignore[arg-type]
+                )
+        assert catalog.get_watermark("payments-core") == Watermark(None, 1)
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+
+def test_set_watermark_records_the_writers_build_and_config_per_source(tmp_path: Path) -> None:
+    other = {"collector_version": "2.0.0+sha.0a1b2c3", "config_hash": sha256(b"other config")}
+    mark = Watermark(last_merged_at=COLLECTED, last_pull_number=7)
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", mark, **WRITER)
+        catalog.set_watermark("billing", mark, **other)
+
+        assert catalog.get_watermark_stamp("checkout") is None
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+        assert catalog.get_watermark_stamp("billing") == Stamp(**other)
+        assert catalog.get_watermark("payments-core") == mark
+
+
+def test_a_later_watermark_write_replaces_the_stamp(tmp_path: Path) -> None:
+    newer = {"collector_version": "1.9.1+sha.9e8d7c6", "config_hash": sha256(b"newer config")}
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
+        catalog.set_watermark("payments-core", Watermark(None, 2), **newer)
+
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**newer)
+        assert catalog.get_watermark("payments-core") == Watermark(None, 2)
+
+
+def test_set_watermark_refuses_a_malformed_config_hash_and_changes_nothing(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
+
+        with pytest.raises(ValueError, match="config_hash"):
+            catalog.set_watermark(
+                "payments-core", Watermark(None, 2), collector_version="1.9.0", config_hash="x"
+            )
+
+        assert catalog.get_watermark("payments-core") == Watermark(None, 1)
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+
+def test_a_catalog_written_before_stamps_opens_with_its_watermarks_and_no_stamp(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "blobs").mkdir()
+    old = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None)
+    first_migration = migrations._migrations()[0][1]
+    for statement in first_migration.split(";"):
+        if statement.strip():
+            old.execute(statement)
+    old.execute("PRAGMA user_version = 1")
+    old.execute(
+        "INSERT INTO watermarks (source_id, watermark_json) VALUES (?, ?)",
+        ("payments-core", '{"last_merged_at": null, "last_pull_number": 5}'),
+    )
+    old.close()
+
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_watermark("payments-core") == Watermark(None, 5)
+        assert catalog.get_watermark_stamp("payments-core") is None
+        catalog.set_watermark("payments-core", Watermark(None, 6), **WRITER)
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+    check = sqlite3.connect(tmp_path / "catalog.sqlite")
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+    check.close()
+
+
+def test_a_catalog_newer_than_the_shipped_schema_is_a_clear_error(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    conn = sqlite3.connect(tmp_path / "catalog.sqlite")
+    conn.execute("PRAGMA user_version = 99")
+    conn.close()
+
+    with pytest.raises(RuntimeError, match="newer") as info:
+        FileCatalog(tmp_path)
+
+    assert "99" in str(info.value)
+    assert "2" in str(info.value)
+    # The file must be left at 99, not rewritten down to what this code ships.
+    check = sqlite3.connect(tmp_path / "catalog.sqlite")
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 99
+    check.close()
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_a_newer_schema_is_rejected_without_waiting_on_a_held_database(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    conn = sqlite3.connect(tmp_path / "catalog.sqlite")
+    conn.execute("PRAGMA user_version = 99")
+    conn.close()
+    other = hold_write_lock(tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match="newer"):
+            FileCatalog(tmp_path)
+    finally:
+        other.rollback()
+        other.close()
+
+
+def test_opening_a_current_catalog_does_not_rewrite_user_version(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    path = tmp_path / "catalog.sqlite"
+    before = int.from_bytes(path.read_bytes()[24:28], "big")
+
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == 2
+
+    assert int.from_bytes(path.read_bytes()[24:28], "big") == before
+
+
+def test_task_ids_for_source_lists_admitted_rejected_and_retired_ids_sorted(
+    tmp_path: Path,
+) -> None:
+    own = {
+        status: make_record(f"github:acme/payments-core:{number}", "payments-core", status=status)
+        for status, number in [
+            (AdmissionStatus.ADMITTED, 9),
+            (AdmissionStatus.REJECTED, 4),
+            (AdmissionStatus.RETIRED, 7),
+            (AdmissionStatus.CANDIDATE, 1),
+            (AdmissionStatus.PENDING_REVIEW, 2),
+            (AdmissionStatus.ORPHANED, 3),
+        ]
+    }
+    listed = tuple(
+        sorted(
+            own[status].task_id
+            for status in (
+                AdmissionStatus.ADMITTED,
+                AdmissionStatus.REJECTED,
+                AdmissionStatus.RETIRED,
+            )
+        )
+    )
+    other = make_record("github:acme/billing:9", "billing")
+    with FileCatalog(tmp_path) as catalog:
+        for record in [*own.values(), other]:
+            catalog.upsert_record(record)
+
+        assert catalog.task_ids_for_source("payments-core") == listed
+        assert catalog.task_ids_for_source("billing") == (other.task_id,)
+
+
+@pytest.mark.parametrize("upserted_first", ["older", "newer"])
+def test_find_by_content_hash_returns_the_older_record_whatever_the_upsert_order(
+    tmp_path: Path, upserted_first: str
+) -> None:
+    content_hash = sha256(b"same task text")
+    older = make_record("github:acme/payments-core:4821", "payments-core", content_hash)
+    newer = make_record(
+        "github:acme/billing:77", "billing", content_hash, collected_at=COLLECTED + HOUR
+    )
+    order = {"older": (older, newer), "newer": (newer, older)}[upserted_first]
+    clock = FakeClock(COLLECTED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        for record in order:
+            clock.now = record.updated_at
+            catalog.upsert_record(record)
+
+        assert catalog.find_by_content_hash(content_hash) == older
+        assert catalog.find_by_content_hash(sha256(b"never stored")) is None
+
+
+def test_collector_version_and_config_hash_are_returned_unchanged(tmp_path: Path) -> None:
+    stamped = [
+        make_record(
+            f"github:acme/payments-core:{number}",
+            "payments-core",
+            collector_version=f"1.{number}.0+sha.4be1c90",
+            config_hash=sha256(f"config {number}".encode()),
+        )
+        for number in (1, 2)
+    ]
+    with FileCatalog(tmp_path) as catalog:
+        for record in stamped:
+            catalog.upsert_record(record)
+    with FileCatalog(tmp_path) as catalog:
+        for record in stamped:
+            stored = catalog.get_record(record.task_id)
+            assert stored is not None
+            assert stored.collector_version == record.collector_version
+            assert stored.config_hash == record.config_hash
+
+
+def test_lease_is_exclusive_until_release_or_expiry(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    with (
+        FileCatalog(tmp_path, clock=clock) as first,
+        FileCatalog(tmp_path, clock=clock) as second,
+    ):
+        assert first.acquire_lease("run-1", ttl=TTL) is LeaseStatus.ACQUIRED
+
+        started = time.monotonic()
+        assert second.acquire_lease("run-2", ttl=TTL, wait=timedelta(0)) is LeaseStatus.UNAVAILABLE
+        assert time.monotonic() - started < 2
+
+        first.release_lease("run-1")
+        assert second.acquire_lease("run-2", ttl=TTL) is LeaseStatus.ACQUIRED
+
+        clock.advance(TTL - timedelta(seconds=1))
+        assert first.acquire_lease("run-3", ttl=TTL) is LeaseStatus.UNAVAILABLE
+
+        clock.advance(timedelta(seconds=2))
+        assert first.acquire_lease("run-3", ttl=TTL) is LeaseStatus.ACQUIRED
+
+
+def test_the_holder_can_renew_the_lease_and_extend_its_expiry(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        assert catalog.acquire_lease("run-1", ttl=TTL) is LeaseStatus.ACQUIRED
+        clock.advance(timedelta(minutes=1))
+        assert catalog.acquire_lease("run-1", ttl=TTL) is LeaseStatus.ACQUIRED
+
+        clock.advance(TTL - timedelta(seconds=1))
+        with FileCatalog(tmp_path, clock=clock) as other:
+            assert other.acquire_lease("run-2", ttl=TTL) is LeaseStatus.UNAVAILABLE
+
+        clock.advance(timedelta(seconds=2))
+        with FileCatalog(tmp_path, clock=clock) as other:
+            assert other.acquire_lease("run-2", ttl=TTL) is LeaseStatus.ACQUIRED
+
+
+def test_only_the_holder_can_release_the_lease(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    with (
+        FileCatalog(tmp_path, clock=clock) as first,
+        FileCatalog(tmp_path, clock=clock) as second,
+    ):
+        assert first.acquire_lease("run-1", ttl=TTL) is LeaseStatus.ACQUIRED
+
+        second.release_lease("run-2")  # not the holder: nothing is released
+        first.release_lease("never-held")
+        assert second.acquire_lease("run-2", ttl=TTL) is LeaseStatus.UNAVAILABLE
+
+        first.release_lease("run-1")  # the holder: now it is free
+        assert second.acquire_lease("run-2", ttl=TTL) is LeaseStatus.ACQUIRED
+
+
+def test_lease_waits_for_another_process_to_release_it(tmp_path: Path) -> None:
+    source_root = Path(assay.__file__).resolve().parent.parent
+    env = dict(
+        os.environ, PYTHONPATH=os.pathsep.join([str(source_root), os.environ.get("PYTHONPATH", "")])
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", LEASE_HOLDER_SCRIPT, str(tmp_path), "child-run", "1.0"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    # A daemon thread relays the child's stdout and signals its end with an empty line,
+    # so a child that prints nothing cannot block the parent on the read.
+    lines: queue.Queue[bytes] = queue.Queue()
+
+    def relay(stream: IO[bytes], sink: queue.Queue[bytes]) -> None:
+        for line in stream:
+            sink.put(line)
+        sink.put(b"")
+
+    threading.Thread(target=relay, args=(child.stdout, lines), daemon=True).start()
+    try:
+        assert lines.get(timeout=20) == b"acquired\n"
+
+        started = time.monotonic()
+        with FileCatalog(tmp_path) as catalog:
+            status = catalog.acquire_lease("parent-run", ttl=TTL, wait=timedelta(seconds=10))
+        waited = time.monotonic() - started
+
+        _, stderr = child.communicate(timeout=20)
+        assert child.returncode == 0, stderr.decode()
+        assert status is LeaseStatus.ACQUIRED
+        assert waited > 0.3
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+
+
+# --- another connection holds the database ------------------------------------------------
+
+
+@pytest.fixture
+def short_busy_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make a held database give up after a fraction of a second instead of five."""
+    monkeypatch.setattr(store_module, "_BUSY_TIMEOUT_SECONDS", 0.2)
+
+
+def hold_read_lock(root: Path) -> sqlite3.Connection:
+    """A second connection inside a read transaction: writers cannot commit until it ends."""
+    other = sqlite3.connect(root / "catalog.sqlite", isolation_level=None)
+    other.execute("BEGIN")
+    other.execute("SELECT count(*) FROM records").fetchall()
+    return other
+
+
+def attempt(action: Callable[[], object]) -> object:
+    """What ``action`` returned, or the exception it raised, so a test can assert on either."""
+    try:
+        return action()
+    except Exception as exc:
+        return exc
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_a_commit_that_fails_leaves_no_trace_and_the_catalog_usable(tmp_path: Path) -> None:
+    kept = make_record("github:acme/payments-core:1", "payments-core")
+    lost = make_record("github:acme/payments-core:2", "payments-core")
+    later = make_record("github:acme/payments-core:3", "payments-core")
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(kept)
+        reader = hold_read_lock(tmp_path)
+        try:
+            failure = attempt(lambda: catalog.upsert_record(lost))
+        finally:
+            reader.close()
+
+        assert isinstance(failure, CatalogError)
+        assert catalog.get_record(lost.task_id) is None  # the failed write is not visible
+        assert catalog.upsert_record(later) == later  # and the next write goes through
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_record(kept.task_id) == kept
+        assert catalog.get_record(lost.task_id) is None
+        assert catalog.get_record(later.task_id) == later
+
+
+def test_a_migration_commit_that_fails_does_not_leave_its_transaction_open(
+    tmp_path: Path,
+) -> None:
+    # A version-1 catalog still has a migration to apply, so apply() takes a write lock
+    # and COMMITs; a held reader makes that COMMIT fail.
+    conn = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None, timeout=0.2)
+    for statement in migrations._migrations()[0][1].split(";"):
+        if statement.strip():
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version = 1")
+    conn.close()
+
+    conn = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None, timeout=0.2)
+    reader = hold_read_lock(tmp_path)
+    try:
+        failure = attempt(lambda: migrations.apply(conn))
+    finally:
+        reader.close()
+
+    assert isinstance(failure, sqlite3.OperationalError)
+    assert conn.in_transaction is False
+    assert migrations.apply(conn) == 2
+    conn.close()
+
+
+def hold_write_lock(root: Path, *, mode: str = "IMMEDIATE") -> sqlite3.Connection:
+    """A second connection that took the write lock (``EXCLUSIVE`` also blocks readers)."""
+    other = sqlite3.connect(root / "catalog.sqlite", isolation_level=None, check_same_thread=False)
+    other.execute(f"BEGIN {mode}")
+    return other
+
+
+def release_later(other: sqlite3.Connection, seconds: float) -> threading.Timer:
+    """End the other connection's transaction after ``seconds``, from another thread."""
+    # check_same_thread is off for this connection, so the timer thread may close it.
+    timer = threading.Timer(seconds, lambda: (other.rollback(), other.close()))
+    timer.start()
+    return timer
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_a_held_database_is_reported_as_busy_not_as_unwritable(tmp_path: Path) -> None:
+    record = make_record("github:acme/payments-core:1", "payments-core")
+    with FileCatalog(tmp_path) as catalog:
+        other = hold_write_lock(tmp_path)
+        try:
+            written = attempt(lambda: catalog.upsert_record(record))
+            marked = attempt(
+                lambda: catalog.set_watermark("payments-core", record.watermark, **WRITER)
+            )
+            opened = attempt(lambda: FileCatalog(tmp_path).close())
+        finally:
+            other.rollback()
+            other.close()
+
+    for failure in (written, marked):
+        assert type(failure) is CatalogBusy, failure
+        assert failure.code == "catalog_busy"  # type: ignore[attr-defined]
+        assert not isinstance(failure, CatalogUnwritable)
+    # Opening a current catalog is no longer a write, so a held lock does not block it.
+    assert opened is None
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_a_read_blocked_by_an_exclusive_lock_is_reported_as_busy(tmp_path: Path) -> None:
+    record = make_record("github:acme/payments-core:1", "payments-core")
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(record)
+        other = hold_write_lock(tmp_path, mode="EXCLUSIVE")
+        try:
+            failures = [
+                attempt(lambda: catalog.get_record(record.task_id)),
+                attempt(lambda: catalog.get_watermark("payments-core")),
+                attempt(lambda: catalog.get_watermark_stamp("payments-core")),
+                attempt(lambda: catalog.task_ids_for_source("payments-core")),
+                attempt(lambda: catalog.find_by_content_hash(record.content_hash)),
+            ]
+        finally:
+            other.rollback()
+            other.close()
+
+    assert [type(failure) for failure in failures] == [CatalogBusy] * 5
+
+
+class FailingConnection:
+    """Stands in for the catalog's connection and fails every statement with one SQLite code."""
+
+    def __init__(self, code: int) -> None:
+        self.code = code
+
+    def execute(self, *_args: object) -> sqlite3.Cursor:
+        error = sqlite3.OperationalError("simulated")
+        error.sqlite_errorcode = self.code
+        raise error
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (sqlite3.SQLITE_BUSY, CatalogBusy),
+        (sqlite3.SQLITE_LOCKED, CatalogBusy),
+        (sqlite3.SQLITE_BUSY | (1 << 8), CatalogBusy),  # BUSY_RECOVERY
+        (sqlite3.SQLITE_BUSY | (2 << 8), CatalogBusy),  # BUSY_SNAPSHOT
+        (sqlite3.SQLITE_LOCKED | (1 << 8), CatalogBusy),  # LOCKED_SHAREDCACHE
+        (sqlite3.SQLITE_CORRUPT, CatalogCorrupt),
+        (sqlite3.SQLITE_CORRUPT | (1 << 8), CatalogCorrupt),  # CORRUPT_VTAB
+        (sqlite3.SQLITE_NOTADB, CatalogCorrupt),
+        (sqlite3.SQLITE_READONLY, CatalogUnwritable),
+        (sqlite3.SQLITE_IOERR, CatalogUnwritable),
+    ],
+)
+def test_sqlite_error_codes_map_to_their_catalog_errors(
+    tmp_path: Path, code: int, expected: type[CatalogError]
+) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        real = catalog._conn
+        catalog._conn = FailingConnection(code)  # type: ignore[assignment]
+        try:
+            failure = attempt(lambda: catalog.get_watermark("payments-core"))
+        finally:
+            catalog._conn = real
+
+    assert type(failure) is expected
+
+
+def test_a_corrupt_database_file_is_a_catalog_error(tmp_path: Path) -> None:
+    (tmp_path / "catalog.sqlite").write_bytes(b"not a database, only junk bytes " * 50)
+
+    failure = attempt(lambda: FileCatalog(tmp_path).close())
+
+    assert type(failure) is CatalogCorrupt, failure
+    assert failure.code == "catalog_corrupt"  # type: ignore[attr-defined]
+    assert str(tmp_path) in str(failure)
+    assert not isinstance(failure, sqlite3.Error)
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_acquire_lease_waits_while_the_database_is_held(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        timer = release_later(hold_write_lock(tmp_path), 1.0)
+        started = time.monotonic()
+        status = attempt(
+            lambda: catalog.acquire_lease("run-1", ttl=TTL, wait=timedelta(seconds=10))
+        )
+        waited = time.monotonic() - started
+        timer.join()
+
+    assert status is LeaseStatus.ACQUIRED
+    assert 0.5 < waited < 5
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_acquire_lease_gives_up_at_its_deadline_with_unavailable(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        other = hold_write_lock(tmp_path)
+        try:
+            started = time.monotonic()
+            status = attempt(
+                lambda: catalog.acquire_lease("run-1", ttl=TTL, wait=timedelta(seconds=1))
+            )
+            waited = time.monotonic() - started
+        finally:
+            other.rollback()
+            other.close()
+
+    assert status is LeaseStatus.UNAVAILABLE
+    assert 0.8 < waited < 4
+
+
+def test_acquire_lease_without_a_wait_does_not_sit_out_the_busy_timeout(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        other = hold_write_lock(tmp_path)
+        try:
+            started = time.monotonic()
+            status = attempt(lambda: catalog.acquire_lease("run-1", ttl=TTL, wait=timedelta(0)))
+            waited = time.monotonic() - started
+        finally:
+            other.rollback()
+            other.close()
+
+    assert status is LeaseStatus.UNAVAILABLE
+    assert waited < 2  # the busy timeout is five seconds
+
+
+def test_a_short_lease_wait_does_not_sleep_past_its_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_module, "_LEASE_POLL_SECONDS", 5.0)
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.acquire_lease("run-1", ttl=TTL) is LeaseStatus.ACQUIRED
+        started = time.monotonic()
+        status = catalog.acquire_lease("run-2", ttl=TTL, wait=timedelta(milliseconds=50))
+        waited = time.monotonic() - started
+
+    assert status is LeaseStatus.UNAVAILABLE
+    assert waited < 2  # one poll interval is five seconds
+
+
+def test_acquire_lease_leaves_the_connections_busy_timeout_as_it_found_it(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.acquire_lease("run-1", ttl=TTL, wait=timedelta(0)) is LeaseStatus.ACQUIRED
+        timer = release_later(hold_write_lock(tmp_path), 0.5)
+        failure = attempt(lambda: catalog.release_lease("run-1"))  # waits out the held database
+        timer.join()
+
+    assert failure is None
+
+
+def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> None:
+    if os.geteuid() == 0:  # root writes anywhere, whatever the mode bits say
+        pytest.skip("running as root")
+    root = tmp_path / "catalog"
+    root.mkdir()
+    root.chmod(0o555)
+    try:
+        with pytest.raises(CatalogUnwritable) as info:
+            with FileCatalog(root):
+                pass
+    finally:
+        root.chmod(0o755)
+
+    assert isinstance(info.value, CatalogError)
+    assert info.value.code == "catalog_unwritable"

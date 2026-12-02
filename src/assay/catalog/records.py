@@ -1,0 +1,225 @@
+"""Catalog task record and its status, difficulty and provenance fields (COLLECTOR section 8).
+
+These are the record shapes only. Storing, querying and loading records into a
+:class:`~assay.types.TaskSpec` live elsewhere.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from typing import Literal, get_type_hints
+
+from assay._validation import (
+    fail,
+    require,
+    require_aware,
+    require_literal,
+    require_non_negative,
+    require_positive,
+    require_sha256,
+    require_task_id,
+    require_test_lists,
+)
+
+
+class AdmissionStatus(StrEnum):
+    """Lifecycle of a task in the catalog. A removed source does not change it."""
+
+    CANDIDATE = "candidate"  # being validated
+    PENDING_REVIEW = "pending_review"  # waits in the queue
+    ADMITTED = "admitted"  # in default evaluation sets
+    REJECTED = "rejected"  # failed a gate or review, with a rejection_code
+    RETIRED = "retired"  # kept but excluded
+    ORPHANED = "orphaned"  # a required artifact can no longer be resolved
+
+
+@dataclass(frozen=True)
+class SourceInfo:
+    source_id: str
+    provider: str
+    host: str
+    owner: str
+    repo: str
+    pull_id: int
+    base_commit: str
+    merge_commit: str
+    created_at: datetime  # pull creation time
+    merged_at: datetime  # merge time
+    first_commit_at: datetime | None
+
+    def __post_init__(self) -> None:
+        require_positive(self.pull_id, "SourceInfo.pull_id")
+        require_aware(self.created_at, "SourceInfo.created_at")
+        require_aware(self.merged_at, "SourceInfo.merged_at")
+        if self.first_commit_at is not None:
+            require_aware(self.first_commit_at, "SourceInfo.first_commit_at")
+
+
+@dataclass(frozen=True)
+class TrackerInfo:
+    kind: str
+    host: str
+    ticket_id: str | None
+    ticket_created_at: datetime | None
+    statement_source: Literal["ticket", "pull_request"]
+    link_sources: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        require_literal(
+            self.statement_source,
+            get_type_hints(self.__class__)["statement_source"],
+            "TrackerInfo.statement_source",
+        )
+        if self.ticket_created_at is not None:
+            require_aware(self.ticket_created_at, "TrackerInfo.ticket_created_at")
+
+
+@dataclass(frozen=True)
+class EnvironmentRef:
+    environment_id: str
+    image_digest: str
+    dockerfile_ref: str | None
+    test_cmd: tuple[str, ...]
+    log_parser: str
+
+    def __post_init__(self) -> None:
+        require_sha256(self.image_digest, "EnvironmentRef.image_digest")
+
+
+@dataclass(frozen=True)
+class GateResults:
+    g1_oracle: bool
+    g2_pre_fix_failure: bool
+    g3_flake_runs: int
+    g4_exploit: Literal["pass", "fail", "not_run"]
+    leak_flags: tuple[str, ...]
+    redactions: int
+
+    def __post_init__(self) -> None:
+        require_literal(
+            self.g4_exploit, get_type_hints(self.__class__)["g4_exploit"], "GateResults.g4_exploit"
+        )
+        require_non_negative(self.g3_flake_runs, "GateResults.g3_flake_runs")
+        require_non_negative(self.redactions, "GateResults.redactions")
+
+
+@dataclass(frozen=True)
+class Difficulty:
+    """Size is automatic; the human fields stay None until a reviewer labels the task."""
+
+    size: Literal["xs", "s", "m", "l", "xl"]
+    human_bucket: str | None = None
+    human_minutes: int | None = None
+    human_origin: Literal["estimated", "measured"] | None = None
+
+    def __post_init__(self) -> None:
+        hints = get_type_hints(self.__class__)
+        require_literal(self.size, hints["size"], "Difficulty.size")
+        if self.human_origin is not None:
+            require_literal(self.human_origin, hints["human_origin"], "Difficulty.human_origin")
+        # Every time value records where it came from, and an origin names a value.
+        if self.human_minutes is not None:
+            require(
+                self.human_origin is not None,
+                "Difficulty.human_origin",
+                "be set when human_minutes is set",
+                self.human_origin,
+            )
+            require(
+                self.human_minutes > 0, "Difficulty.human_minutes", "be > 0", self.human_minutes
+            )
+        elif self.human_origin is not None:
+            fail("Difficulty.human_minutes", "be set when human_origin is set", self.human_minutes)
+
+
+@dataclass(frozen=True)
+class Watermark:
+    """Per-source resume point for the candidate miner (COLLECTOR 5.8)."""
+
+    last_merged_at: datetime | None  # consider merges strictly after this instant
+    last_pull_number: int  # tie-breaker within one second
+
+    def __post_init__(self) -> None:
+        require_non_negative(self.last_pull_number, "Watermark.last_pull_number")
+        if self.last_merged_at is not None:
+            require_aware(self.last_merged_at, "Watermark.last_merged_at")
+
+
+@dataclass(frozen=True)
+class TaskRecord:
+    task_id: str
+    content_hash: str
+    source: SourceInfo
+    tracker: TrackerInfo
+    environment: EnvironmentRef
+    problem_statement_ref: str
+    hints_ref: str | None
+    test_patch_ref: str
+    gold_patch_ref: str
+    fail_to_pass: tuple[str, ...]
+    pass_to_pass: tuple[str, ...]
+    difficulty: Difficulty
+    gates: GateResults
+    admission_status: AdmissionStatus
+    rejection_code: str | None
+    tenant: str
+    visibility: Literal["public", "private", "held_out"]
+    source_status: Literal["active", "removed"]
+    collector_version: str
+    config_hash: str
+    canary_id: str
+    watermark: Watermark
+    flake_runs: int
+    collected_at: datetime
+    updated_at: datetime
+    data_classification: str = ""  # read by the runner's hosted-agent check (section 11)
+
+    def __post_init__(self) -> None:
+        hints = get_type_hints(self.__class__)
+        where = "TaskRecord"
+        require_task_id(self.task_id, f"{where}.task_id")
+        require_test_lists(self.fail_to_pass, self.pass_to_pass, where)
+        require_literal(self.visibility, hints["visibility"], f"{where}.visibility")
+        require_literal(self.source_status, hints["source_status"], f"{where}.source_status")
+        for ref_field in (
+            "content_hash",
+            "problem_statement_ref",
+            "test_patch_ref",
+            "gold_patch_ref",
+            "config_hash",
+        ):
+            require_sha256(getattr(self, ref_field), f"{where}.{ref_field}")
+        if self.hints_ref is not None:
+            require_sha256(self.hints_ref, f"{where}.hints_ref")
+        if not isinstance(self.admission_status, AdmissionStatus):
+            fail(f"{where}.admission_status", "be an AdmissionStatus member", self.admission_status)
+        if self.admission_status is AdmissionStatus.REJECTED:
+            require(
+                bool(self.rejection_code),
+                f"{where}.rejection_code",
+                "be set when admission_status is rejected",
+                self.rejection_code,
+            )
+        require_non_negative(self.flake_runs, f"{where}.flake_runs")
+        require_aware(self.collected_at, f"{where}.collected_at")
+        require_aware(self.updated_at, f"{where}.updated_at")
+        require(
+            self.updated_at >= self.collected_at,
+            f"{where}.updated_at",
+            "be >= collected_at",
+            self.updated_at,
+        )
+
+
+__all__ = [
+    "AdmissionStatus",
+    "Difficulty",
+    "EnvironmentRef",
+    "GateResults",
+    "SourceInfo",
+    "TaskRecord",
+    "TrackerInfo",
+    "Watermark",
+]

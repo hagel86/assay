@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "assay"
+version = "0.1.0"
+description = "Harness-agnostic evaluation harness for coding agents."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["pyyaml>=6.0"]
+
+[project.scripts]
+assay = "assay.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=8.3",
+    "ruff>=0.8",
+    "types-pyyaml>=6.0.12.20261122",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/assay"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# docs/ holds the specs; their code blocks are illustrative, not formatted code.
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# SPEC 3.1 spells its enums `class X(str, Enum)`; keep the spec's form.
+"src/assay/types.py" = ["UP042"]
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+files = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Tests are functions. Collecting classes would make pytest try to import spec types
+# such as `TestAccess` as test cases.
+python_classes = ""
+markers = [
+    "integration: needs docker or network; opt-in",
+]
+addopts = '-m "not integration"'

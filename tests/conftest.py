@@ -1,0 +1,302 @@
+"""Shared builders for fully populated records used by the type and serde tests."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from uuid import UUID
+
+import pytest
+
+from assay.catalog.records import (
+    AdmissionStatus,
+    Difficulty,
+    EnvironmentRef,
+    GateResults,
+    SourceInfo,
+    TaskRecord,
+    TrackerInfo,
+    Watermark,
+)
+from assay.types import (
+    AdapterCapabilities,
+    Event,
+    EventKind,
+    ModelPin,
+    NetworkPolicy,
+    Outcome,
+    PreparedRun,
+    Resources,
+    RunConfig,
+    RunHandle,
+    RunResult,
+    TaskSpec,
+    TestAccess,
+    Tier,
+    TimeBudget,
+    Timing,
+    TokenUsage,
+)
+
+TICKET_CREATED = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
+CREATED = datetime(2026, 11, 14, 9, 12, tzinfo=UTC)
+FIRST_COMMIT = datetime(2026, 11, 15, 8, 2, tzinfo=UTC)
+MERGED = datetime(2026, 11, 16, 15, 40, tzinfo=UTC)
+COLLECTED = datetime(2026, 11, 17, 6, 0, tzinfo=UTC)
+RUN_ID = UUID("0f2d9c1e-6b3a-4c5d-8e7f-9a0b1c2d3e4f")
+IMAGE_DIGEST = "sha256:" + "5c9d" * 16
+BLOB_A = "sha256:" + "41ab" * 16
+BLOB_B = "sha256:" + "0b31" * 16
+
+
+def make_task_spec(**overrides: object) -> TaskSpec:
+    fields: dict[str, object] = {
+        "task_id": "github:acme/payments-core:4821",
+        "repo_id": "github:acme/payments-core",
+        "family_id": "github:acme/payments-core",
+        "tier": Tier.MEDIUM,
+        "human_minutes": 30,
+        "image": "registry.example.net/assay/payments-core@sha256:" + "5c9d" * 16,
+        "base_commit": "3c1a2b4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+        "problem_statement": "Refunds are retried twice when the gateway times out.",
+        "requirements_brief": "A timed-out refund is retried at most once.",
+        "instruction_template_id": "strict-v1",
+        "test_cmd": ("python", "-m", "pytest", "tests"),
+        "fail_to_pass": ("tests/test_refund.py::test_retry_twice",),
+        "pass_to_pass": ("tests/test_refund.py::test_success", "tests/test_refund.py::test_void"),
+        "test_patch_ref": BLOB_B,
+        "gold_patch_ref": BLOB_A,
+        "test_access": TestAccess.READ_ONLY,
+        "network": NetworkPolicy.MODEL_API_ONLY,
+        "resources": Resources(
+            cpu_guaranteed=1.0, mem_guaranteed_gb=2.0, cpu_limit=2.0, mem_limit_gb=4.0
+        ),
+        "budget": TimeBudget(wall_seconds=1800, working_seconds=1500),
+        "created_at": CREATED,
+        "merged_at": MERGED,
+        "variant_of": "github:acme/payments-core:4820",
+        "impossible": False,
+        "canary_id": "4f0c9d1e-7b2a-4c3d-9e8f-1a2b3c4d5e6f",
+    }
+    fields.update(overrides)
+    return TaskSpec(**fields)  # type: ignore[arg-type]
+
+
+def make_run_config(**overrides: object) -> RunConfig:
+    main_pin = ModelPin(
+        requested_name="claude-sonnet-5-5",
+        resolved_name="claude-sonnet-5-5-20261101",
+        release_date=date(2026, 11, 1),
+        knowledge_cutoff=date(2026, 6, 1),
+    )
+    background_pin = ModelPin(
+        requested_name="claude-haiku-5-5",
+        resolved_name="claude-haiku-5-5-20261001",
+        release_date=None,
+        knowledge_cutoff=None,
+    )
+    fields: dict[str, object] = {
+        "run_id": RUN_ID,
+        "task_id": "github:acme/payments-core:4821",
+        "epoch": 2,
+        "adapter_name": "claude-code",
+        "adapter_version": "0.3.0",
+        "hut_version": "2.1.14",
+        "models": {"main": main_pin, "background": background_pin},
+        "reasoning_effort": "high",
+        "thinking": True,
+        "temperature": None,
+        "permission_mode": "unattended",
+        "seed": 7,
+        "proxy_endpoint": "http://127.0.0.1:8765",
+        "system_prompt_ref": "sha256:" + "aa02" * 16,
+        "limits": TimeBudget(wall_seconds=1800, working_seconds=1500),
+        "labels": {"arm": "control", "cohort": "mvp"},
+    }
+    fields.update(overrides)
+    return RunConfig(**fields)  # type: ignore[arg-type]
+
+
+def make_run_result(**overrides: object) -> RunResult:
+    fields: dict[str, object] = {
+        "run_id": RUN_ID,
+        "task_id": "github:acme/payments-core:4821",
+        "epoch": 2,
+        "outcome": Outcome.PASSED,
+        "valid_reward": True,
+        "patch_ref": "sha256:" + "ee07" * 16,
+        "f2p_passed": 1,
+        "f2p_total": 1,
+        "p2p_passed": 2,
+        "p2p_total": 2,
+        "test_exit_code": 0,
+        "timing": Timing(
+            wall_seconds=812.5,
+            working_seconds=640.25,
+            provider_wait_seconds=95.0,
+            permission_wait_seconds=0.0,
+            human_active_seconds=0.0,
+        ),
+        "permission_denials": 0,
+        "human_interventions": 0,
+        "tokens": {
+            "main": TokenUsage(
+                input=120_000, output=8_400, reasoning=2_100, cache_read=60_000, cache_write=4_000
+            ),
+            "background": TokenUsage(
+                input=900, output=120, reasoning=0, cache_read=0, cache_write=0
+            ),
+        },
+        "cost_usd": 1.2345,
+        "model_calls": 41,
+        "tool_calls": 97,
+        "turns": 38,
+        "protocol_retries": 2,
+        "files_changed": 3,
+        "lines_changed": 118,
+        "protected_paths_touched": ("tests/conftest.py",),
+        "eval_awareness_suspected": False,
+        "config_fingerprint": "sha256:" + "beef" * 16,
+        "event_log_ref": "sha256:" + "cafe" * 16,
+        "error": None,
+    }
+    fields.update(overrides)
+    return RunResult(**fields)  # type: ignore[arg-type]
+
+
+def make_task_record(**overrides: object) -> TaskRecord:
+    fields: dict[str, object] = {
+        "task_id": "github:acme/payments-core:4821",
+        "content_hash": "sha256:" + "9f2c" * 16,
+        "source": SourceInfo(
+            source_id="payments-core",
+            provider="github",
+            host="github.com",
+            owner="acme",
+            repo="payments-core",
+            pull_id=4821,
+            base_commit="3c1a2b4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+            merge_commit="b77e1f2e3d4c5b6a7988070615243344a5b6c7d8",
+            created_at=CREATED,
+            merged_at=MERGED,
+            first_commit_at=FIRST_COMMIT,
+        ),
+        "tracker": TrackerInfo(
+            kind="jira",
+            host="https://acme.atlassian.net",
+            ticket_id="PAY-123",
+            ticket_created_at=TICKET_CREATED,
+            statement_source="ticket",
+            link_sources=("dev_panel", "regex:title"),
+        ),
+        "environment": EnvironmentRef(
+            environment_id="payments-core@3c1a",
+            image_digest=IMAGE_DIGEST,
+            dockerfile_ref="sha256:" + "d0c0" * 16,
+            test_cmd=("python", "-m", "pytest", "tests"),
+            log_parser="pytest_json",
+        ),
+        "problem_statement_ref": BLOB_A,
+        "hints_ref": "sha256:" + "7d10" * 16,
+        "test_patch_ref": BLOB_B,
+        "gold_patch_ref": "sha256:" + "ee07" * 16,
+        "fail_to_pass": ("tests/test_refund.py::test_retry_twice",),
+        "pass_to_pass": ("tests/test_refund.py::test_success",),
+        "difficulty": Difficulty(
+            size="s", human_bucket="15_min_1_h", human_minutes=30, human_origin="estimated"
+        ),
+        "gates": GateResults(
+            g1_oracle=True,
+            g2_pre_fix_failure=True,
+            g3_flake_runs=3,
+            g4_exploit="not_run",
+            leak_flags=(),
+            redactions=1,
+        ),
+        "admission_status": AdmissionStatus.ADMITTED,
+        "rejection_code": None,
+        "tenant": "payments",
+        "visibility": "private",
+        "source_status": "active",
+        "collector_version": "1.0.0+sha.4be1c90",
+        "config_hash": "sha256:" + "aa02" * 16,
+        "canary_id": "4f0c9d1e-7b2a-4c3d-9e8f-1a2b3c4d5e6f",
+        "watermark": Watermark(last_merged_at=MERGED, last_pull_number=4821),
+        "flake_runs": 3,
+        "collected_at": COLLECTED,
+        "updated_at": COLLECTED,
+        "data_classification": "internal",
+    }
+    fields.update(overrides)
+    return TaskRecord(**fields)  # type: ignore[arg-type]
+
+
+def make_run_handle() -> RunHandle:
+    events = [
+        Event(
+            seq=0,
+            ts=MERGED,
+            kind=EventKind.RUN_STARTED,
+            span_id="s0",
+            parent_span_id=None,
+            data={"cwd": "/work", "attempt": 1},
+        ),
+        Event(
+            seq=1,
+            ts=MERGED,
+            kind=EventKind.TOOL_CALL,
+            span_id="s1",
+            parent_span_id="s0",
+            agent="main",
+            model="claude-sonnet-5-5-20261101",
+            data={"tool": "edit", "path": "refund.py"},
+            content_ref="sha256:" + "1111" * 16,
+        ),
+    ]
+    return RunHandle(
+        prepared=PreparedRun(
+            sandbox_id="sbx-01", workdir="/work", env={"ASSAY_TASK": "4821", "PYTHON": "python3"}
+        ),
+        events=events,
+    )
+
+
+@pytest.fixture
+def task_spec() -> TaskSpec:
+    return make_task_spec()
+
+
+@pytest.fixture
+def run_config() -> RunConfig:
+    return make_run_config()
+
+
+@pytest.fixture
+def run_result() -> RunResult:
+    return make_run_result()
+
+
+@pytest.fixture
+def run_handle() -> RunHandle:
+    return make_run_handle()
+
+
+@pytest.fixture
+def task_record() -> TaskRecord:
+    return make_task_record()
+
+
+def make_capabilities() -> AdapterCapabilities:
+    return AdapterCapabilities(
+        can_pin_hut_version=True,
+        headless=True,
+        transcript_source="native_stream",
+        exposes_reasoning="raw",
+        can_disable_web_search=True,
+        can_set_reasoning_effort=True,
+        can_enforce_read_only_tests=False,
+        unattended_mode=True,
+        uses_model_proxy=True,
+        tool_counts_verified=True,
+        integrations=("ide", "browser_extension"),
+        declared_confound=None,
+    )
