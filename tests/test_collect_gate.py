@@ -233,6 +233,19 @@ def test_a_path_under_exclude_is_path_filtered() -> None:
     assert diff_code([CODE, TEST, make_file("src/vendor/x.py")], source) == "path_filtered"
 
 
+def test_a_path_matching_any_one_exclude_pattern_is_path_filtered() -> None:
+    source = make_source(paths=PathFilters(exclude=("docs/**", "**/vendor/**")))
+
+    assert diff_code([CODE, TEST, make_file("a/vendor/x.py")], source) == "path_filtered"
+    assert diff_code([CODE, TEST, make_file("docs/a.md")], source) == "path_filtered"
+
+
+def test_a_path_under_any_one_include_pattern_is_kept() -> None:
+    source = make_source(paths=PathFilters(include=("docs/**", "src/**", "tests/**")))
+
+    assert diff_code([CODE, TEST], source) is None
+
+
 def test_include_and_exclude_apply_together() -> None:
     source = make_source(paths=PathFilters(include=("src/**", "tests/**"), exclude=("src/gen/**",)))
 

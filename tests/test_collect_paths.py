@@ -34,6 +34,7 @@ def test_the_default_matcher_recognises_test_paths(path: str) -> None:
         "testdata/x.json",
         "Tests/a.py",
         "pkg/attest.py",
+        "pkg/testify.py",
     ],
 )
 def test_the_default_matcher_ignores_look_alikes(path: str) -> None:
