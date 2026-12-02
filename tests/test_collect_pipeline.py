@@ -702,6 +702,55 @@ def test_a_run_that_lost_its_lease_stops_before_the_next_candidate(
         assert len(runner.calls) == 7
 
 
+def test_a_validation_longer_than_the_ttl_keeps_the_lease_by_renewing_before_every_call(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    probes: list[LeaseStatus] = []
+    with second_catalog(tmp_path, clock) as other:
+
+        def tick(call: int) -> None:
+            # The probe sees the lease a renewal has just refreshed; the tick then
+            # pushes the clock past the TTL, so only a renewal before every call
+            # keeps the lease from one call to the next.
+            probes.append(other.acquire_lease("other", ttl=LEASE_TTL))
+            clock.now += LEASE_TTL + timedelta(minutes=1)
+
+        result = run_once(history, catalog, SnapshotRunner(good(1), before_call=tick), tmp_path)
+
+        assert result.stopped == "done"
+        assert result.records == ("github:acme/payments-core:1",)
+        assert probes == [LeaseStatus.UNAVAILABLE] * 7
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+def test_a_validation_that_loses_the_lease_stops_the_run_and_writes_nothing_for_the_pull(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    for number in (1, 2):
+        history.land(number)
+    with second_catalog(tmp_path, clock) as other:
+
+        def steal(call: int) -> None:
+            if call == 8:  # the second candidate's first runner call
+                clock.now += LEASE_TTL + timedelta(minutes=1)
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        runner = SnapshotRunner([*good(1), *good(2)], before_call=steal)
+        mark = len(history.calls("get_diff"))
+
+        result = run_once(history, catalog, runner, tmp_path)
+
+        assert result.stopped == "lease_lost"
+        assert result.records == ("github:acme/payments-core:1",)
+        assert [call[1] for call in history.calls("get_diff")[mark:]] == ["1", "2"]
+        assert catalog.get_record("github:acme/payments-core:2") is None
+        assert catalog.get_decision("github:acme/payments-core:2") is None
+        assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+        assert len(runner.calls) == 8
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
 def test_a_run_that_cannot_take_the_lease_does_nothing(
     history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
 ) -> None:
