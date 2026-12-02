@@ -221,6 +221,14 @@ class FileCatalog:
             if current is None:
                 self._store(conn, record)
                 return record
+            if current.source.source_id != record.source.source_id:
+                # A task id belongs to the source that first stored it; another
+                # source may not take it over, whatever the record otherwise says.
+                raise CatalogError(
+                    f"cannot upsert a record for {record.task_id}:"
+                    f" its source is {current.source.source_id},"
+                    f" not {record.source.source_id}"
+                )
             if _same_apart_from_timestamps(current, record):
                 return current
             self._check_transition(
