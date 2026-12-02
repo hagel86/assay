@@ -152,17 +152,22 @@ def _replace_file(path: Path, text: str) -> None:
     half-written mix; the temporary file keeps the file's mode and is removed on failure.
     A symlink is followed, as writing in place would have: the file it points to is
     replaced and the link stays.
+    Every OSError, one from making the temporary file included, becomes a ConfigError
+    naming the file.
     """
     path = Path(os.path.realpath(path))
-    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        with open(handle, "w", encoding="utf-8", newline="") as out:
-            out.write(text)
-        os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
-        os.replace(temporary, path)
-    except BaseException:
-        os.unlink(temporary)
-        raise
+        handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        try:
+            with open(handle, "w", encoding="utf-8", newline="") as out:
+                out.write(text)
+            os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
+            os.replace(temporary, path)
+        except BaseException:
+            os.unlink(temporary)
+            raise
+    except OSError as exc:
+        raise ConfigError([f"{path.name}: cannot be written ({exc.strerror})"]) from None
 
 
 def _list_items(root: yaml.Node | None) -> list[yaml.Node] | None:
