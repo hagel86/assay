@@ -44,7 +44,7 @@ from assay.catalog.store import (
     LeaseStatus,
     Stamp,
 )
-from assay.serde import to_json_dict
+from assay.serde import from_json_dict, to_json_dict
 
 PATCH = b"diff --git a/tests/test_refund.py b/tests/test_refund.py\n+def test_retry_twice(): ...\n"
 WRITER = {
@@ -1538,3 +1538,33 @@ def test_a_record_collected_at_six_is_still_collected_at_six_after_an_update(
         assert stored.updated_at == later
         assert catalog.get_record(PULL_7) == stored
     assert stored_collected_at(tmp_path, PULL_7) == SIX_AM.isoformat()
+
+
+# --- validation_ref (Gauntlet-29) -----------------------------------------------------------
+
+
+def test_a_record_without_a_validation_ref_key_loads_with_none() -> None:
+    record = make_record(PULL_7, "payments-core")
+    assert record.validation_ref is None
+    wire = to_json_dict(record)
+    del wire["validation_ref"]  # as a record stored before the field existed reads back
+
+    loaded = from_json_dict(TaskRecord, wire)
+
+    assert loaded == record
+    assert loaded.validation_ref is None
+
+
+def test_a_set_validation_ref_round_trips_through_the_store_and_json(tmp_path: Path) -> None:
+    ref = sha256(b"a validation blob")
+    record = replace(make_record(PULL_7, "payments-core"), validation_ref=ref)
+    with FileCatalog(tmp_path, clock=FakeClock(COLLECTED)) as catalog:
+        catalog.upsert_record(record)
+    assert from_json_dict(TaskRecord, to_json_dict(record)) == record
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog.get_record(PULL_7) == record
+
+
+def test_a_malformed_validation_ref_is_refused() -> None:
+    with pytest.raises(ValueError, match="validation_ref"):
+        replace(make_record(PULL_7, "payments-core"), validation_ref="sha256:nothex")
