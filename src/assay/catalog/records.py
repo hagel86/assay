@@ -217,6 +217,7 @@ class TaskRecord:
 
 __all__ = [
     "AdmissionStatus",
+    "Decision",
     "Difficulty",
     "EnvironmentRef",
     "GateResults",
@@ -250,8 +251,9 @@ class Decision:
     def __post_init__(self) -> None:
         where = "Decision"
         require_task_id(self.task_id, f"{where}.task_id")
-        for field in ("source_id", "code", "stage", "collector_version", "config_hash"):
+        for field in ("source_id", "code", "stage", "collector_version"):
             require_str(getattr(self, field), f"{where}.{field}")
+        require_sha256(self.config_hash, f"{where}.config_hash")
         require_one_of(self.outcome, ("skipped", "rejected", "duplicate"), f"{where}.outcome")
         require_aware(self.decided_at, f"{where}.decided_at")
         duplicate_of = self.duplicate_of
@@ -264,5 +266,11 @@ class Decision:
             )
             if duplicate_of is not None:
                 require_task_id(duplicate_of, f"{where}.duplicate_of")
+                require(
+                    duplicate_of != self.task_id,
+                    f"{where}.duplicate_of",
+                    "name another task, not the decision's own",
+                    duplicate_of,
+                )
         elif duplicate_of is not None:
             fail(f"{where}.duplicate_of", "be None unless outcome is duplicate", duplicate_of)
