@@ -867,3 +867,35 @@ def test_a_blank_line_inside_a_hunk_is_context() -> None:
     )
 
     assert difficulty_size(patch, 1) == "s"
+
+
+# --- only \n ends a patch line (Gauntlet-29) ---------------------------------------------
+
+_LINE_SEPARATORS = [
+    ("\x0b", "vertical-tab"),
+    ("\x0c", "form-feed"),
+    ("\x1c", "file-separator"),
+    ("\x1d", "group-separator"),
+    ("\x1e", "record-separator"),
+    ("\x85", "next-line"),
+    ("\u2028", "line-separator"),
+    ("\u2029", "paragraph-separator"),
+    ("\r", "carriage-return"),
+]
+
+
+@pytest.mark.parametrize(
+    ("char", "name"),
+    _LINE_SEPARATORS,
+    ids=[name for _, name in _LINE_SEPARATORS],
+)
+def test_a_line_separator_inside_a_line_does_not_end_the_hunk(char: str, name: str) -> None:
+    # Only \n ends a patch line: a context or added line holding one of these characters
+    # must stay one line, not split into a stray fragment that ends the hunk and hides
+    # every later added line.
+    head = "diff --git a/s.py b/s.py\n--- a/s.py\n+++ b/s.py\n"
+    patch = (
+        head + "@@ -1 +1,18 @@\n befo" + char + "re\n+a" + char + "b\n" + "+x\n" * 15 + "+last\n"
+    )
+
+    assert difficulty_size(patch, 1) == "s"
