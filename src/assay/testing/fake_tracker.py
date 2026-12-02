@@ -9,6 +9,7 @@ resolve, the way a 404 does not.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from typing import ClassVar
 
 from assay.trackers.base import Candidate, Resolved, Ticket, TicketComment
 from assay.trackers.linking import LinkAmbiguous, hints_before
@@ -17,7 +18,7 @@ from assay.trackers.linking import LinkAmbiguous, hints_before
 class FakeTracker:
     """A tracker whose links and tickets are whatever its builder seeded."""
 
-    name = "fake"
+    name: ClassVar[str] = "fake"
 
     def __init__(
         self,

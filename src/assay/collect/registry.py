@@ -73,7 +73,9 @@ def _none_tracker(tracker: IssueTrackerConfig, request: ProviderRequest) -> Issu
 
 
 def _github_issues(tracker: IssueTrackerConfig, request: ProviderRequest) -> IssueTracker | None:
-    """GitHub issues over the source's API root, with the source's host credential."""
+    """GitHub issues over the source's API root, with the tracker's credential (its own,
+    or the host's when it says ``use_source_auth``). The tracker's own ``host`` wins; a
+    source that names none collects its issues where it clones from."""
     client = HttpClient(
         request.backend,
         limiters=RateLimiters(),
@@ -86,7 +88,7 @@ def _github_issues(tracker: IssueTrackerConfig, request: ProviderRequest) -> Iss
     return GitHubIssues(
         request.source.repo,
         client,
-        host=request.source.host,
+        host=tracker.host or request.source.host,
         api_base=request.source.api_base_url or "",
         project_keys=tracker.project_keys,
         link_patterns=tracker.link_patterns or request.source.pull_links,

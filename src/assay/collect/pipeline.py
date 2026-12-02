@@ -48,7 +48,7 @@ from assay.collect.window import window_since
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.git import GitError
 from assay.sources.base import PatchFile, PullRequest, SourceProvider
-from assay.trackers.base import Candidate, IssueTracker
+from assay.trackers.base import Candidate, IssueTracker, Resolved
 from assay.trackers.linking import LinkAmbiguous
 
 LEASE_TTL = timedelta(minutes=10)
@@ -230,6 +230,17 @@ def _take_pull(
     if code is not None:
         decide("skipped", code, "gate")
         return None, decisions
+    # The gate found keys; the tracker now resolves the one key it serves: the ticket
+    # and the comments that precede the pull's first commit. A ticket that is gone
+    # (404) resolves to None — no statement can be built from it, so the pull skips
+    # unless the config allows the pull's own text to stand in. Any other tracker
+    # failure propagates: the run's error, not a decision, retried next run.
+    resolved: Resolved | None = None
+    if tracker is not None and candidate is not None:
+        resolved = tracker.resolve(candidate)
+        if resolved is None and not source.issue_tracker.allow_pull_statement:
+            decide("skipped", "no_linked_ticket", "gate")
+            return None, decisions
     files = provider.get_diff(pull.number)
     code = diff_code(files, source)
     if code is not None:
@@ -300,8 +311,11 @@ def _take_pull(
     if isinstance(validation, ValidationRejected):
         decide("rejected", validation.code, "validate")
         return None, decisions
-    commits = provider.get_commits(pull.number)
-    first_commit_at = min((commit.author_at for commit in commits), default=None)
+    if candidate is not None:  # a tracked pull fetched its commits for the gate already
+        first_commit_at = candidate.first_commit_at
+    else:
+        commits = provider.get_commits(pull.number)
+        first_commit_at = min((commit.author_at for commit in commits), default=None)
     assembled = assemble(
         catalog,
         effective=effective,
@@ -311,6 +325,7 @@ def _take_pull(
         split=split,
         validation=validation,
         image_digest=image_digest,
+        resolved=resolved,
     )
     if isinstance(assembled, Decision):
         decisions.append((task_id, assembled.code))

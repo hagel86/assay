@@ -1974,7 +1974,8 @@ def test_a_tracker_error_is_the_run_s_error_and_writes_nothing_for_the_pull(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
     history.land(1)
-    fake = FakeTracker(errors={1: TransportError("the tracker is unreachable")})
+    fake = link_one(history, a_ticket())  # the key links; the resolution itself fails
+    fake._errors = {1: TransportError("the tracker is unreachable")}
 
     with pytest.raises(TransportError):
         run_once(

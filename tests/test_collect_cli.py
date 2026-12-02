@@ -11,6 +11,7 @@ import json
 import sqlite3
 import tempfile
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,13 +25,14 @@ from test_transport import ScriptedBackend
 import assay.catalog.migrations as migrations
 import assay.collect.registry as registry
 import assay.collect.run as collect_run
+from assay import git
 from assay.catalog.errors import CatalogError, CatalogSchemaGap, CatalogSchemaTooNew
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
 from assay.collect.pipeline import CollectResult
 from assay.git import GitError
-from assay.sources.base import PullRequest, SourceProvider
+from assay.sources.base import Commit, PullRequest, SourceProvider
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.transport import Response
@@ -1239,7 +1241,27 @@ def run_a_tracked_pull(
 ) -> int:
     """One good pull through a full run with its provider faked and its runner scripted."""
     history = History(git_repo)
-    history.land(1)
+    landed = history.land(1)
+    # The tracker links from the pull's own text: the pull closes issue 12.
+    history.source.add_pull(
+        replace(landed.pull, body="closes #12"),
+        files=landed.files,
+        commits=[
+            Commit(
+                landed.pull.head_sha,
+                (landed.pull.base_sha,),
+                landed.pull.created_at,
+                landed.pull.created_at,
+                f"pull {landed.pull.number}",
+            )
+        ],
+        merge_base=landed.merge_base,
+    )
+    # The clone is local (the fake provider's URL is the seed repository); only the
+    # credential-helper configuration is dropped — the tracker's credential is what is
+    # under test here, and the helper itself is pinned by E3's own tests.
+    plain_clone = git.clone
+    monkeypatch.setattr("assay.git.clone", lambda url, dest, **_: plain_clone(url, dest))
     config = write_config(tmp_path, [entry])
     fake_providers(monkeypatch, {"a": history.source})
     monkeypatch.setenv("ASSAY_TOKEN_A", HOST_TOKEN)

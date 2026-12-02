@@ -53,7 +53,9 @@ def metadata_code(
             return "before_cutoff"
     require_linker(source, linked_tickets)
     if linked_tickets is not None and source.issue_tracker.type != "none":
-        if not linked_tickets(pull):
+        if not linked_tickets(pull) and not source.issue_tracker.allow_pull_statement:
+            # ``allow_pull_statement`` lets a pull with no ticket through: its own text
+            # becomes the statement at assembly. Without it a tracker pull needs a key.
             return "no_linked_ticket"
     return None
 

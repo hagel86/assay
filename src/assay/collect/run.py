@@ -150,7 +150,10 @@ def _prepare(
         sleep=registry.sleep(),
     )
     provider = registry.provider_factory(source.provider)(request)
-    tracker = registry.tracker_for(source.issue_tracker, request)
+    tracker_token, tracker_token_name = _tracker_token(source, env, token, token_name)
+    tracker = registry.tracker_for(
+        source.issue_tracker, replace(request, token=tracker_token, token_name=tracker_token_name)
+    )
     require_linker(source, None, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
     return _Prepared(
@@ -169,6 +172,24 @@ def _host_token(source: SourceConfig, env: Mapping[str, str]) -> tuple[str | Non
     ref = source.auth.token_env
     value = resolve_secret(replace(ref, path=f"sources.{source.id}.auth"), env)
     return value, ref.name
+
+
+def _tracker_token(
+    source: SourceConfig, env: Mapping[str, str], host_token: str | None, host_name: str | None
+) -> tuple[str | None, str | None]:
+    """The tracker credential's value and reference name (COLLECTOR 4): its own
+    ``token_env`` when it names one, the host's only when it says ``use_source_auth``.
+    Without any, the tracker talks anonymously — a public repository's issues need no
+    credential. A tracker credential never has to match the host credential."""
+    auth = source.issue_tracker.auth
+    if auth is None:
+        return None, None
+    if auth.use_source_auth:
+        return host_token, host_name
+    if auth.token_env is None:
+        return None, None
+    ref = replace(auth.token_env, path=f"sources.{source.id}.issue_tracker.auth")
+    return resolve_secret(ref, env), auth.token_env.name
 
 
 def _resolve_credentials(source: SourceConfig, env: Mapping[str, str]) -> None:
