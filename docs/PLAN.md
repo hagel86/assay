@@ -457,7 +457,7 @@ Locked size thresholds (highest bucket any signal reaches):
 - Loader: `mode: auto` with a private or held_out source → `ConfigError`. `required: true` (or omitted) + `mode: auto` → `ConfigError`, even if every source is public. `required: false`, `mode: auto`, all sources public → loads, and collect admits. `mode: human` (default) with a private source still loads.
 - One source's provider raising an auth error → exit 2, and the other source is still processed.
 - `RateLimitAbandoned` → exit 3. An unwritable catalog, `CatalogSchemaTooNew`, or `CatalogSchemaGap` → exit 4. The exit-4 tests may build those exceptions directly; they must be `isinstance(..., CatalogError)` with the F4 `.code` values (`catalog_schema_too_new`, `catalog_schema_gap`).
-- `--dry-run` prints per source whether the credential reference resolves (yes or no) and writes nothing.
+- `--dry-run` prints per source whether the credential reference resolves (yes, no, or none needed when the source names no credential reference) and writes nothing.
 - The lease is held by another run: `--no-wait` → exit 0 immediately; a waiting run polls each second per source until the lease frees, so a source whose lease was taken between sources waits it out and then runs.
 - Stdout and stderr never contain a distinctive secret set in the env.
 - `assay --help` lists `collect`.

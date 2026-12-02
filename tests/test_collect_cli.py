@@ -193,7 +193,7 @@ def test_dry_run_prints_each_credential_answer_and_writes_nothing(
     out = capsys.readouterr().out
     assert rc == 0
     assert "a: credentials: no" in out
-    assert "b: credentials: yes" in out
+    assert "b: credentials: none needed" in out
     assert not (tmp_path / "catalog").exists()
 
 

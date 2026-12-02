@@ -84,15 +84,20 @@ def _selected(config: CollectorConfig, source_ids: Sequence[str]) -> tuple[Sourc
 
 
 def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
-    """Print what a run would process and whether each source's credentials resolve."""
+    """Print what a run would process and whether each source's credentials resolve: yes
+    for a reference that resolves, no for one that does not, none needed for a source
+    that names no credential reference at all — an answer, not a verified credential."""
     print(f"would process {len(selected)} source(s)")
     for source in selected:
-        answer = "yes"
-        try:
-            for ref in source_references(source, f"sources.{source.id}"):
-                resolve_secret(ref, env)
-        except ConfigError:
-            answer = "no"
+        refs = source_references(source, f"sources.{source.id}")
+        answer = "none needed"
+        if refs:
+            answer = "yes"
+            try:
+                for ref in refs:
+                    resolve_secret(ref, env)
+            except ConfigError:
+                answer = "no"
         print(f"{source.id}: credentials: {answer}")
 
 
