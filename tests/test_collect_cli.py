@@ -175,6 +175,23 @@ def test_source_filter_leaves_the_other_watermark_untouched(
         assert catalog.get_watermark("b") is None
 
 
+def test_a_repeated_source_runs_once_in_the_order_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `--source a --source b --source a` names a twice: the selection is the named ids
+    # in the order first given, not a sequence of runs — a runs once, before b.
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+
+    rc = main(
+        ["collect", "--config", str(config), "--source", "a", "--source", "b", "--source", "a"]
+    )
+
+    assert rc == 0
+    reported = [line for line in capsys.readouterr().out.splitlines() if ": done," in line]
+    assert reported == ["a: done, 0 new record(s)", "b: done, 0 new record(s)"]
+
+
 def test_dry_run_prints_each_credential_answer_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
