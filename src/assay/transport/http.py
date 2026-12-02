@@ -7,11 +7,13 @@ injected, so every behaviour here is testable without a socket or a real delay.
 from __future__ import annotations
 
 import random
+import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from assay.config.schema import RateLimitConfig, RetryConfig
 
@@ -83,9 +85,45 @@ class RateLimitAbandoned(TransportError):
         )
 
 
+class _Budget:
+    """What the host last reported about the quota; ``None`` means unknown."""
+
+    def __init__(self) -> None:
+        self.remaining: int | None = None
+        self.reset_at: float | None = None
+
+
 class RateLimiters:
     """The budgets of one run. Clients that share an instance share a budget per
     (host, token name)."""
+
+    def __init__(self) -> None:
+        self._budgets: dict[tuple[str, str | None], _Budget] = {}
+
+    def budget(self, host: str, token_name: str | None) -> _Budget:
+        return self._budgets.setdefault((host, token_name), _Budget())
+
+
+def _host(url: str) -> str:
+    return urlsplit(url).netloc.rpartition("@")[2]
+
+
+def _integer(value: str | None) -> int | None:
+    try:
+        return None if value is None else int(value)
+    except ValueError:
+        return None
+
+
+_LINK = re.compile(r"<([^>]*)>([^,<]*)")
+_REL_NEXT = re.compile(r'rel="?next"?')
+
+
+def _next_link(response: Response) -> str | None:
+    for target, params in _LINK.findall(response.header("Link") or ""):
+        if _REL_NEXT.search(params):
+            return str(target)
+    return None
 
 
 class HttpClient:
@@ -103,8 +141,14 @@ class HttpClient:
         rng: Callable[[], float] = random.random,
     ) -> None:
         self._backend = backend
+        self._limiters = limiters
+        self._token = token
+        self._token_name = token_name
         self._retry = retry or RetryConfig()
         self._rate_limit = rate_limit or RateLimitConfig()
+        self._clock = clock
+        self._sleep = sleep
+        self._rng = rng
 
     def request(
         self,
@@ -114,7 +158,60 @@ class HttpClient:
         headers: Mapping[str, str] | None = None,
         body: bytes | None = None,
     ) -> Response:
-        return self._backend.request(method, url, dict(headers or {}), body)
+        parts = urlsplit(url)
+        host, path = _host(url), parts.path or "/"
+        budget = self._limiters.budget(host, self._token_name)
+        sent = dict(headers or {})
+        if self._token is not None:
+            sent["Authorization"] = f"Bearer {self._token}"
+        attempts = self._retry.max_attempts
+        for attempt in range(attempts):
+            self._wait_for_quota(budget, host)
+            try:
+                response = self._backend.request(method, url, sent, body)
+            except BackendError:
+                pass
+            else:
+                self._record_quota(budget, response)
+                if response.status < 400:
+                    return response
+                if response.status == 401:
+                    raise AuthError(method, host, path, response.status)
+                if response.status != 429 and response.status < 500:
+                    raise HttpStatusError(method, host, path, response.status)
+            if attempt < attempts - 1:
+                backoff = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2**attempt)
+                self._sleep(self._rng() * backoff)
+        raise RetriesExhausted(method, host, path, attempts)
 
     def paginate(self, url: str, *, headers: Mapping[str, str] | None = None) -> Iterator[Response]:
-        yield self.request("GET", url, headers=headers)
+        """Yield each page, requesting the next one only when the consumer asks for it."""
+        host = _host(url)
+        next_url: str | None = url
+        while next_url is not None:
+            response = self.request("GET", next_url, headers=headers)
+            yield response
+            next_url = _next_link(response)
+            if next_url is not None and _host(next_url) != host:
+                raise TransportError(f"a next link leaves {host}; not following it")
+
+    def _wait_for_quota(self, budget: _Budget, host: str) -> None:
+        if budget.remaining is None or budget.reset_at is None:
+            return
+        if budget.remaining >= self._rate_limit.reserve:
+            return
+        wait = budget.reset_at - self._clock()
+        if wait > 0:
+            max_wait = self._rate_limit.max_wait
+            if timedelta(seconds=wait) > max_wait:
+                raise RateLimitAbandoned(host, timedelta(seconds=wait), max_wait)
+            self._sleep(wait)
+
+    @staticmethod
+    def _record_quota(budget: _Budget, response: Response) -> None:
+        remaining = _integer(response.header("X-RateLimit-Remaining"))
+        reset_at = _integer(response.header("X-RateLimit-Reset"))
+        if remaining is None or reset_at is None:
+            budget.remaining = budget.reset_at = None
+        else:
+            budget.remaining, budget.reset_at = remaining, float(reset_at)

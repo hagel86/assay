@@ -176,6 +176,14 @@ def test_one_attempt_means_no_retry_and_no_sleep() -> None:
 # --- statuses that are not retried ---
 
 
+@pytest.mark.parametrize("code", [200, 204, 304])
+def test_a_status_below_400_is_returned_as_it_is(code: int) -> None:
+    backend = ScriptedBackend(status(code), ok())
+
+    assert make_client(backend, FakeClock()).request("GET", URL).status == code
+    assert len(backend.calls) == 1
+
+
 def test_a_401_raises_auth_error_after_one_call() -> None:
     clock = FakeClock()
     backend = ScriptedBackend(status(401), ok())
