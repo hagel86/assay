@@ -1,19 +1,15 @@
-"""The metadata gate and the skip set (COLLECTOR 5.1, 5.8)."""
+"""The metadata gate: the criteria that need no diff, and the criteria that need the
+changed files (COLLECTOR 5.1)."""
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
-from conftest import make_task_record
 
-from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
-from assay.catalog.store import FileCatalog, Stamp
-from assay.collect.gate import Selection, diff_code, metadata_code, select_candidates
+from assay.collect.gate import diff_code, metadata_code
 from assay.config.schema import (
     ConfigError,
     EnvironmentConfig,
@@ -21,18 +17,14 @@ from assay.config.schema import (
     PathFilters,
     SourceConfig,
 )
-from assay.sources.base import MergeBase, PatchFile, PullRequest
-from assay.testing import FakeSource
+from assay.sources.base import PatchFile, PullRequest
 
 BASE_SHA = "3c1a2b4d" * 5
 HEAD_SHA = "9d8c7b6a" * 5
 MERGE_SHA = "b77e1f2e" * 5
 CREATED = datetime(2026, 11, 14, 9, 12, tzinfo=UTC)
 MERGED = datetime(2026, 11, 16, 15, 40, tzinfo=UTC)
-STAMP = Stamp("1.9.0+sha.7d3f2aa", "sha256:" + hashlib.sha256(b"config").hexdigest())
 WHERE = "sources[payments-core].issue_tracker.type"
-MERGE = MergeBase(BASE_SHA, (MERGE_SHA,), BASE_SHA, "merge")
-UNKNOWN = MergeBase(None, (), BASE_SHA, "unknown")
 
 
 def make_source(**overrides: object) -> SourceConfig:
@@ -82,6 +74,15 @@ def linked(pull: PullRequest) -> Sequence[str]:
 
 def unlinked(pull: PullRequest) -> Sequence[str]:
     return ()
+
+
+def raised(action: Callable[[], object]) -> BaseException | None:
+    """What ``action`` raised, so a missing error shows as a failed assertion."""
+    try:
+        action()
+    except Exception as error:
+        return error
+    return None
 
 
 # --- metadata_code: the criteria that need no diff ---
@@ -301,339 +302,3 @@ def test_a_missing_test_change_is_reported_before_a_path_filter() -> None:
 
     assert diff_code([CODE], source) == "no_test_change"
 
-
-# --- select_candidates ---
-
-
-def seeded(*pulls: PullRequest, files: Sequence[PatchFile] = (CODE, TEST)) -> FakeSource:
-    provider = FakeSource()
-    for pull in pulls:
-        provider.add_pull(pull, files=files, merge_base=MERGE)
-    return provider
-
-
-def fetched(provider: FakeSource, *names: str) -> list[tuple[str, ...]]:
-    return [call for call in provider.calls if call[0] in names]
-
-
-def select(
-    provider: FakeSource,
-    catalog: FileCatalog,
-    source: SourceConfig | None = None,
-) -> Selection:
-    return select_candidates(
-        source or make_source(), provider, catalog, stamp=STAMP, linked_tickets=linked
-    )
-
-
-def with_status(task_id: str, status: AdmissionStatus) -> TaskRecord:
-    record = make_task_record()
-    return replace(
-        record,
-        task_id=task_id,
-        source=replace(record.source, source_id="payments-core"),
-        admission_status=status,
-        rejection_code="gate_failed" if status is AdmissionStatus.REJECTED else None,
-    )
-
-
-def test_passing_pulls_become_candidates_in_listing_order(tmp_path: Path) -> None:
-    provider = seeded(make_pull(9), make_pull(7), make_pull(8))
-
-    with FileCatalog(tmp_path) as catalog:
-        selection = select(provider, catalog)
-
-    assert [c.pull.number for c in selection.candidates] == [7, 8, 9]
-    first = selection.candidates[0]
-    assert first.files == (CODE, TEST)
-    assert first.merge_base == MERGE
-    assert selection.outcomes == ()
-    assert selection.known == ()
-
-
-def test_each_reject_is_returned_as_a_pull_number_and_its_code(tmp_path: Path) -> None:
-    provider = FakeSource()
-    provider.add_pull(make_pull(1), files=[CODE, TEST], merge_base=MERGE)
-    provider.add_pull(make_pull(2, base_ref="dev"), files=[CODE, TEST], merge_base=MERGE)
-    provider.add_pull(make_pull(3), files=[CODE], merge_base=MERGE)
-    provider.add_pull(make_pull(4), files=[CODE, TEST, make_file("docs/a.md")], merge_base=MERGE)
-    source = make_source(paths=PathFilters(include=("src/**", "tests/**")))
-
-    with FileCatalog(tmp_path) as catalog:
-        selection = select(provider, catalog, source)
-
-    assert [c.pull.number for c in selection.candidates] == [1]
-    assert selection.outcomes == ((2, "merge_target"), (3, "no_test_change"), (4, "path_filtered"))
-
-
-def test_a_pull_without_a_ticket_is_rejected_by_the_gate(tmp_path: Path) -> None:
-    provider = seeded(make_pull(1))
-
-    with FileCatalog(tmp_path) as catalog:
-        selection = select_candidates(
-            make_source(), provider, catalog, stamp=STAMP, linked_tickets=unlinked
-        )
-
-    assert selection.candidates == ()
-    assert selection.outcomes == ((1, "no_linked_ticket"),)
-
-
-def test_a_reject_that_needs_no_diff_makes_no_diff_or_merge_base_call(tmp_path: Path) -> None:
-    provider = FakeSource()
-    provider.add_pull(make_pull(1, base_ref="dev"), files=[CODE, TEST], merge_base=MERGE)
-    provider.add_pull(
-        make_pull(2, merged_at=datetime(2020, 1, 1, tzinfo=UTC)),
-        files=[CODE, TEST],
-        merge_base=MERGE,
-    )
-    source = make_source(cutoff_date=date(2026, 1, 1))
-
-    with FileCatalog(tmp_path) as catalog:
-        # A later run: the window reaches back past the cutoff, so the gate has to refuse pull 2.
-        catalog.set_watermark(
-            "payments-core",
-            Watermark(datetime(2020, 1, 2, tzinfo=UTC), 2),
-            collector_version=STAMP.collector_version,
-            config_hash=STAMP.config_hash,
-        )
-        selection = select(provider, catalog, source)
-
-    assert selection.outcomes == ((2, "before_cutoff"), (1, "merge_target"))
-    assert fetched(provider, "get_diff", "get_commits", "resolve_merge_base", "get_pull") == []
-
-
-def test_a_diff_reject_makes_no_merge_base_call(tmp_path: Path) -> None:
-    provider = seeded(make_pull(1), files=[CODE])
-
-    with FileCatalog(tmp_path) as catalog:
-        select(provider, catalog)
-
-    assert fetched(provider, "get_diff") == [("get_diff", "1")]
-    assert fetched(provider, "resolve_merge_base") == []
-
-
-def test_a_first_run_lists_from_the_cutoff_midnight_utc(tmp_path: Path) -> None:
-    provider = seeded()
-
-    with FileCatalog(tmp_path) as catalog:
-        select(provider, catalog, make_source(cutoff_date=date(2026, 1, 2)))
-
-    assert fetched(provider, "list_merged_pulls") == [
-        ("list_merged_pulls", str(datetime(2026, 1, 2, tzinfo=UTC)))
-    ]
-
-
-def test_a_later_run_lists_from_the_watermark_less_the_overlap(tmp_path: Path) -> None:
-    provider = seeded()
-
-    with FileCatalog(tmp_path) as catalog:
-        catalog.set_watermark(
-            "payments-core",
-            Watermark(MERGED, 7),
-            collector_version=STAMP.collector_version,
-            config_hash=STAMP.config_hash,
-        )
-        select(provider, catalog, make_source(cutoff_date=date(2026, 1, 2)))
-
-    assert fetched(provider, "list_merged_pulls") == [
-        ("list_merged_pulls", str(MERGED - timedelta(days=7)))
-    ]
-
-
-@pytest.mark.parametrize("status", list(AdmissionStatus), ids=lambda status: status.value)
-def test_a_pull_the_catalog_holds_a_record_for_is_skipped_before_any_fetch(
-    tmp_path: Path, status: AdmissionStatus
-) -> None:
-    provider = seeded(make_pull(7), make_pull(8))
-
-    with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(with_status("github:acme/payments-core:7", status))
-        selection = select(provider, catalog)
-
-    assert selection.known == (7,)
-    assert [c.pull.number for c in selection.candidates] == [8]
-    assert fetched(provider, "get_diff", "resolve_merge_base") == [
-        ("get_diff", "8"),
-        ("resolve_merge_base", "8"),
-    ]
-
-
-@pytest.mark.parametrize(
-    ("outcome", "code", "stage"),
-    [("rejected", "empty_gold_patch", "split"), ("skipped", "merge_kind_unknown", "merge_base")],
-)
-def test_a_pull_the_catalog_holds_a_decision_for_is_skipped_before_any_fetch(
-    tmp_path: Path, outcome: str, code: str, stage: str
-) -> None:
-    provider = seeded(make_pull(7), make_pull(8))
-
-    with FileCatalog(tmp_path) as catalog:
-        catalog.record_decision(
-            "github:acme/payments-core:7",
-            source_id="payments-core",
-            outcome=outcome,
-            code=code,
-            stage=stage,
-            collector_version=STAMP.collector_version,
-            config_hash=STAMP.config_hash,
-        )
-        selection = select(provider, catalog)
-
-    assert selection.known == (7,)
-    assert [c.pull.number for c in selection.candidates] == [8]
-    assert selection.outcomes == ()
-    assert fetched(provider, "get_diff") == [("get_diff", "8")]
-
-
-def test_a_known_pull_is_not_rejected_again_by_the_gate(tmp_path: Path) -> None:
-    provider = FakeSource()
-    provider.add_pull(make_pull(7, base_ref="dev"), files=[CODE], merge_base=MERGE)
-
-    with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(
-            with_status("github:acme/payments-core:7", AdmissionStatus.PENDING_REVIEW)
-        )
-        selection = select(provider, catalog)
-
-    assert selection.known == (7,)
-    assert selection.outcomes == ()
-
-
-def test_an_unknown_merge_kind_writes_a_skipped_decision_and_no_record(tmp_path: Path) -> None:
-    provider = FakeSource()
-    provider.add_pull(make_pull(7), files=[CODE, TEST], merge_base=UNKNOWN)
-    provider.add_pull(make_pull(8), files=[CODE, TEST], merge_base=MERGE)
-    now = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
-
-    with FileCatalog(tmp_path, clock=lambda: now) as catalog:
-        selection = select(provider, catalog)
-
-        decision = catalog.get_decision("github:acme/payments-core:7")
-        assert decision is not None
-        assert (decision.outcome, decision.code, decision.stage) == (
-            "skipped",
-            "merge_kind_unknown",
-            "merge_base",
-        )
-        assert decision.source_id == "payments-core"
-        assert (decision.collector_version, decision.config_hash) == (
-            STAMP.collector_version,
-            STAMP.config_hash,
-        )
-        assert decision.decided_at == now
-        assert catalog.get_record("github:acme/payments-core:7") is None
-        assert catalog.get_decision("github:acme/payments-core:8") is None
-
-    assert selection.outcomes == ((7, "merge_kind_unknown"),)
-    assert [c.pull.number for c in selection.candidates] == [8]
-
-
-def test_an_unknown_merge_kind_is_not_fetched_again_on_the_next_run(tmp_path: Path) -> None:
-    provider = FakeSource()
-    provider.add_pull(make_pull(7), files=[CODE, TEST], merge_base=UNKNOWN)
-
-    with FileCatalog(tmp_path) as catalog:
-        select(provider, catalog)
-        provider.calls.clear()
-        again = select(provider, catalog)
-
-    assert again.known == (7,)
-    assert again.outcomes == ()
-    assert again.candidates == ()
-    assert fetched(provider, "get_diff", "get_commits", "get_pull", "resolve_merge_base") == []
-
-
-def test_the_skip_set_survives_reopening_the_catalog(tmp_path: Path) -> None:
-    provider = FakeSource()
-    provider.add_pull(make_pull(7), files=[CODE, TEST], merge_base=UNKNOWN)
-    with FileCatalog(tmp_path) as catalog:
-        select(provider, catalog)
-    provider.calls.clear()
-
-    with FileCatalog(tmp_path) as catalog:
-        again = select(provider, catalog)
-
-    assert again.known == (7,)
-    assert fetched(provider, "get_diff", "resolve_merge_base") == []
-
-
-def test_the_task_id_is_built_from_provider_repo_and_number(tmp_path: Path) -> None:
-    provider = FakeSource()
-    provider.add_pull(make_pull(12), files=[CODE, TEST], merge_base=UNKNOWN)
-    source = make_source(provider="github", repo="Acme/Payments-Core")
-
-    with FileCatalog(tmp_path) as catalog:
-        select(provider, catalog, source)
-
-        assert catalog.get_decision("github:Acme/Payments-Core:12") is not None
-        assert catalog.get_decision("github:acme/payments-core:12") is None
-
-
-# --- a source that needs a ticket linker, with none injected ---
-
-
-def raised(action: Callable[[], object]) -> BaseException | None:
-    """What ``action`` raised, so a missing error shows as a failed assertion."""
-    try:
-        action()
-    except Exception as error:
-        return error
-    return None
-
-
-def decision_rows(catalog: FileCatalog) -> int:
-    row = catalog._conn.execute("SELECT COUNT(*) FROM decisions").fetchone()
-    return int(row[0])
-
-
-def test_a_tracker_without_a_ticket_linker_fails_before_anything_is_fetched(
-    tmp_path: Path,
-) -> None:
-    provider = FakeSource()
-    provider.add_pull(make_pull(7), files=[CODE, TEST], merge_base=UNKNOWN)
-    provider.add_pull(make_pull(8), files=[CODE], merge_base=MERGE)
-    source = make_source(issue_tracker=IssueTrackerConfig(type="linear"))
-
-    with FileCatalog(tmp_path) as catalog:
-        outcome = raised(lambda: select_candidates(source, provider, catalog, stamp=STAMP))
-
-        assert type(outcome) is ConfigError, repr(outcome)
-        assert outcome.problems == (f"{WHERE}: 'linear' needs a ticket linker, and none was given",)
-        assert provider.calls == []
-        assert decision_rows(catalog) == 0
-        assert catalog.get_record("github:acme/payments-core:7") is None
-        assert catalog.get_decision("github:acme/payments-core:7") is None
-        assert catalog.get_decision("github:acme/payments-core:8") is None
-
-
-def test_a_source_without_a_tracker_needs_no_ticket_linker(tmp_path: Path) -> None:
-    provider = seeded(make_pull(7))
-    source = make_source(issue_tracker=IssueTrackerConfig(type="none"))
-
-    with FileCatalog(tmp_path) as catalog:
-        selection = select_candidates(source, provider, catalog, stamp=STAMP)
-
-    assert [c.pull.number for c in selection.candidates] == [7]
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"paths": PathFilters(include=("src/",))},
-        {"paths": PathFilters(exclude=("docs/",))},
-        {"test_paths": ("spec/",)},
-    ],
-    ids=["include", "exclude", "test_paths"],
-)
-def test_a_glob_ending_in_a_slash_fails_before_anything_is_fetched(
-    tmp_path: Path, overrides: dict[str, object]
-) -> None:
-    provider = FakeSource()
-    provider.add_pull(make_pull(7), files=[CODE, TEST], merge_base=UNKNOWN)
-
-    with FileCatalog(tmp_path) as catalog:
-        outcome = raised(lambda: select(provider, catalog, make_source(**overrides)))
-
-        assert type(outcome) is ConfigError, repr(outcome)
-        assert provider.calls == []
-        assert decision_rows(catalog) == 0

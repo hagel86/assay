@@ -1,40 +1,26 @@
-"""The metadata gate, the diff gate and the skip set (COLLECTOR 5.1, 5.8).
+"""The metadata gate, the diff gate and the ticket-linker rule (COLLECTOR 5.1, 5.8).
 
-``select_candidates`` walks one source's listing window in order and, per pull, asks the
-catalog first (a pull the catalog holds is skipped before any fetch), then the metadata
-gate (the criteria that need no diff), then the diff gate, then the merge base. Each
-rejection becomes an ``(pull number, reason code)`` outcome; a pull whose merge kind is
-unknown is written to the catalog as a skipped decision so later runs never fetch it again.
+Every pull the collector takes passes ``metadata_code`` — the criteria that need no
+diff, in the order not_merged, merge_target, before_cutoff, no_linked_ticket — then
+``diff_code``, the criteria that need the changed files. Each rejection becomes a
+reason code the calling stage writes as a decision, so later runs never fetch the pull
+again; ``collect_source`` (assay.collect.pipeline) walks the listing window and asks
+these gates per pull, holding the skip set in the catalog. ``require_linker`` refuses,
+before anything is fetched, a source whose tracker is not ``none`` and has no ticket
+linker.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime, time
 
-from assay.catalog.store import FileCatalog, Stamp
-from assay.collect.paths import check_globs, glob_match, is_test_path
-from assay.collect.window import window_since
+from assay.collect.paths import glob_match, is_test_path
 from assay.config.errors import ConfigError
 from assay.config.schema import SourceConfig
-from assay.sources.base import MergeBase, PatchFile, PullRequest, SourceProvider
+from assay.sources.base import PatchFile, PullRequest
 
 TicketLinker = Callable[[PullRequest], Sequence[str]]
-
-
-@dataclass(frozen=True)
-class Candidate:
-    pull: PullRequest
-    files: tuple[PatchFile, ...]
-    merge_base: MergeBase
-
-
-@dataclass(frozen=True)
-class Selection:
-    candidates: tuple[Candidate, ...]
-    outcomes: tuple[tuple[int, str], ...]  # (pull number, reason code)
-    known: tuple[int, ...]  # pulls the catalog already holds, skipped before any fetch
 
 
 def require_linker(source: SourceConfig, linked_tickets: TicketLinker | None) -> None:
@@ -82,52 +68,3 @@ def diff_code(files: Sequence[PatchFile], source: SourceConfig) -> str | None:
         if any(glob_match(pattern, file.path) for pattern in source.paths.exclude):
             return "path_filtered"
     return None
-
-
-def select_candidates(
-    source: SourceConfig,
-    provider: SourceProvider,
-    catalog: FileCatalog,
-    *,
-    stamp: Stamp,
-    linked_tickets: TicketLinker | None = None,
-) -> Selection:
-    """Walk the listing window once, in order, fetching only what the gates leave standing.
-
-    Raises ``ConfigError`` before any fetch or write when the source has a tracker and no
-    ticket linker was given, or when one of its globs ends in ``/``."""
-    require_linker(source, linked_tickets)
-    check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
-    since = window_since(catalog.get_watermark(source.id), source)
-    candidates: list[Candidate] = []
-    outcomes: list[tuple[int, str]] = []
-    known: list[int] = []
-    for pull in provider.list_merged_pulls(since):
-        task_id = f"{source.provider}:{source.repo}:{pull.number}"
-        if catalog.get_record(task_id) is not None or catalog.get_decision(task_id) is not None:
-            known.append(pull.number)
-            continue
-        code = metadata_code(pull, source, linked_tickets)
-        if code is not None:
-            outcomes.append((pull.number, code))
-            continue
-        files = provider.get_diff(pull.number)
-        code = diff_code(files, source)
-        if code is not None:
-            outcomes.append((pull.number, code))
-            continue
-        merge_base = provider.resolve_merge_base(pull)
-        if merge_base.kind == "unknown":
-            catalog.record_decision(
-                task_id,
-                source_id=source.id,
-                outcome="skipped",
-                code="merge_kind_unknown",
-                stage="merge_base",
-                collector_version=stamp.collector_version,
-                config_hash=stamp.config_hash,
-            )
-            outcomes.append((pull.number, "merge_kind_unknown"))
-            continue
-        candidates.append(Candidate(pull, tuple(files), merge_base))
-    return Selection(tuple(candidates), tuple(outcomes), tuple(known))
