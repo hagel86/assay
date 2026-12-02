@@ -167,20 +167,25 @@ def test_upsert_updates_a_changed_record_and_leaves_an_identical_one_alone(tmp_p
         assert catalog.get_record(first.task_id) == after_change
 
 
-def test_same_task_id_from_two_sources_is_one_record_owned_by_the_later_source(
-    tmp_path: Path,
-) -> None:
+def test_a_second_source_cannot_take_over_an_existing_task_id(tmp_path: Path) -> None:
     task_id = "github:acme/payments-core:4821"
     earlier = make_record(task_id, "payments-core")
     later = make_record(task_id, "payments-core-mirror")
     clock = FakeClock(COLLECTED)
     with FileCatalog(tmp_path, clock=clock) as catalog:
         catalog.upsert_record(earlier)
-        catalog.upsert_record(later)
 
-        assert catalog.get_record(task_id) == later
-        assert catalog.task_ids_for_source("payments-core") == ()
-        assert catalog.task_ids_for_source("payments-core-mirror") == (task_id,)
+        with pytest.raises(CatalogError) as info:
+            catalog.upsert_record(later)
+
+        assert type(info.value) is CatalogError
+        assert str(info.value) == (
+            "cannot upsert a record for github:acme/payments-core:4821:"
+            " its source is payments-core, not payments-core-mirror"
+        )
+        assert catalog.get_record(task_id) == earlier
+        assert catalog.task_ids_for_source("payments-core") == (task_id,)
+        assert catalog.task_ids_for_source("payments-core-mirror") == ()
 
 
 @pytest.mark.parametrize(
@@ -1325,16 +1330,20 @@ def test_known_task_ids_are_a_sorted_tuple_without_repeats(tmp_path: Path) -> No
     assert known == tuple(sorted(ids))
 
 
-def test_known_task_ids_count_a_record_the_later_source_took_over_for_that_source_only(
+def test_a_refused_second_source_leaves_the_id_with_the_first_source_only(
     tmp_path: Path,
 ) -> None:
     task_id = "github:acme/payments-core:4821"
+    earlier = make_record(task_id, "payments-core")
     with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(make_record(task_id, "payments-core"))
-        catalog.upsert_record(make_record(task_id, "payments-core-mirror"))
+        catalog.upsert_record(earlier)
 
-        assert catalog.known_task_ids("payments-core") == ()
-        assert catalog.known_task_ids("payments-core-mirror") == (task_id,)
+        with pytest.raises(CatalogError, match="payments-core-mirror"):
+            catalog.upsert_record(make_record(task_id, "payments-core-mirror"))
+
+        assert catalog.get_record(task_id) == earlier
+        assert catalog.known_task_ids("payments-core") == (task_id,)
+        assert catalog.known_task_ids("payments-core-mirror") == ()
 
 
 # --- a task id is a record or a decision, never both --------------------------------------
