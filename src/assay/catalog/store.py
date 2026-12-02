@@ -44,6 +44,7 @@ _TRANSITIONS = frozenset(
     {
         (AdmissionStatus.CANDIDATE, AdmissionStatus.PENDING_REVIEW),
         (AdmissionStatus.CANDIDATE, AdmissionStatus.REJECTED),
+        (AdmissionStatus.CANDIDATE, AdmissionStatus.ADMITTED),
         (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.ADMITTED),
         (AdmissionStatus.PENDING_REVIEW, AdmissionStatus.REJECTED),
         (AdmissionStatus.ADMITTED, AdmissionStatus.RETIRED),
@@ -62,8 +63,9 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _same_except_updated_at(current: TaskRecord, new: TaskRecord) -> bool:
-    return replace(current, updated_at=new.updated_at) == new
+def _same_apart_from_timestamps(current: TaskRecord, new: TaskRecord) -> bool:
+    """Equal once both timestamps are set alike, so a re-pull changes only what it changed."""
+    return replace(current, updated_at=new.updated_at, collected_at=new.collected_at) == new
 
 
 @dataclass(frozen=True)
@@ -108,8 +110,10 @@ class FileCatalog:
 
     @property
     def canary_id(self) -> str:
-        """Not written yet."""
-        return ""
+        """The id this catalog was seeded with when its schema was created or migrated."""
+        with self._translated():
+            row = self._conn.execute("SELECT canary_id FROM catalog_meta WHERE id = 1").fetchone()
+        return "" if row is None else str(row[0])
 
     @contextmanager
     def _translated(self) -> Iterator[None]:
@@ -172,11 +176,20 @@ class FileCatalog:
 
     def upsert_record(self, record: TaskRecord) -> TaskRecord:
         with self._transaction() as conn:
+            if (
+                conn.execute(
+                    "SELECT 1 FROM decisions WHERE task_id = ?", (record.task_id,)
+                ).fetchone()
+                is not None
+            ):
+                raise CatalogError(
+                    f"cannot upsert a record for {record.task_id}: it already has a decision"
+                )
             current = self._load(conn, record.task_id)
             if current is None:
                 self._store(conn, record)
                 return record
-            if _same_except_updated_at(current, record):
+            if _same_apart_from_timestamps(current, record):
                 return current
             self._check_transition(
                 record.task_id, current.admission_status, record.admission_status
@@ -265,8 +278,15 @@ class FileCatalog:
         return tuple(row[0] for row in rows)
 
     def known_task_ids(self, source_id: str) -> tuple[str, ...]:
-        """Not written yet."""
-        return ()
+        """Every task id the source is known by: a record of any status, or a decision, or both."""
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT task_id FROM records WHERE source_id = ?"
+                " UNION SELECT task_id FROM decisions WHERE source_id = ?"
+                " ORDER BY task_id",
+                (source_id, source_id),
+            ).fetchall()
+        return tuple(row[0] for row in rows)
 
     def find_by_content_hash(self, content_hash: str) -> TaskRecord | None:
         with self._translated():
