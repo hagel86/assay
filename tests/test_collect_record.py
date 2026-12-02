@@ -120,6 +120,16 @@ def test_the_canary_is_appended_once() -> None:
     assert statement.endswith(canary_line(CANARY))
 
 
+def test_a_body_already_carrying_the_canary_line_gets_no_second_one() -> None:
+    canary = canary_line(CANARY)
+    body = f"Found it.\n\n{canary}\n\nDetails."
+
+    statement = build_statement("Title", body, CANARY)
+
+    assert statement.count(canary) == 1
+    assert statement == "Title\n\n" + body
+
+
 # --- content hash ----------------------------------------------------------------------
 
 
