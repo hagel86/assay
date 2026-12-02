@@ -15,14 +15,15 @@ import tempfile
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from assay.catalog.store import FileCatalog
+from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
 from assay.collect.gate import TicketLinker, require_linker
 from assay.collect.paths import check_globs
-from assay.collect.pipeline import collect_source
+from assay.collect.pipeline import LEASE_TTL, collect_source
 from assay.config.errors import ConfigError
 from assay.config.loader import effective_source_config
 from assay.config.schema import CollectorConfig, SourceConfig
@@ -31,6 +32,8 @@ from assay.docker import _pinned
 from assay.git import GitError
 from assay.sources.base import SourceProvider
 from assay.transport.http import RateLimitAbandoned, TransportError
+
+LEASE_POLL_SECONDS = 1.0  # how often a waiting run asks the catalog for the lease
 
 
 @dataclass(frozen=True)
@@ -57,9 +60,11 @@ def run_collect(
     if dry_run:
         _dry_run(selected, environment)
         return 0
-    prepared = [_prepare(config, source, environment) for source in selected]
+    prepared = [_prepare(config, source, environment, no_wait=no_wait) for source in selected]
     with FileCatalog(_catalog_root(config)) as catalog:
         holder = f"assay-{uuid.uuid4().hex}"
+        if prepared and not no_wait:
+            _wait_for_the_lease(catalog, holder)
         workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
         try:
             return _run_sources(config, catalog, prepared, workdir, holder)
@@ -91,15 +96,22 @@ def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
         print(f"{source.id}: credentials: {answer}")
 
 
-def _prepare(config: CollectorConfig, source: SourceConfig, env: Mapping[str, str]) -> _Prepared:
-    """Build everything one source's run needs; every problem here is a config error."""
+def _prepare(
+    config: CollectorConfig, source: SourceConfig, env: Mapping[str, str], *, no_wait: bool
+) -> _Prepared:
+    """Build everything one source's run needs; every problem here is a config error.
+
+    Under ``--no-wait`` the provider's client is built with ``max_wait`` 0: a rate-limit
+    wait longer than none is abandoned at once instead of sleeping (COLLECTOR 10).
+    """
     token, token_name = _host_token(source, env)
+    rate_limit = replace(config.rate_limit, max_wait=timedelta(0)) if no_wait else config.rate_limit
     request = registry.ProviderRequest(
         source=source,
         token=token,
         token_name=token_name,
         retry=config.retry,
-        rate_limit=config.rate_limit,
+        rate_limit=rate_limit,
         backend=registry.backend(),
         sleep=registry.sleep(),
     )
@@ -160,6 +172,18 @@ def _catalog_root(config: CollectorConfig) -> Path:
     return Path(urlsplit(config.catalog).path)
 
 
+def _wait_for_the_lease(catalog: FileCatalog, holder: str) -> None:
+    """Hold the lease before the run starts, polling while another run holds it.
+
+    A lease this poll takes is kept: ``collect_source`` renews it as the same holder and
+    releases it when its run ends. The wait is unbounded, one poll at a time — overlapping
+    cron or CI triggers are harmless (COLLECTOR 10).
+    """
+    poll = registry.sleep()
+    while catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
+        poll(LEASE_POLL_SECONDS)
+
+
 def _run_sources(
     config: CollectorConfig,
     catalog: FileCatalog,
@@ -193,5 +217,15 @@ def _run_sources(
             print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
             failed = True
             continue
+        if result.stopped == "lease_unavailable":
+            # Only --no-wait can land here: a waiting run holds the lease before it starts.
+            print(f"{entry.source.id}: the catalog's lease is held by another run")
+            return 0
+        if result.stopped == "lease_lost":
+            print(
+                f"assay: source {entry.source.id}: the lease was lost mid-run",
+                file=sys.stderr,
+            )
+            return 3
         print(f"{entry.source.id}: {result.stopped}, {len(result.records)} new record(s)")
     return 2 if failed else 0
