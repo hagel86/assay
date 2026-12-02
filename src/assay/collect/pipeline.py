@@ -16,9 +16,10 @@ metadata gate, the diff gate, the merge base, the split, the rebuilt trees (clon
 lazily, once per run, into ``workdir/cache``) and the A/B/C validation — each stage
 writing a skipped or rejected decision — and a pull that passes them all is assembled
 into a task record. A git failure at the checkout or in the reproduction check rejects
-the pull as ``git_error``; a git timeout is transient — like a clone failure, the
-source's and not the pull's — and aborts the run with nothing written, retried next
-run. The watermark moves forward after every settled pull, never backwards. A normal
+the pull as ``git_error``; a git timeout, and a git failure with an OSError underneath
+it — a full disk, a failing device — are transient: like a clone failure, the source's
+and not the pull's, aborting the run with nothing written, retried next run. The
+watermark moves forward after every settled pull, never backwards. A normal
 end is ``done``. A runner crash other than a timeout or an install failure propagates:
 the pull keeps no row, the watermark stays before it, the lease is released and the
 candidate's directory is removed.
@@ -103,6 +104,17 @@ def _newer(mark: Watermark, stored: Watermark | None) -> bool:
         stored.last_merged_at,
         stored.last_pull_number,
     )
+
+
+def _transient(error: GitError) -> bool:
+    """Whether a git failure is the machine's rather than the pull's: a timeout (git's
+    exit 124), or an OSError underneath the error — a full disk, a failing device.
+    Such a failure aborts the run with nothing written, retried next run, instead of
+    deciding the pull."""
+    if error.returncode == _GIT_TIMEOUT:
+        return True
+    cause = error.__cause__ or error.__context__
+    return isinstance(cause, OSError)
 
 
 class _LeaseLost(Exception):
@@ -196,7 +208,7 @@ def _take_pull(
         try:
             git.checkout(repo, base_commit)
         except GitError as error:
-            if error.returncode == _GIT_TIMEOUT:  # transient: abort, retried next run
+            if _transient(error):  # the machine's failure: abort, retried next run
                 raise
             decide("rejected", "git_error", "split")
             return None, decisions
@@ -218,7 +230,7 @@ def _take_pull(
         try:
             mismatch = git.tree_mismatch(repo, merge_commit)
         except GitError as error:
-            if error.returncode == _GIT_TIMEOUT:  # transient: abort, retried next run
+            if _transient(error):  # the machine's failure: abort, retried next run
                 raise
             # A decision stores a code, not a detail, so this text reaches nothing —
             # it only has to be truthy: git's real failure text, same git_error as a

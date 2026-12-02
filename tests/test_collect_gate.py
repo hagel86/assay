@@ -301,4 +301,3 @@ def test_a_missing_test_change_is_reported_before_a_path_filter() -> None:
     source = make_source(paths=PathFilters(exclude=("src/**",)))
 
     assert diff_code([CODE], source) == "no_test_change"
-

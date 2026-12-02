@@ -1234,7 +1234,9 @@ def test_a_tree_comparison_git_error_caused_by_a_full_disk_aborts_the_run_and_th
         try:
             raise OSError(28, "No space left on device")
         except OSError as cause:
-            raise GitError("git write-tree failed (exit 1): write error", 1, "write error") from cause
+            raise GitError(
+                "git write-tree failed (exit 1): write error", 1, "write error"
+            ) from cause
 
     monkeypatch.setattr("assay.git.tree_mismatch", full_disk)
 
