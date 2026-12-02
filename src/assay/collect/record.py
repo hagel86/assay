@@ -90,27 +90,29 @@ def _count_patch(patch: str) -> tuple[int, int, int]:
     added = removed = files = 0
     old_left = new_left = 0
     for line in patch.splitlines():
-        if old_left <= 0 and new_left <= 0:  # between hunks: only headers register
-            header = _HUNK.match(line)
-            if header is not None:
-                old_left = int(header.group(2) or 1)
-                new_left = int(header.group(4) or 1)
-            elif line.startswith("diff --git "):
-                files += 1
-            continue
-        if line.startswith("\\"):
-            continue
-        if line.startswith("+"):
-            added += 1
-            new_left = max(0, new_left - 1)
-        elif line.startswith("-"):
-            removed += 1
-            old_left = max(0, old_left - 1)
-        elif line.startswith(" ") or not line:
-            old_left = max(0, old_left - 1)
-            new_left = max(0, new_left - 1)
-        else:  # a stray header line ends the hunk
-            old_left = new_left = 0
+        if old_left > 0 or new_left > 0:  # inside a hunk: the line counts by its kind
+            if line.startswith("\\"):
+                continue
+            if line.startswith("+"):
+                added += 1
+                new_left = max(0, new_left - 1)
+                continue
+            if line.startswith("-"):
+                removed += 1
+                old_left = max(0, old_left - 1)
+                continue
+            if line.startswith(" ") or not line:
+                old_left = max(0, old_left - 1)
+                new_left = max(0, new_left - 1)
+                continue
+            old_left = new_left = 0  # a stray header line ends the hunk early
+        # between hunks: only headers register; the line that ended the hunk is reprocessed here
+        header = _HUNK.match(line)
+        if header is not None:
+            old_left = int(header.group(2) or 1)
+            new_left = int(header.group(4) or 1)
+        elif line.startswith("diff --git "):
+            files += 1
     return added, removed, files
 
 
