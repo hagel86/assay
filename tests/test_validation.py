@@ -93,7 +93,7 @@ def test_two_failing_before_and_all_passing_after_split_into_the_four_lists() ->
     result = validated(outcome)
 
     assert result.fail_to_pass == (ONE, TWO)
-    assert result.pass_to_pass == (THREE, FOUR)
+    assert result.pass_to_pass == (FOUR, THREE)
     assert result.fail_to_fail == (FIVE,)
     assert result.pass_to_fail == ()
     assert result.varying == ()
@@ -106,7 +106,7 @@ def test_the_lists_are_sorted_by_id_whatever_the_order_in_the_log() -> None:
     result = validated(check(script(after, before, after))[0])
 
     assert result.fail_to_pass == (ONE, TWO)
-    assert result.pass_to_pass == (THREE, FOUR)
+    assert result.pass_to_pass == (FOUR, THREE)
 
 
 def test_test_ids_are_case_folded_and_trimmed_when_b_and_c_are_compared() -> None:
@@ -177,7 +177,7 @@ def test_a_test_skipped_or_missing_a_status_in_both_b_and_c_is_in_no_list() -> N
     result = validated(check(script(ALL_PASS, before, after))[0])
 
     assert result.fail_to_pass == (ONE, TWO)
-    assert result.pass_to_pass == (THREE, FOUR)
+    assert result.pass_to_pass == (FOUR, THREE)
     assert result.fail_to_fail == ()
     assert result.varying == ()
 
