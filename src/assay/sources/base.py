@@ -46,6 +46,12 @@ class PatchFile:
         require_literal(self.status, get_type_hints(self.__class__)["status"], "PatchFile.status")
         if self.is_binary:
             require(self.diff is None, "PatchFile.diff", "be None for a binary file", self.diff)
+        require(
+            self.status != "renamed" or bool(self.previous_filename),
+            "PatchFile.previous_filename",
+            "be set for a renamed file",
+            self.previous_filename,
+        )
 
 
 @dataclass(frozen=True)

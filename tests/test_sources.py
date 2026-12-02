@@ -136,8 +136,10 @@ def test_pull_request_rejects_an_inconsistent_or_naive_field(
 
 @pytest.mark.parametrize("status", ["added", "modified", "removed", "renamed"])
 def test_patch_file_accepts_each_status(status: str) -> None:
-    patch = make_patch_file(status=status)
+    previous = "src/old.py" if status == "renamed" else None
+    patch = make_patch_file(status=status, previous_filename=previous)
     assert (patch.status, patch.is_binary, patch.diff) == (status, False, DIFF)
+    assert patch.previous_filename == previous
 
 
 def test_patch_file_accepts_a_binary_file_without_a_diff() -> None:

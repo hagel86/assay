@@ -149,17 +149,21 @@ class GitHubSource(SourceProvider):
                         f"{path}: file status {status!r} is not one of "
                         "added, modified, removed, renamed"
                     )
+                filename = _need(entry, "filename", path)
+                previous = entry.get("previous_filename") if status == "renamed" else None
+                if status == "renamed" and not previous:
+                    raise GitHubDataError(
+                        f"{path}: renamed file {filename!r} has no previous_filename"
+                    )
                 files.append(
                     PatchFile(
-                        path=_need(entry, "filename", path),
+                        path=filename,
                         status=status,
                         before_blob="",
                         after_blob=_need(entry, "sha", path),
                         is_binary="patch" not in entry,
                         diff=entry.get("patch"),
-                        previous_filename=entry.get("previous_filename")
-                        if status == "renamed"
-                        else None,
+                        previous_filename=previous,
                     )
                 )
         return files

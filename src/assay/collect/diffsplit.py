@@ -4,7 +4,8 @@ Each changed file goes to the test side when its new path matches
 :func:`assay.collect.paths.is_test_path` (the metadata gate's matcher) and to the gold side
 otherwise. A pull with an empty side, or with a binary file on either side, is rejected with a
 code; otherwise each side is rendered as git-style patch text, one block per file in input
-order.
+order. Paths that a C string could not carry verbatim are C-quoted in the header lines,
+exactly as git quotes them.
 """
 
 from __future__ import annotations
@@ -33,6 +34,36 @@ def _is_binary(file: PatchFile) -> bool:
     return not file.diff
 
 
+_SHORT_ESCAPES = {
+    '"': '\\"',
+    "\\": "\\\\",
+    "\a": "\\a",
+    "\b": "\\b",
+    "\t": "\\t",
+    "\n": "\\n",
+    "\v": "\\v",
+    "\f": "\\f",
+    "\r": "\\r",
+}
+
+
+def _quote(path: str) -> str:
+    """C-quote a path the way git does: only when it holds ``"``, ``\\`` or a control
+    character; spaces and non-ASCII letters stay as they are."""
+    if not any(char in _SHORT_ESCAPES or ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        return path
+    quoted = ['"']
+    for char in path:
+        if char in _SHORT_ESCAPES:
+            quoted.append(_SHORT_ESCAPES[char])
+        elif ord(char) < 0x20 or ord(char) == 0x7F:
+            quoted.append(f"\\{ord(char):03o}")
+        else:
+            quoted.append(char)
+    quoted.append('"')
+    return "".join(quoted)
+
+
 def _block(file: PatchFile) -> str:
     """One git-style block: the header the status calls for, then the hunks."""
     diff = file.diff
@@ -42,33 +73,34 @@ def _block(file: PatchFile) -> str:
     path = file.path
     if file.status == "renamed":
         old = file.previous_filename
-        if old is None:
-            raise ValueError(f"a renamed file needs a previous_filename: {path}")
+        assert old is not None  # PatchFile requires a previous_filename for a renamed file
+        a_old, b_new = _quote(f"a/{old}"), _quote(f"b/{path}")
         return (
-            f"diff --git a/{old} b/{path}\n"
-            f"rename from {old}\n"
-            f"rename to {path}\n"
-            f"--- a/{old}\n"
-            f"+++ b/{path}\n"
+            f"diff --git {a_old} {b_new}\n"
+            f"rename from {_quote(old)}\n"
+            f"rename to {_quote(path)}\n"
+            f"--- {a_old}\n"
+            f"+++ {b_new}\n"
             f"{diff}"
         )
+    a_path, b_path = _quote(f"a/{path}"), _quote(f"b/{path}")
     if file.status == "added":
         return (
-            f"diff --git a/{path} b/{path}\n"
+            f"diff --git {a_path} {b_path}\n"
             f"new file mode 100644\n"
             f"--- /dev/null\n"
-            f"+++ b/{path}\n"
+            f"+++ {b_path}\n"
             f"{diff}"
         )
     if file.status == "removed":
         return (
-            f"diff --git a/{path} b/{path}\n"
+            f"diff --git {a_path} {b_path}\n"
             f"deleted file mode 100644\n"
-            f"--- a/{path}\n"
+            f"--- {a_path}\n"
             f"+++ /dev/null\n"
             f"{diff}"
         )
-    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n{diff}"
+    return f"diff --git {a_path} {b_path}\n--- {a_path}\n+++ {b_path}\n{diff}"
 
 
 def split_diff(files: Sequence[PatchFile], test_paths: Sequence[str] = ()) -> Split | Rejected:
