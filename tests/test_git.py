@@ -1034,6 +1034,36 @@ def test_an_inherited_git_dir_does_not_redirect_a_command_to_another_repository(
     assert files_under(git_repo.path) == {"a.py": "one\n", "pkg/b.py": "bee\n"}
 
 
+def test_an_inherited_git_index_file_never_replaces_the_one_export_tree_builds(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, _ = base_and_later(git_repo)
+    git.checkout(git_repo.path, base)
+    index_before = (git_repo.path / ".git" / "index").read_bytes()
+    stray = tmp_path / "stray-index"
+    monkeypatch.setenv("GIT_INDEX_FILE", str(stray))
+    mark = len(git_calls)
+
+    succeeds(lambda: git.export_tree(git_repo.path, tmp_path / "snapshot"))
+    succeeds(lambda: git.tree_mismatch(git_repo.path, base))
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        assert kwargs["env"].get("GIT_INDEX_FILE") != str(stray)
+    # the tree-building calls each carry a throw-away index; the caller's is never passed on
+    assert any(kwargs["env"].get("GIT_INDEX_FILE") for _, kwargs in ours)
+    assert not stray.exists()
+
+    monkeypatch.delenv("GIT_INDEX_FILE")
+    assert files_under(tmp_path / "snapshot") == {"a.py": "one\n", "pkg/b.py": "bee\n"}
+    assert git_repo.git("status", "--porcelain=v1") == ""
+    assert (git_repo.path / ".git" / "index").read_bytes() == index_before
+
+
 @pytest.mark.parametrize("sha", [FULL_40, FULL_40.upper(), FULL_64])
 def test_a_full_40_or_64_digit_id_is_passed_to_git(git_repo: GitRepo, sha: str) -> None:
     git_repo.commit({"a.py": "one\n"})
@@ -1212,6 +1242,33 @@ def test_clone_refuses_a_remote_helper_url_before_running_git(
     assert calls == []
     assert "pwned" not in str(error)
     assert "sh -c" not in str(error)
+    assert not (tmp_path / "clone").exists()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ext::sh -c 'touch /tmp/pwned'?access_token=secret",
+        "fd::17#token",
+        "foo::bar?secret=x",
+    ],
+    ids=["helper with query", "helper with fragment", "helper without scheme"],
+)
+def test_a_helper_url_that_also_carries_credentials_is_refused_for_the_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    calls: list[object] = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append((a, k)))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
+
+    error = raised(lambda: git.clone(url, tmp_path / "clone"), ValueError)
+
+    assert calls == []
+    assert "remote helper" in str(error)
+    assert "credentials" not in str(error)
+    assert "secret" not in str(error)
+    assert "token" not in str(error)
+    assert "pwned" not in str(error)
     assert not (tmp_path / "clone").exists()
 
 
