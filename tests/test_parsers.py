@@ -1,0 +1,174 @@
+"""The ``pytest_json`` parser: a recorded ``--json-report`` log to a status per test."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from assay.parsers.pytest_json import (
+    TestStatus,
+    UnparseableLog,
+    normalize_test_id,
+    parse,
+)
+
+LOGS = Path(__file__).parent / "fixtures" / "logs"
+P, F, S, N = TestStatus.PASSED, TestStatus.FAILED, TestStatus.SKIPPED, TestStatus.NONE
+
+
+def report(*tests: tuple[str, str], collectors: tuple[tuple[str, str], ...] = ()) -> str:
+    """A minimal report document: the fields the parser reads."""
+    return json.dumps(
+        {
+            "tests": [{"nodeid": nodeid, "outcome": outcome} for nodeid, outcome in tests],
+            "collectors": [{"nodeid": nodeid, "outcome": o} for nodeid, o in collectors],
+        }
+    )
+
+
+def raised(call: Callable[[], object], kind: type[Exception]) -> Exception:
+    """The exception ``call`` raises, so a missing raise is an assertion failure, not a crash."""
+    try:
+        call()
+    except Exception as error:
+        assert type(error) is kind, error
+        return error
+    pytest.fail(f"expected {kind.__name__}, nothing was raised")
+
+
+def test_a_recorded_report_maps_passed_failed_skipped_and_error() -> None:
+    parsed = parse((LOGS / "pytest_mixed.log").read_text())
+
+    assert dict(parsed.statuses) == {
+        "tests/test_x.py::test_passes": P,
+        "tests/test_x.py::test_fails": F,
+        "tests/test_x.py::test_skipped": S,
+        "tests/test_x.py::test_setup_error": N,
+        "tests/test_x.py::test_xfails": N,
+        "tests/test_x.py::test_xpasses": N,
+        "tests/test_x.py::test_param[1]": P,
+        "tests/test_x.py::test_param[2]": P,
+    }
+    assert parsed.collection_errors == ()
+
+
+def test_an_outcome_the_parser_does_not_know_is_none() -> None:
+    parsed = parse(report(("a.py::t", "weird")))
+
+    assert dict(parsed.statuses) == {"a.py::t": N}
+
+
+def test_ids_are_case_folded_and_trimmed() -> None:
+    parsed = parse(report(("  Tests/Test_X.py::test_y \n", "passed")))
+
+    assert dict(parsed.statuses) == {"tests/test_x.py::test_y": P}
+    assert normalize_test_id("Tests/Test_X.py::test_y") == normalize_test_id(
+        "tests/test_x.py::test_y"
+    )
+
+
+def test_a_class_segment_is_not_dropped_from_an_id() -> None:
+    with_class = normalize_test_id("Tests/Test_X.py::Test_Y::test_y")
+
+    assert with_class == "tests/test_x.py::test_y::test_y"
+    assert with_class != normalize_test_id("tests/test_x.py::test_y")
+
+
+def test_a_non_ascii_id_is_case_folded_the_unicode_way() -> None:
+    assert normalize_test_id("tests/test_stra\u00dfe.py::T") == "tests/test_strasse.py::t"
+
+
+def test_two_ids_that_fold_together_keep_a_shared_status_and_lose_a_disputed_one() -> None:
+    same = parse(report(("A.py::t", "passed"), ("a.py::T", "passed")))
+    disputed = parse(report(("A.py::t", "passed"), ("a.py::T", "failed")))
+
+    assert dict(same.statuses) == {"a.py::t": P}
+    assert dict(disputed.statuses) == {"a.py::t": N}
+
+
+def test_a_report_may_be_the_whole_log_or_indented_over_many_lines() -> None:
+    document = report(("a.py::t", "failed"))
+
+    assert dict(parse(document).statuses) == {"a.py::t": F}
+    assert dict(parse(json.dumps(json.loads(document), indent=2)).statuses) == {"a.py::t": F}
+
+
+def test_a_passed_line_printed_outside_the_json_gives_no_status() -> None:
+    log = "PASSED tests/test_x.py::test_ghost\n" + (LOGS / "pytest_mixed.log").read_text()
+
+    parsed = parse(log)
+
+    assert "tests/test_x.py::test_ghost" not in parsed.statuses
+    assert len(parsed.statuses) == 8
+
+
+def test_a_log_with_only_a_passed_line_is_unparseable() -> None:
+    raised(lambda: parse("PASSED x::y\n"), UnparseableLog)
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "",
+        "   \n",
+        "not json at all",
+        "{not json",
+        "[1, 2, 3]",
+        '{"tests": "nope"}',
+        '{"collectors": []}',
+        report(),
+        report(collectors=(("a.py", "passed"),)),
+    ],
+)
+def test_an_empty_report_or_a_log_without_one_is_unparseable(log: str) -> None:
+    raised(lambda: parse(log), UnparseableLog)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [{"outcome": "passed"}, {"nodeid": "a.py::t"}, {"nodeid": 7, "outcome": "passed"}, "a.py::t"],
+)
+def test_a_test_entry_missing_its_id_or_outcome_makes_the_log_unparseable(entry: object) -> None:
+    log = json.dumps({"tests": [entry]})
+
+    raised(lambda: parse(log), UnparseableLog)
+
+
+def test_lines_that_start_with_a_brace_but_are_not_the_report_are_skipped() -> None:
+    log = "\n".join(
+        [
+            "{not json",
+            '{"event": "start"}',
+            report(("a.py::t", "passed")),
+            "{trailing noise",
+        ]
+    )
+
+    assert dict(parse(log).statuses) == {"a.py::t": P}
+
+
+def test_the_last_report_in_a_log_is_the_one_read() -> None:
+    log = report(("a.py::old", "passed")) + "\n" + report(("a.py::new", "failed"))
+
+    assert dict(parse(log).statuses) == {"a.py::new": F}
+
+
+def test_a_collection_error_is_reported_and_is_not_an_empty_report() -> None:
+    parsed = parse((LOGS / "pytest_collection_error.log").read_text())
+
+    assert dict(parsed.statuses) == {}
+    assert parsed.collection_errors == ("tests/test_new.py",)
+
+
+def test_only_a_failed_collector_is_a_collection_error() -> None:
+    parsed = parse(
+        report(
+            ("a.py::t", "passed"),
+            collectors=(("", "passed"), ("a.py", "passed"), ("b.py", "failed")),
+        )
+    )
+
+    assert parsed.collection_errors == ("b.py",)
