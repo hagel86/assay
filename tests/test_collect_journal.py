@@ -26,7 +26,7 @@ from test_collect_pipeline import History, good
 import assay.collect.registry as registry
 from assay.catalog.store import FileCatalog
 from assay.cli import main
-from assay.collect.journal import RunJournal, read_events
+from assay.collect.journal import RunJournal, funnel, read_events
 from assay.config.loader import config_hash, load_config
 from assay.git import GitError
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -50,6 +50,14 @@ def events_of(path: Path) -> list[dict[str, Any]]:
 
 def kinds(events: list[dict[str, Any]]) -> list[str]:
     return [str(event.get("kind")) for event in events]
+
+
+def report_of(capsys: Any) -> dict[str, Any]:
+    """The JSON report `collect status --json` printed on stdout."""
+    out = capsys.readouterr().out
+    assert out.startswith("{"), f"status printed no JSON report: {out!r}"
+    report: dict[str, Any] = json.loads(out)
+    return report
 
 
 def run_a_history_pull(
@@ -306,3 +314,298 @@ def test_a_second_run_appends_its_own_journal_and_keeps_the_first(
 
     assert files[0].read_bytes() == first_bytes  # the first run's journal is untouched
     assert len(sorted((tmp_path / "catalog" / "state").glob("*.jsonl"))) == 2
+
+
+# --- status: the funnel a journal reports ---------------------------------------------------------
+
+
+def _run_start(source: str) -> dict[str, object]:
+    return {
+        "kind": "run_start",
+        "ts": "2026-12-01T10:00:00+00:00",
+        "run_id": "assay-x",
+        "config_hash": "sha256:aa",
+        "sources": [source],
+        "credentials": [],
+    }
+
+
+def test_the_funnel_counts_stages_per_source_and_in_total() -> None:
+    """Counts come from the journal's own lines: pages, candidates, decisions, aborts."""
+    events: list[dict[str, object]] = [
+        _run_start("a"),
+        {"kind": "candidate_started", "source": "a", "task_id": "t1", "pull": 1},
+        {
+            "kind": "candidate_finished",
+            "source": "a",
+            "task_id": "t1",
+            "outcome": "skipped",
+            "code": "no_test_change",
+            "stage": "gate",
+        },
+        {"kind": "candidate_started", "source": "a", "task_id": "t2", "pull": 2},
+        {
+            "kind": "candidate_finished",
+            "source": "a",
+            "task_id": "t2",
+            "outcome": "rejected",
+            "code": "flaky",
+            "stage": "validate",
+        },
+        {"kind": "candidate_started", "source": "a", "task_id": "t3", "pull": 3},
+        {
+            "kind": "candidate_finished",
+            "source": "a",
+            "task_id": "t3",
+            "outcome": "duplicate",
+            "code": "duplicate",
+            "stage": "dedup",
+        },
+        {"kind": "page", "source": "a", "page": 0, "pulls": 2, "cursor": None},
+        {"kind": "source_aborted", "source": "b", "class": "rate_limit"},
+    ]
+
+    report = funnel(events, run_id="assay-x", live_holder=None)
+
+    per_source = {
+        "listed": 2,
+        "candidates": 3,
+        "skipped": {"no_test_change": 1},
+        "admitted": 0,
+        "rejected": 1,
+        "duplicate": 1,
+        "aborted": 0,
+    }
+    zero = {key: ({} if key == "skipped" else 0) for key in per_source}
+    assert report == {
+        "run_id": "assay-x",
+        "state": "interrupted",  # no run_end, no live lease
+        "started_at": "2026-12-01T10:00:00+00:00",
+        "ended_at": None,
+        "config_hash": "sha256:aa",
+        "sources": {"a": per_source, "b": zero | {"aborted": 1}},
+        "total": {
+            "listed": 2,
+            "candidates": 3,
+            "skipped": {"no_test_change": 1},
+            "admitted": 0,
+            "rejected": 1,
+            "duplicate": 1,
+            "aborted": 1,
+        },
+    }
+
+
+def test_the_funnel_reports_a_live_run_and_an_ended_one() -> None:
+    """A live lease held by the run itself reads running; a run_end line wins."""
+    running = funnel([_run_start("a")], run_id="assay-x", live_holder="assay-x")
+    assert running.get("state") == "running"
+
+    finished = funnel(
+        [
+            _run_start("a"),
+            {"kind": "run_end", "ts": "2026-12-01T10:05:00+00:00", "state": "finished"},
+        ],
+        run_id="assay-x",
+        live_holder="someone-else",
+    )
+    assert finished.get("state") == "finished"
+    assert finished.get("ended_at") == "2026-12-01T10:05:00+00:00"
+
+
+def test_status_prints_the_latest_run_as_a_human_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """`collect status` names the run, its state and the funnel in plain lines."""
+    history = History(git_repo)
+    history.land(1)  # admitted
+    history.land(2, base_ref="develop")  # skipped: merge_target
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
+    assert main(["collect", "--config", str(config)]) == 0
+    capsys.readouterr()
+
+    rc = main(["collect", "status", "--config", str(config)])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert ": finished" in out
+    assert "admitted 1" in out
+    assert "skipped 1 (merge_target 1)" in out
+    assert "listed 2" in out
+    assert "total:" in out
+
+
+def test_status_json_has_stable_keys_and_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """`--json` prints one stable-key object: run, state, funnel per source and total."""
+    history = History(git_repo)
+    history.land(1)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
+    assert main(["collect", "--config", str(config)]) == 0
+    capsys.readouterr()
+
+    rc = main(["collect", "status", "--config", str(config), "--json"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out.startswith("{"), f"status printed no JSON report: {out!r}"
+    report = json.loads(out)
+    assert set(report) == {
+        "run_id",
+        "state",
+        "started_at",
+        "ended_at",
+        "config_hash",
+        "sources",
+        "total",
+    }
+    assert report["state"] == "finished"
+    assert report["ended_at"] is not None
+    assert report["config_hash"] == config_hash(load_config(str(config)))
+    assert report["sources"]["a"] == {
+        "listed": 1,
+        "candidates": 1,
+        "skipped": {},
+        "admitted": 1,
+        "rejected": 0,
+        "duplicate": 0,
+        "aborted": 0,
+    }
+    assert report["total"] == report["sources"]["a"]
+    counts = report["sources"]["a"]
+    assert set(counts) == {
+        "listed",
+        "candidates",
+        "skipped",
+        "admitted",
+        "rejected",
+        "duplicate",
+        "aborted",
+    }
+
+
+def test_status_reports_each_selected_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """Two sources appear as two funnel entries and in the total."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+
+    assert main(["collect", "--config", str(config)]) == 0
+    capsys.readouterr()
+
+    rc = main(["collect", "status", "--config", str(config), "--json"])
+
+    report = report_of(capsys)
+    assert rc == 0
+    assert sorted(report["sources"]) == ["a", "b"]
+    assert report["total"]["candidates"] == 2
+    assert report["total"]["skipped"] == {"merge_target": 2}
+
+
+def test_status_without_a_journal_is_a_clear_non_zero_error(tmp_path: Path, capsys: Any) -> None:
+    """No run has ever journalled under this catalog: named, non-zero, no catalog made."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+
+    rc = main(["collect", "status", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "no run journal" in err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_status_selects_a_named_run_and_refuses_an_unknown_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """`--run` reads that run's journal; an unknown id is named and non-zero."""
+    history = History(git_repo)
+    history.land(1)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
+    assert main(["collect", "--config", str(config)]) == 0
+    first = journal_of(tmp_path).stem
+    assert main(["collect", "--config", str(config)]) == 0
+    capsys.readouterr()
+
+    rc = main(["collect", "status", "--config", str(config), "--run", first, "--json"])
+
+    report = report_of(capsys)
+    assert rc == 0
+    assert report["run_id"] == first
+    assert report["state"] == "finished"
+
+    rc = main(["collect", "status", "--config", str(config), "--run", "assay-nope"])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "assay-nope" in err
+
+
+def test_status_reads_a_crashed_run_as_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """No run_end and no lease: interrupted, with no ended_at."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": _FailingSource(KeyboardInterrupt())})
+    assert main(["collect", "--config", str(config)]) == 3
+    capsys.readouterr()
+
+    rc = main(["collect", "status", "--config", str(config), "--json"])
+
+    report = report_of(capsys)
+    assert rc == 0
+    assert report["state"] == "interrupted"
+    assert report["ended_at"] is None
+    rc = main(["collect", "status", "--config", str(config)])
+    assert rc == 0
+    assert "interrupted" in capsys.readouterr().out
+
+
+def test_status_reads_a_run_still_holding_the_lease_as_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """No run_end but the lease is live under the run's own id: running."""
+    from datetime import timedelta
+
+    from assay.catalog.store import LeaseStatus
+
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": _FailingSource(KeyboardInterrupt())})
+    assert main(["collect", "--config", str(config)]) == 3
+    capsys.readouterr()
+    run_id = journal_of(tmp_path).stem
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.acquire_lease(run_id, ttl=timedelta(minutes=10)) is LeaseStatus.ACQUIRED
+
+    rc = main(["collect", "status", "--config", str(config), "--json"])
+
+    report = report_of(capsys)
+    assert rc == 0
+    assert report["state"] == "running"
+
+
+def test_status_reads_an_aborted_run_as_aborted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """A run that stopped on purpose mid-way (exit 3) reads aborted."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    throttled = _FailingSource(
+        RateLimitAbandoned("api.github.com", timedelta(minutes=31), timedelta(minutes=30))
+    )
+    fake_providers(monkeypatch, {"a": throttled})
+    assert main(["collect", "--config", str(config)]) == 3
+    capsys.readouterr()
+
+    rc = main(["collect", "status", "--config", str(config), "--json"])
+
+    report = report_of(capsys)
+    assert rc == 0
+    assert report["state"] == "aborted"
+    assert report["ended_at"] is not None
