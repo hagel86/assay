@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -198,6 +199,41 @@ def test_store_and_erase_run_even_when_the_variable_is_missing(verb: str) -> Non
 
     assert done.returncode == 0
     assert done.stdout == ""
+
+
+# the whole request is consumed
+
+
+def test_store_reads_the_whole_request_however_large() -> None:
+    # git writes the whole request before it waits; a helper that stops reading early
+    # would leave a big request stuck in the pipe and break the store call.
+    proc = subprocess.Popen(
+        [*HELPER, VAR, "--host", "github.com", "store"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    payload = b"capability[]=continue\n" * 40_000  # ~0.6 MB, far past the 64 KiB pipe buffer
+    outcome: list[int] = []
+
+    def feed() -> None:
+        stdin = proc.stdin
+        assert stdin is not None
+        try:
+            stdin.write(payload)
+            stdin.close()
+            outcome.append(len(payload))
+        except BrokenPipeError:
+            outcome.append(-1)
+
+    thread = threading.Thread(target=feed)
+    thread.start()
+    thread.join(timeout=10)
+
+    assert outcome == [len(payload)]  # the write completed: the helper read everything
+    assert proc.wait(timeout=30) == 0
+    stdout = proc.stdout
+    assert stdout is not None and stdout.read() == b""
 
 
 # usage
