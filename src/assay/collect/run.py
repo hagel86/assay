@@ -30,7 +30,7 @@ from assay.config.secrets import resolve_secret, source_references
 from assay.docker import _pinned
 from assay.git import GitError
 from assay.sources.base import SourceProvider
-from assay.transport.http import TransportError
+from assay.transport.http import RateLimitAbandoned, TransportError
 
 
 @dataclass(frozen=True)
@@ -167,7 +167,12 @@ def _run_sources(
     workdir: Path,
     holder: str,
 ) -> int:
-    """Collect each prepared source in turn; a provider failure is that source's error."""
+    """Collect each prepared source in turn.
+
+    A provider or git failure is that source's error (exit 2) and the remaining sources
+    still run; a rate-limit wait over the maximum interrupts the run at once (exit 3).
+    """
+    failed = False
     for entry in prepared:
         effective = effective_source_config(config, entry.source.id)
         try:
@@ -181,11 +186,12 @@ def _run_sources(
                 holder=holder,
                 linked_tickets=entry.linked_tickets,
             )
-        except TransportError as error:
+        except RateLimitAbandoned as error:
             print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
-            return 2  # stub-footing: the remaining sources run once their group lands
-        except (GitError, ValueError) as error:
+            return 3
+        except (TransportError, GitError, ValueError) as error:
             print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
-            return 2
+            failed = True
+            continue
         print(f"{entry.source.id}: {result.stopped}, {len(result.records)} new record(s)")
-    return 0
+    return 2 if failed else 0
