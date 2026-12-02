@@ -20,6 +20,7 @@ import pytest
 import yaml
 from conftest import GitRepo
 from test_collect_pipeline import History, good
+from test_environment import PIN
 from test_transport import ScriptedBackend
 
 import assay.catalog.migrations as migrations
@@ -33,6 +34,7 @@ from assay.cli import main
 from assay.collect.pipeline import CollectResult
 from assay.git import GitError
 from assay.sources.base import Commit, PullRequest, SourceProvider
+from assay.testing.fake_docker import FakeDocker
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.transport import Response
@@ -1405,3 +1407,125 @@ def test_the_sources_pull_links_link_when_the_tracker_names_no_patterns(
         record = catalog.get_record("github:acme/payments-core:1")
         assert record is not None
         assert record.tracker.statement_source == "ticket"
+
+
+# --- a Dockerfile environment (E2): linted before anything is built ----------------
+
+
+CLEAN_RECIPE = f"FROM python@{PIN}\nRUN pip install requests==2.31.0\n"
+
+
+def dockerfile_entry(source_id: str, repo: str, tmp_path: Path, text: str) -> dict[str, Any]:
+    """A source whose environment is a recipe written beside the config, named relatively."""
+    path = tmp_path / "env" / f"{source_id}.Dockerfile"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    entry = source_entry(source_id, repo, environment=None)
+    entry["environment"] = {
+        "dockerfile": f"env/{source_id}.Dockerfile",
+        "test_cmd": ["python", "-m", "pytest", "tests"],
+        "log_parser": "pytest_json",
+    }
+    return entry
+
+
+def test_a_recipe_the_lint_refuses_is_a_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A recipe that copies tests refuses the run at exit 1, before the catalog exists."""
+    recipe = f"FROM python@{PIN}\nCOPY tests /app\n"
+    config = write_config(tmp_path, [dockerfile_entry("a", "acme/a", tmp_path, recipe)])
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "sources.a.environment.dockerfile:2: copy_tests" in err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_every_lint_finding_is_named_in_one_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recipe = (
+        "FROM python:3.11-slim\n"
+        "COPY tests /app\n"
+        "RUN pip install requests==2.31.0\n"
+        "RUN pip install httptools\n"
+    )
+    config = write_config(tmp_path, [dockerfile_entry("a", "acme/a", tmp_path, recipe)])
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "sources.a.environment.dockerfile:1: unpinned_base" in err
+    assert "sources.a.environment.dockerfile:2: copy_tests" in err
+    assert "sources.a.environment.dockerfile:4: unpinned_pip" in err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_a_missing_recipe_file_is_a_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry = source_entry("a", "acme/a", environment=None)
+    entry["environment"] = {
+        "dockerfile": "env/gone.Dockerfile",
+        "test_cmd": ["python", "-m", "pytest", "tests"],
+        "log_parser": "pytest_json",
+    }
+    config = write_config(tmp_path, [entry])
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "sources.a.environment.dockerfile" in err and "file not found" in err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_a_whole_context_copy_over_a_context_holding_tests_is_a_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "env" / "tests").mkdir(parents=True)
+    (tmp_path / "env" / "tests" / "test_leak.py").write_text("def test_it(): ...\n")
+    config = write_config(
+        tmp_path, [dockerfile_entry("a", "acme/a", tmp_path, f"FROM python@{PIN}\nCOPY . /app\n")]
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "copy_context" in err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_a_failed_build_is_that_source_s_error_and_the_other_source_still_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A build that fails rejects its source with the redacted log tail and exits 2;
+    the secret the build echoes never reaches the error, and source b still runs."""
+    monkeypatch.setenv("ASSAY_TOKEN_A", "ghp_build-secret-value")
+    entry = dockerfile_entry("a", "acme/a", tmp_path, CLEAN_RECIPE)
+    entry["auth"] = {"method": "token", "token_env": "ASSAY_TOKEN_A"}
+    config = write_config(tmp_path, [entry, source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+    fake = FakeDocker(
+        build_results=[(1, "sending ghp_build-secret-value to the registry", "the build died")]
+    )
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+
+    rc = main(["collect", "--config", str(config)])
+
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "assay: source a: docker build assay-a failed (exit 1)" in captured.err
+    assert "the build died" in captured.err
+    assert "ghp_build-secret-value" not in captured.err
+    assert "***" in captured.err
+    assert len(fake.calls) == 1, f"expected only the failed build, got {fake.calls}"
+    assert "ghp_build-secret-value" not in json.dumps(fake.calls[0].env)
+    assert "b: done, 0 new record(s)" in captured.out
