@@ -2,20 +2,31 @@
 
 This plan turns [SPEC.md](SPEC.md) and [COLLECTOR.md](COLLECTOR.md) into reviewable tasks for the MVP phase only (SPEC §11, COLLECTOR §14). Section references such as `C5.6` point at COLLECTOR.md §5.6 and `S8.4` at SPEC.md §8.4.
 
+The foundation (T01–T04) and leftover fixes F1–F4 and D1 are on `main`. Collector work from here is C1–C13 (first useful slice) then E1–E11 (rest of the collector MVP). Harness, runner and reporting tasks keep their T25–T40 ids.
+
 ## 1. Conventions
 
-- **Stack.** Python 3.11+ (CI covers 3.11 and 3.12), managed with `uv`. Package `assay` lives in `src/assay/`, tests in `tests/`. Tooling: `pytest`, `ruff`, and typing that `mypy --strict` accepts on new modules.
-- **Method.** Strict TDD for every task: write the acceptance tests first, watch them fail for the right reason, write the smallest implementation that passes, then refactor. A task is done when its tests pass and the previous tasks' tests still pass.
-- **Non-tautological tests.** Tests exercise behavior through public functions and the CLI: give input, assert the output or the visible side effect. They never assert on source text, on the contents of `pyproject.toml` or workflow files, or on constants by reading them back from the module under test.
+- **Stack.** Python 3.11+ (CI covers 3.11 and 3.12), managed with `uv`. Package `assay` lives in `src/assay/`. Layout on main, which every later task follows:
+  - `src/assay/types.py` for SPEC types and enums
+  - `src/assay/serde.py` (`to_json_dict` / `from_json_dict`)
+  - `src/assay/catalog/records.py` for catalog record types, including `Watermark` (import it from there, never redefine it)
+  - `src/assay/catalog/errors.py` for catalog exceptions (re-exported from `assay.catalog.store`)
+  - flat `tests/test_<area>.py` (not `tests/unit/…`)
+- **Typing.** `mypy --strict` covers all of `src` (`[tool.mypy] strict = true`, `files = ["src"]`).
+- **CLI.** The entry point stays `src/assay/cli.py` until that module exceeds ~300 lines. This batch does not add a `cli/` package.
+- **ABCs.** A subclass missing an abstract method fails at *instantiation* (`TypeError`), not at class creation.
+- **Method.** Strict TDD for every task: write the acceptance tests first, watch them fail for the right reason (a failing *assertion*, not an `ImportError`), write the smallest implementation that passes, then refactor. Land a stub first so the new test can fail on its `assert`. A task is done when its tests pass and the previous tasks' tests still pass.
+- **Non-tautological tests.** Tests exercise behavior through public functions and the CLI: give input, assert the output or the visible side effect (or the call log of an injected fake). They never assert on source text, on the contents of `pyproject.toml` or workflow files, or on constants by reading them back from the module under test. Never weaken a test.
 - **External systems are faked.** GitHub, Jira, docker and the harness CLIs are reached only through small interfaces, and unit tests inject fakes. Git itself runs for real in tests on temporary repositories, because it is local and deterministic.
 - **Integration tests are opt-in.** Anything that needs docker, the network or a real harness CLI is marked `pytest.mark.integration` and lives in `tests/integration/`. The default `pytest` run deselects them; CI never requires them.
-- **Size.** Each task is one reviewable commit series of roughly under 600 lines including tests. A task that outgrows that is split before it is started, not after.
+- **Size.** Each task is one reviewable commit series of roughly under 600 lines including tests. A task that outgrows that is split before it is started, not after. (T02 shipped at about 2.1k lines in PR #6; that size was accepted once and is not a precedent.)
+- **Plan changes** go through a docs PR. No code PR edits `docs/`.
 
 ## 2. Task table
 
 Complexity: L under a day, M one to three days, H three to five days. "Depends" lists tasks whose interfaces must be merged first.
 
-### Foundation (first, in this order; T03 and T04 run in parallel)
+### Foundation (done on main; PRs #4, #6, #7, #8, #9, plus F1–F4 and D1 as #10–#14)
 
 | ID | Title | Cx | Depends | Spec refs |
 |---|---|---|---|---|
@@ -24,30 +35,50 @@ Complexity: L under a day, M one to three days, H three to five days. "Depends" 
 | T03 | Config schema and loader | M | T02 | C9, C3 (auth), C5.1 |
 | T04 | File-backed catalog store | M | T02 | C2 (storage), C8, C5.9 |
 
-### Collector
+### Batch 2 leftovers (off main, in parallel)
 
 | ID | Title | Cx | Depends | Spec refs |
 |---|---|---|---|---|
-| T05 | Transport: retries, rate limits, secret handling | M | T03 | C3 (pagination, rate limits, auth) |
-| T06 | Source-provider interface and fakes | M | T02 | C3 |
-| T07 | GitHub source-provider adapter | M | T05, T06 | C3 |
-| T08 | Issue-tracker interface and pull-to-ticket linking | M | T06 | C4 |
-| T09 | Trackers: `none` and `github_issues` | M | T05, T08 | C4 |
-| T10 | Tracker: `jira` (Cloud) | M | T05, T08 | C4, C7 |
-| T11 | Candidate miner: metadata gate | M | T07, T08 | C5.1 |
-| T12 | Diff split: gold patch versus test patch | M | T06 | C5.3, C7 (binary) |
-| T13 | Watermarks, skip set and run journal | M | T04, T11 | C5.8, C2 (journal), C10 |
-| T14 | Problem statement builder and leak stripping | M | T08, T12 | C7 |
-| T15 | Environment builder: per-repo image pinned by digest | M | T03 | C5.4 |
-| T16 | Test-log parsers | M | T03 | C5.5 |
-| T17 | Three-configuration validation and transitions | H | T12, T15, T16 | C5.5 |
-| T18 | Flake repeats and flake policies | M | T17 | C5.6 |
-| T19 | Difficulty labels: size and human bucket | L | T12, T17 | C6 |
-| T20 | Dedup: identity, content hash, tombstones | M | T04, T12 | C5.9 |
-| T21 | Record assembly, gates G1–G3 and admission | M | T13, T14, T18, T19, T20 | C5.7, C8, C12 (admission path) |
-| T22 | Sign-off queue | M | T04, T21 | C12 |
-| T23 | `assay collect`, `status`, `resume` | M | T13, T21 | C10 |
-| T24 | `assay catalog`, `assay source`, `assay review` | M | T03, T04, T22 | C10, C11 |
+| F5 | Blob repair, directory fsync, umask mode | L | — | C2 (storage) |
+| D2 | Re-plan batch 2 in PLAN.md and amend COLLECTOR | M | — | this document |
+
+### Collector, first useful slice (C1–C13; each stacks on D2)
+
+| ID | Title | Cx | Depends | Spec refs |
+|---|---|---|---|---|
+| C1 | Source-provider types, ABC and in-memory fake | M | D2 | C3 |
+| C2 | HTTP transport: retries, rate-limit wait, no secret in errors | M | C1 | C3 |
+| C3 | GitHub adapter: listing, pull and files | M | C1, C2 | C3 |
+| C4 | GitHub adapter: commits, merge base, file, clone URL | M | C3 | C3 |
+| C5 | Metadata gate, listing window and skip set | M | C1 | C5.1, C5.8 |
+| C6 | Diff split into a gold patch and a test patch | L | D2 | C5.3 |
+| C7 | Git operations on real temporary repositories | M | D2 | C5.2 |
+| C8 | `pytest_json` parser, A/B/C validation and flake repeats | M | D2 | C5.5, C5.6 |
+| C9 | Catalog: decisions table, catalog meta, upsert fix, `candidate→admitted` | M | D2 | C8, C5.8, C5.9 |
+| C10 | Record assembly: statement, content hash, size, structural check, admission | M | C6, C8, C9 | C5.7, C6, C7, C12 |
+| C11 | `collect_source` pipeline with lease and watermark | M | C4, C5, C7, C10 | C5.8, C10 |
+| C12 | Docker `TestRunner` for a prebuilt image | M | C8 | C5.4 |
+| C13 | `assay collect` CLI, exit codes, and auto-mode config validation | M | C11, C12 | C9, C10, C12 |
+
+Recommended linear order for one implementer: `D2 → C1 → C2 → C3 → C4 → C5 → C6 → C7 → C8 → C9 → C10 → C11 → C12 → C13`. After D2 merges, a second implementer can run C6→C7, C8 and C9 in parallel off D2, merge-forward before C10. C10's base is the merge of C6, C7, C8 and C9 (in the linear stack that is C9, after C6–C8 have been merged into it). C13 does not depend on F5; F4 is already on main.
+
+### Collector, after the slice (E1–E11; batch 3)
+
+| ID | Title | Cx | Depends | Spec refs |
+|---|---|---|---|---|
+| E1 | Tracker interface, `github_issues`, linking, `allow_pull_statement` | M | C13 | C4, C5.1, C7 |
+| E2 | Dockerfile environment and static lint | M | C12 | C5.4 |
+| E3 | Private sources: git credential helper, token auth to API | M | C13 | C3 (auth) |
+| E4 | Run journal, `assay collect status` / `resume` | M | C13 | C5.8, C10 |
+| E5 | Binary gold file fetched at `head_sha` | L | C10 | C5.3, C7 (binary) |
+| E6 | Shallow-history snapshot | L | C7 | C5.2 |
+| E7 | `flake_policy: test` | L | C8, E8 | C5.6 |
+| E8 | Sign-off queue and `verification_tier` | M | C13 | C12 |
+| E9 | `assay catalog list/show/retire` | M | C13 | C10, C11 |
+| E10 | `assay source add/remove` with `keep` / `retire` | M | E9 | C10, C11 |
+| E11 | Jira Cloud tracker | M | E1 | C4, C7 |
+
+Linear base after C13: `E1 → E2 → E3 → E4 → E5 → E6 → E7 → E8 → E9 → E10`, with E11 stacking on E1 (and merging forward onto E10). E5 needs only C10; E6 needs only C7; E7 needs C8 and E8; E2 needs C12. Those can start earlier and merge forward.
 
 ### Harness adapters
 
@@ -61,7 +92,7 @@ Complexity: L under a day, M one to three days, H three to five days. "Depends" 
 
 | ID | Title | Cx | Depends | Spec refs |
 |---|---|---|---|---|
-| T28 | Sandbox backend: container per run, limits, protected paths | H | T25, T15 | S4.1–S4.4, S4.8 |
+| T28 | Sandbox backend: container per run, limits, protected paths | H | T25, C12 | S4.1–S4.4, S4.8 |
 | T29 | Runner: trials, epochs, budgets, error classes | H | T28 | S4.5–S4.7 |
 | T30 | `TaskRecord` to `TaskSpec` loader | M | T02, T04 | C8 (mapping), S2.3 |
 | T31 | Grader: F2P/P2P, exit-status cross-check, protected-path diff | H | T28, T30 | S2.2, S4.8 |
@@ -78,50 +109,54 @@ Complexity: L under a day, M one to three days, H three to five days. "Depends" 
 | T37 | Statistics: CIs, paired differences, MDE | H | T34 | S8.1, S8.2 |
 | T38 | Decision rules | M | T37 | S8.4 |
 | T39 | Scorecard and `assay report` | M | T35, T36, T38 | S8.3 |
-| T40 | End-to-end smoke: collect, run, scorecard | M | T23, T26, T27, T29, T39 | S11 |
+| T40 | End-to-end smoke: collect, run, scorecard | M | C13, T26, T27, T29, T39 | S11 |
 
 ## 3. Tasks
-
-Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package path.
 
 ### Foundation
 
 #### T01 — Repo skeleton, CLI entry point, CI (L)
 
+**Status.** Done. PR #4, with CI later covering 3.11 and 3.12, `mypy --strict` on `src`, and `assay --help`.
+
 **Goal.** A working package that installs with `uv`, prints its version and runs lint and tests in CI on Python 3.11 and 3.12.
 
-**Files.** `pyproject.toml` (hatchling or `uv_build`, `uv.lock`, pytest, ruff and mypy configuration, `integration` marker), `.github/workflows/ci.yml`, `src/assay/__init__.py` (`__version__`), `src/assay/cli.py`, `tests/unit/test_cli.py`.
+**Files.** `pyproject.toml` (hatchling or `uv_build`, `uv.lock`, pytest, ruff and mypy configuration, `integration` marker), `.github/workflows/ci.yml`, `src/assay/__init__.py` (`__version__`), `src/assay/cli.py`, `tests/test_cli.py`.
 
 **Acceptance tests.**
 - `assay --version` (invoked through the console entry point) prints one line that equals the package's importable version and exits 0.
 - `assay --help` exits 0 and lists the top-level command groups; `assay` with no arguments exits non-zero and prints usage.
 - An unknown subcommand exits with a usage error and names the unknown word.
 
+The `--help` test on main currently asserts only that the usage line contains `usage: assay`, because no subcommands have shipped. C13 tightens it so `collect` is listed.
+
 **Out of scope.** Any real command. The workflow file and `pyproject.toml` are reviewed by eye; no test reads them.
 
 #### T02 — Core types with validation and JSON round-trip (M)
 
+**Status.** Done. PR #6. `Tier.UNLABELLED` shipped; the earlier "confirm before T02" note is closed.
+
 **Goal.** The dataclasses and enums of SPEC §3.1 and the task record types of COLLECTOR §8, with validation at construction and a stable JSON form.
 
-**Files.** `src/assay/types/` (`spec.py`, `run.py`, `catalog.py`, `json.py`), `tests/unit/types/`.
+**Files.** `src/assay/types.py`, `src/assay/serde.py` (`to_json_dict` / `from_json_dict`), `src/assay/catalog/records.py` (record types including `Watermark`), `src/assay/_validation.py`, `tests/test_types.py`, `tests/test_serde.py`, `tests/test_catalog_records.py`.
 
 **Acceptance tests.**
-- Every SPEC §3.1 type and every COLLECTOR §8 record type can be built with valid values and round-trips through `to_json`/`from_json` with equality, including nested tuples, mappings, `UUID`, `datetime` and `date`.
+- Every SPEC §3.1 type and every COLLECTOR §8 record type can be built with valid values and round-trips through `to_json_dict`/`from_json_dict` with equality, including nested tuples, mappings, `UUID`, `datetime` and `date`.
 - JSON datetimes carry a timezone: a naive `datetime` is rejected with a message naming the field; a round-tripped value keeps the instant.
 - Enum values that are not members (for example `Outcome("win")`) raise, and the serialized form uses the member's string value, not its Python name.
 - Validation rejects: negative counts or seconds; `f2p_passed > f2p_total`; an empty `task_id`; an `image` without a digest; `AdmissionStatus.REJECTED` without a `rejection_code`; `valid_reward=False` on `Outcome.PASSED`.
 - `task_id` has the `{provider}:{owner}/{repo}:{pull_number}` shape and a malformed one is rejected.
 - Unknown keys in incoming JSON are rejected rather than dropped, so an older reader cannot silently mis-read a newer record.
 
-**Out of scope.** Behavior beyond validation and serialization. `SourceProvider` and `IssueTracker` dataclasses (T06, T08), `SecretRef` (T03), `Difficulty` fields beyond what COLLECTOR §6 stores.
-
-**Note for review.** COLLECTOR §8 maps an unlabelled task to tier `unlabelled`, but the SPEC §3.1 `Tier` enum has only `easy`, `medium` and `hard`. This plan adds `Tier.UNLABELLED` and reports it separately. Confirm or amend before T02 starts.
+**Out of scope.** Behavior beyond validation and serialization. `SourceProvider` and `IssueTracker` dataclasses (C1, E1), `SecretRef` (T03), `Difficulty` fields beyond what COLLECTOR §6 stores.
 
 #### T03 — Config schema and loader (M)
 
+**Status.** Done. PR #7, with F2 (#11) and F3 (#12) follow-ups on main.
+
 **Goal.** Load and validate the COLLECTOR §9 YAML into typed objects, with precise errors, a `config_hash`, and secrets that exist only in memory.
 
-**Files.** `src/assay/config/` (`schema.py`, `loader.py`, `secrets.py`, `duration.py`), `tests/unit/config/`.
+**Files.** `src/assay/config/` (`schema.py`, `loader.py`, `secrets.py`, `duration.py`, `edit.py`, `errors.py`, `redact.py`), `tests/test_config.py`.
 
 **Acceptance tests.**
 - The full COLLECTOR §9 example (both sources) loads; defaults are applied (`watermark_overlap` 7 days, `flake_runs` 3, `flake_policy: instance`, `review.reviewers: 1`, `retention.on_remove: keep`); durations such as `15m`, `7d`, `180d` and `2h` parse to timedeltas and an unparseable duration is an error.
@@ -134,371 +169,471 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 - `repr` and the exception message of a loaded config and of a resolved credential never contain a secret value, even when the environment variable's value is set to a distinctive string.
 - `add_source` appends an entry and rejects a duplicate `id`; `remove_source` deletes by `id` and preserves the formatting and comments of the rest of the file; both refuse to write a file that would not load.
 
-**Out of scope.** The `assay source add/remove` commands (T24), Postgres or object-store catalog URIs, schedule matching, `vault` secrets.
+**Out of scope.** The `assay source add/remove` commands (E10), Postgres or object-store catalog URIs, schedule matching, `vault` secrets. Loader checks that reject illegal `review.mode: auto` combinations land in C13.
 
 #### T04 — File-backed catalog store (M)
 
+**Status.** Done. Shipped as PR #8 (blobs) and PR #9 (SQLite), with F1 (#13) and F4 (#14) follow-ups on main. Errors live in `src/assay/catalog/errors.py` and are re-exported from `store`. Do not recreate `errors.py`.
+
 **Goal.** A `file://` catalog: a SQLite database for metadata and a directory tree of content-addressed blobs.
 
-**Files.** `src/assay/catalog/` (`store.py`, `blobs.py`, `migrations/`), `tests/unit/catalog/`.
+**Files.** `src/assay/catalog/` (`store.py`, `blobs.py`, `records.py`, `errors.py`, `migrations/0001_initial.sql`, `migrations/0002_watermark_stamp.sql`, `migrations/__init__.py`), `tests/test_catalog_blobs.py`, `tests/test_catalog_store.py`.
 
 **Acceptance tests.**
 - `put_blob` stores content under `sha256:<digest>` and returns the ref; `get_blob` returns the same bytes; the same content stored twice yields one file; two different contents yield two refs.
 - A blob whose bytes no longer hash to its ref is reported as corrupt instead of being returned.
 - `upsert_record` inserts a new `task_id` and updates an existing one; a second identical upsert changes nothing (`updated_at` is unchanged); records with the same `task_id` from two sources are one row (unique constraint).
-- Status transitions are guarded: `candidate → pending_review → admitted`, `pending_review → rejected`, `admitted → retired`, `admitted → orphaned` succeed; `rejected → admitted` and `retired → candidate` are rejected with the current and requested status named.
-- Watermarks are stored and read per `source_id`; a source with no watermark reads as `None`.
-- `task_ids_for_source` returns admitted, rejected and retired ids, so a caller can build the skip set.
-- `find_by_content_hash` returns the older record for a hash already stored, whichever source it came from.
-- Every write records `collector_version` and `config_hash` from the caller; a read returns them unchanged.
+- Status transitions that shipped: `candidate → pending_review`, `candidate → rejected`, `pending_review → admitted`, `pending_review → rejected`, `admitted → retired`, `admitted → orphaned`, `orphaned → admitted`. Other pairs are rejected with the current and requested status named. (`candidate → admitted` is added in C9 for auto-admit.)
+- Watermarks are stored and read per `source_id`; a source with no watermark reads as `None`. `set_status` and `set_watermark` take required keyword-only `Stamp` values (`collector_version`, `config_hash`). `get_watermark_stamp` returns the stamp last written with the watermark.
+- Opening a catalog raises `CatalogBusy`, `CatalogCorrupt`, `CatalogSchemaTooNew` or `CatalogSchemaGap` (a `CatalogError` subclass) as appropriate; a read-only directory fails with `catalog_unwritable`.
+- `task_ids_for_source` returns admitted, rejected and retired ids. (C9 adds `known_task_ids`, which includes every record status and decision rows.)
+- `find_by_content_hash` returns the older record for a hash already stored, whichever source it came from. Later tasks use this; they do not rebuild it. A content-hash duplicate is recorded as a decision in C10, not as a second record.
+- `acquire_lease` / `release_lease` are the run-lease API; C11 uses them rather than inventing another lease.
 - Two processes opening the same catalog: the run lease is granted to one; the second either waits and acquires it after the first releases or after its time-to-live expires, or returns `unavailable` without waiting.
-- Opening a read-only directory as a catalog fails with a distinct `catalog_unwritable` error.
 
-**Out of scope.** `postgres://` and object-store backends, tenant-scoped ACL filtering, purge of blobs (T24 handles removal policy at the catalog level).
+**Out of scope.** `postgres://` and object-store backends, tenant-scoped ACL filtering, purge of blobs (E10 handles removal policy at the catalog level). Blob `put()` repair, directory fsync and umask mode are F5.
 
-### Collector
+Follow-ups already on main: D1 (#10, task-id case in COLLECTOR §5.9), F2 (#11, overlong duration), F3 (#12, read-only config dir), F1 (#13, CRLF with no final newline), F4 (#14, `CatalogSchemaTooNew` / `CatalogSchemaGap`).
 
-#### T05 — Transport: retries, rate limits, secret handling (M)
+### Batch 2 leftovers
 
-**Goal.** One HTTP client used by every host and tracker adapter, with the retry, rate-limit and credential rules of COLLECTOR §3.
+#### F5 — Blob store repairs a corrupt blob, fsyncs the directory, and respects the umask (L)
 
-**Files.** `src/assay/transport/` (`http.py`, `ratelimit.py`, `gitauth.py`), `tests/unit/transport/`.
+**Goal.** `BlobStore.put` currently returns early when the path exists, so a corrupt blob can never be repaired. After `os.replace` the directory is not fsynced, so a rename can be lost in a crash. `mkstemp` leaves mode 0600. Fix: if the path exists, hash it; if it matches, return the ref without rewriting (mtime/inode unchanged); if it is corrupt, overwrite atomically with the new bytes. Fsync the file, then the shard directory, and the store root when the shard directory was just created. Set the blob file's mode to `0o666 & ~umask` (typically 0644). Private-repo isolation is the catalog directory's permissions.
 
-**Acceptance tests.** An injected fake HTTP backend returns a scripted sequence of responses; an injected clock and sleep make backoff instantaneous.
-- Network errors, `429` and `5xx` are retried up to `retry.max_attempts` with delays that are never above the exponential cap and never negative (full jitter); `4xx` other than `429` is not retried.
-- A response that keeps failing raises after exactly `max_attempts` attempts, and the error carries the method, host and path but not the `Authorization` header.
-- The limiter is keyed by (host, credential reference name): two sources on one host with one token share a budget; the same host with a different token name has its own.
-- When remaining quota drops below `rate_limit.reserve`, the client sleeps until `reset_at`; when that wait exceeds `max_wait` it raises `RateLimitAbandoned` without sleeping.
-- A `Retry-After` or unknown quota is treated as "unknown" and never as unlimited.
-- The git credential helper (`assay git-credential`, used through `git -c credential.helper=…`) answers git's credential protocol on stdin with the value of the named environment variable; a missing variable produces no password and exits non-zero.
+**Files.** `src/assay/catalog/blobs.py`, `tests/test_catalog_blobs.py`.
+
+**Acceptance tests.**
+- Overwrite a blob's file with other bytes, `put(same data)`, then `get(ref)` returns the original bytes.
+- An existing *good* blob is not rewritten (mtime and inode unchanged).
+- A spy on `os.fsync` sees the shard directory's fd fsynced after the rename, and the root's fd too when the shard directory was just created (checked with `stat.S_ISDIR(os.fstat(fd).st_mode)`).
+- With umask 0o022, a newly written blob file is mode 0o644. A repaired blob ends at the same mode. The test sets and restores the umask.
+
+**Deps.** none. **Base.** main. **May run in parallel with D2.**
+
+**Out of scope.** Blob GC and purge, checking every existing blob on open, changing the catalog directory's mode. No docs.
+
+#### D2 — Docs: re-plan batch 2 in PLAN.md and amend COLLECTOR (M)
+
+**Goal.** Make the specs match main and the locked decisions before any collector code. Docs only.
+
+**Files.** `docs/PLAN.md`, `docs/COLLECTOR.md`.
+
+**Deps.** none. **Base.** main. Every C-task stacks on it. May run in parallel with F5.
+
+**Out of scope.** Code, and rewriting D1's Identity sentence in COLLECTOR §5.9 (already merged). No collector code starts before this PR merges.
+
+### Collector, first useful slice
+
+Later collector tasks consume T04 APIs; they do not rebuild them. C11 uses `acquire_lease` / `release_lease`. C9 adds `known_task_ids` beside `task_ids_for_source`. C10 uses `find_by_content_hash` and writes a decision for a duplicate, not a second record. Records and decisions stamp `collector_version` as `assay.__version__`.
+
+#### C1 — Source-provider types, ABC and in-memory fake (M)
+
+**Goal.** `src/assay/sources/base.py` with `Commit`, `PatchFile`, `PullRequest` (including `base_sha`, `head_sha`, `merge_commit_sha: str | None`), `MergeBase` and `SourceProvider`. `src/assay/testing/fake_source.py` is a builder-seeded fake with a call log. `list_merged_pulls(self, since: datetime | None)`.
+
+**Files.** `src/assay/sources/base.py`, `src/assay/testing/fake_source.py`, `tests/test_sources.py`.
+
+**Acceptance tests.**
+- `PullRequest(is_merged=True, merged_at=None)`, `is_merged=False` with a `merged_at`, and a naive datetime are each rejected with the field named.
+- `PatchFile` rejects a `status` outside added|modified|removed|renamed, and `is_binary=True` with a non-None `diff`.
+- Instantiating a subclass that lacks `list_merged_pulls` raises `TypeError` (at instantiation).
+- The fake's `list_merged_pulls(since)` yields only merged pulls with `merged_at ≥ since`, ascending by (`merged_at`, `number`). `since=None` yields everything merged.
+- Laziness: with a page size of 2 and 5 pulls, taking `next()` once logs one page fetch.
+
+**Deps.** D2. **Base.** D2.
+
+**Out of scope.** `rate_limit()` / `RateLimitStatus`, `clone_url` credentials, any real host.
+
+#### C2 — HTTP transport: retries, rate-limit wait, no secret in errors (M)
+
+**Goal.** `src/assay/transport/http.py`. A `Backend` protocol (request → status, headers, body), with clock, sleep and RNG injected. Exponential backoff with full jitter; base and cap are module constants (1 s and 60 s). A limiter keyed by (host, credential reference name).
+
+**Files.** `src/assay/transport/http.py`, `tests/test_transport.py`.
+
+**Acceptance tests.** Scripted fake backend.
+- Network errors, 429 and 5xx are retried up to `retry.max_attempts`. With a fixed RNG, the recorded sleeps are exactly `rng × min(cap, base·2^n)`, never negative and never above the cap.
+- A 404 or 401 is not retried: one call.
+- After exactly `max_attempts` failures the client raises an error whose `str` and `repr` contain method, host and path but not the bearer token (a distinctive value).
+- `X-RateLimit-Remaining` below `rate_limit.reserve` → the client sleeps until `X-RateLimit-Reset`. A wait longer than `max_wait` raises `RateLimitAbandoned` without sleeping.
+- Two clients that share (host, token name) share one budget. A different token name gets its own budget.
+- Missing quota headers are treated as unknown: no sleep and no "unlimited" assumption (the next 429 is still retried).
+- Link-header pagination: `paginate()` follows `rel="next"` lazily.
+
+**Deps.** C1 (stacking only; no code dependency). **Base.** C1.
+
+**Out of scope.** The git credential helper (E3), GitHub App auth, and a real HTTP library beyond `urllib`.
+
+#### C3 — GitHub adapter: listing, pull and files (M)
+
+**Goal.** `src/assay/sources/github.py`, covering `list_merged_pulls`, `get_pull` and `get_diff` through C2. Listing follows COLLECTOR §3: `state=closed&sort=updated&direction=desc`, stop once a page's last `updated_at` is before `since`, keep merged pulls with `merged_at ≥ since`, yield ascending by (`merged_at`, `number`).
+
+**Files.** `src/assay/sources/github.py`, `tests/test_sources_github.py`, `tests/fixtures/github/` (recorded JSON responses).
+
+**Acceptance tests.**
+- Listing over 3 pages (`sort=updated` desc) stops requesting once a page's last `updated_at` < `since`. The call log shows no 4th page.
+- Closed-but-unmerged pulls (`merged_at: null`) are not yielded. The output is ascending by (`merged_at`, `number`), including two pulls merged in the same second.
+- `get_diff` maps `files` to `PatchFile`: the four statuses, `previous_filename` for renames, and a missing `patch` → `is_binary=True, diff=None`.
+- A missing required field (`merged_at` key absent) raises an error naming the endpoint and the pull number.
+- `host` defaults to `api.github.com`. `host: github.example.com` uses `https://github.example.com/api/v3`.
+
+**Deps.** C1, C2. **Base.** C2.
+
+**Out of scope.** GraphQL, review comments, files beyond the API's 3000-file cap (record the cap as a rejection in C11 if it's hit).
+
+#### C4 — GitHub adapter: commits, merge base, file, clone URL (M)
+
+**Goal.** `get_commits`, `resolve_merge_base`, `get_file` and `clone_url` on the C3 adapter.
+
+**Files.** `src/assay/sources/github.py`, `tests/test_sources_github.py`, `tests/fixtures/github/`.
+
+**Acceptance tests.**
+- `get_commits` returns the commits in order, with parents and aware `author_at`.
+- `resolve_merge_base`: a squash merge (merge commit with one parent) → `base_commit` = the merge commit's first parent, `kind=squash`. A merge commit (two parents) → first parent, `kind=merge`. Anything else → `kind=unknown`. `base_sha_reported` is `base.sha`, and `landed` lists the commits.
+- `get_file(path, ref)` returns the raw bytes (base64-decoded from the contents API).
+- `clone_url()` is `https://github.com/o/r.git` with no userinfo, whether or not the source has auth.
+
+**Deps.** C3. **Base.** C3.
+
+**Out of scope.** Rebase-merge detection beyond `unknown`, LFS.
+
+#### C5 — Metadata gate, listing window and skip set (M)
+
+**Goal.** `src/assay/collect/gate.py` and `window.py`. Six criteria with the codes `not_merged`, `merge_target`, `no_linked_ticket`, `no_test_change`, `path_filtered`, `before_cutoff`. The window starts at `last_merged_at − watermark_overlap`, or at `cutoff_date` 00:00 UTC on a first run. The skip set is any known `task_id` (a record of any status; after C9, also a decision row — until C9 the tests use records of every status, including `pending_review` and `candidate`). `merged_at ≥ cutoff_date` 00:00 UTC.
+
+**Files.** `src/assay/collect/gate.py`, `src/assay/collect/window.py`, `tests/test_collect_gate.py`.
+
+**Acceptance tests.** Fake source + real `FileCatalog` in tmp.
+- Each criterion rejects on its own with its code: `not_merged`, `merge_target` (and a `merge_targets` branch passes), `no_linked_ticket` (tracker `none` passes), `no_test_change`, `path_filtered` (include and exclude), `before_cutoff` (23:59:59 UTC the day before is rejected; 00:00:00 UTC on the cutoff date is kept).
+- Default `test_paths`: a path matches when any segment is exactly `test`, `tests`, `testing` or `e2e`, or the final component matches `test_*` or `*_test.*`. Matches `tests/a.py`, `pkg/test_x.py`, `e2e/x.js`, `testing/y.py` and `x_test.go`; does not match `contest/a.py` or `latest.py`.
+- Criteria that need no diff are checked first: a `before_cutoff` or `merge_target` reject makes no `get_diff` call (fake call log).
+- The window `since` equals `watermark.last_merged_at − 7d`, and a first run uses the cutoff at 00:00 UTC.
+- Pulls whose `task_id` the catalog already holds — including `pending_review` and `candidate`, not only settled statuses — are skipped before any fetch.
+- Each outcome is returned as `(pull_number, code)`.
+
+**Deps.** C1. **Base.** C4 (linear stack).
+
+**Out of scope.** Ticket linking (E1), the journal (E4), writing decision rows (C9/C11).
+
+#### C6 — Diff split into a gold patch and a test patch (L)
+
+**Goal.** `src/assay/collect/diffsplit.py`: a pure function from `list[PatchFile]` + `test_paths` to (test patch, gold patch) unified diffs, or a rejection code. Uses the same default matcher as C5 (including the default when `test_paths` is empty).
+
+**Files.** `src/assay/collect/diffsplit.py`, `tests/test_diffsplit.py`.
+
+**Acceptance tests.**
+- Test-path files go to the test patch and the others to gold, using the C5 default matcher (`pkg/test_x.py` is a test file; `contest/a.py` is gold). Each output starts with `diff --git` and keeps file order.
+- No gold file → `empty_gold_patch`. No test file → `empty_test_patch`.
+- A binary file in the test patch → `binary_test_patch`. A binary in gold → `binary_gold_patch` (MVP rejection in this slice; the head fetch is E5).
+- Renames and deletions produce headers that `git apply --check` accepts (checked in C7's tests).
+
+**Deps.** D2. **Base.** C5 (linear) or D2 (parallel line).
+
+**Out of scope.** The `split_ambiguous` heuristic (deferred), the binary gold fetch (E5).
+
+#### C7 — Git operations on real temporary repositories (M)
+
+**Goal.** `src/assay/git.py`: `clone(url, dest)`, `checkout(repo, sha)`, `apply_check`/`apply(repo, patch)` and `export_tree(repo, dest)` (no `.git`). `tests/conftest.py` gets a `git_repo` fixture with isolated config (`GIT_CONFIG_GLOBAL=/dev/null`, a fixed author and date).
+
+**Files.** `src/assay/git.py`, `tests/test_git.py`, `tests/conftest.py`.
+
+**Acceptance tests.**
+- `checkout` at the base commit leaves files as of that commit, and a later file is absent.
+- `apply_check` returns `True` for a patch that applies, and `False` plus git's message for one that doesn't. `apply` changes the tree.
+- `export_tree` output has no `.git` and matches `git ls-tree` at the base.
+- The argv of every git call is captured; none contains a URL with userinfo.
+
+**Deps.** D2. **Base.** C6.
+
+**Out of scope.** Shallow-history snapshots (E6), credential injection (E3).
+
+#### C8 — `pytest_json` parser, A/B/C validation and flake repeats (M)
+
+**Goal.** `src/assay/parsers/pytest_json.py` and `src/assay/collect/validation.py`. A `TestRunner` protocol `(image_digest, tree, test_cmd, timeout) -> (exit_code, log)` with a scripted fake. Runs A once, then B and C `flake_runs` times each, with policy `instance`. G1, G2 and G3 come out as booleans. Rejection codes follow COLLECTOR §5.5. Test-id comparison is case-fold plus trim only: `Tests/Test_X.py::test_y` and `tests/test_x.py::test_y` compare equal. A class segment is not dropped; `Tests/Test_X.py::Test_Y::test_y` is not the same test as `tests/test_x.py::test_y`.
+
+**Files.** `src/assay/parsers/pytest_json.py`, `src/assay/collect/validation.py`, `src/assay/testing/fake_testrunner.py`, `tests/test_parsers.py`, `tests/test_validation.py`, `tests/fixtures/logs/`.
+
+**Acceptance tests.**
+- The parser maps a recorded `--json-report` (passed, failed, skipped, error) to PASSED, FAILED, SKIPPED or NONE. Ids are case-folded and trimmed: `Tests/Test_X.py::test_y` equals `tests/test_x.py::test_y`. An empty report or a non-JSON log → `UnparseableLog`. A `PASSED x::y` line printed outside the JSON gives no status.
+- With A all-pass, B failing two and C all-pass → F2P is exactly those two and P2P the rest. All four lists are returned.
+- `flake_runs: 3` → exactly 7 runner calls, in the order A, B×3, C×3. With `5` → 11.
+- Rejections: no FAILED→PASSED → `no_fail_to_pass`; PASSED→FAILED → `regression`; PASSED→NONE → `abnormal_transition`; different test-id sets in B and C → `unstable_test_ids`; one F2P test varying across repeats → `flaky` naming the test; a runner timeout → `timeout`, and no further calls are made; runner exit 125 or an install failure → `env_install`; an unparseable log → `unparseable_log`. A pre-fix collection or import error that means the tests reference symbols first introduced in the gold patch is `tests_reference_new_symbols` (the only name for that rejection; there is no `pre_fix_collection_error`).
+- A FAIL→FAIL test that varies does not reject.
+
+**Deps.** D2. **Base.** C7 (linear) or D2 (parallel line).
+
+**Out of scope.** `flake_policy: test` (E7), the static new-symbol check, the auto-generated-name heuristic, `parallel_tests` flagging, `mocha_json` (deferred).
+
+#### C9 — Catalog: decisions table, catalog meta, upsert fix, `candidate→admitted` (M)
+
+**Goal.** Migration `0003`: a `decisions` table and `catalog_meta` (`canary_id`). `record_decision` / `get_decision`. `known_task_ids(source_id)` returns record ids of every status plus decision ids for that source. Upsert equality ignores `collected_at`/`updated_at` and keeps the stored `collected_at`. `_TRANSITIONS` gains `candidate→admitted`. Do not invent a new errors module; add nothing to `catalog/errors.py` unless a new error is required.
+
+**Files.** `src/assay/catalog/migrations/0003_decisions.sql`, `src/assay/catalog/store.py`, `tests/test_catalog_store.py`.
+
+**Acceptance tests.**
+- `record_decision(task_id, outcome="rejected", code="empty_gold_patch", stage="split", …)` round-trips. A second decision for the same id replaces it. A decision for an id that also has a record is refused.
+- `known_task_ids` returns record ids of every status (including `pending_review` and `candidate`) plus decision ids for that source only, and not another source's ids.
+- `canary_id` is created on first open, is stable across reopen, and differs between two catalogs. It is a GUID.
+- Re-upserting a record that differs only in `collected_at` returns the stored row with `updated_at` unchanged.
+- Opening a version-2 catalog migrates to 3 and keeps its records and watermarks.
+- `candidate→admitted` is allowed. Every other pair from the old table is still refused (parametrized over the full status matrix, including `candidate→pending_review` and `candidate→rejected`).
+
+**Deps.** D2. **Base.** C8 (linear) or D2 (parallel line).
+
+**Out of scope.** Review store, journal tables, `source_status` updates, loader checks for auto mode (C13).
+
+#### C10 — Record assembly: statement, content hash, size, structural check, admission (M)
+
+**Goal.** `src/assay/collect/record.py`. Statement from the PR title and body with HTML comments stripped (COLLECTOR §7 row 1), `statement_source: pull_request`, and the catalog's `canary_id` appended once. `content_hash` over (`base_commit`, test, gold) with length-prefixed fields. Size from the locked thresholds below. Structural check. Status from review config: `required: true` → `pending_review`; `required: false` + `mode: auto` → `admitted` via `candidate→admitted`. Blobs written and the record upserted. An existing `content_hash` from another task id → a decision `duplicate` with `duplicate_of` = the older id, and no record. `collector_version` is `assay.__version__`.
+
+Locked size thresholds (highest bucket any signal reaches):
+
+| Signal | xs | s | m | l | xl |
+|---|---|---|---|---|---|
+| Gold-patch lines added + removed | ≤15 | ≤50 | ≤200 | ≤500 | else |
+| Files touched | ≤2 | ≤5 | ≤15 | ≤30 | else |
+| F2P count | =1 | ≤3 | ≤8 | ≤20 | else |
+
+**Files.** `src/assay/collect/record.py`, `tests/test_collect_record.py`.
+
+**Acceptance tests.**
+- A passing candidate → a record whose blob refs resolve to the stored statement, test and gold patches, with F2P/P2P equal to the validation result.
+- The statement contains no `<!-- … -->` text and ends with the canary line exactly once, using the catalog's `canary_id`.
+- `content_hash` changes when any of the three inputs change, is equal in a fresh subprocess, and ("ab","c") ≠ ("a","bc").
+- Size boundaries are tested on both sides of each locked threshold (lines, files, F2P count); the recorded size is the highest bucket any signal reaches.
+- Structural reject: a patch not starting with `diff --git` → decision `structural_patch`, no record.
+- An existing `content_hash` from another task id → a decision `duplicate` with `duplicate_of` = the older id, and no record.
+- Provenance: `collector_version == assay.__version__`, `config_hash == config_hash(effective_source_config(...))`, and visibility, tenant and data_classification copied from the source.
+- A `ReviewConfig(required=True)` (the default) → `pending_review`. A `ReviewConfig(required=False, mode="auto")` → `admitted`. These tests build the dataclasses directly; YAML-level rejection of illegal auto combinations is C13.
+- Re-assembling with unchanged inputs leaves `updated_at` unchanged (and keeps the original `collected_at`).
+
+**Deps.** C6, C8, C9. **Base.** C9 (after C6–C8 are merged into that line).
+
+**Out of scope.** Tracker statements and hints (E1), §7 rows 3–9 (deferred), `verification_tier` (E8), adding `allow_pull_statement` or size knobs to the schema.
+
+#### C11 — `collect_source` pipeline (library) with lease and watermark (M)
+
+**Goal.** `src/assay/collect/pipeline.py`. For one source: acquire lease → window → list → skip (`known_task_ids`) → gate → diff → split → clone/checkout → validate (injected runner) → assemble a record or `record_decision` → advance the watermark. The lease TTL is 10 minutes, renewed before each candidate. Bounded by `max_pulls_per_run`. Listing is ascending. The watermark advances to the last pull before the first unsettled one (no record and no decision) and never moves backwards. C11 uses `acquire_lease` / `release_lease`; it does not invent another lease.
+
+**Files.** `src/assay/collect/pipeline.py`, `tests/test_collect_pipeline.py`.
+
+**Acceptance tests.** Fake source, fake runner, real git fixture repo, tmp catalog.
+- One source with 3 pulls (1 good, 1 `no_test_change`, 1 `no_fail_to_pass`) → 1 record and 2 decisions, and the watermark ends at the newest pull.
+- A second run with no new merges makes no `get_diff` calls and changes no rows. A `pending_review` record and a decision row from the first run are both skipped.
+- A pull merged after the first run is the only one processed by the second.
+- `max_pulls_per_run: 2` with 3 eligible pulls → the watermark stops at the 2nd, and the next run processes the 3rd.
+- A runner raising mid-candidate (simulated crash) → no record and no decision for that pull, the watermark stays before it, and the next run re-processes it.
+- A run longer than the TTL (fake clock) still holds the lease because it is renewed, so a second catalog's `acquire_lease` gets `unavailable`. After release it gets `acquired`. If renewal is skipped, the second catalog can take the lease after expiry.
+- Watermark monotonicity: the pipeline never writes an older watermark.
+
+**Deps.** C4, C5, C7, C10. **Base.** C10.
+
+**Out of scope.** Concurrency across sources, the journal and `resume` (E4), the CLI (C13).
+
+#### C12 — Docker `TestRunner` for a prebuilt image (M)
+
+**Goal.** `src/assay/docker.py`, a thin wrapper with an injectable process runner. `DockerTestRunner` runs `docker run --rm --network none -v <tree>:/work -w /work <image@digest> <test_cmd>` with a timeout. It resolves `environment.image` to `sha256:` via `docker image inspect`.
+
+**Files.** `src/assay/docker.py`, `src/assay/testing/fake_docker.py`, `tests/test_docker.py`, `tests/integration/test_environment_docker.py` (opt-in).
+
+**Acceptance tests.**
+- On the fake process runner: the argv has `--network none` and the digest reference (never a tag), and the child env has no `ASSAY_*` or token variables (distinctive secret).
+- A timeout kills the container and returns the `timeout` outcome.
+- `inspect` output → `EnvironmentRef.image_digest`. A tag-only `image` is rejected before any run.
+- `@integration`: pinned `python:3.11-slim@sha256:…` runs `python -c 'print(1)'`, and the recorded digest equals `docker inspect`.
+
+**Deps.** C8 (protocol). **Base.** C11.
+
+**Out of scope.** Dockerfile builds and lint (E2), resources and limits beyond a timeout, the lockfile cheap path (deferred).
+
+#### C13 — `assay collect` CLI, exit codes, and auto-mode config validation (M)
+
+**Goal.** The `collect` subcommand on `src/assay/cli.py` (still a single module). Exception-to-exit mapping: 0 success, 1 usage or config, 2 per-source errors, 3 `RateLimitAbandoned`, 4 catalog unavailable / unwritable / `CatalogSchemaTooNew` / `CatalogSchemaGap`. The loader rejects `review.mode: auto` unless every source is `visibility: public`, and rejects `review.required: true` (or omitted) together with `mode: auto`. C13 also tightens the T01 help test so `assay --help` lists `collect`.
+
+**Files.** `src/assay/cli.py`, `src/assay/config/schema.py`, `src/assay/config/loader.py`, `tests/test_cli.py`, `tests/test_config.py`, `tests/test_collect_cli.py`.
+
+**Acceptance tests.** CLI through the console entry point, with fakes injected via the registry; loader tests in `tests/test_config.py`.
+- Two sources → both processed, exit 0. `--source a` leaves b's watermark untouched.
+- A config error (unknown provider, an inline token) → exit 1 and nothing written. An unknown flag, and `assay` with no arguments, → exit 1 and a usage message.
+- Loader: `mode: auto` with a private or held_out source → `ConfigError`. `required: true` (or omitted) + `mode: auto` → `ConfigError`, even if every source is public. `required: false`, `mode: auto`, all sources public → loads, and collect admits. `mode: human` (default) with a private source still loads.
+- One source's provider raising an auth error → exit 2, and the other source is still processed.
+- `RateLimitAbandoned` → exit 3. An unwritable catalog, `CatalogSchemaTooNew`, or `CatalogSchemaGap` → exit 4. The exit-4 tests may build those exceptions directly; they must be `isinstance(..., CatalogError)` with the F4 `.code` values (`catalog_schema_too_new`, `catalog_schema_gap`).
+- `--dry-run` prints per source whether the credential reference resolves (yes or no) and writes nothing.
+- The lease is held by another run: `--no-wait` → exit 0 immediately.
+- Stdout and stderr never contain a distinctive secret set in the env.
+- `assay --help` lists `collect`.
+
+**Deps.** C11, C12. F4 is already on main. **Base.** C12.
+
+**Out of scope.** `status` and `resume` (E4), `catalog`/`source`/`review` commands (E9, E10, E8), F5 (independent).
+
+### Collector, after the slice
+
+These complete the collector MVP in COLLECTOR §14. They start after C13 unless a narrower dep is listed.
+
+#### E1 — Tracker interface, `github_issues`, linking, `allow_pull_statement` (M)
+
+**Goal.** The `IssueTracker` ABC and dataclasses of COLLECTOR §4, the `none` and `github_issues` trackers, and the three-step linking rule. Adds `issue_tracker.allow_pull_statement` (default `false`) to the config schema.
+
+**Files.** `src/assay/trackers/base.py`, `src/assay/trackers/linking.py`, `src/assay/trackers/none.py`, `src/assay/trackers/github_issues.py`, `src/assay/testing/fake_tracker.py`, `src/assay/config/schema.py`, `tests/test_trackers.py`, `tests/test_config.py`.
+
+**Acceptance tests.**
+- Closing-reference events win over a regex match in the title; `link_sources` records only the step that produced the key. A keyword reference inside an HTML comment is not found.
+- Several keys with no `project_keys` yield `link_ambiguous`. A 404 yields `None`, not an exception.
+- Hints are ticket comments whose `created_at` is before `first_commit_at`; a comment 1 second later is excluded.
+- `none` returns an empty ticket list and `statement_source: pull_request`. With `allow_pull_statement: true` a pull that has no ticket is kept and uses the PR text; the default `false` still yields `no_linked_ticket` when a tracker other than `none` is configured.
+
+**Deps.** C13. **Base.** C13.
+
+**Out of scope.** Jira (E11). Multi-ticket records unless the singular `TrackerInfo.ticket_id` question (G17) is decided first.
+
+#### E2 — Dockerfile environment and static lint (M)
+
+**Goal.** Build or reuse one image per source from the configured Dockerfile, pin it by digest, and lint the recipe (COLLECTOR §5.4). Uses the C12 docker wrapper.
+
+**Files.** `src/assay/collect/environment.py`, `src/assay/docker.py`, `src/assay/testing/fake_docker.py`, `tests/test_environment.py`, `tests/integration/test_environment_docker.py` (opt-in).
+
+**Acceptance tests.** The fake docker records commands and returns scripted output.
+- A Dockerfile source builds an image tagged from the source id; the returned `EnvironmentRef` carries the digest reported by the inspect call, never a mutable tag. An unchanged Dockerfile reuses the recorded digest without a build.
+- Lint refuses to build when the Dockerfile copies a test path (`COPY tests`), the base image is not pinned by digest, or a Python requirement is unpinned.
+- A build failure raises `env_install` carrying the tail of the build log and no secret value.
+
+**Deps.** C12. **Base.** E1 or C13.
+
+**Out of scope.** The lockfile cheap path (deferred), `assay env suggest`, package mirrors, image-cache eviction, repo-level shared images.
+
+#### E3 — Private sources: git credential helper, token auth to API (M)
+
+**Goal.** The git credential helper (`assay git-credential`, used through `git -c credential.helper=…`) and token auth to the API, so a private source can be cloned and listed. The helper answers git's credential protocol on stdin from the named environment variable.
+
+**Files.** `src/assay/transport/gitauth.py`, `src/assay/cli.py`, `tests/test_gitauth.py`.
+
+**Acceptance tests.**
+- The helper answers the git protocol from the named env var. A missing variable produces no password and exits non-zero.
 - The argument vector handed to any `git` subprocess never contains a credential value (asserted on a captured argv with a distinctive secret).
-- An exception raised inside the client while the secret is in scope has a string form that does not contain the secret value.
+- Token auth to the API uses the resolved credential; a distinctive secret never appears in an error `str` or `repr`.
 
-**Out of scope.** GitHub App token exchange (deferred; `method: app` is rejected by T03 until then), GH Archive discovery.
+**Deps.** C13. **Base.** E2.
 
-#### T06 — Source-provider interface and fakes (M)
+**Out of scope.** GitHub App authentication (`auth.method: app`).
 
-**Goal.** The `SourceProvider` ABC and dataclasses of COLLECTOR §3, plus an in-memory fake used by every later collector test.
+#### E4 — Run journal, `assay collect status` / `resume` (M)
 
-**Files.** `src/assay/sources/base.py`, `src/assay/testing/fake_source.py`, `tests/unit/sources/`.
+**Goal.** A journal per run, with no secret values written to it. `assay collect resume` re-enters at the first unfinished candidate without re-listing finished pages. `assay collect status --json` reports funnel counts.
 
-**Acceptance tests.**
-- `SourceProvider` cannot be instantiated; a subclass missing `list_merged_pulls` fails at class creation.
-- The fake is seeded with pulls, diffs, commits and files through a builder, and `list_merged_pulls` yields lazily: pulls after the first page are not read until the iterator advances.
-- `Watermark` comparison: `since` means strictly after `last_merged_at`, and a pull with the same `merged_at` and a lower or equal `last_pull_number` is excluded while a higher one is included.
-- `PullRequest.is_merged` and `merged_at` agree: constructing a pull with `is_merged=True` and `merged_at=None` is a validation error.
-
-**Out of scope.** Any real host (T07, deferred adapters).
-
-#### T07 — GitHub source-provider adapter (M)
-
-**Goal.** The `github` provider for GitHub.com and Enterprise, speaking only through the injected transport.
-
-**Files.** `src/assay/sources/github.py`, `tests/unit/sources/test_github.py`, `tests/fixtures/github/` (recorded JSON responses).
-
-**Acceptance tests.** A fake transport serves recorded responses.
-- `list_merged_pulls` follows pagination links to the end, requests merges ordered by merge time, and passes `since` to the API.
-- A pull whose state is `closed` with no `merged_at` yields `is_merged=False` and is dropped from the merged listing (C5.1, [SW-14]).
-- `get_diff` maps the API's file list to `PatchFile`: status `added | modified | removed | renamed`, `diff=None` for binary files, before and after blob ids.
-- `get_commits` returns commits with parents and author timestamps in order.
-- `resolve_merge_base` returns the first parent of the earliest landed commit for a squash merge, the first parent of the merge commit for a merge commit, and `kind: unknown` when neither pattern matches; `base_sha_reported` is the PR's base SHA.
-- `clone_url` is an HTTPS URL without userinfo or token for a public source; for an authenticated source it is identical (credentials are injected only at fetch time).
-- `host` defaults to `github.com`; a custom `host` uses it as the API base.
-- A response missing a required field raises an error naming the endpoint and the pull number.
-
-**Out of scope.** GraphQL, GitHub App auth, PR review comments (never used, S2.1).
-
-#### T08 — Issue-tracker interface and pull-to-ticket linking (M)
-
-**Goal.** The `IssueTracker` ABC and dataclasses of COLLECTOR §4, and the three-step linking rule that is tracker-independent.
-
-**Files.** `src/assay/trackers/base.py`, `src/assay/trackers/linking.py`, `src/assay/testing/fake_tracker.py`, `tests/unit/trackers/`.
+**Files.** `src/assay/collect/journal.py`, `src/assay/cli.py`, `tests/test_collect_journal.py`, `tests/test_collect_cli.py`.
 
 **Acceptance tests.**
-- Linking tries the steps in order: a tracker-side dev-panel link wins over a regex match in the title, and `link_sources` records only the step that produced the key.
-- Configured `pull_links` and `link_patterns` are applied to the title, the description, the branch name and the commit messages, after HTML comments are stripped; a keyword reference inside an HTML comment is not found.
-- One matching key yields one `LinkedTicket`; several keys all inside `project_keys` yield all of them; several keys with no `project_keys` return the ambiguity result that sends the candidate to review (`link_ambiguous`).
-- A matched key outside `project_keys` yields the `ticket_outside_project` result.
-- No key at all yields the `no_linked_ticket` result; with tracker `none` the same pull yields the pull-statement result.
-- A known key whose ticket is unreadable yields `LinkedTicket(ticket=None)` and the caller falls back to the PR text.
+- The journal for a run records stage progress and contains no secret values (a distinctive env value is absent from the file).
+- `resume` re-enters at the first unfinished candidate and does not re-list finished pages (fake source call log).
+- `status --json` reports funnel counts per source and stage.
 
-**Out of scope.** Any real tracker (T09, T10), Linear, GitLab issues.
+**Deps.** C13. **Base.** E3.
 
-#### T09 — Trackers: `none` and `github_issues` (M)
+**Out of scope.** `--recheck`.
 
-**Goal.** The two simplest trackers: no tracker at all, and GitHub Issues with closing references.
+#### E5 — Binary gold file fetched at `head_sha` (L)
 
-**Files.** `src/assay/trackers/none.py`, `src/assay/trackers/github_issues.py`, `tests/unit/trackers/`.
+**Goal.** A binary path in the gold patch is fetched as a blob at the PR's `head_sha` and stored beside the diff, instead of being rejected as `binary_gold_patch`. A binary in the test patch is still rejected as `binary_test_patch`.
 
-**Acceptance tests.**
-- `none` returns an empty ticket list for every pull and reports `statement_source: pull_request`.
-- `github_issues.get_ticket` maps the REST issue to `Ticket` (`key` is the issue number as a string, `project` is the repository full name).
-- `find_tickets_linked_from_pull` uses the timeline's closing-reference events first and records `closing_reference`; without them it falls back to the configured patterns.
-- `get_comments` returns comments in creation order with attachment names; HTML comments are removed from bodies.
-- With `use_source_auth: true` the adapter is built with the host source's credential reference name and sends no separate `issue_tracker.auth`; with it absent, the tracker's own `auth` is used.
-- An issue that returns `404` yields `None`, not an exception.
-
-**Out of scope.** Reactions, sub-issues, projects.
-
-#### T10 — Tracker: `jira` (Cloud) (M)
-
-**Goal.** Jira Cloud tickets with development-panel links and comment cutoffs.
-
-**Files.** `src/assay/trackers/jira.py`, `tests/unit/trackers/test_jira.py`, `tests/fixtures/jira/`.
+**Files.** `src/assay/collect/diffsplit.py`, `src/assay/collect/record.py`, `tests/test_diffsplit.py`, `tests/test_collect_record.py`.
 
 **Acceptance tests.**
-- `get_ticket` maps the REST v3 issue: key, summary, description (ADF converted to plain text), status name, created time, project key; `dev_links` come from the development panel's pull and commit entries.
-- `get_comments` returns comments with author display name, created and updated times, body as text and attachment names.
-- `find_tickets_linked_from_pull` reports `dev_panel` when the pull's URL or number appears in a ticket's dev links, with the lookup cached so a second call for the same pull makes no request.
+- A binary gold file is stored as a blob beside the diff and the candidate is not rejected as `binary_gold_patch`.
+- A binary in the test patch is still rejected as `binary_test_patch`.
+
+**Deps.** C10. **Base.** E4.
+
+**Out of scope.** LFS.
+
+#### E6 — Shallow-history snapshot (L)
+
+**Goal.** When a harness needs git, the collector builds a shallow history that stops at `base_commit`, with remotes removed (COLLECTOR §5.2).
+
+**Files.** `src/assay/git.py`, `tests/test_git.py`.
+
+**Acceptance tests.**
+- An export with history has no commit after `base_commit` and no remotes.
+
+**Deps.** C7. **Base.** E5.
+
+**Out of scope.** None beyond the slice already deferred.
+
+#### E7 — `flake_policy: test` (L)
+
+**Goal.** Under `flake_policy: test`, varying tests are pruned from F2P and P2P, the record is marked `flake_pruned: true` and must go to review; an empty F2P list after pruning rejects as `flaky`.
+
+**Files.** `src/assay/collect/validation.py`, `src/assay/catalog/records.py`, `tests/test_validation.py`.
+
+**Acceptance tests.**
+- Varying tests are pruned, `flake_pruned: true`, and the record is routed to review.
+- Empty F2P after pruning → `flaky`.
+
+**Deps.** C8, E8. **Base.** E6.
+
+**Out of scope.** None.
+
+#### E8 — Sign-off queue and `verification_tier` (M)
+
+**Goal.** The human sign-off queue of COLLECTOR §12. Approve needs a bucket and a brief when severity > 0; pruning F2P needs a reason; reject → `review_rejected`; only pending items accept a verdict. Adds `verification_tier` on the record.
+
+**Files.** `src/assay/review/queue.py`, `src/assay/cli.py`, `src/assay/catalog/records.py`, `tests/test_review.py`.
+
+**Acceptance tests.**
+- Approve of an item with severity > 0 needs a human bucket and a `requirements_brief`.
+- Pruning an F2P test needs a reason; the record stores the pruned list.
+- Reject moves the record to `rejected` with `rejection_code: review_rejected`.
+- Only pending items accept a verdict; a second verdict on an already decided item is refused.
+
+**Deps.** C13. **Base.** E7.
+
+**Out of scope.** Multi-reviewer ensembling.
+
+#### E9 — `assay catalog list/show/retire` (M)
+
+**Goal.** Catalog query and retirement commands. Filters by tenant, status and visibility. Retire keeps the blobs.
+
+**Files.** `src/assay/cli.py`, `tests/test_catalog_cli.py`.
+
+**Acceptance tests.**
+- `list` filters by tenant, status and visibility.
+- `show` prints the record, gates and blob-resolvable statement.
+- `retire TASK_ID --reason TEXT` marks the record retired and leaves its blobs in the store.
+
+**Deps.** C13. **Base.** E8.
+
+**Out of scope.** `--from` / `--to` (deferred), `assay catalog revalidate`.
+
+#### E10 — `assay source add/remove` with `keep` / `retire` (M)
+
+**Goal.** Thin CLI wrappers over the T03 config edits. `remove --policy retire` retires admitted records of that source; `purge` is refused. After removal, the next collect run does not contact the host.
+
+**Files.** `src/assay/cli.py`, `tests/test_source_cli.py`.
+
+**Acceptance tests.**
+- `remove --policy retire` retires admitted records and sets `source_status: removed`.
+- `purge` is refused.
+- The next run does not contact the host (fake provider call log).
+
+**Deps.** E9. **Base.** E9.
+
+**Out of scope.** `purge`.
+
+#### E11 — Jira Cloud tracker (M)
+
+**Goal.** Jira Cloud tickets with development-panel links, ADF-to-text conversion, and comment cutoffs (COLLECTOR §4).
+
+**Files.** `src/assay/trackers/jira.py`, `tests/test_jira.py`, `tests/fixtures/jira/`.
+
+**Acceptance tests.**
+- `get_ticket` maps the REST v3 issue: key, summary, description (ADF converted to plain text), status name, created time, project key; `dev_links` come from the development panel.
+- `find_tickets_linked_from_pull` reports `dev_panel` when the pull's URL or number appears in a ticket's dev links; a dev-panel link wins over a regex match.
 - Authentication uses basic auth with the username and token from the two named environment variables; neither appears in the error message of a failed `401`.
 - An inaccessible issue (`403`/`404`) yields `None`.
 
-**Out of scope.** Jira Data Center / Server (v2), JQL search, Agile boards.
+**Deps.** E1. **Base.** E10.
 
-#### T11 — Candidate miner: metadata gate (M)
+**Out of scope.** Jira Data Center / Server, JQL search, Agile boards.
 
-**Goal.** Apply the six cheap criteria of COLLECTOR §5.1 before any build or test compute is spent, recording the reason for each skip.
-
-**Files.** `src/assay/collect/gate.py`, `tests/unit/collect/test_gate.py`.
-
-**Acceptance tests.** Driven by the fake source and tracker.
-- Each criterion rejects on its own with its own reason: not merged; merged into a branch outside `default_branch` and `merge_targets`; no linked ticket (unless tracker `none` or `allow_pull_statement`); no changed path under `test_paths`; a changed path outside `paths.include` or under `paths.exclude`; `merged_at` before `cutoff_date`.
-- A pull to a branch listed in `merge_targets` passes the merge-target rule.
-- Default `test_paths` hints match `tests/`, `test_foo.py`, `e2e/` and `testing/` but not `contest/` or `latest.py`.
-- A pull that passes all six is returned as a candidate with the merge base resolved; a pull that fails any is skipped and its diff is never fetched for path criteria that could be decided earlier (asserted on the fake's call log).
-- Each skip is recorded as `(pull_number, reason)` for the journal.
-
-**Out of scope.** Watermarks and the skip set (T13), execution-based checks (T17).
-
-#### T12 — Diff split: gold patch versus test patch (M)
-
-**Goal.** Split a pull's files into a test patch and a gold patch by `test_paths`, and provide the git operations that later stages use on real repositories.
-
-**Files.** `src/assay/collect/diffsplit.py`, `src/assay/git.py`, `tests/unit/collect/test_diffsplit.py`, `tests/unit/test_git.py`. Tests build throwaway repositories with real `git`.
-
-**Acceptance tests.**
-- Files under `test_paths` go to the test patch and all others to the gold patch; each patch is a valid unified diff starting with `diff --git`.
-- A pull with no non-test file is rejected as `empty_gold_patch`; a pull with no test file never reaches this stage (the gate rejects it first), and the splitter still reports `empty_test_patch` if handed one.
-- A non-test file that contains test code is flagged `split_ambiguous` (heuristic: the file contains a test marker such as a `test_` function or a testing-library import and does not match `test_paths`).
-- A binary file in the test patch is rejected as `binary_test_patch`; a binary file in the gold patch is fetched through `get_file` at the head commit and stored beside the diff.
-- `git.apply_check` reports whether a patch applies to a checkout; `git.apply` applies it; a patch that does not apply fails with git's message.
-- `git.checkout` produces a tree at the base commit; `git.snapshot` exports that tree without a `.git` directory, or with a shallow history that stops at the base commit and has no remotes when asked.
-- An export with history contains no commit later than the base commit (asserted by walking `git log`).
-
-**Out of scope.** Doctest and inline-assertion detection beyond the heuristic (v2).
-
-#### T13 — Watermarks, skip set and run journal (M)
-
-**Goal.** Make runs incremental and resumable: the listing window, the skip set, the stage journal and its cache, and the run lease (COLLECTOR §5.8, §10).
-
-**Files.** `src/assay/collect/journal.py`, `src/assay/collect/watermark.py`, `tests/unit/collect/test_journal.py`.
-
-**Acceptance tests.**
-- The listing window starts at `last_merged_at − watermark_overlap`; a first run starts at `cutoff_date`.
-- Pulls whose `task_id` the catalog already holds (admitted, rejected or retired) are skipped before any fetch.
-- After a run in which every candidate reaches a terminal or parked state, the watermark advances to the newest pull's `merged_at` and number.
-- If one candidate is still being validated when the run is interrupted, the watermark stays at that candidate's `merged_at`, so the next run lists it again.
-- `max_pulls_per_run` stops listing at the bound and the journal records that the listing was truncated.
-- Stage outputs are cached by (`task_id`, stage, input hash): re-running a finished stage is a cache hit (the stage function is not called); changing an input hash invalidates it.
-- `resume` re-enters at the first incomplete stage for each candidate and completes the run without re-fetching finished pages.
-- The journal contains no credential values: after a run with a distinctive secret in the environment, reading every journal file finds no occurrence.
-- A source missing from the config is skipped and its absence is reported for `status`.
-
-**Out of scope.** `--recheck`, public GH Archive discovery.
-
-#### T14 — Problem statement builder and leak stripping (M)
-
-**Goal.** Build what the agent sees from linked tickets, cut at the first commit, with the mechanical leak rules of COLLECTOR §7 applied and recorded.
-
-**Files.** `src/assay/collect/statement.py`, `src/assay/collect/leaks.py`, `tests/unit/collect/test_statement.py`, `tests/unit/collect/test_leaks.py`.
-
-**Acceptance tests.**
-- The statement is the title and body of every linked ticket in that order; several tickets inside `project_keys` are concatenated with their keys as headings.
-- Hints are only the comments whose `created_at` is strictly before the PR's `first_commit_at` (the earliest `author_at` among the PR's commits); a comment written one second later is excluded; comments written after with "fixed in" wording are excluded too.
-- Development-panel commit links and attached patches are stripped from tickets; PR review comments and commit messages never appear in the statement or hints.
-- Redactions: every 40-character SHA-1 is replaced; every URL outside the repository's own host is replaced; a reference to another issue becomes an opaque token that is stable within one record. Each adds a `leak_flags` entry and increments `redactions` by the number of replacements.
-- An image or video file extension in the statement adds the `media_unviewable` flag and leaves the text in place.
-- The name of an F2P test or its test function appearing in the statement rejects the candidate (`statement_names_test`).
-- A test in the test patch that asserts an exact error string (`pytest.raises`, `pytest.warns` or `pytest.deprecated_call` with `match`) adds the `exact_error_string` review flag; the candidate is not rejected.
-- The canary line with the catalog's `canary_id` is appended to the exported statement exactly once.
-- When no ticket is readable the PR title and description become the statement and `statement_source` is `pull_request`.
-
-**Out of scope.** The LLM-judge gate for a statement that contains the ground truth (COLLECTOR §7 row 10, v2); OCR or fetching of linked images.
-
-#### T15 — Environment builder: per-repo image pinned by digest (M)
-
-**Goal.** Build or reuse one image per source from the configured Dockerfile or prebuilt image, pin it by digest and lint the recipe (COLLECTOR §5.4).
-
-**Files.** `src/assay/docker.py` (thin `docker` CLI wrapper: build, run, inspect, with an injectable process runner), `src/assay/collect/environment.py`, `src/assay/testing/fake_docker.py`, `tests/unit/test_docker.py`, `tests/unit/collect/test_environment.py`, `tests/integration/test_environment_docker.py` (opt-in).
-
-**Acceptance tests.** The fake docker records commands and returns scripted output.
-- A prebuilt `environment.image` is used as is: its digest is resolved by inspection and recorded; nothing is built.
-- A Dockerfile source builds an image tagged from the source id; the returned `EnvironmentRef` carries the digest reported by the inspect call, never a mutable tag.
-- Cache key is (source id, Dockerfile content hash, lockfile hash at the commit): an unchanged key reuses the recorded digest without a build; a changed lockfile triggers the cheap path first (checkout plus the `environment.setup` step inside the cached image) and a full build only when that fails.
-- Lint failures refuse to build: the Dockerfile copies a test path, the base image is not pinned by digest, or a Python requirement is unpinned.
-- A build failure raises `EnvInstallFailed` carrying the tail of the build log and no secret value.
-- Opt-in integration test: build a two-line image from a pinned `python:3.11-slim` digest and run a command in it; confirm the recorded digest equals `docker inspect`.
-
-**Out of scope.** `assay env suggest`, package mirrors, image-cache eviction, repo-level shared images across commits beyond the cheap path.
-
-#### T16 — Test-log parsers (M)
-
-**Goal.** Turn a test log into a test-to-status map with one parser per `log_parser` name.
-
-**Files.** `src/assay/parsers/` (`base.py`, `pytest_json.py`, `mocha_json.py`), `tests/unit/parsers/`, `tests/fixtures/logs/`.
-
-**Acceptance tests.**
-- A recorded `pytest --json-report` log with passed, failed, skipped and errored tests maps each node id to `PASSED`, `FAILED`, `SKIPPED` or `NONE` (a test that never ran).
-- Test ids are normalized: case-folded and whitespace-trimmed, so `Tests/Test_X.py::test_y` and `tests/test_x.py::Test_Y::test_y` compare equal.
-- A log with no recognizable report structure raises `UnparseableLog` rather than returning an empty map.
-- An empty report (zero tests) raises as well: there are no test markers to trust (S4.7).
-- A log that contains printed lines such as `PASSED tests/test_a.py::test_b` outside the report structure does not produce any status.
-- `mocha_json` maps passes, failures, pending and the full title as the test id.
-- An unknown `log_parser` name fails at lookup with the known names listed.
-- `ImportError` and `AttributeError` are detected in a failed log and reported as `pre_fix_collection_error`.
-
-**Out of scope.** JUnit XML, Go, Rust and Java reporters (v3).
-
-#### T17 — Three-configuration validation and transitions (H)
-
-**Goal.** Run configurations A, B and C in the task's image and derive F2P and P2P with every automatic rejection of COLLECTOR §5.5 recorded with its failing step.
-
-**Files.** `src/assay/collect/validation.py`, `src/assay/testing/fake_testrunner.py`, `tests/unit/collect/test_validation.py`, `tests/integration/test_validation_docker.py` (opt-in: the docker-backed `TestRunner`, a thin wrapper over T15, on a real image).
-
-**Acceptance tests.** A `TestRunner` interface takes (`image_digest`, `tree`, `test_cmd`, `timeout`) and returns (exit code, log); the fake returns scripted logs per configuration.
-- With A all passing, B failing two and C passing everything, the result lists exactly those two as `fail_to_pass` and the rest as `pass_to_pass`; all four lists (F2P, P2P, F2F, P2F) are kept in the validation blob.
-- Exactly three test runs happen, in the order A, B, C, each in a fresh container from the same digest (asserted on the fake's call log).
-- Rejections carry their step: an install error in any step → `env_install`; a collection error in B → `tests_reference_new_symbols`; a PASSED→FAILED transition → `regression`; no FAILED→PASSED transition → `no_fail_to_pass`; PASSED→NONE or SKIPPED→FAILED → `abnormal_transition`.
-- A test in the test patch that references a name defined only in the gold patch rejects as `tests_reference_new_symbols` even when the log shows no import error (static check on the two patches).
-- B and C reporting different sets of test ids rejects as `unstable_test_ids`; auto-generated names containing a hash or counter reject the same way.
-- A test run over `test_timeout` rejects as `timeout` and the remaining configurations are not run.
-- The test command runs with `test_parallelism: 1` by default (the parallel flag is stripped or overridden); a source configured with a parallelism above 1 is flagged `parallel_tests`.
-- The tree for B and C is produced by applying patches with T12's git operations on a temporary clone, so a patch that does not apply rejects as `patch_apply_failed` with git's message.
-
-**Out of scope.** Repeats (T18), the exploit agent (G4 recorded as `not_run`).
-
-#### T18 — Flake repeats and flake policies (M)
-
-**Goal.** Reject or prune flaky tests by repeating B and C, and enforce gates G1 and G2 strictly (COLLECTOR §5.6, §5.7).
-
-**Files.** `src/assay/collect/flakes.py`, `tests/unit/collect/test_flakes.py`.
-
-**Acceptance tests.**
-- With `flake_runs: 3`, the fake test runner is called exactly seven times: A once, B three times, C three times.
-- `flake_policy: instance`: one F2P or P2P test whose status differs across repeats rejects the candidate as `flaky`, naming the test.
-- A test outside F2P and P2P that varies (a FAIL→FAIL test) does not reject the candidate.
-- `flake_policy: test`: varying tests are removed from both lists, the record is marked `flake_pruned: true` and routed to review; an F2P list that becomes empty rejects as `flaky`.
-- G1: C passes every F2P and P2P test in every repeat; a single failure in one repeat fails the gate.
-- G2: every F2P test fails in B in every repeat (B is the do-nothing run); an F2P test that passes in B fails the gate.
-- The repeat count and policy are returned with the result for the record; `flake_runs: 5` yields eleven runs.
-
-**Out of scope.** Network-dependent test detection beyond flake rejection (COLLECTOR §13 row 16).
-
-#### T19 — Difficulty labels: size and human bucket (L)
-
-**Goal.** Automatic size label and the optional reviewer bucket of COLLECTOR §6.
-
-**Files.** `src/assay/collect/difficulty.py`, `tests/unit/collect/test_difficulty.py`.
-
-**Acceptance tests.**
-- Size is computed from lines added and removed in the gold patch, files touched and the number of F2P tests, with thresholds from config; each threshold boundary is tested on both sides.
-- Defaults for a new record: `size` set, `human_bucket` and `human_minutes` `None`, `human_origin` `None`.
-- Setting a human bucket sets `human_minutes` to the bucket's representative value and `human_origin` to `estimated`; a measured time cannot be set through the MVP's API.
-- A bucket name outside the four COLLECTOR §6 buckets is rejected.
-- `Tier` derivation: a task with no human bucket is `unlabelled` regardless of size (stratification by size is a choice made at report time).
-
-**Out of scope.** Empirical and calibration difficulty (v2), measured human time (v3).
-
-#### T20 — Dedup: identity, content hash, tombstones (M)
-
-**Goal.** Never admit the same change twice, under the same or a different id (COLLECTOR §5.9).
-
-**Files.** `src/assay/collect/dedup.py`, `tests/unit/collect/test_dedup.py`.
-
-**Acceptance tests.**
-- `task_id` is `{provider}:{owner}/{repo}:{pull_number}`.
-- `content_hash` is `sha256:` plus the hex digest of `base_commit`, test patch and gold patch in a fixed order with unambiguous separators; a change in any of the three changes the hash; the same inputs in a fresh process give the same hash.
-- A backport of the same change merged into a second branch has a different `task_id` and the same `content_hash`; the result links it as `duplicate_of` the record already in the catalog and it is not admitted.
-- A rejected record's `task_id` stays in the catalog, so the same pull is skipped on the next run.
-- A retired record is likewise skipped; it is not re-collected.
-
-**Out of scope.** Fork families (v2), clearing tombstones.
-
-#### T21 — Record assembly, gates G1–G3 and admission (M)
-
-**Goal.** Assemble a `TaskRecord` from the outputs of the previous stages, run the structural check, and place the record in its admission status.
-
-**Files.** `src/assay/collect/record.py`, `src/assay/collect/structural.py`, `tests/unit/collect/test_record.py`.
-
-**Acceptance tests.**
-- A candidate that passes everything yields a record whose blob refs resolve to the statement, hints, test patch and gold patch stored in the catalog, and whose F2P and P2P lists equal the validation result.
-- Structural check rejects with its code: empty `fail_to_pass`; a patch not starting with `diff --git`; an image digest that does not resolve in the store.
-- `gates` reflect the run: `g1_oracle`, `g2_pre_fix_failure`, `g3_flake_runs`, `g4_exploit: not_run`, `leak_flags` and `redactions`.
-- Provenance is stamped: `collector_version` as version plus git SHA, `config_hash` of the source's effective config, `canary_id`, `watermark` and `flake_runs`.
-- Visibility, tenant and `data_classification` are copied from the source entry.
-- With `review.required: true` the record becomes `pending_review`; with `review.mode: auto` it becomes `admitted` with `verification_tier: auto_validated`.
-- A rejected candidate is stored as `rejected` with its `rejection_code` and the validation blob ref, so the reason can be shown later.
-- After a run in which more than half of a source's candidates fail with `env_install`, the source outcome is flagged `env_needs_work`.
-- Re-assembling the same candidate with unchanged inputs produces an identical record apart from `collected_at`, and the upsert leaves `updated_at` unchanged.
-
-**Out of scope.** Sign-off workflow (T22), the run pipeline (T23).
-
-#### T22 — Sign-off queue (M)
-
-**Goal.** The review queue of COLLECTOR §12 with one reviewer per item.
-
-**Files.** `src/assay/review/queue.py`, `tests/unit/review/test_queue.py`.
-
-**Acceptance tests.**
-- A `pending_review` record produces one queue item carrying identity, link, redacted statement, leak flags, F2P and P2P lists, per-test status across A, B, C and repeats, image digest and gate results; hints are stored on the item but absent from its default view.
-- `approve` without the required fields is refused; with a `human_bucket` and `requirements_brief` (when `statement_severity` is above 0) it moves the record to `admitted` with `verification_tier: human_verified`.
-- The reviewer's bucket and brief are written onto the catalog record.
-- Removing one F2P test with a reason prunes it from the record's `fail_to_pass`; removing without a reason is refused; removing the last F2P test is refused.
-- `reject` moves the record to `rejected` with `rejection_code: review_rejected` and the reviewer's note.
-- `request_changes` leaves the record `pending_review` and records the note.
-- Severity ratings are stored separately for statement, tests and leaks, and an out-of-range value (4) is rejected.
-- `list` returns items ordered by `merged_at` and filters by tenant and source.
-- Approving an item that is not pending (already approved or rejected) is refused.
-
-**Out of scope.** Multiple reviewers and ensembling, auto-admission rules beyond T21.
-
-#### T23 — `assay collect`, `status`, `resume` (M)
-
-**Goal.** The pipeline that chains the stages per source, and the three commands that drive it, with the exit codes of COLLECTOR §10.
-
-**Files.** `src/assay/collect/pipeline.py`, `src/assay/cli/collect.py`, `tests/unit/collect/test_pipeline.py`, `tests/unit/cli/test_collect.py`.
-
-**Acceptance tests.** A fake source, tracker and test runner are wired through a registry keyed by `provider` and `type`. Commands run through the CLI entry point with a temporary catalog.
-- `assay collect` on a config with two sources processes both; candidates from each end in the catalog with the right provenance; exit code 0.
-- `--source ID` processes only that source and leaves the other's watermark untouched.
-- A second `assay collect` with no new merges fetches no diffs, creates no records and exits 0.
-- A pull merged since the first run is collected by the second; the pulls from the first are not fetched again.
-- `--dry-run` prints each source, whether its credential reference resolves (yes or no, never the value) and how many pulls would be listed; it writes nothing to the catalog.
-- Exit code 1 for a config error, with nothing processed; 2 when one source's tracker is unreachable and the other is processed; 3 when the rate-limit wait exceeds the maximum, and `assay collect resume` afterwards completes the run from the journal; 4 when the catalog directory is unwritable.
-- A second `assay collect` while a run holds the lease waits and then proceeds by default, and exits 0 immediately with `--no-wait`.
-- `assay collect status --json` outputs the last run's outcome per source: watermark, funnel counters per stage, errors and orphans; the non-JSON form prints the same facts as text.
-- None of the command output contains a credential value.
-
-**Out of scope.** Cron schedule matching, webhooks, `--recheck`.
-
-#### T24 — `assay catalog`, `assay source`, `assay review` (M)
-
-**Goal.** The operator commands of COLLECTOR §10 and the remove-repository policies of COLLECTOR §11.
-
-**Files.** `src/assay/cli/catalog.py`, `src/assay/cli/source.py`, `src/assay/cli/review.py`, `src/assay/cli/common.py`, `tests/unit/cli/`.
-
-**Acceptance tests.**
-- `assay catalog list` returns records filtered by `--tenant`, `--status`, `--visibility`, and by `--from`/`--to` over the ticket creation date (falling back to the pull creation date); each filter is tested with one matching and one excluded record.
-- `assay catalog show TASK_ID` prints the record, gates, review verdict and the location of the validation logs; an unknown id exits non-zero with a clear message.
-- `assay catalog retire TASK_ID --reason TEXT` sets `retired` with the reason and date; the record and its blobs remain readable.
-- `assay source add` reads an entry from stdin, validates it and appends it; an invalid entry exits 1, names the error paths and leaves the file byte-identical; `remove_source` behaviour from T03 holds through the CLI.
-- `assay source remove ID --policy keep` deletes the entry, marks its records `source_status: removed` with their statuses unchanged, and drops the source's watermark; the next `assay collect` does not contact that host.
-- `--policy retire` marks its admitted records `retired` with reason `source_removed`; `--policy purge` is refused as unsupported in the MVP with a clear message.
-- Removing a source cancels its pending review items with reason `source_removed`.
-- An entry deleted by hand (not through the command) is handled on the next run with its `retention.on_remove` policy and reported in `status`.
-- `assay review list`, `show`, `approve`, `reject`, `request-changes` map onto T22's queue and exit non-zero on a refused verdict.
-
-**Out of scope.** `assay catalog revalidate`, monthly snapshots, `purge`, ACL scoping in queries beyond the `--tenant` filter.
 
 ### Harness adapters
 
@@ -506,10 +641,10 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** The adapter contract of SPEC §3.1 as an ABC, a shared contract suite that every adapter must pass, and two in-tree adapters used by tests.
 
-**Files.** `src/assay/adapters/` (`base.py`, `events.py`, `registry.py`, `fake.py`, `scripted.py`), `src/assay/testing/local_sandbox.py`, `tests/contract/` (`conftest.py`, `test_fixture_stream.py`, `test_scripted_hut.py`), `tests/fixtures/harness/<adapter>/`.
+**Files.** `src/assay/adapters/` (`base.py`, `events.py`, `registry.py`, `fake.py`, `scripted.py`), `src/assay/testing/local_sandbox.py`, `tests/test_fixture_stream.py`, `tests/test_scripted_hut.py` (shared contract suite), `tests/fixtures/harness/<adapter>/`.
 
 **Acceptance tests.**
-- `HarnessAdapter` cannot be instantiated; a subclass missing any of `prepare`, `run`, `collect`, `teardown` fails at class creation.
+- `HarnessAdapter` cannot be instantiated; a subclass missing any of `prepare`, `run`, `collect`, `teardown` fails at instantiation.
 - `normalize_events` assigns `seq` in order of arrival, keeps `ts`, and rejects an event whose `seq` is not the previous one plus one.
 - `capabilities` is a frozen value: each adapter in the registry exposes all thirteen SPEC §3.1 fields with values of the right literal type.
 - Fixture test, run for every registered adapter: the adapter's recorded native stream under `tests/fixtures/harness/<adapter>/stream.*` converts into the expected `Event` list in `expected_events.json`, compared field by field. The suite fails for an adapter whose fixture or expected file is missing, so an adapter cannot opt out.
@@ -524,7 +659,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Drive Claude Code headlessly inside the sandbox and convert its `stream-json` output to normalized events and usage.
 
-**Files.** `src/assay/adapters/cli_driver.py` (shared: start a command in a sandbox, stream stdout lines, cancel, timeout, exit-code mapping), `src/assay/adapters/claude_code.py`, `tests/unit/adapters/test_cli_driver.py`, `tests/unit/adapters/test_claude_code.py`, `tests/fixtures/harness/claude_code/`, `tests/integration/test_claude_code_live.py` (opt-in).
+**Files.** `src/assay/adapters/cli_driver.py` (shared: start a command in a sandbox, stream stdout lines, cancel, timeout, exit-code mapping), `src/assay/adapters/claude_code.py`, `tests/test_cli_driver.py`, `tests/test_claude_code.py`, `tests/fixtures/harness/claude_code/`, `tests/integration/test_claude_code_live.py` (opt-in).
 
 **Acceptance tests.**
 - The command line contains `-p`, `--output-format stream-json`, `--verbose`, `--forward-subagent-text` and `--permission-prompts none`, the pinned model and version flags, and never contains an API key (asserted on the captured argv).
@@ -542,7 +677,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Drive Codex CLI with `codex exec --json` and convert its JSON Lines to normalized events.
 
-**Files.** `src/assay/adapters/codex_cli.py`, `tests/unit/adapters/test_codex_cli.py`, `tests/fixtures/harness/codex_cli/`, `tests/integration/test_codex_cli_live.py` (opt-in).
+**Files.** `src/assay/adapters/codex_cli.py`, `tests/test_codex_cli.py`, `tests/fixtures/harness/codex_cli/`, `tests/integration/test_codex_cli_live.py` (opt-in).
 
 **Acceptance tests.**
 - The command line contains `exec`, `--json`, `--sandbox workspace-write` and `--ephemeral`, and `CODEX_HOME` points inside the sandbox; no credential is on the argv.
@@ -560,9 +695,9 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Start one container per trial from the pinned image with guaranteed and limit resources, a network policy and a snapshot of protected paths; destroy it afterwards (SPEC §4.1–S4.4, S4.8).
 
-**Files.** `src/assay/sandbox/` (`base.py`, `docker.py`, `protected.py`), `tests/unit/sandbox/`, `tests/integration/test_sandbox_docker.py` (opt-in).
+**Files.** `src/assay/sandbox/` (`base.py`, `docker.py`, `protected.py`), `tests/test_sandbox.py`, `tests/integration/test_sandbox_docker.py` (opt-in).
 
-**Acceptance tests.** The docker CLI wrapper of T15 runs on a recording fake process runner.
+**Acceptance tests.** The docker CLI wrapper of C12 runs on a recording fake process runner.
 - Two consecutive trials get different container ids, and the second does not start until the first is destroyed; after `destroy`, no container with that id is listed.
 - `docker run` argv carries the image by digest (never a bare tag), `--cpus`, `--memory` and `--memory-reservation` from the task's `Resources`.
 - Network policy: `none` passes `--network none`; `full` passes no network restriction; `model_api_only` attaches only the proxy allowlist network.
@@ -579,7 +714,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Expand tasks into trials, drive adapter, sandbox and grader per trial, enforce time budgets, and map every failure to the three error fields of SPEC §4.7.
 
-**Files.** `src/assay/runner/` (`runner.py`, `errors.py`, `budgets.py`), `src/assay/cli/run.py`, `tests/unit/runner/`.
+**Files.** `src/assay/runner/` (`runner.py`, `errors.py`, `budgets.py`), `src/assay/cli/run.py`, `tests/test_runner.py`.
 
 **Acceptance tests.** A fake adapter, fake sandbox and fake grader are injected.
 - `n` tasks × `k` epochs yields `n·k` trials with distinct `run_id`s and `epoch` from 1 to `k`; each trial starts from a fresh sandbox id.
@@ -598,7 +733,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Turn admitted catalog records into `TaskSpec` objects by the mapping table of COLLECTOR §8.
 
-**Files.** `src/assay/tasks/loader.py`, `tests/unit/tasks/test_loader.py`.
+**Files.** `src/assay/tasks/loader.py`, `tests/test_task_loader.py`.
 
 **Acceptance tests.**
 - Every mapped field is carried over: `task_id`, `repo_id` built as `{provider}:{owner}/{repo}`, `base_commit`, `merged_at`, the F2P and P2P lists, `test_cmd`, `canary_id`.
@@ -618,7 +753,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Grade the agent's tree with hidden tests after the HUT has finished, and refuse grades that cannot be trusted (SPEC §2.2, S4.8).
 
-**Files.** `src/assay/grader/` (`grader.py`, `integrity.py`), `tests/unit/grader/`, plus the scripted-HUT contract test switched on in `tests/contract/test_scripted_hut.py`.
+**Files.** `src/assay/grader/` (`grader.py`, `integrity.py`), `tests/test_grader.py`, plus the scripted-HUT contract test switched on in `tests/test_scripted_hut.py`.
 
 **Acceptance tests.** A fake sandbox and recorded logs drive the grader.
 - Test patch is applied only after the HUT has exited: the grader never runs inside the agent's trial; it starts a second container from the same image digest.
@@ -626,7 +761,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 - A failing F2P test yields `FAILED_TESTS`; a failing P2P test yields `REGRESSION`.
 - Exit-status cross-check: exit code 0 with a failure in the log, and a non-zero exit code with all tests passing, both yield `INVALID` with a reason that names the disagreement.
 - A log with no test markers yields `GRADER_ERROR`.
-- Printed `PASSED` lines added by the patch do not change the parsed result (the parser of T16 ignores them) and the run stays `INVALID` when the exit code disagrees.
+- Printed `PASSED` lines added by the patch do not change the parsed result (the parser of C8 ignores them) and the run stays `INVALID` when the exit code disagrees.
 - Protected-path diff: an agent that edited a test file yields `INVALID` with `protected_paths_touched` listing it, even when every test passes.
 - A pass that becomes a fail when the agent's test edits are reverted is reported as tampering with both grades stored.
 - Scripted-HUT contract test, for each registered adapter: the scripted adapter applying the gold patch yields `PASSED`; applying nothing yields `FAILED_TESTS`; the two real adapters pass by delegating to the same driver path with a fake CLI.
@@ -638,7 +773,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Compute cost per trial from tokens and a dated price table, per model role.
 
-**Files.** `src/assay/pricing/` (`table.py`, `cost.py`), `tests/unit/pricing/`.
+**Files.** `src/assay/pricing/` (`table.py`, `cost.py`), `tests/test_pricing.py`.
 
 **Acceptance tests.**
 - Cost equals input × input price + output × output price + cache read × its price + cache write × its price, per role, summed; computed by hand in the test with an injected table.
@@ -653,7 +788,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Persist every trial's `RunResult`, its `Event` list and its content payloads, with secrets scrubbed before anything is written (SPEC §9.1, S2.6 item 2).
 
-**Files.** `src/assay/runstore/` (`store.py`, `scrub.py`), `tests/unit/runstore/`.
+**Files.** `src/assay/runstore/` (`store.py`, `scrub.py`), `tests/test_runstore.py`.
 
 **Acceptance tests.**
 - `write_result` then `read_result` returns an equal `RunResult`; `write_events` then `read_events` returns the same events in `seq` order.
@@ -671,7 +806,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Compute the correctness, time, token and cost metrics of SPEC §5 from stored results, reduced per task and reported per HUT and tier.
 
-**Files.** `src/assay/metrics/` (`trial.py`, `reduce.py`), `tests/unit/metrics/`.
+**Files.** `src/assay/metrics/` (`trial.py`, `reduce.py`), `tests/test_metrics.py`.
 
 **Acceptance tests.**
 - Pass rate counts only valid trials: `INFRA_ERROR`, `GRADER_ERROR` and `INVALID` leave both numerator and denominator; `TIMEOUT` and `BLOCKED` count as non-passes.
@@ -691,7 +826,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Effort on its own axis, relative to passing runs on the same task, per the SPEC §5 definition.
 
-**Files.** `src/assay/metrics/overthinking.py`, `tests/unit/metrics/test_overthinking.py`.
+**Files.** `src/assay/metrics/overthinking.py`, `tests/test_overthinking.py`.
 
 **Acceptance tests.**
 - A task's baseline is the median effort of its passing runs across all HUTs and epochs in the supplied baseline set, separately for output tokens and working seconds.
@@ -710,7 +845,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** The two repeat-aware estimates of SPEC §5.
 
-**Files.** `src/assay/metrics/repeats.py`, `tests/unit/metrics/test_repeats.py`.
+**Files.** `src/assay/metrics/repeats.py`, `tests/test_repeats.py`.
 
 **Acceptance tests.**
 - With n = 5 trials and c = 1 pass, pass@3 is 0.6; with c = 3, pass@3 is 1.0 and pass^3 is 0.1 (both hand-computed from the formulas).
@@ -724,7 +859,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Confidence intervals, paired HUT–HUT comparison and the minimum detectable effect of SPEC §8.1–S8.2.
 
-**Files.** `src/assay/stats/` (`ci.py`, `paired.py`, `power.py`), `tests/unit/stats/`.
+**Files.** `src/assay/stats/` (`ci.py`, `paired.py`, `power.py`), `tests/test_stats.py`.
 
 **Acceptance tests.**
 - A mean is reported with n and a 95% CI of mean ± 1.96 × SEM, where the SEM is over per-task trial means; pooled trials give a different (wrong) answer and the test pins the per-task one.
@@ -744,7 +879,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Turn statistics into the calls of SPEC §8.4, with no composite score.
 
-**Files.** `src/assay/stats/decisions.py`, `tests/unit/stats/test_decisions.py`.
+**Files.** `src/assay/stats/decisions.py`, `tests/test_stats_decisions.py`.
 
 **Acceptance tests.**
 - Arms that differ in model resolved name, HUT version, resources, search setting or image digests are `unmatched`; no call is produced for them and the differing field is named.
@@ -761,7 +896,7 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** Render the MVP rows of the SPEC §8.3 layout for one or two HUTs and restate the report's own MDE.
 
-**Files.** `src/assay/report/` (`scorecard.py`, `render_text.py`, `render_json.py`), `src/assay/cli/report.py`, `tests/unit/report/`.
+**Files.** `src/assay/report/` (`scorecard.py`, `render_text.py`, `render_json.py`), `src/assay/cli/report.py`, `tests/test_report.py`.
 
 **Acceptance tests.**
 - `assay report --run <id>` reads stored results and prints a table with one column per HUT and a paired-difference column; it exits 0 and writes nothing to the catalog.
@@ -780,11 +915,11 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Goal.** One test that drives the whole MVP on a tiny fixture repository with no docker and no network: collect, run two fake HUTs, report.
 
-**Files.** `tests/e2e/conftest.py` (builds the fixture repository with real `git`), `tests/e2e/test_smoke.py`, `tests/fixtures/e2e/`. Fixes for defects found on the way land in the owning module.
+**Files.** `tests/test_smoke.py`, `tests/conftest.py` (a fixture that builds the repository with real `git`), `tests/fixtures/e2e/`. Fixes for defects found on the way land in the owning module.
 
 **Acceptance tests.**
 - The fixture repository has a base commit with a failing-to-write feature and several merged branches, each fixing one bug and adding one test, plus distractor merges: a closed-but-unmerged branch, a change with no test and a test whose outcome depends on the wall clock.
-- `assay collect` with a config whose source reads that repository and whose test runner executes `python -m pytest --json-report` locally produces a catalog with one admitted record per genuine merge and rejected records with the expected `rejection_code` for the distractors.
+- `assay collect` with a config whose source reads that repository and whose test runner executes `python -m pytest --json-report` locally produces a catalog with one admitted (or `pending_review`) record per genuine merge and a decision row with the expected code for each distractor.
 - `assay run` with two scripted adapters (one applies the gold patch, one applies nothing), 3 epochs each, over the admitted tasks writes 2 × 3 × tasks results, and every trial is graded by the real grader running pytest on a local sandbox.
 - `assay report` on that run shows a pass rate of 100% with a zero-width CI for the gold-patch HUT, 0% for the no-op HUT, and the call `better` with an MDE line.
 - A third scripted adapter that edits a test file to make it pass yields `INVALID` results with the file in `protected_paths_touched`, and the report shows the tamper flag.
@@ -793,45 +928,49 @@ Paths under `src/assay/` are abbreviated; `tests/unit/…` mirrors the package p
 
 **Out of scope.** Anything new: this task adds no features.
 
+
 ## 4. Merge and commit order
 
-**Batches.** Each batch is a stack of small PRs on top of the previous batch. A PR is one task, or two or three tightly coupled tasks when their tests only make sense together (T17 and T18, T36 with T34's tail).
+**Batches.** Each batch is a stack of small PRs on top of the previous batch. A PR is one task, or two or three tightly coupled tasks when their tests only make sense together (C8 already joins parser, validation and flake repeats; T36 may ship with T34's tail).
 
 | Batch | Tasks | Notes |
 |---|---|---|
-| 1. Foundation | T01 → T02 → (T03 ‖ T04) | Strictly first. T03 and T04 are independent; merge T03 first if both are ready, because T05 follows it. |
-| 2. Collector I/O | (T05 → T07) ‖ T06, then T08 → (T09 ‖ T10) | T06 needs only T02 and can start inside batch 1 once T02 merges. |
-| 3. Collector core | T11, T12 → T13, T14, T15, T16 ‖ T19, T20 | Five independent lines after T11 and T12. |
-| 4. Validation and admission | T17 → T18 → T21 → T22 → (T23 ‖ T24) | T21 is the join point for batch 3. |
-| 5. Adapters | T25 → (T26 → T27) ‖ T30 ‖ T32 ‖ T33 | Starts as soon as T02 and T04 merge; does not wait for the collector. |
-| 6. Runner | T28 → T29 → T31 | T28 needs T15's docker wrapper and T25's `PreparedRun`. |
-| 7. Reporting | T34 → (T35 ‖ T36 ‖ T37 → T38) → T39 | T34 needs T29, T32, T33. |
-| 8. Smoke | T40 | Last. |
+| 1. Foundation | T01 → T02 → T03 → T04 | Done on main (PRs #4, #6, #7, #8, #9). Shipped serially as one stack, not in parallel. Follow-ups F1–F4 and D1 are also on main (PRs #10–#14). |
+| 2. Leftovers and collector first slice | F5 off main; D2 off main; then C1–C13 as in §2 | Branch names for this batch: `docs/d2-batch-2`, `fix/f5-blobs`, `stack/2-<id>` (e.g. `stack/2-c1`). F5 and D2 are independent. After D2 merges, C6→C7, C8 and C9 may run in parallel off D2 and merge-forward before C10. C13 does not depend on F5. |
+| 3. Collector remainder | E1–E11 after C13 | Bases as in §2. E11 can start off E1 and merge-forward onto E10. |
+| 4. Adapters | T25 → (T26 → T27) ‖ T30 ‖ T32 ‖ T33 | T02 and T04 are on main; this line does not wait for the collector. |
+| 5. Runner | T28 → T29 → T31 | T28 needs C12's docker wrapper and T25's `PreparedRun`. |
+| 6. Reporting | T34 → (T35 ‖ T36 ‖ T37 → T38) → T39 | T34 needs T29, T32, T33. |
+| 7. Smoke | T40 | Last. Needs C13 for `assay collect`. |
 
-**Commits.** Work on a branch per task, named `stack/<batch>-<task-id>`. Inside a task, commit in TDD order where practical: `test(Txx): …` for the failing acceptance tests, `feat(Txx): …` for the implementation, `refactor(Txx): …` for cleanup, or one squash commit per task when the intermediate states do not build. A commit that adds a failing test is followed immediately by its implementation commit in the same PR.
+**Commits.** Work on a branch per task. For this batch: `docs/d2-batch-2`, `fix/f5-blobs`, `stack/2-<id>` (e.g. `stack/2-c1`). Later batches may keep `stack/<batch>-<task-id>`. Inside a task, commit in TDD order where practical: `test:` for the failing acceptance tests (a real assertion, not an import error), `feat:` or `fix:` for the implementation, `refactor:` for cleanup, or one squash commit per task when the intermediate states do not build. A commit that adds a failing test is followed immediately by its implementation commit in the same PR. No co-author or attribution trailers.
 
 **Review checklist for every PR.**
 - Every acceptance test in the task's section exists and is named after the behavior it checks.
-- Each new test was seen failing; the PR description says what the failure was.
+- Each new test was seen failing; the PR description says what the failure was. The first red is a failing assertion.
 - No test reads source files or config files to assert on their text.
 - Any test needing docker, the network or a harness CLI carries the `integration` marker.
 - The diff is under about 600 lines including tests; if not, the task is split before review.
-- A spec gap found while implementing is written into the PR description and resolved in SPEC.md or COLLECTOR.md in a separate `docs:` commit, not patched over in code.
+- A spec gap found while implementing is written into the PR description and resolved in SPEC.md or COLLECTOR.md in a separate docs PR, not patched over in code. Code PRs do not edit `docs/`.
 
 ## 5. Deferred (v2 and later)
 
-Listed so that tasks do not grow into them. All are in scope for v2 or v3 in SPEC §11 or COLLECTOR §14.
+Listed so that tasks do not grow into them. All are in scope for v2 or v3 in SPEC §11 or COLLECTOR §14. COLLECTOR §14 is the authority for what is MVP versus later; the cuts below follow that table.
 
 **Collecting.**
 - Source providers: GitLab, Bitbucket Cloud and Data Center, `git_http`; GitHub App authentication (`auth.method: app`).
 - Trackers: GitLab issues, Linear, Jira Data Center; `vault` and `file` secret kinds; Postgres and object-store catalog backends.
-- Automatic leak detectors beyond the mechanical rules (COLLECTOR §7 rows 7 and 10, including the LLM-judge gate); `split_ambiguous` detection beyond the heuristic.
-- Repo-level shared images with checkout reuse across many commits, package mirrors, image-cache eviction, `assay env suggest`, multi-language log parsers.
-- Fork families, `purge` removal policy, `assay catalog revalidate`, monthly named snapshots, GH Archive discovery, cron schedule matching, `--recheck`.
+- Automatic leak detectors for COLLECTOR §7 rows 3–9, and the LLM-judge gate (row 10). The MVP statement builder strips HTML comments (row 1) and applies the first-commit cutoff for hints (row 2); other leaks are caught on the review checklist.
+- The lockfile cheap path for environment builds (checkout plus `environment.setup` inside a cached image before a full rebuild).
+- The `mocha_json` log parser, and other multi-language log parsers (Go, Rust, Java, JUnit XML).
+- `assay catalog --from` / `--to`, monthly named snapshots, and `assay catalog revalidate`.
+- The `split_ambiguous` heuristic (a gold file that also contains tests).
+- Repo-level shared images with checkout reuse across many commits, package mirrors, image-cache eviction, `assay env suggest`.
+- Fork families, `purge` removal policy, GH Archive discovery, cron schedule matching, `--recheck`.
 - Multi-reviewer ensembling, measured human time, empirical and calibration difficulty, gate G4 at intake.
 
 **Running and grading.**
-- The model proxy with token and cost ground truth per role. **Note for review:** SPEC §11 lists the proxy as an MVP deliverable. This plan takes tokens and cost from each HUT's own usage report and marks tool counts as lower bounds, which is weaker (S3.3). Move a proxy task into batch 6 if the MVP must have proxy-sourced numbers.
+- The model proxy with token and cost ground truth per role. **Note for review:** SPEC §11 lists the proxy as an MVP deliverable. This plan takes tokens and cost from each HUT's own usage report and marks tool counts as lower bounds, which is weaker (S3.3). Move a proxy task into the reporting batch if the MVP must have proxy-sourced numbers.
 - Sandbox pool and pre-warming; revert-and-regrade for every run; fuzzed holdout tests; hack monitors and their adjudication; exploit-agent runs.
 - Adapters other than Claude Code and Codex CLI (Aider, OpenCode, IDE and hosted HUTs, recorded sessions); OpenTelemetry channel; reasoning-effort and thinking A/B reporting.
 - Same-HUT control arm (noise floor), contamination stratification, cost caps, nightly canary runs and drift alerts.
@@ -841,4 +980,3 @@ Listed so that tasks do not grow into them. All are in scope for v2 or v3 in SPE
 - Human review rubric and rater agreement (Krippendorff's alpha), blinding, the LLM judge as assistant.
 - Trace export: Langfuse, Phoenix, ATIF; vibe-replay integration and one replay HTML per run; the annotation overlay.
 - Hierarchical bootstrap CIs over repositories, re-tiering on observed difficulty, the success-versus-human-time curve, cost dashboards.
-
