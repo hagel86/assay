@@ -477,7 +477,7 @@ We propose storing several signals and treating none as ground truth on its own.
 Assay follows the code:
 
 - `problem_statement` = title and body of every linked ticket.
-- `hints` = ticket comments whose `created_at` is before the PR's first commit. The first-commit time is the earliest `author_at` among the PR's commits and is stored as `first_commit_at`.
+- `hints` = ticket comments written strictly before the PR's first commit, a comment counting at the later of its `created_at` and its `updated_at` — the body carried is the comment's current text, so an edit after the first commit is post-commit content (E1 fix, 2 Dec 2026). The first-commit time is the earliest `author_at` among the PR's commits and is stored as `first_commit_at`.
 - Hints are stored but off. A run config turns them on with `hints: true`. The main spec's "Cut the thread" row (section 2.1) is then the upper bound on what may be shown; the collector default shows the smaller set. We propose reconciling the two documents that way round.
 
 **What is stripped or flagged.** Every rule that runs writes an entry to `leak_flags`; redactions are counted on the record. Rows 1–2 are MVP. Default actions for rows 3–9 are v2 automatic detectors (see §14); in the MVP those leaks are caught on the review checklist. Row 10 is already v2.

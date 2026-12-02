@@ -479,7 +479,7 @@ These complete the collector MVP in COLLECTOR §14. They start after C13 unless 
 **Acceptance tests.**
 - Closing-reference events win over a regex match in the title; `link_sources` records only the step that produced the key. A keyword reference inside an HTML comment is not found.
 - Several keys with no `project_keys` yield `link_ambiguous`. A 404 yields `None`, not an exception.
-- Hints are ticket comments whose `created_at` is before `first_commit_at`; a comment 1 second later is excluded.
+- Hints are ticket comments written strictly before `first_commit_at`, a comment counting at the later of its `created_at` and its `updated_at` (an edited comment's body is its current text, so an edit after the first commit is post-commit content); a comment 1 second later is excluded.
 - `none` returns an empty ticket list and `statement_source: pull_request`. With `allow_pull_statement: true` a pull that has no ticket is kept and uses the PR text; the default `false` still yields `no_linked_ticket` when a tracker other than `none` is configured.
 
 **Deps.** C13. **Base.** C13.
