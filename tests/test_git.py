@@ -1048,6 +1048,44 @@ def test_repository_location_variables_in_the_environment_never_reach_git(
     assert any("GIT_INDEX_FILE" in kwargs["env"] for _, kwargs in ours)
 
 
+TRANSPORT_VARS = ["GIT_SSH_COMMAND", "GIT_SSH", "GIT_PROXY_COMMAND"]
+
+
+@pytest.mark.parametrize("name", TRANSPORT_VARS)
+def test_transport_override_variables_in_the_environment_never_reach_git(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    # These name the command git runs for its ssh transport and the proxy it speaks
+    # through: inherited, they run whatever the caller's environment points at.
+    git_repo.commit({"a.py": "one\n"})
+    mark = len(git_calls)
+    monkeypatch.setenv(name, str(tmp_path / "elsewhere"))
+
+    succeeds(lambda: git.apply_check(git_repo.path, GOOD_PATCH))
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        assert name not in kwargs["env"]
+
+
+def test_a_transport_override_passed_in_extra_env_is_the_caller_s_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in TRANSPORT_VARS:
+        monkeypatch.setenv(name, str(Path("/inherited")))
+    deliberate = {"GIT_SSH_COMMAND": "ssh -i /elsewhere/key"}
+
+    env = git._environment(deliberate)
+
+    assert [name for name in TRANSPORT_VARS if name in env] == ["GIT_SSH_COMMAND"]
+    assert env["GIT_SSH_COMMAND"] == "ssh -i /elsewhere/key"
+
+
 def test_an_inherited_git_dir_does_not_redirect_a_command_to_another_repository(
     git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
