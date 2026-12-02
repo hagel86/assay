@@ -625,7 +625,7 @@ BODY = "tests/test_body.py"
 RUNTIME = "tests/test_runtime.py"
 
 
-@pytest.mark.parametrize(("index", "calls"), [(1, 2), (2, 3), (3, 4)])
+@pytest.mark.parametrize(("index", "calls"), [(1, 7), (2, 7), (3, 7)])
 def test_a_skip_by_a_failed_import_before_the_fix_rejects_as_tests_referencing_new_symbols(
     index: int, calls: int
 ) -> None:
@@ -793,3 +793,193 @@ def test_when_the_c_runs_spell_an_id_differently_the_first_c_run_wins() -> None:
     result = validated(check(varying_script(spelled[0], [before] * 3, spelled))[0])
 
     assert (result.fail_to_pass, result.pass_to_pass) == (("A.PY::T",), ("A.PY::U",))
+
+
+# --- a test id reported twice in one run with different outcomes ------------------------------
+
+DISPUTED = "tests/test_dup.py::test_twice"
+
+
+def entries_log(*pairs: tuple[str, str]) -> str:
+    """A report that lists every pair as it is given, so an id may appear twice."""
+    tests = [{"nodeid": nodeid, "outcome": outcome} for nodeid, outcome in pairs]
+    return json.dumps({"tests": tests, "collectors": []})
+
+
+def disputed_script(
+    affected: Sequence[int], pair: tuple[str, str], before: str = "failed", after: str = "passed"
+) -> list[RunResult | Exception]:
+    """A validation whose runs at ``affected`` report DISPUTED twice, with ``pair``."""
+    results: list[RunResult | Exception] = []
+    for index in range(7):
+        if index == 0:
+            outcomes: Outcomes = ALL_PASS
+        elif index <= 3:
+            outcomes = TWO_FAIL
+        else:
+            outcomes = ALL_PASS
+        extra = (
+            [(DISPUTED, pair[0]), (DISPUTED, pair[1])]
+            if index in affected
+            else [(DISPUTED, before if 1 <= index <= 3 else after)]
+        )
+        results.append((1, entries_log(*outcomes.items(), *extra)))
+    return results
+
+
+@pytest.mark.parametrize("pair", [("failed", "passed"), ("passed", "failed")])
+@pytest.mark.parametrize(
+    "affected", [(1, 2, 3), (1,), (3,), (4, 5, 6), (4,), (6,), (1, 2, 3, 4, 5, 6)]
+)
+def test_an_id_with_two_outcomes_in_one_run_rejects_as_flaky_wherever_it_happens(
+    affected: tuple[int, ...], pair: tuple[str, str]
+) -> None:
+    outcome, runner = check(disputed_script(affected, pair))
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == ("flaky", "compare", DISPUTED)
+    assert len(runner.calls) == 7
+
+
+def test_b_failed_and_passed_for_one_id_with_c_passed_is_not_fail_to_pass() -> None:
+    # Probe D1: the id reads NONE in every B run and PASSED in every C run.
+    outcome, _ = check(disputed_script((1, 2, 3), ("failed", "passed")))
+
+    assert isinstance(outcome, Rejected)
+
+
+def test_c_passed_and_failed_for_one_id_is_not_a_clean_validation() -> None:
+    # Probe D2: the id reads NONE in every C run, and FAILED to NONE is in no list.
+    outcome, _ = check(disputed_script((4, 5, 6), ("passed", "failed")))
+
+    assert isinstance(outcome, Rejected)
+
+
+def test_the_same_outcome_twice_is_not_disputed() -> None:
+    twice_failed = entries_log(*TWO_FAIL.items(), (DISPUTED, "failed"), (DISPUTED, "failed"))
+    twice_passed = entries_log(*ALL_PASS.items(), (DISPUTED, "passed"), (DISPUTED, "passed"))
+    results: list[RunResult | Exception] = [ran(ALL_PASS), *[(1, twice_failed)] * 3]
+    results += [(0, twice_passed)] * 3
+
+    outcome, _ = check(results)
+
+    assert validated(outcome).fail_to_pass == (ONE, TWO, DISPUTED)
+
+
+# --- an import skip is judged after C (Code Boss's ruling on R3) ------------------------------
+
+IMPORT_REASON = "('/work/t.py', 3, \"Skipped: could not import 'dep': No module named 'dep'\")"
+OPTIONAL = "tests/test_optional.py::test_needs_dep"
+OPTIONAL_MODULE = "tests/test_optional_module.py"
+
+
+def import_skip_log(
+    outcomes: Outcomes, skipped: Sequence[str] = (), modules: Sequence[str] = ()
+) -> str:
+    """A report in which ``skipped`` tests and ``modules`` were skipped by a failed import."""
+    tests = [{"nodeid": nodeid, "outcome": outcome} for nodeid, outcome in outcomes.items()]
+    tests += [
+        {"nodeid": nodeid, "outcome": "skipped", "call": {"longrepr": IMPORT_REASON}}
+        for nodeid in skipped
+    ]
+    collectors = [
+        {"nodeid": nodeid, "outcome": "skipped", "longrepr": IMPORT_REASON} for nodeid in modules
+    ]
+    return json.dumps({"tests": tests, "collectors": collectors})
+
+
+def skip_script(
+    b: tuple[Outcomes, Sequence[str], Sequence[str]],
+    c: tuple[Outcomes, Sequence[str], Sequence[str]],
+) -> list[RunResult | Exception]:
+    a = (0, log(ALL_PASS))
+    return [a, *[(1, import_skip_log(*b))] * 3, *[(0, import_skip_log(*c))] * 3]
+
+
+def test_a_test_skipped_by_an_import_before_and_after_the_fix_does_not_reject() -> None:
+    # Probe I1: an optional dependency missing from the image skips the test in B and in C.
+    results = skip_script((TWO_FAIL, [OPTIONAL], []), (ALL_PASS, [OPTIONAL], []))
+
+    outcome, runner = check(results)
+
+    result = validated(outcome)
+    assert result.fail_to_pass == (ONE, TWO)
+    assert OPTIONAL not in (*result.pass_to_pass, *result.fail_to_fail, *result.varying)
+    assert len(runner.calls) == 7
+
+
+def test_a_module_skipped_by_an_import_before_and_after_the_fix_does_not_reject() -> None:
+    # Probe I4: the same at module level; the collector is skipped in B and in C.
+    results = skip_script((TWO_FAIL, [], [OPTIONAL_MODULE]), (ALL_PASS, [], [OPTIONAL_MODULE]))
+
+    outcome, _ = check(results)
+
+    assert validated(outcome).fail_to_pass == (ONE, TWO)
+
+
+def test_a_test_skipped_by_an_import_before_the_fix_and_run_after_it_rejects() -> None:
+    results = skip_script((TWO_FAIL, [OPTIONAL], []), ({**ALL_PASS, OPTIONAL: "passed"}, [], []))
+
+    outcome, runner = check(results)
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == (
+        "tests_reference_new_symbols",
+        "B",
+        f"skipped by a failed import: {OPTIONAL}",
+    )
+    assert len(runner.calls) == 7
+
+
+def test_a_module_skipped_by_an_import_before_the_fix_whose_tests_run_after_it_rejects() -> None:
+    # The module's tests exist only in C, which would also read as unstable ids.
+    results = skip_script(
+        (TWO_FAIL, [], [OPTIONAL_MODULE]),
+        ({**ALL_PASS, f"{OPTIONAL_MODULE}::test_x": "passed"}, [], []),
+    )
+
+    outcome, runner = check(results)
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == (
+        "tests_reference_new_symbols",
+        "B",
+        f"skipped by a failed import: {OPTIONAL_MODULE}",
+    )
+    assert len(runner.calls) == 7
+
+
+def test_only_the_import_skips_that_c_does_not_repeat_are_named() -> None:
+    other = "tests/test_other.py::test_needs_other"
+    results = skip_script(
+        (TWO_FAIL, [OPTIONAL, other], []), ({**ALL_PASS, other: "passed"}, [OPTIONAL], [])
+    )
+
+    outcome, _ = check(results)
+
+    assert rejected(outcome).detail == f"skipped by a failed import: {other}"
+
+
+def test_a_skip_that_c_repeats_is_matched_by_the_folded_id() -> None:
+    results = skip_script((TWO_FAIL, [OPTIONAL], []), (ALL_PASS, [OPTIONAL.upper()], []))
+
+    outcome, _ = check(results)
+
+    assert validated(outcome).fail_to_pass == (ONE, TWO)
+
+
+def test_a_plain_skip_that_uses_the_import_wording_rejects_like_an_import_skip() -> None:
+    # Probe I2: the report cannot tell the two apart, so the wording decides.
+    recorded = (LOGS / "pytest_plain_skip_wording.log").read_text()
+    after = {
+        "tests/test_wording.py::test_plain_skip_with_import_wording": "passed",
+        "tests/test_wording.py::test_fine": "passed",
+    }
+    results = [(0, log(ALL_PASS)), *[(0, recorded)] * 3, *[ran(after)] * 3]
+
+    outcome, _ = check(results)
+
+    assert rejected(outcome).detail == (
+        "skipped by a failed import: tests/test_mod_wording.py, "
+        "tests/test_wording.py::test_plain_skip_with_import_wording"
+    )
