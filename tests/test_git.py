@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -1396,3 +1397,132 @@ def test_a_url_with_a_single_colon_is_not_a_remote_helper(
     git.clone(url, tmp_path / "clone")
 
     assert log.read_text().splitlines() == [f"clone --quiet -- {url} {tmp_path / 'clone'}"]
+
+
+# the credential helper for private clones
+
+
+HELPER_TOKEN = "tok-E3clone7Kq2mZx9"  # made up: no real credential has this shape
+HELPER_VAR = "ASSAY_E3_CLONE_TOKEN"
+
+
+def test_a_clone_with_a_credential_env_configures_the_helper_for_that_call_alone(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, _ = base_and_later(git_repo)
+    fake_git()  # after the commits: the fake answers nothing a checkout could read back
+    monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
+    mark = len(git_calls)
+
+    git.clone("https://github.com/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR)
+    git.checkout(tmp_path / "clone", base)
+
+    ours = git_calls[mark:]
+    assert len(ours) == 2
+    clone_argv, clone_kwargs = ours[0]
+    checkout_env = ours[1][1]["env"]
+    assert "clone" in clone_argv
+    assert HELPER_TOKEN not in " ".join(clone_argv)  # the token rides the environment, not argv
+    assert HELPER_TOKEN not in str(clone_argv)
+    clone_env = clone_kwargs["env"]
+    assert clone_env.get("GIT_CONFIG_COUNT") == "1"
+    assert clone_env.get("GIT_CONFIG_KEY_0") == "credential.helper"
+    assert clone_env.get("GIT_CONFIG_VALUE_0") == (
+        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host github.com"
+    )
+    assert clone_env["GIT_TERMINAL_PROMPT"] == "0"
+    # the helper is configured for that one call: the next command answers for no host
+    assert "GIT_CONFIG_COUNT" not in checkout_env
+    assert not [name for name in checkout_env if name.startswith("GIT_CONFIG_KEY_")]
+
+
+def test_the_helper_is_given_the_host_the_clone_url_names(
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_git()
+    mark = len(git_calls)
+
+    git.clone(
+        "https://ghe.example.com:8443/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR
+    )
+
+    env = git_calls[mark:][0][1]["env"]
+    assert env.get("GIT_CONFIG_VALUE_0") == (
+        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host ghe.example.com:8443"
+    )
+
+
+def test_a_clone_url_without_a_host_refuses_a_credential_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[object] = []
+
+    def no_git(*args: object, **kwargs: object) -> None:
+        calls.append((args, kwargs))
+        raise AssertionError("git ran")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    monkeypatch.setattr(subprocess, "Popen", no_git)
+
+    for url in ("/srv/repos/r.git", "git@example.com:o/r.git", "file:///srv/repos/r.git"):
+
+        def attempt(url: str = url) -> None:
+            git.clone(url, tmp_path / "clone", credential_env=HELPER_VAR)
+
+        error = raised(attempt, ValueError)
+        assert calls == []
+        assert "host" in str(error)
+        assert url not in str(error)
+        assert not (tmp_path / "clone").exists()
+
+
+def fill_with_the_configured_helper(
+    host: str, *, set_var: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Real ``git credential fill`` against the helper config ``clone`` would hand git,
+    with the environment ``git._run`` builds."""
+    config = git.credential_config("https://github.com/acme/repo.git", HELPER_VAR)
+    env = git._environment(config)
+    if set_var:
+        env[HELPER_VAR] = HELPER_TOKEN
+    return subprocess.run(
+        ["git", "credential", "fill"],
+        input=f"protocol=https\nhost={host}\n\n",
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+
+
+def test_the_helper_config_round_trips_through_real_git() -> None:
+    done = fill_with_the_configured_helper("github.com")
+
+    assert done.returncode == 0, done.stderr
+    assert "username=x-access-token" in done.stdout
+    assert f"password={HELPER_TOKEN}" in done.stdout
+
+
+def test_real_git_asks_another_host_and_is_answered_nothing() -> None:
+    done = fill_with_the_configured_helper("gitlab.com")
+
+    assert done.returncode != 0
+    assert "password" not in done.stdout
+    assert "not the configured https host" in done.stderr
+    assert HELPER_TOKEN not in done.stderr
+
+
+def test_real_git_reports_a_missing_variable_by_name_and_gets_no_password() -> None:
+    done = fill_with_the_configured_helper("github.com", set_var=False)
+
+    assert done.returncode != 0
+    assert "password" not in done.stdout
+    assert HELPER_VAR in done.stderr
+    assert HELPER_TOKEN not in done.stderr
