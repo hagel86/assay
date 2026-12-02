@@ -112,11 +112,13 @@ def test_a_request_without_a_host_is_refused_without_an_answer() -> None:
 
 
 def test_a_helper_configured_without_a_host_answers_nothing() -> None:
-    # A wiring that forgets the host must fail closed, never answer for every host.
+    # A wiring that forgets the host must fail closed, never answer for every host,
+    # and say so: a short note, not a traceback and not silence.
     done = run(VAR, "get", stdin=request(), env={VAR: TOKEN})
 
     assert done.returncode != 0
     assert done.stdout == ""
+    assert "not the configured https host" in done.stderr
 
 
 # the username
