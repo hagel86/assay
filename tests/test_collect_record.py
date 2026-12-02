@@ -175,6 +175,13 @@ def test_the_content_hash_changes_when_any_input_changes(changed: int) -> None:
     assert content_hash(*inputs) != before
 
 
+def test_the_content_hash_matches_a_fixed_vector() -> None:
+    # Computed once from content_hash("a" * 40, "T", "G") and hard-coded, so a change
+    # to the field order, the length prefix or the encoding cannot pass silently.
+    assert content_hash("a" * 40, "T", "G") == (
+        "sha256:0f9bcfc945c9242f8f12e76b85fcf879de6551f0cb2b3dbd9faf3d2b14742efa"
+    )
+
 
 @pytest.mark.parametrize(
     ("one", "other"),
