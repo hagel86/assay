@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from assay.collect.validation import TestRunner
 from assay.config.errors import ConfigError
 from assay.config.schema import IssueTrackerConfig, RateLimitConfig, RetryConfig, SourceConfig
-from assay.docker import DockerTestRunner
+from assay.docker import DockerTestRunner, ProcessRunner, subprocess_runner
 from assay.sources.base import SourceProvider
 from assay.sources.github import GitHubSource
 from assay.trackers.base import IssueTracker
@@ -99,6 +99,10 @@ def _default_runner() -> TestRunner:
     return DockerTestRunner()
 
 
+def _default_build_process() -> ProcessRunner:
+    return subprocess_runner
+
+
 def _default_backend() -> Backend:
     return UrllibBackend()
 
@@ -106,6 +110,7 @@ def _default_backend() -> Backend:
 _PROVIDERS: dict[str, ProviderFactory] = {"github": _github}
 _TRACKERS: dict[str, TrackerFactory] = {"none": _none_tracker, "github_issues": _github_issues}
 _RUNNER: Callable[[], TestRunner] = _default_runner
+_BUILD_PROCESS: Callable[[], ProcessRunner] = _default_build_process
 _BACKEND: Callable[[], Backend] = _default_backend
 _SLEEP: Callable[[float], None] = time.sleep
 
@@ -128,6 +133,11 @@ def tracker_for(tracker: IssueTrackerConfig, request: ProviderRequest) -> IssueT
 def runner() -> TestRunner:
     """The test runner a run validates candidates with."""
     return _RUNNER()
+
+
+def build_process() -> ProcessRunner:
+    """The process runner an environment build shells the docker CLI out through."""
+    return _BUILD_PROCESS()
 
 
 def backend() -> Backend:

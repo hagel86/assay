@@ -68,7 +68,13 @@ from typing import ClassVar, Protocol
 
 from assay.collect.validation import RunnerInstallError, RunnerTimeout
 
-__all__ = ["DockerTestRunner", "ProcessRunner", "resolve_image_digest", "subprocess_runner"]
+__all__ = [
+    "DockerTestRunner",
+    "ProcessRunner",
+    "build_image",
+    "resolve_image_digest",
+    "subprocess_runner",
+]
 
 # A digest-pinned reference: ``name@sha256:<64 hex digits>`` or the bare digest.
 _PINNED = re.compile(r"(?:.+@)?(sha256:[0-9a-f]{64})")
@@ -76,6 +82,7 @@ _CHILD_ENV_KEYS = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG")
 _KILL_WAIT_SECONDS = 5.0
 _KILL_TIMEOUT_SECONDS = 10.0
 _INSPECT_TIMEOUT_SECONDS = 60.0
+_BUILD_TIMEOUT_SECONDS = 60.0 * 30  # a build pulls and compiles; its own time box
 
 
 def _child_env() -> dict[str, str]:
@@ -295,3 +302,20 @@ def resolve_image_digest(image: str, *, process: ProcessRunner = subprocess_runn
             f"docker image inspect {ref} does not report {digest}: it reports {sorted(reported)}"
         )
     return digest
+
+
+def build_image(
+    dockerfile: Path,
+    context: Path,
+    tag: str,
+    *,
+    process: ProcessRunner = subprocess_runner,
+    secrets: Sequence[str] = (),
+) -> str:
+    """Build the image ``tag`` from ``dockerfile`` in ``context`` and pin the result by
+    digest: the ``sha256:`` image id the daemon reports for the tag, never the mutable
+    tag itself. A failed build raises :class:`RunnerInstallError` whose message carries
+    the tail of the build log, scrubbed of ``secrets``. The stub builds nothing.
+    """
+    _ = dockerfile, context, tag, process, secrets
+    return ""
