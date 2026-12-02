@@ -7,6 +7,7 @@ import base64
 import http.client
 import io
 import json
+import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -163,16 +164,28 @@ def test_an_env_proxy_is_ignored(echo: _Echo, monkeypatch: pytest.MonkeyPatch) -
     assert echo.paths == ["/proxied"]
 
 
-def test_a_connect_timeout_raises_backend_error_without_the_secret() -> None:
-    # 10.255.255.1 is private address space nothing answers: the connect cannot
-    # complete, so the call hits its time box. Where the sandbox blocks the route the
-    # connect fails outright — the same transport error either way.
+@pytest.fixture
+def silent() -> Iterator[int]:
+    """A local listener that accepts nothing: the connection sits in its backlog and
+    nothing ever answers, so a call against it can only end at its time box. A route
+    a sandbox might refuse outright (the private-address-space stand-in this
+    replaces) is never involved."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    try:
+        yield server.getsockname()[1]
+    finally:
+        server.close()
+
+
+def test_a_connect_timeout_raises_backend_error_without_the_secret(silent: int) -> None:
     backend = UrllibBackend(timeout=0.5)
-    url = f"http://10.255.255.1:81/no-answer?token={SECRET}"
+    url = f"http://127.0.0.1:{silent}/no-answer?token={SECRET}"
     with pytest.raises(BackendError) as raised:
         backend.request("GET", url, {"Authorization": f"Bearer {SECRET}"}, None)
     message = str(raised.value)
-    assert message == "GET 10.255.255.1:81/no-answer failed: timed out"
+    assert message == f"GET 127.0.0.1:{silent}/no-answer failed: timed out"
     assert SECRET not in message  # the query and the header both stay out
 
 
@@ -569,12 +582,12 @@ def test_a_host_that_never_sent_a_status_line_is_a_backend_error() -> None:
         backend.request("GET", "http://host.example/garbage", {}, None)
 
 
-def test_the_time_box_is_honoured() -> None:
+def test_the_time_box_is_honoured(silent: int) -> None:
     # The configured box is what bounds the call, not the OS's own connect timeout:
     # without the knob the failure only arrives when the kernel gives up (a minute or
-    # more), with a message no distinguishable from the timed-out one above.
+    # more), with a message indistinguishable from the timed-out one above.
     backend = UrllibBackend(timeout=0.5)
     start = time.monotonic()
     with pytest.raises(BackendError):
-        backend.request("GET", "http://10.255.255.1:81/no-answer", {}, None)
+        backend.request("GET", f"http://127.0.0.1:{silent}/no-answer", {}, None)
     assert time.monotonic() - start < 30
