@@ -1259,6 +1259,88 @@ def test_a_tree_comparison_git_error_caused_by_a_full_disk_aborts_the_run_and_th
     assert again.records == ("github:acme/payments-core:1",)
 
 
+FULL_DISK_STDERR = [
+    "Out of diskspace",
+    "fatal: unable to write file: No space left on device",
+    "error: Disk quota exceeded",
+]
+
+
+@pytest.mark.parametrize("stderr", FULL_DISK_STDERR)
+def test_a_checkout_git_error_whose_stderr_names_a_full_disk_aborts_and_retries(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stderr: str,
+) -> None:
+    # A disk full can reach the error as git's own stderr text under a plain exit code
+    # (a probe on a full tmpfs gives exit 128), with no OSError beneath the error: the
+    # stderr text alone must say the machine failed, not the pull.
+    history.land(1)
+
+    def disk_full(*args: object, **kwargs: object) -> object:
+        raise GitError(f"git checkout failed (exit 128): {stderr}", 128, stderr)
+
+    monkeypatch.setattr("assay.git.checkout", disk_full)
+
+    try:
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    except GitError:
+        pass
+    else:
+        raise AssertionError(
+            "a checkout GitError whose stderr names a full disk decided the pull"
+            " instead of aborting"
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+@pytest.mark.parametrize("stderr", FULL_DISK_STDERR)
+def test_a_tree_comparison_git_error_whose_stderr_names_a_full_disk_aborts_and_retries(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stderr: str,
+) -> None:
+    # Like at checkout: git's disk-full stderr under a plain exit code, no OSError
+    # beneath the error, aborts the run instead of the git_error a real mismatch earns.
+    history.land(1)
+
+    def disk_full(*args: object, **kwargs: object) -> object:
+        raise GitError(f"git write-tree failed (exit 128): {stderr}", 128, stderr)
+
+    monkeypatch.setattr("assay.git.tree_mismatch", disk_full)
+
+    try:
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    except GitError:
+        pass
+    else:
+        raise AssertionError(
+            "a tree_mismatch GitError whose stderr names a full disk decided the pull"
+            " instead of aborting"
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
 def no_text(path: str, status: str = "added", **extra: object) -> PatchFile:
     """A file the host sends without patch text, though it is not binary."""
     return PatchFile(
