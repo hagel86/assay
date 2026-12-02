@@ -17,9 +17,9 @@ Decisions this module owns:
 - **One attempt per call.** Retries are ``HttpClient``'s job. A failure of the
   network itself — refused, timed out, reset, a host that never sent a status line —
   raises :class:`~assay.transport.http.BackendError`, whose message names the method,
-  the host and the path only: the URL's userinfo (``user:password@``) is dropped and
-  the query string and fragment are never included, so a credential pasted into a URL
-  cannot reach a message.
+  the host, the path and the failure itself only: the URL's userinfo
+  (``user:password@``) is dropped and the query string and fragment are never
+  included, so a credential pasted into a URL cannot reach a message.
 - **Repeated headers fold into one.** A repeated name keeps all of its values, joined
   with a ``, `` — the same joining HTTP itself defines — so a ``Link`` header split
   over two lines is still one value for :meth:`Response.header`, and pagination keeps
@@ -35,7 +35,7 @@ import http.client
 from collections.abc import Mapping
 from email.message import Message
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPHandler, HTTPSHandler, OpenerDirector, Request
 
@@ -120,5 +120,8 @@ class UrllibBackend:
             # HTTP status is still a Response.
             return _response(error.code, error.headers, error)
         except (OSError, http.client.HTTPException) as error:
-            raise BackendError(f"{_describe(method, url)} failed: {error}") from error
+            # URLError wraps the real reason in ``<urlopen error ...>``; the message
+            # names the failure itself, not the wrapper.
+            reason = error.reason if isinstance(error, URLError) else error
+            raise BackendError(f"{_describe(method, url)} failed: {reason}") from error
         return _response(raw.status, raw.headers, raw)
