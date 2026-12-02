@@ -28,8 +28,9 @@ class Rejected:
 
 
 def _is_binary(file: PatchFile) -> bool:
-    """A file with no diff text cannot be trusted either, so it counts as binary."""
-    return file.is_binary or not file.diff
+    """No diff text means binary: the host omits it for binary files (``PatchFile`` makes
+    ``is_binary`` imply no diff), and a file with none cannot be trusted either."""
+    return not file.diff
 
 
 def _block(file: PatchFile) -> str:
