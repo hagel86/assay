@@ -19,6 +19,7 @@ from typing import ClassVar, Protocol
 
 from assay.parsers.pytest_json import ParsedLog, TestStatus, UnparseableLog, parse
 
+DETAIL_LIMIT = 1000
 _EXIT_125_DETAIL = "exit code 125: the environment could not be installed or started"
 
 

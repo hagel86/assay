@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from assay.collect.validation import (
+    DETAIL_LIMIT,
     Rejected,
     RunnerInstallError,
     RunnerTimeout,
@@ -690,3 +691,34 @@ def test_import_errors_in_a_test_body_are_ordinary_failures_and_count_as_fail_to
     )
     assert result.pass_to_pass == (f"{RUNTIME}::test_fine",)
     assert dict(result.f2p_from) == {name: "failed" for name in result.fail_to_pass}
+
+
+# --- the length of a rejection detail ------------------------------------------------------
+
+
+def test_a_detail_up_to_the_limit_is_kept_whole() -> None:
+    exact = "d" * DETAIL_LIMIT
+
+    assert Rejected("regression", "compare", exact).detail == exact
+    assert Rejected("regression", "compare", "").detail == ""
+
+
+def test_a_longer_detail_is_cut_to_the_limit_and_ends_with_three_dots() -> None:
+    cut = Rejected("regression", "compare", "d" * (DETAIL_LIMIT + 1)).detail
+
+    assert cut == "d" * (DETAIL_LIMIT - 3) + "..."
+    assert len(cut) == DETAIL_LIMIT
+
+
+def test_a_regression_naming_a_hundred_tests_has_a_detail_within_the_limit() -> None:
+    names = [f"tests/test_big.py::test_case_number_{n:04d}" for n in range(100)]
+    before = {name: "passed" for name in names} | TWO_FAIL
+    after = {name: "failed" for name in names} | ALL_PASS
+
+    result = rejected(check(script(ALL_PASS, before, after))[0])
+
+    assert result.code == "regression"
+    assert len(result.detail) == DETAIL_LIMIT
+    assert result.detail.startswith(", ".join(names[:5]))
+    assert result.detail.endswith("...")
+    assert DETAIL_LIMIT == 1000
