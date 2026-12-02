@@ -36,6 +36,7 @@ class ParsedLog:
     statuses: Mapping[str, TestStatus]
     collection_errors: tuple[str, ...]
     import_skips: tuple[str, ...]
+    disputed: tuple[str, ...] = ()
 
 
 _LINE_START_BRACE = re.compile(r"^\{", re.MULTILINE)
