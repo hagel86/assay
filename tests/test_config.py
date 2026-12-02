@@ -326,6 +326,23 @@ def test_an_invalid_duration_never_echoes_a_pasted_value_of_any_shape(tmp_path: 
     assert pasted not in repr(exc.value)
 
 
+@pytest.mark.parametrize("digits", [4300, 5000])
+def test_a_huge_digit_count_is_the_standard_invalid_duration(tmp_path: Path, digits: int) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "watermark_overlap"), "9" * digits + "d")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    # CPython refuses to build ints past a digit limit; that refusal must not leak into the error.
+    assert problems_of(exc) == [
+        "sources[0].watermark_overlap: invalid duration "
+        "(expected a whole number of s, m, h, d or w, such as '15m' or '7d')"
+    ]
+    assert "4300" not in str(exc.value)
+    assert "set_int_max_str_digits" not in str(exc.value)
+
+
 def test_empty_file_and_non_mapping_root_are_errors(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as empty:
         load_config(write(tmp_path, "# nothing here\n"))
