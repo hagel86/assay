@@ -1526,3 +1526,53 @@ def test_real_git_reports_a_missing_variable_by_name_and_gets_no_password() -> N
     assert "password" not in done.stdout
     assert HELPER_VAR in done.stderr
     assert HELPER_TOKEN not in done.stderr
+
+
+# inherited proxy variables
+
+
+PROXY_VARS = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+]
+
+
+def test_inherited_proxy_variables_never_reach_git(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A proxy hop inherited from the environment would see every credential git sends,
+    # the helper's answer included; a proxy is a deliberate choice, never an accident.
+    git_repo.commit({"a.py": "one\n"})
+    mark = len(git_calls)
+    for name in PROXY_VARS:
+        monkeypatch.setenv(name, "http://192.0.2.1:3128")
+
+    succeeds(lambda: git.apply_check(git_repo.path, GOOD_PATCH))
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        env = kwargs["env"]
+        assert [name for name in PROXY_VARS if name in env] == []
+
+
+def test_a_proxy_passed_in_extra_env_is_the_caller_s_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in PROXY_VARS:
+        monkeypatch.setenv(name, "http://192.0.2.1:3128")
+    deliberate = {"HTTPS_PROXY": "http://192.0.2.2:3128"}
+
+    env = git._environment(deliberate)
+
+    assert [name for name in PROXY_VARS if name in env] == ["HTTPS_PROXY"]
+    assert env["HTTPS_PROXY"] == "http://192.0.2.2:3128"
