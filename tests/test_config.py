@@ -1092,8 +1092,10 @@ def test_two_sources_on_one_repository_from_two_hosts_are_refused(tmp_path: Path
         load(tmp_path, data)
 
     problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
-    assert problems != []
-    assert "github.example.com" in problems[0] or "github.com" in problems[0]
+    assert problems == [
+        "sources[1].repo: repository 'platform/docs-site' is already collected from github.com"
+        " by source 'docs-site'; one repository must not be collected from two hosts"
+    ]
 
 
 def test_auto_mode_loads_when_review_is_off_and_every_source_is_public(tmp_path: Path) -> None:
