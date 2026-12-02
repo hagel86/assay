@@ -1234,6 +1234,51 @@ def test_an_api_base_url_on_a_port_the_host_does_not_name_is_refused(tmp_path: P
     ]
 
 
+def test_an_api_base_url_on_the_host_loads_whatever_the_case(tmp_path: Path) -> None:
+    # Case is not a difference: either spelling of one host binds.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "GHE.Example.COM",
+        "api_base_url": "https://ghe.EXAMPLE.com/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://ghe.EXAMPLE.com/api/v3"
+
+
+def test_an_api_base_url_on_the_default_host_loads(tmp_path: Path) -> None:
+    # No host: the source collects from github.com, and a base served by github.com
+    # is bound to it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": "https://github.com/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://github.com/api/v3"
+
+
+def test_an_api_base_url_on_the_port_the_host_names_loads(tmp_path: Path) -> None:
+    # A host and its base may both name the port, as long as they name the same one.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com:8443",
+        "api_base_url": "https://ghe.example.com:8443/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://ghe.example.com:8443/api/v3"
+
+
 def test_two_sources_on_one_repository_with_different_api_bases_are_refused(
     tmp_path: Path,
 ) -> None:
