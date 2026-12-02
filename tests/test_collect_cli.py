@@ -553,3 +553,20 @@ def test_the_resolved_host_token_and_its_name_reach_the_provider_factory(
     assert rc == 0
     assert captured[0].token == "token-value-never-printed"
     assert captured[0].token_name == "ASSAY_TOKEN_A"
+
+
+def test_an_unresolved_credential_is_a_config_error_on_a_real_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A reference no environment variable answers stops the run with 1, unwritten."""
+    monkeypatch.delenv("ASSAY_TOKEN_A", raising=False)
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", auth={"method": "token", "token_env": "ASSAY_TOKEN_A"})],
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 1
+    assert "ASSAY_TOKEN_A" in capsys.readouterr().err
+    assert not (tmp_path / "catalog").exists()
