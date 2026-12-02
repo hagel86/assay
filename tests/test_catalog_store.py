@@ -559,6 +559,25 @@ def test_upsert_unique_refuses_a_hash_another_task_holds_and_stores_nothing(
         assert catalog.get_record(PULL_7) == replace(older, flake_runs=9, updated_at=clock.now)
 
 
+def test_upsert_unique_names_the_oldest_of_two_holders(tmp_path: Path) -> None:
+    # Two tasks hold one hash, collected an hour apart: the refusal names the oldest
+    # of the two by (collected_at, task_id), not the newest.
+    content_hash = sha256(b"the same task text collected twice")
+    oldest = make_record("github:acme/payments-core:4821", "payments-core", content_hash)
+    newer = make_record(
+        "github:acme/billing:77", "billing", content_hash, collected_at=COLLECTED + HOUR
+    )
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(oldest)
+        catalog.upsert_record(newer)
+
+        with pytest.raises(DuplicateContent) as info:
+            catalog.upsert_unique_record(make_record(PULL_8, "payments-core", content_hash))
+
+        assert info.value.duplicate_of == oldest.task_id
+        assert catalog.get_record(PULL_8) is None
+
+
 @pytest.mark.parametrize("upserted_first", ["older", "newer"])
 def test_find_by_content_hash_returns_the_older_record_whatever_the_upsert_order(
     tmp_path: Path, upserted_first: str

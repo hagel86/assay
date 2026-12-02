@@ -895,6 +895,30 @@ def test_a_lost_race_whose_validation_differs_from_the_holders_leaves_no_blob(
     assert after == before
 
 
+def test_a_lost_race_with_two_holders_names_the_oldest_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two tasks already hold the hash when the fast path is lost: the in-upsert twin
+    # check must name the oldest holder, exactly as find_by_content_hash would have.
+    with FileCatalog(tmp_path, clock=Clock()) as catalog:
+        newest = assembled(run_assemble(catalog, pull=make_pull(4821)))
+        older = replace(
+            newest,
+            task_id="github:acme/payments-core:4800",
+            collected_at=START - timedelta(days=1),
+            updated_at=START - timedelta(days=1),
+        )
+        catalog.upsert_record(older)
+        monkeypatch.setattr(catalog, "find_by_content_hash", lambda content_hash: None)
+
+        outcome = run_assemble(catalog, pull=make_pull(4822, title="Other", body="Other"))
+
+        assert catalog.get_record(outcome.task_id) is None
+
+    assert isinstance(outcome, Decision), outcome
+    assert outcome.duplicate_of == older.task_id
+
+
 @pytest.mark.parametrize("changed", ["base", "test", "gold"])
 def test_a_change_in_any_hashed_input_is_not_a_duplicate(
     catalog: FileCatalog, changed: str
