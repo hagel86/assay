@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import queue
 import sqlite3
@@ -12,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO
 
@@ -23,7 +24,7 @@ import assay
 from assay.catalog import migrations
 from assay.catalog import store as store_module
 from assay.catalog.blobs import BlobCorrupt
-from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
+from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
 from assay.catalog.store import (
     CatalogBusy,
     CatalogCorrupt,
@@ -35,6 +36,7 @@ from assay.catalog.store import (
     LeaseStatus,
     Stamp,
 )
+from assay.serde import to_json_dict
 
 PATCH = b"diff --git a/tests/test_refund.py b/tests/test_refund.py\n+def test_retry_twice(): ...\n"
 WRITER = {
@@ -406,7 +408,7 @@ def test_a_catalog_written_before_stamps_opens_with_its_watermarks_and_no_stamp(
         catalog.set_watermark("payments-core", Watermark(None, 6), **WRITER)
         assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 3
     check.close()
 
 
@@ -475,7 +477,7 @@ def test_opening_a_current_catalog_does_not_rewrite_user_version(tmp_path: Path)
     before = int.from_bytes(path.read_bytes()[24:28], "big")
 
     with FileCatalog(tmp_path) as catalog:
-        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == 3
 
     assert int.from_bytes(path.read_bytes()[24:28], "big") == before
 
@@ -716,7 +718,7 @@ def test_a_migration_commit_that_fails_does_not_leave_its_transaction_open(
 
     assert isinstance(failure, sqlite3.OperationalError)
     assert conn.in_transaction is False
-    assert migrations.apply(conn) == 2
+    assert migrations.apply(conn) == 3
     conn.close()
 
 
@@ -920,3 +922,164 @@ def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> N
 
     assert isinstance(info.value, CatalogError)
     assert info.value.code == "catalog_unwritable"
+
+
+# --- decisions (C4.5) ---
+
+PULL_7 = "github:acme/payments-core:7"
+PULL_8 = "github:acme/payments-core:8"
+DECIDED = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+
+
+def decide(catalog: FileCatalog, task_id: str = PULL_7, **overrides: object) -> Decision:
+    fields: dict[str, object] = {
+        "source_id": "payments-core",
+        "outcome": "rejected",
+        "code": "empty_gold_patch",
+        "stage": "split",
+        **WRITER,
+    }
+    fields.update(overrides)
+    return catalog.record_decision(task_id, **fields)  # type: ignore[arg-type]
+
+
+def test_a_rejection_decision_round_trips_and_persists(tmp_path: Path) -> None:
+    clock = FakeClock(DECIDED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        stored = decide(catalog)
+
+    expected = Decision(
+        PULL_7, "payments-core", "rejected", "empty_gold_patch", "split", None,
+        WRITER["collector_version"], WRITER["config_hash"], DECIDED,
+    )  # fmt: skip
+    assert stored == expected
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        assert catalog.get_decision(PULL_7) == expected
+        assert catalog.get_decision(PULL_8) is None
+
+
+def test_a_skipped_decision_with_merge_kind_unknown_round_trips(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decide(catalog, outcome="skipped", code="merge_kind_unknown", stage="merge_base")
+
+        got = catalog.get_decision(PULL_7)
+
+    assert got is not None
+    assert (got.outcome, got.code, got.stage, got.duplicate_of) == (
+        "skipped",
+        "merge_kind_unknown",
+        "merge_base",
+        None,
+    )
+
+
+def test_a_duplicate_decision_names_the_older_task(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decide(
+            catalog, outcome="duplicate", code="content_hash", stage="dedup", duplicate_of=PULL_8
+        )
+
+        got = catalog.get_decision(PULL_7)
+
+    assert got is not None
+    assert (got.outcome, got.duplicate_of) == ("duplicate", PULL_8)
+
+
+def test_a_second_decision_for_the_same_id_replaces_the_first(tmp_path: Path) -> None:
+    clock = FakeClock(DECIDED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        decide(catalog, outcome="skipped", code="merge_kind_unknown", stage="merge_base")
+        clock.advance(HOUR)
+        second = decide(catalog)
+
+        assert catalog.get_decision(PULL_7) == second
+        assert second.decided_at == DECIDED + HOUR
+        rows = catalog._conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
+    assert rows == 1
+
+
+def test_a_decision_for_an_id_that_has_a_record_is_refused(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        catalog.upsert_record(make_record(PULL_7, "payments-core"))
+
+        with pytest.raises(CatalogError) as info:
+            decide(catalog)
+
+        assert PULL_7 in str(info.value)
+        assert catalog.get_decision(PULL_7) is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"outcome": "skip"},
+        {"outcome": "admitted"},
+        {"code": ""},
+        {"stage": ""},
+        {"source_id": ""},
+        {"collector_version": ""},
+        {"config_hash": ""},
+        {"outcome": "duplicate"},
+        {"outcome": "rejected", "duplicate_of": PULL_8},
+        {"outcome": "duplicate", "duplicate_of": "not a task id"},
+    ],
+    ids=[
+        "old-spelling-skip", "unknown-outcome", "empty-code", "empty-stage", "empty-source",
+        "empty-version", "empty-config-hash", "duplicate-without-target",
+        "target-without-duplicate", "bad-target",
+    ],
+)  # fmt: skip
+def test_a_malformed_decision_is_refused_and_stores_nothing(
+    tmp_path: Path, overrides: dict[str, object]
+) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        with pytest.raises(ValueError):
+            decide(catalog, **overrides)
+
+        assert catalog.get_decision(PULL_7) is None
+
+
+def test_a_malformed_task_id_is_refused(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog, pytest.raises(ValueError):
+        decide(catalog, "7")
+
+
+def test_a_version_2_catalog_migrates_to_3_and_keeps_its_records_and_watermarks(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "blobs").mkdir()
+    old = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None)
+    for _, script in migrations._migrations()[:2]:
+        for statement in script.split(";"):
+            if statement.strip():
+                old.execute(statement)
+    old.execute("PRAGMA user_version = 2")
+    record = make_record(PULL_7, "payments-core")
+    old.execute(
+        "INSERT INTO records (task_id, source_id, content_hash, admission_status, collected_at,"
+        " record_json) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            record.task_id,
+            "payments-core",
+            record.content_hash,
+            record.admission_status.value,
+            record.collected_at.isoformat(),
+            json.dumps(to_json_dict(record)),
+        ),
+    )
+    old.execute(
+        "INSERT INTO watermarks (source_id, watermark_json, collector_version, config_hash)"
+        " VALUES (?, ?, ?, ?)",
+        ("payments-core", '{"last_merged_at": null, "last_pull_number": 5}', "1.9.0", "x"),
+    )
+    old.close()
+
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        assert catalog.get_record(PULL_7) == record
+        assert catalog.get_watermark("payments-core") == Watermark(None, 5)
+        assert catalog.get_decision(PULL_8) is None
+        decide(catalog, PULL_8)
+        assert catalog.get_decision(PULL_8) is not None
+    check = sqlite3.connect(tmp_path / "catalog.sqlite")
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+    check.close()

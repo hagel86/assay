@@ -30,7 +30,7 @@ from assay.catalog.errors import (
     CatalogUnwritable,
     InvalidTransition,
 )
-from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
+from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
 from assay.serde import from_json_dict, to_json_dict
 
 
@@ -271,6 +271,25 @@ class FileCatalog:
         oldest = min(rows, key=lambda row: (datetime.fromisoformat(row[0]), row[1]))
         record: TaskRecord = from_json_dict(TaskRecord, json.loads(oldest[2]))
         return record
+
+    def record_decision(
+        self,
+        task_id: str,
+        *,
+        source_id: str,
+        outcome: str,
+        code: str,
+        stage: str,
+        collector_version: str,
+        config_hash: str,
+        duplicate_of: str | None = None,
+    ) -> Decision:
+        """Stub: returns a wrong decision and stores nothing."""
+        return Decision(task_id, source_id, "skipped", "stub", "stub", None, "", "", self.clock())
+
+    def get_decision(self, task_id: str) -> Decision | None:
+        """Stub: reads nothing."""
+        return None
 
     def acquire_lease(
         self, holder: str, *, ttl: timedelta, wait: timedelta = timedelta(0)

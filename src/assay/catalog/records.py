@@ -223,3 +223,18 @@ __all__ = [
     "TrackerInfo",
     "Watermark",
 ]
+
+
+@dataclass(frozen=True)
+class Decision:
+    """Why a pull produced no task record (COLLECTOR section 8). Stub: no validation yet."""
+
+    task_id: str
+    source_id: str
+    outcome: str
+    code: str
+    stage: str
+    duplicate_of: str | None
+    collector_version: str
+    config_hash: str
+    decided_at: datetime
