@@ -28,6 +28,7 @@ from assay.catalog.store import (
     CatalogBusy,
     CatalogCorrupt,
     CatalogError,
+    CatalogSchemaGap,
     CatalogUnwritable,
     FileCatalog,
     InvalidTransition,
@@ -416,7 +417,7 @@ def test_a_catalog_newer_than_the_shipped_schema_is_a_clear_error(tmp_path: Path
     conn.execute("PRAGMA user_version = 99")
     conn.close()
 
-    with pytest.raises(Exception) as info:
+    with pytest.raises(Exception, match="newer") as info:
         FileCatalog(tmp_path)
 
     assert isinstance(info.value, CatalogError)
@@ -440,7 +441,7 @@ def test_a_newer_schema_is_rejected_without_waiting_on_a_held_database(
     conn.close()
     other = hold_write_lock(tmp_path)
     try:
-        with pytest.raises(Exception) as info:
+        with pytest.raises(Exception, match="newer") as info:
             FileCatalog(tmp_path)
         assert isinstance(info.value, CatalogError)
         assert info.value.code == "catalog_schema_too_new"
@@ -461,7 +462,8 @@ def test_a_gap_in_the_shipped_migrations_is_a_catalog_error(
     with pytest.raises(Exception) as info:
         FileCatalog(tmp_path)
 
-    assert isinstance(info.value, CatalogError)
+    assert isinstance(info.value, CatalogSchemaGap)
+    assert info.value.code == "catalog_schema_gap"
     assert "1" in str(info.value)
     assert "3" in str(info.value)
 
