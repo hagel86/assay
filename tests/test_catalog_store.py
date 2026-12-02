@@ -1246,3 +1246,65 @@ def test_a_version_3_catalog_migrates_to_the_latest_keeping_everything_and_gets_
     assert check.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA
     assert check.execute("SELECT COUNT(*) FROM catalog_meta").fetchone()[0] == 1
     check.close()
+
+
+# --- known_task_ids -----------------------------------------------------------------------
+
+
+def test_known_task_ids_hold_every_record_status_and_every_decision_of_the_source(
+    tmp_path: Path,
+) -> None:
+    record_ids = {}
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        for number, status in enumerate(AdmissionStatus, start=10):
+            task_id = f"github:acme/payments-core:{number}"
+            record_ids[status] = task_id
+            catalog.upsert_record(make_record(task_id, "payments-core", status=status))
+        decide(catalog, PULL_7)
+        decide(catalog, PULL_8, outcome="skipped", code="merge_kind_unknown", stage="gate")
+
+        known = catalog.known_task_ids("payments-core")
+
+    assert known == tuple(sorted([*record_ids.values(), PULL_7, PULL_8]))
+    assert {AdmissionStatus.PENDING_REVIEW, AdmissionStatus.CANDIDATE} <= set(record_ids)
+
+
+def test_known_task_ids_leave_out_another_sources_records_and_decisions(tmp_path: Path) -> None:
+    other_record = "github:acme/billing:5"
+    other_decision = "github:acme/billing:6"
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        catalog.upsert_record(make_record(PULL_7, "payments-core"))
+        catalog.upsert_record(make_record(other_record, "billing"))
+        decide(catalog, PULL_8)
+        decide(catalog, other_decision, source_id="billing")
+
+        assert catalog.known_task_ids("payments-core") == (PULL_7, PULL_8)
+        assert catalog.known_task_ids("billing") == (other_record, other_decision)
+        assert catalog.known_task_ids("nobody") == ()
+
+
+def test_known_task_ids_are_a_sorted_tuple_without_repeats(tmp_path: Path) -> None:
+    ids = [f"github:acme/payments-core:{n}" for n in (30, 4, 21, 100, 9)]
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        for task_id in ids[:3]:
+            catalog.upsert_record(make_record(task_id, "payments-core"))
+        for task_id in ids[3:]:
+            decide(catalog, task_id)
+        decide(catalog, ids[3])  # a second decision replaces the first
+
+        known = catalog.known_task_ids("payments-core")
+
+    assert isinstance(known, tuple)
+    assert known == tuple(sorted(ids))
+
+
+def test_known_task_ids_count_a_record_the_later_source_took_over_for_that_source_only(
+    tmp_path: Path,
+) -> None:
+    task_id = "github:acme/payments-core:4821"
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(make_record(task_id, "payments-core"))
+        catalog.upsert_record(make_record(task_id, "payments-core-mirror"))
+
+        assert catalog.known_task_ids("payments-core") == ()
+        assert catalog.known_task_ids("payments-core-mirror") == (task_id,)

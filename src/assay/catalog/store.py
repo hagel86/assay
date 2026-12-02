@@ -264,6 +264,10 @@ class FileCatalog:
             ).fetchall()
         return tuple(row[0] for row in rows)
 
+    def known_task_ids(self, source_id: str) -> tuple[str, ...]:
+        """Not written yet."""
+        return ()
+
     def find_by_content_hash(self, content_hash: str) -> TaskRecord | None:
         with self._translated():
             rows = self._conn.execute(
