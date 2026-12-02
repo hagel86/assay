@@ -505,6 +505,22 @@ def test_lease_is_exclusive_until_release_or_expiry(tmp_path: Path) -> None:
         assert first.acquire_lease("run-3", ttl=TTL) is LeaseStatus.ACQUIRED
 
 
+def test_the_holder_can_renew_the_lease_and_extend_its_expiry(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        assert catalog.acquire_lease("run-1", ttl=TTL) is LeaseStatus.ACQUIRED
+        clock.advance(timedelta(minutes=1))
+        assert catalog.acquire_lease("run-1", ttl=TTL) is LeaseStatus.ACQUIRED
+
+        clock.advance(TTL - timedelta(seconds=1))
+        with FileCatalog(tmp_path, clock=clock) as other:
+            assert other.acquire_lease("run-2", ttl=TTL) is LeaseStatus.UNAVAILABLE
+
+        clock.advance(timedelta(seconds=2))
+        with FileCatalog(tmp_path, clock=clock) as other:
+            assert other.acquire_lease("run-2", ttl=TTL) is LeaseStatus.ACQUIRED
+
+
 def test_only_the_holder_can_release_the_lease(tmp_path: Path) -> None:
     clock = FakeClock(COLLECTED)
     with (
@@ -672,6 +688,7 @@ def test_a_read_blocked_by_an_exclusive_lock_is_reported_as_busy(tmp_path: Path)
             failures = [
                 attempt(lambda: catalog.get_record(record.task_id)),
                 attempt(lambda: catalog.get_watermark("payments-core")),
+                attempt(lambda: catalog.get_watermark_stamp("payments-core")),
                 attempt(lambda: catalog.task_ids_for_source("payments-core")),
                 attempt(lambda: catalog.find_by_content_hash(record.content_hash)),
             ]
@@ -679,7 +696,7 @@ def test_a_read_blocked_by_an_exclusive_lock_is_reported_as_busy(tmp_path: Path)
             other.rollback()
             other.close()
 
-    assert [type(failure) for failure in failures] == [CatalogBusy] * 4
+    assert [type(failure) for failure in failures] == [CatalogBusy] * 5
 
 
 class FailingConnection:
