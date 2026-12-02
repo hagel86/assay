@@ -524,3 +524,32 @@ def test_an_unknown_source_id_is_a_config_error(
     assert rc == 1
     assert "nope" in capsys.readouterr().err
     assert not (tmp_path / "catalog").exists()
+
+
+# --- gap pins from the mutation round ------------------------------------------------------------
+
+# --- gap pins from the mutation round ------------------------------------------------------------
+
+
+def test_the_resolved_host_token_and_its_name_reach_the_provider_factory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registry request carries the credential's value and the reference's name."""
+    captured: list[Any] = []
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", auth={"method": "token", "token_env": "ASSAY_TOKEN_A"})],
+    )
+    monkeypatch.setenv("ASSAY_TOKEN_A", "token-value-never-printed")
+
+    def capture(request: Any) -> SourceProvider:
+        captured.append(request)
+        return gated_source()
+
+    monkeypatch.setattr(registry, "_PROVIDERS", {"github": capture})
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert captured[0].token == "token-value-never-printed"
+    assert captured[0].token_name == "ASSAY_TOKEN_A"
