@@ -8,7 +8,8 @@ open, ``communicate`` under a positive timeout, and an environment that
 strips inherited repository-location variables (so ``GIT_DIR`` and friends in the caller's
 environment cannot redirect the command to another repository), inherited transport overrides
 (``GIT_SSH_COMMAND``, ``GIT_SSH``, ``GIT_PROXY_COMMAND``, so no caller-chosen transport command
-or proxy runs) and every inherited
+or proxy runs), the inherited proxy variables (``HTTP_PROXY`` and friends in both
+cases, so no operator's proxy hop sees a credential) and every inherited
 configuration variable (``GIT_CONFIG_*``), pins the global and system configuration to
 ``/dev/null`` and disables terminal prompts, so no configuration from outside the
 repository — ``hooksPath``, ``fsmonitor``, templates, ... — reaches a command; only the
@@ -56,6 +57,18 @@ _TRANSPORT_VARS = (
     "GIT_SSH",
     "GIT_PROXY_COMMAND",
 )
+_PROXY_VARS = (
+    # An inherited proxy hop would see every credential git sends; a proxy is a
+    # deliberate choice, passed in extra_env, never an accident of the environment.
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+)
 
 
 class GitError(Exception):
@@ -78,6 +91,7 @@ def _environment(extra_env: dict[str, str] | None) -> dict[str, str]:
         for name, value in os.environ.items()
         if name not in _REPO_LOCATION_VARS
         and name not in _TRANSPORT_VARS
+        and name not in _PROXY_VARS
         and not name.startswith("GIT_CONFIG_")
     }
     env["GIT_TERMINAL_PROMPT"] = "0"
