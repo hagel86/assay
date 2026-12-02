@@ -7,7 +7,7 @@ import os
 import shutil
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -425,6 +425,72 @@ def test_a_second_run_with_no_new_merges_fetches_no_diff_and_changes_no_row(
     assert (result.records, result.decisions) == ((), ())
     assert result.known == (1, 2, 3)
     assert result.stopped == "done"
+
+
+def test_a_second_run_over_a_reopened_catalog_fetches_no_diff_and_changes_no_row(
+    history: History, clock: Clock, tmp_path: Path
+) -> None:
+    # The skip set lives in the catalog, not in the process: with the catalog closed and
+    # reopened on the same directory, a pull the first run recorded and pulls it decided
+    # are still skipped without a fetch and without a row change.
+    three_kinds(history)
+    with FileCatalog(tmp_path / "catalog", clock=clock) as first:
+        first_run = run_once(history, first, FakeTestRunner(three_kinds_script()), tmp_path)
+
+    assert first_run.records == ("github:acme/payments-core:1",)
+    assert (first_run.known, first_run.decisions) == (
+        (),
+        (
+            ("github:acme/payments-core:2", "no_test_change"),
+            ("github:acme/payments-core:3", "no_fail_to_pass"),
+        ),
+    )
+
+    with FileCatalog(tmp_path / "catalog", clock=clock) as second:
+        before = snapshot(second)
+        diffs_before = len(history.calls("get_diff"))
+        clock.now += 3 * HOUR
+
+        result = run_once(history, second, FakeTestRunner([]), tmp_path, holder="run-2")
+
+        assert len(history.calls("get_diff")) == diffs_before
+        assert snapshot(second) == before
+
+    assert (result.records, result.decisions) == ((), ())
+    assert result.known == (1, 2, 3)
+    assert result.stopped == "done"
+
+
+def test_the_provider_is_asked_since_the_cutoff_then_the_watermark_less_the_overlap(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The listing window reaches the provider as ``since``: a first run asks from the
+    # cutoff at midnight UTC and a pull merged before it is never listed; a later run
+    # asks from the stored watermark less the overlap.
+    cutoff = datetime(2026, 11, 1, 0, 0, tzinfo=UTC)
+    effective = make_effective(cutoff_date=date(2026, 11, 1), watermark_overlap=timedelta(hours=12))
+    history.land(9, merged_at=datetime(2026, 10, 20, 9, 0, tzinfo=UTC))  # before the cutoff
+    history.land(2)  # T0 + 2h = 2026-11-20 10:00 UTC
+
+    first = run_once(history, catalog, FakeTestRunner(good(2)), tmp_path, effective=effective)
+
+    assert history.calls("list_merged_pulls") == [("list_merged_pulls", str(cutoff))]
+    assert first.records == ("github:acme/payments-core:2",)
+    assert first.known == ()
+    assert catalog.get_record("github:acme/payments-core:9") is None
+    assert catalog.get_decision("github:acme/payments-core:9") is None
+    assert first.watermark == Watermark(datetime(2026, 11, 20, 10, 0, tzinfo=UTC), 2)
+
+    history.land(3)  # T0 + 3h = 2026-11-20 11:00 UTC
+    later = run_once(history, catalog, FakeTestRunner(good(3)), tmp_path, effective=effective)
+
+    assert history.calls("list_merged_pulls") == [
+        ("list_merged_pulls", str(cutoff)),
+        ("list_merged_pulls", "2026-11-19 22:00:00+00:00"),
+    ]
+    assert later.records == ("github:acme/payments-core:3",)
+    assert later.known == (2,)
+    assert later.watermark == Watermark(datetime(2026, 11, 20, 11, 0, tzinfo=UTC), 3)
 
 
 def test_a_pull_merged_after_the_first_run_is_the_only_one_the_second_run_processes(
