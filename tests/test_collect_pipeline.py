@@ -1407,6 +1407,30 @@ def test_a_tree_comparison_git_error_whose_stderr_names_a_full_disk_aborts_and_r
     assert again.records == ("github:acme/payments-core:1",)
 
 
+def test_a_checkout_git_error_whose_message_names_a_full_disk_but_whose_stderr_does_not_is_decided(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # Only the stderr is the machine's word: a message that happens to say "disk full"
+    # while the stderr is blank carries no git wording to match, so the pull is decided
+    # git_error like any other checkout failure instead of aborting the run.
+    history.land(1)
+
+    def talkative(*args: object, **kwargs: object) -> object:
+        raise GitError("git checkout failed: no space left on device somewhere", 1, "")
+
+    monkeypatch.setattr("assay.git.checkout", talkative)
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == ("rejected", "git_error", "split")
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert result.stopped == "done"
+
+
 def no_text(path: str, status: str = "added", **extra: object) -> PatchFile:
     """A file the host sends without patch text, though it is not binary."""
     return PatchFile(
