@@ -65,11 +65,17 @@ def run_collect(
         holder = f"assay-{uuid.uuid4().hex}"
         if prepared and not no_wait:
             _wait_for_the_lease(catalog, holder)
-        workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
         try:
-            return _run_sources(config, catalog, prepared, workdir, holder, no_wait=no_wait)
+            workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
+            try:
+                return _run_sources(config, catalog, prepared, workdir, holder, no_wait=no_wait)
+            finally:
+                shutil.rmtree(workdir, ignore_errors=True)
         finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+            # Anything raising between the wait and a source's own release — a failing
+            # mkdtemp, a config error mid-loop — must not hold the lease until its TTL
+            # runs out. Holder-matched and idempotent: a no-op when we hold nothing.
+            catalog.release_lease(holder)
 
 
 def _selected(config: CollectorConfig, source_ids: Sequence[str]) -> tuple[SourceConfig, ...]:
