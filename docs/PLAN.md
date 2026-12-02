@@ -447,9 +447,9 @@ Locked size thresholds (highest bucket any signal reaches):
 
 #### C13 — `assay collect` CLI, exit codes, and auto-mode config validation (M)
 
-**Goal.** The `collect` subcommand on `src/assay/cli.py` (still a single module). Exception-to-exit mapping: 0 success, 1 usage or config, 2 per-source errors, 3 `RateLimitAbandoned`, 4 catalog unavailable / unwritable / `CatalogSchemaTooNew` / `CatalogSchemaGap`. The loader rejects `review.mode: auto` unless every source is `visibility: public`, and rejects `review.required: true` (or omitted) together with `mode: auto`. C13 also tightens the T01 help test so `assay --help` lists `collect`.
+**Goal.** The `collect` subcommand on `src/assay/cli.py` (still a single module; the run loop lives in `src/assay/collect/run.py`, the adapter seams — `github` plus tracker `none` in this batch — in `src/assay/collect/registry.py`). Exception-to-exit mapping: 0 success, 1 usage or config, 2 per-source errors, 3 `RateLimitAbandoned`, 4 catalog unavailable / unwritable / `CatalogSchemaTooNew` / `CatalogSchemaGap`. Usage errors exit 1, not argparse's 2. The loader rejects `review.mode: auto` unless every source is `visibility: public`, rejects `review.required: true` (or omitted) together with `mode: auto`, and refuses two sources on the same repository with different hosts. C13 also tightens the T01 help test so `assay --help` lists `collect`.
 
-**Files.** `src/assay/cli.py`, `src/assay/config/schema.py`, `src/assay/config/loader.py`, `tests/test_cli.py`, `tests/test_config.py`, `tests/test_collect_cli.py`.
+**Files.** `src/assay/cli.py`, `src/assay/collect/registry.py`, `src/assay/collect/run.py`, `src/assay/config/schema.py`, `src/assay/config/secrets.py`, `src/assay/collect/record.py`, `tests/test_cli.py`, `tests/test_config.py`, `tests/test_collect_cli.py`.
 
 **Acceptance tests.** CLI through the console entry point, with fakes injected via the registry; loader tests in `tests/test_config.py`.
 - Two sources → both processed, exit 0. `--source a` leaves b's watermark untouched.

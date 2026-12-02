@@ -670,6 +670,8 @@ One file describes the deployment. Top-level keys: `catalog` (store URI), `colle
 
 `visibility: public` is allowed only when the repository's license permits redistributing its patches and ticket text. SWE-Bench Pro splits its 1,865 problems into a public set of 731 instances from copyleft-licensed repositories, a commercial set of 276 kept private for legal reasons, and a held-out set of 858 kept private to test for overfitting [SM-20]. Assay keeps the same three classes.
 
+**One repository, one host.** The loader refuses two source entries that collect the same repository — same `provider` and `repo` — from different hosts, where a source with no `host` counts as the provider's default (`github.com` for github). One repository collected from two hosts would give it two identities, two watermarks and two dedup histories (Gauntlet #29 design call).
+
 ```yaml
 # assay-collector.yaml — proposal. Names only: no credential value ever appears in this file.
 schema_version: 1
@@ -754,7 +756,7 @@ The two entries differ in host, tracker, credentials, environment and schedule, 
 
 | Command | Effect |
 |---|---|
-| `assay collect [--source ID]... [--dry-run]` | One run over all enabled sources, or the named ones. `--dry-run` lists what would be processed and whether each credential reference resolves, without printing values |
+| `assay collect --config FILE [--source ID]... [--dry-run] [--no-wait]` | One run over all enabled sources, or the named ones. `--dry-run` lists what would be processed and whether each credential reference resolves (yes or no), without printing values. `--no-wait` exits 0 at once when another run holds the lease, and builds every provider's client with `rate_limit.max_wait = 0`, so a rate-limit wait is abandoned (exit 3) instead of slept out |
 | `assay collect status [--source ID] [--json]` | Last run, per-source watermark, funnel counters, errors, orphans |
 | `assay collect resume [--run RUN_ID]` | Continue the latest interrupted run from its journal |
 | `assay catalog list [--tenant T] [--status S] [--visibility V]` | Query the catalog. `--from` / `--to` date windows are v2 (out of scope for E9; see §14) |
@@ -776,6 +778,15 @@ The two entries differ in host, tracker, credentials, environment and schedule, 
 | 2 | Completed with per-source errors (authentication failure, tracker unreachable, rate limit abandoned); other sources were processed | `assay collect status`. `assay catalog revalidate` also exits 2 when a previously admitted task fails |
 | 3 | Interrupted (signal, budget, rate-limit wait over the maximum); resumable | `assay collect resume` |
 | 4 | Catalog unavailable or unwritable | Fix storage |
+
+Usage errors exit 1, not argparse's 2: an unknown flag, a missing `--config`, an unknown
+provider (one the loader knows but no factory serves), an unknown `--source` id, and every
+loader rejection — an inline token, an auto-review combination, one repository collected
+from two hosts. Every selected source's config is checked before the catalog is touched,
+so exit 1 never processes anything or creates the catalog. A bare `assay` with no
+subcommand keeps argparse's 2. Exit 3 also covers a signal (`KeyboardInterrupt`) and a
+lease lost mid-run. A per-source error (2) does not stop the remaining sources; exit 3
+and 4 stop the run at once.
 
 **Idempotency.**
 
