@@ -75,3 +75,53 @@ def test_copying_the_whole_context_is_refused_only_when_it_holds_tests() -> None
     assert found[0].message, recipe
     found = findings(f"FROM base@{PIN}\nADD ./ /app\n", context_has_tests=True)
     assert [(f.rule, f.line) for f in found] == [("copy_context", 2)]
+
+
+# --- the base rule: every FROM pins its image by digest ---------------------------
+
+
+def test_an_unpinned_base_image_is_refused() -> None:
+    cases = [
+        ("FROM python:3.11-slim\n", "python:3.11-slim", 1),
+        ("FROM python\n", "python", 1),
+        ("FROM python:3.11\n", "python:3.11", 1),
+        (f"FROM python@sha256:{'AB12' * 16}\n", None, 1),  # the hex is uppercase
+        (f"FROM python@sha256:{'ab12' * 8}\n", None, 1),  # half the digest is missing
+        ("FROM $BASE_IMAGE\n", "$BASE_IMAGE", 1),  # an ARG-substituted name proves nothing
+        ("FROM ${BASE_IMAGE}\n", "${BASE_IMAGE}", 1),
+        ("FROM python:3.11-slim AS build\n", "python:3.11-slim", 1),
+        ("from python:3.11-slim\n", "python:3.11-slim", 1),
+    ]
+    for text, token, line in cases:
+        found = findings(text)
+        assert [f.rule for f in found] == ["unpinned_base"], (text, found)
+        assert found[0].line == line, (text, found)
+        if token is not None:
+            assert token in found[0].message, (text, found)
+
+
+def test_a_digest_pinned_base_is_allowed_in_every_spelling() -> None:
+    clean = [
+        f"FROM python@{PIN}\n",
+        f"FROM python:3.11@{PIN}\n",  # a tag beside the digest: the digest wins
+        f"FROM registry.example.com/acme/python@{PIN}\n",
+        f"FROM --platform=linux/amd64 python@{PIN}\n",
+        f"from python@{PIN}\n",  # the keyword is matched case-insensitively
+        f"FROM python@{PIN} AS build\n",
+        "FROM scratch\n",
+        f"FROM {PIN}\n",  # a bare digest, no name
+    ]
+    for text in clean:
+        assert findings(text) == (), text
+
+
+def test_a_reference_to_an_earlier_stage_is_allowed_and_stage_names_are_exact() -> None:
+    both = f"FROM python@{PIN} AS builder\nFROM builder AS inner\nCOPY --from=inner /out /app\n"
+    assert findings(both) == (), both
+    # stage names are matched as written: a case difference is not the stage
+    assert [f.rule for f in findings(f"FROM python@{PIN} AS builder\nFROM Builder\n")] == [
+        "unpinned_base"
+    ]
+    # a stage only counts once it has been declared
+    assert [f.rule for f in findings("FROM builder\n")] == ["unpinned_base"]
+
