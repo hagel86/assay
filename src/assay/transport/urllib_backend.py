@@ -104,11 +104,16 @@ def _bare_opener() -> OpenerDirector:
     return opener
 
 
-def _response(status: int, message: Message, body: Any) -> Response:
+def _response(method: str, url: str, status: int, message: Message, body: Any) -> Response:
     """Read ``body`` to the end, close it (a socket nobody closes is a file descriptor
-    nobody gets back until the garbage collector runs), and wrap it."""
+    nobody gets back until the garbage collector runs), and wrap it. Reading the body
+    is part of the request: a read that fails — an ``IncompleteRead``, a timeout, a
+    reset connection — is a network failure, so it maps to ``BackendError`` exactly
+    like a failed open, and ``HttpClient`` retries it like one."""
     try:
         payload = body.read()
+    except (OSError, http.client.HTTPException) as error:
+        raise _failure(method, url, error) from error
     finally:
         body.close()
     return Response(status, _headers(message), payload)
@@ -150,7 +155,7 @@ class UrllibBackend:
             # An opener with more handlers than ours (say a caller-built one that adds
             # the standard error processor) reports a non-2xx as this exception; every
             # HTTP status is still a Response.
-            return _response(error.code, error.headers, error)
+            return _response(method, url, error.code, error.headers, error)
         except (OSError, http.client.HTTPException) as error:
             # URLError wraps the real reason in ``<urlopen error ...>``; the message
             # names the failure itself, not the wrapper. The raise happens after the
@@ -158,5 +163,5 @@ class UrllibBackend:
             # and its text can quote the request line — the query string included.
             failure = _failure(method, url, error)
         else:
-            return _response(raw.status, raw.headers, raw)
+            return _response(method, url, raw.status, raw.headers, raw)
         raise failure from None
