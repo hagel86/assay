@@ -17,7 +17,14 @@ from dataclasses import dataclass
 
 from assay.collect.validation import TestRunner
 from assay.config.errors import ConfigError
-from assay.config.schema import IssueTrackerConfig, RateLimitConfig, RetryConfig, SourceConfig
+from assay.config.schema import (
+    IssueTrackerConfig,
+    RateLimitConfig,
+    RetryConfig,
+    SourceConfig,
+    default_host,
+    host_identity,
+)
 from assay.docker import DockerTestRunner
 from assay.sources.base import SourceProvider
 from assay.sources.github import GitHubSource
@@ -73,9 +80,13 @@ def _none_tracker(tracker: IssueTrackerConfig, request: ProviderRequest) -> Issu
 
 
 def _github_issues(tracker: IssueTrackerConfig, request: ProviderRequest) -> IssueTracker | None:
-    """GitHub issues over the source's API root, with the tracker's credential (its own,
-    or the host's when it says ``use_source_auth``). The tracker's own ``host`` wins; a
-    source that names none collects its issues where it clones from."""
+    """GitHub issues with the tracker's credential — its own, or the host's when it says
+    ``use_source_auth`` (the loader binds that reuse to the source's own host). The API
+    root follows the tracker's own ``host``: an Enterprise tracker derives
+    ``https://{host}/api/v3``, and the source's ``api_base_url`` stands in only when the
+    tracker collects from the source's own host — it is never carried across."""
+    source_host = request.source.host or default_host(request.source.provider)
+    host = tracker.host or source_host
     client = HttpClient(
         request.backend,
         limiters=RateLimiters(),
@@ -88,8 +99,12 @@ def _github_issues(tracker: IssueTrackerConfig, request: ProviderRequest) -> Iss
     return GitHubIssues(
         request.source.repo,
         client,
-        host=tracker.host or request.source.host,
-        api_base=request.source.api_base_url or "",
+        host=host,
+        api_base=(
+            request.source.api_base_url or ""
+            if host_identity(host) == host_identity(source_host)
+            else ""
+        ),
         project_keys=tracker.project_keys,
         link_patterns=tracker.link_patterns or request.source.pull_links,
     )

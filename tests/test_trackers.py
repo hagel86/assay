@@ -367,12 +367,12 @@ def test_the_registrator_reads_patterns_from_the_tracker_configuration() -> None
             "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12",
         ),
         (
-            "https://ghe.example.com",
-            "https://api.example.net",
-            f"https://api.example.net/repos/{REPO}/issues/12",
+            "ghe.example.com",
+            "https://ghe.example.com/api/v3",
+            f"https://ghe.example.com/api/v3/repos/{REPO}/issues/12",
         ),
     ],
-    ids=["cloud default", "enterprise host", "configured base wins"],
+    ids=["cloud default", "enterprise host", "a base on its own host"],
 )
 def test_the_api_root_follows_the_host_rule_the_provider_uses(
     host: str, api_base: str, expected: str
