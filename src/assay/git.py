@@ -104,6 +104,9 @@ def _run(
                 os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=_KILL_WAIT_SECONDS)
+            if proc.poll() is None:  # the group kill missed git itself: kill it directly
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
             raise
     try:
         stdout = stdout_bytes.decode("utf-8")
