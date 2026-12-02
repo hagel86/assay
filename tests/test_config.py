@@ -1343,6 +1343,35 @@ def test_two_sources_on_one_repository_with_the_api_bases_the_other_way_round_ar
     ]
 
 
+# --- the tracker's credential host binding (E1) -----------------------------------
+
+
+def test_use_source_auth_on_a_tracker_on_another_host_is_refused(tmp_path: Path) -> None:
+    # Gauntlet probe A: `use_source_auth` hands the host's bearer token to the
+    # tracker's client, so a tracker on another host would carry it to a machine the
+    # source's host rule never named. The load refuses it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "tracked",
+        "repo": "platform/tracked",
+        "auth": {"method": "token", "token_env": "ASSAY_GH_TOKEN"},
+        "issue_tracker": {
+            "type": "github_issues",
+            "host": "tracker.other.example",
+            "auth": {"use_source_auth": True},
+        },
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].issue_tracker.auth.use_source_auth: the tracker's host"
+        " 'tracker.other.example' is not the source's (github.com);"
+        " the source's credential must not leave its host"
+    ]
+
+
 def test_the_api_base_url_is_a_value_of_the_source_in_the_config_hash(tmp_path: Path) -> None:
     entry = {"id": "ghe", "repo": "platform/ghe"}
     base = all_public_document()

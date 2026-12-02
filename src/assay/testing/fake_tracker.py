@@ -3,7 +3,7 @@ and resolves tickets.
 
 The fake is seeded through its builder and records every call in its public ``asked``
 and ``resolved`` logs. Nothing touches a network; a ticket that was not seeded does not
-resolve, the way a 404 does not.
+resolve, the way a pull-request object in the issue endpoint's answer does not.
 """
 
 from __future__ import annotations

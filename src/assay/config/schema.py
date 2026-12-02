@@ -668,6 +668,33 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
             "the host source names no credential to reuse",
         )
 
+    # A tracker that reuses the source's credential must sit on the source's own host
+    # (E1): ``use_source_auth`` hands the host's bearer token to the tracker's client,
+    # and a tracker on another host would carry it to a machine the source's host rule
+    # never named. The rule binds the tracker E1 wires — the one whose client would
+    # carry the token; the other types' reuse semantics arrive with their adapters
+    # (E11). One host is compared the identity way — no scheme, no case, no port; an
+    # omitted host is its provider's default.
+    base, host, provider = values["api_base_url"], values["host"], values["provider"]
+    tracker = values["issue_tracker"]
+    if (
+        tracker is not None
+        and tracker.type == "github_issues"
+        and tracker_auth is not None
+        and tracker_auth.use_source_auth
+        and tracker.host
+        and provider is not None
+        and not ("host" in data and host is None)
+    ):
+        source_host = host or default_host(provider)
+        if host_identity(tracker.host) != host_identity(source_host):
+            where = source_host or "its provider's default host"
+            r.add(
+                _at(path, "issue_tracker.auth.use_source_auth"),
+                f"the tracker's host {tracker.host!r} is not the source's ({where}); "
+                "the source's credential must not leave its host",
+            )
+
     # An api_base_url serves one host: the source's own. A base on another host would
     # send the repository's records — and its bearer token — to a machine the source's
     # host rule never named, so the load refuses it (E3). The comparison lowercases and
@@ -675,7 +702,6 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
     # from its provider's default. A provider without a default names no host to bind
     # to, and a sibling that was already rejected is not judged again: its own problem
     # is already reported.
-    base, host, provider = values["api_base_url"], values["host"], values["provider"]
     if base is None or provider is None or ("host" in data and host is None):
         return
     expected = _api_base_host(host or default_host(provider))
@@ -706,6 +732,12 @@ def _host_identity(host: str) -> str:
     if sep and tail.isdigit():
         text = head
     return text.rstrip("/")
+
+
+def host_identity(host: str) -> str:
+    """The comparison spelling of a host for rules outside this module (E1: the
+    tracker's credential host binding) — the same spelling :func:`_host_identity` uses."""
+    return _host_identity(host)
 
 
 def _api_base_host(host: str) -> str:

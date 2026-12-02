@@ -41,10 +41,12 @@ CLOSING_KEYWORDS: tuple[str, ...] = (
 _KEYWORDS = "|".join(
     re.escape(keyword) for keyword in sorted(CLOSING_KEYWORDS, key=len, reverse=True)
 )
-# A closing reference is `<keyword> #N` in the same repository, or a cross-repository
-# `owner/repo#N`; a bare `#N` links nothing.
+# A closing reference is `<keyword> #N` in the same repository, or
+# `<keyword> owner/repo#N` for another repository's ticket — GitHub requires the
+# keyword in both forms, and a keyword may carry a colon (`Fixes: #7`). A bare `#N`,
+# keyword or no, links nothing.
 _CLOSING_REFERENCE = re.compile(
-    rf"\b(?:(?:{_KEYWORDS})\s+#(?P<number>\d+)|(?P<where>[^\s#]+/[^\s#]+)#(?P<cross>\d+))",
+    rf"\b(?:{_KEYWORDS}):?\s+(?:#(?P<number>\d+)|(?P<where>[^\s#]+/[^\s#]+)#(?P<cross>\d+))",
     re.IGNORECASE,
 )
 
@@ -150,14 +152,20 @@ def hints_before(
 ) -> tuple[TicketComment, ...]:
     """The comments written strictly before ``first_commit_at``, in the order given.
 
-    A comment at the boundary itself is not a hint — a solution spoken one second
-    after the first commit is as much a leak as one an hour after. No first-commit
-    time, no hints. Aware datetimes only; a comment's time is never compared with a
-    naive one.
+    A comment counts at the later of its created and updated times: the body carried
+    is the comment's current text, so an edit after the first commit is post-commit
+    text whatever the comment said when it was written. A comment at the boundary
+    itself is not a hint — a solution spoken one second after the first commit is as
+    much a leak as one an hour after. No first-commit time, no hints. Aware datetimes
+    only; a comment's time is never compared with a naive one.
     """
     if first_commit_at is None:
         return ()
-    return tuple(comment for comment in comments if comment.created_at < first_commit_at)
+    return tuple(
+        comment
+        for comment in comments
+        if max(comment.created_at, comment.updated_at) < first_commit_at
+    )
 
 
 __all__ = [

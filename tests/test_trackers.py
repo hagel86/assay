@@ -24,7 +24,7 @@ from assay.trackers.linking import (
     link_keys,
 )
 from assay.transport import HttpClient, RateLimiters, Response
-from assay.transport.http import AuthError, RetriesExhausted
+from assay.transport.http import AuthError, HttpStatusError, RetriesExhausted
 
 REPO = "acme/payments-core"
 
@@ -67,6 +67,14 @@ def test_a_closing_reference_is_matched_regardless_of_case(reference: str) -> No
     assert keys_of(cand(body=f"{reference}")) == ("12",)
 
 
+def test_a_closing_keyword_may_carry_a_colon() -> None:
+    # GitHub: a keyword may be followed by a colon — `Closes: #10` links, in this
+    # repository and across `owner/repo#N` alike.
+    assert keys_of(cand(body="Fixes: #7")) == ("7",)
+    assert keys_of(cand(body="Closes: #10")) == ("10",)
+    assert keys_of(cand(body="fixes: acme/payments-core#7")) == ("7",)
+
+
 def test_a_number_without_a_closing_keyword_is_no_link() -> None:
     assert keys_of(cand(body="see #12, issue #12, re #12")) == ()
     assert keys_of(cand(body="prefixfixes #12 and affixes #12")) == ()
@@ -91,9 +99,12 @@ def test_a_cross_repository_reference_is_ignored() -> None:
     assert keys_of(cand(body="other/project#5")) == ()
 
 
-def test_a_cross_repository_reference_to_this_repository_links() -> None:
-    assert keys_of(cand(body="acme/payments-core#5")) == ("5",)
-    assert keys_of(cand(body="ACME/Payments-Core#5")) == ("5",)
+def test_a_bare_cross_repository_reference_is_no_link_even_for_this_repository() -> None:
+    # GitHub requires the keyword for `owner/repo#N` too: a bare same-repository
+    # reference is a mention, not a closing reference.
+    assert keys_of(cand(body="acme/payments-core#5")) == ()
+    assert keys_of(cand(body="ACME/Payments-Core#5")) == ()
+    assert keys_of(cand(body="closes acme/payments-core#5")) == ("5",)
 
 
 def test_a_keyword_reference_wins_over_a_later_cross_repository_one() -> None:
@@ -216,6 +227,18 @@ def test_a_comment_one_second_later_is_excluded_and_so_is_an_equal_one() -> None
     assert hints_before(comments, at(61)) == (comments[0],)
 
 
+def test_an_edited_comment_counts_at_its_update_time() -> None:
+    # The body is the comment's current text: an edit after the first commit is
+    # post-commit text, whatever the comment said when written. A comment counts at
+    # the later of its created and updated times — and one whose update time is not
+    # past the boundary stays out even when its creation time is past it.
+    edited_later = TicketComment("1", "worker", at(0), at(120), "edited after the commit")
+    written_late = TicketComment("2", "worker", at(59), at(59), "written before the commit")
+    moved_back = TicketComment("3", "worker", at(70), at(10), "updated earlier than written")
+
+    assert hints_before([edited_later, written_late, moved_back], at(60)) == (written_late,)
+
+
 def test_no_first_commit_time_means_no_hints() -> None:
     assert hints_before([comment(0)], None) == ()
 
@@ -324,10 +347,15 @@ def test_hints_are_the_comments_written_before_the_first_commit() -> None:
     assert [comment.id for comment in resolved.hints] == [str(100 + 1)]
 
 
-def test_a_404_is_no_ticket_and_no_error() -> None:
+def test_a_404_is_the_sources_error_not_a_missing_ticket() -> None:
+    # A ticket that is gone is a refused read, the transient family: the source aborts
+    # with nothing written instead of a permanent `no_linked_ticket` decision.
     backend = ScriptedBackend(Response(404, {}, b"{}"))
 
-    assert tracker(backend).resolve(candidate()) is None
+    with pytest.raises(HttpStatusError) as raised:
+        tracker(backend).resolve(candidate())
+
+    assert "404" in str(raised.value)
 
 
 def test_an_issue_endpoint_answering_a_pull_request_is_no_ticket() -> None:
@@ -367,12 +395,12 @@ def test_the_registrator_reads_patterns_from_the_tracker_configuration() -> None
             "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12",
         ),
         (
-            "https://ghe.example.com",
-            "https://api.example.net",
-            f"https://api.example.net/repos/{REPO}/issues/12",
+            "ghe.example.com",
+            "https://ghe.example.com/api/v3",
+            f"https://ghe.example.com/api/v3/repos/{REPO}/issues/12",
         ),
     ],
-    ids=["cloud default", "enterprise host", "configured base wins"],
+    ids=["cloud default", "enterprise host", "a base on its own host"],
 )
 def test_the_api_root_follows_the_host_rule_the_provider_uses(
     host: str, api_base: str, expected: str

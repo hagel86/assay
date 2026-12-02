@@ -33,11 +33,19 @@ from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
 from assay.collect.pipeline import CollectResult
+from assay.config.schema import (
+    EnvironmentConfig,
+    IssueTrackerConfig,
+    RateLimitConfig,
+    RetryConfig,
+    SourceConfig,
+)
 from assay.git import GitError
 from assay.sources.base import Commit, PullRequest, SourceProvider
 from assay.testing.fake_docker import FakeDocker
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
+from assay.trackers.base import Candidate
 from assay.transport import Response
 from assay.transport.http import AuthError, RateLimitAbandoned
 
@@ -1245,6 +1253,9 @@ def run_a_tracked_pull(
     backend: ScriptedBackend,
     body: str = "closes #12",
     message: str = "pull 1",
+    *,
+    author_at: datetime | None = None,
+    committer_at: datetime | None = None,
 ) -> int:
     """One good pull through a full run with its provider faked and its runner scripted."""
     history = History(git_repo)
@@ -1257,8 +1268,8 @@ def run_a_tracked_pull(
             Commit(
                 landed.pull.head_sha,
                 (landed.pull.base_sha,),
-                landed.pull.created_at,
-                landed.pull.created_at,
+                author_at or landed.pull.created_at,
+                committer_at or landed.pull.created_at,
                 message,
             )
         ],
@@ -1350,6 +1361,43 @@ def test_a_tracker_on_an_enterprise_host_talks_to_its_api_v3(
     ]
 
 
+@pytest.mark.parametrize(
+    ("tracker_host", "expected_root"),
+    [
+        ("ghe-b.example", "https://ghe-b.example/api/v3"),
+        (None, "https://ghe-a.example/api/v3"),
+    ],
+    ids=["the tracker's own host", "the source's host"],
+)
+def test_a_tracker_calls_the_api_root_its_own_host_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    tracker_host: str | None,
+    expected_root: str,
+) -> None:
+    """Gauntlet probe B: a source on ghe-a.example with an api base, a tracker whose
+    host is ghe-b.example with its own token — the tracker's requests and its token
+    stay on the host its config names, and the source's api base is never carried
+    across. A tracker on the source's own host keeps the source's api base."""
+    backend = a_linked_tracker(monkeypatch)
+    tracker = {} if tracker_host is None else {"host": tracker_host}
+    entry = tracked_source(auth={"method": "token", "token_env": "ASSAY_TRACKER_TOKEN"}, **tracker)
+    entry["host"] = "ghe-a.example"
+    entry["api_base_url"] = "https://ghe-a.example/api/v3"
+
+    rc = run_a_tracked_pull(tmp_path, monkeypatch, git_repo, entry, backend)
+
+    assert rc == 0
+    issue_url = f"{expected_root}/repos/acme/payments-core/issues/12"
+    assert [call[1] for call in backend.calls][:1] == [issue_url]
+    if tracker_host is not None:  # the source's api base never crosses to the tracker's host
+        assert all("ghe-a.example" not in call[1] for call in backend.calls)
+    sent = [call[2].get("Authorization") for call in backend.calls]
+    assert sent == [f"Bearer {TRACKER_TOKEN}"] * len(sent)
+    assert all(HOST_TOKEN not in call[1] for call in backend.calls)
+
+
 def test_a_tracker_that_cannot_authenticate_is_that_source_error_exit_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
 ) -> None:
@@ -1364,6 +1412,29 @@ def test_a_tracker_that_cannot_authenticate_is_that_source_error_exit_2(
     assert rc == 2
     assert "source a" in err
     assert HOST_TOKEN not in err and TRACKER_TOKEN not in err
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_refused_tracker_read_aborts_the_source_with_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any, status: int
+) -> None:
+    """A tracker read the host refuses — a bad credential, a forbidden read, a ticket
+    gone — is the source's error, the transient family: nothing at all is written for
+    the pull (no `no_linked_ticket` decision among it), the watermark stays before it,
+    and the run exits 2."""
+    backend = ScriptedBackend(Response(status, {}, b'{"message": "refused"}'))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 2
+    assert "source a" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_decision("github:acme/payments-core:1") is None
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is None  # retried next run
 
 
 def test_a_closing_reference_in_a_commit_message_links(
@@ -1564,3 +1635,89 @@ def test_a_dockerfile_source_builds_pins_and_proceeds_like_a_prebuilt_one(
         assert record.environment.dockerfile_ref == (
             "sha256:" + hashlib.sha256(CLEAN_RECIPE.encode("utf-8")).hexdigest()
         )
+
+
+# --- pins: the mutants the gauntlet's first pass let through ----------------------
+
+
+def test_the_trackers_own_link_patterns_win_over_the_sources_pull_links() -> None:
+    """Pin (registry `_github_issues`): both configured, the tracker's own patterns
+    decide and the source's `pull_links` are not consulted — precedence swapped, the
+    source's would win; concatenated, the two would disagree and make the pull
+    ambiguous."""
+    source = SourceConfig(
+        id="a",
+        provider="github",
+        repo="acme/payments-core",
+        visibility="public",
+        tenant="platform",
+        default_branch="main",
+        issue_tracker=IssueTrackerConfig(
+            type="github_issues",
+            link_patterns=(r"\b(PAY-\d+)\b",),
+        ),
+        environment=EnvironmentConfig(test_cmd=("pytest",)),
+        pull_links=(r"#(\d+)",),
+    )
+    request = registry.ProviderRequest(
+        source=source,
+        token=None,
+        token_name=None,
+        retry=RetryConfig(),
+        rate_limit=RateLimitConfig(),
+        backend=ScriptedBackend(),
+        sleep=lambda seconds: None,
+    )
+
+    built = registry.tracker_for(source.issue_tracker, request)
+
+    assert built is not None
+    assert built.link_keys(
+        Candidate(repo="acme/payments-core", pull_number=1, title="", body="PAY-7 and #12")
+    ) == ("PAY-7",)
+
+
+def test_the_hint_cutoff_is_the_first_commit_s_author_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """Pin (pipeline `gate_linker`): the hints cut at the earliest *author* time. A
+    rebased pull's committer time is later; a comment written between the two is
+    post-commit text and must stay out of the hints."""
+    comment_at = T0 + timedelta(minutes=15)
+    comment = {
+        "id": 7,
+        "user": {"login": "worker"},
+        "created_at": comment_at.isoformat(),
+        "updated_at": comment_at.isoformat(),
+        "body": "the hint text",
+    }
+    issue = {
+        "number": 12,
+        "title": "Ticket title",
+        "body": "Ticket body",
+        "state": "open",
+        "created_at": "2026-11-01T10:00:00Z",
+    }
+    backend = ScriptedBackend(
+        Response(200, {}, json.dumps(issue).encode("utf-8")),
+        Response(200, {}, json.dumps([comment]).encode("utf-8")),
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    entry = tracked_source(auth={"use_source_auth": True})
+
+    rc = run_a_tracked_pull(
+        tmp_path,
+        monkeypatch,
+        git_repo,
+        entry,
+        backend,
+        author_at=T0,
+        committer_at=T0 + timedelta(minutes=30),
+    )
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert record.tracker.statement_source == "ticket"
+        assert record.hints_ref is None  # the comment postdates the first commit's author time
