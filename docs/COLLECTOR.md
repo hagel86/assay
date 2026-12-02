@@ -619,7 +619,7 @@ sources:
     environment:
       image: registry.example.net/assay/docs-site@sha256:<digest>
       test_cmd: [python, -m, pytest, tests, --json-report]
-      log_parser: pytest_json                  # mocha_json and other JS reporters are v2
+      log_parser: pytest_json                  # mocha_json and other JS reporters are v3
       resources: {cpu: "2", memory: 4Gi}
     cutoff_date: 2025-06-01
     schedule: "17 2 * * 1"                    # weekly
