@@ -16,7 +16,7 @@ from conftest import GitRepo
 
 import assay
 from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
-from assay.catalog.store import FileCatalog, LeaseStatus
+from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.pipeline import LEASE_TTL, CollectResult, collect_source, split_rejection_code
 from assay.config.errors import ConfigError
 from assay.config.loader import EffectiveSourceConfig, config_hash
@@ -652,6 +652,42 @@ def test_a_known_pull_ahead_of_a_rewound_watermark_moves_the_watermark_forward(
     assert history.calls("get_diff")[mark:] == []
     assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
     assert result.watermark == Watermark(history.landed[1].pull.merged_at, 1)
+
+
+def test_a_run_that_stops_lease_lost_does_not_regress_a_stored_watermark(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    # The watermark is stored at pull 2 before the run, and pull 1 — merged an hour
+    # earlier — is still in the window. Settling pull 1 must leave the watermark at 2:
+    # the pipeline never asks (its own newer-check against the stored mark), and the
+    # store would refuse the write if it did. Pin: both guards already hold.
+    for number in (1, 2):
+        history.land(number)
+    ahead = Watermark(history.landed[2].pull.merged_at, 2)
+    catalog.set_watermark(
+        SOURCE_ID, ahead, collector_version="0.0.1", config_hash=config_hash(make_effective())
+    )
+    counting = CountingCatalog(catalog)
+    with second_catalog(tmp_path, clock) as other:
+        timeout = make_effective().source.environment.test_timeout
+
+        def steal(call: int) -> None:
+            if call == 7:  # the first candidate's last runner call
+                clock.now += LEASE_TTL + timeout + timedelta(minutes=1)
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        runner = SnapshotRunner([*good(1), *good(2)], before_call=steal)
+
+        result = run_once(history, counting, runner, tmp_path)
+
+        assert result.stopped == "lease_lost"
+        assert result.records == ("github:acme/payments-core:1",)
+        assert counting.writes == 0
+        assert catalog.get_watermark(SOURCE_ID) == ahead
+        assert result.watermark == ahead
+        assert catalog.get_watermark_stamp(SOURCE_ID) == Stamp(
+            "0.0.1", config_hash(make_effective())
+        )
 
 
 # --- the lease ---------------------------------------------------------------------------------
