@@ -16,7 +16,10 @@ transports Assay uses are allowed. Output is captured as bytes and decoded as st
 output that is not UTF-8 is a :class:`GitError`, never half-decoded text. A failed command
 raises :class:`GitError` carrying the subcommand, the exit code and git's stderr;
 :func:`apply_check` reports failure as a return value instead. :func:`clone` refuses
-remote-helper URLs before git runs.
+remote-helper URLs before git runs, and for a private clone (:func:`clone` with
+``credential_env``) lends the call the credential helper of
+:mod:`assay.credential_helper`, configured through the same neutral environment; the
+token reaches git only through its environment, never an argument.
 """
 
 from __future__ import annotations
@@ -24,8 +27,10 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -183,9 +188,53 @@ def _check_url(url: str) -> None:
 
 
 def credential_config(url: str, credential_env: str | None) -> dict[str, str] | None:
-    """Stub: no helper is configured yet, whatever ``credential_env`` says."""
-    _ = url, credential_env
-    return None
+    """The environment entries that lend one git call the credential helper for ``url``.
+
+    ``credential.helper`` is set to a command line that runs
+    ``<sys.executable> -m assay.credential_helper <VAR> --host <host>`` — the variable's
+    *name* and the URL's host, never a value. The token itself reaches the helper only
+    through the environment git passes on to it, so it appears in no argument vector.
+    ``None`` when no helper is wanted (``credential_env=None``). A URL without a
+    ``scheme://`` host — a local path, an scp-like address — raises ``ValueError``: the
+    helper has no host to answer for, and dropping the credentials silently would fail
+    the clone anyway. The error quotes nothing from the URL.
+    """
+    if credential_env is None:
+        return None
+    host = _url_host(url)
+    command = " ".join(
+        shlex.quote(word)
+        for word in (
+            sys.executable,
+            "-m",
+            "assay.credential_helper",
+            credential_env,
+            "--host",
+            host,
+        )
+    )
+    return {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": f"!{command}",
+    }
+
+
+def _url_host(url: str) -> str:
+    """The host of a ``scheme://`` URL without any userinfo; ``ValueError`` for a URL with
+    no scheme or no host, quoting nothing from the URL."""
+    if _SCHEME.match(url) is None:
+        raise ValueError(
+            "refusing to clone: the URL names no host to answer credentials for;"
+            " only scheme:// URLs can carry a credential helper"
+        )
+    host = url.split("://", 1)[1].split("/", 1)[0].rpartition("@")[2]
+    if not host:
+        raise ValueError(
+            "refusing to clone: the URL names no host to answer credentials for;"
+            " only scheme:// URLs can carry a credential helper"
+        )
+    return host
 
 
 def clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
@@ -193,10 +242,15 @@ def clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
     or carry credentials or a query string (only the bare user ``git`` is allowed) — helpers run
     arbitrary commands and credentials are injected separately.
 
-    Stub: ``credential_env`` is accepted and ignored."""
+    ``credential_env`` names the environment variable holding the token for a private
+    clone: for that one call, git is configured (through the neutral environment) to ask
+    :func:`credential_config`'s helper, which answers from that variable. The clone URL
+    itself never carries the token."""
     _check_url(url)
-    _ = credential_env
-    _must(["clone", "--quiet", "--", url, str(dest)])
+    _must(
+        ["clone", "--quiet", "--", url, str(dest)],
+        extra_env=credential_config(url, credential_env),
+    )
 
 
 def checkout(repo: Path, sha: str) -> None:
