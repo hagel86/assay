@@ -163,6 +163,6 @@ def parse(log: str) -> ParsedLog:
 
     errors = _collection_errors(document)
     skips.extend(_collector_import_skips(document))
-    if not statuses and not errors:
+    if not statuses and not errors and not skips:
         raise UnparseableLog("the report holds no tests and no collection errors")
     return ParsedLog(statuses, errors, tuple(sorted(skips)))
