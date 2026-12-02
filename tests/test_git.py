@@ -1369,6 +1369,24 @@ def test_every_git_call_allows_only_the_transports_assay_uses(
         assert kwargs["env"].get("GIT_ALLOW_PROTOCOL") == "file:git:http:https:ssh"
 
 
+def test_the_protocol_allow_list_reaches_real_git(tmp_path: Path) -> None:
+    # Pinned, real git refuses the ext transport and the command it names never runs;
+    # granting ext through extra_env runs it — the pin, not a git default, refuses it.
+    ran = tmp_path / "ran"
+    url = f"ext::touch {ran}"
+
+    refused = raised(lambda: git._must(["ls-remote", url]), GitError)
+    assert isinstance(refused, GitError)
+
+    assert "not allowed" in refused.stderr
+    assert not ran.exists()
+
+    granted = git._run(["ls-remote", url], extra_env={"GIT_ALLOW_PROTOCOL": "ext"})
+
+    assert granted.returncode != 0  # touch speaks no git protocol; the command still ran
+    assert ran.exists()
+
+
 @pytest.mark.parametrize("url", ["https://example.com/o/r.git", "git@example.com:o/r.git", "a:b"])
 def test_a_url_with_a_single_colon_is_not_a_remote_helper(
     tmp_path: Path, fake_git: Callable[..., Path], url: str
