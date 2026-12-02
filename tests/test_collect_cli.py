@@ -636,3 +636,18 @@ def test_a_waited_for_lease_is_kept_for_the_run(
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.get_watermark("a") == Watermark(T0, 1)
     other.close()
+
+
+def test_a_failing_source_is_named_on_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A per-source error names the source that failed, not just the HTTP problem."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    refused = _FailingSource(AuthError("GET", "api.github.com", "/repos/acme/a/pulls", 401))
+    fake_providers(monkeypatch, {"a": refused})
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "source a" in err
