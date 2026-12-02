@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -341,10 +342,23 @@ def test_clone_treats_a_url_that_starts_with_a_dash_as_a_repository(
     [
         "https://user:secret@example.com/r.git",
         "https://token@example.com/r.git",
-        "ssh://git@example.com/r.git",
+        "ssh://user@example.com/r.git",
+        "ssh://git:@example.com/r.git",
+        "ssh://git:secret@example.com/r.git",
+        "ssh://GIT@example.com/r.git",
+        "https://a@token@example.com/r.git",
+        "token@example.com:o/r",
+        "git:secret@example.com:o/r",
+        "user@example.com:o/r",
+        "https:u:secret@example.com/r",
+        "https:/u:secret@example.com/r",
+        "https://example.com/r.git?access_token=token",
+        "ssh://git@example.com/r.git?access_token=token",
+        "git@example.com:o/r?access_token=token",
+        "https://example.com?access_token=token",
     ],
 )
-def test_clone_refuses_a_url_with_userinfo_before_running_git(
+def test_clone_refuses_a_url_with_credentials_or_a_query_before_running_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
     calls: list[object] = []
@@ -355,7 +369,49 @@ def test_clone_refuses_a_url_with_userinfo_before_running_git(
     assert calls == []
     assert "secret" not in str(error)
     assert "token" not in str(error)
+    assert "example.com" not in str(error)
     assert not (tmp_path / "clone").exists()
+
+
+@pytest.fixture
+def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Path]:
+    """Put a ``git`` first on PATH that runs the given shell body. It appends its arguments
+    to the returned log file, one line per call."""
+
+    def install(body: str = "") -> Path:
+        bin_dir = tmp_path / "fakebin"
+        bin_dir.mkdir(exist_ok=True)
+        log = tmp_path / "fake-git.log"
+        script = bin_dir / "git"
+        script.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n{body}\n')
+        script.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+        return log
+
+    return install
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ssh://git@example.com/o/r.git",
+        "ssh://git@example.com:2222/o/r.git",
+        "git@example.com:o/r.git",
+        "https://example.com/o/r.git",
+        "file:///srv/repos/r.git",
+        "/srv/repos/r.git",
+        "relative/r.git",
+        "o/r@v2/x.git",
+    ],
+)
+def test_clone_lets_the_bare_git_user_and_credential_free_urls_through(
+    tmp_path: Path, fake_git: Callable[[str], Path], url: str
+) -> None:
+    log = fake_git()
+
+    git.clone(url, tmp_path / "clone")
+
+    assert log.read_text().splitlines() == [f"clone --quiet -- {url} {tmp_path / 'clone'}"]
 
 
 # what is passed to git
@@ -388,8 +444,9 @@ def test_no_git_argv_carries_a_url_with_userinfo_and_each_call_is_isolated_and_q
     git.apply_check(clone_dir, STALE_PATCH)
     git.apply(clone_dir, GOOD_PATCH)
     git.export_tree(clone_dir, tmp_path / "snapshot")
-    with pytest.raises(ValueError):
-        git.clone("https://user:secret@example.com/r.git", tmp_path / "never")
+    for url in ("https://user:secret@example.com/r.git", "token@example.com:o/r"):
+        with pytest.raises(ValueError):
+            git.clone(url, tmp_path / "never")
 
     ours = git_calls[mark:]
     words = {word for argv, _ in ours for word in argv}
@@ -397,7 +454,9 @@ def test_no_git_argv_carries_a_url_with_userinfo_and_each_call_is_isolated_and_q
     for argv, kwargs in ours:
         assert argv[0] == "git"
         assert all(isinstance(word, str) for word in argv)
-        assert not any(re.search(r"://[^/\s]*@", word) for word in argv), argv
+        assert all(
+            "@" not in word or re.fullmatch(r"(ssh://)?git@[^@\s]+", word) for word in argv
+        ), argv
         assert "secret" not in " ".join(argv)
         env = kwargs["env"]
         assert env["GIT_TERMINAL_PROMPT"] == "0"
