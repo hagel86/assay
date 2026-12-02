@@ -790,7 +790,7 @@ and 4 stop the run at once.
 
 **Idempotency.**
 
-- One active run per catalog. A lease with a fixed TTL of 10 minutes lives in the catalog and is renewed before each candidate and again before every runner call, so a validation longer than the TTL cannot expire it mid-candidate; a renewal that cannot be taken stops the run as `lease_lost` (5.8). A second `assay collect` waits for it (default) or exits 0 at once with `--no-wait`. Overlapping cron or CI triggers are harmless.
+- One active run per catalog. A lease with a fixed TTL of 10 minutes lives in the catalog and is renewed before each candidate and again before every runner call, so a validation longer than the TTL cannot expire it mid-candidate; a renewal that cannot be taken stops the run as `lease_lost` (5.8). A second `assay collect` waits for it (default): one poll per second, and every source of a waiting run takes the lease through that same wait — a source whose lease another run took while the run was busy waits it out and then runs, it is not skipped — or `--no-wait` reports the held source and exits 0 at once. Overlapping cron or CI triggers are harmless.
 - Every write is an upsert keyed by the unique `task_id`. The skip-set discipline that makes SWE-bench's script resumable [SW-12], [SM-17] makes repeated runs idempotent here.
 - Stage outputs are cached by (task_id, stage, input hash), so re-running a finished stage is a cache hit.
 - Re-running `--source` on an unchanged source is a no-op unless new merges exist or `--recheck` is given.
