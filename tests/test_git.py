@@ -989,3 +989,121 @@ def test_a_git_error_carries_the_exit_code_of_the_command_that_failed(
         if isinstance(error, GitError)
     ]
     assert codes == [128, 128, 1, 128]
+
+
+# configuration outside the repository must not reach the commands (hooks, fsmonitor)
+
+
+def hostile_hook(tmp_path: Path, name: str) -> tuple[Path, Path]:
+    """A directory holding one executable hook that records that it ran; (directory, marker)."""
+    directory = tmp_path / "hostile-hooks"
+    directory.mkdir(exist_ok=True)
+    marker = tmp_path / f"{name}.ran"
+    hook = directory / name
+    hook.write_text(f"#!/bin/sh\necho ran > '{marker}'\nexit 0\n")
+    hook.chmod(0o755)
+    return directory, marker
+
+
+def point_global_config_at(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, setting: str) -> None:
+    config = tmp_path / "hostile-gitconfig"
+    config.write_text(f"[core]\n\t{setting}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+
+
+def point_system_config_at(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, setting: str) -> None:
+    config = tmp_path / "hostile-system-gitconfig"
+    config.write_text(f"[core]\n\t{setting}\n")
+    monkeypatch.delenv("GIT_CONFIG_NOSYSTEM", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(config))
+
+
+def point_environment_config_at(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, setting: str
+) -> None:
+    key, _, value = setting.partition(" = ")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"core.{key}")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", value)
+
+
+def point_parameters_at(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, setting: str) -> None:
+    key, _, value = setting.partition(" = ")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'core.{key}={value}'")
+
+
+@pytest.mark.parametrize(
+    "inject",
+    [
+        point_global_config_at,
+        point_system_config_at,
+        point_environment_config_at,
+        point_parameters_at,
+    ],
+    ids=["global file", "system file", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"],
+)
+def test_a_hooks_path_outside_the_repository_never_runs_a_hook(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inject: Any
+) -> None:
+    base, _ = base_and_later(git_repo)
+    directory, marker = hostile_hook(tmp_path, "post-checkout")
+    inject(monkeypatch, tmp_path, f"hooksPath = {directory}")
+
+    git.clone(str(git_repo.path), tmp_path / "clone")
+    git.checkout(tmp_path / "clone", base)
+
+    assert not marker.exists(), "a post-checkout hook from outside the repository ran"
+
+
+@pytest.mark.parametrize(
+    "inject",
+    [point_global_config_at, point_environment_config_at],
+    ids=["global file", "GIT_CONFIG_COUNT"],
+)
+def test_an_fsmonitor_outside_the_repository_never_runs(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inject: Any
+) -> None:
+    base, _ = base_and_later(git_repo)
+    directory, marker = hostile_hook(tmp_path, "fsmonitor")
+    git.clone(str(git_repo.path), tmp_path / "clone")
+    git.checkout(tmp_path / "clone", base)
+    inject(monkeypatch, tmp_path, f"fsmonitor = {directory / 'fsmonitor'}")
+
+    git.tree_mismatch(tmp_path / "clone", base)
+    git.export_tree(tmp_path / "clone", tmp_path / "snapshot")
+
+    assert not marker.exists(), "an fsmonitor command from outside the repository ran"
+
+
+def test_every_git_call_gets_its_own_neutral_configuration(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "somewhere"))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("GIT_CONFIG_NOSYSTEM", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "/tmp")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath=/tmp'")
+    base, _ = base_and_later(git_repo)
+    mark = len(git_calls)
+
+    git.clone(str(git_repo.path), tmp_path / "clone")
+    git.checkout(tmp_path / "clone", base)
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        env = kwargs["env"]
+        assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
+        assert env["GIT_CONFIG_SYSTEM"] == "/dev/null"
+        assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert not [
+            name
+            for name in env
+            if name.startswith("GIT_CONFIG_")
+            and name not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+        ]
