@@ -61,13 +61,14 @@ def test_an_outcome_the_parser_does_not_know_is_none() -> None:
     assert dict(parsed.statuses) == {"a.py::t": N}
 
 
-def test_ids_are_case_folded_and_trimmed() -> None:
+def test_ids_are_stored_as_reported_and_the_comparison_key_folds_case_and_trims() -> None:
     parsed = parse(report(("  Tests/Test_X.py::test_y \n", "passed")))
 
-    assert dict(parsed.statuses) == {"tests/test_x.py::test_y": P}
+    assert dict(parsed.statuses) == {"  Tests/Test_X.py::test_y \n": P}
     assert normalize_test_id("Tests/Test_X.py::test_y") == normalize_test_id(
         "tests/test_x.py::test_y"
     )
+    assert normalize_test_id("  Tests/Test_X.py::test_y \n") == "tests/test_x.py::test_y"
 
 
 def test_a_class_segment_is_not_dropped_from_an_id() -> None:
@@ -81,9 +82,15 @@ def test_a_non_ascii_id_is_case_folded_the_unicode_way() -> None:
     assert normalize_test_id("tests/test_stra\u00dfe.py::T") == "tests/test_strasse.py::t"
 
 
-def test_two_ids_that_fold_together_keep_a_shared_status_and_lose_a_disputed_one() -> None:
-    same = parse(report(("A.py::t", "passed"), ("a.py::T", "passed")))
-    disputed = parse(report(("A.py::t", "passed"), ("a.py::T", "failed")))
+def test_ids_that_fold_together_are_kept_apart_each_with_its_own_status() -> None:
+    parsed = parse(report(("A.py::t", "passed"), ("a.py::T", "failed")))
+
+    assert dict(parsed.statuses) == {"A.py::t": P, "a.py::T": F}
+
+
+def test_the_same_id_twice_keeps_an_agreed_status_and_loses_a_disputed_one() -> None:
+    same = parse(report(("a.py::t", "passed"), ("a.py::t", "passed")))
+    disputed = parse(report(("a.py::t", "passed"), ("a.py::t", "failed")))
 
     assert dict(same.statuses) == {"a.py::t": P}
     assert dict(disputed.statuses) == {"a.py::t": N}
