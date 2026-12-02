@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
 import time
 from collections.abc import Callable
@@ -680,6 +681,41 @@ def test_apply_check_that_runs_too_long_is_a_git_error_not_a_false(
     error = raised(lambda: git.apply_check(git_repo.path, GOOD_PATCH), GitError)
 
     assert "timed out" in str(error)
+
+
+def process_is_gone(pid: int, wait: float = 3.0) -> bool:
+    """True once ``pid`` no longer runs (a zombie waiting to be reaped is not running)."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            return True
+        if state == "Z":
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def test_a_timeout_also_kills_the_children_git_started(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    fake_git: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid_file = tmp_path / "child.pid"
+    fake_git(f'sleep 30 &\necho $! > "{pid_file}"\nwait')
+    monkeypatch.setattr(git, "_TIMEOUT_SECONDS", 1.0)
+    child = 0
+    try:
+        raised(lambda: git.clone(str(git_repo.path), tmp_path / "clone"), GitError)
+        child = int(pid_file.read_text())
+
+        assert process_is_gone(child), f"git's child {child} outlived the timeout"
+    finally:
+        if child and not process_is_gone(child, wait=0):
+            os.kill(child, signal.SIGKILL)
 
 
 def test_every_git_call_carries_a_positive_timeout(
