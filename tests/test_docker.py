@@ -311,6 +311,22 @@ def test_an_image_not_pinned_by_digest_is_refused_before_any_process_runs(image:
     assert fake.calls == [], f"a process ran for {image!r}: {fake.calls}"
 
 
+@pytest.mark.parametrize(
+    "image",
+    [
+        "-" + IMAGE,
+        "--privileged@" + DIGEST,
+    ],
+)
+def test_an_image_ref_starting_with_a_dash_is_refused_before_any_process_runs(image: str) -> None:
+    fake = FakeProcess([])
+
+    raised(lambda: resolve_image_digest(image, process=fake), ValueError)
+    raised(lambda: run_once(fake, image=image), ValueError)
+
+    assert fake.calls == [], f"a process ran for {image!r}: {fake.calls}"
+
+
 def test_an_inspect_that_reports_a_different_digest_is_an_install_error() -> None:
     fake = FakeProcess([(0, inspect_stdout("registry.invalid/acme/payments-core", OTHER), "")])
 
