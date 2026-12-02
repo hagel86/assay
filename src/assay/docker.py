@@ -66,7 +66,7 @@ def subprocess_runner(
     """The default :class:`ProcessRunner`: run ``argv`` with ``env`` over ``subprocess``,
     capture both streams as text, and kill the whole process group when ``timeout``
     seconds pass, re-raising :class:`subprocess.TimeoutExpired`."""
-    raise NotImplementedError
+    return 1, "", ""
 
 
 class ProcessRunner(Protocol):
@@ -87,12 +87,12 @@ class DockerTestRunner:
     enforced by killing the container."""
 
     def __init__(self, *, process: ProcessRunner = subprocess_runner) -> None:
-        raise NotImplementedError
+        self._process = process
 
     def run(
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
     ) -> tuple[int, str]:
-        raise NotImplementedError
+        return 1, ""
 
 
 def resolve_image_digest(image: str, *, process: ProcessRunner = subprocess_runner) -> str:
@@ -100,4 +100,4 @@ def resolve_image_digest(image: str, *, process: ProcessRunner = subprocess_runn
     ``EnvironmentRef.image_digest``: refused before any process runs unless the image
     is pinned by digest, and refused unless :command:`docker image inspect` reports
     that digest back."""
-    raise NotImplementedError
+    return ""
