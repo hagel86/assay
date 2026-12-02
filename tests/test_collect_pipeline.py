@@ -1831,8 +1831,12 @@ def test_hints_from_before_the_first_commit_are_stored_as_a_blob(
     history.land(1)
     early = TicketComment("1", "worker", T0 - timedelta(hours=2), T0 - timedelta(hours=2), "early")
     late = TicketComment("2", "worker", T0 + timedelta(hours=2), T0 + timedelta(hours=2), "late")
-    fake = link_one(history, a_ticket())
-    fake._comments = {"12": (early, late)}
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        comments={"12": (early, late)},
+        link_sources=("closing_reference",),
+    )
 
     run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake)
 
@@ -1846,8 +1850,12 @@ def test_include_hints_false_stores_no_hints_blob(
 ) -> None:
     history.land(1)
     early = TicketComment("1", "worker", T0 - timedelta(hours=2), T0 - timedelta(hours=2), "early")
-    fake = link_one(history, a_ticket())
-    fake._comments = {"12": (early,)}
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        comments={"12": (early,)},
+        link_sources=("closing_reference",),
+    )
 
     run_once(
         history,
@@ -1974,8 +1982,12 @@ def test_a_tracker_error_is_the_run_s_error_and_writes_nothing_for_the_pull(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
     history.land(1)
-    fake = link_one(history, a_ticket())  # the key links; the resolution itself fails
-    fake._errors = {1: TransportError("the tracker is unreachable")}
+    fake = FakeTracker(  # the key links; the resolution itself fails
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        errors={1: TransportError("the tracker is unreachable")},
+        link_sources=("closing_reference",),
+    )
 
     with pytest.raises(TransportError):
         run_once(
