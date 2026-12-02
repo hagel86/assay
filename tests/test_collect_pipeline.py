@@ -17,9 +17,10 @@ from conftest import GitRepo
 
 import assay
 from assay import git
-from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
+from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, TrackerInfo, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.pipeline import LEASE_TTL, CollectResult, collect_source, split_rejection_code
+from assay.collect.record import build_statement
 from assay.config.errors import ConfigError
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.config.schema import (
@@ -31,8 +32,6 @@ from assay.config.schema import (
     SourceConfig,
 )
 from assay.git import GitError
-from assay.catalog.records import TrackerInfo
-from assay.collect.record import build_statement
 from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
