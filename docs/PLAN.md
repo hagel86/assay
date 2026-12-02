@@ -383,7 +383,7 @@ Later collector tasks consume T04 APIs; they do not rebuild them. C11 uses `acqu
 
 #### C10 — Record assembly: statement, content hash, size, structural check, admission (M)
 
-**Goal.** `src/assay/collect/record.py`. Statement from the PR title and body with HTML comments stripped (COLLECTOR §7 row 1), `statement_source: pull_request`, and the catalog's `canary_id` appended once. `content_hash` over (`base_commit`, test, gold) with length-prefixed fields. Size from the locked thresholds below. Structural check. Status from review config: `required: true` → `pending_review`; `required: false` + `mode: auto` → `admitted` via `candidate→admitted`. Blobs written and the record upserted. An existing `content_hash` from another task id → a decision `duplicate` with `duplicate_of` = the older id, and no record. `collector_version` is `assay.__version__`.
+**Goal.** `src/assay/collect/record.py`. Statement from the PR title and body with HTML comments stripped (COLLECTOR §7 row 1), `statement_source: pull_request`, and the catalog's `canary_id` appended once, only when the stripped title and body do not already carry it. `content_hash` over (`base_commit`, test, gold) with length-prefixed fields. Size from the locked thresholds below. Structural check. Status from review config: `required: true` → `pending_review`; `required: false` + `mode: auto` → `admitted` via `candidate→admitted`. Blobs written and the record upserted. An existing `content_hash` from another task id → a decision `duplicate` with `duplicate_of` = the older id, and no record. `collector_version` is `assay.__version__`.
 
 Locked size thresholds (highest bucket any signal reaches):
 
@@ -397,7 +397,7 @@ Locked size thresholds (highest bucket any signal reaches):
 
 **Acceptance tests.**
 - A passing candidate → a record whose blob refs resolve to the stored statement, test and gold patches, with F2P/P2P equal to the validation result.
-- The statement contains no `<!-- … -->` text and ends with the canary line exactly once, using the catalog's `canary_id`.
+- The statement contains no `<!-- … -->` text and carries the catalog's `canary_id` exactly once — appended as the last part only when the stripped title and body have none (a body that has it keeps its own copy).
 - `content_hash` changes when any of the three inputs change, is equal in a fresh subprocess, and ("ab","c") ≠ ("a","bc").
 - Size boundaries are tested on both sides of each locked threshold (lines, files, F2P count); the recorded size is the highest bucket any signal reaches.
 - Structural reject: a patch not starting with `diff --git` → decision `structural_patch`, no record.
@@ -740,7 +740,7 @@ E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 i
 **Acceptance tests.**
 - Every mapped field is carried over: `task_id`, `repo_id` built as `{provider}:{owner}/{repo}`, `base_commit`, `merged_at`, the F2P and P2P lists, `test_cmd`, `canary_id`.
 - `family_id` is the configured `family` when present, otherwise `repo_id`.
-- `problem_statement` is the resolved blob text and ends with the canary line; a blob that does not resolve fails the load with the ref named.
+- `problem_statement` is the resolved blob text and carries the canary line, which the collector appended only when the statement's own text had none; a blob that does not resolve fails the load with the ref named.
 - `image` is the repository name at the recorded digest.
 - `tier` and `human_minutes` come from the difficulty bucket; an unlabelled record yields `Tier.UNLABELLED`.
 - `created_at` is the ticket's creation time, falling back to the pull's creation time.
