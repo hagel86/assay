@@ -357,3 +357,52 @@ def test_a_run_with_nothing_to_validate_never_clones(
 
     assert history.calls("clone_url") == []
     assert list((tmp_path / "work").iterdir()) == []
+
+
+# --- the skip set ------------------------------------------------------------------------------
+
+
+def snapshot(catalog: FileCatalog) -> tuple[object, ...]:
+    ids = catalog.known_task_ids(SOURCE_ID)
+    return (
+        ids,
+        [catalog.get_record(task_id) for task_id in ids],
+        [catalog.get_decision(task_id) for task_id in ids],
+        catalog.get_watermark(SOURCE_ID),
+        catalog.get_watermark_stamp(SOURCE_ID),
+    )
+
+
+def test_a_second_run_with_no_new_merges_fetches_no_diff_and_changes_no_row(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    three_kinds(history)
+    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+    before = snapshot(catalog)
+    diffs_before = len(history.calls("get_diff"))
+    clock.now += 3 * HOUR
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, holder="run-2")
+
+    assert len(history.calls("get_diff")) == diffs_before
+    assert snapshot(catalog) == before
+    assert (result.records, result.decisions) == ((), ())
+    assert result.known == (1, 2, 3)
+    assert result.stopped == "done"
+
+
+def test_a_pull_merged_after_the_first_run_is_the_only_one_the_second_run_processes(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    three_kinds(history)
+    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+    history.land(4)
+    mark = len(history.calls("get_diff"))
+    runner = FakeTestRunner(good(4))
+
+    result = run_once(history, catalog, runner, tmp_path, holder="run-2")
+
+    assert [call[1] for call in history.calls("get_diff")[mark:]] == ["4"]
+    assert result.records == ("github:acme/payments-core:4",)
+    assert len(runner.calls) == 7
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[4].pull.merged_at, 4)
