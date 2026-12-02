@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from datetime import datetime
-from typing import cast
 
 from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest, SourceProvider
 
@@ -16,8 +15,9 @@ from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest, Source
 class FakeSource(SourceProvider):
     """A provider whose answers are whatever its builder seeded.
 
-    Stub: the builder stores its seeds, but no provider method serves them or writes
-    the call log yet.
+    Asking for a pull, file or merge base that was not seeded raises :class:`KeyError`.
+    ``list_merged_pulls`` fetches a page only once the consumer asks for its first pull,
+    so ``calls`` shows how far the code under test has advanced through the listing.
     """
 
     name = "fake"
@@ -55,22 +55,43 @@ class FakeSource(SourceProvider):
         return self
 
     def list_merged_pulls(self, since: datetime | None) -> Iterator[PullRequest]:
-        return iter(())
+        """Page through the seeded merged pulls, fetching each page only once it is reached."""
+        self.calls.append(("list_merged_pulls", str(since)))
+        pulls = [
+            pull
+            for pull in self._pulls.values()
+            if pull.is_merged
+            and pull.merged_at is not None
+            and (since is None or pull.merged_at >= since)
+        ]
+        pulls.sort(key=lambda pull: (pull.merged_at, pull.number))
+        for page_index, start in enumerate(range(0, len(pulls), self.page_size)):
+            self.calls.append(("list_merged_pulls.page", str(page_index)))
+            yield from pulls[start : start + self.page_size]
 
     def get_pull(self, number: int) -> PullRequest:
-        return cast(PullRequest, None)
+        self.calls.append(("get_pull", str(number)))
+        return self._pulls[number]
 
     def get_diff(self, number: int) -> list[PatchFile]:
-        return []
+        self.calls.append(("get_diff", str(number)))
+        return list(self._files[number])
 
     def get_commits(self, number: int) -> list[Commit]:
-        return []
+        self.calls.append(("get_commits", str(number)))
+        return list(self._commits[number])
 
     def get_file(self, path: str, ref: str) -> bytes:
-        return b""
+        self.calls.append(("get_file", path, ref))
+        return self._blobs[(path, ref)]
 
     def clone_url(self) -> str:
-        return ""
+        self.calls.append(("clone_url",))
+        return self._clone_url
 
     def resolve_merge_base(self, pull: PullRequest) -> MergeBase:
-        return cast(MergeBase, None)
+        self.calls.append(("resolve_merge_base", str(pull.number)))
+        merge_base = self._merge_bases[pull.number]
+        if merge_base is None:
+            raise KeyError(pull.number)
+        return merge_base
