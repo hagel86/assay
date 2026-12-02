@@ -198,6 +198,12 @@ QUOTED = [
     ("a\\b.py", '"%s\\\\b.py"'),
     ("a\x01b.py", '"%s\\001b.py"'),
     ("a\x7fb.py", '"%s\\177b.py"'),
+    ("a\ab.py", '"%s\\ab.py"'),
+    ("a\bb.py", '"%s\\bb.py"'),
+    ("a\fb.py", '"%s\\fb.py"'),
+    ("a\vb.py", '"%s\\vb.py"'),
+    ("a\rb.py", '"%s\\rb.py"'),
+    ("a\x1fb.py", '"%s\\037b.py"'),
 ]
 
 
@@ -264,7 +270,23 @@ def run_git(repo: Path, *args: str, stdin: str | None = None) -> subprocess.Comp
 
 
 @pytest.mark.parametrize(
-    "name", ["a\tb.py", "a\nb.py", 'a"b.py', "a\\b.py", "a b.py", "caf\u00e9.py"]
+    "name",
+    [
+        "a\tb.py",
+        "a\nb.py",
+        'a"b.py',
+        "a\\b.py",
+        "a\ab.py",
+        "a\bb.py",
+        "a\fb.py",
+        "a\vb.py",
+        "a\rb.py",
+        "a\x1fb.py",
+        "a\x01b.py",
+        "a\x7fb.py",
+        "a b.py",
+        "caf\u00e9.py",
+    ],
 )
 def test_git_applies_the_patch_for_a_path_with_a_special_character(
     tmp_path: Path, name: str
