@@ -868,6 +868,33 @@ def test_a_duplicate_behind_a_lost_fast_path_still_decides_and_leaves_no_blob(
     assert after == before
 
 
+def test_a_lost_race_whose_validation_differs_from_the_holders_leaves_no_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The validation is not part of the content hash: a twin whose Validated differs
+    # from the holder's - another f2p_from, some varying tests - writes a validation
+    # blob no stored record references, so the duplicate path must drop it like the rest.
+    with FileCatalog(tmp_path, clock=Clock()) as catalog:
+        assembled(run_assemble(catalog, pull=make_pull(4821)))
+        before = blob_count(tmp_path)
+        monkeypatch.setattr(catalog, "find_by_content_hash", lambda content_hash: None)
+
+        outcome = run_assemble(
+            catalog,
+            pull=make_pull(4822, title="Other", body="Other"),
+            validation=make_validated(
+                f2p_from={F2P[0]: "skipped"},
+                varying=("tests/test_refund.py::test_varies",),
+            ),
+        )
+
+        after = blob_count(tmp_path)
+
+    assert isinstance(outcome, Decision), outcome
+    assert outcome.duplicate_of == "github:acme/payments-core:4821"
+    assert after == before
+
+
 @pytest.mark.parametrize("changed", ["base", "test", "gold"])
 def test_a_change_in_any_hashed_input_is_not_a_duplicate(
     catalog: FileCatalog, changed: str
