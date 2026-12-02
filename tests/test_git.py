@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -609,3 +610,79 @@ def test_tree_mismatch_still_names_a_file_changed_beside_a_submodule(
 
     assert "a.py" in message
     assert "vendor/sub" not in message
+
+
+# timeouts and output encoding
+
+
+def test_a_git_command_that_runs_too_long_is_a_git_error_and_is_cut_off(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    fake_git: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_git("exec sleep 5")
+    monkeypatch.setattr(git, "_TIMEOUT_SECONDS", 0.3)
+    started = time.monotonic()
+
+    error = raised(lambda: git.clone(str(git_repo.path), tmp_path / "clone"), GitError)
+
+    assert time.monotonic() - started < 3
+    assert isinstance(error, GitError)
+    assert "timed out" in str(error)
+    assert "clone" in str(error)
+    assert error.returncode == 124
+
+
+def test_apply_check_that_runs_too_long_is_a_git_error_not_a_false(
+    git_repo: GitRepo, fake_git: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_git("exec sleep 5")
+    monkeypatch.setattr(git, "_TIMEOUT_SECONDS", 0.3)
+
+    error = raised(lambda: git.apply_check(git_repo.path, GOOD_PATCH), GitError)
+
+    assert "timed out" in str(error)
+
+
+def test_every_git_call_carries_a_positive_timeout(
+    git_repo: GitRepo, tmp_path: Path, git_calls: list[tuple[list[str], dict[str, Any]]]
+) -> None:
+    base, _ = base_and_later(git_repo)
+    mark = len(git_calls)
+
+    git.clone(str(git_repo.path), tmp_path / "clone")
+    git.checkout(tmp_path / "clone", base)
+    git.apply_check(tmp_path / "clone", GOOD_PATCH)
+    git.export_tree(tmp_path / "clone", tmp_path / "snapshot")
+    git.tree_mismatch(tmp_path / "clone", base)
+
+    ours = git_calls[mark:]
+    assert len(ours) >= 6
+    for _, kwargs in ours:
+        timeout = kwargs.get("timeout")
+        assert timeout is not None, kwargs
+        assert 0 < timeout <= 3600
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_git_output_that_is_not_utf8_is_a_git_error(
+    git_repo: GitRepo, fake_git: Callable[[str], Path], stream: str, exit_code: int
+) -> None:
+    redirect = ">&2" if stream == "stderr" else ""
+    fake_git(f"printf '\\377\\376' {redirect}\nexit {exit_code}")
+
+    error = raised(lambda: git.tree_mismatch(git_repo.path, "a" * 40), GitError)
+
+    assert "UTF-8" in str(error)
+
+
+def test_apply_check_whose_message_is_not_utf8_is_a_git_error(
+    git_repo: GitRepo, fake_git: Callable[[str], Path]
+) -> None:
+    fake_git("printf '\\377\\376' >&2\nexit 1")
+
+    error = raised(lambda: git.apply_check(git_repo.path, GOOD_PATCH), GitError)
+
+    assert "UTF-8" in str(error)

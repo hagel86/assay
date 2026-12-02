@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 _SHA = re.compile(r"[0-9a-fA-F]{4,64}")
+_TIMEOUT_SECONDS = 600.0  # not applied yet
 
 
 class GitError(Exception):
