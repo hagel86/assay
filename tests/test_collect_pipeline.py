@@ -755,6 +755,28 @@ def test_a_validation_that_loses_the_lease_stops_the_run_and_writes_nothing_for_
         assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
 
 
+def test_a_candidate_loses_the_lease_mid_run_and_its_directory_is_removed(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    # The candidate's directory is removed when the pull is done, on a lease_lost as on
+    # any other end: the run's workdir holds nothing but the run's clone cache.
+    for number in (1, 2):
+        history.land(number)
+    with second_catalog(tmp_path, clock) as other:
+
+        def steal(call: int) -> None:
+            if call == 8:  # the second candidate's first runner call
+                clock.now += LEASE_TTL + timedelta(minutes=1)
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        runner = SnapshotRunner([*good(1), *good(2)], before_call=steal)
+
+        result = run_once(history, catalog, runner, tmp_path)
+
+        assert result.stopped == "lease_lost"
+        assert sorted(entry.name for entry in (tmp_path / "work").iterdir()) == ["cache"]
+
+
 def test_a_run_that_cannot_take_the_lease_does_nothing(
     history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
 ) -> None:
