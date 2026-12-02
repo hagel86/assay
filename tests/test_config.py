@@ -1200,6 +1200,108 @@ def test_an_api_base_url_that_is_not_a_bare_https_root_is_refused(
     ]
 
 
+# --- api_base_url's host: the source's own (E3) -----------------------------------
+
+
+def test_an_api_base_url_on_another_host_than_the_source_is_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.corp.example",
+        "api_base_url": "https://collector.other.example/api",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on ghe.corp.example (the source's host)"
+    ]
+
+
+def test_an_api_base_url_on_another_host_than_the_default_is_refused(tmp_path: Path) -> None:
+    # No host: the source collects from github.com, so its API base must be served
+    # by github.com too — a base on ghe.example.com is not.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": "https://ghe.example.com/api/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on github.com (the source's host)"
+    ]
+
+
+def test_an_api_base_url_on_a_port_the_host_does_not_name_is_refused(tmp_path: Path) -> None:
+    # The port compares as written: a base on :8443 is another endpoint than the
+    # host's own, not a spelling of it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com",
+        "api_base_url": "https://ghe.example.com:8443/api/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on ghe.example.com (the source's host)"
+    ]
+
+
+def test_an_api_base_url_on_the_host_loads_whatever_the_case(tmp_path: Path) -> None:
+    # Case is not a difference: either spelling of one host binds.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "GHE.Example.COM",
+        "api_base_url": "https://ghe.EXAMPLE.com/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://ghe.EXAMPLE.com/api/v3"
+
+
+def test_an_api_base_url_on_the_default_host_loads(tmp_path: Path) -> None:
+    # No host: the source collects from github.com, and a base served by github.com
+    # is bound to it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": "https://github.com/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://github.com/api/v3"
+
+
+def test_an_api_base_url_on_the_port_the_host_names_loads(tmp_path: Path) -> None:
+    # A host and its base may both name the port, as long as they name the same one.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com:8443",
+        "api_base_url": "https://ghe.example.com:8443/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://ghe.example.com:8443/api/v3"
+
+
 def test_two_sources_on_one_repository_with_different_api_bases_are_refused(
     tmp_path: Path,
 ) -> None:
@@ -1247,7 +1349,10 @@ def test_the_api_base_url_is_a_value_of_the_source_in_the_config_hash(tmp_path: 
     base["sources"][1] = public_entry() | entry
     named = all_public_document()
     named["sources"][1] = (
-        public_entry() | entry | {"api_base_url": "https://ghe.example.com/api/v3"}
+        public_entry()
+        | entry
+        # the base names the source's own host: the loader binds them
+        | {"host": "ghe.example.com", "api_base_url": "https://ghe.example.com/api/v3"}
     )
     assert base["sources"][1] != named["sources"][1]
 

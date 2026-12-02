@@ -668,6 +668,23 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
             "the host source names no credential to reuse",
         )
 
+    # An api_base_url serves one host: the source's own. A base on another host would
+    # send the repository's records — and its bearer token — to a machine the source's
+    # host rule never named, so the load refuses it (E3). The comparison lowercases and
+    # drops a scheme, and compares the port as written; a source with no host collects
+    # from its provider's default. A provider without a default names no host to bind
+    # to, and a sibling that was already rejected is not judged again: its own problem
+    # is already reported.
+    base, host, provider = values["api_base_url"], values["host"], values["provider"]
+    if base is None or provider is None or ("host" in data and host is None):
+        return
+    expected = _api_base_host(host or default_host(provider))
+    if expected and urlsplit(base).netloc.lower() != expected:
+        r.add(
+            _at(path, "api_base_url"),
+            f"expected an https:// URL on {expected} (the source's host)",
+        )
+
 
 def _source(value: Any, path: str, r: _Collector) -> SourceConfig | None:
     data = _mapping(value, path, r)
@@ -688,6 +705,16 @@ def _host_identity(host: str) -> str:
     head, sep, tail = text.rpartition(":")
     if sep and tail.isdigit():
         text = head
+    return text.rstrip("/")
+
+
+def _api_base_host(host: str) -> str:
+    """The comparison spelling of the host an api_base_url must be served by: no
+    scheme, no case, the port as written — ``ghe.example.com`` and
+    ``ghe.example.com:8443`` are different endpoints, not spellings of one."""
+    text = host.strip().lower()
+    if "://" in text:
+        text = text.split("://", 1)[1]
     return text.rstrip("/")
 
 

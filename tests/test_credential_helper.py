@@ -86,10 +86,18 @@ def test_a_configured_port_is_answered_only_when_the_asked_host_carries_it() -> 
     assert refused.stdout == ""
 
 
-def test_another_host_is_refused_without_an_answer() -> None:
-    done = run(
-        VAR, "--host", "github.com", "get", stdin=request(host="gitlab.com"), env={VAR: TOKEN}
-    )
+OTHER_HOSTS = [
+    "gitlab.com",  # the unrelated host the original refusal was written against
+    "evil.github.com",  # a subdomain: shares the suffix, is not the host
+    "github.com.evil.example",  # a suffix: shares the prefix, is not the host
+    "github.com:8443",  # the configured host behind a port the wiring never named
+    "github.co",  # a prefix of the configured host, one character short of it
+]
+
+
+@pytest.mark.parametrize("host", OTHER_HOSTS)
+def test_another_host_is_refused_without_an_answer(host: str) -> None:
+    done = run(VAR, "--host", "github.com", "get", stdin=request(host=host), env={VAR: TOKEN})
 
     assert done.returncode != 0
     assert done.stdout == ""

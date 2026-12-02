@@ -1594,3 +1594,77 @@ def test_a_proxy_passed_in_extra_env_is_the_caller_s_choice(
 
     assert [name for name in PROXY_VARS if name in env] == ["HTTPS_PROXY"]
     assert env["HTTPS_PROXY"] == "http://192.0.2.2:3128"
+
+
+# inherited verify bypasses, askpass programs and traces
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "GIT_SSL_NO_VERIFY",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_CURL_VERBOSE",
+    ],
+    ids=["ssl-no-verify", "git-askpass", "ssh-askpass", "curl-verbose"],
+)
+def test_an_inherited_verify_bypass_askpass_or_curl_log_never_reaches_git(
+    git_repo: GitRepo,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    # A verify bypass inherited from the environment hands every credential git sends
+    # to a peer git was told not to verify; an inherited askpass answers git's prompts
+    # for it, a redirect target included, after the helper refused; curl logging folds
+    # the credentials into stderr, which a GitError quotes. Like a proxy, each is a
+    # deliberate choice in extra_env, never an accident of the environment.
+    git_repo.commit({"a.py": "one\n"})
+    mark = len(git_calls)
+    monkeypatch.setenv(name, "1")
+
+    succeeds(lambda: git.apply_check(git_repo.path, GOOD_PATCH))
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        assert name not in kwargs["env"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["GIT_TRACE", "GIT_TRACE_CURL", "GIT_TRACE_PACKET", "GIT_TRACE_X"],
+    ids=["trace", "trace-curl", "trace-packet", "trace-anything"],
+)
+def test_an_inherited_git_trace_variable_never_reaches_git(
+    git_repo: GitRepo,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    # Every GIT_TRACE* variable inherited from the environment is dropped, whatever
+    # git names next: a trace of the transport can carry the credential into stderr,
+    # which a GitError quotes into its message.
+    git_repo.commit({"a.py": "one\n"})
+    mark = len(git_calls)
+    monkeypatch.setenv(name, "1")
+
+    succeeds(lambda: git.apply_check(git_repo.path, GOOD_PATCH))
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        assert name not in kwargs["env"]
+
+
+def test_git_trace_redact_is_forced_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Trace output is only safe to quote into a GitError while redaction is on, so
+    # GIT_TRACE_REDACT=1 is forced past both the environment and extra_env; the
+    # traces themselves stay the caller's choice.
+    monkeypatch.setenv("GIT_TRACE_REDACT", "0")
+
+    env = git._environment({"GIT_TRACE_REDACT": "0", "GIT_CURL_VERBOSE": "1"})
+
+    assert env.get("GIT_TRACE_REDACT") == "1"
+    assert env["GIT_CURL_VERBOSE"] == "1"
