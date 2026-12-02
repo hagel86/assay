@@ -152,7 +152,7 @@ The `--help` test on main currently asserts only that the usage line contains `u
 
 #### T03 — Config schema and loader (M)
 
-**Status.** Done. PR #7, with F2 (#11) and F3 (#12) follow-ups on main.
+**Status.** Done. PR #7, with F2 (#11), F3 (#12) and F1 (#13, CRLF with no final newline) follow-ups on main.
 
 **Goal.** Load and validate the COLLECTOR §9 YAML into typed objects, with precise errors, a `config_hash`, and secrets that exist only in memory.
 
@@ -160,7 +160,7 @@ The `--help` test on main currently asserts only that the usage line contains `u
 
 **Acceptance tests.**
 - The full COLLECTOR §9 example (both sources) loads; defaults are applied (`watermark_overlap` 7 days, `flake_runs` 3, `flake_policy: instance`, `review.reviewers: 1`, `retention.on_remove: keep`); durations such as `15m`, `7d`, `180d` and `2h` parse to timedeltas and an unparseable duration is an error.
-- A missing required key (`id`, `repo`, `visibility`, `tenant`, `default_branch`, `issue_tracker`, `environment`) fails with a path such as `sources[1].environment.test_cmd`, and all errors are reported in one list rather than the first only.
+- A missing required key (`id`, `provider`, `repo`, `visibility`, `tenant`, `default_branch`, `issue_tracker`, `environment`) fails with a path such as `sources[1].environment.test_cmd`, and all errors are reported in one list rather than the first only.
 - Cross-field rules fail with a path: unknown `provider` or tracker `type`; `auth.method: none` with `visibility: private`; `environment` with neither `dockerfile` nor `image`; `environment` with both; an invalid regex in `pull_links` or `link_patterns`; `collector_version` above the running build.
 - Any `auth` key outside the reference fields of COLLECTOR §3 (for example `token: ghp_x`) is rejected with a path and the message does not echo the value.
 - `config_hash` is the SHA-256 of canonical JSON: it is stable across key reordering, whitespace and comments; it changes when any effective value changes; and it hashes secret reference names, so pointing a token at a different environment variable changes the hash while the value is never read.
@@ -173,7 +173,7 @@ The `--help` test on main currently asserts only that the usage line contains `u
 
 #### T04 — File-backed catalog store (M)
 
-**Status.** Done. Shipped as PR #8 (blobs) and PR #9 (SQLite), with F1 (#13) and F4 (#14) follow-ups on main. Errors live in `src/assay/catalog/errors.py` and are re-exported from `store`. Do not recreate `errors.py`.
+**Status.** Done. Shipped as PR #8 (blobs) and PR #9 (SQLite), with F4 (#14) follow-ups on main. Errors live in `src/assay/catalog/errors.py` and are re-exported from `store`. Do not recreate `errors.py`.
 
 **Goal.** A `file://` catalog: a SQLite database for metadata and a directory tree of content-addressed blobs.
 
