@@ -1139,6 +1139,28 @@ def test_clone_refuses_a_remote_helper_url_before_running_git(
     assert not (tmp_path / "clone").exists()
 
 
+@pytest.mark.parametrize("inherited", [None, "ext", "ext:fd:file", "file:ext"])
+def test_every_git_call_allows_only_the_transports_assay_uses(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_git: Callable[[str], Path],
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    inherited: str | None,
+) -> None:
+    fake_git()
+    if inherited is not None:
+        monkeypatch.setenv("GIT_ALLOW_PROTOCOL", inherited)
+    mark = len(git_calls)
+
+    git.clone("https://example.com/o/r.git", tmp_path / "clone")
+    git.checkout(tmp_path / "clone", FULL_40)
+
+    ours = git_calls[mark:]
+    assert len(ours) == 2
+    for _, kwargs in ours:
+        assert kwargs["env"].get("GIT_ALLOW_PROTOCOL") == "file:git:http:https:ssh"
+
+
 @pytest.mark.parametrize("url", ["https://example.com/o/r.git", "git@example.com:o/r.git", "a:b"])
 def test_a_url_with_a_single_colon_is_not_a_remote_helper(
     tmp_path: Path, fake_git: Callable[[str], Path], url: str
