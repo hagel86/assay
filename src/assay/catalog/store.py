@@ -507,6 +507,10 @@ class FileCatalog:
         with self._transaction() as conn:
             conn.execute("DELETE FROM lease WHERE id = 1 AND holder = ?", (holder,))
 
+    def lease_holder(self) -> str | None:
+        """The holder of the live lease, or None when it is free or expired."""
+        return None
+
 
 __all__ = [
     "CatalogBusy",

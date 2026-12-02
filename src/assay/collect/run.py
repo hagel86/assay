@@ -16,7 +16,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -24,11 +24,12 @@ from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
 from assay.collect.environment import Recipe, linted_dockerfile
 from assay.collect.gate import require_linker
+from assay.collect.journal import RunJournal
 from assay.collect.paths import check_globs
 from assay.collect.pipeline import LEASE_TTL, collect_source
 from assay.collect.validation import RunnerInstallError
 from assay.config.errors import ConfigError
-from assay.config.loader import effective_source_config
+from assay.config.loader import config_hash, effective_source_config
 from assay.config.schema import CollectorConfig, SourceConfig
 from assay.config.secrets import resolve_secret, source_references
 from assay.docker import _pinned, build_image
@@ -62,11 +63,13 @@ def run_collect(
     no_wait: bool = False,
     env: Mapping[str, str] | None = None,
     config_dir: Path | None = None,
+    resume_run_id: str | None = None,
 ) -> int:
     """Run every selected source once and return the process exit code (COLLECTOR 10).
 
     ``config_dir`` is the directory of the config file, which a relative
     ``environment.dockerfile`` resolves against; without it, the working directory.
+    ``resume_run_id`` re-enters an interrupted run from its journal (E4).
     """
     environment = os.environ if env is None else env
     selected = _selected(config, source_ids)
@@ -77,8 +80,26 @@ def run_collect(
         _prepare(config, source, environment, no_wait=no_wait, config_dir=config_dir)
         for source in selected
     ]
-    with FileCatalog(_catalog_root(config)) as catalog:
-        holder = f"assay-{uuid.uuid4().hex}"
+    root = _catalog_root(config)
+    secrets = tuple(value for entry in prepared for value in entry.secret_values)
+    pages = _resume_pages(root, resume_run_id) if resume_run_id is not None else {}
+    with FileCatalog(root) as catalog:
+        holder = resume_run_id if resume_run_id is not None else f"assay-{uuid.uuid4().hex}"
+        journal = RunJournal(root, holder, secrets=secrets)
+        if resume_run_id is None:
+            journal.run_start(
+                config_hash=config_hash(config),
+                sources=[entry.source.id for entry in prepared],
+                credentials=sorted(
+                    {
+                        ref.name
+                        for entry in prepared
+                        for ref in source_references(entry.source, f"sources.{entry.source.id}")
+                    }
+                ),
+            )
+        else:
+            journal.resumed(config_hash=config_hash(config), sources=[])
         if (
             prepared
             and not no_wait
@@ -93,14 +114,36 @@ def run_collect(
         try:
             workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
             try:
-                return _run_sources(config, catalog, prepared, workdir, holder, no_wait=no_wait)
+                code = _run_sources(
+                    config,
+                    catalog,
+                    prepared,
+                    workdir,
+                    holder,
+                    no_wait=no_wait,
+                    journal=journal,
+                    pages=pages,
+                )
+                journal.run_end(state="finished" if code in (0, 2) else "aborted")
+                return code
             finally:
                 shutil.rmtree(workdir, ignore_errors=True)
         finally:
+            journal.close()
             # Anything raising between the wait and a source's own release — a failing
             # mkdtemp, a config error mid-loop — must not hold the lease until its TTL
             # runs out. Holder-matched and idempotent: a no-op when we hold nothing.
             catalog.release_lease(holder)
+
+
+def _resume_pages(root: Path, run_id: str) -> dict[str, datetime | None]:
+    """Each source's listing cursor from the run's journal (a stub for now)."""
+    return {}
+
+
+def run_status(config: CollectorConfig, *, run_id: str | None = None, as_json: bool = False) -> int:
+    """Report one run's journal: the run state and its funnel counts (a stub for now)."""
+    return 0
 
 
 def _selected(config: CollectorConfig, source_ids: Sequence[str]) -> tuple[SourceConfig, ...]:
@@ -278,6 +321,8 @@ def _run_sources(
     holder: str,
     *,
     no_wait: bool,
+    journal: RunJournal,
+    pages: Mapping[str, datetime | None],
 ) -> int:
     """Collect each prepared source in turn.
 
@@ -286,7 +331,8 @@ def _run_sources(
     Every source takes its lease through the same wait: ``collect_source`` releases the
     lease when a source ends, so a lease another run took meanwhile is polled out and the
     source then runs — a lease held past a whole TTL is reported the same way as
-    ``--no-wait`` reports one: held, and the run ends with 0.
+    ``--no-wait`` reports one: held, and the run ends with 0. The journal records each
+    source's end, decided or aborted.
     """
     failed = False
     for entry in prepared:
@@ -305,6 +351,7 @@ def _run_sources(
                 )
             except RunnerInstallError as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+                journal.source_aborted(entry.source.id, "build")
                 failed = True
                 continue
         while True:
@@ -320,14 +367,19 @@ def _run_sources(
                     tracker=entry.tracker,
                     clone_credential_env=entry.clone_credential_env,
                     dockerfile_ref=entry.recipe.content_ref if entry.recipe else None,
+                    journal=journal,
+                    since_override=pages.get(entry.source.id),
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+                journal.source_aborted(entry.source.id, "rate_limit")
                 return 3
             except (TransportError, GitError, ValueError) as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+                journal.source_aborted(entry.source.id, _error_class(error))
                 failed = True
                 break
+            journal.source_finished(entry.source.id, result.stopped)
             if result.stopped == "lease_unavailable":
                 if no_wait:
                     print(f"{entry.source.id}: the catalog's lease is held by another run")
@@ -345,3 +397,12 @@ def _run_sources(
             print(f"{entry.source.id}: {result.stopped}, {len(result.records)} new record(s)")
             break
     return 2 if failed else 0
+
+
+def _error_class(error: Exception) -> str:
+    """The journal's class for a source error: the transport family it came from."""
+    if isinstance(error, TransportError):
+        return "transport"
+    if isinstance(error, GitError):
+        return "git"
+    return "value"

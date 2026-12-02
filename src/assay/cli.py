@@ -1,13 +1,15 @@
 """Command-line interface for assay."""
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import NoReturn
 
 from assay import __version__
 from assay.catalog.errors import CatalogError
-from assay.collect.run import run_collect
+from assay.collect.journal import JournalError
+from assay.collect.run import run_collect, run_status
 from assay.config import ConfigError, load_config
 
 
@@ -20,7 +22,8 @@ class _Parser(argparse.ArgumentParser):
         raise SystemExit(1)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
+    """The top-level parser and the ``collect`` parser (whose usage errors name it)."""
     parser = _Parser(
         prog="assay",
         description="Harness-agnostic evaluation harness for coding agents.",
@@ -35,7 +38,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "collect",
         help="run one collect pass over the configured sources",
     )
-    collect.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    collect.add_argument("--config", metavar="FILE", help="the collector YAML")
     collect.add_argument(
         "--source",
         action="append",
@@ -53,12 +56,39 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="exit 0 at once when another run holds the catalog's lease",
     )
-    return parser
+    subcommands = collect.add_subparsers(dest="collect_command", metavar="<command>")
+    status = subcommands.add_parser(
+        "status",
+        help="report a run's journal: its state and funnel counts (E4)",
+    )
+    status.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    status.add_argument(
+        "--run",
+        metavar="ID",
+        help="the run to report (default: the latest)",
+    )
+    status.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="print the funnel as JSON with stable keys",
+    )
+    resume = subcommands.add_parser(
+        "resume",
+        help="re-enter an interrupted run from its journal (E4)",
+    )
+    resume.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    resume.add_argument(
+        "--run",
+        metavar="ID",
+        help="the run to resume (default: the latest)",
+    )
+    return parser, collect
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the assay CLI and return a process exit code."""
-    parser = _build_parser()
+    parser, collect_parser = _build_parser()
     args = parser.parse_args(argv)
 
     if args.version:
@@ -71,6 +101,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "collect":
         try:
+            if args.collect_command == "status":
+                config = load_config(args.config)
+                return run_status(config, run_id=args.run, as_json=args.as_json)
+            if args.collect_command == "resume":
+                config = load_config(args.config)
+                return run_collect(
+                    config,
+                    env=os.environ,
+                    config_dir=Path(args.config).absolute().parent,
+                    resume_run_id=args.run,
+                )
+            if args.config is None:
+                collect_parser.error("the following arguments are required: --config")
             config = load_config(args.config)
             return run_collect(
                 config,
@@ -82,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
         except ConfigError as error:
             for problem in error.problems:
                 print(f"assay: {problem}", file=sys.stderr)
+            return 1
+        except JournalError as error:
+            print(f"assay: {error}", file=sys.stderr)
             return 1
         except CatalogError as error:
             print(f"assay: {error}", file=sys.stderr)

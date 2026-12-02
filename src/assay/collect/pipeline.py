@@ -30,7 +30,7 @@ from __future__ import annotations
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import ClassVar, Literal
 
@@ -40,6 +40,7 @@ from assay.catalog.records import Decision, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.diffsplit import Rejected, split_diff
 from assay.collect.gate import TicketLinker, diff_code, metadata_code, require_linker
+from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
 from assay.collect.paths import check_globs, is_test_path
 from assay.collect.record import assemble
 from assay.collect.validation import Rejected as ValidationRejected
@@ -173,6 +174,7 @@ def _take_pull(
     tracker: IssueTracker | None = None,
     clone_credential_env: str | None = None,
     dockerfile_ref: str | None = None,
+    journal: RunJournal | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
@@ -186,11 +188,14 @@ def _take_pull(
     once, on the first ask, and carries the commit messages the closing references scan.
     ``dockerfile_ref`` is the recipe content digest a record stores beside the image
     digest when the environment was built from a Dockerfile (None for a prebuilt one).
+    ``journal``, when given, records the candidate's start and its decisions.
     """
     source = effective.source
     task_id = f"{source.provider}:{source.repo}:{pull.number}"
     decisions: list[tuple[str, str]] = []
     candidate: Candidate | None = None
+    if journal is not None:
+        journal.candidate_started(source.id, task_id, pull.number)
 
     def decide(outcome: str, code: str, stage: str) -> None:
         """Store the decision the pull just earned and remember it for the result."""
@@ -203,6 +208,8 @@ def _take_pull(
             collector_version=stamp.collector_version,
             config_hash=stamp.config_hash,
         )
+        if journal is not None:
+            journal.candidate_finished(source.id, task_id, outcome, code, stage)
         decisions.append((task_id, code))
 
     def gate_linker(gate_pull: PullRequest) -> Sequence[str]:
@@ -333,8 +340,14 @@ def _take_pull(
         dockerfile_ref=dockerfile_ref,
     )
     if isinstance(assembled, Decision):
+        if journal is not None:
+            journal.candidate_finished(
+                source.id, task_id, assembled.outcome, assembled.code, assembled.stage
+            )
         decisions.append((task_id, assembled.code))
         return None, decisions
+    if journal is not None:
+        journal.candidate_finished(source.id, assembled.task_id, "admitted", None, None)
     return assembled.task_id, decisions
 
 
@@ -351,6 +364,8 @@ def collect_source(
     tracker: IssueTracker | None = None,
     clone_credential_env: str | None = None,
     dockerfile_ref: str | None = None,
+    journal: RunJournal | None = None,
+    since_override: datetime | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages.
 
@@ -360,7 +375,10 @@ def collect_source(
     one. ``tracker`` is the source's issue tracker; a source with a tracker but neither
     a tracker nor a ticket linker is a config error before the lease. ``dockerfile_ref``
     is the recipe content digest a record stores beside the image digest when the
-    environment was built from a Dockerfile (None for a prebuilt image)."""
+    environment was built from a Dockerfile (None for a prebuilt image). ``journal``,
+    when given, records the listing pages, the candidates and the source's end.
+    ``since_override`` replaces the watermark's listing window — a resume lists from the
+    journal's last finished page cursor instead (E4)."""
     source = effective.source
     require_linker(source, linked_tickets, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
@@ -371,12 +389,24 @@ def collect_source(
     runner = _RenewingRunner(runner, catalog, holder, ttl)
     known_ids = set(catalog.known_task_ids(source.id))
     stored = catalog.get_watermark(source.id)
-    since = window_since(stored, source)
+    since = since_override if since_override is not None else window_since(stored, source)
     records: list[str] = []
     decisions: list[tuple[str, str]] = []
     known: list[int] = []
     processed = 0
     stopped: Stopped = "done"
+    page_number = 0
+    listed = 0
+    cursor: tuple[datetime | None, int] | None = None
+
+    def finish_page() -> None:
+        """Journal the listing pulls accumulated since the last page line, if any."""
+        nonlocal listed, page_number
+        if journal is not None and listed:
+            journal.page(source.id, page_number, listed, cursor)
+        page_number += 1
+        listed = 0
+
     try:
         # A cache clone left by an earlier run lacks the newest merges: drop it and let
         # the first candidate that needs trees clone a fresh one.
@@ -407,6 +437,7 @@ def collect_source(
                         tracker=tracker,
                         clone_credential_env=clone_credential_env,
                         dockerfile_ref=dockerfile_ref,
+                        journal=journal,
                     )
                 except _LeaseLost:
                     stopped = "lease_lost"
@@ -423,7 +454,13 @@ def collect_source(
                     config_hash=stamp.config_hash,
                 )
                 stored = mark
+            listed += 1
+            cursor = (pull.merged_at, pull.number)
+            if listed == JOURNAL_PAGE_SIZE:
+                finish_page()
+        finish_page()
     finally:
+        finish_page()  # a crash mid-chunk still leaves the pulls it got through journaled
         catalog.release_lease(holder)
         if workdir.is_dir():
             for entry in workdir.iterdir():
