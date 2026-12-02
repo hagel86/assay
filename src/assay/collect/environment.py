@@ -31,15 +31,55 @@ from assay.config.schema import SourceConfig
 __all__ = ["DockerfileFinding", "Recipe", "lint_dockerfile", "linted_dockerfile"]
 
 # Rules as the findings name them: the tests rule, the whole-context variant of it, the
-# base-image rule, and (from a later green) the pip rule.
+# base-image rule and the pip rule.
 COPY_TESTS = "copy_tests"
 COPY_CONTEXT = "copy_context"
 UNPINNED_BASE = "unpinned_base"
+UNPINNED_PIP = "unpinned_pip"
 
 # A digest-pinned image reference: ``name@sha256:<64 hex digits>`` or the bare digest —
 # the same shape ``assay.docker`` pins ``environment.image`` by.
 _PINNED = re.compile(r"(?:.+@)?(sha256:[0-9a-f]{64})")
 _WORD = re.compile(r"(\S+)\s*(.*)$")
+# An install command, in every spelling: ``pip``/``pip3`` or ``python[3] -m pip``,
+# anywhere in a RUN — after ``&&``, inside ``sh -c``, under ``sudo``. Case-sensitive:
+# only a lowercase ``pip`` is the command an image build would run.
+_PIP_INSTALL = re.compile(r"(?<![\w-])(?:python3?\s+-m\s+)?pip3?\s+install\b")
+# A command boundary: the install's arguments end where the next command begins.
+_COMMAND_BOUNDARY = re.compile(r"&&|\|\||[;&|)]")
+# An exactly pinned requirement: ``name==version`` with a digit-led version and no
+# wildcard — ``name[extras]==1.2.3`` included. Anything else a bare word could name
+# (>=, ~=, a path, a URL, VCS) is not a version pin.
+_PINNED_REQUIREMENT = re.compile(r"[A-Za-z0-9][\w.\-]*(?:\[[^\]]*\])?==[0-9][\w.+\-]*")
+# Flags whose value is the next token: a file name, a URL, an index — never a package.
+# A value written as ``--flag=value`` consumes nothing.
+_VALUE_FLAGS = frozenset(
+    {
+        "-c",
+        "--constraint",
+        "-e",
+        "--editable",
+        "-f",
+        "--find-links",
+        "-i",
+        "--index-url",
+        "--extra-index-url",
+        "--implementation",
+        "--no-binary",
+        "--only-binary",
+        "--platform",
+        "--prefix",
+        "--python",
+        "--python-version",
+        "-r",
+        "--requirement",
+        "--root",
+        "--src",
+        "--target",
+        "--trusted-host",
+        "-t",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -169,7 +209,77 @@ def _instruction_findings(
         ]
     if word in ("copy", "add"):
         return _copy_findings(instruction, context_has_tests)
+    if word == "run":
+        return _pip_findings(instruction)
     return []
+
+
+def _pip_findings(instruction: _Instruction) -> list[DockerfileFinding]:
+    """The pip rule over one ``RUN``: every install command in it is read on its own —
+    flags are not packages, a value flag consumes its value, and what remains must be
+    pinned exactly. A requirements file is only read with ``--require-hashes``; an
+    editable install pins nothing and is refused however it is spelled."""
+    findings: list[DockerfileFinding] = []
+    for match in _PIP_INSTALL.finditer(instruction.args):
+        findings.extend(_install_findings(instruction, match.end()))
+    return findings
+
+
+def _install_findings(instruction: _Instruction, start: int) -> list[DockerfileFinding]:
+    """The findings one install command earns, over the tokens between its ``install``
+    and the next command boundary."""
+    args = instruction.args
+    boundary = _COMMAND_BOUNDARY.search(args, start)
+    segment = args[start:] if boundary is None else args[start : boundary.start()]
+    tokens = [(match.start() + start, match.group()) for match in re.finditer(r"\S+", segment)]
+    require_hashes = "--require-hashes" in segment
+    findings: list[DockerfileFinding] = []
+    editable_at: int | None = None
+    requirement_files: list[tuple[int, str]] = []
+    index = 0
+    while index < len(tokens):
+        offset, token = tokens[index]
+        bare = token.strip("'\"")  # shell quotes do not change the requirement
+        lowered = bare.lower()
+        index += 1
+        if lowered.startswith("-"):
+            if lowered in ("-e", "--editable"):
+                editable_at = offset
+            if lowered in ("-r", "--requirement") and "=" not in bare and index < len(tokens):
+                file_offset, file_token = tokens[index]
+                index += 1
+                requirement_files.append((file_offset, file_token))
+            elif lowered in _VALUE_FLAGS and "=" not in bare and index < len(tokens):
+                index += 1
+            continue
+        if _PINNED_REQUIREMENT.fullmatch(bare):
+            continue
+        findings.append(
+            DockerfileFinding(
+                UNPINNED_PIP,
+                instruction.line_at(offset),
+                f"'{token}' is not pinned exactly (name==version)",
+            )
+        )
+    if editable_at is not None:
+        findings.append(
+            DockerfileFinding(
+                UNPINNED_PIP,
+                instruction.line_at(editable_at),
+                "editable installs ('-e') pin nothing and are refused",
+            )
+        )
+    if not require_hashes:
+        for file_offset, file_token in requirement_files:
+            findings.append(
+                DockerfileFinding(
+                    UNPINNED_PIP,
+                    instruction.line_at(file_offset),
+                    f"'{file_token}' is a requirements file;"
+                    " it is only read with --require-hashes",
+                )
+            )
+    return findings
 
 
 def _stage_names(args: str) -> list[str]:
