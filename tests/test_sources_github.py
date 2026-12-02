@@ -406,14 +406,19 @@ def test_get_diff_follows_the_link_header_to_the_next_page() -> None:
 
 def test_a_file_that_is_not_renamed_has_no_previous_filename() -> None:
     def stale_previous_name(payload: Any) -> None:
-        payload[1]["previous_filename"] = "src/assay/refunds/old_client.py"  # a modified file
+        for entry in payload:  # added, modified and removed files carry a stale name
+            entry.setdefault("previous_filename", "src/assay/refunds/old_name.py")
 
     source, _ = source_for({FILES_7: rewritten("files_pull_7.json", stale_previous_name)})
     files = source.get_diff(7)
-    assert files[1].status == "modified"
-    assert files[1].previous_filename is None
-    assert files[3].status == "renamed"
-    assert files[3].previous_filename == "src/assay/refunds/delay.py"
+    assert [file.status for file in files] == ["added", "modified", "removed", "renamed", "added"]
+    assert [file.previous_filename for file in files] == [
+        None,
+        None,
+        None,
+        "src/assay/refunds/delay.py",
+        None,
+    ]
 
 
 def test_get_pull_errors_name_the_path_without_the_host() -> None:
