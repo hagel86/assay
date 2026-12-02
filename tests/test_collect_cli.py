@@ -158,7 +158,7 @@ def test_two_sources_are_both_processed_and_exit_0(
         assert catalog.get_watermark("a") == Watermark(T0, 1)
         assert catalog.get_watermark("b") == Watermark(T0, 1)
     out = capsys.readouterr().out
-    assert "a" in out and "b" in out
+    assert "a: done, " in out and "b: done, " in out
 
 
 def test_source_filter_leaves_the_other_watermark_untouched(
@@ -303,15 +303,18 @@ def test_an_inline_token_is_a_config_error_and_writes_nothing(
 
 
 def test_keyboard_interrupt_is_reported_as_interrupted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A signal under way ends the run with 3, not a traceback."""
+    """A signal under way ends the run with 3, named on stderr, not a traceback."""
     config = write_config(tmp_path, [source_entry("a", "acme/a")])
     fake_providers(monkeypatch, {"a": _FailingSource(KeyboardInterrupt())})
 
     rc = main(["collect", "--config", str(config)])
 
+    err = capsys.readouterr().err
     assert rc == 3
+    assert "assay: interrupted" in err
+    assert "Traceback" not in err
 
 
 # --- catalog: exit 4 -----------------------------------------------------------------------------
@@ -347,13 +350,14 @@ def test_a_too_new_catalog_schema_exits_4(
     assert rc == 4
     assert isinstance(CatalogSchemaTooNew(), CatalogError)
     assert CatalogSchemaTooNew.code == "catalog_schema_too_new"
+    assert "catalog schema version 99" in capsys.readouterr().err
 
 
 def test_a_gapped_catalog_schema_exits_4(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Migrations that cannot bridge the database's version end the run with 4 (F4)."""
-    gap = CatalogSchemaGap()
+    gap = CatalogSchemaGap("catalog schema version 3 has no migration to 5")
     assert isinstance(gap, CatalogError) and gap.code == "catalog_schema_gap"
     monkeypatch.setattr(migrations, "apply", lambda conn: (_ for _ in ()).throw(gap))
 
@@ -361,6 +365,7 @@ def test_a_gapped_catalog_schema_exits_4(
     rc = main(["collect", "--config", str(config)])
 
     assert rc == 4
+    assert "catalog schema version 3 has no migration to 5" in capsys.readouterr().err
 
 
 # --- per-source errors: exit 2, the other sources still run --------------------------------------
@@ -442,7 +447,12 @@ def test_rate_limit_abandoned_interrupts_the_run(
 def test_no_secret_value_reaches_stdout_or_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A run that fails around its credentials never prints the credential's value."""
+    """A run that fails around its credentials never prints the credential's value.
+
+    Unlike the fakes above, this provider receives the run's request and reads the
+    token off it — the way a real adapter would carry the credential — so the leak
+    check guards a value that genuinely reached the provider, not one that never
+    entered the run at all."""
     secret = "ASSAY-CANARY-7f3a9b2c1e-master-secret"
     monkeypatch.setenv("ASSAY_CANARY_TOKEN", secret)
     config = write_config(
@@ -454,13 +464,49 @@ def test_no_secret_value_reaches_stdout_or_stderr(
             source_entry("b", "acme/b"),
         ],
     )
-    refused = _FailingSource(AuthError("GET", "api.github.com", "/repos/acme/a/pulls", 401))
-    fake_providers(monkeypatch, {"a": refused, "b": gated_source()})
+    seen: list[str | None] = []
+
+    class _TokenCarryingSource(SourceProvider):
+        """A provider that reads the token off its run's request, then fails at once."""
+
+        name = "github"
+
+        def __init__(self, request: Any) -> None:
+            seen.append(request.token)
+
+        def list_merged_pulls(self, since: datetime | None) -> Iterator[PullRequest]:
+            raise AuthError("GET", "api.github.com", "/repos/acme/a/pulls", 401)
+
+        def get_pull(self, number: int) -> PullRequest:
+            raise AssertionError("not reached")
+
+        def get_diff(self, number: int) -> list[Any]:
+            raise AssertionError("not reached")
+
+        def get_file(self, path: str, ref: str) -> bytes:
+            raise AssertionError("not reached")
+
+        def get_commits(self, number: int) -> list[Any]:
+            raise AssertionError("not reached")
+
+        def clone_url(self) -> str:
+            raise AssertionError("not reached")
+
+        def resolve_merge_base(self, pull: PullRequest) -> Any:
+            raise AssertionError("not reached")
+
+    def by_source(request: Any) -> SourceProvider:
+        if request.source.id == "a":
+            return _TokenCarryingSource(request)
+        return gated_source()
+
+    monkeypatch.setattr(registry, "_PROVIDERS", {"github": by_source})
 
     rc = main(["collect", "--config", str(config)])
 
     captured = capsys.readouterr()
     assert rc == 2
+    assert seen == [secret]  # the token really reached the provider the leak check guards
     assert secret not in captured.out + captured.err
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.get_watermark("b") == Watermark(T0, 1)
@@ -564,11 +610,11 @@ def test_the_run_removes_its_scratch_workdir(
 
 
 def test_losing_the_lease_mid_run_is_interrupted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A renewal the run cannot take stops it with 3: interrupted, resumable."""
-    config = write_config(tmp_path, [source_entry("a", "acme/a")])
-    fake_providers(monkeypatch, {"a": gated_source()})
+    """A renewal the run cannot take stops it with 3: interrupted, resumable, named."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
 
     class LeaseDiesAtThirdTake(FileCatalog):
         """A catalog whose lease can be taken twice, then is gone for good."""
@@ -590,6 +636,10 @@ def test_losing_the_lease_mid_run_is_interrupted(
     rc = main(["collect", "--config", str(config)])
 
     assert rc == 3
+    assert "the lease was lost mid-run" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") is None  # the pull never settled: a is redone
+        assert catalog.get_watermark("b") is None  # the run stopped at a: b never ran
 
 
 # --- --no-wait reaches the transport -------------------------------------------------------------
@@ -999,7 +1049,9 @@ def test_the_real_github_factory_sends_the_bearer_token(
     rc = main(["collect", "--config", str(config)])
 
     assert rc == 0
-    assert "bearer-value-never-printed" not in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "bearer-value-never-printed" not in captured.out
+    assert "bearer-value-never-printed" not in captured.err
     method, url, headers = backend.calls[0]
     assert method == "GET" and url.startswith("https://api.github.com/repos/acme/a/pulls")
     assert headers["Authorization"] == "Bearer bearer-value-never-printed"
