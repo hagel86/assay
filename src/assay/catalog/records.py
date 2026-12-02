@@ -17,8 +17,10 @@ from assay._validation import (
     require_aware,
     require_literal,
     require_non_negative,
+    require_one_of,
     require_positive,
     require_sha256,
+    require_str,
     require_task_id,
     require_test_lists,
 )
@@ -227,7 +229,13 @@ __all__ = [
 
 @dataclass(frozen=True)
 class Decision:
-    """Why a pull produced no task record (COLLECTOR section 8). Stub: no validation yet."""
+    """Why a pull produced no task record (COLLECTOR section 8).
+
+    A task id is a ``TaskRecord`` or a ``Decision``, never both: a pull that yields a
+    task is stored as a record, and a pull that yields none is explained by a decision.
+    The outcome is ``skipped`` (nothing wrong, nothing to mine), ``rejected`` (a gate
+    refused it, named by ``code``) or ``duplicate`` (it repeats ``duplicate_of``).
+    """
 
     task_id: str
     source_id: str
@@ -238,3 +246,23 @@ class Decision:
     collector_version: str
     config_hash: str
     decided_at: datetime
+
+    def __post_init__(self) -> None:
+        where = "Decision"
+        require_task_id(self.task_id, f"{where}.task_id")
+        for field in ("source_id", "code", "stage", "collector_version", "config_hash"):
+            require_str(getattr(self, field), f"{where}.{field}")
+        require_one_of(self.outcome, ("skipped", "rejected", "duplicate"), f"{where}.outcome")
+        require_aware(self.decided_at, f"{where}.decided_at")
+        duplicate_of = self.duplicate_of
+        if self.outcome == "duplicate":
+            require(
+                duplicate_of is not None,
+                f"{where}.duplicate_of",
+                "be set when outcome is duplicate",
+                duplicate_of,
+            )
+            if duplicate_of is not None:
+                require_task_id(duplicate_of, f"{where}.duplicate_of")
+        elif duplicate_of is not None:
+            fail(f"{where}.duplicate_of", "be None unless outcome is duplicate", duplicate_of)

@@ -284,12 +284,63 @@ class FileCatalog:
         config_hash: str,
         duplicate_of: str | None = None,
     ) -> Decision:
-        """Stub: returns a wrong decision and stores nothing."""
-        return Decision(task_id, source_id, "skipped", "stub", "stub", None, "", "", self.clock())
+        decision = Decision(
+            task_id,
+            source_id,
+            outcome,
+            code,
+            stage,
+            duplicate_of,
+            collector_version,
+            config_hash,
+            self.clock(),
+        )
+        with self._transaction() as conn:
+            if (
+                conn.execute("SELECT 1 FROM records WHERE task_id = ?", (task_id,)).fetchone()
+                is not None
+            ):
+                raise CatalogError(
+                    f"cannot record a decision for {task_id}: it already has a record"
+                )
+            conn.execute(
+                "INSERT OR REPLACE INTO decisions"
+                " (task_id, source_id, outcome, code, stage, duplicate_of, collector_version,"
+                " config_hash, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    decision.task_id,
+                    decision.source_id,
+                    decision.outcome,
+                    decision.code,
+                    decision.stage,
+                    decision.duplicate_of,
+                    decision.collector_version,
+                    decision.config_hash,
+                    decision.decided_at.isoformat(),
+                ),
+            )
+        return decision
 
     def get_decision(self, task_id: str) -> Decision | None:
-        """Stub: reads nothing."""
-        return None
+        with self._translated():
+            row = self._conn.execute(
+                "SELECT task_id, source_id, outcome, code, stage, duplicate_of, collector_version,"
+                " config_hash, decided_at FROM decisions WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return Decision(
+            task_id=row[0],
+            source_id=row[1],
+            outcome=row[2],
+            code=row[3],
+            stage=row[4],
+            duplicate_of=row[5],
+            collector_version=row[6],
+            config_hash=row[7],
+            decided_at=datetime.fromisoformat(row[8]),
+        )
 
     def acquire_lease(
         self, holder: str, *, ttl: timedelta, wait: timedelta = timedelta(0)
