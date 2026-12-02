@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -15,6 +16,7 @@ import pytest
 from conftest import GitRepo
 
 import assay
+from assay import git
 from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.pipeline import LEASE_TTL, CollectResult, collect_source, split_rejection_code
@@ -256,6 +258,7 @@ def run_once(
     *,
     effective: EffectiveSourceConfig | None = None,
     holder: str = "run-1",
+    clone_credential_env: str | None = None,
 ) -> CollectResult:
     workdir = tmp_path / "work"
     workdir.mkdir(exist_ok=True)
@@ -267,6 +270,7 @@ def run_once(
         image_digest=IMAGE,
         workdir=workdir,
         holder=holder,
+        clone_credential_env=clone_credential_env,
     )
 
 
@@ -1660,3 +1664,89 @@ def test_a_gold_patch_that_does_not_apply_is_rejected_as_patch_does_not_apply(
         "split",
     )
     assert runner.calls == []
+
+
+# the credential helper for a private source's cache clone
+
+
+CLONE_TOKEN = "tok-E3pipe4Rt8mZq1"  # made up: no real credential has this shape
+CLONE_VAR = "ASSAY_E3_PIPE_TOKEN"
+
+
+def record_clones(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    """Every ``git.clone`` call of the run, as ``(url, keyword arguments)``, recorded and
+    then no-op'd: the wiring is the behaviour here, not the clone."""
+    clones: list[tuple[str, dict[str, Any]]] = []
+
+    def spy(url: str, dest: Path, **kwargs: Any) -> None:
+        clones.append((url, dict(kwargs)))
+
+    monkeypatch.setattr(git, "clone", spy)
+    return clones
+
+
+def record_processes(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Every process argv of the run, recorded while the real process starts."""
+    argvs: list[list[str]] = []
+    real = subprocess.Popen
+
+    class Spy(real):  # type: ignore[misc, valid-type]
+        def __init__(self, argv: list[str], *args: Any, **kwargs: Any) -> None:
+            argvs.append(list(argv))
+            super().__init__(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", Spy)
+    return argvs
+
+
+def test_a_source_with_a_token_env_clones_the_cache_through_the_helper(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(CLONE_VAR, CLONE_TOKEN)
+    monkeypatch.setattr(
+        history.source, "clone_url", lambda: "https://github.com/acme/payments-core.git"
+    )
+    history.land(1)
+    clones = record_clones(monkeypatch)
+    argvs = record_processes(monkeypatch)
+
+    result = run_once(
+        history, catalog, FakeTestRunner(good(1)), tmp_path, clone_credential_env=CLONE_VAR
+    )
+
+    # the recorded clone never runs, so the candidate is rejected at its checkout: it did
+    # reach the clone stage
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert len(clones) == 2
+    cache_url, cache_kwargs = clones[0]
+    assert cache_url == "https://github.com/acme/payments-core.git"
+    assert cache_kwargs == {"credential_env": CLONE_VAR}
+    candidate_url, candidate_kwargs = clones[1]
+    assert candidate_url.endswith("/cache")  # the candidate clone is from the local cache
+    assert candidate_kwargs == {}  # and needs no credential
+    joined = " ".join(word for argv in argvs for word in argv)
+    assert CLONE_TOKEN not in joined
+    assert CLONE_TOKEN not in str(argvs)
+
+
+def test_a_source_without_a_token_configures_no_helper(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        history.source, "clone_url", lambda: "https://github.com/acme/payments-core.git"
+    )
+    history.land(1)
+    clones = record_clones(monkeypatch)
+
+    result = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    cache_url, cache_kwargs = clones[0]
+    assert cache_url == "https://github.com/acme/payments-core.git"
+    assert cache_kwargs == {"credential_env": None}

@@ -27,6 +27,7 @@ from assay.catalog.errors import CatalogError, CatalogSchemaGap, CatalogSchemaTo
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
+from assay.collect.pipeline import CollectResult
 from assay.git import GitError
 from assay.sources.base import PullRequest, SourceProvider
 from assay.testing.fake_source import FakeSource
@@ -1079,3 +1080,58 @@ def test_the_real_github_factory_sends_the_bearer_token(
     method, url, headers = backend.calls[0]
     assert method == "GET" and url.startswith("https://api.github.com/repos/acme/a/pulls")
     assert headers["Authorization"] == "Bearer bearer-value-never-printed"
+
+
+# the clone credential of a private source
+
+
+PIPE_TOKEN_VAR = "ASSAY_E3_RUN_TOKEN"
+PIPE_TOKEN = "tok-E3run6Yw3nBv5"  # made up: no real credential has this shape
+
+
+def record_collect_source(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Every ``collect_source`` call of the run, with its keyword arguments; the run is
+    short-circuited to ``done``."""
+    calls: list[dict[str, Any]] = []
+
+    def spy(
+        effective: Any, provider: Any, catalog: Any, runner: Any, **kwargs: Any
+    ) -> CollectResult:
+        calls.append(dict(kwargs))
+        return CollectResult("done", (), (), (), None)
+
+    monkeypatch.setattr(collect_run, "collect_source", spy)
+    return calls
+
+
+def test_a_source_with_a_token_env_hands_its_name_to_the_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", auth={"method": "token", "token_env": PIPE_TOKEN_VAR})],
+    )
+    monkeypatch.setenv(PIPE_TOKEN_VAR, PIPE_TOKEN)
+    fake_providers(monkeypatch, {"a": gated_source()})
+    calls = record_collect_source(monkeypatch)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert calls
+    assert calls[0].get("clone_credential_env") == PIPE_TOKEN_VAR
+
+
+def test_a_source_without_auth_hands_no_token_name_to_the_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+    calls = record_collect_source(monkeypatch)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert calls
+    assert "clone_credential_env" in calls[0]
+    assert calls[0]["clone_credential_env"] is None
