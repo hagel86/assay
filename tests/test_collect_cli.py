@@ -570,3 +570,22 @@ def test_an_unresolved_credential_is_a_config_error_on_a_real_run(
     assert rc == 1
     assert "ASSAY_TOKEN_A" in capsys.readouterr().err
     assert not (tmp_path / "catalog").exists()
+
+
+def test_a_source_without_a_prebuilt_image_is_a_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """This build runs a prebuilt image only; a Dockerfile source is refused with 1."""
+    entry = source_entry("a", "acme/a")
+    entry["environment"] = {
+        "dockerfile": "env/a.Dockerfile",
+        "test_cmd": ["python", "-m", "pytest", "tests"],
+        "log_parser": "pytest_json",
+    }
+    config = write_config(tmp_path, [entry])
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 1
+    assert "environment" in capsys.readouterr().err
+    assert not (tmp_path / "catalog").exists()
