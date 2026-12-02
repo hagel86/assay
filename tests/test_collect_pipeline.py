@@ -695,6 +695,33 @@ def test_a_pull_whose_merge_kind_is_unknown_is_skipped_at_the_merge_base_stage(
     assert result.decisions == (("github:acme/payments-core:1", "merge_kind_unknown"),)
 
 
+def test_an_unknown_merge_kind_is_skipped_even_when_a_base_commit_is_reported(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A provider may break MergeBase's own rule and report a base alongside an unknown
+    # kind; the stage checks the base as well as the kind, so the pull is still skipped.
+    landed = history.land(1, {"src/anchor.py": "A = 1\n"})
+    hostile = object.__new__(MergeBase)
+    object.__setattr__(hostile, "base_commit", landed.pull.base_sha)
+    object.__setattr__(hostile, "landed", ())
+    object.__setattr__(hostile, "base_sha_reported", landed.pull.base_sha)
+    object.__setattr__(hostile, "kind", "unknown")
+    history.source.add_pull(
+        landed.pull,
+        files=[text("tests/test_a.py"), text("src/a.py"), no_text("src/__init__.py")],
+        merge_base=hostile,
+    )
+
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "merge_kind_unknown",
+        "merge_base",
+    )
+
+
 def test_a_pull_whose_split_would_reject_is_still_decided_at_the_merge_base_stage(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
