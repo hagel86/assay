@@ -1049,6 +1049,62 @@ def test_a_merge_commit_git_cannot_compare_rejects_the_pull_as_git_error(
     assert runner.calls == []
 
 
+def test_a_checkout_timeout_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A timeout is git's transient failure (returncode 124), not the pull's: the run
+    # aborts like a clone failure, writes nothing for the pull, and the pull is retried.
+    history.land(1)
+
+    def timed_out(*args: object, **kwargs: object) -> object:
+        raise GitError("git checkout timed out after 600s", 124, "")
+
+    monkeypatch.setattr("assay.git.checkout", timed_out)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def test_a_tree_comparison_timeout_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A timeout is git's transient failure (returncode 124), not the pull's: the run
+    # aborts like a clone failure, writes nothing for the pull, and the pull is retried.
+    history.land(1)
+
+    def timed_out(*args: object, **kwargs: object) -> object:
+        raise GitError("git diff-tree timed out after 600s", 124, "")
+
+    monkeypatch.setattr("assay.git.tree_mismatch", timed_out)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
 def no_text(path: str, status: str = "added", **extra: object) -> PatchFile:
     """A file the host sends without patch text, though it is not binary."""
     return PatchFile(
