@@ -175,6 +175,7 @@ def test_the_content_hash_changes_when_any_input_changes(changed: int) -> None:
     assert content_hash(*inputs) != before
 
 
+
 @pytest.mark.parametrize(
     ("one", "other"),
     [
@@ -890,6 +891,25 @@ def test_the_flake_runs_and_gate_flags_come_from_the_validation(catalog: FileCat
     record = assembled(run_assemble(catalog, validation=make_validated(flake_runs=5)))
 
     assert (record.flake_runs, record.gates.g3_flake_runs) == (5, 5)
+
+
+def test_the_log_parser_is_copied_from_the_source_environment(catalog: FileCatalog) -> None:
+    # Not a hard-coded "pytest_json": any parser the source names is the one stored.
+    base = make_effective()
+    effective = replace(
+        base,
+        source=replace(
+            base.source,
+            environment=EnvironmentConfig(
+                test_cmd=("go", "test", "./..."), log_parser="go_test_json"
+            ),
+        ),
+    )
+
+    record = assembled(run_assemble(catalog, effective=effective))
+
+    assert record.environment.log_parser == "go_test_json"
+    assert record.environment.test_cmd == ("go", "test", "./...")
 
 
 def test_the_tracker_is_the_sources_tracker_without_a_ticket(catalog: FileCatalog) -> None:
