@@ -24,12 +24,29 @@ def _migrations() -> list[tuple[int, str]]:
     return sorted(found)
 
 
+def _too_new(version: int, latest: int) -> RuntimeError:
+    return RuntimeError(
+        f"catalog schema version {version} is newer than this code supports (up to {latest})"
+    )
+
+
 def apply(conn: sqlite3.Connection) -> int:
     """Bring the schema of ``conn`` up to date and return the version it is at."""
+    shipped = _migrations()
+    latest = shipped[-1][0] if shipped else 0
+    version: int = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > latest:
+        raise _too_new(version, latest)
+    if version == latest:
+        return version
     conn.execute("BEGIN IMMEDIATE")
     try:
-        version: int = conn.execute("PRAGMA user_version").fetchone()[0]
-        for number, script in _migrations():
+        # Re-read under the write lock: another opener may have migrated while we waited.
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > latest:
+            raise _too_new(version, latest)
+        started = version
+        for number, script in shipped:
             if number <= version:
                 continue
             if number != version + 1:
@@ -38,7 +55,8 @@ def apply(conn: sqlite3.Connection) -> int:
                 if statement.strip():
                     conn.execute(statement)
             version = number
-        conn.execute(f"PRAGMA user_version = {version}")
+        if version != started:
+            conn.execute(f"PRAGMA user_version = {version}")
         conn.commit()
     except BaseException:
         conn.rollback()  # also when the COMMIT itself fails: it leaves the transaction open

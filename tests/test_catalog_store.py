@@ -657,8 +657,15 @@ def test_a_commit_that_fails_leaves_no_trace_and_the_catalog_usable(tmp_path: Pa
 def test_a_migration_commit_that_fails_does_not_leave_its_transaction_open(
     tmp_path: Path,
 ) -> None:
-    with FileCatalog(tmp_path):
-        pass
+    # A version-1 catalog still has a migration to apply, so apply() takes a write lock
+    # and COMMITs; a held reader makes that COMMIT fail.
+    conn = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None, timeout=0.2)
+    for statement in migrations._migrations()[0][1].split(";"):
+        if statement.strip():
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version = 1")
+    conn.close()
+
     conn = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None, timeout=0.2)
     reader = hold_read_lock(tmp_path)
     try:
@@ -668,7 +675,7 @@ def test_a_migration_commit_that_fails_does_not_leave_its_transaction_open(
 
     assert isinstance(failure, sqlite3.OperationalError)
     assert conn.in_transaction is False
-    assert migrations.apply(conn) == conn.execute("PRAGMA user_version").fetchone()[0]
+    assert migrations.apply(conn) == 2
     conn.close()
 
 
@@ -702,10 +709,12 @@ def test_a_held_database_is_reported_as_busy_not_as_unwritable(tmp_path: Path) -
             other.rollback()
             other.close()
 
-    for failure in (written, marked, opened):
+    for failure in (written, marked):
         assert type(failure) is CatalogBusy, failure
         assert failure.code == "catalog_busy"  # type: ignore[attr-defined]
         assert not isinstance(failure, CatalogUnwritable)
+    # Opening a current catalog is no longer a write, so a held lock does not block it.
+    assert opened is None
 
 
 @pytest.mark.usefixtures("short_busy_timeout")
