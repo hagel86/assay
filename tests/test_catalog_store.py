@@ -1215,13 +1215,12 @@ def test_a_missing_or_malformed_canary_id_is_a_catalog_error_not_an_empty_string
     raw.close()
 
     with FileCatalog(tmp_path) as catalog:
-        returned: str | None = None
-        try:
-            returned = catalog.canary_id
-        except CatalogError:
-            pass
+        with pytest.raises(CatalogCorrupt) as caught:
+            _ = catalog.canary_id
 
-        assert returned is None, repr(returned)
+    assert str(caught.value).startswith(
+        f"the catalog at {tmp_path} is missing its canary id or it is not a valid GUID: "
+    )
 
 
 def test_two_catalogs_have_different_canary_ids(tmp_path: Path) -> None:

@@ -86,6 +86,8 @@ def _run(
         except BaseException:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_KILL_WAIT_SECONDS)
             raise
     try:
         stdout = stdout_bytes.decode("utf-8")
