@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -216,6 +217,19 @@ class CountingCatalog(FileCatalog):
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
+
+
+class NowhereSource(FakeSource):
+    """A source whose clone URL points nowhere until ``clonable`` is set."""
+
+    def __init__(self, clonable_url: str, nowhere: str) -> None:
+        super().__init__(clone_url=clonable_url)
+        self.clonable = False
+        self._nowhere = nowhere
+
+    def clone_url(self) -> str:
+        self.calls.append(("clone_url",))
+        return self._clone_url if self.clonable else self._nowhere
 
 
 @pytest.fixture
@@ -490,6 +504,57 @@ def test_a_crash_in_the_runner_leaves_no_row_for_the_pull_and_the_next_run_redoe
 
     with pytest.raises(RuntimeError, match="went away"):
         run_once(history, catalog, FakeTestRunner(crash), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:2") is None
+    assert catalog.get_decision("github:acme/payments-core:2") is None
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+
+    again = run_once(history, catalog, FakeTestRunner(good(2)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:2",)
+    assert again.known == (1,)
+
+
+# --- clone failures are source-level ----------------------------------------------------------
+
+
+def test_a_failed_cache_clone_aborts_the_run_and_the_pull_is_retried(
+    history: History, catalog: FileCatalog, clock: Clock, git_repo: GitRepo, tmp_path: Path
+) -> None:
+    source = NowhereSource(str(git_repo.path), str(tmp_path / "nowhere"))
+    history.source = source
+    history.land(1)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+    with second_catalog(tmp_path, clock) as other:
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+        other.release_lease("other")
+
+    source.clonable = True
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def test_a_failed_candidate_clone_aborts_the_run_and_the_pull_is_retried(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2):
+        history.land(number)
+
+    def wreck(call: int) -> None:
+        if call == 7:  # the first candidate's last run: break the cache clone in place
+            shutil.rmtree(tmp_path / "work" / "cache" / ".git")
+
+    runner = SnapshotRunner([*good(1), *good(2)], before_call=wreck)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, runner, tmp_path)
 
     assert catalog.get_record("github:acme/payments-core:2") is None
     assert catalog.get_decision("github:acme/payments-core:2") is None
