@@ -76,6 +76,22 @@ def _has_userinfo(url: str) -> bool:
         return False
 
 
+def _failure(method: str, url: str, error: OSError | http.client.HTTPException) -> BackendError:
+    """The ``BackendError`` for a network failure of ``error``. The message names the
+    failure itself: for a ``URLError`` that is the wrapped reason, not urllib's
+    ``<urlopen error ...>`` wrapper. The text of an http.client exception or a
+    ``ValueError`` is never interpolated — it quotes the request line or the URL
+    fragment it tripped over, the query string included — so their class name stands
+    in for it and no part of the URL can reach a message through it."""
+    reason = error.reason if isinstance(error, URLError) else error
+    detail: str = (
+        type(reason).__name__
+        if isinstance(reason, (http.client.HTTPException, ValueError))
+        else str(reason)
+    )
+    return BackendError(f"{_describe(method, url)} failed: {detail}")
+
+
 def _bare_opener() -> OpenerDirector:
     """An opener with exactly the two transport handlers: no ``ProxyHandler`` — the
     environment's ``http_proxy`` must not route the bearer credential through an
@@ -127,6 +143,7 @@ class UrllibBackend:
             # userinfo least of all — can ever reach it.
             raise BackendError(f"{method} failed: the URL carries a credential")
         request = Request(url, data=body, headers=dict(headers), method=method)
+        failure: BackendError | None = None
         try:
             raw = self._opener.open(request, timeout=self._timeout)
         except HTTPError as error:
@@ -136,7 +153,10 @@ class UrllibBackend:
             return _response(error.code, error.headers, error)
         except (OSError, http.client.HTTPException) as error:
             # URLError wraps the real reason in ``<urlopen error ...>``; the message
-            # names the failure itself, not the wrapper.
-            reason = error.reason if isinstance(error, URLError) else error
-            raise BackendError(f"{_describe(method, url)} failed: {reason}") from error
-        return _response(raw.status, raw.headers, raw)
+            # names the failure itself, not the wrapper. The raise happens after the
+            # block on purpose: raising here would chain ``error`` as ``__context__``,
+            # and its text can quote the request line — the query string included.
+            failure = _failure(method, url, error)
+        else:
+            return _response(raw.status, raw.headers, raw)
+        raise failure from None
