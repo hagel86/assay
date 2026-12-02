@@ -106,15 +106,29 @@ def _newer(mark: Watermark, stored: Watermark | None) -> bool:
     )
 
 
+_TRANSIENT_STDERR = (
+    # git's own disk-full wordings, reached as plain stderr under an ordinary exit
+    # code, with no OSError beneath the error to vouch for them (a probe on a full
+    # tmpfs fails with exit 128 and "Out of diskspace").
+    "no space left on device",
+    "out of diskspace",
+    "disk quota exceeded",
+)
+
+
 def _transient(error: GitError) -> bool:
     """Whether a git failure is the machine's rather than the pull's: a timeout (git's
-    exit 124), or an OSError underneath the error — a full disk, a failing device.
-    Such a failure aborts the run with nothing written, retried next run, instead of
-    deciding the pull."""
+    exit 124), an OSError underneath the error — a full disk, a failing device — or
+    disk-full text in the error's stderr under an ordinary exit code. Such a failure
+    aborts the run with nothing written, retried next run, instead of deciding the
+    pull."""
     if error.returncode == _GIT_TIMEOUT:
         return True
     cause = error.__cause__ or error.__context__
-    return isinstance(cause, OSError)
+    if isinstance(cause, OSError):
+        return True
+    stderr = (error.stderr or "").lower()
+    return any(phrase in stderr for phrase in _TRANSIENT_STDERR)
 
 
 class _LeaseLost(Exception):
