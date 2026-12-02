@@ -1007,6 +1007,95 @@ def test_secret_values_do_not_affect_the_hash(tmp_path: Path) -> None:
     assert config_hash(config) == config_hash(load(tmp_path, document()))
 
 
+# --- review mode and one repository, one host (loader rules, C13) -----------------
+
+
+def all_public_document() -> dict[str, Any]:
+    """A document whose every source is public: the only company auto-admit may run on."""
+    return {
+        "schema_version": 1,
+        "collector_version": "0.1.0",
+        "catalog": "file:///var/lib/assay/catalog",
+        "sources": [
+            public_entry(),
+            public_entry() | {"id": "other", "repo": "platform/other"},
+        ],
+    }
+
+
+def test_auto_mode_with_a_private_source_is_refused(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("review", "mode"), "auto")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert [p for p in problems_of(exc) if p.startswith("review.mode:")] != []
+
+
+def test_auto_mode_with_a_held_out_source_is_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    set_path(data, ("sources", 1, "visibility"), "held_out")
+    set_path(data, ("review", "mode"), "auto")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("review.mode:")]
+    assert problems != []
+    assert "other" in problems[0] and "held_out" in problems[0]
+
+
+def test_auto_mode_with_required_true_is_refused_even_when_every_source_is_public(
+    tmp_path: Path,
+) -> None:
+    data = all_public_document()
+    set_path(data, ("review", "required"), True)
+    set_path(data, ("review", "mode"), "auto")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert [p for p in problems_of(exc) if p.startswith("review.required:")] != []
+
+
+def test_auto_mode_with_the_default_required_is_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    set_path(data, ("review", "mode"), "auto")  # required stays at its default, true
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert [p for p in problems_of(exc) if p.startswith("review.required:")] != []
+
+
+def test_auto_mode_reports_required_and_the_private_sources_together(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("review", "required"), True)
+    set_path(data, ("review", "mode"), "auto")
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = problems_of(exc)
+    assert [p for p in problems if p.startswith("review.required:")] != []
+    mode_problems = [p for p in problems if p.startswith("review.mode:")]
+    assert mode_problems != []
+    assert "payments-core" in mode_problems[0]
+
+
+def test_two_sources_on_one_repository_from_two_hosts_are_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "ghe", "host": "github.example.com"}
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems != []
+    assert "github.example.com" in problems[0] or "github.com" in problems[0]
+
+
 # --- secrets --------------------------------------------------------------------
 
 
