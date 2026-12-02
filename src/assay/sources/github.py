@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 from collections.abc import Iterator
 from datetime import datetime
@@ -200,10 +201,17 @@ class GitHubSource(SourceProvider):
                 f"{endpoint}: the body is a {obj.get('type')!r} with encoding "
                 f"{obj.get('encoding')!r}, not a base64-encoded file"
             )
-        return base64.b64decode(_need(obj, "content", endpoint))
+        content = _need(obj, "content", endpoint)
+        if not isinstance(content, str):
+            raise GitHubDataError(f"{endpoint}: content is {content!r}, not a string")
+        try:
+            return base64.b64decode("".join(content.split()), validate=True)
+        except binascii.Error as error:
+            raise GitHubDataError(f"{endpoint}: content is not valid base64 ({error})") from None
 
     def clone_url(self) -> str:
-        return f"https://{self._host or 'github.com'}/{self._repo}.git"
+        host = (self._host or "github.com").rpartition("@")[2]
+        return f"https://{host}/{self._repo}.git"
 
     def resolve_merge_base(self, pull: PullRequest) -> MergeBase:
         # pull.base_sha is what the host reported, never the commit the gold patch applies to.

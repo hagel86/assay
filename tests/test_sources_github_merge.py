@@ -161,6 +161,25 @@ def test_a_three_commit_rebase_has_the_parent_of_the_earliest_landed_commit_as_b
     assert result.base_sha_reported == BASE_REPORTED
 
 
+def test_a_rebase_walks_the_first_parent_through_a_two_parent_commit() -> None:
+    """A mid-chain merge must not divert the walk onto parents[-1]."""
+    github = FakeGitHub()
+    github.add(sha(1), (sha(0),), "base")
+    github.add(sha(99), (sha(0),), "an unrelated side commit")
+    first = github.add(sha(10), (sha(1),), "add the retry")
+    middle = github.add(sha(11), (first, sha(99)), "cap the retries")
+    newest = github.add(sha(12), (middle,), "document it")
+    github.pull_commits[7] = [
+        github.add(sha(500), (sha(1),), "add the retry"),
+        github.add(sha(501), (sha(1),), "cap the retries"),
+        github.add(sha(502), (sha(1),), "document it"),
+    ]
+    result = resolve(github, newest)
+    assert result.kind == "rebase"
+    assert result.base_commit == sha(1)
+    assert result.landed == (first, middle, newest)
+
+
 def test_a_single_commit_squash_is_kind_squash_with_the_first_parent_as_base() -> None:
     github = FakeGitHub()
     github.add(sha(1), (sha(0),), "base")
@@ -213,6 +232,27 @@ def test_a_commit_that_is_not_on_the_target_branch_is_kind_unknown(status: str) 
     result = resolve(github, sha(2))
     assert (result.kind, result.base_commit, result.landed) == ("unknown", None, ())
     assert result.base_sha_reported == BASE_REPORTED
+
+
+def test_a_base_ref_with_a_hash_is_quoted_in_the_compare_url() -> None:
+    github = FakeGitHub()
+    github.add(sha(1), (sha(0),), "base")
+    github.add(sha(2), (sha(1),), "squashed (#7)")
+    github.pull_commits[7] = [github.add(sha(500), (sha(1),), "wip")]
+    resolve(github, sha(2), base_ref="fix#12")
+    compare_urls = [url for url in github.calls if "/compare/" in url]
+    assert compare_urls == [f"{ROOT}/compare/{sha(2)}...fix%2312"]
+
+
+def test_a_null_compare_status_is_a_data_error_naming_the_path() -> None:
+    github = FakeGitHub()
+    github.add(sha(1), (sha(0),), "base")
+    github.add(sha(2), (sha(1),), "squashed (#7)")
+    github.compare[sha(2)] = None
+    with pytest.raises(GitHubDataError) as info:
+        resolve(github, sha(2))
+    assert "/repos/acme/payments-core/compare/" in str(info.value)
+    assert "status" in str(info.value)
 
 
 @pytest.mark.parametrize("status", ["ahead", "identical"])
@@ -414,6 +454,18 @@ def test_get_file_404_is_the_transport_error_unchanged() -> None:
     assert info.value.status == 404
 
 
+@pytest.mark.parametrize("content", ["!!!notb64", None, "QQ", "abcd!!!!"])
+def test_get_file_with_malformed_content_is_a_data_error(content: str | None) -> None:
+    github = FakeGitHub()
+    github.extra[f"{ROOT}/contents/x.py?ref=abc"] = Response(
+        200, {}, json.dumps({"type": "file", "encoding": "base64", "content": content}).encode()
+    )
+    with pytest.raises(GitHubDataError) as info:
+        make_source(github).get_file("x.py", "abc")
+    assert "/repos/acme/payments-core/contents/x.py" in str(info.value)
+    assert "ref=" not in str(info.value)
+
+
 # --- clone_url ---
 
 
@@ -433,3 +485,10 @@ def test_clone_url_has_no_credentials_with_or_without_auth(
     source = make_source(github, host=host, token=token)
     assert source.clone_url() == url
     assert github.calls == []
+
+
+def test_clone_url_strips_userinfo_from_the_host() -> None:
+    source = make_source(FakeGitHub(), host="user:SECRET@github.example.com")
+    assert source.clone_url() == "https://github.example.com/acme/payments-core.git"
+    assert "SECRET" not in source.clone_url()
+    assert "user:" not in source.clone_url()
