@@ -472,16 +472,19 @@ def test_the_bare_opener_speaks_http_and_https_and_nothing_else() -> None:
     assert not any(isinstance(handler, ProxyHandler) for handler in handlers)
 
 
-def test_a_url_urlsplit_cannot_parse_is_not_refused_as_userinfo() -> None:
+def test_a_url_urlsplit_cannot_parse_is_refused_with_a_fixed_message() -> None:
     # A URL urlsplit rejects — a broken IPv6 literal, say — has no authority to
-    # check: the userinfo refusal does not fire for it, and the parse error that
-    # propagates (from Request itself) names nothing from the URL.
+    # check: the userinfo refusal does not fire for it, and instead of a raw parse
+    # error the call is refused with a fixed message that names nothing from the URL
+    # — the query string least of all — here or anywhere chained to it.
     backend = UrllibBackend(timeout=5.0)
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(BackendError) as raised:
         backend.request("GET", f"http://[::1/p?token={SECRET}", {}, None)
     message = str(raised.value)
-    assert message == "Invalid IPv6 URL"
+    assert message == "GET failed: the URL could not be parsed"
     assert SECRET not in message
+    for link in _chain(raised.value):
+        assert SECRET not in str(link)
 
 
 def test_the_failure_description_drops_userinfo_and_survives_a_broken_url() -> None:

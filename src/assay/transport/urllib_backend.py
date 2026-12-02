@@ -14,9 +14,12 @@ Decisions this module owns:
   friends in the environment are ignored: an operator's proxy hop must not see the
   bearer credential. A proxy can be a deliberate choice later (C13 or beyond); it is
   never an accident.
-- **One attempt per call.** Retries are ``HttpClient``'s job. A URL whose authority
-  carries userinfo is refused outright, before the opener runs, with a fixed message:
-  a credential pasted into a URL never rides a request. A failure of the network
+- **One attempt per call.** Retries are ``HttpClient``'s job. Three URLs are refused
+  outright, before the opener runs, each with a fixed message that quotes nothing
+  from the URL: one whose authority carries userinfo (a credential pasted into a URL
+  never rides a request), one with surrounding whitespace (urllib would strip it and
+  send what is left), and one that is not http/https or cannot be parsed at all (the
+  bare opener speaks those two schemes and nothing else). A failure of the network
   itself — refused, timed out, reset, a host that never sent a status line — raises
   :class:`~assay.transport.http.BackendError`, whose message names the method, the
   host, the path and the failure itself only: the query string and fragment are never
@@ -49,11 +52,18 @@ __all__ = ["DEFAULT_TIMEOUT_SECONDS", "UrllibBackend"]
 
 def _headers(message: Message) -> dict[str, str]:
     """Every header of ``message``; a repeated name keeps all of its values, folded
-    into one with a ``, ``."""
+    into one with a ``, `` — whatever case each line spelled the name with, one key
+    (the first spelling seen) stands for it, and :meth:`Response.header` reads it
+    case-insensitively."""
     folded: dict[str, str] = {}
+    spellings: dict[str, str] = {}
     for name, value in message.items():
-        previous = folded.get(name)
-        folded[name] = f"{previous}, {value}" if previous is not None else str(value)
+        key = spellings.get(name.lower())
+        if key is None:
+            folded[name] = str(value)
+            spellings[name.lower()] = name
+        else:
+            folded[key] = f"{folded[key]}, {value}"
     return folded
 
 
@@ -147,7 +157,28 @@ class UrllibBackend:
             # mangled hostname. The message is fixed, so no part of the URL — the
             # userinfo least of all — can ever reach it.
             raise BackendError(f"{method} failed: the URL carries a credential")
-        request = Request(url, data=body, headers=dict(headers), method=method)
+        if url != url.strip():
+            # urllib strips whitespace at the ends of a URL and sends what is left; a
+            # URL spelled with surrounding whitespace is refused instead of mangled.
+            raise BackendError(f"{method} failed: the URL carries surrounding whitespace")
+        try:
+            scheme = urlsplit(url).scheme
+        except ValueError:
+            # A URL urlsplit rejects — a broken IPv6 literal, say — quotes nothing of
+            # itself in the error below: the fixed message stands in for its text.
+            raise BackendError(f"{method} failed: the URL could not be parsed") from None
+        if scheme.lower() not in ("http", "https"):
+            # The bare opener speaks these two and nothing else; anything else would
+            # come back from ``open`` as None and die as an AttributeError one call
+            # later.
+            raise BackendError(f"{method} failed: only the http and https schemes are allowed")
+        try:
+            request = Request(url, data=body, headers=dict(headers), method=method)
+        except ValueError:
+            # urllib's Request quotes the offending URL — the query string included —
+            # in its ValueError text; the fixed message stands in, raised with no
+            # cause and no context that could carry the URL either.
+            raise BackendError(f"{method} failed: the URL could not be parsed") from None
         failure: BackendError | None = None
         try:
             raw = self._opener.open(request, timeout=self._timeout)
