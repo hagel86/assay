@@ -179,6 +179,7 @@ def test_get_diff_reads_the_files_listing() -> None:
     source, backend = source_for({FILES_7: page("files_pull_7.json")})
     files = source.get_diff(7)
     assert backend.calls == [FILES_7]
+    assert backend.sent[0].get("Accept") == "application/vnd.github+json"
     assert len(files) == len(raw)
     assert {"added", "modified", "removed", "renamed"} <= {file.status for file in files}
     for file, entry in zip(files, raw, strict=True):
@@ -187,7 +188,9 @@ def test_get_diff_reads_the_files_listing() -> None:
         assert file.diff == entry.get("patch")
         assert file.previous_filename == entry.get("previous_filename")
         assert file.is_binary == ("patch" not in entry)
-    assert [file.path for file in files if file.previous_filename] == ["backoff.py"]
+    assert [file.path for file in files if file.previous_filename] == [
+        "src/assay/refunds/backoff.py"
+    ]
     assert [file.path for file in files if file.is_binary] == ["docs/architecture.png"]
 
 
@@ -209,6 +212,7 @@ def test_get_pull_reads_the_pull_object() -> None:
     pull = pull_or_error(source, 7)
     assert isinstance(pull, PullRequest)
     assert backend.calls == [PULL_7]
+    assert backend.sent[0].get("Accept") == "application/vnd.github+json"
     assert pull.number == 7
     assert pull.body == ""
     assert (pull.base_sha, pull.head_sha) == (raw["base"]["sha"], raw["head"]["sha"])
@@ -270,3 +274,53 @@ def test_a_404_on_the_pull_is_the_transport_error_unchanged() -> None:
         source.get_pull(7)
     assert backend.calls == [PULL_7]
     assert info.value.status == 404
+
+
+def test_listing_stops_on_the_last_updated_at_of_the_page() -> None:
+    # Page 2 starts with a pull updated after ``since`` (29 at 09:30:10Z) and ends with one
+    # updated before it (28 at 09:30:05Z). Only the last updated_at may end the listing.
+    source, backend = make_source()
+    pulls = list(source.list_merged_pulls(at("2026-11-18T09:30:07Z")))
+    assert backend.calls == PAGES[:2]
+    assert [pull.number for pull in pulls] == [31]
+
+
+def test_a_page_ending_at_since_is_not_the_last_page() -> None:
+    # Page 2's last updated_at equals ``since``; a later page may still hold a merge at or after it.
+    source, backend = make_source()
+    pulls = list(source.list_merged_pulls(at("2026-11-18T09:30:05Z")))
+    assert backend.calls == PAGES
+    assert [pull.number for pull in pulls] == [31]
+
+
+def test_listing_stops_on_updated_at_not_merged_at() -> None:
+    # Drop the unmerged last row on page 1 so the stop rule is judged on page 2, whose last pull
+    # merged before ``since`` but was updated after it.
+    def only_merged(payload: Any) -> None:
+        payload[:] = [pull for pull in payload if pull["merged_at"] is not None]
+
+    first = rewritten("pulls_closed_page1.json", only_merged)
+    pages = {
+        FIRST_PAGE: Response(200, {"Link": f'<{PAGES[1]}>; rel="next"'}, first.body),
+        PAGES[1]: Response(
+            200,
+            {"Link": f'<{PAGES[2]}>; rel="next"'},
+            (FIXTURES / "pulls_closed_page2.json").read_bytes(),
+        ),
+        PAGES[2]: page("pulls_closed_page3.json"),
+    }
+    source, backend = source_for(pages)
+    pulls = list(source.list_merged_pulls(at("2026-11-18T09:30:03Z")))
+    assert backend.calls == PAGES
+    assert [pull.number for pull in pulls] == [31]
+
+
+def test_a_null_patch_is_not_a_binary_file() -> None:
+    def null_patch(payload: Any) -> None:
+        payload[0]["patch"] = None
+
+    source, _ = source_for({FILES_7: rewritten("files_pull_7.json", null_patch)})
+    files = source.get_diff(7)
+    assert files
+    assert files[0].is_binary is False
+    assert files[0].diff is None
