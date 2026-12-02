@@ -96,6 +96,8 @@ class PatchFile:
 class PullRequest:
     number: int; title: str; body: str
     head_ref: str; base_ref: str      # source branch, target branch
+    base_sha: str; head_sha: str
+    merge_commit_sha: str | None
     created_at: datetime; updated_at: datetime
     merged_at: datetime | None        # None means not merged
     is_merged: bool                   # explicit merged flag; never inferred from "closed"
@@ -109,15 +111,14 @@ class MergeBase:
 
 @dataclass(frozen=True)
 class Watermark:
-    last_merged_at: datetime | None   # consider merges strictly after this instant
-    last_pull_number: int             # tie-breaker within one second
+    last_merged_at: datetime | None   # catalog cursor: last settled merge instant
+    last_pull_number: int             # that pull's number; never used as a provider argument
 
 class SourceProvider(ABC):
     name: ClassVar[str]               # "github", "gitlab", "bitbucket_cloud", "bitbucket_dc", "git_http"
 
     @abstractmethod
-    def list_merged_pulls(self, since: Watermark | None,
-                          until: datetime | None) -> Iterator[PullRequest]: ...
+    def list_merged_pulls(self, since: datetime | None) -> Iterator[PullRequest]: ...
     @abstractmethod
     def get_pull(self, number: int) -> PullRequest: ...
     @abstractmethod
@@ -134,6 +135,8 @@ class SourceProvider(ABC):
 ```
 
 `is_merged` must come from a merged flag or `merged_at`, never from the state "closed", which also covers PRs rejected without merging (5.1) [SW-14].
+
+`list_merged_pulls(since)` yields only merged pulls with `merged_at ≥ since` (`since=None` means no lower bound), in ascending (`merged_at`, `number`) order. The GitHub adapter lists closed pulls with `state=closed&sort=updated&direction=desc`, stops requesting once a page's last `updated_at` is before `since`, then filters and re-sorts before yielding. The miner, not the provider, subtracts `watermark_overlap` and applies `cutoff_date`.
 
 **Authentication is per source, not global.** Each source entry has an `auth` block that names a credential; the value is resolved at run time and never appears in config.
 
@@ -224,11 +227,15 @@ SWE-bench's attribute-filtering stage keeps only merged PRs that resolve an issu
 | Merged | `is_merged` is true | "closed" is not "merged" [SW-14] |
 | Merge target | `base_ref` is the default branch, or one of `merge_targets` | Stricter rule, see below |
 | Linked ticket | At least one, unless the tracker is `none` or `allow_pull_statement: true` | SWE-bench candidates resolve an issue [SW-01] |
-| Test change | At least one changed path matches `test_paths` (default hints: paths containing `test`, `tests`, `e2e` or `testing`) | Test-file change required [SW-01]; same split keywords [SW-06] |
+| Test change | At least one changed path matches `test_paths` (see default matcher below) | Test-file change required [SW-01]; same split keywords [SW-06] |
 | Path filters | Every changed path is under `paths.include` and none under `paths.exclude` | Team scoping |
-| Cutoff | `merged_at` is on or after `cutoff_date` | Lower-bound crawl argument [CN-02] |
+| Cutoff | `merged_at` is on or after `cutoff_date` 00:00 UTC | Lower-bound crawl argument [CN-02] |
 
 Multi-SWE-bench's paper says PRs must be merged into the main branch, but its public filter keeps every PR whose state is `closed` with a keyword-linked issue and contains no `merged_at` check [SW-14]. Assay adopts the stricter rule as default because the task snapshot is cut from the default branch's history. `merge_targets` lets a team admit release-branch fixes explicitly.
+
+**Default `test_paths` matcher.** When `test_paths` is omitted, a path matches if any path segment is exactly `test`, `tests`, `testing` or `e2e`, or if the final component matches `test_*` or `*_test.*`. `tests/a.py`, `pkg/test_x.py`, `e2e/x.js`, `testing/y.py` and `x_test.go` match; `contest/a.py` and `latest.py` do not. A configured `test_paths` list replaces this default.
+
+**Reason codes** for a 5.1 skip, recorded on a decision row (section 8): `not_merged`, `merge_target`, `no_linked_ticket`, `no_test_change`, `path_filtered`, `before_cutoff`.
 
 ### 5.2 Base state and snapshot
 
@@ -238,9 +245,9 @@ Multi-SWE-bench's paper says PRs must be merged into the main branch, but its pu
 
 ### 5.3 Split the diff
 
-SWE-bench's collector splits the PR diff by file path: files whose path contains `test`, `tests`, `e2e` or `testing` go into the test patch and everything else forms the gold patch [SW-06]. Assay makes the rule configurable (`test_paths`) and records it in the config hash. Three cases need care:
+SWE-bench's collector splits the PR diff by file path: files whose path contains `test`, `tests`, `e2e` or `testing` go into the test patch and everything else forms the gold patch [SW-06]. Assay uses the default matcher in 5.1 (segment names `test` / `tests` / `testing` / `e2e`, or a final component matching `test_*` or `*_test.*`), makes the rule configurable (`test_paths`) and records it in the config hash. `contest/a.py` is gold; `pkg/test_x.py` is a test file. Three cases need care:
 
-- A gold file that also contains tests (doctests, inline assertions) is flagged `split_ambiguous` and goes to review.
+- A gold file that also contains tests (doctests, inline assertions) is flagged `split_ambiguous` and goes to review. That heuristic is deferred (v2; see §14); the MVP split is path-only (C6).
 - An empty gold patch (tests only) is rejected as `empty_gold_patch`; an empty test patch never passes 5.1.
 - A binary file is not trusted from the text diff (section 7).
 
@@ -248,9 +255,9 @@ SWE-bench's collector splits the PR diff by file path: files whose path contains
 
 - **Per-repo recipe, owned by a human.** Manual inspection is the current state of the art: Multi-SWE-bench builds a Docker image for every PR, starting from manual inspection of CI/CD configuration files, repository documentation and trial runs, and classifies dependencies into repo-common and PR-specific ones [SW-15], [SM-19]. SWE-bench Multimodal reports an average of ten hours of manual labor per repository to design environments, after which 679 of 1,478 candidate instances could be installed and tested [SW-10]. Assay therefore treats bring-up as a one-time onboarding deliverable: `environment.dockerfile` (a reviewed Dockerfile kept in the collector's config repository) or `environment.image` (a prebuilt image). Repo-common dependencies live in the Dockerfile; a PR that adds its own dependency can use a small `environment.setup` overlay.
 - **Hint from CI.** For v3 we propose `assay env suggest`, which drafts the Dockerfile and test command from the repository's CI configuration and README for a human to review, mirroring the artifacts Multi-SWE-bench's inspectors start from [SW-15], [SM-19]. Until then the reviewer writes the recipe.
-- **Reuse before rebuild.** SWE-smith shares one Docker image across all tasks from the same repository (125 images totaling 290.54 GB for its 50k instances), where per-instance SWE-bench images need 1.2 TB for 2,294 instances [SM-02]. SWE-bench-Live documents a more efficient command for datasets with several commits from one repo: it selects only one commit per repo to build and test, then git-checks out the other commits from the built image while reusing the extracted commands and parsers, launching RepoLaunch only when checkout fails; with GPT-5.6-Sol-Medium it reports ≥98% success, 82% savings in LM API cost and 78% savings in Docker image storage for 856 issues from 93 repos [CN-07]. Proposal: images are cached per (source, Dockerfile content, dependency-lock hash at the commit). A new commit with an unchanged lockfile tries the cheap path first, checkout inside the cached image plus the install step; a failure triggers a full build of a new variant. This refines the main spec's "one pinned image per task" (its section 2.1): every task still pins exactly one image digest, but tasks whose commit installs cleanly in the cached image share that digest.
+- **Reuse before rebuild (v2).** SWE-smith shares one Docker image across all tasks from the same repository (125 images totaling 290.54 GB for its 50k instances), where per-instance SWE-bench images need 1.2 TB for 2,294 instances [SM-02]. SWE-bench-Live documents a more efficient command for datasets with several commits from one repo: it selects only one commit per repo to build and test, then git-checks out the other commits from the built image while reusing the extracted commands and parsers, launching RepoLaunch only when checkout fails; with GPT-5.6-Sol-Medium it reports ≥98% success, 82% savings in LM API cost and 78% savings in Docker image storage for 856 issues from 93 repos [CN-07]. Proposal: images are cached per (source, Dockerfile content, dependency-lock hash at the commit). A new commit with an unchanged lockfile tries the cheap path first, checkout inside the cached image plus the install step; a failure triggers a full build of a new variant. This refines the main spec's "one pinned image per task" (its section 2.1): every task still pins exactly one image digest, but tasks whose commit installs cleanly in the cached image share that digest.
 - **Pinning.** Reproducing an image requires base images pinned to digests, fixed dependency versions and deterministic build commands, with `SOURCE_DATE_EPOCH` for timestamps [SM-15]; Assay fixes it to the base commit's timestamp. Terminal-Bench pins package versions and ships prebuilt Docker images, yet its CI deliberately requires that apt dependencies are *not* pinned, because older apt versions can be removed from the registry [SM-12]. Assay follows both. Language packages are pinned exactly. Apt packages are not pinned by version in the Dockerfile; reproducibility comes from the immutable image digest stored on every task (SWE-bench-Live's dataset card notes that its corrected instances use one [CN-09]) and from preferring the prebuilt image over building from source [SM-14]. The residual risk is real: SWE-bench's task-data changelog records an `apt-get upgrade` to tzdata 2026c that broke tests hard-coding `-0800` [SW-18], so tests that depend on OS data are flagged and revalidation (section 11) catches drift.
-- **Freeze and mirror.** SWE-rebench found that environment setup frequently failed for older repositories whose README instructions were accurate but whose dependency versions were not pinned or were no longer publicly available; it freezes all dependency versions after a successful setup and maintains internal package mirrors [CN-05]. Assay stores the frozen lockfile with the environment, supports a mirror prefix and validates each pull soon after it merges rather than in bulk months later.
+- **Freeze and mirror (v2).** SWE-rebench found that environment setup frequently failed for older repositories whose README instructions were accurate but whose dependency versions were not pinned or were no longer publicly available; it freezes all dependency versions after a successful setup and maintains internal package mirrors [CN-05]. Assay stores the frozen lockfile with the environment, supports a mirror prefix and validates each pull soon after it merges rather than in bulk months later.
 - **Nothing to grade inside the agent image.** A static lint fails when the agent Dockerfile copies tests or the solution or leaves the base image or dependencies unpinned; Harbor's `harbor lint` ships the rules `agent-image-test-leak` and `unpinned-python-dependency`, plus the non-default `unpinned-image`, for exactly that [SM-13]. Tests and gold patches are catalog blobs that the grader applies only after a run (main spec 2.2). SWE-smith's tasks leave their fail-to-pass tests visible in the repository, which its authors say makes them unfit for evaluation without deleting those tests and leak-checking the issue text [SM-03].
 - **Storage budget.** SWE-Gym released 6 TB of per-instance Docker images for 2,438 validated instances [CN-20]. Per-repo images avoid that; `retention.image_cache` evicts build intermediates no record references.
 
@@ -310,17 +317,17 @@ The collector runs the main spec's corpus gates (its section 2.4) at intake. SWE
 ### 5.8 Incremental runs and watermarks
 
 - **Watermark per source**, persisted in the catalog: `last_merged_at`, `last_pull_number` and the previous run's start time.
-- **Listing window.** `list_merged_pulls(since = last_merged_at − watermark_overlap)`. The overlap (default 7 days) absorbs late indexing and pulls whose merge time moved.
-- **Skip set.** At the start of every run the miner loads every `task_id` the catalog already holds for the source (admitted, rejected or retired) and skips those pulls. SWE-bench's collector resumes an interrupted run by reading its existing output file, collecting already-inspected instance IDs into a skip set and skipping those pull requests [SW-12]; its current script reloads existing output, builds the same set from repository name plus PR number and logs how many pulls it will skip [SM-17].
-- **First run.** `cutoff_date` is the lower bound, as in SWE-bench-Live's crawl, which takes a `--cutoff-date` argument (example: 20250501) [CN-02].
-- **Advance rule.** The watermark moves only past pulls in a terminal state (admitted, rejected or parked in review). A candidate still being validated holds the watermark at its own `merged_at`, so an interrupted run loses nothing.
+- **Listing window.** The miner, not the provider, computes `since`. It starts at `last_merged_at − watermark_overlap`, or at `cutoff_date` 00:00 UTC on a first run, and calls `list_merged_pulls(since)`. The overlap (default 7 days) absorbs late indexing and pulls whose merge time moved. Listing is ascending by (`merged_at`, `number`).
+- **Skip set.** At the start of every run the miner loads every `task_id` already known for the source: a record of any status, or a row in `decisions`. Those pulls are not fetched again. SWE-bench's collector resumes an interrupted run by reading its existing output file, collecting already-inspected instance IDs into a skip set and skipping those pull requests [SW-12]; its current script reloads existing output, builds the same set from repository name plus PR number and logs how many pulls it will skip [SM-17].
+- **First run.** `cutoff_date` 00:00 UTC is the lower bound, as in SWE-bench-Live's crawl, which takes a `--cutoff-date` argument (example: 20250501) [CN-02].
+- **Advance rule.** After a run the watermark is the last pull *before* the first unsettled pull (one with no record and no decision, for example a crash mid-candidate, or a pull past `max_pulls_per_run`). `last_pull_number` is that pull's number. The watermark never moves backwards.
 - **Resume.** Stage outputs are cached by (task_id, stage, input hash); `assay collect resume` re-enters the journal at the first incomplete stage.
 - **Optional public discovery.** For public GitHub sources, GH Archive can pre-filter candidates: it records the public GitHub timeline in hourly JSON archives, available from 2/12/2011 [CN-04]. It covers only the public timeline, so private sources always poll the API.
 
 ### 5.9 Dedup
 
-- **Identity.** `task_id = "{provider}:{owner}/{repo}:{pull_number}"`, with a unique constraint. `pull_number` is a positive integer with no leading zeros (so `0` and `01` are not pull numbers). Owner and repo keep the case the source configured: `github:Acme/x:1` and `github:acme/x:1` are **distinct** ids, even though GitHub treats owner and repo names case-insensitively. Configure a repository with one spelling. If the spelling changes, the content hash (`duplicate_of`) is what catches re-collects. It generalizes SWE-bench's `instance_id`, which is built from the repo full name plus the PR number with `/` replaced by `__` [SW-03].
-- **Content.** `content_hash = sha256(base_commit ∥ test_patch ∥ gold_patch)`. It catches re-collects under a different id: a backport merged into two branches, or a repository that moved hosts. A hash already in the catalog links the new record as `duplicate_of` the older one instead of admitting it twice. Tombstones keep their ids, so even purged pulls are not re-collected unless the operator clears the tombstone.
+- **Identity.** `task_id = "{provider}:{owner}/{repo}:{pull_number}"`, with a unique constraint. `pull_number` is a positive integer with no leading zeros (so `0` and `01` are not pull numbers). Owner and repo keep the case the source configured: `github:Acme/x:1` and `github:acme/x:1` are **distinct** ids, even though GitHub treats owner and repo names case-insensitively. Configure a repository with one spelling. If the spelling changes, the content hash (a decision field, `duplicate_of`) is what catches re-collects. It generalizes SWE-bench's `instance_id`, which is built from the repo full name plus the PR number with `/` replaced by `__` [SW-03].
+- **Content.** `content_hash = sha256(base_commit ∥ test_patch ∥ gold_patch)`. It catches re-collects under a different id: a backport merged into two branches, or a repository that moved hosts. A hash already in the catalog is recorded as a decision (`outcome=duplicate`, `duplicate_of` = the older `task_id`); no second `TaskRecord` is written. Tombstones keep their ids, so even purged pulls are not re-collected unless the operator clears the tombstone.
 - **Forks (optional).** A `family` key groups sources that are forks of one upstream. Within a family, only the first admitted record of a content hash enters default sets.
 
 ## 6. Difficulty labels
@@ -329,11 +336,19 @@ We propose storing several signals and treating none as ground truth on its own.
 
 | Signal | How it is obtained | Stored as | Phase |
 |---|---|---|---|
-| Size | Lines added and removed in the gold patch, files touched, number of F2P tests | `difficulty.size`: `xs`, `s`, `m`, `l`, `xl` by configured thresholds | MVP, automatic |
+| Size | Lines added and removed in the gold patch, files touched, number of F2P tests | `difficulty.size`: `xs`, `s`, `m`, `l`, `xl` by the locked thresholds below | MVP, automatic |
 | Human time estimate | A reviewer in the sign-off queue picks a bucket | `difficulty.human_bucket`, `human_minutes`, `human_origin: estimated` | MVP, optional |
 | Measured human time | A timed human solve | `human_minutes`, `human_origin: measured` | v3, optional |
 | Empirical difficulty | Pass rates from later evaluations, per model and harness | `difficulty.empirical` | v2, written by the runner |
 | Calibration | A cheap reference harness under test, one trial | `difficulty.calibration` (harness, model pin, pass or fail) | v2 proposal |
+
+- **Locked MVP size thresholds.** The recorded `difficulty.size` is the highest bucket any signal reaches. Config knobs for these cutoffs are deferred; `issue_tracker.allow_pull_statement` is added in a later task (E1), not here.
+
+  | Signal | xs | s | m | l | xl |
+  |---|---|---|---|---|---|
+  | Gold-patch lines added + removed | ≤15 | ≤50 | ≤200 | ≤500 | else |
+  | Files touched | ≤2 | ≤5 | ≤15 | ≤30 | else |
+  | F2P count | =1 | ≤3 | ≤8 | ≤20 | else |
 
 - **Default: unlabelled.** A task is admitted without a human estimate; `human_bucket` is null until a reviewer sets it.
 - **Buckets** match SWE-bench Verified, which labels difficulty as the time an experienced engineer was estimated to need: <15 min, 15 min–1 hour, 1–4 hours, >4 hours [SM-05].
@@ -355,28 +370,28 @@ Assay follows the code:
 - `hints` = ticket comments whose `created_at` is before the PR's first commit. The first-commit time is the earliest `author_at` among the PR's commits and is stored as `first_commit_at`.
 - Hints are stored but off. A run config turns them on with `hints: true`. The main spec's "Cut the thread" row (section 2.1) is then the upper bound on what may be shown; the collector default shows the smaller set. We propose reconciling the two documents that way round.
 
-**What is stripped or flagged.** Every rule writes an entry to `leak_flags`; redactions are counted on the record.
+**What is stripped or flagged.** Every rule that runs writes an entry to `leak_flags`; redactions are counted on the record. Rows 1–2 are MVP. Default actions for rows 3–9 are v2 automatic detectors (see §14); in the MVP those leaks are caught on the review checklist. Row 10 is already v2.
 
 | # | Content | Where | Default action | Basis |
 |---|---|---|---|---|
 | 1 | HTML comments | PR body, ticket body | Strip before linking and statement building | SWE-bench strips them before scanning [SW-02] |
 | 2 | Comments at or after the PR's first commit | Ticket comments | Excluded from hints | [SW-04], [SW-05], [CN-12] |
-| 3 | Linked commit hashes, including any 40-character SHA-1 | Statement, hints | Redact | SWE-bench's `make_lite` criteria [SM-16] |
-| 4 | URL outside the repository | Statement, hints | Redact | Same module [SM-16] |
-| 5 | Reference to another issue | Statement, hints | Redact to an opaque token | Same module [SM-16] |
-| 6 | Image or video file extension | Statement | Flag: the agent cannot see it | Same module [SM-16] |
-| 7 | Development-panel commit links, "fixed in" comments, attached patches | Jira and Linear tickets | Strip | Proposal |
-| 8 | Validating test names, code or logs | Statement | Reject | [SM-04] |
-| 9 | Tests that assert an exact error string (`pytest.raises`, `pytest.warns` or `pytest.deprecated_call` with a `match` argument) | Test patch | Flag for review | Criteria [SM-16]; unfair tests flagged in 61.1% of samples [SW-19] |
+| 3 | Linked commit hashes, including any 40-character SHA-1 | Statement, hints | v2: Redact | SWE-bench's `make_lite` criteria [SM-16] |
+| 4 | URL outside the repository | Statement, hints | v2: Redact | Same module [SM-16] |
+| 5 | Reference to another issue | Statement, hints | v2: Redact to an opaque token | Same module [SM-16] |
+| 6 | Image or video file extension | Statement | v2: Flag: the agent cannot see it | Same module [SM-16] |
+| 7 | Development-panel commit links, "fixed in" comments, attached patches | Jira and Linear tickets | v2: Strip | Proposal |
+| 8 | Validating test names, code or logs | Statement | v2: Reject | [SM-04] |
+| 9 | Tests that assert an exact error string (`pytest.raises`, `pytest.warns` or `pytest.deprecated_call` with a `match` argument) | Test patch | v2: Flag for review | Criteria [SM-16]; unfair tests flagged in 61.1% of samples [SW-19] |
 | 10 | Statement contains the ground truth, or tests require behaviour the issue never specified | Statement against test patch | v2: LLM-judge gate, verdict and judge model version recorded | RepoLaunch's pipeline uses a reasoning LM for both checks [CN-11] |
 
 Rows 3 to 6 restate the conditions under which SWE-bench's `make_lite/criteria.py` flags a problem statement: a 40-character SHA-1 hash, a URL outside the repository, a reference to another issue, or an image or video file extension [SM-16]. Row 8 matters because in a SWE-smith ablation a model trained on issue text that showed the source code and logs of a fail-to-pass test attempted to reproduce the bug in only 127 of 500 SWE-bench Verified runs, versus 379 with LM-generated issues, a 66% decrease the authors attribute to leaking the evaluation criteria [SM-04].
 
-For Jira and Linear, comment timestamps are compared with the first-commit time: a later comment is dropped even when it only says "fixed in", development-panel commit links and attached patches are stripped, and no PR review comment or post-first-commit commit message ever enters the statement. When the tracker issue is missing or inaccessible, the PR title and description become the statement and the record is flagged `statement_source: pull_request`.
+For Jira and Linear, comment timestamps are compared with the first-commit time: a later comment is dropped even when it only says "fixed in" (row 2, MVP). Development-panel commit links and attached patches are stripped in v2 (row 7). No PR review comment or post-first-commit commit message ever enters the statement. When the tracker issue is missing or inaccessible, the PR title and description become the statement and the record is flagged `statement_source: pull_request`.
 
 **Canary.** The BIG-bench README states that all task files contain a canary string that should not be edited, to prevent benchmark tasks from leaking into web-scraped training data [CN-18]. Assay embeds a catalog-specific canary GUID (`canary_id`) in every exported task record, statement and README, and keeps a registry from canary to tenant.
 
-**Binary files.** When a PR modifies binary files (for example `.png`, `.tif`, `.zip`), the patch downloaded from the GitHub API lacks the actual binary content; the pipeline of arXiv:2506.10954 found this affecting 30.43% of instances in Pillow, 27.34% in Manim and 22.10% in matplotlib [CN-19]. MVP: a binary path in the test patch rejects the candidate as `binary_test_patch`; a binary in the gold patch is fetched as a blob at the PR's head commit and stored beside the diff.
+**Binary files.** When a PR modifies binary files (for example `.png`, `.tif`, `.zip`), the patch downloaded from the GitHub API lacks the actual binary content; the pipeline of arXiv:2506.10954 found this affecting 30.43% of instances in Pillow, 27.34% in Manim and 22.10% in matplotlib [CN-19]. MVP: a binary path in the test patch rejects the candidate as `binary_test_patch`; a binary in the gold patch is also rejected, as `binary_gold_patch` (C6). Fetching the gold file as a blob at the PR's `head_sha` and storing it beside the diff is deferred to E5.
 
 ## 8. Catalog schema
 
@@ -427,6 +442,25 @@ class TaskRecord:
     watermark: Watermark; flake_runs: int
     collected_at: datetime; updated_at: datetime  # record timestamps
     data_classification: str = ""                 # tag read by the runner's hosted-agent check (section 11)
+
+# A task_id is either a TaskRecord or a Decision, never both.
+# Pre-admission skips, gate/split/validation rejections and content-hash
+# duplicates are decision rows, not records.
+
+@dataclass(frozen=True)
+class Decision:
+    task_id: str                    # primary key
+    source_id: str
+    outcome: str                    # skip | rejected | duplicate
+    code: str
+    stage: str
+    duplicate_of: str | None        # set when outcome is duplicate
+    collector_version: str
+    config_hash: str
+    decided_at: datetime
+
+# catalog_meta is a single-row table holding the catalog's canary_id (a GUID),
+# created on first open and stable afterwards.
 ```
 
 ```json
@@ -452,7 +486,7 @@ class TaskRecord:
   "difficulty": {"size": "s", "human_bucket": null, "human_origin": null},
   "visibility": "private", "tenant": "payments", "source_status": "active",
   "data_classification": "internal",
-  "collector_version": "1.0.0+sha.4be1c90", "config_hash": "sha256:aa02…", "canary_id": "4f0c…",
+  "collector_version": "0.1.0", "config_hash": "sha256:aa02…", "canary_id": "4f0c…",
   "watermark": {"last_merged_at": "2026-11-16T15:40:00Z", "last_pull_number": 4821},
   "flake_runs": 3
 }
@@ -460,7 +494,9 @@ class TaskRecord:
 
 **Statuses.** `candidate` is being validated. `pending_review` waits in the queue. `admitted` is in default evaluation sets. `rejected` failed a gate or review, with `rejection_code`. `retired` is kept but excluded (section 11). `orphaned` means a required artifact of the record (patch, statement or image) can no longer be resolved in the store; it is excluded from default sets and listed in `assay collect status` until restored or purged. A removed source is not the same thing: its records keep their status and take `source_status: removed`.
 
-**Provenance fields.** `collector_version` is the collector's version plus git SHA. SWE-bench-Live merged its multi-language pipeline into main on 01/Jan/2026 and now points users to a separate branch for the source code behind its older Python-only dataset [CN-17]; stamped versions keep Assay's older tasks re-derivable. `config_hash` is the SHA-256 of the canonical JSON of the source's effective config (its entry merged with the defaults it inherits); secret references are hashed by name. `watermark` and `flake_runs` record the inputs of the run that produced the record.
+**Decisions.** A `task_id` is either a `TaskRecord` or a row in `decisions`, never both. `TaskRecord` is unchanged. The `decisions` table stores pre-admission skips, gate, split and validation rejections, and content-hash duplicates (`outcome` is `skip`, `rejected` or `duplicate`). `catalog_meta` is a single-row table that holds the catalog's `canary_id`, a GUID created on first open.
+
+**Provenance fields.** `collector_version` on records and decisions is `assay.__version__` until a later build injects a SHA. SWE-bench-Live merged its multi-language pipeline into main on 01/Jan/2026 and now points users to a separate branch for the source code behind its older Python-only dataset [CN-17]; stamped versions keep Assay's older tasks re-derivable. `config_hash` is the SHA-256 of the canonical JSON of the source's effective config (its entry merged with the defaults it inherits); secret references are hashed by name. `watermark` and `flake_runs` record the inputs of the run that produced the record.
 
 **Mapping to the main spec's `TaskSpec`.**
 
@@ -500,7 +536,7 @@ One file describes the deployment. Top-level keys: `catalog` (store URI), `colle
 | `auth` | Private only | Credential references (section 3) |
 | `default_branch`, `merge_targets` | yes, no | Merge-target rule (5.1) |
 | `paths.include`, `paths.exclude` | no | Glob filters on changed paths |
-| `test_paths` | no | Globs that mark test files; otherwise the default hints |
+| `test_paths` | no | Globs that mark test files; otherwise the default matcher in 5.1 (a path segment equal to `test`, `tests`, `testing` or `e2e`, or a final component matching `test_*` or `*_test.*`) |
 | `pull_links` | no | Regexes for ticket keys (section 4) |
 | `issue_tracker` | yes | `type`, `host`, `auth`, `project_keys`, `link_patterns`, `include_hints` |
 | `environment` | yes | `dockerfile` or `image`, `test_cmd`, `log_parser`, `resources`, `test_timeout` |
@@ -582,8 +618,8 @@ sources:
       auth: {method: none}
     environment:
       image: registry.example.net/assay/docs-site@sha256:<digest>
-      test_cmd: [npm, test, --, --reporter=json]
-      log_parser: mocha_json
+      test_cmd: [python, -m, pytest, tests, --json-report]
+      log_parser: pytest_json                  # mocha_json and other JS reporters are v2
       resources: {cpu: "2", memory: 4Gi}
     cutoff_date: 2025-06-01
     schedule: "17 2 * * 1"                    # weekly
@@ -600,7 +636,7 @@ The two entries differ in host, tracker, credentials, environment and schedule, 
 | `assay collect [--source ID]... [--dry-run]` | One run over all enabled sources, or the named ones. `--dry-run` lists what would be processed and whether each credential reference resolves, without printing values |
 | `assay collect status [--source ID] [--json]` | Last run, per-source watermark, funnel counters, errors, orphans |
 | `assay collect resume [--run RUN_ID]` | Continue the latest interrupted run from its journal |
-| `assay catalog list [--tenant T] [--status S] [--from D] [--to D] [--visibility V]` | Query the catalog |
+| `assay catalog list [--tenant T] [--status S] [--visibility V]` | Query the catalog. `--from` / `--to` date windows are v2 (out of scope for E9; see §14) |
 | `assay catalog show TASK_ID` | Record, gates, review verdict, validation logs |
 | `assay catalog retire TASK_ID --reason TEXT` | Mark retired |
 | `assay catalog revalidate [--older-than D] [--sample N]` | Re-run G1–G3 on admitted tasks in their pinned images; failures are retired |
@@ -622,7 +658,7 @@ The two entries differ in host, tracker, credentials, environment and schedule, 
 
 **Idempotency.**
 
-- One active run per catalog. A lease with a time-to-live lives in the catalog; a second `assay collect` waits for it (default) or exits 0 at once with `--no-wait`. Overlapping cron or CI triggers are harmless.
+- One active run per catalog. A lease with a fixed TTL of 10 minutes lives in the catalog and is renewed before each candidate; a second `assay collect` waits for it (default) or exits 0 at once with `--no-wait`. Overlapping cron or CI triggers are harmless.
 - Every write is an upsert keyed by the unique `task_id`. The skip-set discipline that makes SWE-bench's script resumable [SW-12], [SM-17] makes repeated runs idempotent here.
 - Stage outputs are cached by (task_id, stage, input hash), so re-running a finished stage is a cache hit.
 - Re-running `--source` on an unchanged source is a no-op unless new merges exist or `--recheck` is given.
@@ -682,7 +718,7 @@ assay:collect:
 **Freshness**
 
 - Every record carries the ticket's creation time and the pull's merge time. SWE-bench-Live restricts its dataset to issues created between January 1, 2024 and April 20, 2025 to reduce pretraining contamination, and builds its 300-instance Lite subset by sampling 50 instances per month [CN-03]. SWE-rebench tracks the creation dates of issues and their pull requests against model release dates and marks any evaluation that includes issues created before a model's release date as potentially contaminated [CN-14].
-- Catalog queries take `--from` and `--to` windows over those dates. The SWE-rebench leaderboard offers a From/To time-window control and reported 111 problems from 65 repositories selected within the window shown [CN-16].
+- In v2, catalog queries take `--from` and `--to` windows over those dates (out of scope for E9; see §14). The SWE-rebench leaderboard offers a From/To time-window control and reported 111 problems from 65 repositories selected within the window shown [CN-16].
 - Each period's accepted tasks are published as an immutable named snapshot (`YYYY_MM`) beside a running aggregate, and an evaluation pins the snapshot or catalog commit it used. The SWE-rebench leaderboard dataset lists 15 month-named splits (2025_01 through 2026_03, 30 to 110 examples each) and an aggregate test split of 860 examples that the monthly splits sum to [CN-15]. SWE-bench-Live adds 50 newly verified issues per month to its test split while keeping its lite and verified splits frozen for fair leaderboard comparison [CN-01].
 
 **Retiring stale tasks.** Triggers:
@@ -712,7 +748,7 @@ Retired is not deleted. The record and its patches stay, the status becomes `ret
 
 ## 12. Human sign-off queue
 
-The annotators behind SWE-bench Verified flagged 38.3% of 1,699 samples for underspecified problem statements and 61.1% for unit tests that may unfairly reject valid solutions; their ensemble filtered out 68.3% of samples [SW-19]. Automation cannot be expected to catch all of that, so Assay routes each candidate through the leak checks automatically and, by default, through a human queue.
+The annotators behind SWE-bench Verified flagged 38.3% of 1,699 samples for underspecified problem statements and 61.1% for unit tests that may unfairly reject valid solutions; their ensemble filtered out 68.3% of samples [SW-19]. Automation cannot be expected to catch all of that, so Assay automatically applies the MVP leak checks (section 7, rows 1–2) and, by default, routes each candidate through a human queue, where the remaining leaks (rows 3–9) are caught on the review checklist. Automatic detectors for rows 3–9, and the row 10 LLM-judge gate, are v2 (see §14).
 
 **Queue item fields.**
 
@@ -736,10 +772,10 @@ The annotators behind SWE-bench Verified flagged 38.3% of 1,699 samples for unde
 4. *Environment reproducible?* Does the recorded digest still pull, and does the gold patch still pass?
 5. *Labels.* Time bucket (optional) and `requirements_brief`.
 
-**Admission path.** `candidate` → `pending_review` → `admitted` or `rejected`. Defaults:
+**Admission path.** Default: `candidate` → `pending_review` → `admitted` or `rejected`. Auto-admit uses the `candidate` → `admitted` transition. Defaults:
 
 - `review.required: true`. This is the default for private and company corpora.
-- `review.mode: auto` admits a candidate once the automatic gates pass. It is allowed only for sources with `visibility: public`, for trusted public-source pilots, and the record's tier is `auto_validated`.
+- `review.mode: auto` is a config error unless every source has `visibility: public`. `review.required: true` (the default) together with `mode: auto` is also a config error, so auto-admit requires `required: false` set explicitly, with every source public. When that combination loads, a candidate that passes the automatic gates is admitted via `candidate→admitted`. `verification_tier` is not set by this path; it is added with the sign-off queue (E8).
 - `review.reviewers` sets how many approvals an item needs (default 1).
 
 **Multiple reviewers (v2 option).** Three-annotator ensembling: 93 developers labeled each of 1,699 SWE-bench samples three times with severity scores, and a sample was rejected on the highest severity among its three labels [SM-06]. A two-label variant: Multi-SWE-bench's 68 annotators gave each of the 2,456 candidates retained after automated filtering two independent labels that were cross-reviewed into one, leaving 1,632 instances [SW-13]. Either way the record's `verification_tier` (`auto_validated` or `human_verified`) tells consumers which it got.
@@ -752,17 +788,21 @@ Each row states what happens, how the collector records it, and whether the cand
 |---|---|---|---|---|
 | 1 | API rate limit | Listing stalls mid-page | `source_outcome: rate_limited`, page cursor in the journal | Retried after the reset; exit 3 if the wait exceeds the maximum |
 | 2 | Authentication failure | Listing or fetch is refused | `source_outcome: auth_failed` | Source skipped, exit 2; not retried in the same run |
-| 3 | Closed but unmerged pull | State `closed`, `merged_at` empty | `skip: not_merged` | Dropped [SW-14] |
-| 4 | Missing ticket link | No ticket from tracker-side links or regexes | `rejection_code: no_linked_ticket` | Dropped, unless the tracker is `none` or `allow_pull_statement` is set |
+| 3 | Closed but unmerged pull | State `closed`, `merged_at` empty | `not_merged` | Dropped [SW-14] |
+| 3b | Merge target | `base_ref` is not the default branch and not in `merge_targets` | `merge_target` | Dropped |
+| 3c | No test change | No changed path matches `test_paths` | `no_test_change` | Dropped |
+| 3d | Path filters | A changed path is outside `paths.include` or under `paths.exclude` | `path_filtered` | Dropped |
+| 3e | Before cutoff | `merged_at` is before `cutoff_date` 00:00 UTC | `before_cutoff` | Dropped |
+| 4 | Missing ticket link | No ticket from tracker-side links or regexes | `no_linked_ticket` | Dropped, unless the tracker is `none` or `allow_pull_statement` is set |
 | 5 | Inaccessible private ticket | Key found, ticket unreadable | `statement_source: pull_request` | Continues with the PR text; sent to review |
 | 6 | Tracker and host mismatch | Matched key belongs to a project outside `project_keys` | `rejection_code: ticket_outside_project`, config warning | Dropped |
 | 7 | Underspecified ticket | Statement lacks information the fix needs | Reviewer `statement_severity` | Review: requirements brief, or reject [SW-19] |
 | 8 | Unfair or over-specific tests | Tests reject valid solutions or assert unstated behaviour | Reviewer `tests_severity`, flags from section 7 rows 9 and 10 | Review: prune tests, or reject [SW-19], [SW-20] |
-| 9 | Solution leak in issue text | Commit hash, outside URL, issue reference or the fix itself in the statement | Redactions, `leak_flags` | Redacted and reviewed; a revealed fix rejects [SM-16], [SM-04] |
+| 9 | Solution leak in issue text | Commit hash, outside URL, issue reference or the fix itself in the statement | Redactions, `leak_flags` | MVP: caught on the review checklist. v2: automatic detectors for section 7 rows 3–9; a revealed fix rejects [SM-16], [SM-04] |
 | 10 | Flaky tests | A test's status varies across repeats | `rejection_code: flaky`, or `flake_pruned` with the dropped tests | Dropped (instance policy) or reviewed (test policy) [CN-08], [SW-11] |
 | 11 | Build failure, unpinned or vanished dependencies | Install step fails | `rejection_code: env_install`, install log | Dropped; source flagged `env_needs_work` when more than half of a run's candidates fail so [CN-05], [SW-15] |
 | 12 | Pre-fix build failure: tests reference new symbols | Collection or import error in run B | `rejection_code: tests_reference_new_symbols` | Dropped [SW-09], [SW-17] |
-| 13 | Binary patch | `git apply` fails or the text diff lacks content | `rejection_code: binary_test_patch` or `binary_gold_patch` | Test patch: dropped. Gold patch: blob fetched [CN-19], [SW-17] |
+| 13 | Binary patch | `git apply` fails or the text diff lacks content | `binary_test_patch` or `binary_gold_patch` | Both dropped in the MVP slice (C6). Fetching a gold blob at `head_sha` is E5 [CN-19], [SW-17] |
 | 14 | Test-count mismatch | Runs B and C report different test sets | `rejection_code: unstable_test_ids` | Dropped [SW-17] |
 | 15 | Unparseable logs | No test-to-status map from the log | `rejection_code: unparseable_log` | Dropped; reviewer picks a machine-readable reporter [SW-17] |
 | 16 | Network-dependent test | Outcome depends on an external service | `leak_flags: network_dependent`, or a flake rejection | Dropped or flagged [SW-18], [CN-10] |
