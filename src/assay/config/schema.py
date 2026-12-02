@@ -644,6 +644,24 @@ def _source(value: Any, path: str, r: _Collector) -> SourceConfig | None:
     return SourceConfig(**values)
 
 
+def _host_identity(host: str) -> str:
+    """The comparison spelling of a host: no scheme, no ``:port``, no case — one host
+    spelled ``HTTPS://GitHub.com:443`` and spelled ``github.com`` is one host."""
+    text = host.strip().lower()
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    head, sep, tail = text.rpartition(":")
+    if sep and tail.isdigit():
+        text = head
+    return text.rstrip("/")
+
+
+def _repo_identity(repo: str) -> str:
+    """The comparison spelling of a repository: no case — ``Acme/X`` and ``acme/x``
+    are one repository on every host the adapters serve."""
+    return repo.strip().lower()
+
+
 def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
     if not isinstance(value, list):
         r.add(path, "expected a list")
@@ -665,9 +683,17 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
             first_seen[source.id] = at
         # One repository collected from two hosts would give one repository two identities
         # and two watermarks; the hosts must agree (Gauntlet #29 design call, 2 Dec 2026).
+        # The comparison spells host and repository their identity way: no case, no
+        # scheme, no port — a difference in spelling is not a difference of identity,
+        # in either direction. A source whose repository was rejected has no identity
+        # to compare; its own problems are already reported.
         host = source.host or default_host(source.provider)
-        earlier = first_host.get((source.provider, source.repo))
-        if earlier is not None and earlier[0] != host:
+        if source.repo is None:
+            sources.append(source)
+            continue
+        repo_key = (source.provider, _repo_identity(source.repo))
+        earlier = first_host.get(repo_key)
+        if earlier is not None and _host_identity(earlier[0]) != _host_identity(host):
             where = earlier[0] or "its provider's default host"
             r.add(
                 _at(at, "repo"),
@@ -675,7 +701,7 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
                 f"by source {earlier[1]!r}; one repository must not be collected from two hosts",
             )
         elif earlier is None:
-            first_host[(source.provider, source.repo)] = (host, source.id)
+            first_host[repo_key] = (host, source.id)
         sources.append(source)
     return tuple(sources)
 

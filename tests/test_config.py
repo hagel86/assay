@@ -1130,9 +1130,14 @@ def test_two_sources_on_one_repository_in_other_repo_spellings_are_refused(
     tmp_path: Path,
 ) -> None:
     # Acme/X and acme/x are one repository on every host the adapters serve: case in
-    # the repository name does not evade the same-repository rule.
+    # the repository name does not evade the same-repository rule, so one repository
+    # spelled two ways is still not two repositories on two hosts.
     data = all_public_document()
-    data["sources"][1] = public_entry() | {"id": "ghe", "repo": "Platform/Docs-Site"}
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "Platform/Docs-Site",
+        "host": "github.example.com",
+    }
 
     with pytest.raises(ConfigError) as exc:
         load(tmp_path, data)
