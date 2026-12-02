@@ -252,7 +252,7 @@ Multi-SWE-bench's paper says PRs must be merged into the main branch, but its pu
 
 **Default `test_paths` matcher.** When `test_paths` is omitted, a path matches if any path segment is exactly `test`, `tests`, `testing` or `e2e`, or if the final component matches `test_*` or `*_test.*`. `tests/a.py`, `pkg/test_x.py`, `e2e/x.js`, `testing/y.py` and `x_test.go` match; `contest/a.py` and `latest.py` do not. A configured `test_paths` list replaces this default.
 
-**Reason codes** for a 5.1 skip, recorded on a decision row (section 8): `not_merged`, `merge_target`, `no_linked_ticket`, `no_test_change`, `path_filtered`, `before_cutoff`.
+**Reason codes** for a 5.1 skip, recorded on a decision row (section 8): `not_merged`, `merge_target`, `no_linked_ticket`, `no_test_change`, `path_filtered`, `before_cutoff`, and `merge_kind_unknown` (the merge base could not be classified, section 5.2; outcome `skipped`).
 
 ### 5.2 Base state and snapshot
 
@@ -469,7 +469,7 @@ class TaskRecord:
 class Decision:
     task_id: str                    # primary key
     source_id: str
-    outcome: str                    # skip | rejected | duplicate
+    outcome: str                    # skipped | rejected | duplicate
     code: str
     stage: str
     duplicate_of: str | None        # set when outcome is duplicate
@@ -512,7 +512,7 @@ class Decision:
 
 **Statuses.** `candidate` is being validated. `pending_review` waits in the queue. `admitted` is in default evaluation sets. `rejected` failed a gate or review, with `rejection_code`. `retired` is kept but excluded (section 11). `orphaned` means a required artifact of the record (patch, statement or image) can no longer be resolved in the store; it is excluded from default sets and listed in `assay collect status` until restored or purged. A removed source is not the same thing: its records keep their status and take `source_status: removed`.
 
-**Decisions.** A `task_id` is either a `TaskRecord` or a row in `decisions`, never both. `TaskRecord` is unchanged. The `decisions` table stores pre-admission skips, gate, split and validation rejections, and content-hash duplicates (`outcome` is `skip`, `rejected` or `duplicate`). `catalog_meta` is a single-row table that holds the catalog's `canary_id`, a GUID created on first open.
+**Decisions.** A `task_id` is either a `TaskRecord` or a row in `decisions`, never both. `TaskRecord` is unchanged. The `decisions` table stores pre-admission skips, gate, split and validation rejections, and content-hash duplicates (`outcome` is `skipped`, `rejected` or `duplicate`). `catalog_meta` is a single-row table that holds the catalog's `canary_id`, a GUID created on first open.
 
 **Provenance fields.** `collector_version` on records and decisions is `assay.__version__` until a later build injects a SHA. SWE-bench-Live merged its multi-language pipeline into main on 01/Jan/2026 and now points users to a separate branch for the source code behind its older Python-only dataset [CN-17]; stamped versions keep Assay's older tasks re-derivable. `config_hash` is the SHA-256 of the canonical JSON of the source's effective config (its entry merged with the defaults it inherits); secret references are hashed by name. `watermark` and `flake_runs` record the inputs of the run that produced the record.
 
@@ -811,6 +811,7 @@ Each row states what happens, how the collector records it, and whether the cand
 | 3c | No test change | No changed path matches `test_paths` | `no_test_change` | Dropped |
 | 3d | Path filters | A changed path is outside `paths.include` or under `paths.exclude` | `path_filtered` | Dropped |
 | 3e | Before cutoff | `merged_at` is before `cutoff_date` 00:00 UTC | `before_cutoff` | Dropped |
+| 3f | Unknown merge kind | No `merge_commit_sha`, a merge commit that is not on the target branch, or one with zero or more than two parents (section 5.2) | `merge_kind_unknown`, decision `outcome=skipped` | Dropped; enters the skip set |
 | 4 | Missing ticket link | No ticket from tracker-side links or regexes | `no_linked_ticket` | Dropped, unless the tracker is `none` or `allow_pull_statement` is set |
 | 5 | Inaccessible private ticket | Key found, ticket unreadable | `statement_source: pull_request` | Continues with the PR text; sent to review |
 | 6 | Tracker and host mismatch | Matched key belongs to a project outside `project_keys` | `rejection_code: ticket_outside_project`, config warning | Dropped |
