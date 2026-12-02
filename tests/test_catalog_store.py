@@ -1358,3 +1358,63 @@ def test_an_existing_record_is_still_upserted_when_the_id_has_no_decision(tmp_pa
 
         assert catalog.upsert_record(first) == first
         assert catalog.upsert_record(replace(first, flake_runs=9)).flake_runs == 9
+
+
+# --- upsert equality ignores collected_at and updated_at -----------------------------------
+
+
+def test_reupserting_a_record_that_differs_only_in_collected_at_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(COLLECTED)
+    first = make_record(PULL_7, "payments-core")
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(first)
+
+        clock.advance(3 * HOUR)
+        again = replace(first, collected_at=COLLECTED + 2 * HOUR, updated_at=COLLECTED + 2 * HOUR)
+        returned = catalog.upsert_record(again)
+
+        assert returned == first
+        assert returned.updated_at == first.updated_at
+        assert returned.collected_at == COLLECTED
+        assert catalog.get_record(PULL_7) == first
+
+
+def test_a_later_collected_at_and_updated_at_together_change_nothing(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    first = make_record(PULL_7, "payments-core")
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(first)
+
+        clock.advance(HOUR)
+        later = replace(first, collected_at=clock.now, updated_at=clock.now)
+
+        assert catalog.upsert_record(later) == first
+        assert catalog.get_record(PULL_7) == first
+
+
+def test_reupserting_with_an_earlier_collected_at_changes_nothing_either(tmp_path: Path) -> None:
+    first = make_record(PULL_7, "payments-core", collected_at=COLLECTED + HOUR)
+    with FileCatalog(tmp_path, clock=FakeClock(COLLECTED + 3 * HOUR)) as catalog:
+        catalog.upsert_record(first)
+
+        assert catalog.upsert_record(replace(first, collected_at=COLLECTED)) == first
+        assert catalog.get_record(PULL_7) == first
+
+
+def test_a_record_that_differs_in_another_field_as_well_is_still_stored(tmp_path: Path) -> None:
+    clock = FakeClock(COLLECTED)
+    first = make_record(PULL_7, "payments-core")
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        catalog.upsert_record(first)
+
+        clock.advance(3 * HOUR)
+        later = COLLECTED + 2 * HOUR
+        stored = catalog.upsert_record(
+            replace(first, collected_at=later, updated_at=later, flake_runs=9)
+        )
+
+        assert stored.flake_runs == 9
+        assert stored.updated_at == clock.now
+        assert catalog.get_record(PULL_7) == stored
