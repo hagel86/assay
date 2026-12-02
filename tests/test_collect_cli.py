@@ -1111,6 +1111,35 @@ def test_the_real_github_factory_uses_a_configured_api_base(
     assert "bearer-value-never-printed" not in url
 
 
+def test_the_real_github_factory_keeps_a_ghe_host_s_own_api_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without api_base_url, an Enterprise host's root is https://{host}/api/v3 — never
+    the github.com default the factory could fall back to."""
+    monkeypatch.setenv("ASSAY_TOKEN_A", "bearer-value-never-printed")
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a",
+                "acme/a",
+                host="ghe.example.com",
+                auth={"method": "token", "token_env": "ASSAY_TOKEN_A"},
+            )
+        ],
+    )
+    backend = ScriptedBackend(Response(200, {}, b"[]"))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    method, url, headers = backend.calls[0]
+    assert method == "GET"
+    assert url.startswith("https://ghe.example.com/api/v3/repos/acme/a/pulls")
+    assert headers["Authorization"] == "Bearer bearer-value-never-printed"
+
+
 # the clone credential of a private source
 
 
