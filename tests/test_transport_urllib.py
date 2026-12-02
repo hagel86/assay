@@ -380,6 +380,19 @@ def test_a_body_read_failure_is_retried_by_http_client() -> None:
     assert sleeps == [0.0, 0.0]  # three attempts, two backoffs: the failure was retried
 
 
+def test_the_time_box_reaches_the_opener() -> None:
+    # The configured box bounds the request, so it must ride the opener call itself:
+    # the default and an explicit value are both observable through the seam.
+    default = _ScriptedOpener(_ScriptedResponse())
+    UrllibBackend(opener=_opener(default)).request("GET", "http://host.example/p", {}, None)
+    assert default.kwargs == [{"timeout": 60.0}]
+    explicit = _ScriptedOpener(_ScriptedResponse())
+    UrllibBackend(opener=_opener(explicit), timeout=2.5).request(
+        "GET", "http://host.example/p", {}, None
+    )
+    assert explicit.kwargs == [{"timeout": 2.5}]
+
+
 def test_an_http_error_object_is_still_a_response() -> None:
     # An opener that carries urllib's own error processor reports a non-2xx by raising
     # HTTPError; the backend's contract holds anyway: every status is a Response.
