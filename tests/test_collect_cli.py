@@ -1238,13 +1238,15 @@ def run_a_tracked_pull(
     git_repo: GitRepo,
     entry: dict[str, Any],
     backend: ScriptedBackend,
+    body: str = "closes #12",
+    message: str = "pull 1",
 ) -> int:
     """One good pull through a full run with its provider faked and its runner scripted."""
     history = History(git_repo)
     landed = history.land(1)
     # The tracker links from the pull's own text: the pull closes issue 12.
     history.source.add_pull(
-        replace(landed.pull, body="closes #12"),
+        replace(landed.pull, body=body),
         files=landed.files,
         commits=[
             Commit(
@@ -1252,7 +1254,7 @@ def run_a_tracked_pull(
                 (landed.pull.base_sha,),
                 landed.pull.created_at,
                 landed.pull.created_at,
-                f"pull {landed.pull.number}",
+                message,
             )
         ],
         merge_base=landed.merge_base,
@@ -1357,3 +1359,27 @@ def test_a_tracker_that_cannot_authenticate_is_that_source_error_exit_2(
     assert rc == 2
     assert "source a" in err
     assert HOST_TOKEN not in err and TRACKER_TOKEN not in err
+
+
+def test_a_closing_reference_in_a_commit_message_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """The candidate the tracker sees carries the commit messages: the reference may
+    live in one of them rather than in the pull's body."""
+    backend = a_linked_tracker(monkeypatch)
+
+    rc = run_a_tracked_pull(
+        tmp_path,
+        monkeypatch,
+        git_repo,
+        tracked_source(auth={"use_source_auth": True}),
+        backend,
+        body="",
+        message="fixes #12",
+    )
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert (record.tracker.ticket_id, record.tracker.statement_source) == ("12", "ticket")
