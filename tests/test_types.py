@@ -279,10 +279,15 @@ def test_task_id_accepts_well_formed_ids(
     "task_id",
     [
         "GitHub:acme/payments-core:4821",  # the provider is lowercase
+        "Github:acme/payments-core:4821",  # the first letter, not a later one
+        "1github:acme/payments-core:4821",  # the provider starts with a letter
+        " github:acme/payments-core:4821",  # leading whitespace
         "github:acme/payments-core:4821\n",  # the whole string must match, not a prefix
         "github:acme/payments-core:4821 ",
+        "github: acme/payments-core:4821",  # whitespace after the provider
         "github:acme/payments-core:48x",
         "github:acme/payments-core:\u0664\u0668",  # Arabic-Indic digits are not [0-9]
+        "github:acme/payments-core:4\u0668",  # a later Arabic-Indic digit is not [0-9]
         "github:acme/:4821",  # empty repo
         "github:/payments-core:4821",  # empty owner
         "github:/:4821",
