@@ -686,3 +686,73 @@ def test_apply_check_whose_message_is_not_utf8_is_a_git_error(
     error = raised(lambda: git.apply_check(git_repo.path, GOOD_PATCH), GitError)
 
     assert "UTF-8" in str(error)
+
+
+# inherited repository-location variables
+
+
+def succeeds(call: Callable[[], object]) -> None:
+    """Run ``call``; a GitError is an assertion failure here, not a crash."""
+    try:
+        call()
+    except GitError as error:
+        pytest.fail(f"git failed: {error}")
+
+
+REPO_VARS = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+]
+
+
+def test_repository_location_variables_in_the_environment_never_reach_git(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+    mark = len(git_calls)
+    for name in REPO_VARS:
+        monkeypatch.setenv(name, str(tmp_path / "elsewhere"))
+
+    succeeds(lambda: git.apply_check(git_repo.path, GOOD_PATCH))
+    succeeds(lambda: git.export_tree(git_repo.path, tmp_path / "snapshot"))
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        env = kwargs["env"]
+        assert [name for name in REPO_VARS if name != "GIT_INDEX_FILE" and name in env] == []
+        # export_tree sets its own throw-away index; the inherited one is never passed on
+        assert env.get("GIT_INDEX_FILE") != str(tmp_path / "elsewhere")
+    assert any("GIT_INDEX_FILE" in kwargs["env"] for _, kwargs in ours)
+
+
+def test_an_inherited_git_dir_does_not_redirect_a_command_to_another_repository(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, _ = base_and_later(git_repo)
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(other)], check=True)
+    other_head = GitRepo(other).commit({"o.txt": "other\n"}, "other")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "stray-index"))
+
+    succeeds(lambda: git.checkout(git_repo.path, base))
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    monkeypatch.delenv("GIT_INDEX_FILE")
+
+    assert head(git_repo) == base
+    assert GitRepo(other).git("rev-parse", "HEAD").strip() == other_head
+    assert not (tmp_path / "stray-index").exists()
+    assert files_under(git_repo.path) == {"a.py": "one\n", "pkg/b.py": "bee\n"}
