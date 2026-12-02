@@ -6,6 +6,7 @@ import json
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any, ClassVar, TypeVar
+from urllib.parse import urlsplit
 
 from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest, SourceProvider
 from assay.transport.http import HttpClient, Response
@@ -55,6 +56,7 @@ def _pull(obj: dict[str, Any], path: str, number: int) -> PullRequest:
     merged_at = obj["merged_at"]
     base = _need(obj, "base", path)
     head = _need(obj, "head", path)
+    # A missing merge_commit_sha key is None on purpose: C4 reads None as kind=unknown.
     return PullRequest(
         number=number,
         title=_need(obj, "title", path),
@@ -88,12 +90,13 @@ class GitHubSource(SourceProvider):
         return f"https://{self._host}/api/v3"
 
     def list_merged_pulls(self, since: datetime | None) -> Iterator[PullRequest]:
-        path = (
+        url = (
             f"{self._root()}/repos/{self._repo}/pulls"
             f"?state=closed&sort=updated&direction=desc&per_page={self._page_size}"
         )
+        path = urlsplit(url).path
         pulls: list[PullRequest] = []
-        for response in self._client.paginate(path, headers=ACCEPT):
+        for response in self._client.paginate(url, headers=ACCEPT):
             entries = _json(response, path, list)
             for entry in entries:
                 pull = _pull(entry, path, _need(entry, "number", path))
@@ -109,14 +112,16 @@ class GitHubSource(SourceProvider):
         yield from pulls
 
     def get_pull(self, number: int) -> PullRequest:
-        path = f"{self._root()}/repos/{self._repo}/pulls/{number}"
-        response = self._client.request("GET", path, headers=ACCEPT)
+        url = f"{self._root()}/repos/{self._repo}/pulls/{number}"
+        path = urlsplit(url).path
+        response = self._client.request("GET", url, headers=ACCEPT)
         return _pull(_json(response, path, dict), path, number)
 
     def get_diff(self, number: int) -> list[PatchFile]:
-        path = f"{self._root()}/repos/{self._repo}/pulls/{number}/files?per_page=100"
+        url = f"{self._root()}/repos/{self._repo}/pulls/{number}/files?per_page=100"
+        path = urlsplit(url).path
         files: list[PatchFile] = []
-        for response in self._client.paginate(path, headers=ACCEPT):
+        for response in self._client.paginate(url, headers=ACCEPT):
             for entry in _json(response, path, list):
                 status = entry.get("status")
                 if status not in FILE_STATUSES:
