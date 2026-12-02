@@ -172,6 +172,7 @@ def _take_pull(
     linked_tickets: TicketLinker | None,
     tracker: IssueTracker | None = None,
     clone_credential_env: str | None = None,
+    dockerfile_ref: str | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
@@ -183,6 +184,8 @@ def _take_pull(
     is from the local cache and carries no credential. ``tracker``, when given, is asked
     for the pull's ticket keys at the metadata gate; the candidate it needs is built
     once, on the first ask, and carries the commit messages the closing references scan.
+    ``dockerfile_ref`` is the recipe content digest a record stores beside the image
+    digest when the environment was built from a Dockerfile (None for a prebuilt one).
     """
     source = effective.source
     task_id = f"{source.provider}:{source.repo}:{pull.number}"
@@ -326,6 +329,7 @@ def _take_pull(
         validation=validation,
         image_digest=image_digest,
         resolved=resolved,
+        dockerfile_ref=dockerfile_ref,
     )
     if isinstance(assembled, Decision):
         decisions.append((task_id, assembled.code))
@@ -345,6 +349,7 @@ def collect_source(
     linked_tickets: TicketLinker | None = None,
     tracker: IssueTracker | None = None,
     clone_credential_env: str | None = None,
+    dockerfile_ref: str | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages.
 
@@ -352,7 +357,9 @@ def collect_source(
     answers its credential from (the name only; the value reaches git through the
     environment) — the host token's variable for a private source, ``None`` for a public
     one. ``tracker`` is the source's issue tracker; a source with a tracker but neither
-    a tracker nor a ticket linker is a config error before the lease."""
+    a tracker nor a ticket linker is a config error before the lease. ``dockerfile_ref``
+    is the recipe content digest a record stores beside the image digest when the
+    environment was built from a Dockerfile (None for a prebuilt image)."""
     source = effective.source
     require_linker(source, linked_tickets, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
@@ -398,6 +405,7 @@ def collect_source(
                         linked_tickets=linked_tickets,
                         tracker=tracker,
                         clone_credential_env=clone_credential_env,
+                        dockerfile_ref=dockerfile_ref,
                     )
                 except _LeaseLost:
                     stopped = "lease_lost"

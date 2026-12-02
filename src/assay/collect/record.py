@@ -196,6 +196,7 @@ def assemble(
     validation: Validated,
     image_digest: str,
     resolved: Resolved | None = None,
+    dockerfile_ref: str | None = None,
 ) -> TaskRecord | Decision:
     """Build and store the task record for a validated, merged pull.
 
@@ -205,7 +206,9 @@ def assemble(
     the pull: its title and body become the statement, its pre-first-commit comments
     become the hints blob. Without one, the pull's own title and body are the
     statement — only ever with ``issue_tracker.allow_pull_statement`` or tracker
-    ``none``, which the gate has already checked.
+    ``none``, which the gate has already checked. ``dockerfile_ref`` is the ``sha256``
+    of the recipe's text when the environment was built from a Dockerfile, and None
+    for a prebuilt image.
     """
     if not pull.is_merged or pull.merged_at is None or pull.merge_commit_sha is None:
         raise ValueError("cannot assemble a task from a pull that is not merged")
@@ -312,7 +315,7 @@ def assemble(
         environment=EnvironmentRef(
             environment_id=f"{source.id}@{base_commit}",
             image_digest=image_digest,
-            dockerfile_ref=None,
+            dockerfile_ref=dockerfile_ref,
             test_cmd=source.environment.test_cmd,
             log_parser=source.environment.log_parser or "",
         ),

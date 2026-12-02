@@ -319,6 +319,7 @@ def _run_sources(
                     holder=holder,
                     tracker=entry.tracker,
                     clone_credential_env=entry.clone_credential_env,
+                    dockerfile_ref=entry.recipe.content_ref if entry.recipe else None,
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
