@@ -6,7 +6,9 @@ interrupt, which propagates instead of being swallowed — kills it together wit
 started, the wait after that kill bounded so a process that escaped the group cannot hold the call
 open, ``communicate`` under a positive timeout, and an environment that
 strips inherited repository-location variables (so ``GIT_DIR`` and friends in the caller's
-environment cannot redirect the command to another repository) and every inherited
+environment cannot redirect the command to another repository), inherited transport overrides
+(``GIT_SSH_COMMAND``, ``GIT_SSH``, ``GIT_PROXY_COMMAND``, so no caller-chosen transport command
+or proxy runs) and every inherited
 configuration variable (``GIT_CONFIG_*``), pins the global and system configuration to
 ``/dev/null`` and disables terminal prompts, so no configuration from outside the
 repository — ``hooksPath``, ``fsmonitor``, templates, ... — reaches a command; only the
@@ -44,6 +46,11 @@ _REPO_LOCATION_VARS = (
     "GIT_NAMESPACE",
     "GIT_PREFIX",
 )
+_TRANSPORT_VARS = (
+    "GIT_SSH_COMMAND",
+    "GIT_SSH",
+    "GIT_PROXY_COMMAND",
+)
 
 
 class GitError(Exception):
@@ -56,14 +63,17 @@ class GitError(Exception):
 
 
 def _environment(extra_env: dict[str, str] | None) -> dict[str, str]:
-    """The environment for a git call: the inherited one without repository-location variables or
-    configuration variables (``GIT_CONFIG_*``), the global and system configuration pinned to
-    ``/dev/null``, terminal prompts disabled, only the transports Assay uses allowed, and
-    ``extra_env`` applied last."""
+    """The environment for a git call: the inherited one without repository-location variables,
+    transport overrides (``GIT_SSH_COMMAND``, ``GIT_SSH``, ``GIT_PROXY_COMMAND`` — inherited, they
+    name whatever command git runs for its transport) or configuration variables
+    (``GIT_CONFIG_*``), the global and system configuration pinned to ``/dev/null``, terminal
+    prompts disabled, only the transports Assay uses allowed, and ``extra_env`` applied last."""
     env = {
         name: value
         for name, value in os.environ.items()
-        if name not in _REPO_LOCATION_VARS and not name.startswith("GIT_CONFIG_")
+        if name not in _REPO_LOCATION_VARS
+        and name not in _TRANSPORT_VARS
+        and not name.startswith("GIT_CONFIG_")
     }
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
