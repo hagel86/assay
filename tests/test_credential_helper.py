@@ -8,8 +8,6 @@ import os
 import subprocess
 import sys
 
-import pytest
-
 TOKEN = "tok-E3pR1vate9f3Qx7LmZ2"  # made up: no real credential has this shape
 VAR = "ASSAY_E3_HOST_TOKEN"
 USERNAME_VAR = "ASSAY_E3_USERNAME"
