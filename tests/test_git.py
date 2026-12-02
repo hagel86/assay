@@ -504,3 +504,49 @@ def test_tree_mismatch_of_a_commit_the_repository_lacks_is_a_git_error(
 
     assert isinstance(error, GitError)
     assert error.stderr
+
+
+# submodules
+
+
+def repo_with_submodule(git_repo: GitRepo, tmp_path: Path) -> str:
+    """Commit a repository that holds a real submodule at ``vendor/sub``; return the SHA."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(sub)], check=True)
+    GitRepo(sub).commit({"lib.py": "x\n"}, "sub")
+    git_repo.git(
+        "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "vendor/sub"
+    )
+    return git_repo.commit({"a.py": "one\n"}, "with submodule")
+
+
+def test_tree_mismatch_is_empty_for_a_clean_clone_of_a_repository_with_a_submodule(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    sha = repo_with_submodule(git_repo, tmp_path)
+    clone = tmp_path / "clone"
+    git.clone(str(git_repo.path), clone)
+    git.checkout(clone, sha)
+
+    assert git.tree_mismatch(clone, sha) == ""
+
+
+def test_tree_mismatch_is_empty_where_the_submodule_is_checked_out(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    sha = repo_with_submodule(git_repo, tmp_path)
+
+    assert git.tree_mismatch(git_repo.path, sha) == ""
+
+
+def test_tree_mismatch_still_names_a_file_changed_beside_a_submodule(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    sha = repo_with_submodule(git_repo, tmp_path)
+    (git_repo.path / "a.py").write_text("changed\n")
+
+    message = git.tree_mismatch(git_repo.path, sha)
+
+    assert "a.py" in message
+    assert "vendor/sub" not in message
