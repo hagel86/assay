@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -509,6 +510,35 @@ def test_a_passing_candidate_becomes_a_record_whose_refs_resolve(catalog: FileCa
     assert (record.fail_to_pass, record.pass_to_pass) == (F2P, P2P)
     assert record.task_id == "github:acme/payments-core:4821"
     assert record.content_hash == content_hash(BASE, TEST_PATCH, GOLD_PATCH)
+    assert catalog.get_record(record.task_id) == record
+
+
+def test_the_record_references_a_blob_holding_the_whole_validation(
+    catalog: FileCatalog,
+) -> None:
+    validation = make_validated(
+        fail_to_fail=("tests/test_refund.py::test_stays_broken",),
+        varying=("tests/test_refund.py::test_varies",),
+        f2p_from={F2P[0]: "skipped"},
+    )
+
+    record = assembled(run_assemble(catalog, validation=validation))
+
+    assert record.validation_ref is not None, "the record names no validation blob"
+    blob = json.loads(catalog.get_blob(record.validation_ref))
+    assert blob["fail_to_pass"] == list(F2P)
+    assert blob["pass_to_pass"] == list(P2P)
+    assert blob["fail_to_fail"] == ["tests/test_refund.py::test_stays_broken"]
+    assert blob["pass_to_fail"] == []
+    assert blob["varying"] == ["tests/test_refund.py::test_varies"]
+    assert blob["f2p_from"] == {F2P[0]: "skipped"}
+    assert (blob["flake_runs"], blob["flake_policy"]) == (3, "instance")
+    assert (blob["g1_oracle"], blob["g2_pre_fix_failure"], blob["g3_flakiness"]) == (
+        True,
+        True,
+        True,
+    )
+    assert list(blob) == sorted(blob)  # canonical JSON: sorted keys
     assert catalog.get_record(record.task_id) == record
 
 
