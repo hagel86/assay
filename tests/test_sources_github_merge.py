@@ -273,6 +273,29 @@ def test_a_history_shorter_than_the_pull_is_a_squash() -> None:
     assert (result.kind, result.base_commit) == ("squash", sha(1))
 
 
+def test_a_pull_with_no_commits_is_a_squash() -> None:
+    github = FakeGitHub()
+    github.add(sha(1), (sha(0),), "base")
+    github.add(sha(2), (sha(1),), "squashed (#7)")
+    github.pull_commits[7] = []
+    result = resolve(github, sha(2))
+    assert (result.kind, result.base_commit, result.landed) == ("squash", sha(1), (sha(2),))
+
+
+def test_a_matching_run_that_starts_at_a_root_commit_has_no_base_so_it_is_a_squash() -> None:
+    # The earliest matching commit has no first parent, so there is no base to return as a
+    # rebase: it falls back to the squash rule.
+    github = FakeGitHub()
+    github.add(sha(1), (), "add the retry")
+    github.add(sha(2), (sha(1),), "cap the retries")
+    github.pull_commits[7] = [
+        github.add(sha(500), (), "add the retry"),
+        github.add(sha(501), (sha(500),), "cap the retries"),
+    ]
+    result = resolve(github, sha(2))
+    assert (result.kind, result.base_commit, result.landed) == ("squash", sha(1), (sha(2),))
+
+
 def test_merge_base_requests_send_the_github_accept_header() -> None:
     github = FakeGitHub()
     landed, newest = rebased_pull(github, ["add the retry", "cap the retries"])
@@ -364,6 +387,15 @@ def test_get_file_of_a_directory_is_a_data_error_naming_the_path() -> None:
         make_source(github).get_file("src", "abc")
     assert "/repos/acme/payments-core/contents/src" in str(info.value)
     assert "ref=" not in str(info.value)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "submodule", "dir"])
+def test_get_file_of_something_that_is_not_a_file_is_a_data_error(kind: str) -> None:
+    github = FakeGitHub()
+    github.extra[f"{ROOT}/contents/link?ref=abc"] = file_response(b"target", type=kind)
+    with pytest.raises(GitHubDataError) as info:
+        make_source(github).get_file("link", "abc")
+    assert "/repos/acme/payments-core/contents/link" in str(info.value)
 
 
 def test_get_file_too_large_for_the_contents_api_is_a_data_error() -> None:
