@@ -67,7 +67,7 @@ def run_collect(
             _wait_for_the_lease(catalog, holder)
         workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
         try:
-            return _run_sources(config, catalog, prepared, workdir, holder)
+            return _run_sources(config, catalog, prepared, workdir, holder, no_wait=no_wait)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
@@ -177,7 +177,8 @@ def _wait_for_the_lease(catalog: FileCatalog, holder: str) -> None:
 
     A lease this poll takes is kept: ``collect_source`` renews it as the same holder and
     releases it when its run ends. The wait is unbounded, one poll at a time — overlapping
-    cron or CI triggers are harmless (COLLECTOR 10).
+    cron or CI triggers are harmless (COLLECTOR 10). A source that lost the lease to
+    another run while the run was busy waits again here, the same path.
     """
     poll = registry.sleep()
     while catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
@@ -190,42 +191,51 @@ def _run_sources(
     prepared: Sequence[_Prepared],
     workdir: Path,
     holder: str,
+    *,
+    no_wait: bool,
 ) -> int:
     """Collect each prepared source in turn.
 
     A provider or git failure is that source's error (exit 2) and the remaining sources
     still run; a rate-limit wait over the maximum interrupts the run at once (exit 3).
+    Every source takes its lease through the same wait: ``collect_source`` releases the
+    lease when a source ends, so a lease another run took meanwhile is polled out and the
+    source then runs — only ``--no-wait`` reports a held lease and ends the run with 0.
     """
     failed = False
     for entry in prepared:
         effective = effective_source_config(config, entry.source.id)
-        try:
-            result = collect_source(
-                effective,
-                entry.provider,
-                catalog,
-                registry.runner(),
-                image_digest=entry.image_digest,
-                workdir=workdir,
-                holder=holder,
-                linked_tickets=entry.linked_tickets,
-            )
-        except RateLimitAbandoned as error:
-            print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
-            return 3
-        except (TransportError, GitError, ValueError) as error:
-            print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
-            failed = True
-            continue
-        if result.stopped == "lease_unavailable":
-            # Only --no-wait can land here: a waiting run holds the lease before it starts.
-            print(f"{entry.source.id}: the catalog's lease is held by another run")
-            return 0
-        if result.stopped == "lease_lost":
-            print(
-                f"assay: source {entry.source.id}: the lease was lost mid-run",
-                file=sys.stderr,
-            )
-            return 3
-        print(f"{entry.source.id}: {result.stopped}, {len(result.records)} new record(s)")
+        while True:
+            try:
+                result = collect_source(
+                    effective,
+                    entry.provider,
+                    catalog,
+                    registry.runner(),
+                    image_digest=entry.image_digest,
+                    workdir=workdir,
+                    holder=holder,
+                    linked_tickets=entry.linked_tickets,
+                )
+            except RateLimitAbandoned as error:
+                print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+                return 3
+            except (TransportError, GitError, ValueError) as error:
+                print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+                failed = True
+                break
+            if result.stopped == "lease_unavailable":
+                if no_wait:
+                    print(f"{entry.source.id}: the catalog's lease is held by another run")
+                    return 0
+                _wait_for_the_lease(catalog, holder)
+                continue
+            if result.stopped == "lease_lost":
+                print(
+                    f"assay: source {entry.source.id}: the lease was lost mid-run",
+                    file=sys.stderr,
+                )
+                return 3
+            print(f"{entry.source.id}: {result.stopped}, {len(result.records)} new record(s)")
+            break
     return 2 if failed else 0
