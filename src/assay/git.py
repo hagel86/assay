@@ -182,6 +182,12 @@ def _check_url(url: str) -> None:
             raise ValueError(message)
 
 
+def credential_config(url: str, credential_env: str | None) -> dict[str, str] | None:
+    """Stub: no helper is configured yet, whatever ``credential_env`` says."""
+    _ = url, credential_env
+    return None
+
+
 def clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
     """Clone ``url`` into ``dest`` with its full history; refuse URLs that name a remote helper
     or carry credentials or a query string (only the bare user ``git`` is allowed) — helpers run
