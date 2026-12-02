@@ -899,3 +899,24 @@ def test_a_line_separator_inside_a_line_does_not_end_the_hunk(char: str, name: s
     )
 
     assert difficulty_size(patch, 1) == "s"
+
+
+def test_a_form_feed_context_line_and_its_added_lines_keep_their_size() -> None:
+    # Gauntlet-29: a gold-patch hunk whose context line is a form feed, followed by
+    # 16 added lines: 16 changed lines is past the xs bound, so the size is "s".
+    patch = (
+        "diff --git a/g.py b/g.py\n--- a/g.py\n+++ b/g.py\n@@ -1 +1,17 @@\n \x0c\n" + "+x\n" * 16
+    )
+
+    assert difficulty_size(patch, 1) == "s"
+
+
+def test_crlf_ended_lines_count_like_lf_ones() -> None:
+    # Splitting on \n alone leaves a \r on every line; stripping it keeps an empty
+    # CRLF-only line a context line instead of a stray that ends the hunk.
+    patch = (
+        "diff --git a/w.py b/w.py\n--- a/w.py\n+++ b/w.py\n"
+        "@@ -1,2 +1,18 @@\r\n ctx\r\n\r\n+first\r\n" + "+x\r\n" * 15 + "+last\r\n"
+    )
+
+    assert difficulty_size(patch, 1) == "s"
