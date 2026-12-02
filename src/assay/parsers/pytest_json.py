@@ -31,6 +31,7 @@ class UnparseableLog(ValueError):
 class ParsedLog:
     statuses: Mapping[str, TestStatus]
     collection_errors: tuple[str, ...]
+    import_skips: tuple[str, ...] = ()
 
 
 _LINE_START_BRACE = re.compile(r"^\{", re.MULTILINE)

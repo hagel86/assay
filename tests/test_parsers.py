@@ -184,3 +184,87 @@ def test_only_a_failed_collector_is_a_collection_error() -> None:
     )
 
     assert parsed.collection_errors == ("b.py",)
+
+
+# --- skips caused by a failed import (pytest.importorskip) ---------------------------------
+
+IMPORT_SKIP = "Skipped: could not import 'brand_new_module': No module named 'brand_new_module'"
+
+
+def skip_report(
+    tests: tuple[dict[str, object], ...] = (), collectors: tuple[dict[str, object], ...] = ()
+) -> str:
+    return json.dumps({"tests": list(tests), "collectors": list(collectors)})
+
+
+def test_the_recorded_import_skips_name_the_skipped_module_and_the_skipped_test() -> None:
+    parsed = parse((LOGS / "pytest_import_skips.log").read_text())
+
+    assert parsed.import_skips == (
+        "tests/test_body.py::test_body_importorskip",
+        "tests/test_mod_skip.py",
+    )
+    assert parsed.collection_errors == ()
+    assert dict(parsed.statuses) == {
+        "tests/test_body.py::test_plain_skip": S,
+        "tests/test_body.py::test_body_importorskip": S,
+        "tests/test_body.py::test_fine": P,
+    }
+
+
+def test_import_errors_raised_while_a_test_runs_are_plain_failures_not_import_skips() -> None:
+    parsed = parse((LOGS / "pytest_runtime_import_error.log").read_text())
+
+    assert dict(parsed.statuses) == {
+        "tests/test_runtime.py::test_body_import_error": F,
+        "tests/test_runtime.py::test_body_attribute_error": F,
+        "tests/test_runtime.py::test_fine": P,
+    }
+    assert parsed.import_skips == ()
+    assert parsed.collection_errors == ()
+
+
+def test_a_skipped_collector_is_an_import_skip_only_when_its_reason_is_an_import_failure() -> None:
+    parsed = parse(
+        skip_report(
+            tests=({"nodeid": "a.py::t", "outcome": "passed"},),
+            collectors=(
+                {
+                    "nodeid": "b.py",
+                    "outcome": "skipped",
+                    "longrepr": f"('b.py', 3, \"{IMPORT_SKIP}\")",
+                },
+                {
+                    "nodeid": "c.py",
+                    "outcome": "skipped",
+                    "longrepr": "('c.py', 3, 'Skipped: no GPU')",
+                },
+                {"nodeid": "d.py", "outcome": "skipped"},
+                {"nodeid": "e.py", "outcome": "passed", "longrepr": IMPORT_SKIP},
+            ),
+        )
+    )
+
+    assert parsed.import_skips == ("b.py",)
+    assert parsed.collection_errors == ()
+
+
+@pytest.mark.parametrize("phase", ["setup", "call"])
+def test_a_skipped_test_is_an_import_skip_when_its_setup_or_call_reason_is_an_import_failure(
+    phase: str,
+) -> None:
+    skipped = {"nodeid": "a.py::t", "outcome": "skipped", phase: {"longrepr": IMPORT_SKIP}}
+    other = {"nodeid": "a.py::u", "outcome": "skipped", phase: {"longrepr": "Skipped: no GPU"}}
+    bare = {"nodeid": "a.py::v", "outcome": "skipped"}
+    passed = {"nodeid": "a.py::w", "outcome": "passed", phase: {"longrepr": IMPORT_SKIP}}
+
+    parsed = parse(skip_report(tests=(skipped, other, bare, passed)))
+
+    assert parsed.import_skips == ("a.py::t",)
+
+
+def test_the_import_skips_are_sorted_and_keep_the_ids_as_reported() -> None:
+    first = {"nodeid": "Z.py::t", "outcome": "skipped", "call": {"longrepr": IMPORT_SKIP}}
+    second = {"nodeid": "A.py::t", "outcome": "skipped", "call": {"longrepr": IMPORT_SKIP}}
+
+    assert parse(skip_report(tests=(first, second))).import_skips == ("A.py::t", "Z.py::t")
