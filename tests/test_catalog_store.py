@@ -425,7 +425,7 @@ def test_a_catalog_newer_than_the_shipped_schema_is_a_clear_error(tmp_path: Path
     assert isinstance(info.value, CatalogError)
     assert info.value.code == "catalog_schema_too_new"
     assert "99" in str(info.value)
-    assert "2" in str(info.value)
+    assert "up to 3" in str(info.value)
     # The file must be left at 99, not rewritten down to what this code ships.
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
     assert check.execute("PRAGMA user_version").fetchone()[0] == 99
