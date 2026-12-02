@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import IO, cast
+from typing import IO, Any, cast
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPHandler, HTTPSHandler, OpenerDirector, ProxyHandler
 
@@ -398,7 +398,8 @@ def test_the_bare_opener_speaks_http_and_https_and_nothing_else() -> None:
     # The two transport handlers are the whole opener: dropping the HTTPSHandler
     # would turn every https URL into an unknown-scheme failure, and sneaking a
     # ProxyHandler back in would route the credential through the environment's proxy.
-    handlers = cast("tuple[object, ...]", tuple(getattr(_bare_opener(), "handlers")))
+    opener: Any = _bare_opener()  # urllib's type stubs omit ``handlers``
+    handlers = cast("tuple[object, ...]", tuple(opener.handlers))
     assert any(isinstance(handler, HTTPHandler) for handler in handlers)
     assert any(isinstance(handler, HTTPSHandler) for handler in handlers)
     assert not any(isinstance(handler, ProxyHandler) for handler in handlers)
