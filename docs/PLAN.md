@@ -514,6 +514,8 @@ These complete the collector MVP in COLLECTOR §14. They start after C13 unless 
 
 **Deps.** C13. **Base.** E2.
 
+**Landed (2 Dec 2026).** `assay.credential_helper` (run as `python -m assay.credential_helper <ENVVAR> get`; the `gitauth` file name below became a module of its own, and the `assay` CLI parser is untouched), `git.clone(..., credential_env=...)` wiring it per call through `GIT_CONFIG_COUNT`, `collect_source(..., clone_credential_env=...)` fed from the host token's variable name, `SourceConfig.api_base_url` with the https-root loader check and the two-API-bases refusal, and the github provider root override. Inherited proxy variables are stripped from git's environment. Open call: no `protocol.allow` defence in depth — it conflicts with the existing neutral-`GIT_CONFIG_*` pin and `GIT_ALLOW_PROTOCOL` outranks it (COLLECTOR 5.2).
+
 **Out of scope.** GitHub App authentication (`auth.method: app`).
 
 #### E4 — Run journal, `assay collect status` / `resume` (M)
