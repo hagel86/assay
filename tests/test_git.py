@@ -661,7 +661,7 @@ def test_every_git_call_carries_a_positive_timeout(
     assert len(ours) >= 6
     for _, kwargs in ours:
         timeout = kwargs.get("timeout")
-        assert timeout is not None, kwargs
+        assert timeout is not None
         assert 0 < timeout <= 3600
 
 
