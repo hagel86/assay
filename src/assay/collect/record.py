@@ -59,6 +59,28 @@ def strip_html_comments(text: str) -> str:
         stripped = without
 
 
+def _has_unclosed_comment(text: str) -> bool:
+    """True when a ``<!--`` in ``text`` never closes, so stripping drops the rest."""
+    while True:
+        start = text.find("<!--")
+        if start == -1:
+            return False
+        end = text.find("-->", start + 4)
+        if end == -1:
+            return True
+        text = text[end + 3 :]
+
+
+def _leak_flags(title: str, body: str) -> tuple[str, ...]:
+    """The leak flags of a title and body: a stripped comment, and an unclosed one."""
+    flags: list[str] = []
+    if strip_html_comments(title) != title or strip_html_comments(body) != body:
+        flags.append("html_comment")
+    if _has_unclosed_comment(title) or _has_unclosed_comment(body):
+        flags.append("unclosed_html_comment")
+    return tuple(flags)
+
+
 def canary_line(canary_id: str) -> str:
     """The canary line that marks the statement as benchmark data."""
     return _CANARY_PREFIX + canary_id
@@ -260,10 +282,7 @@ def assemble(
             g2_pre_fix_failure=validation.g2_pre_fix_failure,
             g3_flake_runs=validation.flake_runs,
             g4_exploit="not_run",
-            leak_flags=("html_comment",)
-            if strip_html_comments(pull.title) != pull.title
-            or strip_html_comments(pull.body) != pull.body
-            else (),
+            leak_flags=_leak_flags(pull.title, pull.body),
             redactions=0,
         ),
         admission_status=(AdmissionStatus.ADMITTED if admitted else AdmissionStatus.PENDING_REVIEW),
