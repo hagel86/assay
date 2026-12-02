@@ -44,7 +44,9 @@ class BlobStore:
             existing = target.read_bytes()
             if hashlib.sha256(existing).hexdigest() == digest:
                 return f"sha256:{digest}"  # already stored intact; rewriting it would churn mtime
-        target.parent.mkdir(parents=True, exist_ok=True)
+        shard = target.parent
+        shard_was_created = not shard.exists()
+        shard.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.root, prefix=".tmp-")
         try:
             with os.fdopen(fd, "wb") as handle:
@@ -55,6 +57,9 @@ class BlobStore:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+        _fsync_dir(shard)
+        if shard_was_created:
+            _fsync_dir(self.root)
         return f"sha256:{digest}"
 
     def get(self, ref: str) -> bytes:
@@ -78,6 +83,15 @@ def _digest_of(ref: object) -> str:
     if not isinstance(ref, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", ref):
         fail("blob ref", "be a sha256:<64 hex digits> reference", ref)
     return ref.removeprefix("sha256:")
+
+
+def _fsync_dir(path: Path) -> None:
+    """Flush a directory's entry list to disk so a rename survives a crash."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 __all__ = ["BlobCorrupt", "BlobMissing", "BlobStore", "BlobStoreError"]
