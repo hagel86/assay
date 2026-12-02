@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +15,7 @@ from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
 from assay.catalog.store import FileCatalog, Stamp
 from assay.collect.gate import Selection, diff_code, metadata_code, select_candidates
 from assay.config.schema import (
+    ConfigError,
     EnvironmentConfig,
     IssueTrackerConfig,
     PathFilters,
@@ -117,8 +118,12 @@ def test_a_pull_with_no_linked_ticket_is_rejected() -> None:
     assert metadata_code(make_pull(), make_source(), unlinked) == "no_linked_ticket"
 
 
-def test_a_pull_is_rejected_for_a_missing_ticket_when_no_linker_is_given() -> None:
-    assert metadata_code(make_pull(), make_source()) == "no_linked_ticket"
+def test_asking_the_gate_about_a_ticket_without_a_linker_is_a_config_error() -> None:
+    outcome = raised(lambda: metadata_code(make_pull(), make_source()))
+
+    assert isinstance(outcome, ConfigError), repr(outcome)
+    assert "jira" in str(outcome)
+    assert "ticket linker" in str(outcome)
 
 
 def test_the_linker_is_asked_about_the_pull() -> None:
@@ -524,3 +529,51 @@ def test_the_task_id_is_built_from_provider_repo_and_number(tmp_path: Path) -> N
 
         assert catalog.get_decision("github:Acme/Payments-Core:12") is not None
         assert catalog.get_decision("github:acme/payments-core:12") is None
+
+
+# --- a source that needs a ticket linker, with none injected ---
+
+
+def raised(action: Callable[[], object]) -> BaseException | None:
+    """What ``action`` raised, so a missing error shows as a failed assertion."""
+    try:
+        action()
+    except Exception as error:
+        return error
+    return None
+
+
+def decision_rows(catalog: FileCatalog) -> int:
+    row = catalog._conn.execute("SELECT COUNT(*) FROM decisions").fetchone()
+    return int(row[0])
+
+
+def test_a_tracker_without_a_ticket_linker_fails_before_anything_is_fetched(
+    tmp_path: Path,
+) -> None:
+    provider = FakeSource()
+    provider.add_pull(make_pull(7), files=[CODE, TEST], merge_base=UNKNOWN)
+    provider.add_pull(make_pull(8), files=[CODE], merge_base=MERGE)
+    source = make_source(issue_tracker=IssueTrackerConfig(type="linear"))
+
+    with FileCatalog(tmp_path) as catalog:
+        outcome = raised(lambda: select_candidates(source, provider, catalog, stamp=STAMP))
+
+        assert isinstance(outcome, ConfigError), repr(outcome)
+        assert "linear" in str(outcome)
+        assert "ticket linker" in str(outcome)
+        assert provider.calls == []
+        assert decision_rows(catalog) == 0
+        assert catalog.get_record("github:acme/payments-core:7") is None
+        assert catalog.get_decision("github:acme/payments-core:7") is None
+        assert catalog.get_decision("github:acme/payments-core:8") is None
+
+
+def test_a_source_without_a_tracker_needs_no_ticket_linker(tmp_path: Path) -> None:
+    provider = seeded(make_pull(7))
+    source = make_source(issue_tracker=IssueTrackerConfig(type="none"))
+
+    with FileCatalog(tmp_path) as catalog:
+        selection = select_candidates(source, provider, catalog, stamp=STAMP)
+
+    assert [c.pull.number for c in selection.candidates] == [7]
