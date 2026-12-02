@@ -7,14 +7,34 @@ docker process runner — no test here talks to a daemon.
 
 from __future__ import annotations
 
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_docker import raised
+
+from assay import docker
 from assay.collect.environment import DockerfileFinding, lint_dockerfile
+from assay.collect.validation import RunnerInstallError
+from assay.docker import build_image
+from assay.testing.fake_docker import DIGEST, FakeDocker
 
 PIN = "sha256:" + "ca11" * 16  # a digest-pinned base image
+TAG = "assay-payments"
 
 
 def findings(text: str, *, context_has_tests: bool = False) -> tuple[DockerfileFinding, ...]:
     """The lint's verdict on ``text``."""
     return lint_dockerfile(text, context_has_tests=context_has_tests)
+
+
+def recipe(tmp_path: Path) -> Path:
+    """A lint-clean recipe under ``tmp_path``, with its build context beside it."""
+    path = tmp_path / "env" / "a.Dockerfile"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"FROM python@{PIN}\nRUN pip install requests==2.31.0\n", encoding="utf-8")
+    return path
 
 
 # --- the tests rule: no COPY/ADD of tests reaches the agent image -----------------
@@ -197,3 +217,134 @@ def test_every_offender_is_reported_in_order() -> None:
     assert "-e" in found[4].message or "editable" in found[4].message
 
 
+
+
+# --- the build: docker build, then the digest read back and pinned -----------------
+
+
+def test_a_built_image_is_pinned_by_the_digest_read_back_from_the_daemon(
+    tmp_path: Path,
+) -> None:
+    fake = FakeDocker()
+
+    digest = build_image(recipe(tmp_path), tmp_path / "env", TAG, process=fake)
+
+    assert digest == DIGEST
+    assert len(fake.calls) == 2, f"expected a build and an inspect, got {fake.calls}"
+    assert fake.calls[0].argv == (
+        "docker",
+        "build",
+        "--file",
+        str(tmp_path / "env" / "a.Dockerfile"),
+        "--tag",
+        TAG,
+        str(tmp_path / "env"),
+    )
+    assert fake.calls[1].argv == ("docker", "image", "inspect", TAG)
+
+
+def test_the_build_gets_the_scrubbed_child_env_and_its_own_time_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ASSAY_TOKEN_A", "ghp_build-secret-value")
+    fake = FakeDocker()
+
+    build_image(recipe(tmp_path), tmp_path / "env", TAG, process=fake)
+
+    assert len(fake.calls) == 2, f"expected a build and an inspect, got {fake.calls}"
+    call = fake.calls[0]
+    assert call.timeout == docker._BUILD_TIMEOUT_SECONDS
+    assert set(call.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
+    assert not any(name.startswith("ASSAY_") for name in call.env)
+    assert "ghp_build-secret-value" not in json.dumps(call.env)
+
+
+def test_a_failed_build_raises_env_install_with_the_tail_of_the_log(tmp_path: Path) -> None:
+    lines = [f"step {number}: compiled" for number in range(1, 61)]
+    fake = FakeDocker(build_results=[(1, "\n".join(lines), "the command exited 1")])
+
+    error = raised(
+        lambda: build_image(recipe(tmp_path), tmp_path / "env", TAG, process=fake),
+        RunnerInstallError,
+    )
+
+    message = str(error)
+    assert "the command exited 1" in message
+    assert "step 21: compiled" in message and "step 60: compiled" in message
+    assert "step 20: compiled" not in message, message[:200]
+    # no inspect after a failed build
+    assert [call.argv[1] for call in fake.calls] == ["build"]
+
+
+def test_a_very_long_tail_is_bounded_in_characters_too(tmp_path: Path) -> None:
+    lines = [f"{number * 1111:04d}" + "x" * 996 for number in range(1, 11)]  # 10 KiB total
+    fake = FakeDocker(build_results=[(1, "\n".join(lines), "")])
+
+    error = raised(
+        lambda: build_image(recipe(tmp_path), tmp_path / "env", TAG, process=fake),
+        RunnerInstallError,
+    )
+
+    message = str(error)
+    assert lines[0][:4] not in message, len(message)  # the head of the tail was cut away
+    assert lines[-1][-50:] in message
+
+
+def test_a_secret_in_the_build_log_is_scrubbed_from_the_failure(tmp_path: Path) -> None:
+    fake = FakeDocker(
+        build_results=[(1, "RUN echo ghp_build-secret-value", "error: ghp_build-secret-value")]
+    )
+
+    error = raised(
+        lambda: build_image(
+            recipe(tmp_path),
+            tmp_path / "env",
+            TAG,
+            process=fake,
+            secrets=("ghp_build-secret-value",),
+        ),
+        RunnerInstallError,
+    )
+
+    assert "ghp_build-secret-value" not in str(error)
+    assert "***" in str(error)
+
+
+def test_a_build_that_runs_out_of_time_or_cannot_start_is_env_install(tmp_path: Path) -> None:
+    timeout = FakeDocker(build_results=[subprocess.TimeoutExpired(cmd="docker", timeout=1.0)])
+    raised(
+        lambda: build_image(recipe(tmp_path), tmp_path / "env", TAG, process=timeout),
+        RunnerInstallError,
+    )
+    dead = FakeDocker(build_results=[OSError("no such executable")])
+    raised(
+        lambda: build_image(recipe(tmp_path), tmp_path / "env", TAG, process=dead),
+        RunnerInstallError,
+    )
+
+
+def test_an_inspect_that_answers_nothing_usable_refuses_the_build(tmp_path: Path) -> None:
+    failed = FakeDocker(inspect_results=[(1, "", "no such image: assay-payments")])
+    raised(
+        lambda: build_image(recipe(tmp_path), tmp_path / "env", TAG, process=failed),
+        RunnerInstallError,
+    )
+    gibberish = FakeDocker(inspect_results=[(0, "not json at all", "")])
+    raised(
+        lambda: build_image(recipe(tmp_path), tmp_path / "env", TAG, process=gibberish),
+        RunnerInstallError,
+    )
+    no_id = FakeDocker(
+        inspect_results=[
+            (0, json.dumps([{"RepoDigests": [f"registry.invalid/x@{DIGEST}"]}]), ""),
+        ]
+    )
+    raised(
+        lambda: build_image(recipe(tmp_path), tmp_path / "env", TAG, process=no_id),
+        RunnerInstallError,
+    )
+    unpinned = FakeDocker(inspect_id=TAG)  # an Id that is not a sha256 digest
+    raised(
+        lambda: build_image(recipe(tmp_path), tmp_path / "env", TAG, process=unpinned),
+        RunnerInstallError,
+    )
