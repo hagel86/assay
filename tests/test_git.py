@@ -707,7 +707,8 @@ def process_is_gone(pid: int, wait: float = 3.0) -> bool:
     while True:
         try:
             state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # Reading /proc/<pid> of a process that exits mid-read raises ESRCH, not ENOENT.
             return True
         if state == "Z":
             return True
