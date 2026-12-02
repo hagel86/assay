@@ -1181,6 +1181,82 @@ def test_a_tree_comparison_timeout_aborts_the_run_and_the_pull_is_retried(
     assert again.records == ("github:acme/payments-core:1",)
 
 
+def test_a_checkout_git_error_caused_by_a_full_disk_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A full disk is the machine's failure, not the pull's: like a timeout, a git
+    # failure with an OSError underneath it aborts the run with nothing written for the
+    # pull, and the source retries next run.
+    history.land(1)
+
+    def full_disk(*args: object, **kwargs: object) -> object:
+        try:
+            raise OSError(28, "No space left on device")
+        except OSError as cause:
+            raise GitError("git checkout failed (exit 1): write error", 1, "write error") from cause
+
+    monkeypatch.setattr("assay.git.checkout", full_disk)
+
+    try:
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    except GitError:
+        pass
+    else:
+        raise AssertionError(
+            "a checkout GitError caused by a full disk decided the pull instead of aborting"
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def test_a_tree_comparison_git_error_caused_by_a_full_disk_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A full disk is the machine's failure, not the pull's: like a timeout, a git
+    # failure with an OSError underneath it aborts the run with nothing written for the
+    # pull, instead of the git_error a genuine mismatch earns.
+    history.land(1)
+
+    def full_disk(*args: object, **kwargs: object) -> object:
+        try:
+            raise OSError(28, "No space left on device")
+        except OSError as cause:
+            raise GitError("git write-tree failed (exit 1): write error", 1, "write error") from cause
+
+    monkeypatch.setattr("assay.git.tree_mismatch", full_disk)
+
+    try:
+        run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    except GitError:
+        pass
+    else:
+        raise AssertionError(
+            "a tree_mismatch GitError caused by a full disk decided the pull instead of aborting"
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
 def no_text(path: str, status: str = "added", **extra: object) -> PatchFile:
     """A file the host sends without patch text, though it is not binary."""
     return PatchFile(
