@@ -356,3 +356,13 @@ def test_a_digest_with_trailing_garbage_is_not_a_pin() -> None:
 
 def test_a_stage_declared_with_a_lowercase_as_is_a_stage() -> None:
     assert findings(f"FROM python@{PIN} as builder\nFROM builder\n") == ()
+
+
+def test_commands_after_the_install_are_not_requirements() -> None:
+    clean = [
+        f"FROM python@{PIN}\nRUN pip install requests==2.31.0 && apt-get install -y curl\n",
+        f"FROM python@{PIN}\nRUN pip install requests==2.31.0 || echo fallen\n",
+        f"FROM python@{PIN}\nRUN pip install requests==2.31.0; pip install numpy==2.1.0\n",
+    ]
+    for text in clean:
+        assert findings(text) == (), text
