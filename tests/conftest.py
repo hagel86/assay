@@ -325,10 +325,9 @@ class GitRepo:
     path: Path
 
     def git(self, *args: str) -> str:
-        done = subprocess.run(
-            ["git", "-C", str(self.path), *args], check=True, capture_output=True, text=True
-        )
-        return done.stdout
+        done = subprocess.run(["git", "-C", str(self.path), *args], check=True, capture_output=True)
+        # Decoded by hand: text mode would turn a CRLF in a diff into a bare newline.
+        return done.stdout.decode("utf-8", "surrogateescape")
 
     def commit(self, files: Mapping[str, str | None], message: str = "change") -> str:
         """Write the files (``None`` deletes one), commit them all, and return the new SHA."""

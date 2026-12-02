@@ -295,3 +295,38 @@ def test_git_applies_the_patch_for_a_path_with_a_special_character(
     assert not (repo / f"src/gone-{name}").exists()
     assert not (repo / f"src/old-{name}").exists()
     assert (repo / f"src/moved-{name}").read_text() == "b\n"
+
+
+def mode_only(path: str) -> PatchFile:
+    try:
+        return make_file(path, "changed", diff=None)
+    except ValueError as error:
+        pytest.fail(f"a mode-only change could not be built: {error}")
+
+
+def test_a_mode_only_change_on_the_gold_side_rejects_the_pull() -> None:
+    code = rejection(mode_only("src/tool.sh"), make_file("src/a.py"), make_file("tests/test_a.py"))
+
+    assert code == "mode_change"
+
+
+def test_a_mode_only_change_on_the_test_side_rejects_the_pull() -> None:
+    code = rejection(make_file("src/a.py"), make_file("tests/test_a.py"), mode_only("tests/run.sh"))
+
+    assert code == "mode_change"
+
+
+def test_a_mode_only_change_is_reported_before_a_binary_file() -> None:
+    code = rejection(
+        make_file("src/a.py"),
+        binary("src/logo.png"),
+        mode_only("tests/run.sh"),
+        make_file("tests/test_a.py"),
+    )
+
+    assert code == "mode_change"
+
+
+def test_an_empty_side_is_reported_before_a_mode_only_change() -> None:
+    assert rejection(mode_only("src/tool.sh")) == "empty_test_patch"
+    assert rejection(mode_only("tests/run.sh")) == "empty_gold_patch"

@@ -111,3 +111,8 @@ def export_tree(repo: Path, dest: Path) -> None:
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_INDEX_FILE": f"{tmp}/index"}
         _must(["-C", str(repo), "read-tree", "HEAD"], env=env)
         _must(["-C", str(repo), "checkout-index", "--all", f"--prefix={dest.resolve()}/"], env=env)
+
+
+def tree_mismatch(repo: Path, commit: str) -> str:
+    """Stub: not implemented yet."""
+    return ""

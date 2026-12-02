@@ -147,8 +147,16 @@ def test_patch_file_accepts_a_binary_file_without_a_diff() -> None:
     assert (patch.is_binary, patch.diff) == (True, None)
 
 
-@pytest.mark.parametrize("status", ["copied", "changed", "ADDED", ""])
-def test_patch_file_rejects_a_status_outside_the_four(status: str) -> None:
+def test_patch_file_accepts_a_mode_only_change_without_a_diff() -> None:
+    try:
+        patch = make_patch_file(status="changed", is_binary=False, diff=None)
+    except ValueError as error:
+        pytest.fail(f"a mode-only change was refused: {error}")
+    assert (patch.status, patch.diff, patch.previous_filename) == ("changed", None, None)
+
+
+@pytest.mark.parametrize("status", ["copied", "ADDED", ""])
+def test_patch_file_rejects_a_status_outside_the_five(status: str) -> None:
     with pytest.raises(ValueError, match=r"^PatchFile\.status "):
         make_patch_file(status=status)
 

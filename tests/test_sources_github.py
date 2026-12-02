@@ -203,8 +203,27 @@ def test_get_diff_rejects_a_file_status_it_cannot_read() -> None:
         source.get_diff(7)
     assert str(info.value) == (
         "/repos/acme/payments-core/pulls/7/files: "
-        "file status 'copied' is not one of added, modified, removed, renamed"
+        "file status 'copied' is not one of added, modified, removed, renamed, changed"
     )
+
+
+def test_get_diff_returns_a_mode_only_change_instead_of_failing_the_whole_listing() -> None:
+    def to_mode_only(payload: Any) -> None:
+        entry = payload[1]
+        entry["status"] = "changed"
+        for key in ("patch", "additions", "deletions"):
+            entry.pop(key, None)
+
+    source, _ = source_for({FILES_7: rewritten("files_pull_7.json", to_mode_only)})
+    try:
+        files = source.get_diff(7)
+    except GitHubDataError as error:
+        pytest.fail(f"the whole listing failed: {error}")
+
+    assert [file.status for file in files] == ["added", "changed", "removed", "renamed", "added"]
+    assert files[1].path == "src/assay/refunds/client.py"
+    assert files[1].diff is None
+    assert files[1].previous_filename is None
 
 
 @pytest.mark.parametrize("missing", ["absent", "null", "empty"])

@@ -389,3 +389,104 @@ def test_no_git_argv_carries_a_url_with_userinfo_and_each_call_is_isolated_and_q
         assert env["GIT_TERMINAL_PROMPT"] == "0"
         assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
         assert kwargs.get("shell", False) is False
+
+
+# tree_mismatch
+
+
+def applied_repo(git_repo: GitRepo) -> tuple[str, str]:
+    """A repository whose work tree has GOOD_PATCH applied, and the SHAs of the commit it
+    started from and of a commit that holds the same result."""
+    start = git_repo.commit({"a.py": "one\n", "keep.txt": "same\n"}, "start")
+    result = git_repo.commit({"a.py": "two\n"}, "result")
+    git_repo.git("checkout", "-q", "--detach", start)
+    git.apply(git_repo.path, GOOD_PATCH)
+    return start, result
+
+
+def test_tree_mismatch_is_empty_when_the_work_tree_is_the_commits_tree(
+    git_repo: GitRepo,
+) -> None:
+    _, result = applied_repo(git_repo)
+
+    assert git.tree_mismatch(git_repo.path, result) == ""
+
+
+def test_tree_mismatch_names_a_path_whose_content_differs(git_repo: GitRepo) -> None:
+    start, result = applied_repo(git_repo)
+    (git_repo.path / "a.py").write_text("three\n")
+
+    message = git.tree_mismatch(git_repo.path, result)
+
+    assert "a.py" in message
+    assert "keep.txt" not in message
+    assert start != result
+
+
+def test_tree_mismatch_names_an_untracked_file_the_commit_lacks(git_repo: GitRepo) -> None:
+    _, result = applied_repo(git_repo)
+    (git_repo.path / "extra.txt").write_text("stray\n")
+
+    assert "extra.txt" in git.tree_mismatch(git_repo.path, result)
+
+
+def test_tree_mismatch_names_a_file_the_commit_has_and_the_work_tree_lacks(
+    git_repo: GitRepo,
+) -> None:
+    _, result = applied_repo(git_repo)
+    (git_repo.path / "keep.txt").unlink()
+
+    assert "keep.txt" in git.tree_mismatch(git_repo.path, result)
+
+
+def test_tree_mismatch_names_a_file_whose_only_difference_is_its_mode(
+    git_repo: GitRepo,
+) -> None:
+    _, result = applied_repo(git_repo)
+    (git_repo.path / "keep.txt").chmod(0o755)
+
+    assert "keep.txt" in git.tree_mismatch(git_repo.path, result)
+
+
+def test_tree_mismatch_counts_a_file_that_gitignore_would_hide(git_repo: GitRepo) -> None:
+    _, result = applied_repo(git_repo)
+    (git_repo.path / ".gitignore").write_text("hidden.txt\n")
+    (git_repo.path / "hidden.txt").write_text("sneaky\n")
+
+    message = git.tree_mismatch(git_repo.path, result)
+
+    assert "hidden.txt" in message
+
+
+def test_tree_mismatch_leaves_the_index_and_work_tree_as_they_were(git_repo: GitRepo) -> None:
+    _, result = applied_repo(git_repo)
+    (git_repo.path / "extra.txt").write_text("stray\n")
+    before = git_repo.git("status", "--porcelain=v1")
+    assert before == " M a.py\n?? extra.txt\n"
+    index = (git_repo.path / ".git" / "index").read_bytes()
+
+    git.tree_mismatch(git_repo.path, result)
+
+    assert git_repo.git("status", "--porcelain=v1") == before
+    assert (git_repo.path / ".git" / "index").read_bytes() == index
+    assert git_repo.git("diff", "--cached", "--name-only") == ""
+
+
+@pytest.mark.parametrize("sha", ["", "abc", "main", "HEAD", "--stat", "zzzz1234"])
+def test_tree_mismatch_refuses_a_commit_that_is_not_a_sha(git_repo: GitRepo, sha: str) -> None:
+    git_repo.commit({"a.py": "one\n"})
+
+    error = raised(lambda: git.tree_mismatch(git_repo.path, sha), ValueError)
+
+    assert repr(sha) in str(error)
+
+
+def test_tree_mismatch_of_a_commit_the_repository_lacks_is_a_git_error(
+    git_repo: GitRepo,
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+
+    error = raised(lambda: git.tree_mismatch(git_repo.path, "0123456789abcdef"), GitError)
+
+    assert isinstance(error, GitError)
+    assert error.stderr
