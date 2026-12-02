@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from datetime import timedelta
+from email.utils import formatdate
 
 import pytest
 
@@ -727,3 +728,56 @@ def test_a_transport_error_scrubs_the_credential_in_the_path_and_drops_userinfo(
     assert caplog.records
     assert TOKEN not in caplog.text
     assert "octocat" not in caplog.text
+
+
+def test_a_retry_after_abandon_names_retry_after_as_the_source() -> None:
+    backend = ScriptedBackend(status(429, Retry_After="7"), ok())
+    client = make_client(backend, FakeClock(), max_wait=timedelta(0))
+
+    with pytest.raises(RateLimitAbandoned) as info:
+        client.request("GET", URL)
+
+    assert "Retry-After" in str(info.value)
+    assert "reset" not in str(info.value)
+
+
+def test_a_quota_abandon_names_the_rate_limit_reset_as_the_source() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(ok(**quota(0, NOW + 31 * 60)), ok())
+    client = make_client(backend, clock, max_wait=timedelta(minutes=30))
+
+    client.request("GET", URL)
+    with pytest.raises(RateLimitAbandoned) as info:
+        client.request("GET", URL)
+
+    assert "reset" in str(info.value)
+    assert "Retry-After" not in str(info.value)
+
+
+def test_retry_after_may_be_an_http_date_counted_from_the_injected_clock() -> None:
+    clock = FakeClock()
+    date = formatdate(NOW + 30, usegmt=True)
+    backend = ScriptedBackend(status(429, Retry_After=date), ok())
+
+    assert make_client(backend, clock).request("GET", URL).status == 200
+
+    assert clock.sleeps == [30.0]
+
+
+def test_an_http_date_in_the_past_is_a_wait_of_zero_not_a_negative_one() -> None:
+    clock = FakeClock()
+    date = formatdate(NOW - 100, usegmt=True)
+    backend = ScriptedBackend(status(403, Retry_After=date), ok())
+
+    assert make_client(backend, clock).request("GET", URL).status == 200
+
+    assert clock.sleeps == [0.0]
+
+
+def test_a_retry_after_that_is_neither_seconds_nor_a_date_is_ignored() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(429, Retry_After="soon"), ok())
+
+    assert make_client(backend, clock, rng=sequence(0.5)).request("GET", URL).status == 200
+
+    assert clock.sleeps == [0.5]

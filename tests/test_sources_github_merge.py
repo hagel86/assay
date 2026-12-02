@@ -492,3 +492,20 @@ def test_clone_url_strips_userinfo_from_the_host() -> None:
     assert source.clone_url() == "https://github.example.com/acme/payments-core.git"
     assert "SECRET" not in source.clone_url()
     assert "user:" not in source.clone_url()
+
+
+@pytest.mark.parametrize(
+    ("host", "root"),
+    [
+        ("user:SECRET@github.example.com", "https://github.example.com/api/v3"),
+        ("user:SECRET@github.com", "https://api.github.com"),
+    ],
+)
+def test_userinfo_in_the_host_never_reaches_the_api_origin(host: str, root: str) -> None:
+    github = FakeGitHub()
+    url = f"{root}/repos/acme/payments-core/pulls/7/commits?per_page=100"
+    github.extra[url] = Response(200, {}, b"[]")
+
+    assert make_source(github, host=host).get_commits(7) == []
+
+    assert github.calls == [url]
