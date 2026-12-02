@@ -7,6 +7,7 @@ The CLI never imports a concrete adapter, so every test injects its fakes throug
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 from collections.abc import Iterator
@@ -1193,3 +1194,144 @@ def test_a_source_without_auth_hands_no_token_name_to_the_pipeline(
     assert calls
     assert "clone_credential_env" in calls[0]
     assert calls[0]["clone_credential_env"] is None
+
+
+# --- a tracked source through the registry: the ticket the run records ------------
+
+TRACKER_TOKEN = "tracker-token-value-never-printed"
+HOST_TOKEN = "host-token-value-never-printed"
+ISSUE_URL = "https://api.github.com/repos/acme/payments-core/issues/12"
+
+
+def tracked_source(**tracker: Any) -> dict[str, Any]:
+    """A public source whose issues live on github.com, hosted by its own token."""
+    return source_entry(
+        "a",
+        "acme/payments-core",
+        auth={"method": "token", "token_env": "ASSAY_TOKEN_A"},
+        issue_tracker={"type": "github_issues", **tracker},
+    )
+
+
+def a_linked_tracker(monkeypatch: pytest.MonkeyPatch) -> ScriptedBackend:
+    """An issue 12 with one comment, served to the tracker the registry builds."""
+    issue = {
+        "number": 12,
+        "title": "Ticket title",
+        "body": "Ticket body",
+        "state": "open",
+        "created_at": "2026-11-01T10:00:00Z",
+    }
+    backend = ScriptedBackend(
+        Response(200, {}, json.dumps(issue).encode("utf-8")),
+        Response(200, {}, json.dumps([]).encode("utf-8")),
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    return backend
+
+
+def run_a_tracked_pull(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    entry: dict[str, Any],
+    backend: ScriptedBackend,
+) -> int:
+    """One good pull through a full run with its provider faked and its runner scripted."""
+    history = History(git_repo)
+    history.land(1)
+    config = write_config(tmp_path, [entry])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setenv("ASSAY_TOKEN_A", HOST_TOKEN)
+    monkeypatch.setenv("ASSAY_TRACKER_TOKEN", TRACKER_TOKEN)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+    return main(["collect", "--config", str(config)])
+
+
+def test_a_github_issues_source_records_its_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """A source whose tracker is github_issues links, resolves and records the ticket."""
+    backend = a_linked_tracker(monkeypatch)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert (record.tracker.kind, record.tracker.ticket_id) == ("github_issues", "12")
+        assert record.tracker.statement_source == "ticket"
+        assert record.tracker.link_sources == ("closing_reference",)
+        statement = catalog.get_blob(record.problem_statement_ref)
+        assert statement is not None and b"Ticket body" in statement
+    issue_url, comments_url = backend.calls[0][1], backend.calls[1][1]
+    assert issue_url == ISSUE_URL
+    assert comments_url == ISSUE_URL + "/comments?per_page=100"
+
+
+def test_the_tracker_rides_the_host_credential_when_it_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    backend = a_linked_tracker(monkeypatch)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 0
+    assert [call[2].get("Authorization") for call in backend.calls][:1] == [f"Bearer {HOST_TOKEN}"]
+    assert all(HOST_TOKEN not in call[1] for call in backend.calls)
+
+
+def test_a_tracker_with_its_own_credential_does_not_use_the_host_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    backend = a_linked_tracker(monkeypatch)
+
+    rc = run_a_tracked_pull(
+        tmp_path,
+        monkeypatch,
+        git_repo,
+        tracked_source(auth={"method": "token", "token_env": "ASSAY_TRACKER_TOKEN"}),
+        backend,
+    )
+
+    assert rc == 0
+    assert [call[2].get("Authorization") for call in backend.calls][:1] == [
+        f"Bearer {TRACKER_TOKEN}"
+    ]
+
+
+def test_a_tracker_on_an_enterprise_host_talks_to_its_api_v3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    backend = a_linked_tracker(monkeypatch)
+    entry = tracked_source(auth={"use_source_auth": True})
+    entry["host"] = "ghe.example.com"
+
+    rc = run_a_tracked_pull(tmp_path, monkeypatch, git_repo, entry, backend)
+
+    assert rc == 0
+    assert [call[1] for call in backend.calls][:1] == [
+        "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12"
+    ]
+
+
+def test_a_tracker_that_cannot_authenticate_is_that_source_error_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    backend = ScriptedBackend(Response(401, {}, b'{"message": "Bad credentials"}'))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "source a" in err
+    assert HOST_TOKEN not in err and TRACKER_TOKEN not in err

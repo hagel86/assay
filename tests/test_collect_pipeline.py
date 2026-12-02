@@ -31,9 +31,14 @@ from assay.config.schema import (
     SourceConfig,
 )
 from assay.git import GitError
+from assay.catalog.records import TrackerInfo
+from assay.collect.record import build_statement
 from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
+from assay.testing.fake_tracker import FakeTracker
+from assay.trackers.base import IssueTracker, Ticket, TicketComment
+from assay.transport.http import TransportError
 
 IMAGE = "sha256:" + "5c9d" * 16
 T0 = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
@@ -259,6 +264,7 @@ def run_once(
     effective: EffectiveSourceConfig | None = None,
     holder: str = "run-1",
     clone_credential_env: str | None = None,
+    tracker: IssueTracker | None = None,
 ) -> CollectResult:
     workdir = tmp_path / "work"
     workdir.mkdir(exist_ok=True)
@@ -270,6 +276,7 @@ def run_once(
         image_digest=IMAGE,
         workdir=workdir,
         holder=holder,
+        tracker=tracker,
         clone_credential_env=clone_credential_env,
     )
 
@@ -1750,3 +1757,251 @@ def test_a_source_without_a_token_configures_no_helper(
     cache_url, cache_kwargs = clones[0]
     assert cache_url == "https://github.com/acme/payments-core.git"
     assert cache_kwargs == {"credential_env": None}
+
+
+# --- a tracked source: the ticket, the hints and the pull-statement fallback -----
+
+
+def tracked(ticket_cfg: IssueTrackerConfig | None = None) -> EffectiveSourceConfig:
+    return make_effective(issue_tracker=ticket_cfg or IssueTrackerConfig(type="github_issues"))
+
+
+def a_ticket(key: str = "12") -> Ticket:
+    return Ticket(key, "Ticket title", "Ticket body", "open", T0)
+
+
+def link_one(history: History, ticket: Ticket) -> FakeTracker:
+    """A tracker that links pull 1 to ``ticket`` and seeds no comments."""
+    return FakeTracker(
+        keys_by_number={1: (ticket.key,)},
+        tickets={ticket.key: ticket},
+        link_sources=("closing_reference",),
+    )
+
+
+def test_a_tracked_pull_records_its_ticket_as_the_statement(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(),
+        tracker=link_one(history, a_ticket()),
+    )
+
+    assert result.records == ("github:acme/payments-core:1",)
+    record = record_of(catalog, 1)
+    assert record.tracker == TrackerInfo(
+        kind="github_issues",
+        host="github.com",
+        ticket_id="12",
+        ticket_created_at=T0,
+        statement_source="ticket",
+        link_sources=("closing_reference",),
+    )
+    assert catalog.get_blob(record.problem_statement_ref) == build_statement(
+        "Ticket title", "Ticket body", catalog.canary_id
+    ).encode("utf-8")
+    assert record.hints_ref is None  # no comments were seeded
+
+
+def test_the_tracked_pull_fetches_its_commits_once_not_once_per_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(),
+        tracker=link_one(history, a_ticket()),
+    )
+
+    assert [call[1] for call in history.calls("get_commits")] == ["1"]
+
+
+def test_hints_from_before_the_first_commit_are_stored_as_a_blob(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    early = TicketComment("1", "worker", T0 - timedelta(hours=2), T0 - timedelta(hours=2), "early")
+    late = TicketComment("2", "worker", T0 + timedelta(hours=2), T0 + timedelta(hours=2), "late")
+    fake = link_one(history, a_ticket())
+    fake._comments = {"12": (early, late)}
+
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake)
+
+    record = record_of(catalog, 1)
+    assert record.hints_ref is not None
+    assert catalog.get_blob(record.hints_ref) == b"early"
+
+
+def test_include_hints_false_stores_no_hints_blob(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    early = TicketComment("1", "worker", T0 - timedelta(hours=2), T0 - timedelta(hours=2), "early")
+    fake = link_one(history, a_ticket())
+    fake._comments = {"12": (early,)}
+
+    run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(IssueTrackerConfig(type="github_issues", include_hints=False)),
+        tracker=fake,
+    )
+
+    assert record_of(catalog, 1).hints_ref is None
+
+
+def test_leak_flags_describe_the_ticket_text_the_statement_was_built_from(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    ticket = Ticket("12", "Ticket title", "<!-- the fix is gold.py -->\nTicket body", "open", T0)
+
+    run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(),
+        tracker=link_one(history, ticket),
+    )
+
+    record = record_of(catalog, 1)
+    assert record.gates.leak_flags == ("html_comment",)
+    assert b"gold.py" not in catalog.get_blob(record.problem_statement_ref)
+
+
+def test_an_ambiguous_link_is_a_gate_skip_that_never_fetches_the_diff(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner([]),
+        tmp_path,
+        effective=tracked(),
+        tracker=FakeTracker(ambiguous=(1,)),
+    )
+
+    assert (decision_of(catalog, 1).outcome, decision_of(catalog, 1).code) == (
+        "skipped",
+        "link_ambiguous",
+    )
+    assert decision_of(catalog, 1).stage == "gate"
+    assert result.decisions == (("github:acme/payments-core:1", "link_ambiguous"),)
+    assert history.calls("get_diff") == []
+
+
+def test_a_linked_key_whose_ticket_is_gone_skips_as_no_linked_ticket(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The key linked at the gate, but the issue endpoint answers 404: with the pull's
+    # own text disallowed, there is no statement to build and the pull is skipped.
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(never_fails(1)),
+        tmp_path,
+        effective=tracked(),
+        tracker=FakeTracker(keys_by_number={1: ("99",)}),
+    )
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "no_linked_ticket",
+        "gate",
+    )
+    assert result.records == ()
+    assert history.calls("get_diff") == []
+
+
+def test_allow_pull_statement_lets_a_pull_without_any_ticket_through(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(IssueTrackerConfig(type="github_issues", allow_pull_statement=True)),
+        tracker=FakeTracker(),  # links nothing at all
+    )
+
+    assert result.records == ("github:acme/payments-core:1",)
+    record = record_of(catalog, 1)
+    assert record.tracker.statement_source == "pull_request"
+    assert record.tracker.ticket_id is None
+
+
+def test_allow_pull_statement_also_covers_a_ticket_that_vanished(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    fake = FakeTracker(keys_by_number={1: ("99",)})  # links a key whose ticket is gone
+
+    run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(IssueTrackerConfig(type="github_issues", allow_pull_statement=True)),
+        tracker=fake,
+    )
+
+    assert fake.resolved == [1]  # the tracker was asked, and the pull still assembled
+    record = record_of(catalog, 1)
+    assert record.tracker.statement_source == "pull_request"
+
+
+def test_a_tracker_error_is_the_run_s_error_and_writes_nothing_for_the_pull(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    fake = FakeTracker(errors={1: TransportError("the tracker is unreachable")})
+
+    with pytest.raises(TransportError):
+        run_once(
+            history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark("payments-core") is None  # retried next run
+
+
+def test_tracker_none_still_records_the_pull_statement_with_no_tracker(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=make_effective(issue_tracker=IssueTrackerConfig(type="none")),
+    )
+
+    record = record_of(catalog, 1)
+    assert result.records == ("github:acme/payments-core:1",)
+    assert record.tracker.kind == "none"
+    assert record.tracker.statement_source == "pull_request"
+    assert history.calls("get_commits") == [("get_commits", "1")]
