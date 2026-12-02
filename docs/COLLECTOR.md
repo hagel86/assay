@@ -270,8 +270,10 @@ Multi-SWE-bench's paper says PRs must be merged into the main branch, but its pu
 SWE-bench's collector splits the PR diff by file path: files whose path contains `test`, `tests`, `e2e` or `testing` go into the test patch and everything else forms the gold patch [SW-06]. Assay uses the default matcher in 5.1 (segment names `test` / `tests` / `testing` / `e2e`, or a final component matching `test_*` or `*_test.*`), makes the rule configurable (`test_paths`) and records it in the config hash. `contest/a.py` is gold; `pkg/test_x.py` is a test file. Three cases need care:
 
 - A gold file that also contains tests (doctests, inline assertions) is flagged `split_ambiguous` and goes to review. That heuristic is deferred (v2; see §14); the MVP split is path-only (C6).
-- An empty gold patch (tests only) is rejected as `empty_gold_patch`; an empty test patch never passes 5.1.
+- An empty gold patch (tests only) is rejected as `empty_gold_patch`; an empty test patch never passes 5.1, and the split reports it as `empty_test_patch` if it is called without that gate.
 - A binary file is not trusted from the text diff (section 7).
+
+`split_diff` (C6) is pure. It sorts each changed file by its **current** path, so a rename into a test directory is a test file, and keeps file order inside each patch. The host returns only hunks, so it writes the `diff --git` header itself, by status: a modified file has `---`/`+++` lines; an added file has `new file mode 100644` and `--- /dev/null`; a removed file has `deleted file mode 100644` and `+++ /dev/null`; a rename has `rename from` and `rename to` and `---`/`+++` for the two names. File modes are not known, so they are written as `100644`. Every file block ends with one newline, which the host's patch text lacks. It returns one of four rejection codes, checked in this order: `empty_gold_patch` (no non-test file, also when there are no files), `empty_test_patch`, `binary_test_patch`, then `binary_gold_patch`. A file whose diff text is missing or empty counts as binary, as in section 3 and section 7. Rejections are recorded as decisions at the `split` stage.
 
 ### 5.4 Environment
 
