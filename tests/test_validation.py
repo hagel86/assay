@@ -855,6 +855,19 @@ def test_c_passed_and_failed_for_one_id_is_not_a_clean_validation() -> None:
     assert isinstance(outcome, Rejected)
 
 
+def test_a_disputed_id_is_matched_across_runs_by_its_folded_spelling() -> None:
+    # B spells the id in capitals and reports it twice in every run; C spells it as usual.
+    shouting = DISPUTED.upper()
+    disputed_b = entries_log(*TWO_FAIL.items(), (shouting, "failed"), (shouting, "passed"))
+    results: list[RunResult | Exception] = [ran(ALL_PASS), *[(1, disputed_b)] * 3]
+    results += [(0, entries_log(*ALL_PASS.items(), (DISPUTED, "passed")))] * 3
+
+    outcome, _ = check(results)
+
+    result = rejected(outcome)
+    assert (result.code, result.detail) == ("flaky", DISPUTED)
+
+
 def test_the_same_outcome_twice_is_not_disputed() -> None:
     twice_failed = entries_log(*TWO_FAIL.items(), (DISPUTED, "failed"), (DISPUTED, "failed"))
     twice_passed = entries_log(*ALL_PASS.items(), (DISPUTED, "passed"), (DISPUTED, "passed"))
@@ -983,3 +996,45 @@ def test_a_plain_skip_that_uses_the_import_wording_rejects_like_an_import_skip()
         "skipped by a failed import: tests/test_mod_wording.py, "
         "tests/test_wording.py::test_plain_skip_with_import_wording"
     )
+
+
+def test_a_skip_spelled_differently_in_b_and_c_is_still_the_same_skip() -> None:
+    shouting = OPTIONAL.upper()
+
+    outcome, _ = check(skip_script((TWO_FAIL, [shouting], []), (ALL_PASS, [OPTIONAL], [])))
+    assert validated(outcome).fail_to_pass == (ONE, TWO)
+
+    outcome, _ = check(skip_script((TWO_FAIL, [OPTIONAL], []), (ALL_PASS, [shouting], [])))
+    assert validated(outcome).fail_to_pass == (ONE, TWO)
+
+
+def test_a_skip_that_c_repeats_in_only_some_runs_is_flaky_not_a_new_symbol() -> None:
+    skipped = import_skip_log(ALL_PASS, [OPTIONAL])
+    passed = log({**ALL_PASS, OPTIONAL: "passed"})
+    b = [(1, import_skip_log(TWO_FAIL, [OPTIONAL]))] * 3
+    results: list[RunResult | Exception] = [
+        ran(ALL_PASS),
+        *b,
+        (0, skipped),
+        (0, passed),
+        (0, passed),
+    ]
+
+    outcome, _ = check(results)
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == ("flaky", "compare", OPTIONAL)
+
+
+def test_import_skips_named_from_different_b_runs_are_listed_sorted() -> None:
+    first, second = "tests/test_z.py::test_z", "tests/test_a.py::test_a"
+    skipping = [
+        (1, import_skip_log(TWO_FAIL, [first])),
+        (1, import_skip_log(TWO_FAIL, [second])),
+        (1, import_skip_log(TWO_FAIL, [first])),
+    ]
+    results: list[RunResult | Exception] = [ran(ALL_PASS), *skipping, *[ran(ALL_PASS)] * 3]
+
+    outcome, _ = check(results)
+
+    assert rejected(outcome).detail == f"skipped by a failed import: {second}, {first}"
