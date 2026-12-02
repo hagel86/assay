@@ -364,6 +364,7 @@ def test_clone_treats_a_url_that_starts_with_a_dash_as_a_repository(
         "ssh://git:@example.com/r.git",
         "ssh://git:secret@example.com/r.git",
         "ssh://GIT@example.com/r.git",
+        "ssh://git@token@example.com/r.git",
         "https://a@token@example.com/r.git",
         "token@example.com:o/r",
         "git:secret@example.com:o/r",
