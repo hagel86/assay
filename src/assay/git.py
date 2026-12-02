@@ -1,25 +1,29 @@
 """Git operations on a repository checkout (COLLECTOR 5.2).
 
-Each function shells out to the ``git`` CLI over ``subprocess.run`` with an argv list (never a
-shell), ``check=False`` so the exit code is inspected here, a positive timeout, and an
-environment that strips inherited repository-location variables (so ``GIT_DIR`` and friends in
-the caller's environment cannot redirect the command to another repository) and disables
-terminal prompts. Output is captured as bytes and decoded as strict UTF-8; output that is not
-UTF-8 is a :class:`GitError`, never half-decoded text. A failed command raises
-:class:`GitError` carrying the subcommand, the exit code and git's stderr;
-:func:`apply_check` reports failure as a return value instead.
+Each function shells out to the ``git`` CLI over ``subprocess.Popen`` with an argv list (never a
+shell), git running as the leader of its own session so a timeout can kill it together with
+every process it started, ``communicate`` under a positive timeout, and an environment that
+strips inherited repository-location variables (so ``GIT_DIR`` and friends in the caller's
+environment cannot redirect the command to another repository) and disables terminal prompts.
+Output is captured as bytes and decoded as strict UTF-8; output that is not UTF-8 is a
+:class:`GitError`, never half-decoded text. A failed command raises :class:`GitError` carrying
+the subcommand, the exit code and git's stderr; :func:`apply_check` reports failure as a return
+value instead.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import signal
 import subprocess
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 _SHA = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _TIMEOUT_SECONDS = 600.0
 _REPO_LOCATION_VARS = (
     "GIT_DIR",
@@ -56,27 +60,32 @@ def _run(
     args: Sequence[str], *, stdin: str | None = None, extra_env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git`` with ``args`` (the words after the leading ``git``) and capture its output."""
+    input_bytes = stdin.encode() if stdin is not None else None
+    with subprocess.Popen(
+        ["git", *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_environment(extra_env),
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout_bytes, stderr_bytes = proc.communicate(input_bytes, timeout=_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise GitError(
+                f"git {_subcommand(args)} timed out after {_TIMEOUT_SECONDS:g}s", 124, ""
+            ) from None
     try:
-        done = subprocess.run(
-            ["git", *args],
-            input=stdin.encode() if stdin is not None else None,
-            env=_environment(extra_env),
-            timeout=_TIMEOUT_SECONDS,
-            capture_output=True,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        raise GitError(
-            f"git {_subcommand(args)} timed out after {_TIMEOUT_SECONDS:g}s", 124, ""
-        ) from None
-    try:
-        stdout = done.stdout.decode("utf-8")
-        stderr = done.stderr.decode("utf-8")
+        stdout = stdout_bytes.decode("utf-8")
+        stderr = stderr_bytes.decode("utf-8")
     except UnicodeDecodeError:
         raise GitError(
-            f"git {_subcommand(args)} produced output that is not UTF-8", done.returncode, ""
+            f"git {_subcommand(args)} produced output that is not UTF-8", proc.returncode, ""
         ) from None
-    return subprocess.CompletedProcess(["git", *args], done.returncode, stdout, stderr)
+    return subprocess.CompletedProcess(["git", *args], proc.returncode, stdout, stderr)
 
 
 def _subcommand(args: Sequence[str]) -> str:
@@ -106,21 +115,22 @@ def _must(
 
 
 def _check_url(url: str) -> None:
-    """Refuse a ``clone`` URL that carries credentials or a query string; only the bare user
-    ``git`` is allowed. The error says nothing about the URL."""
+    """Refuse a ``clone`` URL that carries a query string, a fragment or credentials; userinfo is
+    only allowed as the bare user ``git`` over ``ssh``. The error says nothing about the URL."""
     message = (
         "refusing to clone: the URL carries credentials or a query string;"
         " only the bare user 'git' is allowed"
     )
-    if "://" in url:
+    if "?" in url or "#" in url:
+        raise ValueError(message)
+    scheme = _SCHEME.match(url)
+    if scheme is not None:  # scheme URL: https://host/... — scp-like and paths fall through
         netloc = url.split("://", 1)[1].split("/", 1)[0]
-        if "@" in netloc and netloc.rpartition("@")[0] != "git":
-            raise ValueError(message)
-        if "?" in url:
+        if "@" in netloc and not (
+            scheme.group(0)[:-3].lower() == "ssh" and netloc.rpartition("@")[0] == "git"
+        ):
             raise ValueError(message)
     elif re.match(r"[^/]*:", url):  # scp-like: a colon before any slash
-        if "?" in url:
-            raise ValueError(message)
         if "@" in url and not re.fullmatch(r"git@[^@:/]+:[^@]*", url):
             raise ValueError(message)
 
