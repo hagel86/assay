@@ -28,7 +28,7 @@ from assay.transport import (
     RetriesExhausted,
     UrllibBackend,
 )
-from assay.transport.urllib_backend import _bare_opener
+from assay.transport.urllib_backend import _bare_opener, _describe
 
 SECRET = "tok-9f3Qx7LmZ2"
 
@@ -403,6 +403,26 @@ def test_the_bare_opener_speaks_http_and_https_and_nothing_else() -> None:
     assert any(isinstance(handler, HTTPHandler) for handler in handlers)
     assert any(isinstance(handler, HTTPSHandler) for handler in handlers)
     assert not any(isinstance(handler, ProxyHandler) for handler in handlers)
+
+
+def test_a_url_urlsplit_cannot_parse_is_not_refused_as_userinfo() -> None:
+    # A URL urlsplit rejects — a broken IPv6 literal, say — has no authority to
+    # check: the userinfo refusal does not fire for it, and the parse error that
+    # propagates (from Request itself) names nothing from the URL.
+    backend = UrllibBackend(timeout=5.0)
+    with pytest.raises(ValueError) as raised:
+        backend.request("GET", f"http://[::1/p?token={SECRET}", {}, None)
+    message = str(raised.value)
+    assert message == "Invalid IPv6 URL"
+    assert SECRET not in message
+
+
+def test_the_failure_description_drops_userinfo_and_survives_a_broken_url() -> None:
+    # Defense in depth: no failure description is ever built for a userinfo URL in a
+    # live call (the refusal fires first), and a URL urlsplit rejects still yields a
+    # description with nothing from the URL in it.
+    assert _describe("GET", f"http://user:{SECRET}@host/p?token={SECRET}") == "GET host/p"
+    assert _describe("GET", "http://[::1") == "GET"
 
 
 def test_an_http_error_object_is_still_a_response() -> None:
