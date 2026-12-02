@@ -41,7 +41,9 @@ class BlobStore:
         digest = hashlib.sha256(data).hexdigest()
         target = self._path(digest)
         if target.exists():
-            return f"sha256:{digest}"
+            existing = target.read_bytes()
+            if hashlib.sha256(existing).hexdigest() == digest:
+                return f"sha256:{digest}"  # already stored intact; rewriting it would churn mtime
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.root, prefix=".tmp-")
         try:
