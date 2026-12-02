@@ -301,6 +301,51 @@ def test_set_status_refuses_a_malformed_config_hash_and_changes_nothing(tmp_path
         assert stored.admission_status is AdmissionStatus.CANDIDATE
 
 
+def test_set_status_refuses_a_non_string_stamp_and_changes_nothing(tmp_path: Path) -> None:
+    task_id = "github:acme/payments-core:4821"
+    with FileCatalog(tmp_path) as catalog:
+        original = catalog.upsert_record(
+            make_record(task_id, "payments-core", status=AdmissionStatus.CANDIDATE)
+        )
+        for collector_version, config_hash in (
+            (123, WRITER["config_hash"]),
+            (None, WRITER["config_hash"]),
+            ("", WRITER["config_hash"]),
+            (WRITER["collector_version"], 123),
+            (WRITER["collector_version"], None),
+            (WRITER["collector_version"], ""),
+        ):
+            with pytest.raises(ValueError, match="collector_version|config_hash"):
+                catalog.set_status(
+                    task_id,
+                    AdmissionStatus.PENDING_REVIEW,
+                    collector_version=collector_version,  # type: ignore[arg-type]
+                    config_hash=config_hash,  # type: ignore[arg-type]
+                )
+        assert catalog.get_record(task_id) == original
+
+
+def test_set_watermark_refuses_a_non_string_stamp_and_changes_nothing(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        catalog.set_watermark("payments-core", Watermark(None, 1), **WRITER)
+        for collector_version, config_hash in (
+            (123, WRITER["config_hash"]),
+            (None, WRITER["config_hash"]),
+            ("", WRITER["config_hash"]),
+            (WRITER["collector_version"], 123),
+            (WRITER["collector_version"], None),
+        ):
+            with pytest.raises(ValueError, match="collector_version|config_hash"):
+                catalog.set_watermark(
+                    "payments-core",
+                    Watermark(None, 2),
+                    collector_version=collector_version,  # type: ignore[arg-type]
+                    config_hash=config_hash,  # type: ignore[arg-type]
+                )
+        assert catalog.get_watermark("payments-core") == Watermark(None, 1)
+        assert catalog.get_watermark_stamp("payments-core") == Stamp(**WRITER)
+
+
 def test_set_watermark_records_the_writers_build_and_config_per_source(tmp_path: Path) -> None:
     other = {"collector_version": "2.0.0+sha.0a1b2c3", "config_hash": sha256(b"other config")}
     mark = Watermark(last_merged_at=COLLECTED, last_pull_number=7)
