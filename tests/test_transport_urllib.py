@@ -1,0 +1,141 @@
+"""The real network ``Backend`` over a real socket: a local ``http.server`` on
+127.0.0.1, no internet (C12.5)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import threading
+from collections.abc import Iterator
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from assay.transport import Response, UrllibBackend
+
+SECRET = "tok-9f3Qx7LmZ2"
+
+
+class _EchoHandler(BaseHTTPRequestHandler):
+    """Answers every request with a JSON echo of what arrived, the status the
+    ``X-Assay-Status`` request header names (200 by default), a fixed response header,
+    and two ``Link`` headers — the duplicated name a proxy may re-fold into one line."""
+
+    def log_message(self, *args: object) -> None:
+        pass  # a quiet server keeps the test output readable
+
+    def do_GET(self) -> None:
+        self._echo()
+
+    def do_POST(self) -> None:
+        self._echo()
+
+    def _echo(self) -> None:
+        assert isinstance(self.server, _EchoServer)
+        self.server.paths.append(self.path)
+        wanted = int(self.headers.get("X-Assay-Status", "200"))
+        length = int(self.headers.get("Content-Length") or 0)
+        received = self.rfile.read(length) if length else b""
+        payload = json.dumps(
+            {
+                "method": self.command,
+                "path": self.path,
+                "headers": dict(self.headers.items()),
+                "body_b64": base64.b64encode(received).decode("ascii"),
+            }
+        ).encode("utf-8")
+        self.send_response(wanted)
+        self.send_header("X-Assay-Server", "echo")
+        if 300 <= wanted < 400:
+            self.send_header("Location", "/elsewhere")
+        self.send_header("Link", '</page/2>; rel="next"')
+        self.send_header("Link", '</page/1>; rel="prev"')
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(payload)
+
+
+class _EchoServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int]) -> None:
+        super().__init__(address, _EchoHandler)
+        self.paths: list[str] = []
+
+
+@dataclass
+class _Echo:
+    """The local server: its base URL and every request path it received."""
+
+    url: str
+    paths: list[str]
+
+
+@pytest.fixture
+def echo() -> Iterator[_Echo]:
+    httpd = _EchoServer(("127.0.0.1", 0))
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield _Echo(f"http://127.0.0.1:{httpd.server_address[1]}", httpd.paths)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
+def test_status_headers_body_round_trip(echo: _Echo) -> None:
+    backend = UrllibBackend(timeout=5.0)
+    body = b'{"q": 1}\x00\xff'  # bytes are bytes: text and binary ride the same way
+    response = backend.request(
+        "POST",
+        f"{echo.url}/repos/o/r/pulls?page=2",
+        {"X-Assay-Client": "round-trip", "Authorization": f"Bearer {SECRET}"},
+        body,
+    )
+    assert isinstance(response, Response)
+    assert response.status == 200
+    assert response.header("X-Assay-Server") == "echo"
+    seen = json.loads(response.body)
+    assert seen["method"] == "POST"
+    assert seen["path"] == "/repos/o/r/pulls?page=2"
+    sent = {name.lower(): value for name, value in seen["headers"].items()}
+    assert sent["x-assay-client"] == "round-trip"
+    assert sent["authorization"] == f"Bearer {SECRET}"
+    assert base64.b64decode(seen["body_b64"]) == body
+
+
+def test_non_2xx_is_a_response_not_an_exception(echo: _Echo) -> None:
+    backend = UrllibBackend(timeout=5.0)
+    refused = backend.request("GET", f"{echo.url}/anything", {"X-Assay-Status": "404"}, None)
+    assert refused.status == 404
+    assert json.loads(refused.body)["path"] == "/anything"
+    broken = backend.request("GET", f"{echo.url}/anything", {"X-Assay-Status": "500"}, None)
+    assert broken.status == 500
+
+
+def test_a_redirect_comes_back_and_is_not_followed(echo: _Echo) -> None:
+    backend = UrllibBackend(timeout=5.0)
+    response = backend.request("GET", f"{echo.url}/moved", {"X-Assay-Status": "302"}, None)
+    assert response.status == 302
+    assert response.header("Location") == "/elsewhere"
+    assert echo.paths == ["/moved"]  # the Location was never requested
+
+
+def test_repeated_headers_are_joined(echo: _Echo) -> None:
+    backend = UrllibBackend(timeout=5.0)
+    response = backend.request("GET", f"{echo.url}/page", {}, None)
+    assert response.header("Link") == '</page/2>; rel="next", </page/1>; rel="prev"'
+
+
+def test_an_env_proxy_is_ignored(echo: _Echo, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("no_proxy", raising=False)
+    backend = UrllibBackend(timeout=5.0)
+    response = backend.request("GET", f"{echo.url}/proxied", {}, None)
+    assert response.status == 200
+    assert echo.paths == ["/proxied"]
