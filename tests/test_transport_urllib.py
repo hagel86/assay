@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from assay.transport import Response, UrllibBackend
+from assay.transport import BackendError, Response, UrllibBackend
 
 SECRET = "tok-9f3Qx7LmZ2"
 
@@ -139,3 +139,16 @@ def test_an_env_proxy_is_ignored(echo: _Echo, monkeypatch: pytest.MonkeyPatch) -
     response = backend.request("GET", f"{echo.url}/proxied", {}, None)
     assert response.status == 200
     assert echo.paths == ["/proxied"]
+
+
+def test_a_connect_timeout_raises_backend_error_without_the_secret() -> None:
+    # 10.255.255.1 is private address space nothing answers: the connect cannot
+    # complete, so the call hits its time box. Where the sandbox blocks the route the
+    # connect fails outright — the same transport error either way.
+    backend = UrllibBackend(timeout=0.5)
+    url = f"http://10.255.255.1:81/no-answer?token={SECRET}"
+    with pytest.raises(BackendError) as raised:
+        backend.request("GET", url, {"Authorization": f"Bearer {SECRET}"}, None)
+    message = str(raised.value)
+    assert message == "GET 10.255.255.1:81/no-answer failed: timed out"
+    assert SECRET not in message  # the query and the header both stay out
