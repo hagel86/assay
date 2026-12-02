@@ -1411,6 +1411,29 @@ def test_a_tracker_that_cannot_authenticate_is_that_source_error_exit_2(
     assert HOST_TOKEN not in err and TRACKER_TOKEN not in err
 
 
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_refused_tracker_read_aborts_the_source_with_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any, status: int
+) -> None:
+    """A tracker read the host refuses — a bad credential, a forbidden read, a ticket
+    gone — is the source's error, the transient family: nothing at all is written for
+    the pull (no `no_linked_ticket` decision among it), the watermark stays before it,
+    and the run exits 2."""
+    backend = ScriptedBackend(Response(status, {}, b'{"message": "refused"}'))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 2
+    assert "source a" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_decision("github:acme/payments-core:1") is None
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is None  # retried next run
+
+
 def test_a_closing_reference_in_a_commit_message_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
 ) -> None:
