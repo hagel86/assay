@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from dataclasses import field as dc_field
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, TypeAlias
@@ -119,9 +118,7 @@ class SourceConfig:
     issue_tracker: IssueTrackerConfig
     environment: EnvironmentConfig
     host: str = ""
-    # Stub (E3 in progress): a placeholder that is not yet a value of the source — it
-    # takes part in neither equality nor the config hash, and is not validated yet.
-    api_base_url: str | None = dc_field(default=None, compare=False)
+    api_base_url: str | None = None  # the https API root; the provider's default when None
     data_classification: str = ""
     merge_targets: tuple[str, ...] = ()
     auth: AuthConfig | None = None
@@ -375,6 +372,37 @@ def _catalog(value: Any, path: str, r: _Collector) -> str | None:
     return value
 
 
+def _api_base_url(value: Any, path: str, r: _Collector) -> str | None:
+    """An https API root (E3): a host, and no userinfo, query, fragment or trailing
+    slash — the provider joins endpoint paths onto it, so its shape is pinned here.
+    The refusal is one fixed line: it quotes nothing from the value."""
+    text = _string(value, path, r)
+    if text is None:
+        return None
+    if _api_base_problem(text) is not None:
+        r.add(path, _API_BASE_MESSAGE)
+        return None
+    return text
+
+
+_API_BASE_MESSAGE = (
+    "expected an https:// URL with a host, and no userinfo, query, fragment or trailing slash"
+)
+
+
+def _api_base_problem(text: str) -> str | None:
+    try:
+        parts = urlsplit(text)
+        hostname = parts.hostname
+    except ValueError:  # a bracketed host that never closes, for instance
+        return _API_BASE_MESSAGE
+    if parts.scheme.lower() != "https" or not hostname:
+        return _API_BASE_MESSAGE
+    if "@" in parts.netloc or parts.query or parts.fragment or text.endswith("/"):
+        return _API_BASE_MESSAGE
+    return None
+
+
 def _cron(value: Any, path: str, r: _Collector) -> str | None:
     text = _string(value, path, r)
     if text is not None and len(text.split()) != 5:
@@ -565,7 +593,7 @@ _SOURCE_SPEC = (
     _Field("id", _string, required=True),
     _Field("provider", _one_of(PROVIDERS), required=True),
     _Field("host", _string),
-    _Field("api_base_url", _string),  # stub: accepted, not validated yet
+    _Field("api_base_url", _api_base_url),
     _Field("repo", _string, required=True),
     _Field("visibility", _one_of(VISIBILITIES), required=True),
     _Field("data_classification", _string),
@@ -673,7 +701,7 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
         return ()
     sources: list[SourceConfig] = []
     first_seen: dict[str, str] = {}
-    first_host: dict[tuple[str, str], tuple[str, str]] = {}
+    first_host: dict[tuple[str, str], tuple[str, str, str]] = {}
     for index, item in enumerate(value):
         at = f"{path}[{index}]"
         source = _source(item, at, r)
@@ -686,13 +714,15 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
             )
         else:
             first_seen[source.id] = at
-        # One repository collected from two hosts would give one repository two identities
-        # and two watermarks; the hosts must agree (Gauntlet #29 design call, 2 Dec 2026).
+        # One repository collected from two hosts — or under two API bases — would give
+        # one repository two identities and two watermarks; the hosts must agree
+        # (Gauntlet #29 design call, 2 Dec 2026).
         # The comparison spells host and repository their identity way: no case, no
         # scheme, no port — a difference in spelling is not a difference of identity,
         # in either direction. A source whose repository was rejected has no identity
         # to compare; its own problems are already reported.
         host = source.host or default_host(source.provider)
+        base = source.api_base_url or ""
         if source.repo is None:
             sources.append(source)
             continue
@@ -705,8 +735,21 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
                 f"repository {source.repo!r} is already collected from {where} "
                 f"by source {earlier[1]!r}; one repository must not be collected from two hosts",
             )
+        elif earlier is not None and earlier[2] != base:
+            where = earlier[0] or "its provider's default host"
+            earlier_base = (
+                f"with the API base {earlier[2]!r}"
+                if earlier[2]
+                else "with its provider's default API base"
+            )
+            r.add(
+                _at(at, "repo"),
+                f"repository {source.repo!r} is already collected from {where} "
+                f"{earlier_base} by source {earlier[1]!r}; "
+                "one repository must not be collected from two API bases",
+            )
         elif earlier is None:
-            first_host[repo_key] = (host, source.id)
+            first_host[repo_key] = (host, source.id, base)
         sources.append(source)
     return tuple(sources)
 
