@@ -41,6 +41,16 @@ class InvalidTransition(CatalogError):
     """A status change that the admission lifecycle does not allow."""
 
 
+class DuplicateContent(CatalogError):
+    """Another task already holds this record's content hash."""
+
+    def __init__(self, task_id: str, duplicate_of: str) -> None:
+        super().__init__(
+            f"cannot upsert a record for {task_id}: {duplicate_of} already holds this content"
+        )
+        self.duplicate_of = duplicate_of
+
+
 __all__ = [
     "CatalogBusy",
     "CatalogCorrupt",
@@ -48,5 +58,6 @@ __all__ = [
     "CatalogSchemaGap",
     "CatalogSchemaTooNew",
     "CatalogUnwritable",
+    "DuplicateContent",
     "InvalidTransition",
 ]

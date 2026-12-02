@@ -29,6 +29,7 @@ from assay.catalog.errors import (
     CatalogSchemaGap,
     CatalogSchemaTooNew,
     CatalogUnwritable,
+    DuplicateContent,
     InvalidTransition,
 )
 from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
@@ -238,6 +239,10 @@ class FileCatalog:
             moved = replace(record, collected_at=current.collected_at, updated_at=self.clock())
             self._store(conn, moved)
             return moved
+
+    def upsert_unique_record(self, record: TaskRecord) -> TaskRecord:
+        """Stub: the twin check is not inside the transaction yet."""
+        return self.upsert_record(record)
 
     def get_record(self, task_id: str) -> TaskRecord | None:
         with self._translated():
@@ -462,6 +467,7 @@ __all__ = [
     "CatalogSchemaGap",
     "CatalogSchemaTooNew",
     "CatalogUnwritable",
+    "DuplicateContent",
     "FileCatalog",
     "InvalidTransition",
     "LeaseStatus",
