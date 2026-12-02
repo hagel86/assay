@@ -1418,3 +1418,56 @@ def test_a_record_that_differs_in_another_field_as_well_is_still_stored(tmp_path
         assert stored.flake_runs == 9
         assert stored.updated_at == clock.now
         assert catalog.get_record(PULL_7) == stored
+
+
+# --- the status matrix ----------------------------------------------------------------------
+
+S = AdmissionStatus
+# Written out, not read from the store: every pair a record may move through, nothing implied.
+ALLOWED_MOVES = {
+    (S.CANDIDATE, S.PENDING_REVIEW),
+    (S.CANDIDATE, S.REJECTED),
+    (S.CANDIDATE, S.ADMITTED),
+    (S.PENDING_REVIEW, S.ADMITTED),
+    (S.PENDING_REVIEW, S.REJECTED),
+    (S.ADMITTED, S.RETIRED),
+    (S.ADMITTED, S.ORPHANED),
+    (S.ORPHANED, S.ADMITTED),
+}
+ALL_MOVES = [(start, target) for start in S for target in S if start is not target]
+
+
+def attempt_move(root: Path, start: AdmissionStatus, target: AdmissionStatus, how: str) -> bool:
+    """True when the catalog stores the move, False when it refuses it as a bad transition."""
+    task_id = "github:acme/payments-core:4821"
+    code = "g2_pre_fix_failure" if target is S.REJECTED else None
+    with FileCatalog(root, clock=FakeClock(COLLECTED + HOUR)) as catalog:
+        catalog.upsert_record(make_record(task_id, "payments-core", status=start))
+        try:
+            if how == "set_status":
+                catalog.set_status(task_id, target, rejection_code=code, **WRITER)
+            else:
+                catalog.upsert_record(
+                    make_record(task_id, "payments-core", status=target, rejection_code=code)
+                )
+        except InvalidTransition:
+            stored = catalog.get_record(task_id)
+            assert stored is not None
+            assert stored.admission_status is start
+            return False
+        stored = catalog.get_record(task_id)
+        assert stored is not None
+        assert stored.admission_status is target
+        return True
+
+
+@pytest.mark.parametrize("how", ["set_status", "upsert_record"])
+@pytest.mark.parametrize(("start", "target"), ALL_MOVES, ids=lambda s: s.value)
+def test_a_status_move_is_stored_exactly_when_the_matrix_allows_it(
+    tmp_path: Path, start: AdmissionStatus, target: AdmissionStatus, how: str
+) -> None:
+    assert attempt_move(tmp_path, start, target, how) is ((start, target) in ALLOWED_MOVES)
+
+
+def test_candidate_to_admitted_is_allowed_for_auto_admit(tmp_path: Path) -> None:
+    assert attempt_move(tmp_path, S.CANDIDATE, S.ADMITTED, "set_status") is True
