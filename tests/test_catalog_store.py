@@ -416,9 +416,11 @@ def test_a_catalog_newer_than_the_shipped_schema_is_a_clear_error(tmp_path: Path
     conn.execute("PRAGMA user_version = 99")
     conn.close()
 
-    with pytest.raises(RuntimeError, match="newer") as info:
+    with pytest.raises(Exception) as info:
         FileCatalog(tmp_path)
 
+    assert isinstance(info.value, CatalogError)
+    assert info.value.code == "catalog_schema_too_new"
     assert "99" in str(info.value)
     assert "2" in str(info.value)
     # The file must be left at 99, not rewritten down to what this code ships.
@@ -438,11 +440,30 @@ def test_a_newer_schema_is_rejected_without_waiting_on_a_held_database(
     conn.close()
     other = hold_write_lock(tmp_path)
     try:
-        with pytest.raises(RuntimeError, match="newer"):
+        with pytest.raises(Exception) as info:
             FileCatalog(tmp_path)
+        assert isinstance(info.value, CatalogError)
+        assert info.value.code == "catalog_schema_too_new"
     finally:
         other.rollback()
         other.close()
+
+
+def test_a_gap_in_the_shipped_migrations_is_a_catalog_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A packaging mistake: the shipped list jumps from version 1 to a fake version 3.
+    first = migrations._migrations()[0]
+    monkeypatch.setattr(
+        migrations, "_migrations", lambda: [first, (3, "CREATE TABLE ahead (id INTEGER);")]
+    )
+
+    with pytest.raises(Exception) as info:
+        FileCatalog(tmp_path)
+
+    assert isinstance(info.value, CatalogError)
+    assert "1" in str(info.value)
+    assert "3" in str(info.value)
 
 
 def test_opening_a_current_catalog_does_not_rewrite_user_version(tmp_path: Path) -> None:
