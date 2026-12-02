@@ -19,3 +19,8 @@ def looks_like_credential(text: str) -> bool:
 def shown(value: str) -> str:
     """Quote a value for a message, unless it looks like a credential."""
     return repr(value) if not looks_like_credential(value) else "str"
+
+
+def scrub(text: str, secrets: object) -> str:
+    """Replace each known secret value in ``text`` with ``***``. Stub: returns text unchanged."""
+    return text

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator, Mapping
 from datetime import timedelta
 
 import pytest
 
+from assay.config.redact import scrub
 from assay.config.schema import RateLimitConfig, RetryConfig
 from assay.transport import (
     AuthError,
@@ -616,3 +618,112 @@ def test_no_next_link_is_followed_from_a_url_that_carries_userinfo() -> None:
         next(pages)
 
     assert len(backend.calls) == 1
+
+
+# --- Retry-After, secondary rate limits, secret scrubbing (C4.6) ---
+
+SECONDARY_RATE_LIMIT_BODY = (
+    b'{"message":"You have exceeded a secondary rate limit. Please wait a few minutes'
+    b' before you try again.","documentation_url":'
+    b'"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}'
+)
+
+PERMISSION_403_BODY = b'{"message":"Resource not accessible by integration"}'
+
+
+def test_a_403_with_retry_after_waits_that_long_and_succeeds() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(403, Retry_After="7"), ok())
+    client = make_client(backend, clock)
+
+    response = client.request("GET", URL)
+
+    assert response.status == 200
+    assert clock.sleeps == [7.0]
+    assert len(backend.calls) == 2
+
+
+def test_a_403_with_a_secondary_rate_limit_message_waits_at_least_60s_then_retries() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(Response(403, {}, SECONDARY_RATE_LIMIT_BODY), ok())
+    client = make_client(backend, clock)
+
+    response = client.request("GET", URL)
+
+    assert response.status == 200
+    assert len(backend.calls) == 2
+    assert clock.sleeps != []
+    assert clock.sleeps[0] >= 60
+
+
+def test_a_plain_permission_403_is_not_retried() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(Response(403, {}, PERMISSION_403_BODY), ok())
+    client = make_client(backend, clock)
+
+    with pytest.raises(HttpStatusError) as info:
+        client.request("GET", URL)
+
+    assert not isinstance(info.value, AuthError)
+    assert info.value.status == 403
+    assert len(backend.calls) == 1
+    assert clock.sleeps == []
+
+
+def test_on_a_429_retry_after_beats_the_jittered_backoff() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(429, Retry_After="7"), ok())
+    client = make_client(backend, clock, rng=sequence(0.25))
+
+    response = client.request("GET", URL)
+
+    assert response.status == 200
+    assert clock.sleeps == [7.0]
+    assert len(backend.calls) == 2
+
+
+def test_a_retry_after_over_the_cap_under_no_wait_raises_rate_limit_abandoned() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(429, Retry_After="7"), ok())
+    client = make_client(backend, clock, max_wait=timedelta(0))
+
+    with pytest.raises(RateLimitAbandoned) as info:
+        client.request("GET", URL)
+
+    assert info.value.host == HOST
+    assert info.value.wait == timedelta(seconds=7)
+    assert info.value.max_wait == timedelta(0)
+    assert clock.sleeps == []
+    assert len(backend.calls) == 1
+
+
+def test_scrub_replaces_each_known_secret_value_with_stars() -> None:
+    assert scrub(f"/repos/o/r/contents/{TOKEN}", [TOKEN]) == "/repos/o/r/contents/***"
+    assert scrub("/repos/o/r/pulls", [TOKEN]) == "/repos/o/r/pulls"
+
+
+def test_a_transport_error_scrubs_the_credential_in_the_path_and_drops_userinfo(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    path_url = f"https://{HOST}/repos/o/r/contents/{TOKEN}"
+    userinfo_url = f"https://octocat:{TOKEN}@{HOST}/repos/o/r/pulls"
+    clock = FakeClock()
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(HttpStatusError) as path_info:
+            make_client(ScriptedBackend(status(404)), clock).request("GET", path_url)
+        with pytest.raises(HttpStatusError) as userinfo_info:
+            make_client(ScriptedBackend(status(404)), clock).request("GET", userinfo_url)
+
+    for error in (path_info.value, userinfo_info.value):
+        for text in (str(error), repr(error), repr(error.args)):
+            assert TOKEN not in text
+            assert "octocat" not in text
+            assert f"{TOKEN}@" not in text
+    assert path_info.value.path == "/repos/o/r/contents/***"
+    assert "***" in str(path_info.value)
+    assert userinfo_info.value.host == HOST
+    assert userinfo_info.value.path == "/repos/o/r/pulls"
+    assert caplog.records
+    assert TOKEN not in caplog.text
+    assert "octocat" not in caplog.text
