@@ -1014,6 +1014,37 @@ def test_a_base_commit_git_cannot_check_out_rejects_the_pull_as_git_error(
     assert again.decisions == ()
 
 
+def test_a_merge_commit_git_cannot_compare_rejects_the_pull_as_git_error(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The rebuilt trees would be compared with a merge commit the repository does not
+    # hold: git fails at the comparison, and the pull is decided like any other git
+    # failure, not as one whose trees match.
+    landed = history.land(1)
+    history.source.add_pull(
+        replace(landed.pull, merge_commit_sha="f" * 40),
+        files=landed.files,
+        merge_base=landed.merge_base,
+    )
+    runner = FakeTestRunner([])
+
+    try:
+        result = run_once(history, catalog, runner, tmp_path)
+    except GitError:
+        raise AssertionError(
+            "a tree_mismatch GitError aborted the run instead of deciding the pull"
+        ) from None
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+
+
 def no_text(path: str, status: str = "added", **extra: object) -> PatchFile:
     """A file the host sends without patch text, though it is not binary."""
     return PatchFile(
