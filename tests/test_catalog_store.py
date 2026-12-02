@@ -1195,6 +1195,34 @@ def test_the_canary_id_is_stable_across_reopens(tmp_path: Path) -> None:
         assert catalog.canary_id == first
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DELETE FROM catalog_meta",
+        "UPDATE catalog_meta SET canary_id = ''",
+        "UPDATE catalog_meta SET canary_id = 'not-a-guid'",
+        "UPDATE catalog_meta SET canary_id = '123e4567-e89b-12d3-a456-426614174000'",
+    ],
+)
+def test_a_missing_or_malformed_canary_id_is_a_catalog_error_not_an_empty_string(
+    tmp_path: Path, damage: str
+) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    raw = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None)
+    raw.execute(damage)
+    raw.close()
+
+    with FileCatalog(tmp_path) as catalog:
+        returned: str | None = None
+        try:
+            returned = catalog.canary_id
+        except CatalogError:
+            pass
+
+        assert returned is None, repr(returned)
+
+
 def test_two_catalogs_have_different_canary_ids(tmp_path: Path) -> None:
     with FileCatalog(tmp_path / "one") as one, FileCatalog(tmp_path / "two") as two:
         assert is_guid(one.canary_id), one.canary_id
