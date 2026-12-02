@@ -1347,6 +1347,43 @@ def test_a_tracker_on_an_enterprise_host_talks_to_its_api_v3(
     ]
 
 
+@pytest.mark.parametrize(
+    ("tracker_host", "expected_root"),
+    [
+        ("ghe-b.example", "https://ghe-b.example/api/v3"),
+        (None, "https://ghe-a.example/api/v3"),
+    ],
+    ids=["the tracker's own host", "the source's host"],
+)
+def test_a_tracker_calls_the_api_root_its_own_host_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    tracker_host: str | None,
+    expected_root: str,
+) -> None:
+    """Gauntlet probe B: a source on ghe-a.example with an api base, a tracker whose
+    host is ghe-b.example with its own token — the tracker's requests and its token
+    stay on the host its config names, and the source's api base is never carried
+    across. A tracker on the source's own host keeps the source's api base."""
+    backend = a_linked_tracker(monkeypatch)
+    tracker = {} if tracker_host is None else {"host": tracker_host}
+    entry = tracked_source(auth={"method": "token", "token_env": "ASSAY_TRACKER_TOKEN"}, **tracker)
+    entry["host"] = "ghe-a.example"
+    entry["api_base_url"] = "https://ghe-a.example/api/v3"
+
+    rc = run_a_tracked_pull(tmp_path, monkeypatch, git_repo, entry, backend)
+
+    assert rc == 0
+    issue_url = f"{expected_root}/repos/acme/payments-core/issues/12"
+    assert [call[1] for call in backend.calls][:1] == [issue_url]
+    if tracker_host is not None:  # the source's api base never crosses to the tracker's host
+        assert all("ghe-a.example" not in call[1] for call in backend.calls)
+    sent = [call[2].get("Authorization") for call in backend.calls]
+    assert sent == [f"Bearer {TRACKER_TOKEN}"] * len(sent)
+    assert all(HOST_TOKEN not in call[1] for call in backend.calls)
+
+
 def test_a_tracker_that_cannot_authenticate_is_that_source_error_exit_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
 ) -> None:
