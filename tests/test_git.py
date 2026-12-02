@@ -274,11 +274,14 @@ def test_export_tree_is_the_committed_tree_not_the_working_tree(
     (git_repo.path / "scratch.txt").write_text("untracked\n")
     (git_repo.path / "staged.txt").write_text("staged\n")
     git_repo.git("add", "staged.txt")
+    status = git_repo.git("status", "--porcelain")
+    assert "M  staged.txt" in status
     dest = tmp_path / "snapshot"
 
     git.export_tree(git_repo.path, dest)
 
     assert files_under(dest) == {"a.py": "one\n", "staged.txt": "committed\n"}
+    assert git_repo.git("status", "--porcelain") == status
 
 
 def test_export_tree_creates_missing_parents_and_leaves_the_repository_alone(
@@ -690,6 +693,8 @@ def test_git_output_that_is_not_utf8_is_a_git_error(
     error = raised(lambda: git.tree_mismatch(git_repo.path, "a" * 40), GitError)
 
     assert "UTF-8" in str(error)
+    assert isinstance(error, GitError)
+    assert error.returncode == exit_code
 
 
 def test_apply_check_whose_message_is_not_utf8_is_a_git_error(
@@ -783,3 +788,23 @@ def test_a_full_40_or_64_digit_id_is_passed_to_git(git_repo: GitRepo, sha: str) 
         error = raised(call, GitError)
         assert isinstance(error, GitError)
         assert error.returncode != 0
+
+
+# the exit code a GitError carries
+
+
+def test_a_git_error_carries_the_exit_code_of_the_command_that_failed(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+    cloned = raised(lambda: git.clone(str(tmp_path / "missing"), tmp_path / "c"), GitError)
+    checked = raised(lambda: git.checkout(git_repo.path, FULL_40), GitError)
+    applied = raised(lambda: git.apply(git_repo.path, STALE_PATCH), GitError)
+    compared = raised(lambda: git.tree_mismatch(git_repo.path, FULL_40), GitError)
+
+    codes = [
+        error.returncode
+        for error in (cloned, checked, applied, compared)
+        if isinstance(error, GitError)
+    ]
+    assert codes == [128, 128, 1, 128]
