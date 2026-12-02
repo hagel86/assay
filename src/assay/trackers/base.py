@@ -89,6 +89,16 @@ class IssueTracker(Protocol):
 
     name: ClassVar[str]
 
+    def probe(self) -> None:
+        """The one repo/project probe a run makes, before its first candidate links.
+
+        A read on the tracker's own repo endpoint — for GitHub, ``GET /repos/{owner}/
+        {repo}`` on the tracker's api root, with the tracker's credential. A read the
+        host refuses — a bad credential (401), a forbidden one (403), a repo that is
+        gone (404) — raises: the source aborts with nothing written, the way a refused
+        ticket read does, before any candidate is linked."""
+        ...
+
     def link_keys(self, candidate: Candidate) -> tuple[str, ...]:
         """The ticket keys the candidate links to, best first; no network.
 

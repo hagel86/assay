@@ -46,6 +46,10 @@ class GitHubIssues:
     def _root(self) -> str:
         return api_root(self._host, self._api_base)
 
+    def probe(self) -> None:
+        """Stub of the red commit: the repo probe request is the green commit's work."""
+        return None
+
     def link_keys(self, candidate: Candidate) -> tuple[str, ...]:
         return link_keys(
             candidate, project_keys=self._project_keys, link_patterns=self._link_patterns

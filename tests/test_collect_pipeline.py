@@ -37,7 +37,7 @@ from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.testing.fake_tracker import FakeTracker
 from assay.trackers.base import IssueTracker, Ticket, TicketComment
-from assay.transport.http import TransportError
+from assay.transport.http import HttpStatusError, TransportError
 
 IMAGE = "sha256:" + "5c9d" * 16
 T0 = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
@@ -1999,6 +1999,79 @@ def test_a_tracker_error_is_the_run_s_error_and_writes_nothing_for_the_pull(
     assert catalog.get_record("github:acme/payments-core:1") is None
     assert catalog.get_decision("github:acme/payments-core:1") is None
     assert catalog.get_watermark("payments-core") is None  # retried next run
+
+
+def test_the_probe_runs_once_per_source_not_once_per_candidate(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    history.land(2)
+    fake = FakeTracker(  # both pulls link the same live ticket
+        keys_by_number={1: ("12",), 2: ("12",)},
+        tickets={"12": a_ticket()},
+        link_sources=("closing_reference",),
+    )
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner([*good(1), *good(2)]),
+        tmp_path,
+        effective=tracked(),
+        tracker=fake,
+    )
+
+    assert fake.probes == 1  # one repo probe per run, before the first candidate
+    assert result.records == ("github:acme/payments-core:1", "github:acme/payments-core:2")
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_refused_probe_aborts_the_source_with_no_decision(
+    status: int, history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    """A probe the tracker repo refuses — unauthorized, forbidden, or a repo that is
+    gone — is the tracker-read abort: the exception rides out of ``collect_source``
+    with no decision, no record and no watermark move, retried next run."""
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        probe_error=HttpStatusError("GET", "api.github.com", "/repos/acme/payments-core", status),
+        link_sources=("closing_reference",),
+    )
+
+    with pytest.raises(TransportError):
+        run_once(
+            history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake
+        )
+
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None  # retried next run
+
+
+def test_a_403_on_the_issue_still_aborts_the_source_with_no_decision(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    """A forbidden ticket read stays the source's error after a good probe — only a
+    404 resolves to no ticket. Nothing is written for the pull."""
+    history.land(1)
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        errors={
+            1: HttpStatusError("GET", "api.github.com", "/repos/acme/payments-core/issues/12", 403)
+        },
+        link_sources=("closing_reference",),
+    )
+
+    with pytest.raises(TransportError):
+        run_once(
+            history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake
+        )
+
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None  # retried next run
 
 
 def test_tracker_none_still_records_the_pull_statement_with_no_tracker(

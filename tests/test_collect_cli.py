@@ -1212,7 +1212,8 @@ def test_a_source_without_auth_hands_no_token_name_to_the_pipeline(
 
 TRACKER_TOKEN = "tracker-token-value-never-printed"
 HOST_TOKEN = "host-token-value-never-printed"
-ISSUE_URL = "https://api.github.com/repos/acme/payments-core/issues/12"
+REPO_URL = "https://api.github.com/repos/acme/payments-core"
+ISSUE_URL = f"{REPO_URL}/issues/12"
 
 
 def tracked_source(**tracker: Any) -> dict[str, Any]:
@@ -1432,6 +1433,59 @@ def test_a_refused_tracker_read_aborts_the_source_with_no_decision(
         assert catalog.get_decision("github:acme/payments-core:1") is None
         assert catalog.get_record("github:acme/payments-core:1") is None
         assert catalog.get_watermark("a") is None  # retried next run
+
+
+def test_a_refused_tracker_probe_aborts_the_source_with_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """The run's one probe — a GET on the tracker's repo endpoint, before the first
+    candidate links — is the tracker read whose 404 aborts the source: the refused URL
+    is the repo endpoint, nothing is written, and the run exits 2 like any refused
+    tracker read."""
+    backend = ScriptedBackend(Response(404, {}, b'{"message": "Not Found"}'))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 2
+    assert backend.calls[0][1] == REPO_URL  # the probe, not an issue read
+    assert "source a" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_decision("github:acme/payments-core:1") is None
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is None  # retried next run
+
+
+def test_an_issue_404_after_a_good_probe_skips_as_no_linked_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """Past a good repo probe, a 404 on the pull's own issue is a ticket that is gone,
+    not the source's error: the pull skips as `no_linked_ticket`, the run continues,
+    and the watermark moves past it — no more stall on a deleted issue."""
+    backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
+        Response(404, {}, b'{"message": "Not Found"}'),  # the issue read
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 0
+    assert [call[1] for call in backend.calls][:2] == [REPO_URL, ISSUE_URL]
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        decision = catalog.get_decision("github:acme/payments-core:1")
+        assert decision is not None
+        assert (decision.outcome, decision.code, decision.stage) == (
+            "skipped",
+            "no_linked_ticket",
+            "gate",
+        )
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is not None  # the run continued past the pull
 
 
 def test_a_closing_reference_in_a_commit_message_links(
