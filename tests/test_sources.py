@@ -186,13 +186,31 @@ def test_commit_rejects_a_naive_datetime(field: str) -> None:
 
 @pytest.mark.parametrize("kind", ["merge", "squash", "rebase", "unknown"])
 def test_merge_base_accepts_each_kind(kind: str) -> None:
-    assert make_merge_base(kind=kind).kind == kind
+    base_commit = None if kind == "unknown" else BASE_SHA
+    assert make_merge_base(kind=kind, base_commit=base_commit).kind == kind
 
 
 @pytest.mark.parametrize("kind", ["merged", "MERGE", "cherry_pick", ""])
 def test_merge_base_rejects_a_kind_outside_the_four(kind: str) -> None:
     with pytest.raises(ValueError, match=r"^MergeBase\.kind "):
         make_merge_base(kind=kind)
+
+
+def test_an_unknown_merge_has_no_base_commit_but_keeps_the_reported_sha() -> None:
+    merge_base = make_merge_base(kind="unknown", base_commit=None, landed=())
+    assert merge_base.base_commit is None
+    assert merge_base.base_sha_reported == BASE_SHA
+
+
+@pytest.mark.parametrize("kind", ["merge", "squash", "rebase"])
+def test_a_known_merge_kind_needs_a_base_commit(kind: str) -> None:
+    with pytest.raises(ValueError, match=r"^MergeBase\.base_commit "):
+        make_merge_base(kind=kind, base_commit=None)
+
+
+def test_an_unknown_merge_kind_rejects_a_base_commit() -> None:
+    with pytest.raises(ValueError, match=r"^MergeBase\.base_commit "):
+        make_merge_base(kind="unknown", base_commit=BASE_SHA)
 
 
 # --- SourceProvider ---
