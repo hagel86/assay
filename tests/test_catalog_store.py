@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import sqlite3
 import subprocess
 import sys
@@ -24,7 +25,13 @@ import assay
 from assay.catalog import migrations, records
 from assay.catalog import store as store_module
 from assay.catalog.blobs import BlobCorrupt
-from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
+from assay.catalog.records import (
+    DECISION_STAGES,
+    AdmissionStatus,
+    Decision,
+    TaskRecord,
+    Watermark,
+)
 from assay.catalog.store import (
     CatalogBusy,
     CatalogCorrupt,
@@ -1104,3 +1111,41 @@ def test_a_naive_decision_time_is_refused_and_stores_nothing(tmp_path: Path) -> 
 
 def test_a_decision_is_public_API_of_the_records_module() -> None:
     assert "Decision" in records.__all__
+
+
+# --- decision stages (C5) ---
+
+STAGES = ("gate", "merge_base", "split", "validate", "dedup")
+
+
+def test_the_decision_stages_are_the_five_settled_names() -> None:
+    assert DECISION_STAGES == STAGES
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_each_settled_decision_stage_is_accepted_and_round_trips(
+    tmp_path: Path, stage: str
+) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        stored = decide(catalog, stage=stage)
+
+        assert stored.stage == stage
+        assert catalog.get_decision(PULL_7) == stored
+
+
+@pytest.mark.parametrize(
+    "stage", ["Gate", "merge-base", "pre_gate", "skip", "split ", "validation", "stage"]
+)
+def test_any_other_decision_stage_is_refused_and_stores_nothing(tmp_path: Path, stage: str) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        with pytest.raises(ValueError, match="stage"):
+            decide(catalog, stage=stage)
+
+        assert catalog.get_decision(PULL_7) is None
+
+
+def test_collector_documents_the_decision_stage_names() -> None:
+    text = (Path(__file__).parent.parent / "docs" / "COLLECTOR.md").read_text()
+    (line,) = [line for line in text.splitlines() if line.startswith("**Decision stages.**")]
+
+    assert re.findall(r"`([a-z_]+)`", line) == list(STAGES)

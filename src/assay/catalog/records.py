@@ -228,6 +228,10 @@ __all__ = [
 ]
 
 
+# Where in the pipeline a decision was made. Later stages add their name here.
+DECISION_STAGES = ("gate", "merge_base", "split", "validate", "dedup")
+
+
 @dataclass(frozen=True)
 class Decision:
     """Why a pull produced no task record (COLLECTOR section 8).
