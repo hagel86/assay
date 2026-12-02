@@ -14,7 +14,11 @@ _INVALID = "invalid duration (expected a whole number of s, m, h, d or w, such a
 def parse_duration(text: str) -> timedelta:
     """Parse ``15m``-style text into a timedelta; raise ValueError for anything else."""
     match = _DURATION.fullmatch(text)
-    seconds = 0 if match is None else _seconds(match)
+    seconds = 0
+    try:
+        seconds = 0 if match is None else _seconds(match)
+    except ValueError:
+        pass  # a digit run longer than CPython's int limit is just another bad duration
     if seconds > 0:
         try:
             return timedelta(seconds=seconds)
