@@ -32,7 +32,7 @@ def findings(text: str, *, context_has_tests: bool = False) -> tuple[DockerfileF
 def recipe(tmp_path: Path) -> Path:
     """A lint-clean recipe under ``tmp_path``, with its build context beside it."""
     path = tmp_path / "env" / "a.Dockerfile"
-    path.parent.mkdir(parents=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"FROM python@{PIN}\nRUN pip install requests==2.31.0\n", encoding="utf-8")
     return path
 
@@ -276,7 +276,7 @@ def test_a_failed_build_raises_env_install_with_the_tail_of_the_log(tmp_path: Pa
 
 
 def test_a_very_long_tail_is_bounded_in_characters_too(tmp_path: Path) -> None:
-    lines = [f"{number * 1111:04d}" + "x" * 996 for number in range(1, 11)]  # 10 KiB total
+    lines = [f"head-{number}-" + "x" * 993 for number in range(1, 11)]  # 10 KiB of log
     fake = FakeDocker(build_results=[(1, "\n".join(lines), "")])
 
     error = raised(
@@ -285,7 +285,7 @@ def test_a_very_long_tail_is_bounded_in_characters_too(tmp_path: Path) -> None:
     )
 
     message = str(error)
-    assert lines[0][:4] not in message, len(message)  # the head of the tail was cut away
+    assert "head-1-" not in message, len(message)  # the head of the tail was cut away
     assert lines[-1][-50:] in message
 
 
