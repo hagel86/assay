@@ -951,3 +951,33 @@ def test_a_secondary_limit_429_without_retry_after_waits_60s_not_the_short_backo
     make_client(backend, clock, rng=sequence(0.5)).request("GET", URL)
 
     assert clock.sleeps == [60.0]
+
+
+# --- Gauntlet round 3 (C4.6): a huge X-RateLimit-Reset ---
+
+HUGE = "9" * 400
+
+
+def test_a_403_with_an_empty_quota_and_a_huge_reset_is_abandoned_not_an_overflow() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(403, X_RateLimit_Remaining="0", X_RateLimit_Reset=HUGE), ok())
+
+    with pytest.raises(RateLimitAbandoned) as info:
+        make_client(backend, clock).request("GET", URL)
+
+    assert clock.sleeps == []
+    assert len(backend.calls) == 1
+    assert "reset" in str(info.value)
+
+
+def test_a_huge_reset_on_a_success_is_no_crash_and_the_next_request_is_abandoned() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(ok(X_RateLimit_Remaining="0", X_RateLimit_Reset=HUGE), ok())
+    client = make_client(backend, clock)
+
+    assert client.request("GET", URL).status == 200
+    with pytest.raises(RateLimitAbandoned):
+        client.request("GET", URL)
+
+    assert clock.sleeps == []
+    assert len(backend.calls) == 1
