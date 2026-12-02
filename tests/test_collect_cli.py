@@ -737,7 +737,11 @@ def test_a_tracker_without_a_linker_refuses_the_run_before_any_source_runs(
     [("not-a-timestamp", "unparseable"), ("2026-12-01T12:00:00", "offset-naive")],
 )
 def test_an_unreadable_lease_expiry_is_exit_4_not_a_crash(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], expires_at: str, why: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    expires_at: str,
+    why: str,
 ) -> None:
     # A lease row whose expiry the catalog cannot read — garbage, or a timestamp with
     # no offset — makes the catalog unusable: exit 4, a message, no traceback.

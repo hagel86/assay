@@ -12,6 +12,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -34,6 +35,7 @@ from assay.sources.base import SourceProvider
 from assay.transport.http import RateLimitAbandoned, TransportError
 
 LEASE_POLL_SECONDS = 1.0  # how often a waiting run asks the catalog for the lease
+LEASE_WAIT_MARGIN = timedelta(minutes=1)  # how long past one lease TTL the wait gives up
 
 
 @dataclass(frozen=True)
@@ -63,8 +65,9 @@ def run_collect(
     prepared = [_prepare(config, source, environment, no_wait=no_wait) for source in selected]
     with FileCatalog(_catalog_root(config)) as catalog:
         holder = f"assay-{uuid.uuid4().hex}"
-        if prepared and not no_wait:
-            _wait_for_the_lease(catalog, holder)
+        if prepared and not no_wait and not _wait_for_the_lease(catalog, holder):
+            print("the catalog's lease is held by another run")
+            return 0
         try:
             workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
             try:
@@ -190,17 +193,23 @@ def _catalog_root(config: CollectorConfig) -> Path:
     return Path(urlsplit(config.catalog).path)
 
 
-def _wait_for_the_lease(catalog: FileCatalog, holder: str) -> None:
+def _wait_for_the_lease(catalog: FileCatalog, holder: str) -> bool:
     """Hold the lease before the run starts, polling while another run holds it.
 
     A lease this poll takes is kept: ``collect_source`` renews it as the same holder and
-    releases it when its run ends. The wait is unbounded, one poll at a time — overlapping
-    cron or CI triggers are harmless (COLLECTOR 10). A source that lost the lease to
-    another run while the run was busy waits again here, the same path.
+    releases it when its run ends. The wait is one poll a second, capped at about one
+    lease TTL plus a margin: a lease held past that — a clock-skewed writer's far-future
+    expiry — is reported rather than polled forever, and the next run retries. A source
+    that lost the lease to another run while the run was busy waits again here, the same
+    path. Returns whether the lease is ours.
     """
+    give_up_at = time.monotonic() + (LEASE_TTL + LEASE_WAIT_MARGIN).total_seconds()
     poll = registry.sleep()
     while catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
+        if time.monotonic() >= give_up_at:
+            return False
         poll(LEASE_POLL_SECONDS)
+    return True
 
 
 def _run_sources(
@@ -218,7 +227,8 @@ def _run_sources(
     still run; a rate-limit wait over the maximum interrupts the run at once (exit 3).
     Every source takes its lease through the same wait: ``collect_source`` releases the
     lease when a source ends, so a lease another run took meanwhile is polled out and the
-    source then runs — only ``--no-wait`` reports a held lease and ends the run with 0.
+    source then runs — a lease held past a whole TTL is reported the same way as
+    ``--no-wait`` reports one: held, and the run ends with 0.
     """
     failed = False
     for entry in prepared:
@@ -246,7 +256,9 @@ def _run_sources(
                 if no_wait:
                     print(f"{entry.source.id}: the catalog's lease is held by another run")
                     return 0
-                _wait_for_the_lease(catalog, holder)
+                if not _wait_for_the_lease(catalog, holder):
+                    print(f"{entry.source.id}: the catalog's lease is held by another run")
+                    return 0
                 continue
             if result.stopped == "lease_lost":
                 print(

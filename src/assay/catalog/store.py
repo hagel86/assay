@@ -461,13 +461,25 @@ class FileCatalog:
         now = self.clock()
         with self._transaction() as conn:
             row = conn.execute("SELECT holder, expires_at FROM lease WHERE id = 1").fetchone()
-            if row is not None and row[0] != holder and datetime.fromisoformat(row[1]) > now:
+            if row is not None and row[0] != holder and self._lease_expiry(row[1]) > now:
                 return False
             conn.execute(
                 "INSERT OR REPLACE INTO lease (id, holder, expires_at) VALUES (1, ?, ?)",
                 (holder, (now + ttl).isoformat()),
             )
             return True
+
+    @staticmethod
+    def _lease_expiry(stored: str) -> datetime:
+        """The expiry a lease row holds; an unreadable or offset-naive one means the
+        catalog is not usable — an exception the run reports, never a crash."""
+        try:
+            expiry = datetime.fromisoformat(stored)
+        except ValueError as exc:
+            raise CatalogCorrupt(f"the lease row's expiry is not a timestamp: {stored!r}") from exc
+        if expiry.tzinfo is None:
+            raise CatalogCorrupt(f"the lease row's expiry carries no offset: {stored!r}")
+        return expiry
 
     def release_lease(self, holder: str) -> None:
         with self._transaction() as conn:
