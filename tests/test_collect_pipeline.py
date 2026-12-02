@@ -661,3 +661,47 @@ def test_a_pull_whose_merge_kind_is_unknown_is_skipped_at_the_merge_base_stage(
         "merge_base",
     )
     assert result.decisions == (("github:acme/payments-core:1", "merge_kind_unknown"),)
+
+
+# --- the split stage: reproduction and patch text ----------------------------------------------
+
+
+def test_a_pull_whose_patches_do_not_rebuild_the_merge_tree_is_rejected_at_the_split_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A new executable script: the text diff cannot carry the mode, so the rebuilt tree differs.
+    history.land(
+        1,
+        {"tests/test_n1.py": "def test_it(): ...\n", "src/run.sh": "#!/bin/sh\necho hi\n"},
+        executable=("src/run.sh",),
+    )
+    runner = FakeTestRunner([])
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "tree_mismatch",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "tree_mismatch"),)
+    assert runner.calls == []
+    assert catalog.get_record("github:acme/payments-core:1") is None
+
+
+def test_a_tree_mismatch_enters_the_skip_set(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(
+        1,
+        {"tests/test_n1.py": "def test_it(): ...\n", "src/run.sh": "#!/bin/sh\necho hi\n"},
+        executable=("src/run.sh",),
+    )
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+    mark = len(history.calls("get_diff"))
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, holder="run-2")
+
+    assert history.calls("get_diff")[mark:] == []
+    assert result.known == (1,)
