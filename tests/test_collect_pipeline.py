@@ -406,3 +406,107 @@ def test_a_pull_merged_after_the_first_run_is_the_only_one_the_second_run_proces
     assert result.records == ("github:acme/payments-core:4",)
     assert len(runner.calls) == 7
     assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[4].pull.merged_at, 4)
+
+
+# --- the bound and the watermark ---------------------------------------------------------------
+
+
+def test_max_pulls_per_run_stops_the_watermark_at_the_last_pull_it_took(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2, 3):
+        history.land(number)
+    effective = make_effective(max_pulls_per_run=2)
+
+    first = run_once(
+        history, catalog, FakeTestRunner([*good(1), *good(2)]), tmp_path, effective=effective
+    )
+
+    assert first.stopped == "max_pulls"
+    assert first.records == ("github:acme/payments-core:1", "github:acme/payments-core:2")
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[2].pull.merged_at, 2)
+    assert catalog.get_record("github:acme/payments-core:3") is None
+
+    second = run_once(
+        history, catalog, FakeTestRunner(good(3)), tmp_path, effective=effective, holder="run-2"
+    )
+
+    assert second.stopped == "done"
+    assert second.records == ("github:acme/payments-core:3",)
+    assert second.known == (1, 2)
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[3].pull.merged_at, 3)
+
+
+def test_the_bound_counts_pulls_the_run_decides_not_pulls_the_catalog_already_holds(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2, 3, 4):
+        history.land(number)
+    effective = make_effective(max_pulls_per_run=2)
+    run_once(history, catalog, FakeTestRunner([*good(1), *good(2)]), tmp_path, effective=effective)
+
+    second = run_once(
+        history,
+        catalog,
+        FakeTestRunner([*good(3), *good(4)]),
+        tmp_path,
+        effective=effective,
+        holder="run-2",
+    )
+
+    assert second.records == ("github:acme/payments-core:3", "github:acme/payments-core:4")
+    assert second.known == (1, 2)
+    assert second.stopped == "done"
+
+
+def test_a_crash_in_the_runner_leaves_no_row_for_the_pull_and_the_next_run_redoes_it(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2):
+        history.land(number)
+    crash = [*good(1), (0, ""), RuntimeError("the machine went away")]
+
+    with pytest.raises(RuntimeError, match="went away"):
+        run_once(history, catalog, FakeTestRunner(crash), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:2") is None
+    assert catalog.get_decision("github:acme/payments-core:2") is None
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+
+    again = run_once(history, catalog, FakeTestRunner(good(2)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:2",)
+    assert again.known == (1,)
+
+
+def test_the_watermark_never_moves_back(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    for number in (1, 2, 3):
+        history.land(number, {"src/only.py": f"X = {number}\n"})
+    ahead = Watermark(history.landed[3].pull.merged_at + HOUR, 99)
+    catalog.set_watermark(
+        SOURCE_ID, ahead, collector_version="0.0.1", config_hash=config_hash(make_effective())
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert [code for _, code in result.decisions] == ["no_test_change"] * 3
+    assert catalog.get_watermark(SOURCE_ID) == ahead
+    assert result.watermark == ahead
+
+
+def test_a_watermark_with_the_same_time_but_a_lower_number_is_not_written_back(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    when = T0 + HOUR
+    history.land(1, {"src/a.py": "A = 1\n"}, merged_at=when)
+    history.land(2, {"src/b.py": "B = 1\n"}, merged_at=when)
+    ahead = Watermark(when, 2)
+    catalog.set_watermark(
+        SOURCE_ID, ahead, collector_version="0.0.1", config_hash=config_hash(make_effective())
+    )
+
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert catalog.get_watermark(SOURCE_ID) == ahead
