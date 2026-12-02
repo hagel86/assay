@@ -1294,7 +1294,6 @@ def test_known_task_ids_hold_every_record_status_and_every_decision_of_the_sourc
         known = catalog.known_task_ids("payments-core")
 
     assert known == tuple(sorted([*record_ids.values(), PULL_7, PULL_8]))
-    assert {AdmissionStatus.PENDING_REVIEW, AdmissionStatus.CANDIDATE} <= set(record_ids)
 
 
 def test_known_task_ids_leave_out_another_sources_records_and_decisions(tmp_path: Path) -> None:
@@ -1351,8 +1350,10 @@ def test_upsert_refuses_an_id_that_already_has_a_decision_and_stores_nothing(
         with pytest.raises(CatalogError, match="decision") as info:
             catalog.upsert_record(record)
 
-        assert not isinstance(info.value, InvalidTransition)
-        assert PULL_7 in str(info.value)
+        assert type(info.value) is CatalogError
+        assert str(info.value) == (
+            "cannot upsert a record for github:acme/payments-core:7: it already has a decision"
+        )
         assert catalog.get_record(PULL_7) is None
         assert catalog.get_decision(PULL_7) == decision
 

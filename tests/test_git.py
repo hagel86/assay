@@ -376,6 +376,10 @@ def test_clone_treats_a_url_that_starts_with_a_dash_as_a_repository(
         "ssh://git@example.com/r.git?access_token=token",
         "git@example.com:o/r?access_token=token",
         "https://example.com?access_token=token",
+        "/srv/repos/r?x.git",
+        "relative/r.git?",
+        "file:///srv/repos/r.git?x=1",
+        "git@example.com:o/r.git?x",
         "TOK@example.com:o/x://y",
         "https://git@example.com/r.git",
         "http://git@example.com/r.git",
@@ -692,6 +696,8 @@ def test_apply_check_that_runs_too_long_is_a_git_error_not_a_false(
     error = raised(lambda: git.apply_check(git_repo.path, GOOD_PATCH), GitError)
 
     assert "timed out" in str(error)
+    assert isinstance(error, GitError)
+    assert error.returncode == 124
 
 
 def process_is_gone(pid: int, wait: float = 3.0) -> bool:
