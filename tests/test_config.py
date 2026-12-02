@@ -1132,6 +1132,99 @@ def test_one_repository_under_two_providers_loads(tmp_path: Path) -> None:
     assert [source.id for source in config.sources] == ["docs-site", "other"]
 
 
+# --- api_base_url (E3): the API root a github source talks to ---------------------
+
+
+_BAD_API_BASES = [
+    "http://ghe.example.com/api/v3",
+    "ghe.example.com/api/v3",
+    "https://token@ghe.example.com/api/v3",
+    "https://ghe.example.com/api/v3?x=1",
+    "https://ghe.example.com/api/v3#fragment",
+    "https://ghe.example.com/api/v3/",
+    "https:///api/v3",
+]
+
+
+@pytest.mark.parametrize("value", _BAD_API_BASES)
+def test_an_api_base_url_that_is_not_a_bare_https_root_is_refused(
+    tmp_path: Path, value: str
+) -> None:
+    # The message is one fixed line: it quotes nothing from the value.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": value,
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL with a host, and no userinfo,"
+        " query, fragment or trailing slash"
+    ]
+
+
+def test_two_sources_on_one_repository_with_different_api_bases_are_refused(
+    tmp_path: Path,
+) -> None:
+    # The first source omits the API base, the second names one: two API roots for one
+    # repository would give it two identities and two watermarks, like two hosts.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/docs-site",
+        "api_base_url": "https://ghe.example.com/api/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems == [
+        "sources[1].repo: repository 'platform/docs-site' is already collected from"
+        " github.com with its provider's default API base by source 'docs-site';"
+        " one repository must not be collected from two API bases"
+    ]
+
+
+def test_two_sources_on_one_repository_with_the_api_bases_the_other_way_round_are_refused(
+    tmp_path: Path,
+) -> None:
+    data = all_public_document()
+    data["sources"][0] = public_entry() | {"api_base_url": "https://ghe.example.com/api/v3"}
+    data["sources"][1] = public_entry() | {"id": "ghe", "repo": "platform/docs-site"}
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems == [
+        "sources[1].repo: repository 'platform/docs-site' is already collected from"
+        " github.com with the API base 'https://ghe.example.com/api/v3' by source"
+        " 'docs-site'; one repository must not be collected from two API bases"
+    ]
+
+
+def test_the_api_base_url_is_a_value_of_the_source_in_the_config_hash(tmp_path: Path) -> None:
+    entry = {"id": "ghe", "repo": "platform/ghe"}
+    base = all_public_document()
+    base["sources"][1] = public_entry() | entry
+    named = all_public_document()
+    named["sources"][1] = (
+        public_entry() | entry | {"api_base_url": "https://ghe.example.com/api/v3"}
+    )
+    assert base["sources"][1] != named["sources"][1]
+
+    hash_of_base = config_hash(load(tmp_path, base))
+    (tmp_path / "second").mkdir()
+    hash_of_named = config_hash(load(tmp_path / "second", named))
+
+    assert hash_of_base != hash_of_named
+
+
 def test_two_non_github_sources_with_omitted_hosts_load(tmp_path: Path) -> None:
     # Two git_http sources with no host at all: both resolve to the same empty
     # default, and their repositories differ, so nothing collides.
