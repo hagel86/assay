@@ -1138,6 +1138,31 @@ def test_a_rename_only_on_the_custom_test_side_is_no_patch_text(
     assert result.decisions == (("github:acme/payments-core:1", "no_patch_text"),)
 
 
+def test_a_default_test_file_the_custom_test_paths_demote_to_gold_is_no_patch_text(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The gold side of the rejection is the source's gold side: a textless rename that
+    # only the default matcher would call a test file is not a binary_gold_patch.
+    effective = make_effective(test_paths=("tests/**",))
+    seeded(
+        history,
+        [
+            text("tests/test_a.py"),
+            no_text("pkg/test_x.py", "renamed", previous_filename="pkg/old.py"),
+        ],
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "no_patch_text",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "no_patch_text"),)
+
+
 @pytest.mark.parametrize(
     ("files", "code"),
     [
