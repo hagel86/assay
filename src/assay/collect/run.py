@@ -79,14 +79,21 @@ def run_collect(
 
 
 def _selected(config: CollectorConfig, source_ids: Sequence[str]) -> tuple[SourceConfig, ...]:
-    """The sources a run processes: every one, or the named ids in the order given."""
+    """The sources a run processes: every one, or the named ids in the order first
+    given — an id named twice runs once, at its first position."""
     if not source_ids:
         return config.sources
     known = {source.id: source for source in config.sources}
     missing = [source_id for source_id in source_ids if source_id not in known]
     if missing:
         raise ConfigError([f"sources: no source with id {missing[0]!r}"])
-    return tuple(known[source_id] for source_id in source_ids)
+    seen: set[str] = set()
+    chosen: list[SourceConfig] = []
+    for source_id in source_ids:
+        if source_id not in seen:
+            seen.add(source_id)
+            chosen.append(known[source_id])
+    return tuple(chosen)
 
 
 def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
