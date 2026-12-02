@@ -30,11 +30,15 @@ from assay.config.schema import SourceConfig
 
 __all__ = ["DockerfileFinding", "Recipe", "lint_dockerfile", "linted_dockerfile"]
 
-# Rules as the findings name them: the tests rule, the whole-context variant of it, and
-# (from later greens) the base-image and pip rules.
+# Rules as the findings name them: the tests rule, the whole-context variant of it, the
+# base-image rule, and (from a later green) the pip rule.
 COPY_TESTS = "copy_tests"
 COPY_CONTEXT = "copy_context"
+UNPINNED_BASE = "unpinned_base"
 
+# A digest-pinned image reference: ``name@sha256:<64 hex digits>`` or the bare digest —
+# the same shape ``assay.docker`` pins ``environment.image`` by.
+_PINNED = re.compile(r"(?:.+@)?(sha256:[0-9a-f]{64})")
 _WORD = re.compile(r"(\S+)\s*(.*)$")
 
 
@@ -135,11 +139,18 @@ def lint_dockerfile(text: str, *, context_has_tests: bool = False) -> tuple[Dock
 
     Instruction words are matched case-insensitively (Docker accepts ``copy tests``);
     paths and requirement spellings are matched as written, case-sensitively. An
-    ``ONBUILD`` instruction is linted as the instruction it carries.
+    ``ONBUILD`` instruction is linted as the instruction it carries. A ``FROM`` may
+    name an earlier stage instead of an image; any other reference must be pinned by
+    digest.
     """
     findings: list[DockerfileFinding] = []
+    stages: set[str] = set()
     for instruction in _instructions(text):
-        findings.extend(_instruction_findings(instruction, context_has_tests))
+        if instruction.word == "from":
+            findings.extend(_from_findings(instruction, stages))
+            stages.update(_stage_names(instruction.args))
+        else:
+            findings.extend(_instruction_findings(instruction, context_has_tests))
     return tuple(findings)
 
 
@@ -159,6 +170,40 @@ def _instruction_findings(
     if word in ("copy", "add"):
         return _copy_findings(instruction, context_has_tests)
     return []
+
+
+def _stage_names(args: str) -> list[str]:
+    """The stage names a ``FROM`` declares: the token after ``AS`` (either case)."""
+    tokens = [token for token in args.split() if not token.startswith("--")]
+    names = []
+    for index, token in enumerate(tokens):
+        if token.lower() == "as" and index + 1 < len(tokens):
+            names.append(tokens[index + 1])
+    return names
+
+
+def _from_findings(instruction: _Instruction, stages: set[str]) -> list[DockerfileFinding]:
+    """The base rule over one ``FROM``: its image reference — the first non-flag token
+    that is not an ``AS`` name — must be ``scratch``, an already-declared stage name, or
+    pinned by digest. Anything else (a bare name, a tag, a short or uppercase digest, an
+    ARG-substituted reference) cannot be reproduced, so it is refused."""
+    tokens = [token for token in instruction.args.split() if not token.startswith("--")]
+    image = tokens[0] if tokens else None
+    if image is None or image == "scratch" or image in stages or _PINNED.fullmatch(image):
+        return []
+    return [
+        DockerfileFinding(
+            UNPINNED_BASE,
+            instruction.line_at(_args_offset(instruction.args, image)),
+            f"base image '{image}' is not pinned by digest (name@sha256:<64 hex digits>)",
+        )
+    ]
+
+
+def _args_offset(args: str, token: str) -> int:
+    """Where ``token`` sits inside ``args``, for the line a finding names."""
+    offset = args.find(token)
+    return offset if offset >= 0 else 0
 
 
 def _copy_findings(instruction: _Instruction, context_has_tests: bool) -> list[DockerfileFinding]:
