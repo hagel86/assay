@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from assay.collect.diffsplit import Rejected, Split, split_diff
@@ -112,9 +116,9 @@ def test_a_renamed_file_is_classified_by_its_new_path() -> None:
     assert result.gold_patch == modified_block("src/a.py")
 
 
-def test_a_renamed_file_without_its_old_name_is_refused() -> None:
+def test_a_renamed_file_without_its_old_name_cannot_be_built() -> None:
     with pytest.raises(ValueError, match="previous_filename"):
-        split_diff([make_file("src/new.py", "renamed"), make_file("tests/test_a.py")])
+        make_file("src/new.py", "renamed")
 
 
 def test_a_diff_the_host_returned_without_a_final_newline_gets_one() -> None:
@@ -173,3 +177,120 @@ def test_a_text_file_with_no_diff_text_is_treated_as_binary(diff: str | None) ->
     assert rejection(make_file("src/a.py"), make_file("tests/test_a.py", diff=diff)) == (
         "binary_test_patch"
     )
+
+
+def test_a_binary_file_among_text_files_on_the_test_side_rejects_the_pull() -> None:
+    code = rejection(make_file("src/a.py"), make_file("tests/test_a.py"), binary("tests/data.png"))
+
+    assert code == "binary_test_patch"
+
+
+def test_a_binary_file_among_text_files_on_the_gold_side_rejects_the_pull() -> None:
+    code = rejection(make_file("src/a.py"), binary("src/logo.png"), make_file("tests/test_a.py"))
+
+    assert code == "binary_gold_patch"
+
+
+QUOTED = [
+    ("a\tb.py", '"%s\\tb.py"'),
+    ("a\nb.py", '"%s\\nb.py"'),
+    ('a"b.py', '"%s\\"b.py"'),
+    ("a\\b.py", '"%s\\\\b.py"'),
+    ("a\x01b.py", '"%s\\001b.py"'),
+]
+
+
+@pytest.mark.parametrize(("name", "template"), QUOTED)
+def test_a_path_git_would_quote_is_c_quoted_in_every_header_line(name: str, template: str) -> None:
+    path = f"src/{name}"
+    quoted = lambda prefix: template.replace("%s", f"{prefix}src/a", 1)  # noqa: E731
+
+    result = split(make_file(path), make_file("tests/test_a.py"))
+
+    assert result.gold_patch == (
+        f"diff --git {quoted('a/')} {quoted('b/')}\n--- {quoted('a/')}\n+++ {quoted('b/')}\n{HUNK}"
+    )
+
+
+def test_a_quoted_added_removed_and_renamed_path_is_quoted_where_it_appears() -> None:
+    result = split(
+        make_file("src/a\tb.py", "added"),
+        make_file("src/c\td.py", "removed"),
+        make_file("src/e\tf.py", "renamed", previous_filename="src/plain.py"),
+        make_file("src/plain2.py", "renamed", previous_filename="src/g\th.py"),
+        make_file("tests/test_a.py"),
+    )
+
+    assert result.gold_patch == (
+        'diff --git "a/src/a\\tb.py" "b/src/a\\tb.py"\nnew file mode 100644\n'
+        f'--- /dev/null\n+++ "b/src/a\\tb.py"\n{HUNK}'
+        'diff --git "a/src/c\\td.py" "b/src/c\\td.py"\ndeleted file mode 100644\n'
+        f'--- "a/src/c\\td.py"\n+++ /dev/null\n{HUNK}'
+        'diff --git a/src/plain.py "b/src/e\\tf.py"\nrename from src/plain.py\n'
+        f'rename to "src/e\\tf.py"\n--- a/src/plain.py\n+++ "b/src/e\\tf.py"\n{HUNK}'
+        'diff --git "a/src/g\\th.py" b/src/plain2.py\nrename from "src/g\\th.py"\n'
+        f'rename to src/plain2.py\n--- "a/src/g\\th.py"\n+++ b/src/plain2.py\n{HUNK}'
+    )
+
+
+def test_spaces_and_non_ascii_letters_are_not_quoted() -> None:
+    result = split(make_file("src/my file.py"), make_file("tests/caf\u00e9 test.py"))
+
+    assert result.gold_patch == modified_block("src/my file.py")
+    assert result.test_patch == modified_block("tests/caf\u00e9 test.py")
+
+
+GIT_ENV = {
+    **os.environ,
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+}
+
+
+def run_git(repo: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        input=stdin,
+        env=GIT_ENV,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["a\tb.py", "a\nb.py", 'a"b.py', "a\\b.py", "a b.py", "caf\u00e9.py"]
+)
+def test_git_applies_the_patch_for_a_path_with_a_special_character(
+    tmp_path: Path, name: str
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_git(repo, "init", "-q")
+    for path in (f"src/{name}", f"src/gone-{name}", f"src/old-{name}", "tests/test_a.py"):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("a\n")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "base")
+    split_result = split(
+        make_file(f"src/{name}"),
+        make_file(f"src/new-{name}", "added", diff="@@ -0,0 +1 @@\n+hi\n"),
+        make_file(f"src/gone-{name}", "removed", diff="@@ -1 +0,0 @@\n-a\n"),
+        make_file(f"src/moved-{name}", "renamed", previous_filename=f"src/old-{name}"),
+        make_file("tests/test_a.py"),
+    )
+
+    checked = run_git(repo, "apply", "--check", "-", stdin=split_result.gold_patch)
+    assert checked.returncode == 0, checked.stderr
+    applied = run_git(repo, "apply", "-", stdin=split_result.gold_patch)
+    assert applied.returncode == 0, applied.stderr
+
+    assert (repo / f"src/{name}").read_text() == "b\n"
+    assert (repo / f"src/new-{name}").read_text() == "hi\n"
+    assert not (repo / f"src/gone-{name}").exists()
+    assert not (repo / f"src/old-{name}").exists()
+    assert (repo / f"src/moved-{name}").read_text() == "b\n"

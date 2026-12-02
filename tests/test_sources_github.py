@@ -207,6 +207,24 @@ def test_get_diff_rejects_a_file_status_it_cannot_read() -> None:
     )
 
 
+@pytest.mark.parametrize("missing", ["absent", "null", "empty"])
+def test_get_diff_rejects_a_renamed_file_without_its_old_name(missing: str) -> None:
+    def drop_previous(payload: Any) -> None:
+        assert payload[3]["status"] == "renamed"
+        if missing == "absent":
+            del payload[3]["previous_filename"]
+        else:
+            payload[3]["previous_filename"] = None if missing == "null" else ""
+
+    source, _ = source_for({FILES_7: rewritten("files_pull_7.json", drop_previous)})
+    with pytest.raises(GitHubDataError) as info:
+        source.get_diff(7)
+    assert str(info.value) == (
+        "/repos/acme/payments-core/pulls/7/files: "
+        "renamed file 'src/assay/refunds/backoff.py' has no previous_filename"
+    )
+
+
 def test_get_pull_reads_the_pull_object() -> None:
     raw = json.loads((FIXTURES / "pull_7.json").read_bytes())
     source, backend = source_for({PULL_7: page("pull_7.json")})

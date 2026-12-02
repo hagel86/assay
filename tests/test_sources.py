@@ -170,6 +170,12 @@ def test_patch_file_keeps_the_name_a_file_had_before_a_rename() -> None:
     assert patch.previous_filename == "src/refunds.py"
 
 
+@pytest.mark.parametrize("previous", [None, ""])
+def test_patch_file_rejects_a_renamed_file_without_its_old_name(previous: str | None) -> None:
+    with pytest.raises(ValueError, match=r"^PatchFile\.previous_filename "):
+        make_patch_file(status="renamed", previous_filename=previous)
+
+
 def test_patch_file_rejects_a_diff_on_a_binary_file() -> None:
     with pytest.raises(ValueError, match=r"^PatchFile\.diff "):
         make_patch_file(is_binary=True)
