@@ -703,6 +703,26 @@ def test_a_lease_taken_between_two_sources_is_waited_out(
     other.close()
 
 
+def test_no_wait_reports_a_later_source_held_after_an_earlier_one_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under `--no-wait` a source whose lease was taken is reported; earlier sources ran."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+    monkeypatch.setattr(collect_run, "FileCatalog", _StealsOnRelease)
+    sleeps: list[float] = []
+    monkeypatch.setattr(registry, "_SLEEP", sleeps.append)
+
+    rc = main(["collect", "--config", str(config), "--no-wait"])
+
+    assert rc == 0
+    assert sleeps == []
+    assert "b: the catalog's lease is held by another run" in capsys.readouterr().out
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") == Watermark(T0, 1)
+        assert catalog.get_watermark("b") is None
+
+
 def test_a_failing_source_is_named_on_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
