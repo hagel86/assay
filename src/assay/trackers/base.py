@@ -83,7 +83,8 @@ class IssueTracker(Protocol):
 
     ``link_keys`` is pure and never touches the host — the metadata gate asks it before
     any diff is fetched. ``resolve`` fetches the ticket and its comments and may raise
-    the transport errors; only a *missing* ticket comes back as ``None``.
+    the transport errors; only a pull-request object in the issue endpoint's answer
+    comes back as ``None``.
     """
 
     name: ClassVar[str]
@@ -98,8 +99,10 @@ class IssueTracker(Protocol):
     def resolve(self, candidate: Candidate) -> Resolved | None:
         """The linked ticket with its hints, or ``None`` when no ticket resolves.
 
-        ``None`` covers a ticket that is gone (HTTP 404) and a link that resolved to a
-        pull request object rather than an issue. Every other failure raises."""
+        ``None`` covers a link that resolved to a pull request object rather than an
+        issue. A read the host refuses — a bad credential (401), a forbidden one (403),
+        a ticket that is gone (404) — raises: the source aborts with nothing written,
+        the way a transient failure does, instead of deciding the pull."""
         ...
 
 

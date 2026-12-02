@@ -231,10 +231,11 @@ def _take_pull(
         decide("skipped", code, "gate")
         return None, decisions
     # The gate found keys; the tracker now resolves the one key it serves: the ticket
-    # and the comments that precede the pull's first commit. A ticket that is gone
-    # (404) resolves to None — no statement can be built from it, so the pull skips
-    # unless the config allows the pull's own text to stand in. Any other tracker
-    # failure propagates: the run's error, not a decision, retried next run.
+    # and the comments that precede the pull's first commit. A key that resolves to a
+    # pull request object rather than an issue resolves to None — no statement can be
+    # built from it, so the pull skips unless the config allows the pull's own text to
+    # stand in. A tracker read the host refuses — 401, 403, a ticket that is gone
+    # (404) — propagates: the source's error, not a decision, retried next run.
     resolved: Resolved | None = None
     if tracker is not None and candidate is not None:
         resolved = tracker.resolve(candidate)

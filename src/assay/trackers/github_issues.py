@@ -16,7 +16,7 @@ from urllib.parse import quote, urlsplit
 from assay.sources.github import ACCEPT, _json, _need, _stamp, api_root
 from assay.trackers.base import Candidate, Resolved, Ticket, TicketComment
 from assay.trackers.linking import hints_before, link, link_keys
-from assay.transport.http import HttpClient, HttpStatusError
+from assay.transport.http import HttpClient
 
 
 class GitHubIssues:
@@ -55,16 +55,17 @@ class GitHubIssues:
         """The ticket of the candidate's best key, with its comments before the pull's
         first commit as hints.
 
-        A pull that links no key never reaches the host. A key the host does not know
-        (HTTP 404) and an issue endpoint that answers with a pull request object are
-        both *no ticket* — ``None``, not an error. Everything else the host refuses is
-        the transport's own error, carrying no token."""
+        A pull that links no key never reaches the host. An issue endpoint that answers
+        with a pull request object is *no ticket* — ``None``, not an error. A read the
+        host refuses — a bad credential (401), a forbidden one (403), a ticket that is
+        gone (404) — is the transport's own error, carrying no token: the source aborts
+        with nothing written instead of deciding the pull."""
         found = link(candidate, project_keys=self._project_keys, link_patterns=self._link_patterns)
         if not found.keys:
             return None
         key = found.keys[0]  # G17: one ticket per record; the first key is the ticket
         issue = self._issue(key)
-        if issue is None:
+        if issue is None:  # the issues endpoint answers for a pull request object too
             return None
         path = f"{self._root()}/repos/{self._repo}/issues/{quote(key, safe='')}"
         return Resolved(
@@ -80,15 +81,11 @@ class GitHubIssues:
         )
 
     def _issue(self, key: str) -> dict[str, Any] | None:
-        """The issue that key names, or None when there is no issue to read."""
+        """The issue that key names, or None when the endpoint answers with a pull
+        request object; a read the host refuses raises the transport error."""
         url = f"{self._root()}/repos/{self._repo}/issues/{quote(key, safe='')}"
         path = urlsplit(url).path
-        try:
-            response = self._client.request("GET", url, headers=ACCEPT)
-        except HttpStatusError as error:
-            if error.status == 404:
-                return None
-            raise
+        response = self._client.request("GET", url, headers=ACCEPT)
         obj = _json(response, path, dict)
         if "pull_request" in obj:  # the issues endpoint also answers for pulls: not a ticket
             return None

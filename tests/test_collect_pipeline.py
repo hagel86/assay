@@ -1912,11 +1912,13 @@ def test_an_ambiguous_link_is_a_gate_skip_that_never_fetches_the_diff(
     assert history.calls("get_diff") == []
 
 
-def test_a_linked_key_whose_ticket_is_gone_skips_as_no_linked_ticket(
+def test_a_key_that_resolves_to_no_ticket_skips_as_no_linked_ticket(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
-    # The key linked at the gate, but the issue endpoint answers 404: with the pull's
-    # own text disallowed, there is no statement to build and the pull is skipped.
+    # The key linked at the gate, but the tracker's resolve answers None — the issue
+    # endpoint answered with a pull-request object: with the pull's own text
+    # disallowed, there is no statement to build and the pull is skipped. A read the
+    # host refuses (404 among it) is not this path: that aborts with no decision.
     history.land(1)
 
     result = run_once(
@@ -1958,11 +1960,11 @@ def test_allow_pull_statement_lets_a_pull_without_any_ticket_through(
     assert record.tracker.ticket_id is None
 
 
-def test_allow_pull_statement_also_covers_a_ticket_that_vanished(
+def test_allow_pull_statement_also_covers_a_key_that_resolves_to_no_ticket(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
     history.land(1)
-    fake = FakeTracker(keys_by_number={1: ("99",)})  # links a key whose ticket is gone
+    fake = FakeTracker(keys_by_number={1: ("99",)})  # the key resolves to no ticket
 
     run_once(
         history,

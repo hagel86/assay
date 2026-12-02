@@ -24,7 +24,7 @@ from assay.trackers.linking import (
     link_keys,
 )
 from assay.transport import HttpClient, RateLimiters, Response
-from assay.transport.http import AuthError, RetriesExhausted
+from assay.transport.http import AuthError, HttpStatusError, RetriesExhausted
 
 REPO = "acme/payments-core"
 
@@ -347,10 +347,15 @@ def test_hints_are_the_comments_written_before_the_first_commit() -> None:
     assert [comment.id for comment in resolved.hints] == [str(100 + 1)]
 
 
-def test_a_404_is_no_ticket_and_no_error() -> None:
+def test_a_404_is_the_sources_error_not_a_missing_ticket() -> None:
+    # A ticket that is gone is a refused read, the transient family: the source aborts
+    # with nothing written instead of a permanent `no_linked_ticket` decision.
     backend = ScriptedBackend(Response(404, {}, b"{}"))
 
-    assert tracker(backend).resolve(candidate()) is None
+    with pytest.raises(HttpStatusError) as raised:
+        tracker(backend).resolve(candidate())
+
+    assert "404" in str(raised.value)
 
 
 def test_an_issue_endpoint_answering_a_pull_request_is_no_ticket() -> None:
