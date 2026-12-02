@@ -17,7 +17,7 @@ from conftest import GitRepo
 import assay
 from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
-from assay.collect.pipeline import LEASE_TTL, CollectResult, collect_source
+from assay.collect.pipeline import LEASE_TTL, CollectResult, collect_source, split_rejection_code
 from assay.config.errors import ConfigError
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.config.schema import (
@@ -1279,7 +1279,9 @@ def test_a_default_test_file_the_custom_test_paths_demote_to_gold_is_no_patch_te
 @pytest.mark.parametrize(
     ("files", "code"),
     [
-        ([text("src/a.py")], "empty_test_patch"),
+        # empty_test_patch is not here: a pull split would call test-side-empty is the
+        # same pull the diff gate rejects first as no_test_change (one matcher, both
+        # stages), so no pull reaches the split stage carrying that code.
         ([text("tests/test_a.py")], "empty_gold_patch"),
         (
             [text("tests/test_a.py"), text("src/a.py"), no_text("src/m.py", "changed")],
@@ -1294,9 +1296,20 @@ def test_the_other_split_codes_pass_through_unchanged(
 
     run_once(history, catalog, FakeTestRunner([]), tmp_path)
 
-    # empty_test_patch never gets here (the diff gate rejects it first as no_test_change).
-    expected = "no_test_change" if code == "empty_test_patch" else code
-    assert decision_of(catalog, 1).code == expected
+    assert decision_of(catalog, 1).code == code
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["empty_test_patch", "empty_gold_patch", "mode_change", "a_code_a_future_split_may_add"],
+)
+def test_split_codes_the_stage_does_not_reinterpret_pass_through(code: str) -> None:
+    # Only the two binary codes are re-read against the source's test_paths; every
+    # other code — empty_test_patch included, though no live pull carries it — passes
+    # through unchanged.
+    files = [text("tests/test_a.py"), text("src/a.py")]
+
+    assert split_rejection_code(files, code, ("tests/**",)) == code
 
 
 def test_a_patch_that_does_not_apply_is_rejected_at_the_split_stage(
