@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import NoReturn, cast
+from typing import cast
 from urllib.error import HTTPError, URLError
 from urllib.request import OpenerDirector
 
