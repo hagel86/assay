@@ -728,6 +728,21 @@ def test_a_validation_longer_than_the_ttl_keeps_the_lease_by_renewing_before_eve
         assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
 
 
+def test_a_runner_call_that_lasts_the_test_timeout_leaves_the_lease_held(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    timeout = make_effective().source.environment.test_timeout
+    with second_catalog(tmp_path, clock) as other:
+
+        def tick(call: int) -> None:
+            if call == 1:
+                clock.now += timeout
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE
+
+        run_once(history, catalog, SnapshotRunner(good(1), before_call=tick), tmp_path)
+
+
 def test_a_validation_that_loses_the_lease_stops_the_run_and_writes_nothing_for_the_pull(
     history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
 ) -> None:
