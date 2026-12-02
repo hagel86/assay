@@ -705,3 +705,142 @@ def test_a_tree_mismatch_enters_the_skip_set(
 
     assert history.calls("get_diff")[mark:] == []
     assert result.known == (1,)
+
+
+def no_text(path: str, status: str = "added", **extra: object) -> PatchFile:
+    """A file the host sends without patch text, though it is not binary."""
+    return PatchFile(
+        path=path,
+        status=status,  # type: ignore[arg-type]
+        before_blob="2" * 40,
+        after_blob="2" * 40 if status == "renamed" else "3" * 40,
+        is_binary=False,
+        diff=None,
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+def text(path: str) -> PatchFile:
+    return PatchFile(path, "added", "0" * 40, "1" * 40, False, "@@ -0,0 +1 @@\n+x\n")
+
+
+def binary(path: str) -> PatchFile:
+    return PatchFile(path, "added", "0" * 40, "1" * 40, True, None)
+
+
+def seeded(history: History, files: list[PatchFile]) -> None:
+    landed = history.land(1, {"src/anchor.py": "A = 1\n"})
+    history.source.add_pull(landed.pull, files=files, merge_base=landed.merge_base)
+
+
+@pytest.mark.parametrize(
+    ("files", "code"),
+    [
+        (
+            [
+                text("tests/test_a.py"),
+                text("src/a.py"),
+                no_text("src/b.py", "renamed", previous_filename="src/old.py"),
+            ],
+            "no_patch_text",
+        ),
+        ([text("tests/test_a.py"), text("src/a.py"), no_text("src/__init__.py")], "no_patch_text"),
+        (
+            [text("tests/test_a.py"), no_text("tests/__init__.py"), text("src/a.py")],
+            "no_patch_text",
+        ),
+        (
+            [
+                text("tests/test_a.py"),
+                no_text("tests/test_b.py", "renamed", previous_filename="tests/old.py"),
+                text("src/a.py"),
+            ],
+            "no_patch_text",
+        ),
+        ([text("tests/test_a.py"), text("src/a.py"), binary("src/logo.png")], "binary_gold_patch"),
+        (
+            [text("tests/test_a.py"), text("src/a.py"), binary("tests/data.bin")],
+            "binary_test_patch",
+        ),
+        (
+            [
+                text("tests/test_a.py"),
+                text("src/a.py"),
+                binary("src/logo.png"),
+                no_text("src/__init__.py"),
+            ],
+            "binary_gold_patch",
+        ),
+        (
+            [text("tests/test_a.py"), text("src/a.py"), no_text("src/gone.py", "removed")],
+            "binary_gold_patch",
+        ),
+        (
+            [text("tests/test_a.py"), text("src/a.py"), no_text("src/big.py", "modified")],
+            "binary_gold_patch",
+        ),
+    ],
+    ids=[
+        "pure rename (gold)",
+        "empty added file (gold)",
+        "empty added file (test)",
+        "pure rename (test)",
+        "real binary (gold)",
+        "real binary (test)",
+        "binary beside an empty file",
+        "empty removed file",
+        "modified file without text",
+    ],
+)
+def test_files_without_patch_text_are_told_apart_from_binary_files(
+    history: History, catalog: FileCatalog, tmp_path: Path, files: list[PatchFile], code: str
+) -> None:
+    seeded(history, files)
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == ("rejected", code, "split")
+    assert result.decisions == (("github:acme/payments-core:1", code),)
+
+
+@pytest.mark.parametrize(
+    ("files", "code"),
+    [
+        ([text("src/a.py")], "empty_test_patch"),
+        ([text("tests/test_a.py")], "empty_gold_patch"),
+        (
+            [text("tests/test_a.py"), text("src/a.py"), no_text("src/m.py", "changed")],
+            "mode_change",
+        ),
+    ],
+)
+def test_the_other_split_codes_pass_through_unchanged(
+    history: History, catalog: FileCatalog, tmp_path: Path, files: list[PatchFile], code: str
+) -> None:
+    seeded(history, files)
+
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    # empty_test_patch never gets here (the diff gate rejects it first as no_test_change).
+    expected = "no_test_change" if code == "empty_test_patch" else code
+    assert decision_of(catalog, 1).code == expected
+
+
+def test_a_patch_that_does_not_apply_is_rejected_at_the_split_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    landed = history.land(1)
+    stale = [
+        replace(landed.files[0], diff="@@ -1 +1 @@\n-never there\n+x\n", status="modified"),
+        landed.files[1],
+    ]
+    history.source.add_pull(landed.pull, files=stale, merge_base=landed.merge_base)
+    runner = FakeTestRunner([])
+
+    run_once(history, catalog, runner, tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.stage) == ("rejected", "split")
+    assert decision.code == "binary_test_patch"
+    assert runner.calls == []
