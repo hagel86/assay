@@ -62,7 +62,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 from assay.collect.validation import RunnerInstallError, RunnerTimeout
 
@@ -186,6 +186,8 @@ class DockerTestRunner:
     """The :class:`~assay.collect.validation.TestRunner` for a prebuilt image: one
     ``docker run`` per call, no network, the tree mounted at ``/work``, the time box
     enforced by killing the container."""
+
+    __test__: ClassVar[bool] = False  # the protocol's marker: never a pytest collection target
 
     def __init__(self, *, process: ProcessRunner = subprocess_runner) -> None:
         self._process = process
