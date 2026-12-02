@@ -13,10 +13,12 @@ past the bound the run stops with ``max_pulls``, a renewal it cannot take stops 
 metadata gate, the diff gate, the merge base, the split, the rebuilt trees (cloned
 lazily, once per run, into ``workdir/cache``) and the A/B/C validation — each stage
 writing a skipped or rejected decision — and a pull that passes them all is assembled
-into a task record. The watermark moves forward after every settled pull, never
-backwards. A normal end is ``done``. A runner crash other than a timeout or an install
-failure propagates: the pull keeps no row, the watermark stays before it, the lease is
-released and the candidate's directory is removed.
+into a task record. A git failure at the checkout or in the reproduction check rejects
+the pull as ``git_error``; a clone failure is the source's, not the pull's, and aborts
+the run. The watermark moves forward after every settled pull, never backwards. A normal
+end is ``done``. A runner crash other than a timeout or an install failure propagates:
+the pull keeps no row, the watermark stays before it, the lease is released and the
+candidate's directory is removed.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from assay.collect.validation import Rejected as ValidationRejected
 from assay.collect.validation import TestRunner, Trees, validate
 from assay.collect.window import window_since
 from assay.config.loader import EffectiveSourceConfig, config_hash
+from assay.git import GitError
 from assay.sources.base import PatchFile, PullRequest, SourceProvider
 
 LEASE_TTL = timedelta(minutes=10)
@@ -160,7 +163,11 @@ def _take_pull(
             git.clone(provider.clone_url(), cache)
         repo = candidate / "repo"
         git.clone(str(cache), repo)
-        git.checkout(repo, base_commit)
+        try:
+            git.checkout(repo, base_commit)
+        except GitError:
+            decide("rejected", "git_error", "split")
+            return None, decisions
         base = candidate / "base"
         git.export_tree(repo, base)
         trees = Trees(base, candidate / "with_tests", candidate / "with_fix")
@@ -176,8 +183,12 @@ def _take_pull(
             shutil.copytree(repo, tree, ignore=shutil.ignore_patterns(".git"))
         merge_commit = pull.merge_commit_sha
         assert merge_commit is not None  # a merged pull carries the commit its trees rebuild
-        if git.tree_mismatch(repo, merge_commit):
-            decide("rejected", "tree_mismatch", "split")
+        try:
+            mismatch = git.tree_mismatch(repo, merge_commit)
+        except GitError:
+            mismatch = "the trees could not be compared"  # the same git_error as a mismatch
+        if mismatch:
+            decide("rejected", "git_error", "split")
             return None, decisions
         validation = validate(
             runner,

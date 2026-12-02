@@ -880,7 +880,9 @@ def test_a_base_commit_git_cannot_check_out_rejects_the_pull_as_git_error(
     try:
         result = run_once(history, catalog, runner, tmp_path)
     except GitError:
-        raise AssertionError("a checkout GitError aborted the run instead of deciding the pull")
+        raise AssertionError(
+            "a checkout GitError aborted the run instead of deciding the pull"
+        ) from None
 
     decision = decision_of(catalog, 1)
     assert (decision.outcome, decision.code, decision.stage) == (
