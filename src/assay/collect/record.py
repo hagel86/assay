@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Final, Literal, cast
 
 import assay
-from assay.catalog.errors import CatalogError
+from assay.catalog.errors import CatalogError, DuplicateContent
 from assay.catalog.records import (
     AdmissionStatus,
     Decision,
@@ -318,7 +318,22 @@ def assemble(
     )
     existing = catalog.get_record(task_id)
     try:
-        stored = catalog.upsert_record(record)
+        stored = catalog.upsert_unique_record(record)
+    except DuplicateContent as duplicate:
+        # The twin check inside the upsert saw what the fast path missed; the record
+        # was not stored, so the blobs written this call must not linger either.
+        for ref in _blob_refs(record):
+            catalog.drop_blob(ref)
+        return catalog.record_decision(
+            task_id,
+            source_id=source.id,
+            outcome="duplicate",
+            code="duplicate",
+            stage="dedup",
+            duplicate_of=duplicate.duplicate_of,
+            collector_version=collector_version,
+            config_hash=stamp,
+        )
     except CatalogError:
         # The record was not stored, so the blobs written this call must not linger;
         # drop_blob keeps any another record still references.

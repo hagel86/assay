@@ -208,41 +208,67 @@ class FileCatalog:
             self._blobs.delete(ref)
 
     def upsert_record(self, record: TaskRecord) -> TaskRecord:
+        """Store ``record``, or return the stored one; takes any content hash."""
         with self._transaction() as conn:
-            if (
-                conn.execute(
-                    "SELECT 1 FROM decisions WHERE task_id = ?", (record.task_id,)
-                ).fetchone()
-                is not None
-            ):
-                raise CatalogError(
-                    f"cannot upsert a record for {record.task_id}: it already has a decision"
-                )
-            current = self._load(conn, record.task_id)
-            if current is None:
-                self._store(conn, record)
-                return record
-            if current.source.source_id != record.source.source_id:
-                # A task id belongs to the source that first stored it; another
-                # source may not take it over, whatever the record otherwise says.
-                raise CatalogError(
-                    f"cannot upsert a record for {record.task_id}:"
-                    f" its source is {current.source.source_id},"
-                    f" not {record.source.source_id}"
-                )
-            if _same_apart_from_timestamps(current, record):
-                return current
-            self._check_transition(
-                record.task_id, current.admission_status, record.admission_status
-            )
-            # The first collection time is the record's: an update moves only updated_at.
-            moved = replace(record, collected_at=current.collected_at, updated_at=self.clock())
-            self._store(conn, moved)
-            return moved
+            return self._upsert(conn, record)
 
     def upsert_unique_record(self, record: TaskRecord) -> TaskRecord:
-        """Stub: the twin check is not inside the transaction yet."""
-        return self.upsert_record(record)
+        """Like :meth:`upsert_record`, but refuses content another task already holds.
+
+        The twin lookup and the store run in one transaction, so a record that would
+        duplicate an existing one is never written, not even by a writer that lands
+        between the caller's own lookup and this call. Re-upserting the holder itself
+        is not a duplicate.
+        """
+        with self._transaction() as conn:
+            return self._upsert(conn, record, unique=True)
+
+    def _upsert(
+        self, conn: sqlite3.Connection, record: TaskRecord, *, unique: bool = False
+    ) -> TaskRecord:
+        if (
+            conn.execute("SELECT 1 FROM decisions WHERE task_id = ?", (record.task_id,)).fetchone()
+            is not None
+        ):
+            raise CatalogError(
+                f"cannot upsert a record for {record.task_id}: it already has a decision"
+            )
+        current = self._load(conn, record.task_id)
+        if current is None:
+            if unique:
+                self._raise_if_twin(conn, record)
+            self._store(conn, record)
+            return record
+        if current.source.source_id != record.source.source_id:
+            # A task id belongs to the source that first stored it; another
+            # source may not take it over, whatever the record otherwise says.
+            raise CatalogError(
+                f"cannot upsert a record for {record.task_id}:"
+                f" its source is {current.source.source_id},"
+                f" not {record.source.source_id}"
+            )
+        if _same_apart_from_timestamps(current, record):
+            return current
+        self._check_transition(record.task_id, current.admission_status, record.admission_status)
+        # The first collection time is the record's: an update moves only updated_at.
+        moved = replace(record, collected_at=current.collected_at, updated_at=self.clock())
+        self._store(conn, moved)
+        return moved
+
+    @staticmethod
+    def _raise_if_twin(conn: sqlite3.Connection, record: TaskRecord) -> None:
+        """Refuse content another task already holds, naming the oldest holder.
+
+        The holder is the oldest by ``(collected_at, task_id)``, as
+        :meth:`find_by_content_hash` picks.
+        """
+        rows = conn.execute(
+            "SELECT collected_at, task_id FROM records WHERE content_hash = ? AND task_id != ?",
+            (record.content_hash, record.task_id),
+        ).fetchall()
+        if rows:
+            oldest = min(rows, key=lambda row: (datetime.fromisoformat(row[0]), row[1]))
+            raise DuplicateContent(record.task_id, str(oldest[1]))
 
     def get_record(self, task_id: str) -> TaskRecord | None:
         with self._translated():
