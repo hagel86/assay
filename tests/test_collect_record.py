@@ -1074,3 +1074,30 @@ def test_reassembling_a_rejected_record_with_an_edited_body_leaves_no_orphan_blo
         after = blob_count(tmp_path)
 
     assert after == before
+
+
+def test_a_duplicate_decision_leaves_no_new_blob(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=Clock()) as catalog:
+        assembled(run_assemble(catalog, pull=make_pull(4821)))
+        before = blob_count(tmp_path)
+
+        outcome = run_assemble(catalog, pull=make_pull(4822, title="Other", body="Other"))
+
+        after = blob_count(tmp_path)
+
+    assert isinstance(outcome, Decision)
+    assert outcome.code == "duplicate"
+    assert after == before
+
+
+def test_an_unchanged_re_assembly_leaves_no_new_blob(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=Clock()) as catalog:
+        first = assembled(run_assemble(catalog))
+        before = blob_count(tmp_path)
+
+        again = assembled(run_assemble(catalog))
+
+        after = blob_count(tmp_path)
+
+    assert again == first
+    assert after == before
