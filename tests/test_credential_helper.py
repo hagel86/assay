@@ -8,6 +8,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 TOKEN = "tok-E3pR1vate9f3Qx7LmZ2"  # made up: no real credential has this shape
 VAR = "ASSAY_E3_HOST_TOKEN"
 USERNAME_VAR = "ASSAY_E3_USERNAME"
@@ -174,6 +176,26 @@ def test_an_empty_variable_is_a_missing_one() -> None:
     assert done.returncode != 0
     assert done.stdout == ""
     assert VAR in done.stderr
+
+
+# store and erase
+
+
+@pytest.mark.parametrize("verb", ["store", "erase"])
+def test_store_and_erase_accept_the_request_and_do_nothing(verb: str) -> None:
+    done = run(VAR, "--host", "github.com", verb, stdin=request(), env={VAR: TOKEN})
+
+    assert done.returncode == 0
+    assert done.stdout == ""
+    assert done.stderr == ""
+
+
+@pytest.mark.parametrize("verb", ["store", "erase"])
+def test_store_and_erase_run_even_when_the_variable_is_missing(verb: str) -> None:
+    done = run(VAR, "--host", "github.com", verb, stdin=request())
+
+    assert done.returncode == 0
+    assert done.stdout == ""
 
 
 # usage
