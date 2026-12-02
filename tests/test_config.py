@@ -858,9 +858,10 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # compact separators, ASCII escapes) and every field that takes part. A hash recorded in a
 # catalog stops matching if any of these moves, so changing one of them is a deliberate act:
 # update these values in the same commit and say why.
-GOLDEN_DOCUMENT_HASH = "sha256:4101f605132c8a6481e93ee8771496ab07777ae97743d291b3d5ab1d580406e7"
-GOLDEN_NON_ASCII_HASH = "sha256:101cbed3f239c3e0c54f6457769763ad006a6777b57a5cfa30a5f86b27b3638b"
-GOLDEN_DOCS_SITE_HASH = "sha256:17fda4ef30bc8d1e29cc2f3eec36586d88fc705a8230d4a079782fde9cc5f6c1"
+# Moved for E1: issue_tracker gained allow_pull_statement (default false), which takes part.
+GOLDEN_DOCUMENT_HASH = "sha256:5418905d19fc58290baec1745dbdb390b29e6a6842bb4df14c556a67e60ca196"
+GOLDEN_NON_ASCII_HASH = "sha256:a1ab8a76a94d9ea0b505aeecbc287329b937ba782888db91f3d82d81414d53ac"
+GOLDEN_DOCS_SITE_HASH = "sha256:5ba7a74f8bdc7a8c7a39f50a64063873776244b82d70d5a0d025b1e3c6d10a04"
 
 
 def test_config_hash_of_the_reference_document_is_a_known_value() -> None:

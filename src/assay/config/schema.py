@@ -77,6 +77,7 @@ class IssueTrackerConfig:
     project_keys: tuple[str, ...] = ()
     link_patterns: tuple[str, ...] = ()
     include_hints: bool = True
+    allow_pull_statement: bool = False  # the pull's own text may stand in when no ticket links
 
 
 @dataclass(frozen=True)
@@ -571,6 +572,7 @@ _TRACKER_SPEC = (
     _Field("project_keys", _string_list, ()),
     _Field("link_patterns", _regex_list, ()),
     _Field("include_hints", _boolean, True),
+    _Field("allow_pull_statement", _boolean, False),
 )
 _PATHS_SPEC = (
     _Field("include", _string_list, ()),

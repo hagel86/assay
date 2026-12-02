@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
-from assay.collect.gate import TicketLinker, require_linker
+from assay.collect.gate import require_linker
 from assay.collect.paths import check_globs
 from assay.collect.pipeline import LEASE_TTL, collect_source
 from assay.config.errors import ConfigError
@@ -32,6 +32,7 @@ from assay.config.secrets import resolve_secret, source_references
 from assay.docker import _pinned
 from assay.git import GitError
 from assay.sources.base import SourceProvider
+from assay.trackers.base import IssueTracker
 from assay.transport.http import RateLimitAbandoned, TransportError
 
 LEASE_POLL_SECONDS = 1.0  # how often a waiting run asks the catalog for the lease
@@ -44,7 +45,7 @@ class _Prepared:
 
     source: SourceConfig
     provider: SourceProvider
-    linked_tickets: TicketLinker | None
+    tracker: IssueTracker | None
     image_digest: str
     clone_credential_env: str | None
 
@@ -149,13 +150,13 @@ def _prepare(
         sleep=registry.sleep(),
     )
     provider = registry.provider_factory(source.provider)(request)
-    linked = registry.linker_for(source.issue_tracker, request)
-    require_linker(source, linked)
+    tracker = registry.tracker_for(source.issue_tracker, request)
+    require_linker(source, None, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
     return _Prepared(
         source=source,
         provider=provider,
-        linked_tickets=linked,
+        tracker=tracker,
         image_digest=_image_digest(source),
         clone_credential_env=token_name,
     )
@@ -255,7 +256,7 @@ def _run_sources(
                     image_digest=entry.image_digest,
                     workdir=workdir,
                     holder=holder,
-                    linked_tickets=entry.linked_tickets,
+                    tracker=entry.tracker,
                     clone_credential_env=entry.clone_credential_env,
                 )
             except RateLimitAbandoned as error:

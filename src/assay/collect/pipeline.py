@@ -48,6 +48,8 @@ from assay.collect.window import window_since
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.git import GitError
 from assay.sources.base import PatchFile, PullRequest, SourceProvider
+from assay.trackers.base import Candidate, IssueTracker
+from assay.trackers.linking import LinkAmbiguous
 
 LEASE_TTL = timedelta(minutes=10)
 _GIT_TIMEOUT = 124  # the code _run gives a git command that ran past its timeout
@@ -168,6 +170,7 @@ def _take_pull(
     image_digest: str,
     workdir: Path,
     linked_tickets: TicketLinker | None,
+    tracker: IssueTracker | None = None,
     clone_credential_env: str | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
@@ -177,11 +180,14 @@ def _take_pull(
     rejection as on a crash; a runner crash other than a timeout or an install failure
     propagates and leaves nothing written for the pull. ``clone_credential_env`` names
     the environment variable the run's cache clone answers from; the per-candidate clone
-    is from the local cache and carries no credential.
+    is from the local cache and carries no credential. ``tracker``, when given, is asked
+    for the pull's ticket keys at the metadata gate; the candidate it needs is built
+    once, on the first ask, and carries the commit messages the closing references scan.
     """
     source = effective.source
     task_id = f"{source.provider}:{source.repo}:{pull.number}"
     decisions: list[tuple[str, str]] = []
+    candidate: Candidate | None = None
 
     def decide(outcome: str, code: str, stage: str) -> None:
         """Store the decision the pull just earned and remember it for the result."""
@@ -196,7 +202,31 @@ def _take_pull(
         )
         decisions.append((task_id, code))
 
-    code = metadata_code(pull, source, linked_tickets)
+    def gate_linker(gate_pull: PullRequest) -> Sequence[str]:
+        """The tracker's keys for this pull; builds the candidate on the first ask."""
+        nonlocal candidate
+        if candidate is None:
+            commits = provider.get_commits(gate_pull.number)
+            candidate = Candidate(
+                repo=source.repo,
+                pull_number=gate_pull.number,
+                title=gate_pull.title,
+                body=gate_pull.body,
+                commit_messages=tuple(commit.message for commit in commits),
+                first_commit_at=min((commit.author_at for commit in commits), default=None),
+            )
+        return tracker.link_keys(candidate) if tracker is not None else ()
+
+    gate_link = (
+        linked_tickets
+        if linked_tickets is not None
+        else (gate_linker if tracker is not None else None)
+    )
+    try:
+        code = metadata_code(pull, source, gate_link)
+    except LinkAmbiguous:
+        decide("skipped", "link_ambiguous", "gate")
+        return None, decisions
     if code is not None:
         decide("skipped", code, "gate")
         return None, decisions
@@ -215,12 +245,12 @@ def _take_pull(
         decide("rejected", split_rejection_code(files, split.code, source.test_paths), "split")
         return None, decisions
 
-    candidate = workdir / str(pull.number)
+    candidate_dir = workdir / str(pull.number)
     try:
         cache = workdir / "cache"
         if not cache.is_dir():  # one clone per run serves every candidate
             git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
-        repo = candidate / "repo"
+        repo = candidate_dir / "repo"
         git.clone(str(cache), repo)
         try:
             git.checkout(repo, base_commit)
@@ -229,9 +259,9 @@ def _take_pull(
                 raise
             decide("rejected", "git_error", "split")
             return None, decisions
-        base = candidate / "base"
+        base = candidate_dir / "base"
         git.export_tree(repo, base)
-        trees = Trees(base, candidate / "with_tests", candidate / "with_fix")
+        trees = Trees(base, candidate_dir / "with_tests", candidate_dir / "with_fix")
         for patch, tree in (
             (split.test_patch, trees.with_tests),
             (split.gold_patch, trees.with_fix),
@@ -266,7 +296,7 @@ def _take_pull(
             flake_policy=effective.flake_policy,
         )
     finally:
-        shutil.rmtree(candidate, ignore_errors=True)
+        shutil.rmtree(candidate_dir, ignore_errors=True)
     if isinstance(validation, ValidationRejected):
         decide("rejected", validation.code, "validate")
         return None, decisions
@@ -298,6 +328,7 @@ def collect_source(
     workdir: Path,
     holder: str,
     linked_tickets: TicketLinker | None = None,
+    tracker: IssueTracker | None = None,
     clone_credential_env: str | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages.
@@ -305,9 +336,10 @@ def collect_source(
     ``clone_credential_env`` names the environment variable the source's cache clone
     answers its credential from (the name only; the value reaches git through the
     environment) — the host token's variable for a private source, ``None`` for a public
-    one."""
+    one. ``tracker`` is the source's issue tracker; a source with a tracker but neither
+    a tracker nor a ticket linker is a config error before the lease."""
     source = effective.source
-    require_linker(source, linked_tickets)
+    require_linker(source, linked_tickets, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
     ttl = LEASE_TTL + source.environment.test_timeout
     if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
@@ -349,6 +381,7 @@ def collect_source(
                         image_digest=image_digest,
                         workdir=workdir,
                         linked_tickets=linked_tickets,
+                        tracker=tracker,
                         clone_credential_env=clone_credential_env,
                     )
                 except _LeaseLost:

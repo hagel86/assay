@@ -1,9 +1,9 @@
-"""Where a collect run finds its adapters (COLLECTOR 3, 5.4): providers, trackers, the
+"""Where a collect run finds its adapters (COLLECTOR 3, 4, 5.4): providers, trackers, the
 test runner and the transport.
 
 The registry is the seam between the names a config uses and the code that serves them.
-``assay collect`` asks it for the provider a source names (``github`` in this batch), for
-the ticket linker its tracker needs (``none`` in this batch), for the test runner, and
+``assay collect`` asks it for the provider a source names (``github``), for the tracker
+its ``issue_tracker`` names (``none`` and ``github_issues``), for the test runner, and
 for the transport a provider talks through. The call site never imports a concrete
 adapter by name, so tests inject fakes by replacing these tables with
 ``monkeypatch.setattr`` — the module-level dicts and callables *are* the registry.
@@ -15,13 +15,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from assay.collect.gate import TicketLinker
 from assay.collect.validation import TestRunner
 from assay.config.errors import ConfigError
 from assay.config.schema import IssueTrackerConfig, RateLimitConfig, RetryConfig, SourceConfig
 from assay.docker import DockerTestRunner
 from assay.sources.base import SourceProvider
 from assay.sources.github import GitHubSource
+from assay.trackers.base import IssueTracker
+from assay.trackers.github_issues import GitHubIssues
 from assay.transport.http import Backend, HttpClient, RateLimiters
 from assay.transport.urllib_backend import UrllibBackend
 
@@ -44,7 +45,7 @@ class ProviderRequest:
 
 
 ProviderFactory = Callable[[ProviderRequest], SourceProvider]
-TrackerFactory = Callable[[IssueTrackerConfig, ProviderRequest], TicketLinker | None]
+TrackerFactory = Callable[[IssueTrackerConfig, ProviderRequest], IssueTracker | None]
 
 
 def _github(request: ProviderRequest) -> SourceProvider:
@@ -65,10 +66,31 @@ def _github(request: ProviderRequest) -> SourceProvider:
     )
 
 
-def _none_tracker(tracker: IssueTrackerConfig, request: ProviderRequest) -> TicketLinker | None:
-    """Tracker ``none`` needs no linker: the pull text is the statement (E1 adds trackers)."""
+def _none_tracker(tracker: IssueTrackerConfig, request: ProviderRequest) -> IssueTracker | None:
+    """Tracker ``none`` needs no tracker: the pull text is the statement."""
     _ = tracker, request
     return None
+
+
+def _github_issues(tracker: IssueTrackerConfig, request: ProviderRequest) -> IssueTracker | None:
+    """GitHub issues over the source's API root, with the source's host credential."""
+    client = HttpClient(
+        request.backend,
+        limiters=RateLimiters(),
+        token=request.token,
+        token_name=request.token_name,
+        retry=request.retry,
+        rate_limit=request.rate_limit,
+        sleep=request.sleep,
+    )
+    return GitHubIssues(
+        request.source.repo,
+        client,
+        host=request.source.host,
+        api_base=request.source.api_base_url or "",
+        project_keys=tracker.project_keys,
+        link_patterns=tracker.link_patterns or request.source.pull_links,
+    )
 
 
 def _default_runner() -> TestRunner:
@@ -80,7 +102,7 @@ def _default_backend() -> Backend:
 
 
 _PROVIDERS: dict[str, ProviderFactory] = {"github": _github}
-_TRACKERS: dict[str, TrackerFactory] = {"none": _none_tracker}
+_TRACKERS: dict[str, TrackerFactory] = {"none": _none_tracker, "github_issues": _github_issues}
 _RUNNER: Callable[[], TestRunner] = _default_runner
 _BACKEND: Callable[[], Backend] = _default_backend
 _SLEEP: Callable[[float], None] = time.sleep
@@ -94,8 +116,9 @@ def provider_factory(name: str) -> ProviderFactory:
     return factory
 
 
-def linker_for(tracker: IssueTrackerConfig, request: ProviderRequest) -> TicketLinker | None:
-    """The ticket linker for a tracker type, or None when no factory serves it."""
+def tracker_for(tracker: IssueTrackerConfig, request: ProviderRequest) -> IssueTracker | None:
+    """The tracker a source's ``issue_tracker`` names, or None when no factory serves it —
+    ``none`` included, which needs no tracker at all."""
     factory = _TRACKERS.get(tracker.type)
     return None if factory is None else factory(tracker, request)
 
