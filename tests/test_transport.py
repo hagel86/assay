@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Iterator, Mapping
 from datetime import timedelta
 from email.utils import formatdate
+from urllib.parse import quote
 
 import pytest
 
@@ -781,3 +783,171 @@ def test_a_retry_after_that_is_neither_seconds_nor_a_date_is_ignored() -> None:
     assert make_client(backend, clock, rng=sequence(0.5)).request("GET", URL).status == 200
 
     assert clock.sleeps == [0.5]
+
+
+# --- Gauntlet round 2 (C4.6) ---
+
+
+@pytest.mark.parametrize("code", [403, 429])
+@pytest.mark.parametrize(
+    "value",
+    ["9" * 400, "10000000000000000", "Fri, 31 Dec 9999 23:59:59 GMT"],
+    ids=["beyond-float", "beyond-timedelta", "year-9999"],
+)
+def test_a_huge_retry_after_is_abandoned_not_an_overflow(code: int, value: str) -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(code, Retry_After=value), ok())
+
+    with pytest.raises(RateLimitAbandoned) as info:
+        make_client(backend, clock).request("GET", URL)
+
+    assert info.value.source == "Retry-After"
+    assert clock.sleeps == []
+    assert len(backend.calls) == 1
+
+
+def test_a_negative_retry_after_is_not_a_wait_so_a_403_is_not_retried() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(403, Retry_After="-1"), ok())
+
+    with pytest.raises(HttpStatusError):
+        make_client(backend, clock).request("GET", URL)
+
+    assert len(backend.calls) == 1
+    assert clock.sleeps == []
+
+
+def test_a_negative_retry_after_on_a_429_falls_back_to_the_jittered_backoff() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(429, Retry_After="-1"), ok())
+
+    make_client(backend, clock, rng=sequence(0.5)).request("GET", URL)
+
+    assert clock.sleeps == [0.5]
+
+
+@pytest.mark.parametrize("code", [403, 429])
+def test_a_retry_after_of_zero_retries_at_once(code: int) -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(code, Retry_After="0"), ok())
+
+    assert make_client(backend, clock, rng=sequence(0.5)).request("GET", URL).status == 200
+
+    assert clock.sleeps == [0.0]
+
+
+def test_the_retry_after_header_name_is_case_insensitive() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(Response(429, {"retry-after": "7"}, b""), ok())
+
+    make_client(backend, clock).request("GET", URL)
+
+    assert clock.sleeps == [7.0]
+
+
+def test_an_http_date_without_a_zone_is_utc_whatever_the_local_zone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "America/Edmonton")
+    time.tzset()
+    try:
+        clock = FakeClock()
+        asctime = time.asctime(time.gmtime(NOW + 30))  # "Fri Jan 15 08:00:30 2027", no zone
+        backend = ScriptedBackend(status(429, Retry_After=asctime), ok())
+
+        make_client(backend, clock).request("GET", URL)
+
+        assert clock.sleeps == [30.0]
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_scrub_replaces_every_occurrence_and_ignores_an_empty_secret() -> None:
+    assert scrub(f"/{TOKEN}/x/{TOKEN}", [TOKEN, ""]) == "/***/x/***"
+    assert scrub("/plain/path", [""]) == "/plain/path"
+
+
+def test_scrub_replaces_the_longest_of_overlapping_secrets_first() -> None:
+    assert scrub("/abcdef", ["abc", "abcdef"]) == "/***"
+    assert scrub("/abcdef", ["abcdef", "abc"]) == "/***"
+
+
+def test_scrub_keeps_the_case_of_everything_else() -> None:
+    assert scrub(f"/Org/Repo/{TOKEN}", [TOKEN]) == "/Org/Repo/***"
+
+
+@pytest.mark.parametrize("encoded", ["tok%2Fen%2BQ%207", "tok%2fen%2bQ%207", "tok/en%2BQ%207"])
+def test_scrub_also_replaces_the_percent_encoded_secret(encoded: str) -> None:
+    assert scrub(f"/repos/{encoded}/x", ["tok/en+Q 7"]) == "/repos/***/x"
+
+
+def test_a_percent_encoded_credential_in_the_path_is_scrubbed_from_the_error() -> None:
+    secret = "tok/en+Q 7"
+    url = f"https://{HOST}/repos/o/r/contents/{quote(secret, safe='')}"
+    client = make_client(ScriptedBackend(status(404)), FakeClock(), token=secret)
+
+    with pytest.raises(HttpStatusError) as info:
+        client.request("GET", url)
+
+    assert info.value.path == "/repos/o/r/contents/***"
+    assert quote(secret, safe="") not in str(info.value)
+
+
+def test_a_403_with_an_empty_quota_waits_for_the_reset_then_retries() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(403, **quota(0, NOW + 120)), ok())
+
+    assert make_client(backend, clock).request("GET", URL).status == 200
+
+    assert clock.sleeps == [120.0]
+    assert len(backend.calls) == 2
+
+
+def test_a_403_with_an_empty_quota_and_a_reset_beyond_max_wait_is_abandoned() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(403, **quota(0, NOW + 31 * 60)), ok())
+    client = make_client(backend, clock, max_wait=timedelta(minutes=30))
+
+    with pytest.raises(RateLimitAbandoned) as info:
+        client.request("GET", URL)
+
+    assert "reset" in str(info.value)
+    assert clock.sleeps == []
+    assert len(backend.calls) == 1
+
+
+def test_a_403_with_quota_left_is_a_permission_error_and_not_retried() -> None:
+    backend = ScriptedBackend(status(403, **quota(5, NOW + 120)), ok())
+
+    with pytest.raises(HttpStatusError):
+        make_client(backend, FakeClock(), reserve=0).request("GET", URL)
+
+    assert len(backend.calls) == 1
+
+
+def test_a_403_with_an_empty_quota_and_a_reset_in_the_past_retries_at_once() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(403, **quota(0, NOW - 10)), ok())
+
+    make_client(backend, clock).request("GET", URL)
+
+    assert clock.sleeps == [0.0]
+
+
+def test_retry_after_beats_an_empty_quota_on_a_403() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(403, Retry_After="7", **quota(0, NOW + 120)), ok())
+
+    make_client(backend, clock).request("GET", URL)
+
+    assert clock.sleeps == [7.0, 113.0]  # Retry-After first; the empty quota then holds to reset
+
+
+def test_a_secondary_limit_429_without_retry_after_waits_60s_not_the_short_backoff() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(Response(429, {}, SECONDARY_RATE_LIMIT_BODY), ok())
+
+    make_client(backend, clock, rng=sequence(0.5)).request("GET", URL)
+
+    assert clock.sleeps == [60.0]

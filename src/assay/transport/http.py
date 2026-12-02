@@ -7,6 +7,7 @@ injected, so every behaviour here is testable without a socket or a real delay.
 from __future__ import annotations
 
 import logging
+import math
 import random
 import re
 import time
@@ -147,7 +148,12 @@ def _retry_after(response: Response, now: float) -> float | None:
     value = response.header("Retry-After")
     seconds = _integer(value)
     if seconds is not None:
-        return float(seconds) if seconds >= 0 else None
+        if seconds < 0:
+            return None
+        try:
+            return float(seconds)
+        except OverflowError:  # an integer with hundreds of digits is a wait nobody will sit out
+            return math.inf
     if value is None:
         return None
     try:
@@ -157,6 +163,29 @@ def _retry_after(response: Response, now: float) -> float | None:
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
     return max(0.0, when.timestamp() - now)
+
+
+def _limit_wait(response: Response, now: float) -> tuple[float | None, str]:
+    """How long a 403 or 429 asks us to wait, and where that came from. In GitHub's order:
+    ``Retry-After``; an empty primary quota (403 only), until its reset; a secondary limit
+    named in the body, at least a minute. None for a plain refusal."""
+    retry_after = _retry_after(response, now)
+    if retry_after is not None:
+        return retry_after, RETRY_AFTER_SOURCE
+    remaining = _integer(response.header("X-RateLimit-Remaining"))
+    reset_at = _integer(response.header("X-RateLimit-Reset"))
+    if response.status == 403 and remaining == 0 and reset_at is not None:
+        return max(0.0, reset_at - now), RESET_SOURCE
+    if _is_secondary(response):
+        return SECONDARY_RATE_LIMIT_WAIT, SECONDARY_SOURCE
+    return None, RETRY_AFTER_SOURCE
+
+
+def _span(seconds: float) -> timedelta:
+    try:
+        return timedelta(seconds=seconds)
+    except OverflowError:
+        return timedelta.max
 
 
 def _is_secondary(response: Response) -> bool:
@@ -250,17 +279,10 @@ class HttpClient:
                     return response
                 if response.status == 401:
                     self._abort(AuthError(method, host, path, response.status))
-                wait = (
-                    _retry_after(response, self._clock()) if response.status in (403, 429) else None
-                )
-                if wait is None:
-                    if response.status == 403:
-                        if _is_secondary(response):
-                            wait, source = SECONDARY_RATE_LIMIT_WAIT, SECONDARY_SOURCE
-                        else:
-                            self._abort(HttpStatusError(method, host, path, response.status))
-                    elif response.status != 429 and response.status < 500:
-                        self._abort(HttpStatusError(method, host, path, response.status))
+                if response.status in (403, 429):
+                    wait, source = _limit_wait(response, self._clock())
+                if wait is None and response.status != 429 and response.status < 500:
+                    self._abort(HttpStatusError(method, host, path, response.status))
             if attempt < attempts - 1:
                 if wait is not None:
                     self._wait_at_most(wait, host, source)
@@ -291,8 +313,8 @@ class HttpClient:
     def _wait_at_most(self, wait: float, host: str, source: str = RESET_SOURCE) -> None:
         """Sleep ``wait`` seconds, unless that outlasts ``rate_limit.max_wait``."""
         max_wait = self._rate_limit.max_wait
-        if timedelta(seconds=wait) > max_wait:
-            self._abort(RateLimitAbandoned(host, timedelta(seconds=wait), max_wait, source))
+        if wait > max_wait.total_seconds():
+            self._abort(RateLimitAbandoned(host, _span(wait), max_wait, source))
         self._sleep(wait)
 
     def _wait_for_quota(self, budget: _Budget, host: str) -> None:
