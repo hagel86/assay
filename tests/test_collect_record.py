@@ -321,6 +321,37 @@ def test_every_file_after_a_hunk_is_counted_however_the_hunk_ends(hunk: str) -> 
     assert difficulty_size(patch, 1) == "s"
 
 
+@pytest.mark.parametrize(
+    "hunk",
+    [
+        "@@ -1,6 +1,6 @@\n" + "-a\n" * 6 + "+b\n" * 6,
+        "@@ -1,8 +1,8 @@\n context\n" + "-a\n" * 6 + "+b\n" * 6 + " context\n",
+    ],
+    ids=["balanced", "with context"],
+)
+def test_the_header_lines_after_a_complete_hunk_are_not_changed_lines(hunk: str) -> None:
+    # A plain unified diff has no ``diff --git`` line between files, and a header line such
+    # as ``--- a/g.py`` must not be read as a removed line while its hunk is still open.
+    tail = "--- a/g.py\n+++ b/g.py\n@@ -1 +1 @@\n-x\n+y\n"
+    patch = "diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n" + hunk + tail
+
+    assert difficulty_size(patch, 1) == "xs"
+
+
+@pytest.mark.parametrize("claimed", ["-1,40 +1,40", "-1,9 +1,9"])
+def test_a_stray_line_ends_a_hunk_that_is_shorter_than_its_header_says(claimed: str) -> None:
+    # Two files, seven changed lines each: fourteen in all. If the stray ``diff --git`` did
+    # not end the first hunk, the second file's ``---`` and ``+++`` lines would count too.
+    patch = "".join(
+        f"diff --git a/f{n} b/f{n}\n--- a/f{n}\n+++ b/f{n}\n@@ {claimed} @@\n"
+        + "-a\n" * 4
+        + "+b\n" * 3
+        for n in range(2)
+    )
+
+    assert difficulty_size(patch, 1) == "xs"
+
+
 def test_a_hunk_shorter_than_its_header_says_does_not_hide_the_next_file() -> None:
     # Each header promises five lines and delivers two; the next ``diff --git`` is still a file.
     patch = "".join(
