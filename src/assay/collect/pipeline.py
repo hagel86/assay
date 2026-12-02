@@ -164,13 +164,13 @@ def _take_pull(
         base = candidate / "base"
         git.export_tree(repo, base)
         trees = Trees(base, candidate / "with_tests", candidate / "with_fix")
-        for patch, binary_code, tree in (
-            (split.test_patch, "binary_test_patch", trees.with_tests),
-            (split.gold_patch, "binary_gold_patch", trees.with_fix),
+        for patch, tree in (
+            (split.test_patch, trees.with_tests),
+            (split.gold_patch, trees.with_fix),
         ):
             applies, _ = git.apply_check(repo, patch)
             if not applies:
-                decide("rejected", binary_code, "split")
+                decide("rejected", "patch_does_not_apply", "split")
                 return None, decisions
             git.apply(repo, patch)
             shutil.copytree(repo, tree, ignore=shutil.ignore_patterns(".git"))
