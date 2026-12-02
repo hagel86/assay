@@ -1098,6 +1098,52 @@ def test_two_sources_on_one_repository_from_two_hosts_are_refused(tmp_path: Path
     ]
 
 
+def test_an_omitted_first_host_is_named_by_its_default_host_words(tmp_path: Path) -> None:
+    # A provider with no default host, omitted first: the error names the omission in
+    # words, not an empty string, when a second source spells a host for the same
+    # repository.
+    data = all_public_document()
+    data["sources"][0] = public_entry() | {"id": "docs-site", "provider": "git_http"}
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "provider": "git_http",
+        "host": "git.example.com",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems == [
+        "sources[1].repo: repository 'platform/docs-site' is already collected from"
+        " its provider's default host by source 'docs-site'; one repository must not"
+        " be collected from two hosts"
+    ]
+
+
+def test_one_repository_under_two_providers_loads(tmp_path: Path) -> None:
+    # The same-repository rule is per provider: github and git_http are different
+    # collections, not two hosts of one collection.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "other", "provider": "git_http"}
+
+    config = load(tmp_path, data)
+
+    assert [source.id for source in config.sources] == ["docs-site", "other"]
+
+
+def test_two_non_github_sources_with_omitted_hosts_load(tmp_path: Path) -> None:
+    # Two git_http sources with no host at all: both resolve to the same empty
+    # default, and their repositories differ, so nothing collides.
+    data = all_public_document()
+    data["sources"][0] = public_entry() | {"id": "a", "provider": "git_http", "repo": "acme/one"}
+    data["sources"][1] = public_entry() | {"id": "b", "provider": "git_http", "repo": "acme/two"}
+
+    config = load(tmp_path, data)
+
+    assert [source.id for source in config.sources] == ["a", "b"]
+
+
 def test_auto_mode_loads_when_review_is_off_and_every_source_is_public(tmp_path: Path) -> None:
     data = all_public_document()
     set_path(data, ("review", "required"), False)
