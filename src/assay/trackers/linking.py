@@ -1,18 +1,25 @@
 """Linking a pull to ticket keys (COLLECTOR 4): closing references, then configured regexes.
 
 Two steps, tried in order; the first that yields a key wins and says where it came
-from. HTML comments are stripped before any reference is read, so a reference inside
-a comment never links. Without ``project_keys``, several distinct regex keys are
+from, and only that step's key is used — ``link_sources`` records the step that
+produced it, never the one that lost. HTML comments are stripped before any reference
+is read, so a reference inside a comment never links, and an unclosed comment hides
+the rest of its text. Without ``project_keys``, several distinct regex keys are
 :class:`LinkAmbiguous` rather than a guess; with ``project_keys``, only keys with a
-listed project prefix count.
+listed project prefix count, and several keys that count are still ambiguous — the
+project filter decides *which* keys count, not which of them wins. Several closing
+references are not ambiguous: the first in scan order wins deterministically, one
+ticket per record (G17).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from assay.collect.record import strip_html_comments
 from assay.trackers.base import Candidate, TicketComment
 
 CLOSING_SOURCE = "closing_reference"  # link_sources value of step 1
@@ -30,6 +37,17 @@ CLOSING_KEYWORDS: tuple[str, ...] = (
     "resolved",
 )
 
+# Longest first, so `closes` is tried before its `close` prefix could win the alternation.
+_KEYWORDS = "|".join(
+    re.escape(keyword) for keyword in sorted(CLOSING_KEYWORDS, key=len, reverse=True)
+)
+# A closing reference is `<keyword> #N` in the same repository, or a cross-repository
+# `owner/repo#N`; a bare `#N` links nothing.
+_CLOSING_REFERENCE = re.compile(
+    rf"\b(?:(?:{_KEYWORDS})\s+#(?P<number>\d+)|(?P<where>[^\s#]+/[^\s#]+)#(?P<cross>\d+))",
+    re.IGNORECASE,
+)
+
 
 class LinkAmbiguous(Exception):
     """The configured rules found several distinct ticket keys and cannot pick one."""
@@ -43,15 +61,78 @@ class Link:
     source: str  # CLOSING_SOURCE or REGEX_SOURCE
 
 
+def _texts(candidate: Candidate) -> list[str]:
+    """The texts a reference may hide in — title, body, commit messages — comment-free."""
+    return [
+        strip_html_comments(text)
+        for text in (candidate.title, candidate.body, *candidate.commit_messages)
+    ]
+
+
+def _same_repo(where: str, repo: str) -> bool:
+    """Whether a cross-reference names the candidate's own repository — compared the
+    identity way, without case: GitHub's own names differ in case freely."""
+    return where.strip().lower() == repo.strip().lower()
+
+
+def _closing_keys(candidate: Candidate) -> tuple[str, ...]:
+    """Every repository's closing references, first found first, duplicates dropped."""
+    keys: list[str] = []
+    for text in _texts(candidate):
+        for match in _CLOSING_REFERENCE.finditer(text):
+            if match.group("number") is not None:
+                key = match.group("number")
+            else:
+                where = match.group("where") or ""
+                if not _same_repo(where, candidate.repo):  # another repository's ticket
+                    continue
+                key = match.group("cross") or ""
+            if key and key not in keys:
+                keys.append(key)
+    return tuple(keys)
+
+
+def _regex_keys(candidate: Candidate, patterns: Sequence[str]) -> tuple[str, ...]:
+    """The keys the configured patterns find, first found first, duplicates dropped.
+
+    A pattern with a capture group yields the group — the key inside its surroundings;
+    one without yields the whole match."""
+    keys: list[str] = []
+    texts = _texts(candidate)
+    for pattern in patterns:
+        compiled = re.compile(pattern)
+        for text in texts:
+            for match in compiled.finditer(text):
+                key = match.group(1) if compiled.groups else match.group(0)
+                if key and key not in keys:
+                    keys.append(key)
+    return tuple(keys)
+
+
 def link(
     candidate: Candidate,
     *,
     project_keys: Sequence[str] = (),
     link_patterns: Sequence[str] = (),
 ) -> Link:
-    """The keys ``candidate`` links to, best first, and the step that found them."""
-    _ = candidate, project_keys, link_patterns
-    return Link((), "")
+    """The keys ``candidate`` links to, best first, and the step that found them.
+
+    Raises :class:`LinkAmbiguous` when the regex step counts several distinct keys —
+    the keys left after ``project_keys`` kept only the ones with a listed prefix."""
+    closing = _closing_keys(candidate)
+    if closing:  # step 1 wins; the regexes are not consulted at all. G17: one ticket per
+        # record, so several closing references pick the first in scan order, and the
+        # rest are dropped rather than aggregated.
+        return Link(closing[:1], CLOSING_SOURCE)
+    keys = _regex_keys(candidate, link_patterns)
+    counted = [
+        key
+        for key in keys
+        if not project_keys or any(key.startswith(prefix) for prefix in project_keys)
+    ]
+    if len(counted) > 1:
+        raise LinkAmbiguous("several ticket keys match: " + ", ".join(counted))
+    return Link(tuple(counted), REGEX_SOURCE)
 
 
 def link_keys(
@@ -69,10 +150,14 @@ def hints_before(
 ) -> tuple[TicketComment, ...]:
     """The comments written strictly before ``first_commit_at``, in the order given.
 
-    A comment at the boundary itself is not a hint. No first-commit time, no hints.
+    A comment at the boundary itself is not a hint — a solution spoken one second
+    after the first commit is as much a leak as one an hour after. No first-commit
+    time, no hints. Aware datetimes only; a comment's time is never compared with a
+    naive one.
     """
-    _ = comments, first_commit_at
-    return ()
+    if first_commit_at is None:
+        return ()
+    return tuple(comment for comment in comments if comment.created_at < first_commit_at)
 
 
 __all__ = [
