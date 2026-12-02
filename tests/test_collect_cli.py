@@ -732,6 +732,79 @@ def test_a_tracker_without_a_linker_refuses_the_run_before_any_source_runs(
     assert not (tmp_path / "catalog").exists()
 
 
+@pytest.mark.parametrize(
+    ("expires_at", "why"),
+    [("not-a-timestamp", "unparseable"), ("2026-12-01T12:00:00", "offset-naive")],
+)
+def test_an_unreadable_lease_expiry_is_exit_4_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], expires_at: str, why: str
+) -> None:
+    # A lease row whose expiry the catalog cannot read — garbage, or a timestamp with
+    # no offset — makes the catalog unusable: exit 4, a message, no traceback.
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.acquire_lease("skewed-writer", ttl=timedelta(minutes=10))
+        db = sqlite3.connect(tmp_path / "catalog" / "catalog.sqlite")
+        try:
+            db.execute("UPDATE lease SET expires_at = ?", (expires_at,))
+            db.commit()
+        finally:
+            db.close()
+
+    try:
+        rc = main(["collect", "--config", str(config)])
+    except (ValueError, TypeError):
+        raise AssertionError(
+            f"an {why} lease expiry crashed the run instead of exiting 4"
+        ) from None
+
+    assert rc == 4
+    assert "lease" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") is None
+
+
+def test_a_lease_held_past_a_lease_ttl_is_reported_not_polled_forever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A far-future expiry (a clock-skewed writer) must not be polled forever: the wait
+    # gives up at about one lease TTL plus a margin and reports the lease as held —
+    # the same outcome as --no-wait, and the next run retries.
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+    other = FileCatalog(tmp_path / "catalog")
+    other.acquire_lease("skewed-writer", ttl=timedelta(days=3650))
+
+    class _Clock:
+        def __init__(self) -> None:
+            self.now = 0.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    polls: list[float] = []
+
+    def poll_and_advance(seconds: float) -> None:
+        polls.append(seconds)
+        clock.now += seconds
+        if len(polls) > 700:  # far past any lease TTL: polling on is the bug
+            raise AssertionError(f"polled {len(polls)} times past the cap")
+
+    monkeypatch.setattr(registry, "_SLEEP", poll_and_advance)
+    monkeypatch.setattr("time.monotonic", clock.monotonic)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert "held by another run" in capsys.readouterr().out
+    assert len(polls) == 660  # one second per poll: 10 minutes of lease plus a minute
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") is None
+    other.close()
+
+
 def test_a_waited_for_lease_is_kept_for_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
