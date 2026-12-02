@@ -957,6 +957,33 @@ def test_files_without_patch_text_are_told_apart_from_binary_files(
     assert result.decisions == (("github:acme/payments-core:1", code),)
 
 
+def test_a_rename_only_on_the_custom_test_side_is_no_patch_text(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The split's sides follow the source's test_paths, and so must the code a rejection
+    # is told apart under: a pure rename that only a custom test_paths puts on the test
+    # side rejects as no_patch_text, not as binary_test_patch.
+    effective = make_effective(test_paths=("specs/**",))
+    seeded(
+        history,
+        [
+            text("tests/test_a.py"),
+            text("specs/feature.py"),
+            no_text("specs/renamed.md", "renamed", previous_filename="specs/old.md"),
+        ],
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "no_patch_text",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "no_patch_text"),)
+
+
 @pytest.mark.parametrize(
     ("files", "code"),
     [
