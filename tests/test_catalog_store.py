@@ -409,6 +409,36 @@ def test_a_catalog_written_before_stamps_opens_with_its_watermarks_and_no_stamp(
     check.close()
 
 
+def test_a_catalog_newer_than_the_shipped_schema_is_a_clear_error(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    conn = sqlite3.connect(tmp_path / "catalog.sqlite")
+    conn.execute("PRAGMA user_version = 99")
+    conn.close()
+
+    with pytest.raises(RuntimeError, match="newer") as info:
+        FileCatalog(tmp_path)
+
+    assert "99" in str(info.value)
+    assert "2" in str(info.value)
+    # The file must be left at 99, not rewritten down to what this code ships.
+    check = sqlite3.connect(tmp_path / "catalog.sqlite")
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 99
+    check.close()
+
+
+def test_opening_a_current_catalog_does_not_rewrite_user_version(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    path = tmp_path / "catalog.sqlite"
+    before = int.from_bytes(path.read_bytes()[24:28], "big")
+
+    with FileCatalog(tmp_path) as catalog:
+        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == 2
+
+    assert int.from_bytes(path.read_bytes()[24:28], "big") == before
+
+
 def test_task_ids_for_source_lists_admitted_rejected_and_retired_ids_sorted(
     tmp_path: Path,
 ) -> None:
