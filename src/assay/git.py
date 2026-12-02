@@ -9,7 +9,11 @@ strips inherited repository-location variables (so ``GIT_DIR`` and friends in th
 environment cannot redirect the command to another repository), inherited transport overrides
 (``GIT_SSH_COMMAND``, ``GIT_SSH``, ``GIT_PROXY_COMMAND``, so no caller-chosen transport command
 or proxy runs), the inherited proxy variables (``HTTP_PROXY`` and friends in both
-cases, so no operator's proxy hop sees a credential) and every inherited
+cases, so no operator's proxy hop sees a credential), the inherited verification
+bypasses, askpass programs and curl logging (``GIT_SSL_NO_VERIFY``, ``GIT_ASKPASS``,
+``SSH_ASKPASS``, ``GIT_CURL_VERBOSE``) and every inherited trace switch
+(``GIT_TRACE*`` — a trace can carry the credential into stderr), forcing
+``GIT_TRACE_REDACT=1`` even over ``extra_env``, and every inherited
 configuration variable (``GIT_CONFIG_*``), pins the global and system configuration to
 ``/dev/null`` and disables terminal prompts, so no configuration from outside the
 repository — ``hooksPath``, ``fsmonitor``, templates, ... — reaches a command; only the
@@ -69,6 +73,16 @@ _PROXY_VARS = (
     "all_proxy",
     "no_proxy",
 )
+_UNTRUSTED_VARS = (
+    # An inherited verify bypass would send every credential git handles to a peer it
+    # was told not to verify, an inherited askpass would answer for a host the helper
+    # refused, and inherited curl logging would fold the credentials into stderr that
+    # a GitError quotes; like a proxy, each is a deliberate choice in extra_env.
+    "GIT_SSL_NO_VERIFY",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_CURL_VERBOSE",
+)
 
 
 class GitError(Exception):
@@ -83,15 +97,21 @@ class GitError(Exception):
 def _environment(extra_env: dict[str, str] | None) -> dict[str, str]:
     """The environment for a git call: the inherited one without repository-location variables,
     transport overrides (``GIT_SSH_COMMAND``, ``GIT_SSH``, ``GIT_PROXY_COMMAND`` — inherited, they
-    name whatever command git runs for its transport) or configuration variables
-    (``GIT_CONFIG_*``), the global and system configuration pinned to ``/dev/null``, terminal
-    prompts disabled, only the transports Assay uses allowed, and ``extra_env`` applied last."""
+    name whatever command git runs for its transport), configuration variables
+    (``GIT_CONFIG_*``), verification bypasses and askpass programs (``GIT_SSL_NO_VERIFY``,
+    ``GIT_ASKPASS``, ``SSH_ASKPASS``, ``GIT_CURL_VERBOSE``) or trace switches (every name
+    starting ``GIT_TRACE``), the global and system configuration pinned to ``/dev/null``,
+    terminal prompts disabled, only the transports Assay uses allowed, ``extra_env`` applied
+    last, and ``GIT_TRACE_REDACT=1`` forced even over ``extra_env`` — trace output is quoted
+    into error messages, so it is safe only with redaction on."""
     env = {
         name: value
         for name, value in os.environ.items()
         if name not in _REPO_LOCATION_VARS
         and name not in _TRANSPORT_VARS
         and name not in _PROXY_VARS
+        and name not in _UNTRUSTED_VARS
+        and not name.startswith("GIT_TRACE")
         and not name.startswith("GIT_CONFIG_")
     }
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -101,6 +121,7 @@ def _environment(extra_env: dict[str, str] | None) -> dict[str, str]:
     env["GIT_ALLOW_PROTOCOL"] = _ALLOWED_TRANSPORTS
     if extra_env is not None:
         env.update(extra_env)
+    env["GIT_TRACE_REDACT"] = "1"
     return env
 
 
