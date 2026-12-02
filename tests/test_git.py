@@ -789,6 +789,24 @@ def test_the_wait_after_a_timeout_kill_is_bounded_when_a_process_escaped_the_gro
             os.kill(escaped, signal.SIGKILL)
 
 
+@pytest.mark.parametrize(
+    "url", ["git+ssh://git@example.com/o/r.git", "git+ssh://git@example.com:2222/o/r.git"]
+)
+def test_clone_lets_the_bare_git_user_through_over_git_plus_ssh(
+    tmp_path: Path, fake_git: Callable[[str], Path], url: str
+) -> None:
+    log = fake_git()
+    refused = None
+
+    try:
+        git.clone(url, tmp_path / "clone")
+    except ValueError as error:
+        refused = str(error)
+
+    assert refused is None, refused
+    assert log.read_text().splitlines() == [f"clone --quiet -- {url} {tmp_path / 'clone'}"]
+
+
 def test_every_git_call_carries_a_positive_timeout(
     git_repo: GitRepo, tmp_path: Path, git_calls: list[tuple[list[str], dict[str, Any]]]
 ) -> None:
