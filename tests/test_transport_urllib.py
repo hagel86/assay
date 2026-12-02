@@ -19,7 +19,15 @@ from urllib.request import OpenerDirector
 
 import pytest
 
-from assay.transport import BackendError, Response, UrllibBackend
+from assay.config.schema import RetryConfig
+from assay.transport import (
+    BackendError,
+    HttpClient,
+    RateLimiters,
+    Response,
+    RetriesExhausted,
+    UrllibBackend,
+)
 
 SECRET = "tok-9f3Qx7LmZ2"
 
@@ -166,16 +174,38 @@ def test_a_connect_timeout_raises_backend_error_without_the_secret() -> None:
 
 
 class _ScriptedOpener:
-    """The ``opener`` seam, scripted to fail every call the way ``outcome`` does, and
-    to record every keyword argument it was called with."""
+    """The ``opener`` seam, scripted to answer every call with ``outcome`` — an
+    exception is raised, anything else is returned as the response — and to record
+    every keyword argument it was called with."""
 
-    def __init__(self, outcome: Exception) -> None:
+    def __init__(self, outcome: object) -> None:
         self.outcome = outcome
         self.kwargs: list[dict[str, object]] = []
 
-    def open(self, *args: object, **kwargs: object) -> NoReturn:
+    def open(self, *args: object, **kwargs: object) -> object:
         self.kwargs.append(kwargs)
-        raise self.outcome
+        outcome = self.outcome
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+class _ScriptedResponse:
+    """A response whose body read raises ``error``, or reads empty when ``error`` is
+    ``None``."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.status = 200
+        self.headers = Message()
+        self._error = error
+
+    def read(self) -> bytes:
+        if self._error is not None:
+            raise self._error
+        return b""
+
+    def close(self) -> None:
+        pass
 
 
 def _opener(fake: object) -> OpenerDirector:
@@ -290,6 +320,64 @@ def test_a_value_error_reason_leaves_the_url_out_of_the_error_and_the_chain() ->
     assert str(raised.value) == "GET host.example/p failed: ValueError"
     for link in _chain(raised.value):
         assert "SECRETVALUE" not in str(link)
+
+
+@pytest.mark.parametrize(
+    ("error", "detail"),
+    [
+        (http.client.IncompleteRead(b"partial", 10), "IncompleteRead"),
+        (TimeoutError("timed out"), "timed out"),
+        (OSError("connection reset"), "connection reset"),
+    ],
+    ids=["incomplete-read", "timeout", "reset"],
+)
+def test_a_body_read_failure_is_a_backend_error(error: Exception, detail: str) -> None:
+    # Reading the body is part of the request: a read that dies mid-flight is a
+    # network failure like any other, so it maps to BackendError and HttpClient may
+    # retry it — it must not escape as the raw exception.
+    opener = _ScriptedOpener(_ScriptedResponse(error))
+    with pytest.raises(BackendError) as raised:
+        UrllibBackend(opener=_opener(opener)).request("GET", "http://host.example/p", {}, None)
+    assert str(raised.value) == f"GET host.example/p failed: {detail}"
+    assert raised.value.__cause__ is error  # the read failure itself is the cause
+
+
+def test_a_failed_read_of_an_http_error_body_is_a_backend_error() -> None:
+    # An HTTPError is a Response whose body still has to be read; a read that fails
+    # maps to BackendError all the same.
+    opener = _ScriptedOpener(
+        HTTPError(
+            "http://host.example/refused",
+            404,
+            "Not Found",
+            Message(),
+            _ScriptedResponse(TimeoutError("timed out")),
+        )
+    )
+    with pytest.raises(BackendError) as raised:
+        UrllibBackend(opener=_opener(opener)).request(
+            "GET", "http://host.example/refused", {}, None
+        )
+    assert str(raised.value) == "GET host.example/refused failed: timed out"
+
+
+def test_a_body_read_failure_is_retried_by_http_client() -> None:
+    # The retry contract is HttpClient's: a BackendError is a network failure, so the
+    # call is attempted again — here until the attempts run out.
+    scripted = _ScriptedResponse(TimeoutError("timed out"))
+    backend = UrllibBackend(opener=_opener(_ScriptedOpener(scripted)))
+    sleeps: list[float] = []
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        retry=RetryConfig(max_attempts=3),
+        sleep=sleeps.append,
+        rng=lambda: 0.0,
+    )
+    with pytest.raises(RetriesExhausted) as raised:
+        client.request("GET", "http://host.example/p", headers={}, body=None)
+    assert str(raised.value) == "GET host.example/p failed after 3 attempt(s); last: BackendError"
+    assert sleeps == [0.0, 0.0]  # three attempts, two backoffs: the failure was retried
 
 
 def test_an_http_error_object_is_still_a_response() -> None:
