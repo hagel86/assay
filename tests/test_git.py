@@ -1459,6 +1459,24 @@ def test_the_helper_is_given_the_host_the_clone_url_names(
     )
 
 
+def test_the_helper_is_given_the_bare_host_without_the_bare_git_user(
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[..., Path],
+) -> None:
+    # ssh://git@example.com passes the URL check with its bare user; the helper must be
+    # given example.com — the host it could ever answer for — not git@example.com.
+    fake_git()
+    mark = len(git_calls)
+
+    git.clone("ssh://git@example.com/o/r.git", tmp_path / "clone", credential_env=HELPER_VAR)
+
+    env = git_calls[mark:][0][1]["env"]
+    assert env.get("GIT_CONFIG_VALUE_0") == (
+        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host example.com"
+    )
+
+
 def test_a_clone_url_without_a_host_refuses_a_credential_helper(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
