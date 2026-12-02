@@ -543,3 +543,38 @@ def test_a_collection_error_before_the_fix_rejects_at_once_as_tests_referencing_
     assert (result.code, result.step) == ("tests_reference_new_symbols", "B")
     assert "tests/test_new.py" in result.detail
     assert len(runner.calls) == calls
+
+
+# --- a varying test that passed somewhere is never hidden in `varying` --------------------
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (["passed"] * 3, ["failed", "error", "failed"]),
+        (["passed", "failed", "passed"], ["failed"] * 3),
+        (["passed"] * 3, ["skipped", "failed", "skipped"]),
+        (["passed", "failed", "passed"], ["error"] * 3),
+    ],
+)
+def test_a_test_that_passed_before_and_never_passes_after_is_a_regression_however_it_varies(
+    before: list[str], after: list[str]
+) -> None:
+    runs_before = [{**TWO_FAIL, THREE: status} for status in before]
+    runs_after = [{**ALL_PASS, THREE: status} for status in after]
+
+    outcome, runner = check(varying_script(ALL_PASS, runs_before, runs_after))
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == ("regression", "compare", THREE)
+    assert len(runner.calls) == 7
+
+
+def test_a_varying_test_that_never_passes_in_b_or_c_is_still_only_listed_as_varying() -> None:
+    runs_before = [{**TWO_FAIL, THREE: status} for status in ("failed", "error", "skipped")]
+    runs_after = [{**ALL_PASS, THREE: status} for status in ("failed", "skipped", "error")]
+
+    result = validated(check(varying_script(ALL_PASS, runs_before, runs_after))[0])
+
+    assert result.varying == (THREE,)
+    assert result.fail_to_pass == (ONE, TWO)
