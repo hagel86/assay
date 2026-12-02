@@ -333,6 +333,13 @@ def test_a_reject_that_needs_no_diff_makes_no_diff_or_merge_base_call(tmp_path: 
     source = make_source(cutoff_date=date(2026, 1, 1))
 
     with FileCatalog(tmp_path) as catalog:
+        # A later run: the window reaches back past the cutoff, so the gate has to refuse pull 2.
+        catalog.set_watermark(
+            "payments-core",
+            Watermark(datetime(2020, 1, 2, tzinfo=UTC), 2),
+            collector_version=STAMP.collector_version,
+            config_hash=STAMP.config_hash,
+        )
         selection = select(provider, catalog, source)
 
     assert selection.outcomes == ((2, "before_cutoff"), (1, "merge_target"))
