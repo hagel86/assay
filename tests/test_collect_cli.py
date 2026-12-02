@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ from assay.cli import main
 from assay.sources.base import PullRequest, SourceProvider
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
+from assay.transport.http import AuthError, RateLimitAbandoned
 
 IMAGE = "registry.example.net/assay/payments@sha256:" + "ab12" * 16
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -324,3 +325,66 @@ def test_a_gapped_catalog_schema_exits_4(
     rc = main(["collect", "--config", str(config)])
 
     assert rc == 4
+
+
+# --- per-source errors: exit 2, the other sources still run --------------------------------------
+
+
+def test_an_auth_error_fails_one_source_and_the_other_is_processed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source that cannot authenticate is that source's error; the run still serves the rest."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    refused = _FailingSource(AuthError("GET", "api.github.com", "/repos/acme/a/pulls", 401))
+    fake_providers(monkeypatch, {"a": refused, "b": gated_source()})
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 2
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") is None
+        assert catalog.get_watermark("b") == Watermark(T0, 1)
+
+
+def test_rate_limit_abandoned_interrupts_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rate-limit wait over the maximum stops the whole run with 3, resumable."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    throttled = _FailingSource(
+        RateLimitAbandoned("api.github.com", timedelta(minutes=31), timedelta(minutes=30))
+    )
+    fake_providers(monkeypatch, {"a": throttled, "b": gated_source()})
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 3
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("b") is None
+
+
+def test_no_secret_value_reaches_stdout_or_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run that fails around its credentials never prints the credential's value."""
+    secret = "ASSAY-CANARY-7f3a9b2c1e-master-secret"
+    monkeypatch.setenv("ASSAY_CANARY_TOKEN", secret)
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a", "acme/a", auth={"method": "token", "token_env": "ASSAY_CANARY_TOKEN"}
+            ),
+            source_entry("b", "acme/b"),
+        ],
+    )
+    refused = _FailingSource(AuthError("GET", "api.github.com", "/repos/acme/a/pulls", 401))
+    fake_providers(monkeypatch, {"a": refused, "b": gated_source()})
+
+    rc = main(["collect", "--config", str(config)])
+
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert secret not in captured.out + captured.err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("b") == Watermark(T0, 1)
