@@ -52,10 +52,10 @@ class BlobStore:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
                 handle.flush()
+                mask = os.umask(0)
+                os.umask(mask)  # mkstemp is 0600; a blob is an ordinary readable file
+                os.chmod(tmp, 0o666 & ~mask)
                 os.fsync(handle.fileno())
-            mask = os.umask(0)
-            os.umask(mask)  # mkstemp is 0600; a blob is an ordinary readable file
-            os.chmod(tmp, 0o666 & ~mask)
             os.replace(tmp, target)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
