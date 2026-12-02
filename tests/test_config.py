@@ -1439,6 +1439,43 @@ def test_edits_refuse_when_the_file_no_longer_matches_the_config(tmp_path: Path)
         assert path.read_bytes() == changed
 
 
+@pytest.mark.parametrize("edit", [_add_ledger, _remove_docs_site])
+def test_editing_in_a_read_only_directory_is_a_config_error(
+    tmp_path: Path, edit: Callable[[CollectorConfig, Path], object]
+) -> None:
+    if os.geteuid() == 0:  # root writes anywhere, whatever the mode bits say
+        pytest.skip("running as root")
+    path = write(tmp_path, SPEC_EXAMPLE)
+    config = load_config(path, running_version=RUNNING)
+    original = path.read_bytes()
+    tmp_path.chmod(0o555)
+    try:
+        # Creating the temporary file fails; the OSError must still come out as a ConfigError.
+        with pytest.raises(Exception) as info:  # noqa: B017
+            edit(config, path)
+        assert isinstance(info.value, ConfigError)
+        assert path.name in problems_of(info)[0]
+    finally:
+        tmp_path.chmod(0o755)
+
+    assert path.read_bytes() == original
+    # A failed edit leaves nothing beside the config, temporary file included.
+    assert [item.name for item in tmp_path.iterdir()] == ["collector.yaml"]
+
+
+def test_a_writable_directory_still_edits(tmp_path: Path) -> None:
+    path = write(tmp_path, SPEC_EXAMPLE)
+
+    add_source(
+        load_config(path, running_version=RUNNING),
+        entry(id="ledger", repo="acme/ledger"),
+        path=path,
+    )
+
+    assert "id: ledger" in path.read_text(encoding="utf-8")
+    assert [item.name for item in tmp_path.iterdir()] == ["collector.yaml"]
+
+
 def test_parse_config_takes_an_already_loaded_mapping() -> None:
     assert parse_config(dict(document())) == parse_config(dict(reverse_order(document())))
     with pytest.raises(ConfigError) as exc:
