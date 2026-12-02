@@ -77,7 +77,7 @@ class FakeProcess:
                 f" but its script has {len(self.script)} results"
             )
         item = self.script[number - 1]
-        if isinstance(item, Exception):
+        if isinstance(item, BaseException):
             raise item
         return item
 
@@ -241,6 +241,25 @@ def test_a_run_within_its_time_box_kills_nothing() -> None:
     run_once(fake)
 
     assert len(fake.calls) == 1, f"expected only the docker run, got {fake.calls}"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [KeyboardInterrupt(), RuntimeError("the process runner exploded")],
+    ids=["keyboard-interrupt", "runtime-error"],
+)
+def test_any_exception_from_the_run_still_kills_then_removes_its_container(
+    error: BaseException,
+) -> None:
+    fake = FakeProcess([error, (0, "", ""), (0, "", "")])
+
+    raised(lambda: run_once(fake), type(error))
+
+    assert len(fake.calls) == 3, f"expected the run, the kill and the remove, got {fake.calls}"
+    run_call, kill_call, remove_call = fake.calls
+    container = run_call.argv[run_call.argv.index("--name") + 1]
+    assert kill_call.argv == ("docker", "kill", container)
+    assert remove_call.argv == ("docker", "rm", "-f", container)
 
 
 # resolving environment.image to the digest the daemon holds
