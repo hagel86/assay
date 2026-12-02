@@ -4,19 +4,30 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
+from assay.collect.validation import RunnerTimeout
 from assay.docker import DockerTestRunner, ProcessRunner, resolve_image_digest
 
 TIMEOUT = timedelta(minutes=15)
 DIGEST = "sha256:" + "5c9d" * 16
 IMAGE = "registry.invalid/acme/payments-core@" + DIGEST
 TREE = Path("/trees/candidate")
+
+
+def raised(call: Callable[[], object], kind: type[BaseException]) -> BaseException:
+    """The exception ``call`` raises, so a missing raise is an assertion failure."""
+    try:
+        call()
+    except BaseException as error:
+        assert type(error) is kind, error
+        return error
+    pytest.fail(f"expected {kind.__name__}, nothing was raised")
 
 
 @dataclass(frozen=True)
@@ -157,3 +168,54 @@ def test_the_time_box_reaches_the_process_runner_in_seconds() -> None:
     assert len(fake.calls) == 1, f"expected one docker call, got {fake.calls}"
     call = fake.calls[0]
     assert call.timeout == 900.0
+
+
+# the time box kills the container
+
+
+def test_a_run_over_its_time_box_kills_then_removes_its_container_and_raises_timeout() -> None:
+    expired = subprocess.TimeoutExpired("docker run", 900.0)
+    fake = FakeProcess([expired, (0, "", ""), (0, "", "")])
+
+    raised(lambda: run_once(fake), RunnerTimeout)
+
+    assert len(fake.calls) == 3, f"expected the run, the kill and the remove, got {fake.calls}"
+    run_call, kill_call, remove_call = fake.calls
+    container = run_call.argv[run_call.argv.index("--name") + 1]
+    assert container.startswith("assay-")
+    assert kill_call.argv == ("docker", "kill", container)
+    assert remove_call.argv == ("docker", "rm", "-f", container)
+
+
+def test_a_kill_that_cannot_start_is_not_a_second_error_on_top_of_the_timeout() -> None:
+    fake = FakeProcess(
+        [
+            subprocess.TimeoutExpired("docker run", 900.0),
+            OSError("docker: not found"),
+            (1, "", "no such container"),
+        ]
+    )
+
+    raised(lambda: run_once(fake), RunnerTimeout)
+
+    assert len(fake.calls) == 3, f"expected the run, the kill and the remove, got {fake.calls}"
+
+
+def test_a_kill_that_exits_nonzero_is_not_a_second_error_on_top_of_the_timeout() -> None:
+    fake = FakeProcess(
+        [
+            subprocess.TimeoutExpired("docker run", 900.0),
+            (1, "", "cannot kill container: already dead"),
+            (1, "", "no such container"),
+        ]
+    )
+
+    raised(lambda: run_once(fake), RunnerTimeout)
+
+
+def test_a_run_within_its_time_box_kills_nothing() -> None:
+    fake = FakeProcess([(0, "", "")])
+
+    run_once(fake)
+
+    assert len(fake.calls) == 1, f"expected only the docker run, got {fake.calls}"
