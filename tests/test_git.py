@@ -22,6 +22,18 @@ GOOD_PATCH = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-on
 STALE_PATCH = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-nope\n+two\n"
 
 
+FULL_40 = "0123456789abcdef0123456789abcdef01234567"
+FULL_64 = FULL_40 + "89abcdef0123456789abcdef"
+SHORT_OR_ODD = [
+    "beef",
+    "0123456789abcdef",
+    FULL_40[:39],
+    FULL_40 + "0",
+    FULL_64[:63],
+    FULL_64 + "0",
+]
+
+
 def base_and_later(repo: GitRepo) -> tuple[str, str]:
     """A base commit with ``a.py`` and a later commit that adds ``later.py``."""
     base = repo.commit({"a.py": "one\n", "pkg/b.py": "bee\n"}, "base")
@@ -68,7 +80,9 @@ def test_checkout_leaves_the_files_as_of_that_commit_and_a_later_file_absent(
     assert later != base
 
 
-@pytest.mark.parametrize("sha", ["", "abc", "main", "HEAD", "--orphan", "-b", "zzzz1234"])
+@pytest.mark.parametrize(
+    "sha", ["", "abc", "main", "HEAD", "--orphan", "-b", "zzzz1234", *SHORT_OR_ODD]
+)
 def test_checkout_refuses_a_ref_that_is_not_a_commit_sha(git_repo: GitRepo, sha: str) -> None:
     base, _ = base_and_later(git_repo)
 
@@ -81,7 +95,7 @@ def test_checkout_refuses_a_ref_that_is_not_a_commit_sha(git_repo: GitRepo, sha:
 def test_checkout_of_a_sha_the_repository_lacks_is_a_git_error(git_repo: GitRepo) -> None:
     base, _ = base_and_later(git_repo)
 
-    error = raised(lambda: git.checkout(git_repo.path, "0123456789abcdef"), GitError)
+    error = raised(lambda: git.checkout(git_repo.path, FULL_40), GitError)
 
     assert isinstance(error, GitError)
     assert error.returncode != 0
@@ -546,7 +560,7 @@ def test_tree_mismatch_leaves_the_index_and_work_tree_as_they_were(git_repo: Git
     assert git_repo.git("diff", "--cached", "--name-only") == ""
 
 
-@pytest.mark.parametrize("sha", ["", "abc", "main", "HEAD", "--stat", "zzzz1234"])
+@pytest.mark.parametrize("sha", ["", "abc", "main", "HEAD", "--stat", "zzzz1234", *SHORT_OR_ODD])
 def test_tree_mismatch_refuses_a_commit_that_is_not_a_sha(git_repo: GitRepo, sha: str) -> None:
     git_repo.commit({"a.py": "one\n"})
 
@@ -560,7 +574,7 @@ def test_tree_mismatch_of_a_commit_the_repository_lacks_is_a_git_error(
 ) -> None:
     git_repo.commit({"a.py": "one\n"})
 
-    error = raised(lambda: git.tree_mismatch(git_repo.path, "0123456789abcdef"), GitError)
+    error = raised(lambda: git.tree_mismatch(git_repo.path, FULL_40), GitError)
 
     assert isinstance(error, GitError)
     assert error.stderr
@@ -756,3 +770,16 @@ def test_an_inherited_git_dir_does_not_redirect_a_command_to_another_repository(
     assert GitRepo(other).git("rev-parse", "HEAD").strip() == other_head
     assert not (tmp_path / "stray-index").exists()
     assert files_under(git_repo.path) == {"a.py": "one\n", "pkg/b.py": "bee\n"}
+
+
+@pytest.mark.parametrize("sha", [FULL_40, FULL_40.upper(), FULL_64])
+def test_a_full_40_or_64_digit_id_is_passed_to_git(git_repo: GitRepo, sha: str) -> None:
+    git_repo.commit({"a.py": "one\n"})
+
+    for call in (
+        lambda: git.checkout(git_repo.path, sha),
+        lambda: git.tree_mismatch(git_repo.path, sha),
+    ):
+        error = raised(call, GitError)
+        assert isinstance(error, GitError)
+        assert error.returncode != 0
