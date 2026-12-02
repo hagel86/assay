@@ -27,7 +27,7 @@ from assay.catalog.records import (
     TrackerInfo,
     Watermark,
 )
-from assay.catalog.store import FileCatalog
+from assay.catalog.store import FileCatalog, InvalidTransition
 from assay.collect.diffsplit import Split
 from assay.collect.record import (
     assemble,
@@ -1027,3 +1027,50 @@ def test_crlf_ended_lines_count_like_lf_ones() -> None:
     )
 
     assert difficulty_size(patch, 1) == "s"
+
+
+# --- re-assembly leaves no orphan blobs (Gauntlet-29) ------------------------------------
+
+
+def blob_count(root: Path) -> int:
+    return sum(1 for path in (root / "blobs").rglob("*") if path.is_file())
+
+
+def test_reassembling_an_admitted_record_with_an_edited_body_leaves_no_orphan_blob(
+    tmp_path: Path,
+) -> None:
+    effective = make_effective(ReviewConfig(required=False, mode="auto"))
+    with FileCatalog(tmp_path, clock=Clock()) as catalog:
+        first = assembled(run_assemble(catalog, effective=effective))
+        before = blob_count(tmp_path)
+
+        again = assembled(
+            run_assemble(catalog, effective=effective, pull=make_pull(body="An edited body."))
+        )
+
+        after = blob_count(tmp_path)
+
+    assert again.problem_statement_ref != first.problem_statement_ref
+    assert after == before
+
+
+def test_reassembling_a_rejected_record_with_an_edited_body_leaves_no_orphan_blob(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path, clock=Clock()) as catalog:
+        first = assembled(run_assemble(catalog))
+        catalog.set_status(
+            first.task_id,
+            AdmissionStatus.REJECTED,
+            rejection_code="review_rejected",
+            collector_version=assay.__version__,
+            config_hash=config_hash(make_effective()),
+        )
+        before = blob_count(tmp_path)
+
+        with pytest.raises(InvalidTransition):
+            run_assemble(catalog, pull=make_pull(body="An edited body."))
+
+        after = blob_count(tmp_path)
+
+    assert after == before
