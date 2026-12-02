@@ -194,6 +194,26 @@ def test_the_time_box_reaches_the_process_runner_in_seconds() -> None:
     assert call.timeout == 900.0
 
 
+def test_the_kill_and_the_remove_get_the_pinned_kill_time_box() -> None:
+    expired = subprocess.TimeoutExpired("docker run", 900.0)
+    fake = FakeProcess([expired, (0, "", ""), (0, "", "")])
+
+    raised(lambda: run_once(fake), RunnerTimeout)
+
+    assert len(fake.calls) == 3, f"expected the run, the kill and the remove, got {fake.calls}"
+    assert fake.calls[1].timeout == 10.0
+    assert fake.calls[2].timeout == 10.0
+
+
+def test_the_inspect_gets_the_pinned_inspect_time_box() -> None:
+    fake = FakeProcess([(0, inspect_stdout("python", DIGEST), "")])
+
+    resolve_image_digest(IMAGE, process=fake)
+
+    assert len(fake.calls) == 1, f"expected one inspect call, got {fake.calls}"
+    assert fake.calls[0].timeout == 60.0
+
+
 @pytest.mark.parametrize(
     "tree",
     [Path("relative/tree"), Path("/odd:colon/tree")],
