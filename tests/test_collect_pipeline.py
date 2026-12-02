@@ -2017,3 +2017,43 @@ def test_tracker_none_still_records_the_pull_statement_with_no_tracker(
     assert record.tracker.kind == "none"
     assert record.tracker.statement_source == "pull_request"
     assert history.calls("get_commits") == [("get_commits", "1")]
+
+
+def test_the_hints_are_cut_at_the_earliest_commit_not_the_latest(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    """A pull with two commits: hints stop before the first author time, not the last."""
+    history.land(1)
+    landed = history.landed[1]
+    early, late = landed.pull.created_at, landed.pull.updated_at  # one hour apart
+    history.source.add_pull(
+        landed.pull,
+        files=landed.files,
+        commits=[
+            Commit(landed.pull.head_sha, (landed.pull.base_sha,), early, early, "pull 1"),
+            Commit(landed.pull.head_sha, (landed.pull.base_sha,), late, late, "pull 1, amended"),
+        ],
+        merge_base=landed.merge_base,
+    )
+    between = TicketComment(
+        "1",
+        "worker",
+        early + timedelta(minutes=30),
+        early + timedelta(minutes=30),
+        "between",
+    )
+    before = TicketComment(
+        "2", "worker", early - timedelta(hours=1), early - timedelta(hours=1), "before"
+    )
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        comments={"12": (before, between)},
+        link_sources=("closing_reference",),
+    )
+
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake)
+
+    record = record_of(catalog, 1)
+    assert record.hints_ref is not None
+    assert catalog.get_blob(record.hints_ref) == b"before"
