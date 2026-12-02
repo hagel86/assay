@@ -2,10 +2,12 @@
 
 Each changed file goes to the test side when its new path matches
 :func:`assay.collect.paths.is_test_path` (the metadata gate's matcher) and to the gold side
-otherwise. A pull with an empty side, or with a binary file on either side, is rejected with a
-code; otherwise each side is rendered as git-style patch text, one block per file in input
-order. Paths that a C string could not carry verbatim are C-quoted in the header lines,
-exactly as git quotes them.
+otherwise. A pull is rejected with the first code that applies: ``empty_gold_patch`` or
+``empty_test_patch`` when a side is empty, ``mode_change`` when any file is a mode-only change
+(GitHub's ``changed`` status, which carries no patch), ``binary_test_patch`` or
+``binary_gold_patch`` when a binary file is on either side; otherwise each side is rendered as
+git-style patch text, one block per file in input order. Paths that a C string could not carry
+verbatim are C-quoted in the header lines, exactly as git quotes them.
 """
 
 from __future__ import annotations
@@ -110,6 +112,8 @@ def split_diff(files: Sequence[PatchFile], test_paths: Sequence[str] = ()) -> Sp
         return Rejected("empty_gold_patch")
     if not tests:
         return Rejected("empty_test_patch")
+    if any(file.status == "changed" for file in files):
+        return Rejected("mode_change")
     if any(_is_binary(file) for file in tests):
         return Rejected("binary_test_patch")
     if any(_is_binary(file) for file in gold):

@@ -13,7 +13,7 @@ from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest, Source
 from assay.transport.http import HttpClient, Response
 
 ACCEPT = {"Accept": "application/vnd.github+json"}
-FILE_STATUSES = frozenset({"added", "modified", "removed", "renamed"})
+FILE_STATUSES = frozenset({"added", "modified", "removed", "renamed", "changed"})
 
 T = TypeVar("T", dict[Any, Any], list[Any])
 
@@ -147,7 +147,7 @@ class GitHubSource(SourceProvider):
                 if status not in FILE_STATUSES:
                     raise GitHubDataError(
                         f"{path}: file status {status!r} is not one of "
-                        "added, modified, removed, renamed"
+                        "added, modified, removed, renamed, changed"
                     )
                 filename = _need(entry, "filename", path)
                 previous = entry.get("previous_filename") if status == "renamed" else None

@@ -35,7 +35,7 @@ class PatchFile:
     """One changed file of a pull."""
 
     path: str
-    status: Literal["added", "modified", "removed", "renamed"]
+    status: Literal["added", "modified", "removed", "renamed", "changed"]
     before_blob: str  # blob SHAs, used to fetch the real content when the text diff is not enough
     after_blob: str
     is_binary: bool

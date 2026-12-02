@@ -114,5 +114,19 @@ def export_tree(repo: Path, dest: Path) -> None:
 
 
 def tree_mismatch(repo: Path, commit: str) -> str:
-    """Stub: not implemented yet."""
-    return ""
+    """How ``repo``'s work tree differs from ``commit``'s tree, or ``""`` when it does not.
+
+    The work-tree tree is built in a throw-away index outside the repository with ``git add
+    --all --force`` (tracked, untracked and gitignored files alike, never ``.git``), so the
+    repository's own index and work tree are left exactly as they are. A mismatch is the raw
+    ``git diff-tree`` output: one line per differing path, each ending ``\\t<path>``.
+    """
+    if not _SHA.fullmatch(commit):
+        raise ValueError(f"{commit!r} is not a commit SHA: expected 4 to 64 hexadecimal characters")
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_INDEX_FILE": f"{tmp}/index"}
+        _must(["-C", str(repo), "add", "--all", "--force", "."], env=env)
+        work_tree = _must(["-C", str(repo), "write-tree"], env=env).stdout.strip()
+    return _must(
+        ["-C", str(repo), "diff-tree", "-r", "--no-renames", work_tree, f"{commit}^{{tree}}"]
+    ).stdout
