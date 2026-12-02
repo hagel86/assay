@@ -192,8 +192,8 @@ def test_every_offender_is_reported_in_order() -> None:
         ("unpinned_pip", 4),
         ("unpinned_pip", 5),
     ], found
-    assert "a" in found[2].message and "c" not in found[2].message
-    assert "c" in found[3].message
+    assert "'a'" in found[2].message and "'c'" not in found[2].message
+    assert "'c'" in found[3].message
     assert "-e" in found[4].message or "editable" in found[4].message
 
 
