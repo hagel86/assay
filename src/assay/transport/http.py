@@ -142,6 +142,14 @@ def _integer(value: str | None) -> int | None:
         return None
 
 
+def _seconds(whole: int) -> float:
+    """``whole`` as a float; an integer too big for one is an unbounded wait, so infinity."""
+    try:
+        return float(whole)
+    except OverflowError:
+        return math.inf
+
+
 def _retry_after(response: Response, now: float) -> float | None:
     """``Retry-After`` as seconds from ``now``: an integer, or an HTTP-date (a past date is
     0). None when absent or neither."""
@@ -150,10 +158,7 @@ def _retry_after(response: Response, now: float) -> float | None:
     if seconds is not None:
         if seconds < 0:
             return None
-        try:
-            return float(seconds)
-        except OverflowError:  # an integer with hundreds of digits is a wait nobody will sit out
-            return math.inf
+        return _seconds(seconds)
     if value is None:
         return None
     try:
@@ -175,7 +180,7 @@ def _limit_wait(response: Response, now: float) -> tuple[float | None, str]:
     remaining = _integer(response.header("X-RateLimit-Remaining"))
     reset_at = _integer(response.header("X-RateLimit-Reset"))
     if response.status == 403 and remaining == 0 and reset_at is not None:
-        return max(0.0, reset_at - now), RESET_SOURCE
+        return max(0.0, _seconds(reset_at) - now), RESET_SOURCE
     if _is_secondary(response):
         return SECONDARY_RATE_LIMIT_WAIT, SECONDARY_SOURCE
     return None, RETRY_AFTER_SOURCE
@@ -333,4 +338,4 @@ class HttpClient:
         if remaining is None or reset_at is None:
             budget.remaining = budget.reset_at = None
         else:
-            budget.remaining, budget.reset_at = remaining, float(reset_at)
+            budget.remaining, budget.reset_at = remaining, _seconds(reset_at)
