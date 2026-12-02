@@ -579,6 +579,22 @@ def test_the_record_references_a_blob_holding_the_whole_validation(
     assert catalog.get_record(record.task_id) == record
 
 
+def test_an_omitted_host_is_stored_as_the_provider_s_default_host(catalog: FileCatalog) -> None:
+    # The loader leaves an omitted github host empty, and its own same-repository rule
+    # reads an omitted host as github.com; the record must use that same spelling, so
+    # the two spellings of one repository do not become two identities downstream.
+    effective = make_effective(
+        host="",
+        data_classification="",
+        environment=EnvironmentConfig(test_cmd=("python", "-m", "pytest", "tests"), log_parser=""),
+    )
+    record = assembled(run_assemble(catalog, effective=effective))
+
+    assert record.source.host == "github.com"
+    assert record.environment.log_parser == ""
+    assert record.data_classification == ""
+
+
 def test_the_record_describes_its_source_tracker_environment_and_gates(
     catalog: FileCatalog,
 ) -> None:
