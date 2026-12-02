@@ -1107,3 +1107,44 @@ def test_every_git_call_gets_its_own_neutral_configuration(
             if name.startswith("GIT_CONFIG_")
             and name not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
         ]
+
+
+# remote helpers and transports (ext::, fd::)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ext::sh -c 'touch /tmp/pwned'",
+        "ext::git-server %S /srv/r.git",
+        "fd::17",
+        "fd::17/o/r",
+        "EXT::sh -c id",
+        "foo::bar",
+        "ssh::host",
+    ],
+)
+def test_clone_refuses_a_remote_helper_url_before_running_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    calls: list[object] = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append((a, k)))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
+
+    error = raised(lambda: git.clone(url, tmp_path / "clone"), ValueError)
+
+    assert calls == []
+    assert "pwned" not in str(error)
+    assert "sh -c" not in str(error)
+    assert not (tmp_path / "clone").exists()
+
+
+@pytest.mark.parametrize("url", ["https://example.com/o/r.git", "git@example.com:o/r.git", "a:b"])
+def test_a_url_with_a_single_colon_is_not_a_remote_helper(
+    tmp_path: Path, fake_git: Callable[[str], Path], url: str
+) -> None:
+    log = fake_git()
+
+    git.clone(url, tmp_path / "clone")
+
+    assert log.read_text().splitlines() == [f"clone --quiet -- {url} {tmp_path / 'clone'}"]
