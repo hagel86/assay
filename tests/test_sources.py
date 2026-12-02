@@ -151,6 +151,25 @@ def test_patch_file_rejects_a_status_outside_the_four(status: str) -> None:
         make_patch_file(status=status)
 
 
+def test_patch_file_previous_filename_defaults_to_none() -> None:
+    patch = PatchFile(
+        path="src/refunds.py",
+        status="modified",
+        before_blob="41ab" * 5,
+        after_blob="7d10" * 5,
+        is_binary=False,
+        diff=DIFF,
+    )
+    assert patch.previous_filename is None
+
+
+def test_patch_file_keeps_the_name_a_file_had_before_a_rename() -> None:
+    patch = make_patch_file(
+        path="src/returns.py", status="renamed", previous_filename="src/refunds.py"
+    )
+    assert patch.previous_filename == "src/refunds.py"
+
+
 def test_patch_file_rejects_a_diff_on_a_binary_file() -> None:
     with pytest.raises(ValueError, match=r"^PatchFile\.diff "):
         make_patch_file(is_binary=True)
@@ -200,6 +219,29 @@ class _WithoutListing(SourceProvider):
 def test_a_provider_without_list_merged_pulls_cannot_be_instantiated() -> None:
     with pytest.raises(TypeError):
         _WithoutListing()
+
+
+PROVIDER_METHODS = (
+    "list_merged_pulls",
+    "get_pull",
+    "get_diff",
+    "get_commits",
+    "get_file",
+    "clone_url",
+    "resolve_merge_base",
+)
+
+
+def test_the_provider_contract_has_exactly_seven_abstract_methods() -> None:
+    assert SourceProvider.__abstractmethods__ == frozenset(PROVIDER_METHODS)
+
+
+@pytest.mark.parametrize("missing", PROVIDER_METHODS)
+def test_a_provider_missing_any_one_method_cannot_be_instantiated(missing: str) -> None:
+    present = {method: lambda self, *args: None for method in PROVIDER_METHODS if method != missing}
+    provider = type("_Partial", (SourceProvider,), {"name": "partial", **present})
+    with pytest.raises(TypeError, match=missing):
+        provider()
 
 
 class _Complete(_WithoutListing):
@@ -363,3 +405,9 @@ def test_fake_rejects_an_unknown_pull_or_file(
 ) -> None:
     with pytest.raises(KeyError, match=missing):
         fetch(fake_source)
+
+
+def test_fake_has_no_merge_base_for_a_pull_seeded_without_one() -> None:
+    fake = FakeSource().add_pull(make_pull(7))
+    with pytest.raises(KeyError, match="7"):
+        fake.resolve_merge_base(make_pull(7))
