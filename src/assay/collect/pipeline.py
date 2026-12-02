@@ -60,9 +60,10 @@ class CollectResult:
     watermark: Watermark | None
 
 
-def split_rejection_code(files: Sequence[PatchFile], code: str) -> str:
+def split_rejection_code(files: Sequence[PatchFile], code: str, test_paths: Sequence[str]) -> str:
     """The decision code for a split rejection ``code`` over ``files``.
 
+    The sides follow the source's ``test_paths``, the same matcher that split the diff.
     ``binary_test_patch`` and ``binary_gold_patch`` name the side whose file could not
     be patched. A file without patch text that no patch could carry anyway — a pure
     rename or an empty added file, neither binary nor a removal or content change — is
@@ -70,9 +71,9 @@ def split_rejection_code(files: Sequence[PatchFile], code: str) -> str:
     instead. Every other code passes through unchanged.
     """
     if code == "binary_test_patch":
-        side = [file for file in files if is_test_path(file.path)]
+        side = [file for file in files if is_test_path(file.path, test_paths)]
     elif code == "binary_gold_patch":
-        side = [file for file in files if not is_test_path(file.path)]
+        side = [file for file in files if not is_test_path(file.path, test_paths)]
     else:
         return code
     without_text = [file for file in side if not file.diff]
@@ -149,7 +150,7 @@ def _take_pull(
         return None, decisions
     split = split_diff(files, source.test_paths)
     if isinstance(split, Rejected):
-        decide("rejected", split_rejection_code(files, split.code), "split")
+        decide("rejected", split_rejection_code(files, split.code, source.test_paths), "split")
         return None, decisions
 
     candidate = workdir / str(pull.number)
