@@ -14,8 +14,9 @@ from conftest import GitRepo
 
 import assay
 from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
-from assay.catalog.store import FileCatalog
-from assay.collect.pipeline import CollectResult, collect_source
+from assay.catalog.store import FileCatalog, LeaseStatus
+from assay.collect.pipeline import LEASE_TTL, CollectResult, collect_source
+from assay.config.errors import ConfigError
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.config.schema import (
     EnvironmentConfig,
@@ -510,3 +511,104 @@ def test_a_watermark_with_the_same_time_but_a_lower_number_is_not_written_back(
     run_once(history, catalog, FakeTestRunner([]), tmp_path)
 
     assert catalog.get_watermark(SOURCE_ID) == ahead
+
+
+# --- the lease ---------------------------------------------------------------------------------
+
+
+def second_catalog(tmp_path: Path, clock: Clock) -> FileCatalog:
+    return FileCatalog(tmp_path / "catalog", clock=clock)
+
+
+def test_a_long_run_keeps_the_lease_because_it_is_renewed_before_each_candidate(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    for number in (1, 2, 3):
+        history.land(number)
+    probes: list[LeaseStatus] = []
+    with second_catalog(tmp_path, clock) as other:
+
+        def tick(call: int) -> None:
+            clock.now += timedelta(minutes=1)
+            probes.append(other.acquire_lease("other", ttl=LEASE_TTL))
+
+        runner = SnapshotRunner([*good(1), *good(2), *good(3)], before_call=tick)
+        result = run_once(history, catalog, runner, tmp_path)
+
+        assert result.stopped == "done"
+        assert len(probes) == 21
+        assert probes == [LeaseStatus.UNAVAILABLE] * 21
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+def test_a_run_that_lost_its_lease_stops_before_the_next_candidate(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    for number in (1, 2):
+        history.land(number)
+    with second_catalog(tmp_path, clock) as other:
+
+        def stall(call: int) -> None:
+            if call == 7:  # the last run of the first candidate
+                clock.now += LEASE_TTL + timedelta(minutes=1)
+                assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        runner = SnapshotRunner([*good(1), *good(2)], before_call=stall)
+        mark = len(history.calls("get_diff"))
+
+        result = run_once(history, catalog, runner, tmp_path)
+
+        assert result.stopped == "lease_lost"
+        assert result.records == ("github:acme/payments-core:1",)
+        assert [call[1] for call in history.calls("get_diff")[mark:]] == ["1"]
+        assert catalog.get_watermark(SOURCE_ID) == Watermark(history.landed[1].pull.merged_at, 1)
+        assert len(runner.calls) == 7
+
+
+def test_a_run_that_cannot_take_the_lease_does_nothing(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    with second_catalog(tmp_path, clock) as other:
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+        result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert result == CollectResult("lease_unavailable", (), (), (), None)
+    assert history.source.calls == []
+    assert catalog.known_task_ids(SOURCE_ID) == ()
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+
+def test_the_lease_is_released_when_the_run_ends_and_when_it_crashes(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    with second_catalog(tmp_path, clock) as other:
+        run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+        other.release_lease("other")
+
+        history.land(2)
+        with pytest.raises(RuntimeError):
+            run_once(history, catalog, FakeTestRunner([(0, ""), RuntimeError("boom")]), tmp_path)
+
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
+def test_the_lease_ttl_is_ten_minutes() -> None:
+    assert LEASE_TTL == timedelta(minutes=10)
+
+
+def test_a_source_with_a_tracker_and_no_linker_fails_before_the_lease_or_any_fetch(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    effective = make_effective(issue_tracker=IssueTrackerConfig(type="github_issues"))
+
+    with pytest.raises(ConfigError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    assert history.source.calls == []
+    with second_catalog(tmp_path, clock) as other:
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
