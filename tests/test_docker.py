@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -11,11 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from assay.collect.validation import RunnerTimeout
-from assay.docker import DockerTestRunner, ProcessRunner, resolve_image_digest
+from assay.collect.validation import RunnerInstallError, RunnerTimeout
+from assay.docker import DockerTestRunner, resolve_image_digest
 
 TIMEOUT = timedelta(minutes=15)
 DIGEST = "sha256:" + "5c9d" * 16
+OTHER = "sha256:" + "ee07" * 16
 IMAGE = "registry.invalid/acme/payments-core@" + DIGEST
 TREE = Path("/trees/candidate")
 
@@ -219,3 +221,91 @@ def test_a_run_within_its_time_box_kills_nothing() -> None:
     run_once(fake)
 
     assert len(fake.calls) == 1, f"expected only the docker run, got {fake.calls}"
+
+
+# resolving environment.image to the digest the daemon holds
+
+
+def inspect_stdout(repo: str, ident: str, *repo_digests: str) -> str:
+    """A ``docker image inspect`` document: one record whose Id and RepoDigests are given."""
+    return json.dumps(
+        [{"Id": ident, "RepoDigests": [f"{repo}@{digest}" for digest in repo_digests]}]
+    )
+
+
+def test_resolve_returns_the_pinned_digest_the_daemon_reports_by_repo_digest() -> None:
+    fake = FakeProcess(
+        [(0, inspect_stdout("registry.invalid/acme/payments-core", OTHER, DIGEST), "")]
+    )
+
+    assert resolve_image_digest(IMAGE, process=fake) == DIGEST
+
+    assert len(fake.calls) == 1, f"expected one inspect call, got {fake.calls}"
+    call = fake.calls[0]
+    assert call.argv == ("docker", "image", "inspect", IMAGE)
+    assert set(call.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
+
+
+def test_resolve_accepts_a_bare_digest_and_matches_it_against_the_inspect_id() -> None:
+    fake = FakeProcess([(0, inspect_stdout("python", DIGEST), "")])
+
+    assert resolve_image_digest(DIGEST, process=fake) == DIGEST
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "python",
+        "python:3.11-slim",
+        "registry.invalid/acme/payments-core:3.2",
+        "sha256:" + "AB" * 32,
+    ],
+)
+def test_an_image_not_pinned_by_digest_is_refused_before_any_process_runs(image: str) -> None:
+    fake = FakeProcess([])
+
+    raised(lambda: resolve_image_digest(image, process=fake), ValueError)
+    raised(lambda: run_once(fake, image=image), ValueError)
+
+    assert fake.calls == [], f"a process ran for {image!r}: {fake.calls}"
+
+
+def test_an_inspect_that_reports_a_different_digest_is_an_install_error() -> None:
+    fake = FakeProcess([(0, inspect_stdout("registry.invalid/acme/payments-core", OTHER), "")])
+
+    raised(lambda: resolve_image_digest(IMAGE, process=fake), RunnerInstallError)
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        (
+            (1, "", "No such image: registry.invalid/acme/payments-core@sha256:5c9d…"),
+            "inspect exits 1",
+        ),
+        (OSError("No such file or directory: 'docker'"), "the docker CLI is missing"),
+        ((0, "unable to prepare context…", ""), "the output is not JSON"),
+        ((0, "[]", ""), "the record list is empty"),
+    ],
+    ids=["exit-1", "no-cli", "not-json", "empty-list"],
+)
+def test_a_failed_or_unreadable_inspect_is_an_install_error(
+    answer: tuple[int, str, str] | Exception, why: str
+) -> None:
+    fake = FakeProcess([answer])
+
+    raised(lambda: resolve_image_digest(DIGEST, process=fake), RunnerInstallError)
+
+
+def test_a_docker_cli_that_cannot_start_is_an_install_error() -> None:
+    fake = FakeProcess([OSError("No such file or directory: 'docker'")])
+
+    raised(lambda: run_once(fake), RunnerInstallError)
+
+
+def test_exit_125_passes_through_as_exit_125() -> None:
+    fake = FakeProcess([(125, "docker: Error response from daemon: container start failed", "")])
+
+    code, log = run_once(fake)
+
+    assert (code, log) == (125, "docker: Error response from daemon: container start failed\n")
