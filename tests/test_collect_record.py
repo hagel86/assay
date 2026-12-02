@@ -860,11 +860,11 @@ def test_a_duplicate_behind_a_lost_fast_path_still_decides_and_leaves_no_blob(
         outcome = run_assemble(catalog, pull=make_pull(4822, title="Other", body="Other"))
 
         after = blob_count(tmp_path)
+        assert catalog.get_record(outcome.task_id) is None
 
     assert isinstance(outcome, Decision), outcome
     assert (outcome.outcome, outcome.code, outcome.stage) == ("duplicate", "duplicate", "dedup")
     assert outcome.duplicate_of == older.task_id
-    assert catalog.get_record(outcome.task_id) is None
     assert after == before
 
 
