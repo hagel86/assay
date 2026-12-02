@@ -15,7 +15,7 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import IO, cast
 from urllib.error import HTTPError, URLError
-from urllib.request import OpenerDirector
+from urllib.request import HTTPHandler, HTTPSHandler, OpenerDirector, ProxyHandler
 
 import pytest
 
@@ -28,6 +28,7 @@ from assay.transport import (
     RetriesExhausted,
     UrllibBackend,
 )
+from assay.transport.urllib_backend import _bare_opener
 
 SECRET = "tok-9f3Qx7LmZ2"
 
@@ -391,6 +392,16 @@ def test_the_time_box_reaches_the_opener() -> None:
         "GET", "http://host.example/p", {}, None
     )
     assert explicit.kwargs == [{"timeout": 2.5}]
+
+
+def test_the_bare_opener_speaks_http_and_https_and_nothing_else() -> None:
+    # The two transport handlers are the whole opener: dropping the HTTPSHandler
+    # would turn every https URL into an unknown-scheme failure, and sneaking a
+    # ProxyHandler back in would route the credential through the environment's proxy.
+    handlers = cast("tuple[object, ...]", tuple(getattr(_bare_opener(), "handlers")))
+    assert any(isinstance(handler, HTTPHandler) for handler in handlers)
+    assert any(isinstance(handler, HTTPSHandler) for handler in handlers)
+    assert not any(isinstance(handler, ProxyHandler) for handler in handlers)
 
 
 def test_an_http_error_object_is_still_a_response() -> None:
