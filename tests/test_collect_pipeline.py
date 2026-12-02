@@ -27,6 +27,7 @@ from assay.config.schema import (
     ReviewConfig,
     SourceConfig,
 )
+from assay.git import GitError
 from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -835,10 +836,10 @@ def test_a_pull_whose_patches_do_not_rebuild_the_merge_tree_is_rejected_at_the_s
     decision = decision_of(catalog, 1)
     assert (decision.outcome, decision.code, decision.stage) == (
         "rejected",
-        "tree_mismatch",
+        "git_error",
         "split",
     )
-    assert result.decisions == (("github:acme/payments-core:1", "tree_mismatch"),)
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
     assert runner.calls == []
     assert catalog.get_record("github:acme/payments-core:1") is None
 
@@ -858,6 +859,43 @@ def test_a_tree_mismatch_enters_the_skip_set(
 
     assert history.calls("get_diff")[mark:] == []
     assert result.known == (1,)
+
+
+def test_a_base_commit_git_cannot_check_out_rejects_the_pull_as_git_error(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A base commit the repository does not hold: checkout fails, and the pull is
+    # decided like any other git failure instead of crashing the run.
+    landed = history.land(1)
+    ghost = "b" * 40
+    history.source.add_pull(
+        landed.pull,
+        files=landed.files,
+        merge_base=MergeBase(
+            ghost, landed.merge_base.landed, landed.merge_base.base_sha_reported, "squash"
+        ),
+    )
+    runner = FakeTestRunner([])
+
+    try:
+        result = run_once(history, catalog, runner, tmp_path)
+    except GitError:
+        raise AssertionError("a checkout GitError aborted the run instead of deciding the pull")
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+    assert catalog.get_record("github:acme/payments-core:1") is None
+
+    again = run_once(history, catalog, FakeTestRunner([]), tmp_path, holder="run-2")
+
+    assert again.known == (1,)
+    assert again.decisions == ()
 
 
 def no_text(path: str, status: str = "added", **extra: object) -> PatchFile:
