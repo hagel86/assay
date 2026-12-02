@@ -276,6 +276,28 @@ def test_document_defaults(tmp_path: Path) -> None:
     assert config.retention.clone_cache == timedelta(days=14)
 
 
+def test_allow_pull_statement_defaults_to_false_and_loads_when_set(tmp_path: Path) -> None:
+    data = document()
+    config = load(tmp_path, data)
+
+    assert config.sources[0].issue_tracker.allow_pull_statement is False
+
+    set_path(data, ("sources", 0, "issue_tracker", "allow_pull_statement"), True)
+    assert load(tmp_path, data).sources[0].issue_tracker.allow_pull_statement is True
+
+
+def test_allow_pull_statement_that_is_not_a_boolean_is_refused(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "issue_tracker", "allow_pull_statement"), "yes")
+
+    with pytest.raises(ConfigError) as raised:
+        load(tmp_path, data)
+
+    assert problems_of(raised) == [
+        "sources[0].issue_tracker.allow_pull_statement: expected a boolean"
+    ]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -1234,6 +1256,14 @@ def test_the_api_base_url_is_a_value_of_the_source_in_the_config_hash(tmp_path: 
     hash_of_named = config_hash(load(tmp_path / "second", named))
 
     assert hash_of_base != hash_of_named
+
+
+def test_allow_pull_statement_is_a_value_of_the_source_in_the_config_hash(tmp_path: Path) -> None:
+    plain = document()
+    allowed = document()
+    set_path(allowed, ("sources", 0, "issue_tracker", "allow_pull_statement"), True)
+
+    assert config_hash(load(tmp_path, plain)) != config_hash(load(tmp_path, allowed))
 
 
 def test_two_non_github_sources_with_omitted_hosts_load(tmp_path: Path) -> None:
