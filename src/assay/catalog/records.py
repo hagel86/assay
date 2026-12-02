@@ -217,6 +217,7 @@ class TaskRecord:
 
 __all__ = [
     "AdmissionStatus",
+    "DECISION_STAGES",
     "Decision",
     "Difficulty",
     "EnvironmentRef",
@@ -258,6 +259,7 @@ class Decision:
         for field in ("source_id", "code", "stage", "collector_version"):
             require_str(getattr(self, field), f"{where}.{field}")
         require_sha256(self.config_hash, f"{where}.config_hash")
+        require_one_of(self.stage, DECISION_STAGES, f"{where}.stage")
         require_one_of(self.outcome, ("skipped", "rejected", "duplicate"), f"{where}.outcome")
         require_aware(self.decided_at, f"{where}.decided_at")
         duplicate_of = self.duplicate_of
