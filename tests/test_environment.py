@@ -347,3 +347,8 @@ def test_an_inspect_that_answers_nothing_usable_refuses_the_build(tmp_path: Path
         lambda: build_image(recipe(tmp_path), tmp_path / "env", TAG, process=unpinned),
         RunnerInstallError,
     )
+
+
+def test_a_digest_with_trailing_garbage_is_not_a_pin() -> None:
+    assert [f.rule for f in findings(f"FROM python@{PIN}extra\n")] == ["unpinned_base"]
+    assert [f.rule for f in findings(f"FROM python@sha256:{PIN[7:]}zz\n")] == ["unpinned_base"]
