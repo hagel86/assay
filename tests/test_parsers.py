@@ -302,3 +302,23 @@ def test_collection_errors_keep_each_collector_id_exactly_and_in_report_order() 
     )
 
     assert parsed.collection_errors == ("Tests/Test_B.py", "tests/a.py", " X.py ")
+
+
+def test_a_report_whose_only_content_is_an_import_skipped_module_is_not_empty() -> None:
+    skipped_module = {
+        "nodeid": "tests/test_mod_skip.py",
+        "outcome": "skipped",
+        "longrepr": f"('x.py', 3, \"{IMPORT_SKIP}\")",
+    }
+
+    parsed = parse(skip_report(collectors=(skipped_module,)))
+
+    assert dict(parsed.statuses) == {}
+    assert parsed.import_skips == ("tests/test_mod_skip.py",)
+    assert parsed.collection_errors == ()
+
+
+def test_a_report_with_only_an_ordinary_skipped_collector_is_still_empty() -> None:
+    plain = {"nodeid": "x.py", "outcome": "skipped", "longrepr": "Skipped: no GPU"}
+
+    raised(lambda: parse(skip_report(collectors=(plain,))), UnparseableLog)
