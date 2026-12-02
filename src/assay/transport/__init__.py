@@ -12,11 +12,13 @@ from assay.transport.http import (
     RetriesExhausted,
     TransportError,
 )
+from assay.transport.urllib_backend import DEFAULT_TIMEOUT_SECONDS, UrllibBackend
 
 __all__ = [
     "AuthError",
     "Backend",
     "BackendError",
+    "DEFAULT_TIMEOUT_SECONDS",
     "HttpClient",
     "HttpStatusError",
     "RateLimitAbandoned",
@@ -24,4 +26,5 @@ __all__ = [
     "Response",
     "RetriesExhausted",
     "TransportError",
+    "UrllibBackend",
 ]
