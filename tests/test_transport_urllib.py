@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from email.message import Message
@@ -205,3 +207,30 @@ def test_an_http_error_object_is_still_a_response() -> None:
     response = backend.request("GET", "http://host.example/refused", {}, None)
     assert response.status == 404
     assert response.body == b"b"
+
+
+def test_an_explicit_method_without_a_body_stays_that_method(echo: _Echo) -> None:
+    # urllib's own default is POST when a body rides along and GET when none does; an
+    # explicit method must survive a bodyless call either way.
+    backend = UrllibBackend(timeout=5.0)
+    seen = json.loads(backend.request("POST", f"{echo.url}/posted", {}, None).body)
+    assert seen["method"] == "POST"
+
+
+def test_a_host_that_never_sent_a_status_line_is_a_backend_error() -> None:
+    # http.client.BadStatusLine is what a host that closes the connection without a
+    # status line answers with; that is a network failure, so HttpClient may retry it.
+    backend = UrllibBackend(opener=_ScriptedOpener(http.client.BadStatusLine("")))
+    with pytest.raises(BackendError):
+        backend.request("GET", "http://host.example/garbage", {}, None)
+
+
+def test_the_time_box_is_honoured() -> None:
+    # The configured box is what bounds the call, not the OS's own connect timeout:
+    # without the knob the failure only arrives when the kernel gives up (a minute or
+    # more), with a message no distinguishable from the timed-out one above.
+    backend = UrllibBackend(timeout=0.5)
+    start = time.monotonic()
+    with pytest.raises(BackendError):
+        backend.request("GET", "http://10.255.255.1:81/no-answer", {}, None)
+    assert time.monotonic() - start < 30
