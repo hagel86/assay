@@ -130,6 +130,24 @@ def test_a_body_already_carrying_the_canary_line_gets_no_second_one() -> None:
     assert statement == "Title\n\n" + body
 
 
+def test_an_empty_title_leaves_the_body_first_not_a_blank_line() -> None:
+    statement = build_statement("", "Body text.", CANARY)
+
+    assert statement == "Body text.\n\n" + canary_line(CANARY)
+
+
+def test_a_comment_only_title_leaves_the_body_first_not_a_blank_line() -> None:
+    statement = build_statement("<!-- template text -->", "Body text.", CANARY)
+
+    assert statement == "Body text.\n\n" + canary_line(CANARY)
+
+
+def test_an_empty_title_and_body_is_just_the_canary_line() -> None:
+    statement = build_statement("  \n", "", CANARY)
+
+    assert statement == canary_line(CANARY)
+
+
 # --- content hash ----------------------------------------------------------------------
 
 
