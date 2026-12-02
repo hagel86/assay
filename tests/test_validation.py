@@ -578,3 +578,30 @@ def test_a_varying_test_that_never_passes_in_b_or_c_is_still_only_listed_as_vary
 
     assert result.varying == (THREE,)
     assert result.fail_to_pass == (ONE, TWO)
+
+
+# --- a collection error in C ---------------------------------------------------------------
+
+
+def log_with_collection_error(outcomes: Outcomes, *failed: str) -> str:
+    tests = [{"nodeid": nodeid, "outcome": outcome} for nodeid, outcome in outcomes.items()]
+    collectors = [{"nodeid": nodeid, "outcome": "failed"} for nodeid in failed]
+    return json.dumps({"tests": tests, "collectors": collectors})
+
+
+@pytest.mark.parametrize(("index", "calls"), [(4, 5), (5, 6), (6, 7)])
+def test_a_collection_error_in_c_rejects_as_unstable_test_ids_even_when_the_ids_match(
+    index: int, calls: int
+) -> None:
+    broken = (2, log_with_collection_error(ALL_PASS, "tests/test_other.py", "tests/test_a.py"))
+    results = with_run(script(ALL_PASS, TWO_FAIL, ALL_PASS), index, broken)
+
+    outcome, runner = check(results)
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == (
+        "unstable_test_ids",
+        "C",
+        "collection failed for: tests/test_a.py, tests/test_other.py",
+    )
+    assert len(runner.calls) == calls
