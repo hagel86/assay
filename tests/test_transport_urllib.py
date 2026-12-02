@@ -199,7 +199,7 @@ def _chain(error: BaseException) -> Iterator[BaseException]:
 
 def test_a_network_failure_names_the_request_without_the_query() -> None:
     backend = UrllibBackend(opener=_opener(_ScriptedOpener(OSError("connection reset"))))
-    url = f"http://user:{SECRET}@host.example/p/q?token={SECRET}"
+    url = f"http://host.example/p/q?token={SECRET}"
     with pytest.raises(BackendError) as raised:
         backend.request("GET", url, {}, None)
     assert str(raised.value) == "GET host.example/p/q failed: connection reset"
@@ -216,7 +216,7 @@ def test_a_url_with_userinfo_fails_with_the_credential_nowhere_in_the_message(
     with pytest.raises(BackendError) as raised:
         backend.request("GET", f"http://user:{SECRET}@127.0.0.1:{echo.port}/credentialed", {}, None)
     message = str(raised.value)
-    assert message == "GET failed: the URL carries userinfo"
+    assert message == "GET failed: the URL carries a credential"
     assert SECRET not in message
     assert "user" not in message
     assert echo.paths == ["/plain"]  # the credentialed URL never reached the server
@@ -238,7 +238,7 @@ def test_a_url_with_userinfo_is_refused_before_the_opener_runs(url: str) -> None
     opener = _ScriptedOpener(OSError("connection reset"))
     with pytest.raises(BackendError) as raised:
         UrllibBackend(opener=_opener(opener)).request("GET", url, {}, None)
-    assert str(raised.value) == "GET failed: the URL carries userinfo"
+    assert str(raised.value) == "GET failed: the URL carries a credential"
     assert SECRET not in str(raised.value)
     for link in _chain(raised.value):
         assert SECRET not in str(link)
@@ -252,7 +252,7 @@ def test_the_refusal_names_the_method() -> None:
         UrllibBackend(opener=_opener(opener)).request(
             "POST", f"http://user:{SECRET}@host.example/p", {}, None
         )
-    assert str(raised.value) == "POST failed: the URL carries userinfo"
+    assert str(raised.value) == "POST failed: the URL carries a credential"
     assert opener.kwargs == []
 
 
