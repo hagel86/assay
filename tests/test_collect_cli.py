@@ -667,6 +667,42 @@ def test_a_waited_for_lease_is_kept_for_the_run(
     other.close()
 
 
+class _StealsOnRelease(FileCatalog):
+    """Whatever holder releases the lease, another run takes it at once."""
+
+    def release_lease(self, holder: str) -> None:
+        super().release_lease(holder)
+        self.acquire_lease("another-run", ttl=timedelta(minutes=10))
+
+
+def test_a_lease_taken_between_two_sources_is_waited_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source whose lease another run took while the run was busy waits, then runs."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+    monkeypatch.setattr(collect_run, "FileCatalog", _StealsOnRelease)
+    other = FileCatalog(tmp_path / "catalog")
+    sleeps: list[float] = []
+
+    def free_the_lease(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            other.release_lease("another-run")
+
+    monkeypatch.setattr(registry, "_SLEEP", free_the_lease)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") == Watermark(T0, 1)
+        assert catalog.get_watermark("b") == Watermark(T0, 1)
+    assert sleeps == [1.0, 1.0, 1.0]
+    assert "b: done" in capsys.readouterr().out
+    other.close()
+
+
 def test_a_failing_source_is_named_on_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
