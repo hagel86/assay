@@ -605,3 +605,34 @@ def test_a_tracker_without_a_linker_refuses_the_run_before_any_source_runs(
     assert rc == 1
     assert "jira" in capsys.readouterr().err
     assert not (tmp_path / "catalog").exists()
+
+
+def test_a_waited_for_lease_is_kept_for_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lease the wait takes is not released for the run to re-take under contention."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+
+    class StealsReleasedLease(FileCatalog):
+        """Whatever holder releases the lease, another run takes it at once."""
+
+        def release_lease(self, holder: str) -> None:
+            super().release_lease(holder)
+            self.acquire_lease("another-run", ttl=timedelta(minutes=10))
+
+    monkeypatch.setattr(collect_run, "FileCatalog", StealsReleasedLease)
+    other = FileCatalog(tmp_path / "catalog")
+    assert other.acquire_lease("another-run", ttl=timedelta(minutes=10)) is LeaseStatus.ACQUIRED
+
+    def free_the_lease(seconds: float) -> None:
+        other.release_lease("another-run")
+
+    monkeypatch.setattr(registry, "_SLEEP", free_the_lease)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") == Watermark(T0, 1)
+    other.close()
