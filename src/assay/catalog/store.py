@@ -41,6 +41,20 @@ class LeaseStatus(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+def _mark_is_after(mark: Watermark, stored: Watermark | None) -> bool:
+    """Whether ``mark`` is strictly after ``stored`` in (merged at, pull number) order —
+    the order the collector walks its window in; any mark is after none, and an equal or
+    older mark never is."""
+    if stored is None or stored.last_merged_at is None:
+        return True
+    if mark.last_merged_at is None:
+        return False
+    return (mark.last_merged_at, mark.last_pull_number) > (
+        stored.last_merged_at,
+        stored.last_pull_number,
+    )
+
+
 # Where a record may move (COLLECTOR sections 8 and 12). Staying put is not a transition.
 _TRANSITIONS = frozenset(
     {
@@ -318,10 +332,18 @@ class FileCatalog:
     def set_watermark(
         self, source_id: str, watermark: Watermark, *, collector_version: str, config_hash: str
     ) -> None:
+        """Store ``watermark`` as the source's resume point, ignoring a mark older than the
+        stored one, or the stored one again: the watermark never moves backwards."""
         require_str(collector_version, "collector_version")
         require_str(config_hash, "config_hash")
         require_sha256(config_hash, "config_hash")
         with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT watermark_json FROM watermarks WHERE source_id = ?", (source_id,)
+            ).fetchone()
+            stored = None if row is None else from_json_dict(Watermark, json.loads(row[0]))
+            if not _mark_is_after(watermark, stored):
+                return
             conn.execute(
                 "INSERT OR REPLACE INTO watermarks"
                 " (source_id, watermark_json, collector_version, config_hash) VALUES (?, ?, ?, ?)",
