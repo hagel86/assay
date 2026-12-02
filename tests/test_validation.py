@@ -605,3 +605,88 @@ def test_a_collection_error_in_c_rejects_as_unstable_test_ids_even_when_the_ids_
         "collection failed for: tests/test_a.py, tests/test_other.py",
     )
     assert len(runner.calls) == calls
+
+
+# --- skips and errors caused by imports (R3) -----------------------------------------------
+
+LOGS = Path(__file__).parent / "fixtures" / "logs"
+BODY = "tests/test_body.py"
+RUNTIME = "tests/test_runtime.py"
+
+
+@pytest.mark.parametrize(("index", "calls"), [(1, 2), (2, 3), (3, 4)])
+def test_a_skip_by_a_failed_import_before_the_fix_rejects_as_tests_referencing_new_symbols(
+    index: int, calls: int
+) -> None:
+    recorded = (0, (LOGS / "pytest_import_skips.log").read_text())
+    results = with_run(script(ALL_PASS, TWO_FAIL, ALL_PASS), index, recorded)
+
+    outcome, runner = check(results)
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == (
+        "tests_reference_new_symbols",
+        "B",
+        f"skipped by a failed import: {BODY}::test_body_importorskip, tests/test_mod_skip.py",
+    )
+    assert len(runner.calls) == calls
+
+
+def test_a_collection_error_is_reported_before_an_import_skip_in_the_same_run() -> None:
+    both = json.dumps(
+        {
+            "tests": [
+                {
+                    "nodeid": "a.py::t",
+                    "outcome": "skipped",
+                    "call": {"longrepr": "Skipped: could not import 'x': No module named 'x'"},
+                }
+            ],
+            "collectors": [{"nodeid": "b.py", "outcome": "failed"}],
+        }
+    )
+
+    outcome, _ = check(with_run(script(ALL_PASS, TWO_FAIL, ALL_PASS), 1, (2, both)))
+
+    assert rejected(outcome).detail == "collection failed for: b.py"
+
+
+def test_an_ordinary_skip_before_the_fix_is_not_an_import_skip() -> None:
+    plain = {"nodeid": f"{BODY}::test_plain_skip", "outcome": "skipped"}
+    log_with_plain_skip = json.dumps(
+        {"tests": [plain, *[{"nodeid": n, "outcome": o} for n, o in TWO_FAIL.items()]]}
+    )
+    results = script(ALL_PASS, TWO_FAIL, ALL_PASS)
+    for index in (1, 2, 3):
+        results = with_run(results, index, (1, log_with_plain_skip))
+    results = [
+        *results[:4],
+        *[(0, log({**ALL_PASS, f"{BODY}::test_plain_skip": "skipped"}))] * 3,
+    ]
+
+    outcome, _ = check(results)
+
+    result = validated(outcome)
+    assert result.fail_to_pass == (ONE, TWO)
+
+
+def test_import_errors_in_a_test_body_are_ordinary_failures_and_count_as_fail_to_pass() -> None:
+    before = (LOGS / "pytest_runtime_import_error.log").read_text()
+    after = {
+        f"{RUNTIME}::{name}": "passed"
+        for name in ("test_body_import_error", "test_body_attribute_error", "test_fine")
+    }
+    results: list[RunResult | Exception] = [
+        (0, log(after)),
+        *[(1, before)] * 3,
+        *[(0, log(after))] * 3,
+    ]
+
+    result = validated(check(results)[0])
+
+    assert result.fail_to_pass == (
+        f"{RUNTIME}::test_body_attribute_error",
+        f"{RUNTIME}::test_body_import_error",
+    )
+    assert result.pass_to_pass == (f"{RUNTIME}::test_fine",)
+    assert dict(result.f2p_from) == {name: "failed" for name in result.fail_to_pass}
