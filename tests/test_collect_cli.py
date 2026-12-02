@@ -696,3 +696,24 @@ def test_every_config_problem_reaches_stderr(
     assert rc == 1
     assert "token_env" in err
     assert "pull_links" in err
+
+
+def test_the_real_github_factory_sends_the_bearer_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Through the registry's github factory, the resolved credential is the client's token."""
+    monkeypatch.setenv("ASSAY_TOKEN_A", "bearer-value-never-printed")
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", auth={"method": "token", "token_env": "ASSAY_TOKEN_A"})],
+    )
+    backend = ScriptedBackend(Response(200, {}, b"[]"))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert "bearer-value-never-printed" not in capsys.readouterr().out
+    method, url, headers = backend.calls[0]
+    assert method == "GET" and url.startswith("https://api.github.com/repos/acme/a/pulls")
+    assert headers["Authorization"] == "Bearer bearer-value-never-printed"
