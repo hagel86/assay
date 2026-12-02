@@ -41,10 +41,12 @@ CLOSING_KEYWORDS: tuple[str, ...] = (
 _KEYWORDS = "|".join(
     re.escape(keyword) for keyword in sorted(CLOSING_KEYWORDS, key=len, reverse=True)
 )
-# A closing reference is `<keyword> #N` in the same repository, or a cross-repository
-# `owner/repo#N`; a bare `#N` links nothing.
+# A closing reference is `<keyword> #N` in the same repository, or
+# `<keyword> owner/repo#N` for another repository's ticket — GitHub requires the
+# keyword in both forms, and a keyword may carry a colon (`Fixes: #7`). A bare `#N`,
+# keyword or no, links nothing.
 _CLOSING_REFERENCE = re.compile(
-    rf"\b(?:(?:{_KEYWORDS})\s+#(?P<number>\d+)|(?P<where>[^\s#]+/[^\s#]+)#(?P<cross>\d+))",
+    rf"\b(?:{_KEYWORDS}):?\s+(?:#(?P<number>\d+)|(?P<where>[^\s#]+/[^\s#]+)#(?P<cross>\d+))",
     re.IGNORECASE,
 )
 

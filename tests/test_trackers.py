@@ -99,9 +99,12 @@ def test_a_cross_repository_reference_is_ignored() -> None:
     assert keys_of(cand(body="other/project#5")) == ()
 
 
-def test_a_cross_repository_reference_to_this_repository_links() -> None:
-    assert keys_of(cand(body="acme/payments-core#5")) == ("5",)
-    assert keys_of(cand(body="ACME/Payments-Core#5")) == ("5",)
+def test_a_bare_cross_repository_reference_is_no_link_even_for_this_repository() -> None:
+    # GitHub requires the keyword for `owner/repo#N` too: a bare same-repository
+    # reference is a mention, not a closing reference.
+    assert keys_of(cand(body="acme/payments-core#5")) == ()
+    assert keys_of(cand(body="ACME/Payments-Core#5")) == ()
+    assert keys_of(cand(body="closes acme/payments-core#5")) == ("5",)
 
 
 def test_a_keyword_reference_wins_over_a_later_cross_repository_one() -> None:
