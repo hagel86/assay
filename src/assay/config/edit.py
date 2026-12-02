@@ -123,7 +123,9 @@ def _rewrite(
         assert insert is not None
         node = items[-1]
         at = _last_line(node, lines) + 1
-        ending = "\r\n" if lines[at - 1].endswith("\r\n") else "\n"
+        # The file's own ending, not the unterminated last line's: a file that stops
+        # without a newline still says CRLF or LF everywhere it does end a line.
+        ending = "\r\n" if "\r\n" in text else "\n"
         if not lines[at - 1].endswith("\n"):
             lines[at - 1] += ending
         pad = " " * lines[node.start_mark.line].index("-")
