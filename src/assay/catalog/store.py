@@ -194,6 +194,18 @@ class FileCatalog:
     def get_blob(self, ref: str) -> bytes:
         return self._blobs.get(ref)
 
+    def drop_blob(self, ref: str) -> None:
+        """Delete ``ref`` from the blob store unless a stored record still references it."""
+        with self._translated():
+            referenced = (
+                self._conn.execute(
+                    "SELECT 1 FROM records WHERE record_json LIKE ? LIMIT 1", (f"%{ref}%",)
+                ).fetchone()
+                is not None
+            )
+        if not referenced:
+            self._blobs.delete(ref)
+
     def upsert_record(self, record: TaskRecord) -> TaskRecord:
         with self._transaction() as conn:
             if (
