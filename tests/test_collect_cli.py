@@ -17,16 +17,19 @@ import pytest
 import yaml
 from conftest import GitRepo
 from test_collect_pipeline import History, good
+from test_transport import ScriptedBackend
 
 import assay.catalog.migrations as migrations
 import assay.collect.registry as registry
+import assay.collect.run as collect_run
 from assay.catalog.errors import CatalogError, CatalogSchemaGap, CatalogSchemaTooNew
 from assay.catalog.records import AdmissionStatus, Watermark
-from assay.catalog.store import FileCatalog
+from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
 from assay.sources.base import PullRequest, SourceProvider
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
+from assay.transport import Response
 from assay.transport.http import AuthError, RateLimitAbandoned
 
 IMAGE = "registry.example.net/assay/payments@sha256:" + "ab12" * 16
@@ -388,3 +391,110 @@ def test_no_secret_value_reaches_stdout_or_stderr(
     assert secret not in captured.out + captured.err
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.get_watermark("b") == Watermark(T0, 1)
+
+
+# --- the lease: wait, or --no-wait ---------------------------------------------------------------
+
+
+def test_waiting_for_the_lease_proceeds_when_it_frees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --no-wait a run polls until the holder leaves, then processes its sources."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+    other = FileCatalog(tmp_path / "catalog")
+    assert other.acquire_lease("another-run", ttl=timedelta(minutes=10)) is LeaseStatus.ACQUIRED
+    sleeps: list[float] = []
+
+    def free_the_lease(seconds: float) -> None:
+        sleeps.append(seconds)
+        other.release_lease("another-run")
+
+    monkeypatch.setattr(registry, "_SLEEP", free_the_lease)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert len(sleeps) >= 1
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") == Watermark(T0, 1)
+    other.close()
+
+
+def test_a_held_lease_exits_0_at_once_with_no_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--no-wait` leaves a held lease alone: exit 0, nothing processed, no waiting."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+    other = FileCatalog(tmp_path / "catalog")
+    assert other.acquire_lease("another-run", ttl=timedelta(minutes=10)) is LeaseStatus.ACQUIRED
+    sleeps: list[float] = []
+    monkeypatch.setattr(registry, "_SLEEP", sleeps.append)
+
+    rc = main(["collect", "--config", str(config), "--no-wait"])
+
+    assert rc == 0
+    assert sleeps == []
+    assert "held by another run" in capsys.readouterr().out
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") is None
+    other.close()
+
+
+def test_losing_the_lease_mid_run_is_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A renewal the run cannot take stops it with 3: interrupted, resumable."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+
+    class LeaseDiesAtThirdTake(FileCatalog):
+        """A catalog whose lease can be taken twice, then is gone for good."""
+
+        def __init__(self, root: Path) -> None:
+            super().__init__(root)
+            self.attempts = 0
+
+        def acquire_lease(
+            self, holder: str, *, ttl: timedelta, wait: timedelta = timedelta(0)
+        ) -> LeaseStatus:
+            self.attempts += 1
+            if self.attempts > 2:
+                return LeaseStatus.UNAVAILABLE
+            return super().acquire_lease(holder, ttl=ttl, wait=wait)
+
+    monkeypatch.setattr(collect_run, "FileCatalog", LeaseDiesAtThirdTake)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 3
+
+
+# --- --no-wait reaches the transport -------------------------------------------------------------
+
+
+def _throttled_listing(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """A scripted host that answers 429 with Retry-After: 7, then an empty page."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(registry, "_SLEEP", sleeps.append)
+    backend = ScriptedBackend(
+        Response(429, {"Retry-After": "7"}, b"{}"),
+        Response(200, {}, b"[]"),
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    return sleeps
+
+
+def test_no_wait_builds_a_transport_that_abandons_instead_of_sleeping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With --no-wait the client carries max_wait 0: a 7 s Retry-After is abandoned, unslept."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    sleeps = _throttled_listing(monkeypatch)
+
+    rc = main(["collect", "--config", str(config), "--no-wait"])
+
+    assert rc == 3
+    assert sleeps == []
+    assert "rate limit" in capsys.readouterr().err
