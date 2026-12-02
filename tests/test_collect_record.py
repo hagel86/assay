@@ -605,7 +605,7 @@ def test_the_record_describes_its_source_tracker_environment_and_gates(
         link_sources=(),
     )
     assert record.environment == EnvironmentRef(
-        environment_id="payments-core@3c1a2b4",
+        environment_id="payments-core@" + BASE,  # the source id and the full 40-char sha
         image_digest=IMAGE,
         dockerfile_ref=None,
         test_cmd=("python", "-m", "pytest", "tests"),
@@ -882,7 +882,8 @@ def test_a_nested_repo_path_splits_at_the_last_slash(catalog: FileCatalog) -> No
 
     assert record.task_id == "github:group/sub/proj:4821"
     assert (record.source.owner, record.source.repo) == ("group/sub", "proj")
-    assert record.environment.environment_id == "proj@3c1a2b4"
+    # The source id, not the repository name: the two differ here on purpose.
+    assert record.environment.environment_id == "payments-core@" + BASE
 
 
 def test_a_comment_in_the_title_alone_sets_the_leak_flag(catalog: FileCatalog) -> None:
