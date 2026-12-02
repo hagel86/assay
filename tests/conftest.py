@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -300,3 +304,54 @@ def make_capabilities() -> AdapterCapabilities:
         integrations=("ide", "browser_extension"),
         declared_confound=None,
     )
+
+
+GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "Assay Test",
+    "GIT_AUTHOR_EMAIL": "assay@example.invalid",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+00:00",
+    "GIT_COMMITTER_NAME": "Assay Test",
+    "GIT_COMMITTER_EMAIL": "assay@example.invalid",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+00:00",
+}
+
+
+@dataclass(frozen=True)
+class GitRepo:
+    """A real repository in a temporary directory, built through the git CLI."""
+
+    path: Path
+
+    def git(self, *args: str) -> str:
+        done = subprocess.run(
+            ["git", "-C", str(self.path), *args], check=True, capture_output=True, text=True
+        )
+        return done.stdout
+
+    def commit(self, files: Mapping[str, str | None], message: str = "change") -> str:
+        """Write the files (``None`` deletes one), commit them all, and return the new SHA."""
+        for name, text in files.items():
+            target = self.path / name
+            if text is None:
+                target.unlink()
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD").strip()
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitRepo:
+    """An empty repository on ``main``. The process environment is isolated from the machine's
+    git config and carries a fixed author, committer and date, so commits are reproducible and
+    every git call a test makes (the repository's own or the code under test's) sees it."""
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+    path = tmp_path / "repo"
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    return GitRepo(path)

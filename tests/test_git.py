@@ -1,0 +1,391 @@
+"""Git operations against real temporary repositories (COLLECTOR 5.2)."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import GitRepo
+
+from assay import git
+from assay.collect.diffsplit import Split, split_diff
+from assay.git import GitError
+from assay.sources.base import PatchFile
+
+GOOD_PATCH = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-one\n+two\n"
+STALE_PATCH = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-nope\n+two\n"
+
+
+def base_and_later(repo: GitRepo) -> tuple[str, str]:
+    """A base commit with ``a.py`` and a later commit that adds ``later.py``."""
+    base = repo.commit({"a.py": "one\n", "pkg/b.py": "bee\n"}, "base")
+    later = repo.commit({"later.py": "late\n", "a.py": "three\n"}, "later")
+    return base, later
+
+
+def files_under(root: Path) -> dict[str, str]:
+    return {
+        str(path.relative_to(root)): path.read_text()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and ".git" not in path.relative_to(root).parts
+    }
+
+
+def head(repo: GitRepo) -> str:
+    return repo.git("rev-parse", "HEAD").strip()
+
+
+def raised(call: Callable[[], object], kind: type[Exception]) -> Exception:
+    """The exception ``call`` raises, so a missing raise is an assertion failure, not a crash."""
+    try:
+        call()
+    except Exception as error:
+        assert type(error) is kind, error
+        return error
+    pytest.fail(f"expected {kind.__name__}, nothing was raised")
+
+
+# checkout
+
+
+def test_checkout_leaves_the_files_as_of_that_commit_and_a_later_file_absent(
+    git_repo: GitRepo,
+) -> None:
+    base, later = base_and_later(git_repo)
+    assert (git_repo.path / "later.py").exists()
+
+    git.checkout(git_repo.path, base)
+
+    assert head(git_repo) == base
+    assert files_under(git_repo.path) == {"a.py": "one\n", "pkg/b.py": "bee\n"}
+    assert not (git_repo.path / "later.py").exists()
+    assert later != base
+
+
+@pytest.mark.parametrize("sha", ["", "abc", "main", "HEAD", "--orphan", "-b", "zzzz1234"])
+def test_checkout_refuses_a_ref_that_is_not_a_commit_sha(git_repo: GitRepo, sha: str) -> None:
+    base, _ = base_and_later(git_repo)
+
+    error = raised(lambda: git.checkout(git_repo.path, sha), ValueError)
+
+    assert repr(sha) in str(error)
+    assert head(git_repo) != base
+
+
+def test_checkout_of_a_sha_the_repository_lacks_is_a_git_error(git_repo: GitRepo) -> None:
+    base, _ = base_and_later(git_repo)
+
+    error = raised(lambda: git.checkout(git_repo.path, "0123456789abcdef"), GitError)
+
+    assert isinstance(error, GitError)
+    assert error.returncode != 0
+    assert error.stderr
+    assert "checkout" in str(error)
+    assert head(git_repo) != base
+
+
+# apply_check and apply
+
+
+def test_apply_check_is_true_for_a_patch_that_applies_and_leaves_the_tree_alone(
+    git_repo: GitRepo,
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+
+    assert git.apply_check(git_repo.path, GOOD_PATCH) == (True, "")
+
+    assert files_under(git_repo.path) == {"a.py": "one\n"}
+
+
+def test_apply_check_is_false_with_gits_message_for_a_patch_that_does_not_apply(
+    git_repo: GitRepo,
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+
+    ok, message = git.apply_check(git_repo.path, STALE_PATCH)
+
+    assert ok is False
+    assert "a.py" in message
+    assert "does not apply" in message
+    assert files_under(git_repo.path) == {"a.py": "one\n"}
+
+
+def test_apply_check_is_false_with_a_message_for_text_that_is_not_a_patch(
+    git_repo: GitRepo,
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+
+    ok, message = git.apply_check(git_repo.path, "not a patch\n")
+
+    assert ok is False
+    assert message
+
+
+def test_apply_changes_the_tree(git_repo: GitRepo) -> None:
+    git_repo.commit({"a.py": "one\n"})
+
+    git.apply(git_repo.path, GOOD_PATCH)
+
+    assert files_under(git_repo.path) == {"a.py": "two\n"}
+
+
+def test_apply_of_a_patch_that_does_not_apply_is_a_git_error_and_changes_nothing(
+    git_repo: GitRepo,
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+
+    error = raised(lambda: git.apply(git_repo.path, STALE_PATCH), GitError)
+
+    assert isinstance(error, GitError)
+    assert "does not apply" in error.stderr
+    assert "apply" in str(error)
+    assert files_under(git_repo.path) == {"a.py": "one\n"}
+
+
+def test_apply_does_not_stage_or_commit(git_repo: GitRepo) -> None:
+    sha = git_repo.commit({"a.py": "one\n"})
+
+    git.apply(git_repo.path, GOOD_PATCH)
+
+    assert head(git_repo) == sha
+    assert git_repo.git("diff", "--cached", "--name-only") == ""
+
+
+def file(path: str, status: str, diff: str, **extra: object) -> PatchFile:
+    fields: dict[str, Any] = {
+        "path": path,
+        "status": status,
+        "before_blob": "41ab" * 5,
+        "after_blob": "7d10" * 5,
+        "is_binary": False,
+        "diff": diff,
+    }
+    fields.update(extra)
+    return PatchFile(**fields)
+
+
+def test_every_header_split_diff_writes_is_accepted_by_git_apply(git_repo: GitRepo) -> None:
+    git_repo.commit(
+        {
+            "src/a.py": "a\n",
+            "src/gone.py": "bye\n",
+            "src/old.py": "x\ny\n",
+            "tests/test_a.py": "t\n",
+            "tests/test_gone.py": "bye\n",
+            "tests/test_old.py": "x\ny\n",
+        }
+    )
+    files = [
+        file("src/a.py", "modified", "@@ -1 +1 @@\n-a\n+b\n"),
+        file("src/new.py", "added", "@@ -0,0 +1 @@\n+hi\n"),
+        file("src/gone.py", "removed", "@@ -1 +0,0 @@\n-bye\n"),
+        file(
+            "src/moved.py",
+            "renamed",
+            "@@ -1,2 +1,2 @@\n x\n-y\n+z\n",
+            previous_filename="src/old.py",
+        ),
+        file("tests/test_a.py", "modified", "@@ -1 +1 @@\n-t\n+u\n"),
+        file("tests/test_new.py", "added", "@@ -0,0 +1 @@\n+hi\n"),
+        file("tests/test_gone.py", "removed", "@@ -1 +0,0 @@\n-bye\n"),
+        file(
+            "tests/test_moved.py",
+            "renamed",
+            "@@ -1,2 +1,2 @@\n x\n-y\n+z\n",
+            previous_filename="tests/test_old.py",
+        ),
+    ]
+    split = split_diff(files)
+    assert isinstance(split, Split), split
+
+    assert git.apply_check(git_repo.path, split.gold_patch) == (True, "")
+    assert git.apply_check(git_repo.path, split.test_patch) == (True, "")
+    git.apply(git_repo.path, split.gold_patch)
+    git.apply(git_repo.path, split.test_patch)
+
+    assert files_under(git_repo.path) == {
+        "src/a.py": "b\n",
+        "src/new.py": "hi\n",
+        "src/moved.py": "x\nz\n",
+        "tests/test_a.py": "u\n",
+        "tests/test_new.py": "hi\n",
+        "tests/test_moved.py": "x\nz\n",
+    }
+
+
+# export_tree
+
+
+def test_export_tree_has_no_git_directory_and_matches_the_tree_at_the_base(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    base, _ = base_and_later(git_repo)
+    git.checkout(git_repo.path, base)
+    dest = tmp_path / "snapshot"
+
+    git.export_tree(git_repo.path, dest)
+
+    assert not (dest / ".git").exists()
+    listed = git_repo.git("ls-tree", "-r", "--name-only", base).split()
+    assert sorted(files_under(dest)) == sorted(listed) == ["a.py", "pkg/b.py"]
+    assert files_under(dest) == {"a.py": "one\n", "pkg/b.py": "bee\n"}
+    assert not [path for path in dest.rglob("*") if path.name == ".git"]
+
+
+def test_export_tree_keeps_a_file_that_gitattributes_would_leave_out_of_an_archive(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    git_repo.commit({".gitattributes": "skipped.txt export-ignore\n", "skipped.txt": "kept\n"})
+    dest = tmp_path / "snapshot"
+
+    git.export_tree(git_repo.path, dest)
+
+    assert files_under(dest) == {
+        ".gitattributes": "skipped.txt export-ignore\n",
+        "skipped.txt": "kept\n",
+    }
+
+
+def test_export_tree_is_the_committed_tree_not_the_working_tree(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+    git.apply(git_repo.path, GOOD_PATCH)
+    (git_repo.path / "scratch.txt").write_text("untracked\n")
+    dest = tmp_path / "snapshot"
+
+    git.export_tree(git_repo.path, dest)
+
+    assert files_under(dest) == {"a.py": "one\n"}
+
+
+def test_export_tree_creates_missing_parents_and_leaves_the_repository_alone(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+    before = git_repo.git("status", "--porcelain=v1", "--ignored")
+    dest = tmp_path / "deep" / "er" / "snapshot"
+
+    git.export_tree(git_repo.path, dest)
+
+    assert files_under(dest) == {"a.py": "one\n"}
+    assert git_repo.git("status", "--porcelain=v1", "--ignored") == before
+    assert not (git_repo.path / ".git" / "index.lock").exists()
+    assert sorted(path.name for path in git_repo.path.iterdir()) == [".git", "a.py"]
+
+
+def test_export_tree_refuses_a_destination_that_already_has_files(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+    dest = tmp_path / "snapshot"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("mine\n")
+
+    error = raised(lambda: git.export_tree(git_repo.path, dest), FileExistsError)
+
+    assert str(dest) in str(error)
+    assert files_under(dest) == {"keep.txt": "mine\n"}
+
+
+# clone
+
+
+@pytest.mark.parametrize("scheme", ["", "file://"])
+def test_clone_copies_the_repository_with_its_history(
+    git_repo: GitRepo, tmp_path: Path, scheme: str
+) -> None:
+    base, later = base_and_later(git_repo)
+    dest = tmp_path / "clone"
+
+    git.clone(f"{scheme}{git_repo.path}", dest)
+
+    assert (dest / ".git").is_dir()
+    assert files_under(dest) == files_under(git_repo.path)
+    assert subprocess.run(
+        ["git", "-C", str(dest), "rev-list", "--all"], capture_output=True, text=True, check=True
+    ).stdout.split() == [later, base]
+
+
+def test_clone_of_a_repository_that_does_not_exist_is_a_git_error(tmp_path: Path) -> None:
+    dest = tmp_path / "clone"
+
+    error = raised(lambda: git.clone(str(tmp_path / "missing"), dest), GitError)
+
+    assert isinstance(error, GitError)
+    assert error.returncode != 0
+    assert error.stderr
+    assert "clone" in str(error)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:secret@example.com/r.git",
+        "https://token@example.com/r.git",
+        "ssh://git@example.com/r.git",
+    ],
+)
+def test_clone_refuses_a_url_with_userinfo_before_running_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    calls: list[object] = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append((a, k)))
+
+    error = raised(lambda: git.clone(url, tmp_path / "clone"), ValueError)
+
+    assert calls == []
+    assert "secret" not in str(error)
+    assert "token" not in str(error)
+    assert not (tmp_path / "clone").exists()
+
+
+# what is passed to git
+
+
+@pytest.fixture
+def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], dict[str, Any]]]:
+    """Every ``subprocess.run`` call from here on, as (argv, keyword arguments)."""
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+    real = subprocess.run
+
+    def spy(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        calls.append((list(argv), kwargs))
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    return calls
+
+
+def test_no_git_argv_carries_a_url_with_userinfo_and_each_call_is_isolated_and_quiet(
+    git_repo: GitRepo, tmp_path: Path, git_calls: list[tuple[list[str], dict[str, Any]]]
+) -> None:
+    base, _ = base_and_later(git_repo)
+    mark = len(git_calls)
+    clone_dir = tmp_path / "clone"
+
+    git.clone(f"file://{git_repo.path}", clone_dir)
+    git.checkout(clone_dir, base)
+    git.apply_check(clone_dir, GOOD_PATCH)
+    git.apply_check(clone_dir, STALE_PATCH)
+    git.apply(clone_dir, GOOD_PATCH)
+    git.export_tree(clone_dir, tmp_path / "snapshot")
+    with pytest.raises(ValueError):
+        git.clone("https://user:secret@example.com/r.git", tmp_path / "never")
+
+    ours = git_calls[mark:]
+    words = {word for argv, _ in ours for word in argv}
+    assert {"clone", "checkout", "apply"} <= words
+    for argv, kwargs in ours:
+        assert argv[0] == "git"
+        assert all(isinstance(word, str) for word in argv)
+        assert not any(re.search(r"://[^/\s]*@", word) for word in argv), argv
+        assert "secret" not in " ".join(argv)
+        env = kwargs["env"]
+        assert env["GIT_TERMINAL_PROMPT"] == "0"
+        assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
+        assert kwargs.get("shell", False) is False
