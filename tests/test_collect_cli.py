@@ -1082,6 +1082,35 @@ def test_the_real_github_factory_sends_the_bearer_token(
     assert headers["Authorization"] == "Bearer bearer-value-never-printed"
 
 
+def test_the_real_github_factory_uses_a_configured_api_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source with an api_base_url talks to that root, through the registry's factory."""
+    monkeypatch.setenv("ASSAY_TOKEN_A", "bearer-value-never-printed")
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a",
+                "acme/a",
+                api_base_url="https://ghe.example/api/v3",
+                auth={"method": "token", "token_env": "ASSAY_TOKEN_A"},
+            )
+        ],
+    )
+    backend = ScriptedBackend(Response(200, {}, b"[]"))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    method, url, headers = backend.calls[0]
+    assert method == "GET"
+    assert url.startswith("https://ghe.example/api/v3/repos/acme/a/pulls")
+    assert headers["Authorization"] == "Bearer bearer-value-never-printed"
+    assert "bearer-value-never-printed" not in url
+
+
 # the clone credential of a private source
 
 

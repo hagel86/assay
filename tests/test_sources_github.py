@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -129,7 +130,9 @@ FILES_7 = PULL_7 + "/files?per_page=100"
 ENTERPRISE_7 = "https://github.example.com/api/v3/repos/acme/payments-core/pulls/7"
 
 
-def source_for(pages: dict[str, Response], *, host: str = "") -> tuple[GitHubSource, FakeBackend]:
+def source_for(
+    pages: dict[str, Response], *, host: str = "", api_base: str = ""
+) -> tuple[GitHubSource, FakeBackend]:
     """A source over the given URL -> Response map, with the client make_source builds."""
     backend = FakeBackend(pages)
     clock = FakeClock()
@@ -142,7 +145,7 @@ def source_for(pages: dict[str, Response], *, host: str = "") -> tuple[GitHubSou
         sleep=clock.sleep,
         rng=lambda: 0.5,
     )
-    return GitHubSource(REPO, client, host=host, page_size=2), backend
+    return GitHubSource(REPO, client, host=host, api_base=api_base, page_size=2), backend
 
 
 def page(name: str) -> Response:
@@ -317,6 +320,62 @@ def test_get_pull_requests_the_pull_on_the_host(host: str, url: str) -> None:
     pull = pull_or_error(source, 7)
     assert backend.calls == [url]
     assert isinstance(pull, PullRequest)
+
+
+# the configured API base (E3): a GHE root that is not the host plus /api/v3
+
+
+API_BASE = "https://ghe.example/api/v3"
+API_BASE_PULL_7 = f"{API_BASE}/repos/{REPO}/pulls/7"
+
+
+def test_an_api_base_url_is_the_root_of_the_requests() -> None:
+    pull_page = page("pull_7.json")
+    source, backend = source_for({API_BASE_PULL_7: pull_page}, api_base=API_BASE)
+
+    pull = pull_or_error(source, 7)
+
+    assert backend.calls == [API_BASE_PULL_7]
+    assert isinstance(pull, PullRequest)
+
+
+def test_the_api_base_replaces_the_host_default_entirely() -> None:
+    # The host default would be https://github.example.com/api/v3; the configured base
+    # stands alone, with nothing appended.
+    pull_page = page("pull_7.json")
+    root = "https://ghe.example/internal/api"
+    source, backend = source_for(
+        {f"{root}/repos/{REPO}/pulls/7": pull_page}, host="github.example.com", api_base=root
+    )
+
+    pull = pull_or_error(source, 7)
+
+    assert backend.calls == [f"{root}/repos/{REPO}/pulls/7"]
+    assert isinstance(pull, PullRequest)
+
+
+def test_an_api_base_request_carries_the_token_only_in_the_authorization_header() -> None:
+    pull_page = page("pull_7.json")
+    source, backend = source_for({API_BASE_PULL_7: pull_page}, api_base=API_BASE)
+
+    pull = pull_or_error(source, 7)
+    assert isinstance(pull, PullRequest)
+
+    assert backend.sent[0]["Authorization"] == f"Bearer {TOKEN}"
+    assert TOKEN not in backend.calls[0]
+
+
+def test_an_api_base_error_names_no_token() -> None:
+    not_found = Response(404, {}, b'{"message": "Not Found"}')
+    source, backend = source_for({API_BASE_PULL_7: not_found}, api_base=API_BASE)
+
+    with pytest.raises(HttpStatusError) as info:
+        source.get_pull(7)
+
+    assert backend.calls == [API_BASE_PULL_7]
+    assert str(info.value).startswith(f"GET ghe.example{urlsplit(API_BASE_PULL_7).path} ")
+    assert TOKEN not in str(info.value)
+    assert TOKEN not in repr(info.value)
 
 
 def test_a_404_on_the_pull_is_the_transport_error_unchanged() -> None:
