@@ -64,7 +64,9 @@ class _EchoHandler(BaseHTTPRequestHandler):
         self.send_response(wanted)
         self.send_header("X-Assay-Server", "echo")
         if 300 <= wanted < 400:
-            self.send_header("Location", "/elsewhere")
+            # ``X-Assay-Location`` spells the Location a 3xx carries, so a test can
+            # point it anywhere — another host included.
+            self.send_header("Location", self.headers.get("X-Assay-Location") or "/elsewhere")
         self.send_header("Link", '</page/2>; rel="next"')
         self.send_header("Link", '</page/1>; rel="prev"')
         self.send_header("Content-Type", "application/json")
@@ -260,12 +262,13 @@ class _ScriptedOpener:
 
 class _ScriptedResponse:
     """A response whose body read raises ``error``, or reads empty when ``error`` is
-    ``None``."""
+    ``None``; ``close`` is remembered, so a test can pin that the body was closed."""
 
     def __init__(self, error: Exception | None = None) -> None:
         self.status = 200
         self.headers = Message()
         self._error = error
+        self.closed = False
 
     def read(self) -> bytes:
         if self._error is not None:
@@ -273,7 +276,7 @@ class _ScriptedResponse:
         return b""
 
     def close(self) -> None:
-        pass
+        self.closed = True
 
 
 def _opener(fake: object) -> OpenerDirector:
@@ -493,6 +496,51 @@ def test_the_failure_description_drops_userinfo_and_survives_a_broken_url() -> N
     # description with nothing from the URL in it.
     assert _describe("GET", f"http://user:{SECRET}@host/p?token={SECRET}") == "GET host/p"
     assert _describe("GET", "http://[::1") == "GET"
+
+
+def test_the_failure_description_carries_the_ipv6_netloc_and_the_missing_path() -> None:
+    # A description never loses the host: an IPv6 literal rides in its brackets, with
+    # its port, and a URL without a path still names the root it would have asked for.
+    assert _describe("GET", "http://[::1]:8080/x") == "GET [::1]:8080/x"
+    assert _describe("GET", "http://host.example") == "GET host.example/"
+
+
+def test_the_body_is_closed_once_the_response_is_read() -> None:
+    # One request, one socket, closed: the backend reads the body and closes it in the
+    # same breath, so no file descriptor waits for the garbage collector.
+    body = _ScriptedResponse()
+    backend = UrllibBackend(opener=_opener(_ScriptedOpener(body)))
+
+    assert backend.request("GET", "http://host.example/p", {}, None).status == 200
+
+    assert body.closed
+
+
+def test_a_redirect_to_another_host_is_not_followed(echo: _Echo) -> None:
+    # The exact leak the bare opener exists to prevent: a 3xx whose Location names a
+    # different host must never be requested — the Authorization header would be
+    # re-sent there.
+    other = _EchoServer(("127.0.0.1", 0))
+    thread = threading.Thread(target=other.serve_forever, daemon=True)
+    thread.start()
+    backend = UrllibBackend(timeout=5.0)
+    try:
+        response = backend.request(
+            "GET",
+            f"{echo.url}/moved",
+            {
+                "X-Assay-Status": "302",
+                "X-Assay-Location": f"http://127.0.0.1:{other.server_address[1]}/elsewhere",
+            },
+            None,
+        )
+        assert response.status == 302
+        assert other.paths == []
+    finally:
+        other.shutdown()
+        other.server_close()
+        thread.join(timeout=5)
+    assert echo.paths == ["/moved"]
 
 
 def test_an_http_error_object_is_still_a_response() -> None:
