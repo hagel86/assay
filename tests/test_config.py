@@ -1096,6 +1096,31 @@ def test_two_sources_on_one_repository_from_two_hosts_are_refused(tmp_path: Path
     assert "github.example.com" in problems[0] or "github.com" in problems[0]
 
 
+def test_auto_mode_loads_when_review_is_off_and_every_source_is_public(tmp_path: Path) -> None:
+    data = all_public_document()
+    set_path(data, ("review", "required"), False)
+    set_path(data, ("review", "mode"), "auto")
+
+    config = load(tmp_path, data)
+
+    assert (config.review.required, config.review.mode) == (False, "auto")
+
+
+def test_human_mode_with_a_private_source_still_loads(tmp_path: Path) -> None:
+    config = load(tmp_path, document())  # review omitted entirely: human, required
+
+    assert (config.review.required, config.review.mode) == (True, "human")
+
+
+def test_two_sources_on_one_repository_from_one_host_load(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "ghe", "host": "github.com"}
+
+    config = load(tmp_path, data)  # explicit default host agrees with an omitted one too
+
+    assert [source.id for source in config.sources] == ["docs-site", "ghe"]
+
+
 # --- secrets --------------------------------------------------------------------
 
 
