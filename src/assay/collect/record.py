@@ -280,7 +280,7 @@ def assemble(
             link_sources=(),
         ),
         environment=EnvironmentRef(
-            environment_id=f"{repo}@{base_commit[:7]}",
+            environment_id=f"{source.id}@{base_commit}",
             image_digest=image_digest,
             dockerfile_ref=None,
             test_cmd=source.environment.test_cmd,
