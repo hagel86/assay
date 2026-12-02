@@ -81,6 +81,19 @@ def content_hash(base_commit: str, test_patch: str, gold_patch: str) -> str:
     return "sha256:" + digest.hexdigest()
 
 
+def _patch_lines(patch: str) -> list[str]:
+    """The patch's lines: ``\\n`` ends a line and one trailing ``\\r`` is stripped.
+
+    ``str.splitlines`` would also break a line on ``\\x0b``, ``\\x0c``, ``\\x1c`` to
+    ``\\x1e``, ``\\x85``, ``\\u2028``, ``\\u2029`` or a bare ``\\r``, and a CRLF patch
+    leaves a bare ``\\r`` on every line when split on ``\\n`` alone.
+    """
+    lines = patch.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()  # split() leaves one empty element for a trailing newline
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def _count_patch(patch: str) -> tuple[int, int, int]:
     """A patch's added lines, removed lines and files touched, counted hunk-aware.
 
@@ -89,7 +102,7 @@ def _count_patch(patch: str) -> tuple[int, int, int]:
     """
     added = removed = files = 0
     old_left = new_left = 0
-    for line in patch.splitlines():
+    for line in _patch_lines(patch):
         if old_left > 0 or new_left > 0:  # inside a hunk: the line counts by its kind
             if line.startswith("\\"):
                 continue
