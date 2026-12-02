@@ -137,7 +137,9 @@ class GitHubSource(SourceProvider):
                         after_blob=_need(entry, "sha", path),
                         is_binary="patch" not in entry,
                         diff=entry.get("patch"),
-                        previous_filename=entry.get("previous_filename"),
+                        previous_filename=entry.get("previous_filename")
+                        if status == "renamed"
+                        else None,
                     )
                 )
         return files
