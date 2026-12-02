@@ -100,15 +100,24 @@ def test_the_run_argv_is_docker_run_with_the_documented_flags() -> None:
     run_once(fake)
 
     assert len(fake.calls) == 1, f"expected one docker call, got {fake.calls}"
-    call = fake.calls[0]
-    argv = call.argv
-    assert argv[:2] == ("docker", "run")
-    assert "--rm" in argv
-    assert argv[argv.index("--network") + 1] == "none"
+    argv = fake.calls[0].argv
     name = argv[argv.index("--name") + 1]
     assert re.fullmatch(r"assay-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", name)
-    assert argv[argv.index("-v") + 1] == f"{TREE}:/work"
-    assert argv[argv.index("-w") + 1] == "/work"
+    assert list(argv) == [
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--name",
+        name,
+        "-v",
+        f"{TREE}:/work",
+        "-w",
+        "/work",
+        IMAGE,
+        "true",
+    ]
 
 
 def test_the_image_by_digest_and_the_test_command_are_separate_argv_items() -> None:
