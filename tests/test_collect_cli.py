@@ -589,3 +589,19 @@ def test_a_source_without_a_prebuilt_image_is_a_config_error(
     assert rc == 1
     assert "environment" in capsys.readouterr().err
     assert not (tmp_path / "catalog").exists()
+
+
+def test_a_tracker_without_a_linker_refuses_the_run_before_any_source_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A tracker no factory serves is a config error for the whole run: a never starts."""
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a"), source_entry("b", "acme/b", issue_tracker={"type": "jira"})],
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 1
+    assert "jira" in capsys.readouterr().err
+    assert not (tmp_path / "catalog").exists()
