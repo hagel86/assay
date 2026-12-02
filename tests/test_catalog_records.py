@@ -219,7 +219,6 @@ def test_task_record_invariants(
         "github:acme/payments-core",
         "github:acme/payments-core:x",
         "github:acme/payments-core:0",
-        "github:Acme/Payments-Core:12",
         "github:payments-core:4821",
         None,
         4821,
@@ -231,7 +230,12 @@ def test_task_record_rejects_a_malformed_task_id(task_id: object) -> None:
 
 
 @pytest.mark.parametrize(
-    "task_id", ["github:acme/payments-core:4821", "gitlab:platform/group/docs-site:12"]
+    "task_id",
+    [
+        "github:acme/payments-core:4821",
+        "gitlab:platform/group/docs-site:12",
+        "github:Acme/Payments-Core:12",  # case is preserved exactly
+    ],
 )
 def test_task_record_accepts_a_well_formed_task_id(task_id: str) -> None:
     assert make_task_record(task_id=task_id).task_id == task_id
