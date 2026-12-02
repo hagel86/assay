@@ -454,7 +454,7 @@ def test_get_file_404_is_the_transport_error_unchanged() -> None:
     assert info.value.status == 404
 
 
-@pytest.mark.parametrize("content", ["!!!notb64", None, "QQ", "abcd!!!!"])
+@pytest.mark.parametrize("content", ["!!!notb64", None, "QQ", "abcd!!!!", "café"])
 def test_get_file_with_malformed_content_is_a_data_error(content: str | None) -> None:
     github = FakeGitHub()
     github.extra[f"{ROOT}/contents/x.py?ref=abc"] = Response(
