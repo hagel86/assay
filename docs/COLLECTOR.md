@@ -319,7 +319,7 @@ The collector runs the main spec's corpus gates (its section 2.4) at intake. SWE
 
 ### 5.9 Dedup
 
-- **Identity.** `task_id = "{provider}:{owner}/{repo}:{pull_number}"`, with a unique constraint. `pull_number` is a positive integer with no leading zeros (so `0` and `01` are not pull numbers). Owner and repo keep the case the source configured. It generalizes SWE-bench's `instance_id`, which is built from the repo full name plus the PR number with `/` replaced by `__` [SW-03].
+- **Identity.** `task_id = "{provider}:{owner}/{repo}:{pull_number}"`, with a unique constraint. `pull_number` is a positive integer with no leading zeros (so `0` and `01` are not pull numbers). Owner and repo keep the case the source configured: `github:Acme/x:1` and `github:acme/x:1` are **distinct** ids, even though GitHub treats owner and repo names case-insensitively. Configure a repository with one spelling. If the spelling changes, the content hash (`duplicate_of`) is what catches re-collects. It generalizes SWE-bench's `instance_id`, which is built from the repo full name plus the PR number with `/` replaced by `__` [SW-03].
 - **Content.** `content_hash = sha256(base_commit ∥ test_patch ∥ gold_patch)`. It catches re-collects under a different id: a backport merged into two branches, or a repository that moved hosts. A hash already in the catalog links the new record as `duplicate_of` the older one instead of admitting it twice. Tombstones keep their ids, so even purged pulls are not re-collected unless the operator clears the tombstone.
 - **Forks (optional).** A `family` key groups sources that are forks of one upstream. Within a family, only the first admitted record of a content hash enters default sets.
 
