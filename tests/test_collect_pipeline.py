@@ -1,0 +1,359 @@
+"""``collect_source``: one source, one run (COLLECTOR 5.8), over a real git repository."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from conftest import GitRepo
+
+import assay
+from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
+from assay.catalog.store import FileCatalog
+from assay.collect.pipeline import CollectResult, collect_source
+from assay.config.loader import EffectiveSourceConfig, config_hash
+from assay.config.schema import (
+    EnvironmentConfig,
+    IssueTrackerConfig,
+    RateLimitConfig,
+    RetryConfig,
+    ReviewConfig,
+    SourceConfig,
+)
+from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest
+from assay.testing.fake_source import FakeSource
+from assay.testing.fake_testrunner import FakeTestRunner
+
+IMAGE = "sha256:" + "5c9d" * 16
+T0 = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
+START = datetime(2026, 11, 25, 6, 0, tzinfo=UTC)
+HOUR = timedelta(hours=1)
+SOURCE_ID = "payments-core"
+
+
+class Clock:
+    def __init__(self, now: datetime = START) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def make_effective(max_pulls_per_run: int = 50, **source: object) -> EffectiveSourceConfig:
+    base = SourceConfig(
+        id=SOURCE_ID,
+        provider="github",
+        repo="acme/payments-core",
+        host="github.com",
+        visibility="private",
+        tenant="payments",
+        default_branch="main",
+        data_classification="internal",
+        issue_tracker=IssueTrackerConfig(type="none"),
+        environment=EnvironmentConfig(
+            test_cmd=("python", "-m", "pytest", "tests"), log_parser="pytest_json"
+        ),
+    )
+    return EffectiveSourceConfig(
+        source=replace(base, **source),  # type: ignore[arg-type]
+        collector_version="0.1.0",
+        flake_runs=3,
+        flake_policy="instance",
+        review=ReviewConfig(),
+        max_pulls_per_run=max_pulls_per_run,
+        retry=RetryConfig(),
+        rate_limit=RateLimitConfig(),
+    )
+
+
+# --- a real repository and the pulls that landed in it ---------------------------------------
+
+
+def hunks_of(repo: GitRepo, parent: str, merge: str, path: str) -> str:
+    """The text of ``path``'s diff from its first hunk on, as a host sends it."""
+    text = repo.git("diff", parent, merge, "--", path)
+    return text[text.index("@@") :]
+
+
+@dataclass
+class Landed:
+    """A pull merged into the repository, as the provider reports it."""
+
+    pull: PullRequest
+    files: list[PatchFile]
+    merge_base: MergeBase
+
+
+class History:
+    """Pulls squash-merged one after the other into a repository on ``main``."""
+
+    def __init__(self, repo: GitRepo) -> None:
+        self.repo = repo
+        self.source = FakeSource(clone_url=str(repo.path))
+        repo.commit({"README.md": "base\n"}, "base")
+        self.landed: dict[int, Landed] = {}
+
+    def land(
+        self,
+        number: int,
+        files: dict[str, str] | None = None,
+        *,
+        merged_at: datetime | None = None,
+        base_ref: str = "main",
+        executable: Sequence[str] = (),
+    ) -> Landed:
+        """Merge pull ``number``: by default one new test file and one new source file."""
+        changes = files or {
+            f"tests/test_n{number}.py": "def test_it(): ...\n",
+            f"src/mod{number}.py": f"N = {number}\n",
+        }
+        parent = self.repo.git("rev-parse", "HEAD").strip()
+        for name, text in changes.items():
+            target = self.repo.path / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+            if name in executable:
+                os.chmod(target, 0o755)
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-q", "-m", f"pull {number}")
+        merge = self.repo.git("rev-parse", "HEAD").strip()
+        patch_files = [
+            PatchFile(
+                path=name,
+                status="added",
+                before_blob="0" * 40,
+                after_blob="1" * 40,
+                is_binary=False,
+                diff=hunks_of(self.repo, parent, merge, name),
+            )
+            for name in changes
+        ]
+        when = merged_at or T0 + number * HOUR
+        pull = PullRequest(
+            number=number,
+            title=f"Pull {number}",
+            body="",
+            head_ref=f"fix/{number}",
+            base_ref=base_ref,
+            base_sha=parent,
+            head_sha=merge,
+            merge_commit_sha=merge,
+            created_at=when - HOUR,
+            updated_at=when,
+            merged_at=when,
+            is_merged=True,
+        )
+        commit = Commit(merge, (parent,), when - HOUR, when - HOUR, f"pull {number}")
+        merge_base = MergeBase(parent, (merge,), parent, "squash")
+        landed = Landed(pull, patch_files, merge_base)
+        self.source.add_pull(pull, files=patch_files, commits=[commit], merge_base=merge_base)
+        self.landed[number] = landed
+        return landed
+
+    def calls(self, name: str) -> list[tuple[str, ...]]:
+        return [call for call in self.source.calls if call[0] == name]
+
+
+def report(outcomes: dict[str, str]) -> str:
+    tests = [{"nodeid": nodeid, "outcome": outcome} for nodeid, outcome in outcomes.items()]
+    return json.dumps({"tests": tests, "collectors": []})
+
+
+def good(number: int) -> list[tuple[int, str]]:
+    """The runner's seven answers for a pull whose one test fails before the fix, passes after."""
+    test = f"tests/test_n{number}.py::test_it"
+    return [(0, ""), *[(1, report({test: "failed"}))] * 3, *[(0, report({test: "passed"}))] * 3]
+
+
+def never_fails(number: int) -> list[tuple[int, str]]:
+    test = f"tests/test_n{number}.py::test_it"
+    return [(0, ""), *[(0, report({test: "passed"}))] * 6]
+
+
+class SnapshotRunner(FakeTestRunner):
+    """A fake runner that also remembers which files each tree held when it was run."""
+
+    def __init__(
+        self,
+        script: Sequence[tuple[int, str] | Exception],
+        before_call: Callable[[int], None] | None = None,
+    ) -> None:
+        super().__init__(script)
+        self.trees: list[list[str]] = []
+        self.before_call = before_call
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]:
+        self.trees.append(sorted(str(p.relative_to(tree)) for p in tree.rglob("*") if p.is_file()))
+        if self.before_call is not None:
+            self.before_call(len(self.calls) + 1)
+        return super().run(image_digest, tree, test_cmd, timeout)
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def catalog(tmp_path: Path, clock: Clock) -> Iterator[FileCatalog]:
+    with FileCatalog(tmp_path / "catalog", clock=clock) as opened:
+        yield opened
+
+
+@pytest.fixture
+def history(git_repo: GitRepo) -> History:
+    return History(git_repo)
+
+
+def run_once(
+    history: History,
+    catalog: FileCatalog,
+    runner: FakeTestRunner,
+    tmp_path: Path,
+    *,
+    effective: EffectiveSourceConfig | None = None,
+    holder: str = "run-1",
+) -> CollectResult:
+    workdir = tmp_path / "work"
+    workdir.mkdir(exist_ok=True)
+    return collect_source(
+        effective or make_effective(),
+        history.source,
+        catalog,
+        runner,
+        image_digest=IMAGE,
+        workdir=workdir,
+        holder=holder,
+    )
+
+
+def decision_of(catalog: FileCatalog, number: int) -> Decision:
+    found = catalog.get_decision(f"github:acme/payments-core:{number}")
+    assert found is not None
+    return found
+
+
+def record_of(catalog: FileCatalog, number: int) -> TaskRecord:
+    found = catalog.get_record(f"github:acme/payments-core:{number}")
+    assert found is not None
+    return found
+
+
+def three_kinds(history: History) -> None:
+    """Pull 1 is good, pull 2 touches no test file, pull 3 never fails before its fix."""
+    history.land(1)
+    history.land(2, {"src/only.py": "X = 2\n"})
+    history.land(3)
+
+
+def three_kinds_script() -> list[tuple[int, str]]:
+    return [*good(1), *never_fails(3)]
+
+
+# --- the whole run -----------------------------------------------------------------------------
+
+
+def test_three_pulls_give_one_record_and_two_decisions_and_the_watermark_moves_to_the_newest(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    three_kinds(history)
+
+    result = run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+
+    assert result.stopped == "done"
+    assert result.records == ("github:acme/payments-core:1",)
+    assert result.decisions == (
+        ("github:acme/payments-core:2", "no_test_change"),
+        ("github:acme/payments-core:3", "no_fail_to_pass"),
+    )
+    assert record_of(catalog, 1).admission_status is AdmissionStatus.PENDING_REVIEW
+    gate = decision_of(catalog, 2)
+    assert (gate.outcome, gate.code, gate.stage) == ("skipped", "no_test_change", "gate")
+    validation = decision_of(catalog, 3)
+    assert (validation.outcome, validation.code, validation.stage) == (
+        "rejected",
+        "no_fail_to_pass",
+        "validate",
+    )
+    newest = history.landed[3].pull
+    assert catalog.get_watermark(SOURCE_ID) == Watermark(newest.merged_at, 3)
+    assert result.watermark == Watermark(newest.merged_at, 3)
+
+
+def test_decisions_and_the_watermark_carry_the_build_and_config_stamp(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    three_kinds(history)
+    effective = make_effective()
+
+    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path, effective=effective)
+
+    for number in (2, 3):
+        decision = decision_of(catalog, number)
+        assert decision.collector_version == assay.__version__
+        assert decision.config_hash == config_hash(effective)
+    stamp = catalog.get_watermark_stamp(SOURCE_ID)
+    assert stamp is not None
+    assert (stamp.collector_version, stamp.config_hash) == (
+        assay.__version__,
+        config_hash(effective),
+    )
+
+
+def test_the_runner_sees_the_base_the_base_plus_tests_and_the_fixed_tree(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    runner = SnapshotRunner(good(1))
+
+    run_once(history, catalog, runner, tmp_path)
+
+    base = ["README.md"]
+    with_tests = ["README.md", "tests/test_n1.py"]
+    with_fix = ["README.md", "src/mod1.py", "tests/test_n1.py"]
+    assert runner.trees == [base, *[with_tests] * 3, *[with_fix] * 3]
+    assert {call.image_digest for call in runner.calls} == {IMAGE}
+    assert {call.test_cmd for call in runner.calls} == {("python", "-m", "pytest", "tests")}
+
+
+def test_the_record_holds_the_validated_tests_and_the_image(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    landed = history.land(1)
+
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+
+    record = record_of(catalog, 1)
+    assert record.fail_to_pass == ("tests/test_n1.py::test_it",)
+    assert record.environment.image_digest == IMAGE
+    assert record.source.base_commit == landed.merge_base.base_commit
+    assert record.source.merge_commit == landed.pull.merge_commit_sha
+    assert record.source.first_commit_at == landed.pull.created_at
+
+
+def test_a_run_leaves_only_its_cache_in_the_work_directory(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    three_kinds(history)
+
+    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+
+    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == ["cache"]
+
+
+def test_a_run_with_nothing_to_validate_never_clones(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, {"src/only.py": "X = 1\n"})
+
+    run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    assert history.calls("clone_url") == []
+    assert list((tmp_path / "work").iterdir()) == []
