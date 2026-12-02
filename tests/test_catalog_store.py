@@ -427,6 +427,24 @@ def test_a_catalog_newer_than_the_shipped_schema_is_a_clear_error(tmp_path: Path
     check.close()
 
 
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_a_newer_schema_is_rejected_without_waiting_on_a_held_database(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    conn = sqlite3.connect(tmp_path / "catalog.sqlite")
+    conn.execute("PRAGMA user_version = 99")
+    conn.close()
+    other = hold_write_lock(tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match="newer"):
+            FileCatalog(tmp_path)
+    finally:
+        other.rollback()
+        other.close()
+
+
 def test_opening_a_current_catalog_does_not_rewrite_user_version(tmp_path: Path) -> None:
     with FileCatalog(tmp_path):
         pass
