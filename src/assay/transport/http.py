@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Protocol
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from assay.config.schema import RateLimitConfig, RetryConfig
 
@@ -79,7 +79,9 @@ class RetriesExhausted(TransportError):
     ) -> None:
         self.method, self.host, self.path, self.attempts = method, host, path, attempts
         self.last_status, self.last_error = last_status, last_error
-        super().__init__(f"{method} {host}{path} failed after {attempts} attempt(s)")
+        last = f"HTTP {last_status}" if last_status is not None else last_error
+        suffix = f"; last: {last}" if last else ""
+        super().__init__(f"{method} {host}{path} failed after {attempts} attempt(s){suffix}")
 
 
 class RateLimitAbandoned(TransportError):
@@ -125,12 +127,31 @@ def _integer(value: str | None) -> int | None:
 
 
 _LINK = re.compile(r"<([^>]*)>([^,<]*)")
-_REL_NEXT = re.compile(r'rel="?next"?')
+_REL = re.compile(r'(?:^|;)\s*rel\s*=\s*(?:"([^"]*)"|([^\s;,]+))')
+
+
+def _is_next(params: str) -> bool:
+    found = _REL.search(params)
+    return found is not None and "next" in (found.group(1) or found.group(2)).lower().split()
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """The (scheme, host, port) a URL talks to, or None if the URL has userinfo or
+    no host. Any ``@`` in the authority counts as userinfo, so ``evil\\@host``, which
+    some parsers read as host ``evil``, is refused too."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if "@" in parts.netloc or not parts.hostname:
+        return None
+    return parts.scheme, parts.hostname.lower(), port or (443 if parts.scheme == "https" else 80)
 
 
 def _next_link(response: Response) -> str | None:
     for target, params in _LINK.findall(response.header("Link") or ""):
-        if _REL_NEXT.search(params):
+        if _is_next(params):
             return str(target)
     return None
 
@@ -174,13 +195,16 @@ class HttpClient:
         if self._token is not None:
             sent["Authorization"] = f"Bearer {self._token}"
         attempts = self._retry.max_attempts
+        last_status: int | None = None
+        last_error: str | None = None
         for attempt in range(attempts):
             self._wait_for_quota(budget, host)
             try:
                 response = self._backend.request(method, url, sent, body)
-            except BackendError:
-                pass
+            except BackendError as error:
+                last_status, last_error = None, type(error).__name__
             else:
+                last_status, last_error = response.status, None
                 self._record_quota(budget, response)
                 if response.status < 400:
                     return response
@@ -191,18 +215,21 @@ class HttpClient:
             if attempt < attempts - 1:
                 backoff = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2**attempt)
                 self._sleep(self._rng() * backoff)
-        raise RetriesExhausted(method, host, path, attempts)
+        raise RetriesExhausted(method, host, path, attempts, last_status, last_error)
 
     def paginate(self, url: str, *, headers: Mapping[str, str] | None = None) -> Iterator[Response]:
         """Yield each page, requesting the next one only when the consumer asks for it."""
-        host = _host(url)
+        origin = _origin(url)
         next_url: str | None = url
         while next_url is not None:
             response = self.request("GET", next_url, headers=headers)
             yield response
-            next_url = _next_link(response)
-            if next_url is not None and _host(next_url) != host:
-                raise TransportError(f"a next link leaves {host}; not following it")
+            target = _next_link(response)
+            next_url = None if target is None else urljoin(next_url, target)
+            if next_url is not None and (origin is None or _origin(next_url) != origin):
+                raise TransportError(
+                    f"a next link leaves {_host(url)} or changes scheme or port; not following it"
+                )
 
     def _wait_for_quota(self, budget: _Budget, host: str) -> None:
         if budget.remaining is None or budget.reset_at is None:

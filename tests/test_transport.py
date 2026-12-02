@@ -544,6 +544,8 @@ def test_a_next_link_on_another_host_is_refused_and_never_requested() -> None:
         "https://evil.test\\@api.example.test/x?page=2",
         "https://user:pw@api.example.test/x?page=2",
         "ftp://api.example.test/x?page=2",
+        "http://api.example.test:443/x?page=2",
+        "ftp://api.example.test:443/x?page=2",
     ],
     ids=[
         "plain-http",
@@ -553,6 +555,8 @@ def test_a_next_link_on_another_host_is_refused_and_never_requested() -> None:
         "backslash-userinfo",
         "userinfo",
         "ftp",
+        "http-on-443",
+        "ftp-on-443",
     ],
 )
 def test_a_next_link_that_changes_scheme_host_port_or_carries_userinfo_is_refused(
@@ -597,3 +601,18 @@ def test_the_link_parser_matches_rel_tokens_exactly(header: str, followed: bool)
     pages = [page.body for page in client.paginate(page_url(1))]
 
     assert pages == ([b"1", b"2"] if followed else [b"1"])
+
+
+def test_no_next_link_is_followed_from_a_url_that_carries_userinfo() -> None:
+    backend = ScriptedBackend(
+        Response(200, link((f"https://user:pw@{HOST}/x?page=2", "next")), b"1"),
+        ok(),
+    )
+    client = make_client(backend, FakeClock())
+    pages = client.paginate(f"https://user:pw@{HOST}/x?page=1")
+
+    assert next(pages).body == b"1"
+    with pytest.raises(TransportError):
+        next(pages)
+
+    assert len(backend.calls) == 1
