@@ -177,6 +177,7 @@ class TaskRecord:
     collected_at: datetime
     updated_at: datetime
     data_classification: str = ""  # read by the runner's hosted-agent check (section 11)
+    validation_ref: str | None = None  # the stored validation blob; absent on older records
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
