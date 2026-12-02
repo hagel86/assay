@@ -31,6 +31,7 @@ THREE = "tests/test_a.py::test_three"
 FOUR = "tests/test_a.py::test_four"
 FIVE = "tests/test_a.py::test_five"
 
+EXIT_125 = "exit code 125: the environment could not be installed or started"
 Outcomes = Mapping[str, str]
 RunResult = tuple[int, str]
 
@@ -229,7 +230,7 @@ def test_a_flake_policy_other_than_instance_is_refused_before_any_run() -> None:
         ValueError,
     )
 
-    assert "test" in str(error)
+    assert str(error) == "unsupported flake policy: 'test' (only 'instance')"
     assert runner.calls == []
 
 
@@ -296,8 +297,7 @@ def test_a_passed_to_failed_test_rejects_as_regression_naming_it() -> None:
     result = rejected(check(script(ALL_PASS, TWO_FAIL, after))[0])
 
     assert (result.code, result.step) == ("regression", "compare")
-    assert THREE in result.detail
-    assert FOUR not in result.detail
+    assert result.detail == THREE
 
 
 @pytest.mark.parametrize(
@@ -372,7 +372,7 @@ def test_the_abnormal_transition_detail_shows_the_two_statuses() -> None:
         check(script(ALL_PASS, {**TWO_FAIL, FOUR: "passed"}, {**ALL_PASS, FOUR: "error"}))[0]
     )
 
-    assert f"{FOUR} PASSED->NONE" in result.detail
+    assert result.detail == f"{FOUR} PASSED->NONE"
 
 
 def test_ids_that_differ_between_b_and_c_reject_as_unstable_test_ids_naming_them() -> None:
@@ -381,7 +381,7 @@ def test_ids_that_differ_between_b_and_c_reject_as_unstable_test_ids_naming_them
     result = rejected(check(script(ALL_PASS, TWO_FAIL, after))[0])
 
     assert (result.code, result.step) == ("unstable_test_ids", "compare")
-    assert "tests/test_a.py::test_extra" in result.detail
+    assert result.detail == "tests/test_a.py::test_extra"
 
 
 def test_ids_that_differ_between_repeats_of_one_configuration_reject_as_unstable() -> None:
@@ -390,8 +390,7 @@ def test_ids_that_differ_between_repeats_of_one_configuration_reject_as_unstable
 
     result = rejected(check(varying_script(ALL_PASS, before, [ALL_PASS] * 3))[0])
 
-    assert result.code == "unstable_test_ids"
-    assert FOUR in result.detail
+    assert (result.code, result.detail) == ("unstable_test_ids", FOUR)
 
 
 def test_a_test_that_vanishes_from_c_when_its_module_fails_to_collect_is_unstable() -> None:
@@ -399,8 +398,7 @@ def test_a_test_that_vanishes_from_c_when_its_module_fails_to_collect_is_unstabl
 
     result = rejected(check(script(ALL_PASS, TWO_FAIL, after))[0])
 
-    assert result.code == "unstable_test_ids"
-    assert THREE in result.detail
+    assert (result.code, result.detail) == ("unstable_test_ids", THREE)
 
 
 @pytest.mark.parametrize(
@@ -426,8 +424,7 @@ def test_a_test_that_varies_across_repeats_rejects_as_flaky_naming_it(
 
     result = rejected(outcome)
     assert (result.code, result.step) == ("flaky", "compare")
-    assert THREE in result.detail
-    assert FOUR not in result.detail
+    assert result.detail == THREE
     assert len(runner.calls) == 7
 
 
@@ -436,8 +433,7 @@ def test_a_fail_to_pass_test_that_varies_in_b_rejects_as_flaky() -> None:
 
     result = rejected(check(varying_script(ALL_PASS, before, [ALL_PASS] * 3))[0])
 
-    assert result.code == "flaky"
-    assert ONE in result.detail
+    assert (result.code, result.detail) == ("flaky", ONE)
 
 
 def test_unstable_ids_outrank_flaky_and_flaky_outranks_regression_and_the_rest() -> None:
@@ -473,7 +469,7 @@ def test_a_runner_timeout_rejects_with_its_step_and_no_further_call(
     outcome, runner = check(results)
 
     result = rejected(outcome)
-    assert (result.code, result.step) == ("timeout", step)
+    assert (result.code, result.step, result.detail) == ("timeout", step, "over")
     assert len(runner.calls) == calls
 
 
@@ -488,14 +484,16 @@ def test_exit_125_rejects_as_env_install_even_when_the_log_is_a_good_report(
     outcome, runner = check(results)
 
     result = rejected(outcome)
-    assert (result.code, result.step) == ("env_install", step)
+    assert (result.code, result.step, result.detail) == ("env_install", step, EXIT_125)
     assert len(runner.calls) == calls
 
 
 def test_exit_125_with_an_unreadable_log_is_still_env_install() -> None:
     results = with_run(script(ALL_PASS, TWO_FAIL, ALL_PASS), 1, (125, "docker: no such image"))
 
-    assert rejected(check(results)[0]).code == "env_install"
+    result = rejected(check(results)[0])
+
+    assert (result.code, result.detail) == ("env_install", EXIT_125)
 
 
 @pytest.mark.parametrize(("index", "step", "calls"), [(0, "A", 1), (1, "B", 2), (4, "C", 5)])
@@ -507,23 +505,35 @@ def test_a_runner_install_error_rejects_as_env_install_with_no_further_call(
     outcome, runner = check(results)
 
     result = rejected(outcome)
-    assert (result.code, result.step) == ("env_install", step)
+    assert (result.code, result.step, result.detail) == ("env_install", step, "pip")
     assert len(runner.calls) == calls
 
 
-@pytest.mark.parametrize("bad", ["no report here", "", json.dumps({"tests": []}), "{not json"])
+NO_REPORT = "no pytest-json report was found in the log"
+EMPTY_REPORT = "the report holds no tests and no collection errors"
+
+
+@pytest.mark.parametrize(
+    ("bad", "detail"),
+    [
+        ("no report here", NO_REPORT),
+        ("", NO_REPORT),
+        (json.dumps({"tests": []}), EMPTY_REPORT),
+        ("{not json", NO_REPORT),
+    ],
+)
 @pytest.mark.parametrize(
     ("index", "step", "calls"), [(1, "B", 2), (3, "B", 4), (4, "C", 5), (6, "C", 7)]
 )
 def test_an_unreadable_log_rejects_as_unparseable_log_with_no_further_call(
-    bad: str, index: int, step: str, calls: int
+    bad: str, detail: str, index: int, step: str, calls: int
 ) -> None:
     results = with_run(script(ALL_PASS, TWO_FAIL, ALL_PASS), index, (1, bad))
 
     outcome, runner = check(results)
 
     result = rejected(outcome)
-    assert (result.code, result.step) == ("unparseable_log", step)
+    assert (result.code, result.step, result.detail) == ("unparseable_log", step, detail)
     assert len(runner.calls) == calls
 
 
@@ -542,7 +552,7 @@ def test_a_collection_error_before_the_fix_rejects_at_once_as_tests_referencing_
 
     result = rejected(outcome)
     assert (result.code, result.step) == ("tests_reference_new_symbols", "B")
-    assert "tests/test_new.py" in result.detail
+    assert result.detail == "collection failed for: tests/test_new.py"
     assert len(runner.calls) == calls
 
 
@@ -722,3 +732,51 @@ def test_a_regression_naming_a_hundred_tests_has_a_detail_within_the_limit() -> 
     assert result.detail.startswith(", ".join(names[:5]))
     assert result.detail.endswith("...")
     assert DETAIL_LIMIT == 1000
+
+
+# --- details, ordering and exit codes the runs must not mistake ---------------------------
+
+
+def test_the_collection_error_detail_lists_the_collectors_in_sorted_order() -> None:
+    broken = json.dumps(
+        {
+            "tests": [],
+            "collectors": [
+                {"nodeid": "tests/z.py", "outcome": "failed"},
+                {"nodeid": "tests/a.py", "outcome": "failed"},
+            ],
+        }
+    )
+
+    result = rejected(check(with_run(script(ALL_PASS, TWO_FAIL, ALL_PASS), 1, (2, broken)))[0])
+
+    assert result.detail == "collection failed for: tests/a.py, tests/z.py"
+
+
+def test_varying_lists_every_varying_test_sorted_by_id() -> None:
+    late, early = "tests/test_a.py::test_z", "tests/test_a.py::test_b"
+    runs_before = [
+        {**TWO_FAIL, late: status, early: status} for status in ("failed", "error", "failed")
+    ]
+    runs_after = [
+        {**ALL_PASS, late: status, early: status} for status in ("failed", "skipped", "failed")
+    ]
+
+    result = validated(check(varying_script(ALL_PASS, runs_before, runs_after))[0])
+
+    assert result.varying == (early, late)
+
+
+@pytest.mark.parametrize("exit_code", [1, 2, 3, 4, 124, 126, 127, 137, 255])
+@pytest.mark.parametrize("index", [0, 1, 3, 4, 6])
+def test_an_exit_code_other_than_125_is_not_an_environment_failure(
+    index: int, exit_code: int
+) -> None:
+    results = script(ALL_PASS, TWO_FAIL, ALL_PASS)
+    log_of_that_run = results[index][1] if isinstance(results[index], tuple) else ""
+    results = with_run(results, index, (exit_code, log_of_that_run))
+
+    outcome, runner = check(results)
+
+    assert validated(outcome).fail_to_pass == (ONE, TWO)
+    assert len(runner.calls) == 7
