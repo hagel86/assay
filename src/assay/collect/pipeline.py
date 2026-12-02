@@ -48,6 +48,7 @@ from assay.git import GitError
 from assay.sources.base import PatchFile, PullRequest, SourceProvider
 
 LEASE_TTL = timedelta(minutes=10)
+_GIT_TIMEOUT = 124  # the code _run gives a git command that ran past its timeout
 
 Stopped = Literal["done", "max_pulls", "lease_unavailable", "lease_lost"]
 
@@ -190,7 +191,9 @@ def _take_pull(
         git.clone(str(cache), repo)
         try:
             git.checkout(repo, base_commit)
-        except GitError:
+        except GitError as error:
+            if error.returncode == _GIT_TIMEOUT:  # transient: abort, retried next run
+                raise
             decide("rejected", "git_error", "split")
             return None, decisions
         base = candidate / "base"
@@ -210,7 +213,9 @@ def _take_pull(
         assert merge_commit is not None  # a merged pull carries the commit its trees rebuild
         try:
             mismatch = git.tree_mismatch(repo, merge_commit)
-        except GitError:
+        except GitError as error:
+            if error.returncode == _GIT_TIMEOUT:  # transient: abort, retried next run
+                raise
             mismatch = "the trees could not be compared"  # the same git_error as a mismatch
         if mismatch:
             decide("rejected", "git_error", "split")
