@@ -7,6 +7,7 @@ The CLI never imports a concrete adapter, so every test injects its fakes throug
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -1529,3 +1530,37 @@ def test_a_failed_build_is_that_source_s_error_and_the_other_source_still_runs(
     assert len(fake.calls) == 1, f"expected only the failed build, got {fake.calls}"
     assert "ghp_build-secret-value" not in json.dumps(fake.calls[0].env)
     assert "b: done, 0 new record(s)" in captured.out
+
+
+def test_a_dockerfile_source_builds_pins_and_proceeds_like_a_prebuilt_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+) -> None:
+    """Lint-clean recipe: one build, the built digest everywhere, and a record that
+    carries both the image digest and the recipe's content digest."""
+    history = History(git_repo)
+    history.land(1)
+    config = write_config(
+        tmp_path, [dockerfile_entry("a", "acme/payments-core", tmp_path, CLEAN_RECIPE)]
+    )
+    fake_providers(monkeypatch, {"a": history.source})
+    built = "sha256:" + "b31d" * 16
+    fake = FakeDocker(inspect_id=built)
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert [call.argv[1] for call in fake.calls] == ["build", "image"]
+    assert all(call.image_digest == built for call in runner.calls)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert record.admission_status is AdmissionStatus.ADMITTED
+        assert record.environment.image_digest == built
+        assert record.environment.dockerfile_ref == (
+            "sha256:" + hashlib.sha256(CLEAN_RECIPE.encode("utf-8")).hexdigest()
+        )
