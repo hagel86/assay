@@ -197,6 +197,20 @@ def test_dry_run_prints_each_credential_answer_and_writes_nothing(
     assert not (tmp_path / "catalog").exists()
 
 
+def test_dry_run_says_none_needed_for_a_source_without_a_credential_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # "yes" for a source that names no credential at all would read as a verified
+    # credential; the honest answer is that none is needed.
+    config = write_config(tmp_path, [source_entry("b", "acme/b")])
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "b: credentials: none needed" in out
+
+
 def test_dry_run_reports_resolved_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
