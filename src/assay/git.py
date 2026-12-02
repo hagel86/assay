@@ -6,11 +6,15 @@ interrupt, which propagates instead of being swallowed — kills it together wit
 started, the wait after that kill bounded so a process that escaped the group cannot hold the call
 open, ``communicate`` under a positive timeout, and an environment that
 strips inherited repository-location variables (so ``GIT_DIR`` and friends in the caller's
-environment cannot redirect the command to another repository) and disables terminal prompts.
-Output is captured as bytes and decoded as strict UTF-8; output that is not UTF-8 is a
-:class:`GitError`, never half-decoded text. A failed command raises :class:`GitError` carrying
-the subcommand, the exit code and git's stderr; :func:`apply_check` reports failure as a return
-value instead.
+environment cannot redirect the command to another repository) and every inherited
+configuration variable (``GIT_CONFIG_*``), pins the global and system configuration to
+``/dev/null`` and disables terminal prompts, so no configuration from outside the
+repository — ``hooksPath``, ``fsmonitor``, templates, ... — reaches a command; only the
+transports Assay uses are allowed. Output is captured as bytes and decoded as strict UTF-8;
+output that is not UTF-8 is a :class:`GitError`, never half-decoded text. A failed command
+raises :class:`GitError` carrying the subcommand, the exit code and git's stderr;
+:func:`apply_check` reports failure as a return value instead. :func:`clone` refuses
+remote-helper URLs before git runs.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from pathlib import Path
 
 _SHA = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_REMOTE_HELPER = re.compile(r"[A-Za-z0-9+.-]+::")
+_ALLOWED_TRANSPORTS = "file:git:http:https:ssh"
 _TIMEOUT_SECONDS = 600.0
 _KILL_WAIT_SECONDS = 5.0
 _REPO_LOCATION_VARS = (
@@ -50,10 +56,20 @@ class GitError(Exception):
 
 
 def _environment(extra_env: dict[str, str] | None) -> dict[str, str]:
-    """The environment for a git call: the inherited one without repository-location variables,
-    terminal prompts disabled, and ``extra_env`` applied last."""
-    env = {name: value for name, value in os.environ.items() if name not in _REPO_LOCATION_VARS}
+    """The environment for a git call: the inherited one without repository-location variables or
+    configuration variables (``GIT_CONFIG_*``), the global and system configuration pinned to
+    ``/dev/null``, terminal prompts disabled, only the transports Assay uses allowed, and
+    ``extra_env`` applied last."""
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in _REPO_LOCATION_VARS and not name.startswith("GIT_CONFIG_")
+    }
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = _ALLOWED_TRANSPORTS
     if extra_env is not None:
         env.update(extra_env)
     return env
@@ -124,9 +140,14 @@ def _must(
 
 
 def _check_url(url: str) -> None:
-    """Refuse a ``clone`` URL that carries a query string, a fragment or credentials; userinfo is
-    only allowed as the bare user ``git`` over ``ssh`` or ``git+ssh``. The error says nothing
-    about the URL."""
+    """Refuse a ``clone`` URL that names a remote helper (``ext::``, ``fd::``, any ``name::``),
+    carries a query string, a fragment or credentials; userinfo is only allowed as the bare user
+    ``git`` over ``ssh`` or ``git+ssh``. The error says nothing about the URL."""
+    if _REMOTE_HELPER.match(url):  # a remote helper runs an arbitrary command; refuse it first
+        raise ValueError(
+            "refusing to clone: the URL names a remote helper;"
+            " only the file, git, http, https and ssh transports are allowed"
+        )
     message = (
         "refusing to clone: the URL carries credentials or a query string;"
         " only the bare user 'git' is allowed"
@@ -147,9 +168,9 @@ def _check_url(url: str) -> None:
 
 
 def clone(url: str, dest: Path) -> None:
-    """Clone ``url`` into ``dest`` with its full history; refuse URLs that carry credentials or
-    a query string (only the bare user ``git`` is allowed) — credentials are injected
-    separately."""
+    """Clone ``url`` into ``dest`` with its full history; refuse URLs that name a remote helper
+    or carry credentials or a query string (only the bare user ``git`` is allowed) — helpers run
+    arbitrary commands and credentials are injected separately."""
     _check_url(url)
     _must(["clone", "--quiet", "--", url, str(dest)])
 
