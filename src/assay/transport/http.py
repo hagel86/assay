@@ -6,19 +6,24 @@ injected, so every behaviour here is testable without a socket or a real delay.
 
 from __future__ import annotations
 
+import logging
 import random
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Protocol
+from typing import NoReturn, Protocol
 from urllib.parse import urljoin, urlsplit
 
+from assay.config.redact import scrub
 from assay.config.schema import RateLimitConfig, RetryConfig
 
 BACKOFF_BASE_SECONDS = 1.0
 BACKOFF_CAP_SECONDS = 60.0
+SECONDARY_RATE_LIMIT_WAIT = 60.0
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -126,6 +131,16 @@ def _integer(value: str | None) -> int | None:
         return None
 
 
+def _retry_after(response: Response) -> float | None:
+    """A non-negative ``Retry-After`` in seconds, or None when absent or not an integer."""
+    seconds = _integer(response.header("Retry-After"))
+    return float(seconds) if seconds is not None and seconds >= 0 else None
+
+
+def _is_secondary(response: Response) -> bool:
+    return "secondary rate limit" in response.body.decode("utf-8", "replace").lower()
+
+
 _LINK = re.compile(r"<([^>]*)>([^,<]*)")
 _REL = re.compile(r'(?:^|;)\s*rel\s*=\s*(?:"([^"]*)"|([^\s;,]+))')
 
@@ -189,7 +204,8 @@ class HttpClient:
         body: bytes | None = None,
     ) -> Response:
         parts = urlsplit(url)
-        host, path = _host(url), parts.path or "/"
+        secrets = (self._token,) if self._token is not None else ()
+        host, path = _host(url), scrub(parts.path or "/", secrets)
         budget = self._limiters.budget(host, self._token_name)
         sent = dict(headers or {})
         if self._token is not None:
@@ -199,6 +215,7 @@ class HttpClient:
         last_error: str | None = None
         for attempt in range(attempts):
             self._wait_for_quota(budget, host)
+            wait: float | None = None
             try:
                 response = self._backend.request(method, url, sent, body)
             except BackendError as error:
@@ -209,13 +226,23 @@ class HttpClient:
                 if response.status < 400:
                     return response
                 if response.status == 401:
-                    raise AuthError(method, host, path, response.status)
-                if response.status != 429 and response.status < 500:
-                    raise HttpStatusError(method, host, path, response.status)
+                    self._abort(AuthError(method, host, path, response.status))
+                wait = _retry_after(response) if response.status in (403, 429) else None
+                if wait is None:
+                    if response.status == 403:
+                        if _is_secondary(response):
+                            wait = SECONDARY_RATE_LIMIT_WAIT
+                        else:
+                            self._abort(HttpStatusError(method, host, path, response.status))
+                    elif response.status != 429 and response.status < 500:
+                        self._abort(HttpStatusError(method, host, path, response.status))
             if attempt < attempts - 1:
-                backoff = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2**attempt)
-                self._sleep(self._rng() * backoff)
-        raise RetriesExhausted(method, host, path, attempts, last_status, last_error)
+                if wait is not None:
+                    self._wait_at_most(wait, host)
+                else:
+                    backoff = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2**attempt)
+                    self._sleep(self._rng() * backoff)
+        self._abort(RetriesExhausted(method, host, path, attempts, last_status, last_error))
 
     def paginate(self, url: str, *, headers: Mapping[str, str] | None = None) -> Iterator[Response]:
         """Yield each page, requesting the next one only when the consumer asks for it."""
@@ -231,6 +258,18 @@ class HttpClient:
                     f"a next link leaves {_host(url)} or changes scheme or port; not following it"
                 )
 
+    def _abort(self, error: TransportError) -> NoReturn:
+        """Log a transport failure without secrets, then raise it."""
+        _LOG.warning("%s", error)
+        raise error
+
+    def _wait_at_most(self, wait: float, host: str) -> None:
+        """Sleep ``wait`` seconds, unless that outlasts ``rate_limit.max_wait``."""
+        max_wait = self._rate_limit.max_wait
+        if timedelta(seconds=wait) > max_wait:
+            self._abort(RateLimitAbandoned(host, timedelta(seconds=wait), max_wait))
+        self._sleep(wait)
+
     def _wait_for_quota(self, budget: _Budget, host: str) -> None:
         if budget.remaining is None or budget.reset_at is None:
             return
@@ -238,10 +277,7 @@ class HttpClient:
             return
         wait = budget.reset_at - self._clock()
         if wait > 0:
-            max_wait = self._rate_limit.max_wait
-            if timedelta(seconds=wait) > max_wait:
-                raise RateLimitAbandoned(host, timedelta(seconds=wait), max_wait)
-            self._sleep(wait)
+            self._wait_at_most(wait, host)
 
     @staticmethod
     def _record_quota(budget: _Budget, response: Response) -> None:
