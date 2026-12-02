@@ -86,13 +86,27 @@ class PullRequest:
 class MergeBase:
     """Where a pull landed: the tree its gold patch applies to."""
 
-    base_commit: str  # the commit whose tree the gold patch applies to
+    base_commit: str | None  # the commit whose tree the gold patch applies to; None if unknown
     landed: tuple[str, ...]  # commits the merge put on the target branch
     base_sha_reported: str  # the base SHA as the provider reports it
     kind: Literal["merge", "squash", "rebase", "unknown"]
 
     def __post_init__(self) -> None:
         require_literal(self.kind, get_type_hints(self.__class__)["kind"], "MergeBase.kind")
+        if self.kind == "unknown":
+            require(
+                self.base_commit is None,
+                "MergeBase.base_commit",
+                "be None when kind is unknown",
+                self.base_commit,
+            )
+        else:
+            require(
+                self.base_commit is not None,
+                "MergeBase.base_commit",
+                f"be set when kind is {self.kind}",
+                self.base_commit,
+            )
 
 
 class SourceProvider(ABC):
