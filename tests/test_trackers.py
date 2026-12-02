@@ -67,6 +67,14 @@ def test_a_closing_reference_is_matched_regardless_of_case(reference: str) -> No
     assert keys_of(cand(body=f"{reference}")) == ("12",)
 
 
+def test_a_closing_keyword_may_carry_a_colon() -> None:
+    # GitHub: a keyword may be followed by a colon — `Closes: #10` links, in this
+    # repository and across `owner/repo#N` alike.
+    assert keys_of(cand(body="Fixes: #7")) == ("7",)
+    assert keys_of(cand(body="Closes: #10")) == ("10",)
+    assert keys_of(cand(body="fixes: acme/payments-core#7")) == ("7",)
+
+
 def test_a_number_without_a_closing_keyword_is_no_link() -> None:
     assert keys_of(cand(body="see #12, issue #12, re #12")) == ()
     assert keys_of(cand(body="prefixfixes #12 and affixes #12")) == ()
