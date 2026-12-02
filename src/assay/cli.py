@@ -5,6 +5,7 @@ import sys
 from typing import NoReturn
 
 from assay import __version__
+from assay.catalog.errors import CatalogError
 from assay.collect.run import run_collect
 from assay.config import ConfigError, load_config
 
@@ -70,14 +71,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "collect":
         try:
             config = load_config(args.config)
-        except ConfigError:
-            return 0  # stub: usage and config errors exit 1 with their behaviour group
-        return run_collect(
-            config,
-            source_ids=args.source,
-            dry_run=args.dry_run,
-            no_wait=args.no_wait,
-        )
+            return run_collect(
+                config,
+                source_ids=args.source,
+                dry_run=args.dry_run,
+                no_wait=args.no_wait,
+            )
+        except ConfigError as error:
+            for problem in error.problems:
+                print(f"assay: {problem}", file=sys.stderr)
+            return 1
+        except CatalogError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 4
+        except KeyboardInterrupt:
+            print("assay: interrupted", file=sys.stderr)
+            return 3
 
     parser.print_usage(sys.stderr)
     return 0

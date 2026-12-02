@@ -62,7 +62,7 @@ def write_config(tmp_path: Path, sources: list[dict[str, Any]], **extra: Any) ->
     """The first-slice document: auto review (every source public), the catalog beside it."""
     document: dict[str, Any] = {
         "schema_version": 1,
-        "collector_version": "1.0.0",
+        "collector_version": "0.1.0",
         "catalog": f"file://{tmp_path / 'catalog'}",
         "review": {"required": False, "mode": "auto"},
         "sources": sources,

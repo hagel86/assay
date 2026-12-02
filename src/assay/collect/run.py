@@ -2,14 +2,45 @@
 
 Exit codes: 0 the run completed, 1 usage or config error, 2 completed with per-source
 errors, 3 interrupted (``RateLimitAbandoned`` included), 4 the catalog is unavailable or
-unwritable. Usage errors exit 1, not argparse's 2.
+unwritable. Usage errors exit 1, not argparse's 2. A config error is detected for every
+selected source before the catalog is touched, so nothing is ever half-written.
 """
 
 from __future__ import annotations
 
+import os
+import shutil
+import sys
+import tempfile
+import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from urllib.parse import urlsplit
 
-from assay.config.schema import CollectorConfig
+from assay.catalog.store import FileCatalog
+from assay.collect import registry
+from assay.collect.gate import TicketLinker, require_linker
+from assay.collect.paths import check_globs
+from assay.collect.pipeline import collect_source
+from assay.config.errors import ConfigError
+from assay.config.loader import effective_source_config
+from assay.config.schema import CollectorConfig, SourceConfig
+from assay.config.secrets import resolve_secret, source_references
+from assay.docker import _pinned
+from assay.git import GitError
+from assay.sources.base import SourceProvider
+from assay.transport.http import TransportError
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    """One selected source with everything its run needs, built before any write."""
+
+    source: SourceConfig
+    provider: SourceProvider
+    linked_tickets: TicketLinker | None
+    image_digest: str
 
 
 def run_collect(
@@ -21,5 +52,140 @@ def run_collect(
     env: Mapping[str, str] | None = None,
 ) -> int:
     """Run every selected source once and return the process exit code (COLLECTOR 10)."""
-    _ = (config, source_ids, dry_run, no_wait, env)
-    return 0  # stub: the run and its exit-code mapping land with their behaviour groups
+    environment = os.environ if env is None else env
+    selected = _selected(config, source_ids)
+    if dry_run:
+        _dry_run(selected, environment)
+        return 0
+    prepared = [_prepare(config, source, environment) for source in selected]
+    with FileCatalog(_catalog_root(config)) as catalog:
+        holder = f"assay-{uuid.uuid4().hex}"
+        workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
+        try:
+            return _run_sources(config, catalog, prepared, workdir, holder)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _selected(config: CollectorConfig, source_ids: Sequence[str]) -> tuple[SourceConfig, ...]:
+    """The sources a run processes: every one, or the named ids in the order given."""
+    if not source_ids:
+        return config.sources
+    known = {source.id: source for source in config.sources}
+    missing = [source_id for source_id in source_ids if source_id not in known]
+    if missing:
+        raise ConfigError([f"sources: no source with id {missing[0]!r}"])
+    return tuple(known[source_id] for source_id in source_ids)
+
+
+def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
+    """Print what a run would process and whether each source's credentials resolve."""
+    print(f"would process {len(selected)} source(s)")
+    for source in selected:
+        answer = "yes"
+        try:
+            for ref in source_references(source, f"sources.{source.id}"):
+                resolve_secret(ref, env)
+        except ConfigError:
+            answer = "no"
+        print(f"{source.id}: credentials: {answer}")
+
+
+def _prepare(config: CollectorConfig, source: SourceConfig, env: Mapping[str, str]) -> _Prepared:
+    """Build everything one source's run needs; every problem here is a config error."""
+    token, token_name = _host_token(source, env)
+    request = registry.ProviderRequest(
+        source=source,
+        token=token,
+        token_name=token_name,
+        retry=config.retry,
+        rate_limit=config.rate_limit,
+        backend=registry.backend(),
+        sleep=registry.sleep(),
+    )
+    provider = registry.provider_factory(source.provider)(request)
+    linked = registry.linker_for(source.issue_tracker, request)
+    require_linker(source, linked)
+    check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
+    _resolve_credentials(source, env)
+    return _Prepared(
+        source=source,
+        provider=provider,
+        linked_tickets=linked,
+        image_digest=_image_digest(source),
+    )
+
+
+def _host_token(source: SourceConfig, env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    """The host credential's value and reference name, or None when the source names none."""
+    if source.auth is None or source.auth.token_env is None:
+        return None, None
+    ref = source.auth.token_env
+    value = resolve_secret(replace(ref, path=f"sources.{source.id}.auth"), env)
+    return value, ref.name
+
+
+def _resolve_credentials(source: SourceConfig, env: Mapping[str, str]) -> None:
+    """Every reference the source names must resolve; the unset ones are reported together."""
+    problems: list[str] = []
+    for ref in source_references(source, f"sources.{source.id}"):
+        try:
+            resolve_secret(ref, env)
+        except ConfigError as error:
+            problems.extend(error.problems)
+    if problems:
+        raise ConfigError(problems)
+
+
+def _image_digest(source: SourceConfig) -> str:
+    """The bare digest of the source's prebuilt image; anything unpinned is a config error."""
+    image = source.environment.image
+    if image is None:
+        raise ConfigError(
+            [
+                f"sources.{source.id}.environment: this build runs a prebuilt image only;"
+                " name one digest-pinned reference in environment.image"
+                " (building a Dockerfile arrives with E2)"
+            ]
+        )
+    try:
+        _, digest = _pinned(image)
+    except ValueError as error:
+        raise ConfigError([f"sources.{source.id}.environment.image: {error}"]) from None
+    return digest
+
+
+def _catalog_root(config: CollectorConfig) -> Path:
+    """The local directory the config's ``file://`` catalog URI names."""
+    return Path(urlsplit(config.catalog).path)
+
+
+def _run_sources(
+    config: CollectorConfig,
+    catalog: FileCatalog,
+    prepared: Sequence[_Prepared],
+    workdir: Path,
+    holder: str,
+) -> int:
+    """Collect each prepared source in turn; a provider failure is that source's error."""
+    for entry in prepared:
+        effective = effective_source_config(config, entry.source.id)
+        try:
+            result = collect_source(
+                effective,
+                entry.provider,
+                catalog,
+                registry.runner(),
+                image_digest=entry.image_digest,
+                workdir=workdir,
+                holder=holder,
+                linked_tickets=entry.linked_tickets,
+            )
+        except TransportError as error:
+            print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+            return 2  # stub-footing: the remaining sources run once their group lands
+        except (GitError, ValueError) as error:
+            print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+            return 2
+        print(f"{entry.source.id}: {result.stopped}, {len(result.records)} new record(s)")
+    return 0

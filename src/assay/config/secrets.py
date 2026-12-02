@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 from assay.config.errors import ConfigError
+
+if TYPE_CHECKING:
+    from assay.config.schema import SourceConfig
 
 
 @dataclass(frozen=True)
@@ -87,20 +91,31 @@ def resolve_secrets(config: object, env: Mapping[str, str]) -> ResolvedSecrets:
     return ResolvedSecrets(values)
 
 
+def source_references(source: SourceConfig, at: str) -> Iterator[SecretRef]:
+    """Every credential reference one source names, under the path ``at``.
+
+    Named by where the reference sits now, not by the path it was parsed at, so a run
+    that works on a selection still reports ``sources.<id>.auth.token_env``.
+    """
+    # Imported here: schema builds the references this module defines.
+    from assay.config.schema import AuthConfig
+
+    blocks = [(f"{at}.auth", source.auth)]
+    if source.issue_tracker:
+        blocks.append((f"{at}.issue_tracker.auth", source.issue_tracker.auth))
+    for path, auth in blocks:
+        if isinstance(auth, AuthConfig):
+            for field in ("username_env", "token_env", "token_file", "token_secret"):
+                ref = auth.ref(field)
+                if ref is not None:
+                    yield replace(ref, path=path)
+
+
 def _references(config: object) -> Iterator[SecretRef]:
     # Imported here: schema builds the references this module defines.
-    from assay.config.schema import AuthConfig, CollectorConfig
+    from assay.config.schema import CollectorConfig
 
     if not isinstance(config, CollectorConfig):
         return
     for index, source in enumerate(config.sources):
-        # Named by where the reference sits now, not by the path it was parsed at.
-        blocks = [(f"sources[{index}].auth", source.auth)]
-        if source.issue_tracker:
-            blocks.append((f"sources[{index}].issue_tracker.auth", source.issue_tracker.auth))
-        for path, auth in blocks:
-            if isinstance(auth, AuthConfig):
-                for field in ("username_env", "token_env", "token_file", "token_secret"):
-                    ref = auth.ref(field)
-                    if ref is not None:
-                        yield replace(ref, path=path)
+        yield from source_references(source, f"sources[{index}]")

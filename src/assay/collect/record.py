@@ -240,13 +240,15 @@ def assemble(
     owner, _, repo = source.repo.rpartition("/")
     now = catalog.clock()
     admitted = not effective.review.required and effective.review.mode == "auto"
+    # A config may omit host, data_classification, tracker host and log_parser; the loader
+    # leaves them None (the golden config hashes pin that), but a record holds strings.
     record = TaskRecord(
         task_id=task_id,
         content_hash=digest,
         source=SourceInfo(
             source_id=source.id,
             provider=source.provider,
-            host=source.host,
+            host=source.host or "",
             owner=owner,
             repo=repo,
             pull_id=pull.number,
@@ -258,7 +260,7 @@ def assemble(
         ),
         tracker=TrackerInfo(
             kind=source.issue_tracker.type,
-            host=source.issue_tracker.host,
+            host=source.issue_tracker.host or "",
             ticket_id=None,
             ticket_created_at=None,
             statement_source="pull_request",
@@ -269,7 +271,7 @@ def assemble(
             image_digest=image_digest,
             dockerfile_ref=None,
             test_cmd=source.environment.test_cmd,
-            log_parser=source.environment.log_parser,
+            log_parser=source.environment.log_parser or "",
         ),
         problem_statement_ref=statement_ref,
         hints_ref=None,
@@ -290,7 +292,7 @@ def assemble(
         rejection_code=None,
         tenant=source.tenant,
         visibility=cast(Literal["public", "private", "held_out"], source.visibility),
-        data_classification=source.data_classification,
+        data_classification=source.data_classification or "",
         validation_ref=validation_ref,
         source_status="active",
         collector_version=collector_version,
