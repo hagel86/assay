@@ -16,8 +16,9 @@ metadata gate, the diff gate, the merge base, the split, the rebuilt trees (clon
 lazily, once per run, into ``workdir/cache``) and the A/B/C validation — each stage
 writing a skipped or rejected decision — and a pull that passes them all is assembled
 into a task record. A git failure at the checkout or in the reproduction check rejects
-the pull as ``git_error``; a clone failure is the source's, not the pull's, and aborts
-the run. The watermark moves forward after every settled pull, never backwards. A normal
+the pull as ``git_error``; a git timeout is transient — like a clone failure, the
+source's and not the pull's — and aborts the run with nothing written, retried next
+run. The watermark moves forward after every settled pull, never backwards. A normal
 end is ``done``. A runner crash other than a timeout or an install failure propagates:
 the pull keeps no row, the watermark stays before it, the lease is released and the
 candidate's directory is removed.
