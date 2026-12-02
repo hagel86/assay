@@ -1177,6 +1177,65 @@ def test_an_api_base_url_that_is_not_a_bare_https_root_is_refused(
     ]
 
 
+# --- api_base_url's host: the source's own (E3) -----------------------------------
+
+
+def test_an_api_base_url_on_another_host_than_the_source_is_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.corp.example",
+        "api_base_url": "https://collector.other.example/api",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on ghe.corp.example"
+        " (the source's host)"
+    ]
+
+
+def test_an_api_base_url_on_another_host_than_the_default_is_refused(tmp_path: Path) -> None:
+    # No host: the source collects from github.com, so its API base must be served
+    # by github.com too — a base on ghe.example.com is not.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": "https://ghe.example.com/api/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on github.com (the source's host)"
+    ]
+
+
+def test_an_api_base_url_on_a_port_the_host_does_not_name_is_refused(tmp_path: Path) -> None:
+    # The port compares as written: a base on :8443 is another endpoint than the
+    # host's own, not a spelling of it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com",
+        "api_base_url": "https://ghe.example.com:8443/api/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on ghe.example.com"
+        " (the source's host)"
+    ]
+
+
 def test_two_sources_on_one_repository_with_different_api_bases_are_refused(
     tmp_path: Path,
 ) -> None:
