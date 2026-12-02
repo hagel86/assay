@@ -614,6 +614,20 @@ def test_a_source_with_a_tracker_and_no_linker_fails_before_the_lease_or_any_fet
         assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
 
 
+def test_a_source_with_a_glob_ending_in_a_slash_fails_before_the_lease_or_any_fetch(
+    history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
+) -> None:
+    history.land(1)
+    effective = make_effective(paths=replace(make_effective().source.paths, include=("src/",)))
+
+    with pytest.raises(ConfigError):
+        run_once(history, catalog, FakeTestRunner([]), tmp_path, effective=effective)
+
+    assert history.source.calls == []
+    with second_catalog(tmp_path, clock) as other:
+        assert other.acquire_lease("other", ttl=LEASE_TTL) is LeaseStatus.ACQUIRED
+
+
 # --- the gates ---------------------------------------------------------------------------------
 
 
@@ -642,6 +656,24 @@ def test_a_gate_rejection_is_a_skipped_decision_at_the_gate(
     assert result.decisions == (("github:acme/payments-core:1", code),)
 
 
+def test_a_pull_failing_both_gates_is_decided_by_the_metadata_gate_without_a_fetch(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A wrong merge target and no test change: whichever gate runs first writes the code.
+    history.land(1, {"src/only.py": "X = 1\n"}, base_ref="dev")
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "merge_target",
+        "gate",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "merge_target"),)
+    assert history.calls("get_diff") == []
+
+
 def test_a_pull_whose_merge_kind_is_unknown_is_skipped_at_the_merge_base_stage(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
@@ -649,6 +681,29 @@ def test_a_pull_whose_merge_kind_is_unknown_is_skipped_at_the_merge_base_stage(
     history.source.add_pull(
         landed.pull,
         files=landed.files,
+        merge_base=MergeBase(None, (), landed.pull.base_sha, "unknown"),
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "merge_kind_unknown",
+        "merge_base",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "merge_kind_unknown"),)
+
+
+def test_a_pull_whose_split_would_reject_is_still_decided_at_the_merge_base_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The pull passes both gates, but its gold side holds a binary file and its merge kind
+    # is unknown: whichever stage runs first writes the decision the run keeps.
+    landed = history.land(1, {"src/anchor.py": "A = 1\n"})
+    history.source.add_pull(
+        landed.pull,
+        files=[text("tests/test_a.py"), binary("src/logo.png")],
         merge_base=MergeBase(None, (), landed.pull.base_sha, "unknown"),
     )
 
