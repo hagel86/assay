@@ -91,6 +91,7 @@ class PatchFile:
     before_blob: str; after_blob: str # used to fetch real content when the text diff is not enough
     is_binary: bool
     diff: str | None                  # unified diff; None for binary files
+    previous_filename: str | None = None  # path before a rename; None unless status is renamed
 
 @dataclass(frozen=True)
 class PullRequest:
