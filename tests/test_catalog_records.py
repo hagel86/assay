@@ -117,7 +117,7 @@ RECORD_CASES: list[tuple[Mutate, bool, str]] = [
     (lambda r: {"source": replace(r.source, first_commit_at=None)}, True, ""),
     (lambda r: {"source": replace(r.source, first_commit_at=NAIVE)}, False, "first_commit_at"),
     (lambda r: {"source": replace(r.source, merged_at=NAIVE)}, False, "merged_at"),
-    (lambda r: {"source": replace(r.source, pull_id=0)}, True, ""),
+    (lambda r: {"source": replace(r.source, pull_id=0)}, False, "pull_id"),  # same rule as task_id
     (lambda r: {"source": replace(r.source, pull_id=-1)}, False, "pull_id"),
     (
         lambda r: {
