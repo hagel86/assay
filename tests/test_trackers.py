@@ -227,6 +227,18 @@ def test_a_comment_one_second_later_is_excluded_and_so_is_an_equal_one() -> None
     assert hints_before(comments, at(61)) == (comments[0],)
 
 
+def test_an_edited_comment_counts_at_its_update_time() -> None:
+    # The body is the comment's current text: an edit after the first commit is
+    # post-commit text, whatever the comment said when written. A comment counts at
+    # the later of its created and updated times — and one whose update time is not
+    # past the boundary stays out even when its creation time is past it.
+    edited_later = TicketComment("1", "worker", at(0), at(120), "edited after the commit")
+    written_late = TicketComment("2", "worker", at(59), at(59), "written before the commit")
+    moved_back = TicketComment("3", "worker", at(70), at(10), "updated earlier than written")
+
+    assert hints_before([edited_later, written_late, moved_back], at(60)) == (written_late,)
+
+
 def test_no_first_commit_time_means_no_hints() -> None:
     assert hints_before([comment(0)], None) == ()
 
