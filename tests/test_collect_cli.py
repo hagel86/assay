@@ -572,6 +572,35 @@ def test_an_unresolved_credential_is_a_config_error_on_a_real_run(
     assert not (tmp_path / "catalog").exists()
 
 
+def test_an_unresolved_username_env_is_a_config_error_on_a_real_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every reference a source names must resolve: a basic auth's username_env too."""
+    monkeypatch.setenv("ASSAY_TOKEN_A", "token-value-never-printed")
+    monkeypatch.delenv("ASSAY_PAYMENTS_USER", raising=False)
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a",
+                "acme/a",
+                auth={
+                    "method": "basic",
+                    "username_env": "ASSAY_PAYMENTS_USER",
+                    "token_env": "ASSAY_TOKEN_A",
+                },
+            )
+        ],
+    )
+    fake_providers(monkeypatch, {"a": gated_source()})
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 1
+    assert "ASSAY_PAYMENTS_USER" in capsys.readouterr().err
+    assert not (tmp_path / "catalog").exists()
+
+
 def test_a_source_without_a_prebuilt_image_is_a_config_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
