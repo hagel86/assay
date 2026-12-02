@@ -484,6 +484,8 @@ These complete the collector MVP in COLLECTOR §14. They start after C13 unless 
 
 **Deps.** C13. **Base.** C13.
 
+**Shipped (2 Dec 2026).** The interface is a `Protocol`, not an ABC: a *candidate* (repo, pull number, title, body, commit messages, `first_commit_at`) goes in; `resolve` answers `Resolved` (ticket, `link_sources`, hints) or `None`, and `link_keys` is the pure half the gate asks. There is no `trackers/none.py` — the registry wires `none` to no tracker object at all, so its behaviour is byte-identical to C13's. G17 decided: `TrackerInfo.ticket_id` stays singular; several closing references pick the first in scan order, and several regex keys that both count after the `project_keys` filter are a `link_ambiguous` gate skip — the filter decides which keys count, not which wins; aggregation stays out of scope. The closing keyword set is built in (a deviation from COLLECTOR §4, which wants it configurable; revisit when E11 needs it). Full issue-URL closing references are not read; `link_patterns` covers them. Regexes come from `issue_tracker.link_patterns`, falling back to the source's `pull_links`. Hints are the pre-`first_commit_at` comments' bodies, trimmed and blank-line joined into one blob, stored only when `include_hints` is on. A tracker failure other than a missing ticket rides the provider error taxonomy (exit 2, or 3 abandoned); a 404 — and an issue endpoint answering a pull-request object — resolves to no ticket.
+
 **Out of scope.** Jira (E11). Multi-ticket records unless the singular `TrackerInfo.ticket_id` question (G17) is decided first.
 
 #### E2 — Dockerfile environment and static lint (M)
