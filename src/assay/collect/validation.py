@@ -5,10 +5,10 @@ then B (base + test patch) and C (base + both patches) ``flake_runs`` times each
 compares the parsed statuses into the fail-to-pass, pass-to-pass, fail-to-fail and
 varying lists. Test ids are compared by their folded key and published under the
 spelling of the first C run. Every runner failure, unreadable log, pre-fix collection
-error or import skip, per-run collection error in C, or suspicious status transition
-rejects the candidate at once, naming the offending test ids; only a candidate whose
-C runs pass every former failure in every repeat without flaking is validated, so the
-three gates hold on every :class:`Validated`.
+error, per-run collection error in C, pre-fix import skip that no C run repeats, or
+suspicious status transition rejects the candidate, naming the offending test ids;
+only a candidate whose C runs pass every former failure in every repeat without
+flaking is validated, so the three gates hold on every :class:`Validated`.
 """
 
 from __future__ import annotations
@@ -148,14 +148,16 @@ def validate(
 
     A is a smoke run whose log is never read. Every B/C log is parsed; a rejection of
     any kind stops the validation at once, with no further runner call. A B run that
-    fails to collect — or that skips tests because an import failed — rejects as
-    ``tests_reference_new_symbols``; a C run that fails to collect rejects as
-    ``unstable_test_ids``. The compare then folds ids with :func:`normalize_test_id`:
-    two spellings of one test in a single run reject as a case collision, and keys
-    that some run lacks reject as unstable test ids. Every list, ``f2p_from`` key and
-    detail is published under the spelling of the first C run. The remaining checks
-    run in precedence order: flaky tests, regressions, abnormal transitions, and
-    finally the absence of any fail-to-pass test.
+    fails to collect rejects as ``tests_reference_new_symbols``; a C run that fails to
+    collect rejects as ``unstable_test_ids``. An import skip in B is judged after C:
+    one that no C run repeats rejects as ``tests_reference_new_symbols``, one every C
+    run repeats is carried into the compare like any skip. The compare then folds ids
+    with :func:`normalize_test_id`: two spellings of one test in a single run reject
+    as a case collision, and keys that some run lacks reject as unstable test ids.
+    Every list, ``f2p_from`` key and detail is published under the spelling of the
+    first C run. The remaining checks run in precedence order: flaky tests — including
+    any id a run itself reported twice with two different outcomes — regressions,
+    abnormal transitions, and finally the absence of any fail-to-pass test.
     """
     if flake_policy != "instance":
         raise ValueError(f"unsupported flake policy: {flake_policy!r} (only 'instance')")
@@ -180,11 +182,6 @@ def validate(
         if parsed.collection_errors:
             failed = ", ".join(sorted(parsed.collection_errors))
             return Rejected("tests_reference_new_symbols", "B", f"collection failed for: {failed}")
-        if parsed.import_skips:
-            skipped = ", ".join(parsed.import_skips)
-            return Rejected(
-                "tests_reference_new_symbols", "B", f"skipped by a failed import: {skipped}"
-            )
         before.append(parsed)
 
     after: list[ParsedLog] = []
@@ -196,6 +193,22 @@ def validate(
             failed = ", ".join(sorted(parsed.collection_errors))
             return Rejected("unstable_test_ids", "C", f"collection failed for: {failed}")
         after.append(parsed)
+
+    # An import skip in B is judged once C is known: an id the fix makes skippable
+    # again skips in C too, while one C runs — or skips for another reason — means
+    # the tests reference symbols that only the fix defines.
+    b_skips: dict[str, str] = {}
+    for entry in before:
+        for skipped in entry.import_skips:
+            b_skips.setdefault(normalize_test_id(skipped), skipped)
+    c_skips = {normalize_test_id(skipped) for entry in after for skipped in entry.import_skips}
+    unrepeated = sorted(b_skips[key] for key in b_skips if key not in c_skips)
+    if unrepeated:
+        return Rejected(
+            "tests_reference_new_symbols",
+            "B",
+            "skipped by a failed import: " + ", ".join(unrepeated),
+        )
 
     runs = (*before, *after)
     keyed: list[dict[str, TestStatus]] = [
@@ -211,6 +224,10 @@ def validate(
         folded = {normalize_test_id(test_id) for test_id in entry.statuses}
         if len(folded) != len(entry.statuses):
             return Rejected("unstable_test_ids", "compare", "case_collision")
+
+    # An id one run itself reported twice with two different outcomes is a flake
+    # wherever it happens: flaky under its stored spelling, in no other list.
+    disputed = {normalize_test_id(test_id) for entry in runs for test_id in entry.disputed}
 
     union: set[str] = set()
     for key_sets in keyed:
@@ -233,6 +250,9 @@ def validate(
     named = {stored[key]: key for key in shared}
     for name in sorted(named):
         key = named[name]
+        if key in disputed:
+            flaky.append(name)
+            continue
         statuses_before = {keyed[i][key] for i in range(flake_runs)}
         statuses_after = {keyed[flake_runs + i][key] for i in range(flake_runs)}
         if len(statuses_before) > 1 or len(statuses_after) > 1:

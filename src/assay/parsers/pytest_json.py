@@ -7,8 +7,9 @@ an object with a list ``tests`` is the report. Nothing else in the log (progress
 dots, ``PASSED x::y`` summary lines, noise) is ever read as a test result.
 
 From the report, ``parse`` reads each test's status under its id exactly as
-reported, the failed collectors, and the collectors and tests skipped because an
-import failed.
+reported, the failed collectors, the collectors and tests skipped because an
+import failed, and the ids one report lists more than once with different
+statuses (``disputed``).
 """
 
 from __future__ import annotations
@@ -133,14 +134,16 @@ def _collector_import_skips(report: Mapping[str, object]) -> list[str]:
 
 
 def parse(log: str) -> ParsedLog:
-    """The per-test statuses, collection errors, and import skips of the last report.
+    """The per-test statuses, collection errors, import skips, and disputed ids.
 
     Known outcomes map to their status; ``error`` and every unknown outcome (xfail,
     xpass, ...) map to ``NONE``. Each id is keyed exactly as the report gives it:
     the same id twice keeps an agreed status and falls to ``NONE`` when disputed,
-    while ids that only fold together stay separate keys. ``import_skips`` is the
-    sorted raw ids of the collectors and tests whose skip reason was a failed
-    import; ``collection_errors`` the raw ids of the failed collectors, in order.
+    while ids that only fold together stay separate keys. ``disputed`` holds the
+    raw ids the report lists more than once with different mapped statuses, each
+    once, sorted. ``import_skips`` is the sorted raw ids of the collectors and
+    tests whose skip reason was a failed import; ``collection_errors`` the raw ids
+    of the failed collectors, in order.
     """
     document = _last_report(log)
     if not isinstance(document, dict):
@@ -151,11 +154,13 @@ def parse(log: str) -> ParsedLog:
         raise UnparseableLog("the report's 'tests' is not a list")
 
     statuses: dict[str, TestStatus] = {}
+    disputed: set[str] = set()
     skips: list[str] = []
     for entry in tests:
         nodeid, status = _entry_status(entry)
         seen = statuses.get(nodeid)
         if seen is not None and seen is not status:
+            disputed.add(nodeid)
             statuses[nodeid] = TestStatus.NONE
         else:
             statuses[nodeid] = status
@@ -166,4 +171,4 @@ def parse(log: str) -> ParsedLog:
     skips.extend(_collector_import_skips(document))
     if not statuses and not errors and not skips:
         raise UnparseableLog("the report holds no tests and no collection errors")
-    return ParsedLog(statuses, errors, tuple(sorted(skips)))
+    return ParsedLog(statuses, errors, tuple(sorted(skips)), tuple(sorted(disputed)))
