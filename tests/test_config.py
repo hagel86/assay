@@ -1114,6 +1114,36 @@ def test_human_mode_with_a_private_source_still_loads(tmp_path: Path) -> None:
     assert (config.review.required, config.review.mode) == (True, "human")
 
 
+def test_one_repository_from_one_host_in_other_spellings_loads(tmp_path: Path) -> None:
+    # HTTPS://GitHub.com:443 names github.com: one host, however it is spelled — with
+    # case, a scheme or an explicit port — is still one host. The two sources are one
+    # repository on one host, and load; refusing them would forbid a legal config.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "ghe", "host": "HTTPS://GitHub.com:443"}
+
+    config = load(tmp_path, data)
+
+    assert [source.id for source in config.sources] == ["docs-site", "ghe"]
+
+
+def test_two_sources_on_one_repository_in_other_repo_spellings_are_refused(
+    tmp_path: Path,
+) -> None:
+    # Acme/X and acme/x are one repository on every host the adapters serve: case in
+    # the repository name does not evade the same-repository rule.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "ghe", "repo": "Platform/Docs-Site"}
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems == [
+        "sources[1].repo: repository 'Platform/Docs-Site' is already collected from github.com"
+        " by source 'docs-site'; one repository must not be collected from two hosts"
+    ]
+
+
 def test_two_sources_on_one_repository_from_one_host_load(tmp_path: Path) -> None:
     data = all_public_document()
     data["sources"][1] = public_entry() | {"id": "ghe", "host": "github.com"}
