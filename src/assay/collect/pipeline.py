@@ -216,7 +216,10 @@ def _take_pull(
         except GitError as error:
             if error.returncode == _GIT_TIMEOUT:  # transient: abort, retried next run
                 raise
-            mismatch = "the trees could not be compared"  # the same git_error as a mismatch
+            # A decision stores a code, not a detail, so this text reaches nothing —
+            # it only has to be truthy: git's real failure text, same git_error as a
+            # genuine mismatch.
+            mismatch = str(error)
         if mismatch:
             decide("rejected", "git_error", "split")
             return None, decisions
