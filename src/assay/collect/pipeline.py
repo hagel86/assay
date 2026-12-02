@@ -1,19 +1,46 @@
-"""The ``collect_source`` pipeline for one source (COLLECTOR 5.8)."""
+"""The ``collect_source`` pipeline for one source (COLLECTOR 5.8).
+
+``collect_source`` mines one source once. It checks the config first — a source with a
+tracker but no ticket linker, or a glob ending in ``/``, raises ``ConfigError`` before
+the lease and before any provider call. It then takes the catalog's lease: a lease it
+cannot take ends the run at once with ``lease_unavailable``, nothing fetched, nothing
+written. It walks the listing window since the source's watermark in order. A pull the
+catalog already holds is skipped without a fetch, but still moves the watermark
+forward. Every other pull is taken only while the run stays under its
+``max_pulls_per_run`` bound and still holds the lease, renewed before each candidate;
+past the bound the run stops with ``max_pulls``, a renewal it cannot take stops it with
+``lease_lost``, both before the pull is touched. A taken pull passes, in order, the
+metadata gate, the diff gate, the merge base, the split, the rebuilt trees (cloned
+lazily, once per run, into ``workdir/cache``) and the A/B/C validation — each stage
+writing a skipped or rejected decision — and a pull that passes them all is assembled
+into a task record. The watermark moves forward after every settled pull, never
+backwards. A normal end is ``done``. A runner crash other than a timeout or an install
+failure propagates: the pull keeps no row, the watermark stays before it, the lease is
+released and the candidate's directory is removed.
+"""
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
-from assay.catalog.records import Watermark
-from assay.catalog.store import FileCatalog
-from assay.collect.gate import TicketLinker
-from assay.collect.validation import TestRunner
-from assay.config.loader import EffectiveSourceConfig
-from assay.sources.base import PatchFile, SourceProvider
+import assay
+from assay import git
+from assay.catalog.records import Decision, Watermark
+from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
+from assay.collect.diffsplit import Rejected, split_diff
+from assay.collect.gate import TicketLinker, diff_code, metadata_code, require_linker
+from assay.collect.paths import check_globs, is_test_path
+from assay.collect.record import assemble
+from assay.collect.validation import Rejected as ValidationRejected
+from assay.collect.validation import TestRunner, Trees, validate
+from assay.collect.window import window_since
+from assay.config.loader import EffectiveSourceConfig, config_hash
+from assay.sources.base import PatchFile, PullRequest, SourceProvider
 
 LEASE_TTL = timedelta(minutes=10)
 
@@ -34,8 +61,153 @@ class CollectResult:
 
 
 def split_rejection_code(files: Sequence[PatchFile], code: str) -> str:
-    """The decision code for a split rejection ``code`` over ``files``."""
+    """The decision code for a split rejection ``code`` over ``files``.
+
+    ``binary_test_patch`` and ``binary_gold_patch`` name the side whose file could not
+    be patched. A file without patch text that no patch could carry anyway — a pure
+    rename or an empty added file, neither binary nor a removal or content change — is
+    not that failure: a side holding only such files rejects as ``no_patch_text``
+    instead. Every other code passes through unchanged.
+    """
+    if code == "binary_test_patch":
+        side = [file for file in files if is_test_path(file.path)]
+    elif code == "binary_gold_patch":
+        side = [file for file in files if not is_test_path(file.path)]
+    else:
+        return code
+    without_text = [file for file in side if not file.diff]
+    renames_or_empty = [
+        file for file in without_text if not file.is_binary and file.status in ("renamed", "added")
+    ]
+    if renames_or_empty and len(renames_or_empty) == len(without_text):
+        return "no_patch_text"
     return code
+
+
+def _newer(mark: Watermark, stored: Watermark | None) -> bool:
+    """Whether ``mark`` is strictly after ``stored`` in (merged at, pull number) order;
+    any mark is after none, and an equal or older mark never is."""
+    if stored is None or stored.last_merged_at is None:
+        return True
+    if mark.last_merged_at is None:
+        return False
+    return (mark.last_merged_at, mark.last_pull_number) > (
+        stored.last_merged_at,
+        stored.last_pull_number,
+    )
+
+
+def _take_pull(
+    pull: PullRequest,
+    *,
+    effective: EffectiveSourceConfig,
+    provider: SourceProvider,
+    catalog: FileCatalog,
+    runner: TestRunner,
+    stamp: Stamp,
+    image_digest: str,
+    workdir: Path,
+    linked_tickets: TicketLinker | None,
+) -> tuple[str | None, list[tuple[str, str]]]:
+    """Take one candidate through the stages; return the task id of the record it earned,
+    if any, and the ``(task id, code)`` of every decision a stage wrote for it.
+
+    The candidate's directory under ``workdir`` is removed when it is done, on a
+    rejection as on a crash; a runner crash other than a timeout or an install failure
+    propagates and leaves nothing written for the pull.
+    """
+    source = effective.source
+    task_id = f"{source.provider}:{source.repo}:{pull.number}"
+    decisions: list[tuple[str, str]] = []
+
+    def decide(outcome: str, code: str, stage: str) -> None:
+        """Store the decision the pull just earned and remember it for the result."""
+        catalog.record_decision(
+            task_id,
+            source_id=source.id,
+            outcome=outcome,
+            code=code,
+            stage=stage,
+            collector_version=stamp.collector_version,
+            config_hash=stamp.config_hash,
+        )
+        decisions.append((task_id, code))
+
+    code = metadata_code(pull, source, linked_tickets)
+    if code is not None:
+        decide("skipped", code, "gate")
+        return None, decisions
+    files = provider.get_diff(pull.number)
+    code = diff_code(files, source)
+    if code is not None:
+        decide("skipped", code, "gate")
+        return None, decisions
+    merge_base = provider.resolve_merge_base(pull)
+    base_commit = merge_base.base_commit
+    if merge_base.kind == "unknown" or base_commit is None:
+        decide("skipped", "merge_kind_unknown", "merge_base")
+        return None, decisions
+    split = split_diff(files, source.test_paths)
+    if isinstance(split, Rejected):
+        decide("rejected", split_rejection_code(files, split.code), "split")
+        return None, decisions
+
+    candidate = workdir / str(pull.number)
+    try:
+        cache = workdir / "cache"
+        if not cache.is_dir():  # one clone per run serves every candidate
+            git.clone(provider.clone_url(), cache)
+        repo = candidate / "repo"
+        git.clone(str(cache), repo)
+        git.checkout(repo, base_commit)
+        base = candidate / "base"
+        git.export_tree(repo, base)
+        trees = Trees(base, candidate / "with_tests", candidate / "with_fix")
+        for patch, binary_code, tree in (
+            (split.test_patch, "binary_test_patch", trees.with_tests),
+            (split.gold_patch, "binary_gold_patch", trees.with_fix),
+        ):
+            applies, _ = git.apply_check(repo, patch)
+            if not applies:
+                decide("rejected", binary_code, "split")
+                return None, decisions
+            git.apply(repo, patch)
+            shutil.copytree(repo, tree, ignore=shutil.ignore_patterns(".git"))
+        merge_commit = pull.merge_commit_sha
+        assert merge_commit is not None  # a merged pull carries the commit its trees rebuild
+        if git.tree_mismatch(repo, merge_commit):
+            decide("rejected", "tree_mismatch", "split")
+            return None, decisions
+        validation = validate(
+            runner,
+            image_digest=image_digest,
+            trees=trees,
+            test_cmd=source.environment.test_cmd,
+            timeout=source.environment.test_timeout,
+            flake_runs=effective.flake_runs,
+            flake_policy=effective.flake_policy,
+        )
+    finally:
+        shutil.rmtree(candidate, ignore_errors=True)
+    if isinstance(validation, ValidationRejected):
+        decide("rejected", validation.code, "validate")
+        return None, decisions
+    commits = provider.get_commits(pull.number)
+    first_commit_at = min((commit.author_at for commit in commits), default=None)
+    assembled = assemble(
+        catalog,
+        effective=effective,
+        pull=pull,
+        base_commit=base_commit,
+        first_commit_at=first_commit_at,
+        split=split,
+        validation=validation,
+        image_digest=image_digest,
+    )
+    if isinstance(assembled, Decision):
+        decisions.append((task_id, assembled.code))
+        return None, decisions
+    return assembled.task_id, decisions
 
 
 def collect_source(
@@ -50,4 +222,69 @@ def collect_source(
     linked_tickets: TicketLinker | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages."""
-    return CollectResult("done", (), (), (), None)
+    source = effective.source
+    require_linker(source, linked_tickets)
+    check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
+    if catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
+        return CollectResult("lease_unavailable", (), (), (), None)
+    stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
+    known_ids = set(catalog.known_task_ids(source.id))
+    stored = catalog.get_watermark(source.id)
+    since = window_since(stored, source)
+    records: list[str] = []
+    decisions: list[tuple[str, str]] = []
+    known: list[int] = []
+    processed = 0
+    stopped: Stopped = "done"
+    try:
+        # A cache clone left by an earlier run lacks the newest merges: drop it and let
+        # the first candidate that needs trees clone a fresh one.
+        shutil.rmtree(workdir / "cache", ignore_errors=True)
+        for pull in provider.list_merged_pulls(since):
+            task_id = f"{source.provider}:{source.repo}:{pull.number}"
+            if task_id in known_ids:
+                known.append(pull.number)
+            else:
+                if processed >= effective.max_pulls_per_run:
+                    stopped = "max_pulls"
+                    break
+                processed += 1
+                if catalog.acquire_lease(holder, ttl=LEASE_TTL) is LeaseStatus.UNAVAILABLE:
+                    stopped = "lease_lost"
+                    break
+                taken, taken_decisions = _take_pull(
+                    pull,
+                    effective=effective,
+                    provider=provider,
+                    catalog=catalog,
+                    runner=runner,
+                    stamp=stamp,
+                    image_digest=image_digest,
+                    workdir=workdir,
+                    linked_tickets=linked_tickets,
+                )
+                if taken is not None:
+                    records.append(taken)
+                decisions.extend(taken_decisions)
+            mark = Watermark(pull.merged_at, pull.number)
+            if _newer(mark, stored):
+                catalog.set_watermark(
+                    source.id,
+                    mark,
+                    collector_version=stamp.collector_version,
+                    config_hash=stamp.config_hash,
+                )
+                stored = mark
+    finally:
+        catalog.release_lease(holder)
+        if workdir.is_dir():
+            for entry in workdir.iterdir():
+                if entry.is_dir() and entry.name != "cache":
+                    shutil.rmtree(entry, ignore_errors=True)
+    return CollectResult(
+        stopped,
+        tuple(records),
+        tuple(decisions),
+        tuple(known),
+        catalog.get_watermark(source.id),
+    )
