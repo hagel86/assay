@@ -8,6 +8,7 @@ The CLI never imports a concrete adapter, so every test injects its fakes throug
 from __future__ import annotations
 
 import sqlite3
+import tempfile
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -536,6 +537,30 @@ def test_a_crash_after_the_lease_is_taken_releases_it(
         assert (
             catalog.acquire_lease("another-run", ttl=timedelta(minutes=10)) is LeaseStatus.ACQUIRED
         )
+
+
+def test_the_run_removes_its_scratch_workdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The run's scratch workdir (the clone cache, the candidate trees) is removed when
+    # the run ends — a `pass` there would litter one mkdtemp tree per run.
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+    made: list[str] = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def recording(prefix: str) -> str:
+        path = real_mkdtemp(prefix=prefix)
+        made.append(path)
+        return path
+
+    monkeypatch.setattr("tempfile.mkdtemp", recording)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert len(made) == 1
+    assert not Path(made[0]).exists()
 
 
 def test_losing_the_lease_mid_run_is_interrupted(
