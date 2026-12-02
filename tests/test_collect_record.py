@@ -106,6 +106,12 @@ def test_a_body_with_only_a_comment_leaves_the_title_and_the_canary() -> None:
     assert statement == "Title\n\n" + canary_line(CANARY)
 
 
+def test_the_title_is_trimmed_like_the_body() -> None:
+    statement = build_statement("  Title \n", " Body \n", CANARY)
+
+    assert statement == "Title\n\nBody\n\n" + canary_line(CANARY)
+
+
 def test_the_canary_is_appended_once() -> None:
     statement = build_statement("T", "B", CANARY)
 
@@ -276,6 +282,53 @@ def test_headers_context_and_the_no_newline_marker_are_not_counted() -> None:
     )
 
     assert difficulty_size(patch, 1) == "xs"
+
+
+def test_a_file_that_has_no_hunks_is_still_a_file() -> None:
+    # Three mode-only changes: no ``---`` line, no hunk, three files.
+    patch = "".join(
+        f"diff --git a/f{n} b/f{n}\nold mode 100644\nnew mode 100755\n" for n in range(3)
+    )
+
+    assert difficulty_size(patch, 1) == "s"
+
+
+def test_the_no_newline_marker_in_the_middle_of_a_hunk_does_not_end_it() -> None:
+    head = "diff --git a/n.py b/n.py\n--- a/n.py\n+++ b/n.py\n"
+    patch = head + "@@ -1 +1,17 @@\n-old\n\\ No newline at end of file\n" + "+new\n" * 17
+
+    assert difficulty_size(patch, 1) == "s"
+
+
+def test_a_hunk_header_without_a_length_means_one_line() -> None:
+    # Sixteen one-line deletions: ``@@ -1 +0,0 @@`` has no old length.
+    patch = "diff --git a/d.py b/d.py\n--- a/d.py\n+++ /dev/null\n" + "@@ -1 +0,0 @@\n-x\n" * 16
+
+    assert difficulty_size(patch, 1) == "s"
+
+
+@pytest.mark.parametrize(
+    "hunk",
+    [
+        "@@ -1,2 +1,2 @@\n context\n-a\n+b\n",
+        "@@ -1,2 +0,0 @@\n-a\n-b\n",
+    ],
+    ids=["context", "removals"],
+)
+def test_every_file_after_a_hunk_is_counted_however_the_hunk_ends(hunk: str) -> None:
+    patch = "".join(f"diff --git a/f{n} b/f{n}\n--- a/f{n}\n+++ b/f{n}\n{hunk}" for n in range(3))
+
+    assert difficulty_size(patch, 1) == "s"
+
+
+def test_the_size_comes_from_the_gold_patch_and_the_fail_to_pass_count(
+    catalog: FileCatalog,
+) -> None:
+    big_tests = patch_of(files=31, added=600)
+
+    record = assembled(run_assemble(catalog, test_patch=big_tests, gold_patch=patch_of()))
+
+    assert record.difficulty.size == "xs"
 
 
 # --- assemble --------------------------------------------------------------------------
@@ -521,6 +574,7 @@ def test_the_record_is_stamped_with_the_catalog_clock(catalog: FileCatalog) -> N
         (ReviewConfig(required=True, mode="human"), AdmissionStatus.PENDING_REVIEW),
         (ReviewConfig(required=False, mode="auto"), AdmissionStatus.ADMITTED),
         (ReviewConfig(required=False, mode="human"), AdmissionStatus.PENDING_REVIEW),
+        (ReviewConfig(required=True, mode="auto"), AdmissionStatus.PENDING_REVIEW),
     ],
 )
 def test_the_review_config_decides_the_status(
@@ -558,8 +612,17 @@ def test_assembling_an_auto_admitted_record_again_changes_nothing(tmp_path: Path
         assert again.admission_status is AdmissionStatus.ADMITTED
 
 
-def test_an_unmerged_pull_cannot_be_assembled(catalog: FileCatalog) -> None:
-    unmerged = make_pull(merged_at=None, is_merged=False, merge_commit_sha=None)
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"merged_at": None, "is_merged": False, "merge_commit_sha": None},
+        {"merge_commit_sha": None},
+    ],
+)
+def test_an_unmerged_pull_cannot_be_assembled(
+    catalog: FileCatalog, fields: dict[str, object]
+) -> None:
+    unmerged = make_pull(**fields)
 
     try:
         run_assemble(catalog, pull=unmerged)
@@ -578,6 +641,9 @@ def test_an_unmerged_pull_cannot_be_assembled(catalog: FileCatalog) -> None:
 @pytest.mark.parametrize(
     "bad",
     [
+        "diff --cc a\n",
+        "diffuse\n",
+        "diff -u a b\n",
         "",
         "--- a/x\n+++ b/x\n",
         " diff --git a/x b/x\n",
