@@ -16,9 +16,12 @@ from conftest import (
     make_run_config,
     make_run_handle,
     make_run_result,
+    make_task_record,
     make_task_spec,
 )
 
+from assay.catalog.records import TaskRecord
+from assay.serde import from_json_dict, to_json_dict
 from assay.types import (
     Event,
     EventKind,
@@ -276,10 +279,15 @@ def test_task_id_accepts_well_formed_ids(
     "task_id",
     [
         "GitHub:acme/payments-core:4821",  # the provider is lowercase
+        "Github:acme/payments-core:4821",  # the first letter, not a later one
+        "1github:acme/payments-core:4821",  # the provider starts with a letter
+        " github:acme/payments-core:4821",  # leading whitespace
         "github:acme/payments-core:4821\n",  # the whole string must match, not a prefix
         "github:acme/payments-core:4821 ",
+        "github: acme/payments-core:4821",  # whitespace after the provider
         "github:acme/payments-core:48x",
         "github:acme/payments-core:\u0664\u0668",  # Arabic-Indic digits are not [0-9]
+        "github:acme/payments-core:4\u0668",  # a later Arabic-Indic digit is not [0-9]
         "github:acme/:4821",  # empty repo
         "github:/payments-core:4821",  # empty owner
         "github:/:4821",
@@ -318,17 +326,36 @@ def test_task_id_rejects_pull_number_zero(
         "github:Acme/payments-core:12",  # only the owner
         "github:acme/Payments-Core:12",  # only the repo
         "github:acme/group/Payments-Core:12",  # a nested segment
+        "github:PowerShell/PowerShell:12",  # as config accepts it (schema.py)
     ],
 )
 @pytest.mark.parametrize(("build", "where"), TASK_ID_HOLDERS)
-def test_task_id_rejects_mixed_case_owner_and_repo(
+def test_task_id_accepts_mixed_case_owner_and_repo(
     build: Callable[..., Any], where: str, task_id: str
 ) -> None:
-    # GitHub treats owner and repo as case-insensitive. Rejecting mixed case is
-    # the smaller change: the stored id is exactly what was accepted, so
-    # equality and serde round-trips stay consistent without rewriting the field.
-    with pytest.raises(ValueError, match=f"^{re.escape(where)} "):
-        build(task_id=task_id)
+    # Deliberate spec reversal: owner and repo case is preserved exactly as
+    # configured (config accepts PowerShell/PowerShell). These cases previously
+    # expected rejection.
+    record = build(task_id=task_id)
+    assert record.task_id == task_id
+
+
+def test_a_mixed_case_task_id_round_trips_through_construction_serde_and_equality() -> None:
+    # The id is kept exactly, not lowercased, so construction, JSON and equality agree.
+    task_id = "github:Acme/Payments-Core:12"
+    holders: list[tuple[Callable[..., object], type[object]]] = [
+        (make_task_spec, TaskSpec),
+        (make_run_config, RunConfig),
+        (make_run_result, RunResult),
+        (make_task_record, TaskRecord),
+    ]
+    for build, cls in holders:
+        record = build(task_id=task_id)
+        assert record.task_id == task_id
+        loaded = from_json_dict(cls, to_json_dict(record))
+        assert loaded == record
+        assert loaded.task_id == task_id
+        assert build(task_id=task_id) == record
 
 
 # --- variant_of (SPEC 6.1) -----------------------------------------------------------
@@ -346,7 +373,6 @@ def test_task_id_rejects_mixed_case_owner_and_repo(
         "github:acme/payments-core",  # no pull number
         "github:acme/payments-core:x",  # the pull number is not an integer
         "github:acme/payments-core:0",  # a pull number is a positive integer
-        "github:Acme/Payments-Core:12",  # owner and repo are lowercase
         "github:payments-core:4821",  # no owner/repo separator
         "acme/payments-core:4821",  # no provider
         "github:4821",  # no owner/repo
@@ -365,6 +391,7 @@ def test_variant_of_must_have_the_provider_owner_repo_pull_shape(variant_of: obj
         "github:acme/payments-core:4821",
         "gitlab:platform/group/docs-site:12",
         "bitbucket_server:acme/payments_core:7",
+        "github:Acme/Payments-Core:12",  # case is preserved, as on task_id
     ],
 )
 def test_variant_of_accepts_none_or_a_well_formed_id(variant_of: str | None) -> None:
@@ -422,7 +449,9 @@ def test_an_enum_field_rejects_the_plain_string_of_a_member(
 ) -> None:
     with pytest.raises(ValueError, match=f"^{re.escape(where)} ") as exc:
         build(**{field: member.value})
-    assert f"be a {type(member).__name__} member" in str(exc.value)
+    name = type(member).__name__
+    article = "an" if name[0].lower() in "aeiou" else "a"
+    assert f"be {article} {name} member" in str(exc.value)
     with pytest.raises(ValueError, match=f"^{re.escape(where)} "):
         build(**{field: "not-a-member"})
     assert getattr(build(**{field: member}), field) is member

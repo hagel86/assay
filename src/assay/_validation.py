@@ -18,9 +18,9 @@ from typing import Literal, NoReturn, get_args, get_origin
 _SHA256_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 # ``{provider}:{owner}/{repo}:{pull_number}`` (COLLECTOR 5.9); owner/repo may nest, as GitLab
-# subgroups do: ``gitlab:platform/group/docs-site:12``. Owner and repo are lowercase: GitHub
-# treats them as case-insensitive, and rejecting mixed case is smaller than rewriting the id.
-_TASK_ID = re.compile(r"[a-z][a-z0-9_]*:[^\s:/A-Z]+(?:/[^\s:/A-Z]+)+:[1-9][0-9]*")
+# subgroups do: ``gitlab:platform/group/docs-site:12``. Owner and repo keep the case the
+# source configured, so a repo like PowerShell/PowerShell is a valid task id.
+_TASK_ID = re.compile(r"[a-z][a-z0-9_]*:[^\s:/]+(?:/[^\s:/]+)+:[1-9][0-9]*")
 
 
 def fail(where: str, requirement: str, value: object) -> NoReturn:
@@ -58,7 +58,9 @@ def require_enum(value: object, enum_type: type[Enum], where: str) -> None:
     """Require a member of ``enum_type``: the spec's enums subclass str, so a plain string would
     compare equal to a member and slip past every ``is`` check."""
     if not isinstance(value, enum_type):
-        fail(where, f"be a {enum_type.__name__} member", value)
+        name = enum_type.__name__
+        article = "an" if name[:1].lower() in "aeiou" else "a"
+        fail(where, f"be {article} {name} member", value)
 
 
 def require_one_of(value: str, allowed: Iterable[str], where: str) -> None:
@@ -79,8 +81,18 @@ def require_literal(value: str, literal: object, where: str) -> None:
     require_one_of(value, members, where)
 
 
+def require_str(value: object, where: str) -> None:
+    """Require a non-empty string."""
+    if not isinstance(value, str) or value == "":
+        fail(where, "be a non-empty string", value)
+
+
 def require_non_negative(value: int | float, where: str) -> None:
     require(value >= 0, where, "be >= 0", value)
+
+
+def require_positive(value: int | float, where: str) -> None:
+    require(value > 0, where, "be > 0", value)
 
 
 def require_test_lists(
