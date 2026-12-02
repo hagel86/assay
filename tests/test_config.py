@@ -1160,12 +1160,20 @@ def test_human_mode_with_a_private_source_still_loads(tmp_path: Path) -> None:
     assert (config.review.required, config.review.mode) == (True, "human")
 
 
-def test_one_repository_from_one_host_in_other_spellings_loads(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "spelling",
+    ["HTTPS://GitHub.com:443", "GitHub.com", "github.com/", "  github.com  "],
+    ids=["scheme-case-port", "case", "trailing-slash", "surrounding-space"],
+)
+def test_one_repository_from_one_host_in_other_spellings_loads(
+    tmp_path: Path, spelling: str
+) -> None:
     # HTTPS://GitHub.com:443 names github.com: one host, however it is spelled — with
-    # case, a scheme or an explicit port — is still one host. The two sources are one
-    # repository on one host, and load; refusing them would forbid a legal config.
+    # case, a scheme, an explicit port, a trailing slash or padding — is still one
+    # host. The two sources are one repository on one host, and load; refusing them
+    # would forbid a legal config.
     data = all_public_document()
-    data["sources"][1] = public_entry() | {"id": "ghe", "host": "HTTPS://GitHub.com:443"}
+    data["sources"][1] = public_entry() | {"id": "ghe", "host": spelling}
 
     config = load(tmp_path, data)
 

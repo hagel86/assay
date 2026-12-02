@@ -167,7 +167,7 @@ class UrllibBackend:
             # A URL urlsplit rejects — a broken IPv6 literal, say — quotes nothing of
             # itself in the error below: the fixed message stands in for its text.
             raise BackendError(f"{method} failed: the URL could not be parsed") from None
-        if scheme.lower() not in ("http", "https"):
+        if scheme not in ("http", "https"):  # urlsplit already lower-cases the scheme
             # The bare opener speaks these two and nothing else; anything else would
             # come back from ``open`` as None and die as an AttributeError one call
             # later.
