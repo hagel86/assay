@@ -125,3 +125,75 @@ def test_a_reference_to_an_earlier_stage_is_allowed_and_stage_names_are_exact() 
     # a stage only counts once it has been declared
     assert [f.rule for f in findings("FROM builder\n")] == ["unpinned_base"]
 
+
+# --- the pip rule: every installed requirement is pinned exactly -------------------
+
+
+def test_an_unpinned_pip_requirement_is_refused() -> None:
+    cases = [
+        ("RUN pip install requests\n", "requests", 2),
+        ("RUN python -m pip install requests\n", "requests", 2),
+        ("RUN python3 -m pip install requests\n", "requests", 2),
+        ("RUN pip3 install requests\n", "requests", 2),
+        ("RUN pip install --no-cache-dir -U requests\n", "requests", 2),
+        ("RUN pip install --upgrade pip\n", "pip", 2),
+        ("RUN pip install requests>=2.31\n", "requests>=2.31", 2),
+        ("RUN pip install requests~=2.31.0\n", "requests~=2.31.0", 2),
+        ("RUN pip install requests==2.*\n", None, 2),  # a wildcard is not an exact pin
+        ("RUN pip install git+https://github.com/acme/x\n", None, 2),
+        ("RUN pip install https://example.com/x.whl\n", None, 2),
+        ("RUN pip install .\n", None, 2),
+        ("RUN pip install -e .\n", None, 2),
+        ("RUN pip install -r requirements.txt\n", "requirements.txt", 2),
+        ("RUN pip install --requirement requirements.txt\n", "requirements.txt", 2),
+        ('RUN sh -c "pip install requests"\n', "requests", 2),
+        ("RUN apt-get update && pip install requests\n", "requests", 2),
+        ("RUN pip install \\\n    requests\n", "requests", 3),
+    ]
+    for text, token, line in cases:
+        found = findings(f"FROM python@{PIN}\n{text}")
+        assert [f.rule for f in found] == ["unpinned_pip"], (text, found)
+        assert found[0].line == line, (text, found)
+        if token is not None:
+            assert token in found[0].message, (text, found)
+
+
+def test_an_exactly_pinned_requirement_and_hash_lockfiles_are_allowed() -> None:
+    clean = [
+        f"FROM python@{PIN}\nRUN pip install requests==2.31.0\n",
+        f"FROM python@{PIN}\nRUN pip install --no-cache-dir requests==2.31.0\n",
+        f"FROM python@{PIN}\nRUN pip install 'requests[security]==2.31.0'\n",
+        f"FROM python@{PIN}\nRUN pip install requests==2.31.0 --hash=sha256:{PIN[7:]}\n",
+        f"FROM python@{PIN}\nRUN python -m pip install a==1.0 b==2.0\n",
+        f"FROM python@{PIN}\nRUN pip install --require-hashes -r requirements.txt\n",
+        f"FROM python@{PIN}\nRUN pip install -r requirements.txt --require-hashes\n",
+        f"FROM python@{PIN}\nRUN apt-get install -y curl\n",
+        f"FROM python@{PIN}\nRUN pip --version\n",
+        f"FROM python@{PIN}\nRUN pip install --index-url https://pypi.invalid/simple x==1.0\n",
+    ]
+    for text in clean:
+        assert findings(text) == (), text
+
+
+def test_every_offender_is_reported_in_order() -> None:
+    recipe = (
+        f"FROM python@{PIN}\n"
+        "COPY tests /app\n"
+        "FROM python:3.11-slim\n"
+        "RUN pip install a c\n"
+        "RUN pip install -e .\n"
+        "COPY pkg /app\n"
+    )
+    found = findings(recipe)
+    assert [(f.rule, f.line) for f in found] == [
+        ("copy_tests", 2),
+        ("unpinned_base", 3),
+        ("unpinned_pip", 4),
+        ("unpinned_pip", 4),
+        ("unpinned_pip", 5),
+    ], found
+    assert "a" in found[2].message and "c" not in found[2].message
+    assert "c" in found[3].message
+    assert "-e" in found[4].message or "editable" in found[4].message
+
+
