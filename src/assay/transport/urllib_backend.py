@@ -14,11 +14,12 @@ Decisions this module owns:
   friends in the environment are ignored: an operator's proxy hop must not see the
   bearer credential. A proxy can be a deliberate choice later (C13 or beyond); it is
   never an accident.
-- **One attempt per call.** Retries are ``HttpClient``'s job. A failure of the
-  network itself — refused, timed out, reset, a host that never sent a status line —
-  raises :class:`~assay.transport.http.BackendError`, whose message names the method,
-  the host, the path and the failure itself only: the URL's userinfo
-  (``user:password@``) is dropped and the query string and fragment are never
+- **One attempt per call.** Retries are ``HttpClient``'s job. A URL whose authority
+  carries userinfo is refused outright, before the opener runs, with a fixed message:
+  a credential pasted into a URL never rides a request. A failure of the network
+  itself — refused, timed out, reset, a host that never sent a status line — raises
+  :class:`~assay.transport.http.BackendError`, whose message names the method, the
+  host, the path and the failure itself only: the query string and fragment are never
   included, so a credential pasted into a URL cannot reach a message.
 - **Repeated headers fold into one.** A repeated name keeps all of its values, joined
   with a ``, `` — the same joining HTTP itself defines — so a ``Link`` header split
@@ -67,6 +68,14 @@ def _describe(method: str, url: str) -> str:
     return f"{method} {parts.netloc.rpartition('@')[2]}{parts.path or '/'}"
 
 
+def _has_userinfo(url: str) -> bool:
+    """Whether ``url`` carries userinfo (``user:password@``) in its authority."""
+    try:
+        return "@" in urlsplit(url).netloc
+    except ValueError:
+        return False
+
+
 def _bare_opener() -> OpenerDirector:
     """An opener with exactly the two transport handlers: no ``ProxyHandler`` — the
     environment's ``http_proxy`` must not route the bearer credential through an
@@ -111,6 +120,12 @@ class UrllibBackend:
     def request(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
     ) -> Response:
+        if _has_userinfo(url):
+            # A credential pasted into a URL is refused before anything runs: no
+            # request is built, no socket opened, no resolver consulted with the
+            # mangled hostname. The message is fixed, so no part of the URL — the
+            # userinfo least of all — can ever reach it.
+            raise BackendError(f"{method} failed: the URL carries a credential")
         request = Request(url, data=body, headers=dict(headers), method=method)
         try:
             raw = self._opener.open(request, timeout=self._timeout)
