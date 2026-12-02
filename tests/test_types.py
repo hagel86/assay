@@ -449,7 +449,9 @@ def test_an_enum_field_rejects_the_plain_string_of_a_member(
 ) -> None:
     with pytest.raises(ValueError, match=f"^{re.escape(where)} ") as exc:
         build(**{field: member.value})
-    assert f"be a {type(member).__name__} member" in str(exc.value)
+    name = type(member).__name__
+    article = "an" if name[0].lower() in "aeiou" else "a"
+    assert f"be {article} {name} member" in str(exc.value)
     with pytest.raises(ValueError, match=f"^{re.escape(where)} "):
         build(**{field: "not-a-member"})
     assert getattr(build(**{field: member}), field) is member
