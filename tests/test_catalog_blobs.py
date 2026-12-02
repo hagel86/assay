@@ -149,3 +149,19 @@ def test_put_fsyncs_only_the_shard_directory_when_the_shard_already_exists(
     fsynced = {identity_of(info) for is_dir, info in seen if is_dir}
     assert identity_of(os.stat(shard)) in fsynced
     assert identity_of(os.stat(blobs.root)) not in fsynced
+
+
+@pytest.mark.parametrize("repaired", [False, True], ids=["new", "repaired"])
+def test_a_blob_file_gets_the_mode_the_umask_allows(blobs: BlobStore, repaired: bool) -> None:
+    old_mask = os.umask(0o022)
+    try:
+        ref = blobs.put(PATCH)
+        if repaired:
+            digest = ref.removeprefix("sha256:")
+            (blobs.root / digest[:2] / digest).write_bytes(STATEMENT)  # corrupt it
+            assert blobs.put(PATCH) == ref
+    finally:
+        os.umask(old_mask)
+
+    path = blobs.root / ref.removeprefix("sha256:")[:2] / ref.removeprefix("sha256:")
+    assert path.stat().st_mode & 0o777 == 0o644
