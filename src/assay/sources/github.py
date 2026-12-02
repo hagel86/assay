@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any, ClassVar, TypeVar
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest, SourceProvider
 from assay.transport.http import HttpClient, Response
@@ -70,6 +71,21 @@ def _pull(obj: dict[str, Any], path: str, number: int) -> PullRequest:
         updated_at=_stamp(_need(obj, "updated_at", path), path, "updated_at"),
         merged_at=None if merged_at is None else _stamp(merged_at, path, "merged_at"),
         is_merged=merged_at is not None,
+    )
+
+
+def _commit(obj: dict[str, Any], path: str) -> Commit:
+    """One GitHub commit object as a Commit; a missing field anywhere is a GitHubDataError."""
+    inner = _need(obj, "commit", path)
+    parents = _need(obj, "parents", path)
+    return Commit(
+        sha=_need(obj, "sha", path),
+        parents=tuple(_need(parent, "sha", path) for parent in parents),
+        author_at=_stamp(_need(_need(inner, "author", path), "date", path), path, "author.date"),
+        committed_at=_stamp(
+            _need(_need(inner, "committer", path), "date", path), path, "committer.date"
+        ),
+        message=_need(inner, "message", path),
     )
 
 
@@ -142,14 +158,81 @@ class GitHubSource(SourceProvider):
                 )
         return files
 
+    def _commit_at(self, commit_sha: str) -> Commit:
+        """The commit with that sha; HTTP errors propagate unchanged."""
+        url = f"{self._root()}/repos/{self._repo}/commits/{commit_sha}"
+        path = urlsplit(url).path
+        return _commit(_json(self._client.request("GET", url, headers=ACCEPT), path, dict), path)
+
+    def _branch_status(self, commit_sha: str, base_ref: str) -> str:
+        """The compare status of ``commit_sha`` against the target branch."""
+        url = (
+            f"{self._root()}/repos/{self._repo}/compare/{commit_sha}...{quote(base_ref, safe='/')}"
+        )
+        path = urlsplit(url).path
+        status = _need(
+            _json(self._client.request("GET", url, headers=ACCEPT), path, dict), "status", path
+        )
+        if not isinstance(status, str):
+            raise GitHubDataError(f"{path}: status is {status!r}, not a string")
+        return status
+
     def get_commits(self, number: int) -> list[Commit]:
-        return []
+        url = f"{self._root()}/repos/{self._repo}/pulls/{number}/commits?per_page=100"
+        path = urlsplit(url).path
+        return [
+            _commit(entry, path)
+            for response in self._client.paginate(url, headers=ACCEPT)
+            for entry in _json(response, path, list)
+        ]
 
     def get_file(self, path: str, ref: str) -> bytes:
-        return b""
+        url = (
+            f"{self._root()}/repos/{self._repo}/contents/{quote(path, safe='/')}"
+            f"?ref={quote(ref, safe='')}"
+        )
+        endpoint = urlsplit(url).path
+        obj = _json(self._client.request("GET", url, headers=ACCEPT), endpoint, dict)
+        if _need(obj, "type", endpoint) != "file" or _need(obj, "encoding", endpoint) != "base64":
+            raise GitHubDataError(
+                f"{endpoint}: the body is a {obj.get('type')!r} with encoding "
+                f"{obj.get('encoding')!r}, not a base64-encoded file"
+            )
+        return base64.b64decode(_need(obj, "content", endpoint))
 
     def clone_url(self) -> str:
-        return ""
+        return f"https://{self._host or 'github.com'}/{self._repo}.git"
 
     def resolve_merge_base(self, pull: PullRequest) -> MergeBase:
-        return MergeBase(None, (), pull.base_sha, "unknown")
+        # pull.base_sha is what the host reported, never the commit the gold patch applies to.
+        unknown = MergeBase(None, (), pull.base_sha, "unknown")
+        if pull.merge_commit_sha is None:
+            return unknown
+        sha = pull.merge_commit_sha
+        merge = self._commit_at(sha)
+        if len(merge.parents) not in (1, 2):  # root commit or octopus merge
+            return unknown
+        if self._branch_status(sha, pull.base_ref) not in ("ahead", "identical"):
+            return unknown
+        if len(merge.parents) == 2:
+            return MergeBase(merge.parents[0], (sha,), pull.base_sha, "merge")
+        # One parent: squash and rebase both land a single first-parent chain. A rebase's
+        # landed commits carry the pull's own messages in the same order; compare the chain
+        # against the pull's commits, newest against newest.
+        landed = self.get_commits(pull.number)
+        count = len(landed)
+        chain = [merge]
+        while len(chain) < count and chain[-1].parents:
+            if chain[-1].message != landed[count - len(chain)].message:
+                break
+            chain.append(self._commit_at(chain[-1].parents[0]))
+        if len(chain) == count and chain[count - 1].message == landed[0].message:
+            earliest = chain[count - 1]
+            if earliest.parents:
+                return MergeBase(
+                    earliest.parents[0],
+                    tuple(commit.sha for commit in reversed(chain)),
+                    pull.base_sha,
+                    "rebase",
+                )
+        return MergeBase(merge.parents[0], (sha,), pull.base_sha, "squash")
