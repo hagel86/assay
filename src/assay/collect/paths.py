@@ -7,6 +7,8 @@ import re
 from collections.abc import Sequence
 from functools import cache
 
+from assay.config.errors import ConfigError
+
 _TEST_SEGMENTS = frozenset(("test", "tests", "testing", "e2e"))
 
 
@@ -35,11 +37,21 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
 
 
 def check_globs(patterns: Sequence[str]) -> None:
-    return None
+    """Refuse every glob that ends in ``/``. It can match no file (a path never ends in a
+    slash), so as an include it would filter out every pull, silently."""
+    problems = [
+        f"glob {pattern!r} ends in '/' and can match no file; write {pattern + '**'!r} for "
+        "everything under a directory"
+        for pattern in patterns
+        if pattern.endswith("/")
+    ]
+    if problems:
+        raise ConfigError(problems)
 
 
 def glob_match(pattern: str, path: str) -> bool:
     """Whole-path glob on ``/``-separated paths, case-sensitive."""
+    check_globs([pattern])
     return _glob_regex(pattern).fullmatch(path) is not None
 
 

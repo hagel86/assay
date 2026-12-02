@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time
 
 from assay.catalog.store import FileCatalog, Stamp
-from assay.collect.paths import glob_match, is_test_path
+from assay.collect.paths import check_globs, glob_match, is_test_path
 from assay.collect.window import window_since
 from assay.config.errors import ConfigError
 from assay.config.schema import SourceConfig
@@ -95,8 +95,9 @@ def select_candidates(
     """Walk the listing window once, in order, fetching only what the gates leave standing.
 
     Raises ``ConfigError`` before any fetch or write when the source has a tracker and no
-    ticket linker was given."""
+    ticket linker was given, or when one of its globs ends in ``/``."""
     _require_linker(source, linked_tickets)
+    check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
     since = window_since(catalog.get_watermark(source.id), source)
     candidates: list[Candidate] = []
     outcomes: list[tuple[int, str]] = []
