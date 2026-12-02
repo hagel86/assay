@@ -89,7 +89,7 @@ def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
     that names no credential reference at all — an answer, not a verified credential."""
     print(f"would process {len(selected)} source(s)")
     for source in selected:
-        refs = source_references(source, f"sources.{source.id}")
+        refs = list(source_references(source, f"sources.{source.id}"))
         answer = "none needed"
         if refs:
             answer = "yes"
