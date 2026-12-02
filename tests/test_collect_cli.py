@@ -26,6 +26,7 @@ from assay.catalog.errors import CatalogError, CatalogSchemaGap, CatalogSchemaTo
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
+from assay.git import GitError
 from assay.sources.base import PullRequest, SourceProvider
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -344,6 +345,46 @@ def test_an_auth_error_fails_one_source_and_the_other_is_processed(
     rc = main(["collect", "--config", str(config)])
 
     assert rc == 2
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") is None
+        assert catalog.get_watermark("b") == Watermark(T0, 1)
+
+
+def test_a_git_error_fails_one_source_and_the_other_is_processed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source whose listing dies with a GitError is that source's error: exit 2, named."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(
+        monkeypatch, {"a": _FailingSource(GitError("git ls-remote failed")), "b": gated_source()}
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "source a" in err
+    assert "git ls-remote failed" in err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("a") is None
+        assert catalog.get_watermark("b") == Watermark(T0, 1)
+
+
+def test_a_value_error_fails_one_source_and_the_other_is_processed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source whose listing dies with a ValueError is that source's error: exit 2, named."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(
+        monkeypatch, {"a": _FailingSource(ValueError("malformed number")), "b": gated_source()}
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "source a" in err
+    assert "malformed number" in err
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.get_watermark("a") is None
         assert catalog.get_watermark("b") == Watermark(T0, 1)
