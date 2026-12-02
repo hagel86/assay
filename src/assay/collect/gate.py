@@ -16,6 +16,7 @@ from datetime import UTC, datetime, time
 from assay.catalog.store import FileCatalog, Stamp
 from assay.collect.paths import glob_match, is_test_path
 from assay.collect.window import window_since
+from assay.config.errors import ConfigError
 from assay.config.schema import SourceConfig
 from assay.sources.base import MergeBase, PatchFile, PullRequest, SourceProvider
 
@@ -36,6 +37,16 @@ class Selection:
     known: tuple[int, ...]  # pulls the catalog already holds, skipped before any fetch
 
 
+def _require_linker(source: SourceConfig, linked_tickets: TicketLinker | None) -> None:
+    """A source with a tracker needs a ticket linker. Without one the gate cannot tell a pull
+    with no ticket from a pull it cannot check, and a wrong ``no_linked_ticket`` decision would
+    hide the pull from every later run."""
+    tracker = source.issue_tracker.type
+    if tracker != "none" and linked_tickets is None:
+        where = f"sources[{source.id}].issue_tracker.type"
+        raise ConfigError([f"{where}: {tracker!r} needs a ticket linker, and none was given"])
+
+
 def metadata_code(
     pull: PullRequest, source: SourceConfig, linked_tickets: TicketLinker | None = None
 ) -> str | None:
@@ -52,9 +63,9 @@ def metadata_code(
         cutoff = datetime.combine(source.cutoff_date, time.min, tzinfo=UTC)
         if pull.merged_at is not None and pull.merged_at < cutoff:
             return "before_cutoff"
-    if source.issue_tracker.type != "none":
-        tickets = linked_tickets(pull) if linked_tickets is not None else ()
-        if not tickets:
+    _require_linker(source, linked_tickets)
+    if linked_tickets is not None and source.issue_tracker.type != "none":
+        if not linked_tickets(pull):
             return "no_linked_ticket"
     return None
 
@@ -81,7 +92,11 @@ def select_candidates(
     stamp: Stamp,
     linked_tickets: TicketLinker | None = None,
 ) -> Selection:
-    """Walk the listing window once, in order, fetching only what the gates leave standing."""
+    """Walk the listing window once, in order, fetching only what the gates leave standing.
+
+    Raises ``ConfigError`` before any fetch or write when the source has a tracker and no
+    ticket linker was given."""
+    _require_linker(source, linked_tickets)
     since = window_since(catalog.get_watermark(source.id), source)
     candidates: list[Candidate] = []
     outcomes: list[tuple[int, str]] = []
