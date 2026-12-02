@@ -399,7 +399,7 @@ def test_no_secret_value_reaches_stdout_or_stderr(
 def test_waiting_for_the_lease_proceeds_when_it_frees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without --no-wait a run polls until the holder leaves, then processes its sources."""
+    """Without --no-wait a run polls each second until the holder leaves, then processes."""
     config = write_config(tmp_path, [source_entry("a", "acme/a")])
     fake_providers(monkeypatch, {"a": gated_source()})
     other = FileCatalog(tmp_path / "catalog")
@@ -408,14 +408,15 @@ def test_waiting_for_the_lease_proceeds_when_it_frees(
 
     def free_the_lease(seconds: float) -> None:
         sleeps.append(seconds)
-        other.release_lease("another-run")
+        if len(sleeps) == 3:
+            other.release_lease("another-run")
 
     monkeypatch.setattr(registry, "_SLEEP", free_the_lease)
 
     rc = main(["collect", "--config", str(config)])
 
     assert rc == 0
-    assert len(sleeps) >= 1
+    assert sleeps == [1.0, 1.0, 1.0]
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.get_watermark("a") == Watermark(T0, 1)
     other.close()
