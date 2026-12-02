@@ -68,8 +68,17 @@ class AuthError(HttpStatusError):
 class RetriesExhausted(TransportError):
     """Every attempt failed."""
 
-    def __init__(self, method: str, host: str, path: str, attempts: int) -> None:
+    def __init__(
+        self,
+        method: str,
+        host: str,
+        path: str,
+        attempts: int,
+        last_status: int | None = None,
+        last_error: str | None = None,
+    ) -> None:
         self.method, self.host, self.path, self.attempts = method, host, path, attempts
+        self.last_status, self.last_error = last_status, last_error
         super().__init__(f"{method} {host}{path} failed after {attempts} attempt(s)")
 
 

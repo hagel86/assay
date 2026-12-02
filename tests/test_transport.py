@@ -176,7 +176,7 @@ def test_one_attempt_means_no_retry_and_no_sleep() -> None:
 # --- statuses that are not retried ---
 
 
-@pytest.mark.parametrize("code", [200, 204, 304])
+@pytest.mark.parametrize("code", [200, 204, 304, 399])
 def test_a_status_below_400_is_returned_as_it_is(code: int) -> None:
     backend = ScriptedBackend(status(code), ok())
 
@@ -199,7 +199,7 @@ def test_a_401_raises_auth_error_after_one_call() -> None:
     assert clock.sleeps == []
 
 
-@pytest.mark.parametrize("code", [403, 404, 422])
+@pytest.mark.parametrize("code", [400, 403, 404, 422])
 def test_other_client_errors_raise_without_a_retry(code: int) -> None:
     clock = FakeClock()
     backend = ScriptedBackend(status(code), ok())
@@ -366,6 +366,18 @@ def test_a_different_token_name_has_its_own_budget() -> None:
     assert clock.sleeps == []
 
 
+def test_the_same_token_name_on_another_host_has_its_own_budget() -> None:
+    clock = FakeClock()
+    limiters = RateLimiters()
+    first = make_client(ScriptedBackend(ok(**quota(1, NOW + 90))), clock, limiters=limiters)
+    other = make_client(ScriptedBackend(ok()), clock, limiters=limiters)
+
+    first.request("GET", URL)
+    other.request("GET", "https://other.example.test/repos/o/r/pulls")
+
+    assert clock.sleeps == []
+
+
 def test_separate_limiter_registries_share_nothing() -> None:
     clock = FakeClock()
     first = make_client(ScriptedBackend(ok(**quota(1, NOW + 90))), clock)
@@ -406,6 +418,65 @@ def test_a_429_without_quota_headers_is_still_retried() -> None:
 
     assert client.request("GET", URL).status == 200
     assert len(backend.calls) == 2
+
+
+def test_a_429_that_reports_an_empty_quota_makes_the_retry_wait_for_the_reset() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(status(429, **quota(0, NOW + 60)), ok())
+    client = make_client(backend, clock, rng=sequence(0.5))
+
+    assert client.request("GET", URL).status == 200
+
+    # The jittered backoff first (0.5 * 1 s), then the rest of the 60 s until the reset.
+    assert clock.sleeps == [0.5, 59.5]
+
+
+def test_a_wait_exactly_as_long_as_max_wait_is_allowed() -> None:
+    clock = FakeClock()
+    backend = ScriptedBackend(ok(**quota(0, NOW + 30 * 60)), ok())
+    client = make_client(backend, clock, max_wait=timedelta(minutes=30))
+
+    client.request("GET", URL)
+    client.request("GET", URL)
+
+    assert clock.sleeps == [1800.0]
+
+
+def test_credentials_in_a_url_are_dropped_from_error_messages() -> None:
+    backend = ScriptedBackend(status(404))
+    client = make_client(backend, FakeClock())
+
+    with pytest.raises(HttpStatusError) as info:
+        client.request("GET", f"https://octocat:pw-8841@{HOST}/repos/o/r/pulls")
+
+    for text in (str(info.value), repr(info.value), repr(info.value.args), info.value.host):
+        assert "octocat" not in text
+        assert "pw-8841" not in text
+    assert info.value.host == HOST
+
+
+def test_retries_exhausted_reports_the_last_status() -> None:
+    client = make_client(ScriptedBackend(status(502), status(503)), FakeClock(), max_attempts=2)
+
+    with pytest.raises(RetriesExhausted) as info:
+        client.request("GET", URL)
+
+    assert info.value.last_status == 503
+    assert info.value.last_error is None
+    assert "503" in str(info.value)
+
+
+def test_retries_exhausted_reports_a_network_failure_without_its_message() -> None:
+    failure = BackendError(f"connect to {URL}?access_token=q-secret-77 timed out")
+    client = make_client(ScriptedBackend(status(503), failure), FakeClock(), max_attempts=2)
+
+    with pytest.raises(RetriesExhausted) as info:
+        client.request("GET", URL)
+
+    assert info.value.last_status is None
+    assert info.value.last_error == "BackendError"
+    assert "BackendError" in str(info.value)
+    assert "q-secret-77" not in str(info.value) + repr(info.value)
 
 
 # --- pagination ---
@@ -461,3 +532,68 @@ def test_a_next_link_on_another_host_is_refused_and_never_requested() -> None:
         next(pages)
 
     assert [call[1] for call in backend.calls] == [page_url(1)]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://api.example.test/x?page=2",
+        "https://api.example.test:8443/x?page=2",
+        "https://evil.example.test/x?page=2",
+        "https://api.example.test.evil.test/x?page=2",
+        "https://evil.test\\@api.example.test/x?page=2",
+        "https://user:pw@api.example.test/x?page=2",
+        "ftp://api.example.test/x?page=2",
+    ],
+    ids=[
+        "plain-http",
+        "other-port",
+        "other-host",
+        "suffix-host",
+        "backslash-userinfo",
+        "userinfo",
+        "ftp",
+    ],
+)
+def test_a_next_link_that_changes_scheme_host_port_or_carries_userinfo_is_refused(
+    target: str,
+) -> None:
+    backend = ScriptedBackend(Response(200, link((target, "next")), b"1"), ok())
+    pages = make_client(backend, FakeClock()).paginate(page_url(1))
+
+    assert next(pages).body == b"1"
+    with pytest.raises(TransportError):
+        next(pages)
+
+    assert [call[1] for call in backend.calls] == [page_url(1)]
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["https://API.EXAMPLE.TEST/x?page=2", "https://api.example.test:443/x?page=2", "/x?page=2"],
+    ids=["host-case", "explicit-default-port", "relative"],
+)
+def test_a_next_link_on_the_same_origin_is_followed(target: str) -> None:
+    backend = ScriptedBackend(Response(200, link((target, "next")), b"1"), Response(200, {}, b"2"))
+    client = make_client(backend, FakeClock())
+
+    assert [page.body for page in client.paginate(page_url(1))] == [b"1", b"2"]
+
+
+@pytest.mark.parametrize(
+    ("header", "followed"),
+    [
+        ('<https://api.example.test/x?page=2>; rel="next-archive"', False),
+        ('<https://api.example.test/x?page=2>; rel="prev next"', True),
+        ("<https://api.example.test/x?page=2>; rel=next", True),
+        ('<https://api.example.test/x?page=2>; title="next"; rel="last"', False),
+    ],
+    ids=["next-archive", "token-list", "unquoted", "next-only-in-title"],
+)
+def test_the_link_parser_matches_rel_tokens_exactly(header: str, followed: bool) -> None:
+    backend = ScriptedBackend(Response(200, {"Link": header}, b"1"), Response(200, {}, b"2"))
+    client = make_client(backend, FakeClock())
+
+    pages = [page.body for page in client.paginate(page_url(1))]
+
+    assert pages == ([b"1", b"2"] if followed else [b"1"])
