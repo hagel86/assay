@@ -1343,6 +1343,62 @@ def test_edits_keep_the_line_endings_of_a_crlf_file(tmp_path: Path) -> None:
     assert load_config(path, running_version=RUNNING) == removed.config
 
 
+def test_edits_keep_crlf_when_a_crlf_file_has_no_final_newline(tmp_path: Path) -> None:
+    crlf = SPEC_EXAMPLE.replace("\n", "\r\n").removesuffix("\r\n")
+    path = tmp_path / "collector.yaml"
+    path.write_bytes(crlf.encode("utf-8"))
+    assert b"\n" not in crlf.encode("utf-8").replace(b"\r\n", b"")  # the file as described
+
+    added = add_source(
+        load_config(path, running_version=RUNNING),
+        entry(id="ledger", repo="acme/ledger"),
+        path=path,
+    )
+
+    after_add = path.read_bytes()
+    assert b"\n" not in after_add.replace(b"\r\n", b"")  # no line ending became a bare LF
+    assert [source.id for source in added.sources] == ["payments-core", "docs-site", "ledger"]
+    assert load_config(path, running_version=RUNNING) == added
+    removed = remove_source(added, "ledger", path=path)  # the last entry
+
+    after_remove = path.read_bytes()
+    assert b"\n" not in after_remove.replace(b"\r\n", b"")
+    assert load_config(path, running_version=RUNNING) == removed.config
+
+
+def test_removing_the_last_entry_keeps_crlf_without_a_final_newline(tmp_path: Path) -> None:
+    crlf = SPEC_EXAMPLE.replace("\n", "\r\n").removesuffix("\r\n")
+    path = tmp_path / "collector.yaml"
+    path.write_bytes(crlf.encode("utf-8"))
+    config = load_config(path, running_version=RUNNING)
+
+    removed = remove_source(config, "docs-site", path=path)
+
+    after = path.read_bytes()
+    assert b"docs-site" not in after
+    assert b"\n" not in after.replace(b"\r\n", b"")  # no line ending became a bare LF
+    assert load_config(path, running_version=RUNNING) == removed.config
+
+
+def test_edits_keep_lf_when_a_file_without_a_final_newline_has_lf_endings(
+    tmp_path: Path,
+) -> None:
+    lf = SPEC_EXAMPLE.removesuffix("\n")
+    path = tmp_path / "collector.yaml"
+    path.write_bytes(lf.encode("utf-8"))
+    assert b"\r" not in lf.encode("utf-8")  # the file as described
+
+    added = add_source(
+        load_config(path, running_version=RUNNING),
+        entry(id="ledger", repo="acme/ledger"),
+        path=path,
+    )
+
+    after = path.read_bytes()
+    assert b"\r" not in after  # the edit did not turn the file CRLF
+    assert load_config(path, running_version=RUNNING) == added
+
+
 def test_add_and_remove_work_when_sources_is_not_the_last_key(tmp_path: Path) -> None:
     text = SPEC_EXAMPLE + "\n# tuning\nmax_pulls_per_run: 50\n"
     path = write(tmp_path, text)
