@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
-from assay._validation import require_sha256
+from assay._validation import require_sha256, require_str
 from assay.catalog import migrations
 from assay.catalog.blobs import BlobStore
 from assay.catalog.records import AdmissionStatus, TaskRecord, Watermark
@@ -210,6 +210,8 @@ class FileCatalog:
         config_hash: str,
         rejection_code: str | None = None,
     ) -> TaskRecord:
+        require_str(collector_version, "collector_version")
+        require_str(config_hash, "config_hash")
         with self._transaction() as conn:
             current = self._load(conn, task_id)
             if current is None:
@@ -255,6 +257,8 @@ class FileCatalog:
     def set_watermark(
         self, source_id: str, watermark: Watermark, *, collector_version: str, config_hash: str
     ) -> None:
+        require_str(collector_version, "collector_version")
+        require_str(config_hash, "config_hash")
         require_sha256(config_hash, "config_hash")
         with self._transaction() as conn:
             conn.execute(
