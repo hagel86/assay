@@ -511,3 +511,16 @@ def test_without_no_wait_the_transport_sleeps_and_succeeds(
 
     assert rc == 0
     assert sleeps == [7.0]
+
+
+def test_an_unknown_source_id_is_a_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--source nope` names the id and exits 1 before the catalog exists."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+
+    rc = main(["collect", "--config", str(config), "--source", "nope"])
+
+    assert rc == 1
+    assert "nope" in capsys.readouterr().err
+    assert not (tmp_path / "catalog").exists()
