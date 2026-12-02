@@ -31,10 +31,18 @@ from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
 from assay.collect.pipeline import CollectResult
+from assay.config.schema import (
+    EnvironmentConfig,
+    IssueTrackerConfig,
+    RateLimitConfig,
+    RetryConfig,
+    SourceConfig,
+)
 from assay.git import GitError
 from assay.sources.base import Commit, PullRequest, SourceProvider
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
+from assay.trackers.base import Candidate
 from assay.transport import Response
 from assay.transport.http import AuthError, RateLimitAbandoned
 
@@ -1242,6 +1250,9 @@ def run_a_tracked_pull(
     backend: ScriptedBackend,
     body: str = "closes #12",
     message: str = "pull 1",
+    *,
+    author_at: datetime | None = None,
+    committer_at: datetime | None = None,
 ) -> int:
     """One good pull through a full run with its provider faked and its runner scripted."""
     history = History(git_repo)
@@ -1254,8 +1265,8 @@ def run_a_tracked_pull(
             Commit(
                 landed.pull.head_sha,
                 (landed.pull.base_sha,),
-                landed.pull.created_at,
-                landed.pull.created_at,
+                author_at or landed.pull.created_at,
+                committer_at or landed.pull.created_at,
                 message,
             )
         ],
@@ -1442,3 +1453,89 @@ def test_the_sources_pull_links_link_when_the_tracker_names_no_patterns(
         record = catalog.get_record("github:acme/payments-core:1")
         assert record is not None
         assert record.tracker.statement_source == "ticket"
+
+
+# --- pins: the mutants the gauntlet's first pass let through ----------------------
+
+
+def test_the_trackers_own_link_patterns_win_over_the_sources_pull_links() -> None:
+    """Pin (registry `_github_issues`): both configured, the tracker's own patterns
+    decide and the source's `pull_links` are not consulted — precedence swapped, the
+    source's would win; concatenated, the two would disagree and make the pull
+    ambiguous."""
+    source = SourceConfig(
+        id="a",
+        provider="github",
+        repo="acme/payments-core",
+        visibility="public",
+        tenant="platform",
+        default_branch="main",
+        issue_tracker=IssueTrackerConfig(
+            type="github_issues",
+            link_patterns=(r"\b(PAY-\d+)\b",),
+        ),
+        environment=EnvironmentConfig(test_cmd=("pytest",)),
+        pull_links=(r"#(\d+)",),
+    )
+    request = registry.ProviderRequest(
+        source=source,
+        token=None,
+        token_name=None,
+        retry=RetryConfig(),
+        rate_limit=RateLimitConfig(),
+        backend=ScriptedBackend(),
+        sleep=lambda seconds: None,
+    )
+
+    built = registry.tracker_for(source.issue_tracker, request)
+
+    assert built is not None
+    assert built.link_keys(
+        Candidate(repo="acme/payments-core", pull_number=1, title="", body="PAY-7 and #12")
+    ) == ("PAY-7",)
+
+
+def test_the_hint_cutoff_is_the_first_commit_s_author_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """Pin (pipeline `gate_linker`): the hints cut at the earliest *author* time. A
+    rebased pull's committer time is later; a comment written between the two is
+    post-commit text and must stay out of the hints."""
+    comment_at = T0 + timedelta(minutes=15)
+    comment = {
+        "id": 7,
+        "user": {"login": "worker"},
+        "created_at": comment_at.isoformat(),
+        "updated_at": comment_at.isoformat(),
+        "body": "the hint text",
+    }
+    issue = {
+        "number": 12,
+        "title": "Ticket title",
+        "body": "Ticket body",
+        "state": "open",
+        "created_at": "2026-11-01T10:00:00Z",
+    }
+    backend = ScriptedBackend(
+        Response(200, {}, json.dumps(issue).encode("utf-8")),
+        Response(200, {}, json.dumps([comment]).encode("utf-8")),
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    entry = tracked_source(auth={"use_source_auth": True})
+
+    rc = run_a_tracked_pull(
+        tmp_path,
+        monkeypatch,
+        git_repo,
+        entry,
+        backend,
+        author_at=T0,
+        committer_at=T0 + timedelta(minutes=30),
+    )
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert record.tracker.statement_source == "ticket"
+        assert record.hints_ref is None  # the comment postdates the first commit's author time
