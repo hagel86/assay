@@ -1308,3 +1308,53 @@ def test_known_task_ids_count_a_record_the_later_source_took_over_for_that_sourc
 
         assert catalog.known_task_ids("payments-core") == ()
         assert catalog.known_task_ids("payments-core-mirror") == (task_id,)
+
+
+# --- a task id is a record or a decision, never both --------------------------------------
+
+
+def test_upsert_refuses_an_id_that_already_has_a_decision_and_stores_nothing(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decision = decide(catalog, PULL_7)
+        record = make_record(PULL_7, "payments-core")
+
+        with pytest.raises(CatalogError, match="decision") as info:
+            catalog.upsert_record(record)
+
+        assert not isinstance(info.value, InvalidTransition)
+        assert PULL_7 in str(info.value)
+        assert catalog.get_record(PULL_7) is None
+        assert catalog.get_decision(PULL_7) == decision
+
+
+def test_a_refused_upsert_leaves_other_ids_writable(tmp_path: Path) -> None:
+    other = make_record(PULL_8, "payments-core")
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decide(catalog, PULL_7)
+        with pytest.raises(CatalogError):
+            catalog.upsert_record(make_record(PULL_7, "payments-core"))
+
+        assert catalog.upsert_record(other) == other
+        assert catalog.get_record(PULL_8) == other
+
+
+def test_upsert_refuses_a_decision_made_by_another_source(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        decide(catalog, PULL_7, source_id="payments-core-mirror")
+
+        with pytest.raises(CatalogError, match="decision"):
+            catalog.upsert_record(make_record(PULL_7, "payments-core"))
+
+        assert catalog.get_record(PULL_7) is None
+
+
+def test_an_existing_record_is_still_upserted_when_the_id_has_no_decision(tmp_path: Path) -> None:
+    first = make_record(PULL_7, "payments-core")
+    with FileCatalog(tmp_path, clock=FakeClock(DECIDED)) as catalog:
+        catalog.upsert_record(first)
+        decide(catalog, PULL_8)
+
+        assert catalog.upsert_record(first) == first
+        assert catalog.upsert_record(replace(first, flake_runs=9)).flake_runs == 9
