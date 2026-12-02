@@ -1201,6 +1201,7 @@ def test_the_canary_id_is_stable_across_reopens(tmp_path: Path) -> None:
         "DELETE FROM catalog_meta",
         "UPDATE catalog_meta SET canary_id = ''",
         "UPDATE catalog_meta SET canary_id = 'not-a-guid'",
+        "UPDATE catalog_meta SET canary_id = upper(canary_id)",
         "UPDATE catalog_meta SET canary_id = '123e4567-e89b-12d3-a456-426614174000'",
     ],
 )

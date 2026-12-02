@@ -770,6 +770,36 @@ def test_an_interrupt_while_git_runs_kills_git_and_is_not_swallowed(
             os.kill(pid, signal.SIGKILL)
 
 
+def test_an_interrupt_while_git_runs_also_kills_the_children_git_started(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    fake_git: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid_file = tmp_path / "child.pid"
+    fake_git(f'sleep 30 &\necho $! > "{pid_file}"\nwait')
+    real = subprocess.Popen
+
+    class Interrupted(real):  # type: ignore[misc, valid-type]
+        def communicate(self, input: Any = None, timeout: Any = None) -> Any:
+            deadline = time.monotonic() + 5
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    child = 0
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            git.clone(str(git_repo.path), tmp_path / "clone")
+        child = int(pid_file.read_text())
+
+        assert process_is_gone(child, wait=2.0), f"git's child {child} outlived the interrupt"
+    finally:
+        if child and not process_is_gone(child, wait=0):
+            os.kill(child, signal.SIGKILL)
+
+
 def test_the_wait_after_a_timeout_kill_is_bounded_when_a_process_escaped_the_group(
     git_repo: GitRepo,
     tmp_path: Path,
