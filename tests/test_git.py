@@ -253,14 +253,16 @@ def test_export_tree_keeps_a_file_that_gitattributes_would_leave_out_of_an_archi
 def test_export_tree_is_the_committed_tree_not_the_working_tree(
     git_repo: GitRepo, tmp_path: Path
 ) -> None:
-    git_repo.commit({"a.py": "one\n"})
+    git_repo.commit({"a.py": "one\n", "staged.txt": "committed\n"})
     git.apply(git_repo.path, GOOD_PATCH)
     (git_repo.path / "scratch.txt").write_text("untracked\n")
+    (git_repo.path / "staged.txt").write_text("staged\n")
+    git_repo.git("add", "staged.txt")
     dest = tmp_path / "snapshot"
 
     git.export_tree(git_repo.path, dest)
 
-    assert files_under(dest) == {"a.py": "one\n"}
+    assert files_under(dest) == {"a.py": "one\n", "staged.txt": "committed\n"}
 
 
 def test_export_tree_creates_missing_parents_and_leaves_the_repository_alone(
@@ -320,6 +322,18 @@ def test_clone_of_a_repository_that_does_not_exist_is_a_git_error(tmp_path: Path
     assert error.returncode != 0
     assert error.stderr
     assert "clone" in str(error)
+
+
+def test_clone_treats_a_url_that_starts_with_a_dash_as_a_repository(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_repo.commit({"a.py": "one\n"})
+    (tmp_path / "repo").rename(tmp_path / "-source")
+    monkeypatch.chdir(tmp_path)
+
+    git.clone("-source", tmp_path / "clone")
+
+    assert files_under(tmp_path / "clone") == {"a.py": "one\n"}
 
 
 @pytest.mark.parametrize(
