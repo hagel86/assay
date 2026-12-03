@@ -28,7 +28,7 @@ from test_collect_pipeline import History, good
 import assay.collect.registry as registry
 from assay.catalog.store import FileCatalog
 from assay.cli import main
-from assay.collect.journal import RunJournal, funnel, read_events
+from assay.collect.journal import RunJournal, funnel, page_cursor, read_events
 from assay.config.loader import config_hash, load_config
 from assay.git import GitError
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -52,6 +52,12 @@ def events_of(path: Path) -> list[dict[str, Any]]:
 
 def kinds(events: list[dict[str, Any]]) -> list[str]:
     return [str(event.get("kind")) for event in events]
+
+
+def _first_line_start(path: Path) -> datetime:
+    """The started_at the journal's first line carries (the default-run ordering)."""
+    first = json.loads(path.read_bytes().split(b"\n")[0])
+    return datetime.fromisoformat(str(first["ts"]))
 
 
 def report_of(capsys: Any) -> dict[str, Any]:
@@ -220,6 +226,9 @@ def test_a_crash_leaves_a_readable_prefix_without_a_run_end(
     config = write_config(tmp_path, [source_entry("a", "acme/a")])
     fake_providers(monkeypatch, {"a": _FailingSource(KeyboardInterrupt())})
 
+    monkeypatch.setattr(RunJournal, "close", lambda self: None)  # no clean-up flush: the
+    # prefix must already be on disk, which is what per-line flushing buys (E4)
+
     rc = main(["collect", "--config", str(config)])
 
     assert rc == 3
@@ -238,7 +247,13 @@ def test_a_resolved_credential_value_never_reaches_the_journal(
     monkeypatch.setenv("ASSAY_JOURNAL_TOKEN", secret)
     config = write_config(
         tmp_path,
-        [source_entry("a", "acme/a", auth={"method": "token", "token_env": "ASSAY_JOURNAL_TOKEN"})],
+        [
+            source_entry(
+                "a",
+                f"acme/x-{secret}",  # the task ids name the repo: a journaled string would
+                auth={"method": "token", "token_env": "ASSAY_JOURNAL_TOKEN"},  # carry it
+            )
+        ],
     )
     fake_providers(monkeypatch, {"a": gated_source()})
 
@@ -279,6 +294,7 @@ def test_a_journal_write_failure_warns_and_the_run_continues(
 
     err = capsys.readouterr().err
     assert "journal" in err
+    assert err.count("cannot be written") == 1  # warned once, not once per failed line
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.get_record("github:acme/payments-core:1") is not None
 
@@ -811,3 +827,173 @@ def test_resume_refuses_a_live_lease(
     err = capsys.readouterr().err
     assert rc == 1
     assert "held by another run" in err
+
+
+# --- pins: the details the mutants went after -----------------------------------------------------
+
+
+def test_status_without_run_reports_the_newest_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """The default is the latest run by its recorded start, not the first file found."""
+    history = History(git_repo)
+    history.land(1)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
+    assert main(["collect", "--config", str(config)]) == 0
+    assert main(["collect", "--config", str(config)]) == 0
+    capsys.readouterr()
+    journals = sorted((tmp_path / "catalog" / "state").glob("*.jsonl"))
+    assert len(journals) == 2
+    newest = max(journals, key=lambda path: _first_line_start(path))
+
+    rc = main(["collect", "status", "--config", str(config), "--json"])
+
+    report = report_of(capsys)
+    assert rc == 0
+    assert report["run_id"] == newest.stem  # the later run, whichever file name it drew
+
+
+def test_status_reads_an_expired_lease_as_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """A lease row whose TTL ran out is not a live lease: interrupted, not running."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": _FailingSource(KeyboardInterrupt())})
+    assert main(["collect", "--config", str(config)]) == 3
+    capsys.readouterr()
+    db = sqlite3.connect(tmp_path / "catalog" / "catalog.sqlite")
+    try:
+        db.execute("UPDATE lease SET expires_at = '2020-01-01T00:00:00+00:00'")
+        db.commit()
+    finally:
+        db.close()
+
+    rc = main(["collect", "status", "--config", str(config), "--json"])
+
+    report = report_of(capsys)
+    assert rc == 0
+    assert report["state"] == "interrupted"
+
+
+def test_resume_refuses_a_journal_without_a_run_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """A journal whose first line is not its run's start is not a resume point."""
+    history = three_pull_history(git_repo)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: CrashAt([*good(2), *good(3)], crash_at=1))
+    assert main(["collect", "--config", str(config)]) == 3
+    path = journal_of(tmp_path)
+    events = events_of(path)
+    path.write_text(
+        "".join(json.dumps(event) + "\n" for event in events[1:]), encoding="utf-8"
+    )  # the run_start line is gone
+
+    rc = main(["collect", "resume", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "no run start" in err
+
+
+def test_the_page_cursor_is_the_last_finished_page_s() -> None:
+    """Several page lines in: the cursor a resume lists from is the last one's."""
+    events = [
+        {
+            "kind": "page",
+            "source": "a",
+            "page": 0,
+            "pulls": 100,
+            "cursor": ["2026-12-01T09:00:00+00:00", 100],
+        },
+        {
+            "kind": "page",
+            "source": "a",
+            "page": 1,
+            "pulls": 3,
+            "cursor": ["2026-12-01T10:00:00+00:00", 103],
+        },
+        {
+            "kind": "page",
+            "source": "b",
+            "page": 0,
+            "pulls": 1,
+            "cursor": ["2026-12-01T08:00:00+00:00", 7],
+        },
+    ]
+
+    assert page_cursor(events, "a") == datetime.fromisoformat("2026-12-01T10:00:00+00:00")
+    assert page_cursor(events, "b") == datetime.fromisoformat("2026-12-01T08:00:00+00:00")
+    assert page_cursor(events, "c") is None
+
+
+def test_status_of_a_finished_run_does_not_recreate_the_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """A closed run is read from its journal alone: the catalog stays untouched."""
+    history = History(git_repo)
+    history.land(1)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
+    assert main(["collect", "--config", str(config)]) == 0
+    # the catalog database goes away; the journal under state/ is what status reads
+    (tmp_path / "catalog" / "catalog.sqlite").unlink()
+    capsys.readouterr()
+
+    rc = main(["collect", "status", "--config", str(config), "--json"])
+
+    report = report_of(capsys)
+    assert rc == 0
+    assert report["state"] == "finished"
+    assert not (tmp_path / "catalog" / "catalog.sqlite").exists()
+
+
+def test_a_bound_run_journals_stopped_max_pulls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """A source stopped by `max_pulls_per_run` journals that reason, done it is not."""
+    history = History(git_repo)
+    history.land(1)
+    history.land(2)
+    entry = source_entry("a", "acme/payments-core")
+    config = write_config(tmp_path, [entry], max_pulls_per_run=1)
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    finished = [
+        event for event in events_of(journal_of(tmp_path)) if event["kind"] == "source_finished"
+    ]
+    assert finished == [
+        {**finished[0], "kind": "source_finished", "source": "a", "stopped": "max_pulls"}
+    ]
+
+
+def test_a_failed_build_is_journaled_as_a_build_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """A source whose image build fails is journaled aborted with the build class."""
+    from test_collect_cli import CLEAN_RECIPE, dockerfile_entry
+
+    from assay.testing.fake_docker import FakeDocker
+
+    config = write_config(tmp_path, [dockerfile_entry("a", "acme/a", tmp_path, CLEAN_RECIPE)])
+    fake_providers(monkeypatch, {"a": gated_source()})
+    monkeypatch.setattr(
+        registry, "_BUILD_PROCESS", lambda: FakeDocker(build_results=[(1, "", "no")])
+    )
+    capsys.readouterr()
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 2
+    aborted = [
+        event for event in events_of(journal_of(tmp_path)) if event["kind"] == "source_aborted"
+    ]
+    assert aborted == [{**aborted[0], "kind": "source_aborted", "source": "a", "class": "build"}]
