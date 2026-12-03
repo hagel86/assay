@@ -963,6 +963,94 @@ def test_a_refused_verdict_exits_2_and_writes_nothing(
             assert len(again.review_verdicts(pending_id(1))) == 1
 
 
+# --- the CLI refuses bad input instead of tracebacking (E8-fix) -----------------------------------
+
+
+def _exit_code(args: list[str]) -> int:
+    """`main`'s exit code. An escaping exception is not a CLI exit code, so it fails
+    here, as the assertion it is: a refused input must be a one-line message."""
+    try:
+        return main(args)
+    except Exception as error:  # noqa: BLE001 - the message names what escaped
+        pytest.fail(f"the CLI raised {type(error).__name__}: {error}")
+
+
+@pytest.mark.parametrize(
+    ("verb", "task_id", "extra"),
+    [
+        pytest.param("reject", pending_id(1), ["--reason", ""], id="empty-reason"),
+        pytest.param("request-changes", pending_id(1), ["--note", ""], id="empty-note"),
+        pytest.param("approve", pending_id(1), ["--reviewer", ""], id="empty-reviewer"),
+        pytest.param(
+            "reject", pending_id(1), ["--reviewer", "   ", "--reason", REASON], id="blank-reviewer"
+        ),
+        pytest.param("approve", "", ["--brief", BRIEF], id="empty-task-id"),
+        pytest.param(
+            "request-changes", "../../etc/passwd", ["--note", NOTE], id="path-like-task-id"
+        ),
+    ],
+)
+def test_a_bad_verdict_input_exits_2_and_writes_nothing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    verb: str,
+    task_id: str,
+    extra: list[str],
+) -> None:
+    """A verdict the review layer cannot record - blank reviewer, blank reason or
+    note, or an id that is no task id - exits 2 with one line and writes nothing:
+    no status move, no audit row."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_pending(catalog, 1)
+
+    rc = _exit_code(["review", verb, task_id, "--config", str(config), *extra])
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.startswith("assay:") and err.count("\n") == 1
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        item = catalog.get_record(pending_id(1))
+        assert item is not None and item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert catalog.review_verdicts(pending_id(1)) == ()
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_an_undecodable_brief_file_is_a_refusal_naming_the_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `--brief-file` that is not UTF-8 is refused with one line naming the file,
+    not a UnicodeDecodeError traceback."""
+    config = write_config(tmp_path)
+    bad = tmp_path / "brief.bin"
+    bad.write_bytes(b"\xff\xfe not utf-8 \x80")
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_pending(catalog, 1)
+
+    rc = _exit_code(
+        [
+            "review",
+            "approve",
+            pending_id(1),
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--brief-file",
+            str(bad),
+        ]
+    )
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.startswith("assay:") and err.count("\n") == 1
+    assert str(bad) in err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        item = catalog.get_record(pending_id(1))
+        assert item is not None and item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert catalog.review_verdicts(pending_id(1)) == ()
+
+
 # --- end to end: a flake-pruned collect run through the queue -------------------------------------
 
 
