@@ -21,11 +21,12 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from assay.catalog.records import ReviewVerdict, TaskRecord
+from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord
 from assay.catalog.store import FileCatalog
 from assay.config.schema import CollectorConfig
 from assay.review.errors import ReviewError
@@ -138,7 +139,13 @@ def reject(
         task_id,
         reviewer=reviewer,
         verdict="reject",
+        reasons=(reason,),
         decided_at=decided_at or _now(),
+        apply=lambda record: replace(
+            record,
+            admission_status=AdmissionStatus.REJECTED,
+            rejection_code=REVIEW_REJECTED,
+        ),
     )
 
 
@@ -155,6 +162,7 @@ def request_changes(
         task_id,
         reviewer=reviewer,
         verdict="request_changes",
+        reasons=(note,),
         decided_at=decided_at or _now(),
     )
 

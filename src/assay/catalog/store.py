@@ -40,7 +40,7 @@ from assay.catalog.records import (
     TaskRecord,
     Watermark,
 )
-from assay.review.errors import NotPendingReview
+from assay.review.errors import NotPendingReview, ReviewError
 from assay.serde import from_json_dict, to_json_dict
 
 
@@ -352,6 +352,15 @@ class FileCatalog:
         require_aware(decided_at, "decided_at")
         for reason in reasons:
             require_str(reason, "reasons")
+        row = ReviewVerdict(
+            task_id, reviewer, verdict, tuple(reasons), tuple(pruned_tests), decided_at
+        )
+        if verdict in ("reject", "request_changes") and (
+            len(reasons) != 1 or reasons[0].strip() == ""
+        ):
+            raise ReviewError(
+                f"cannot record a {verdict} for {task_id}: say why, in one non-blank reason"
+            )
         with self._transaction() as conn:
             if (
                 conn.execute("SELECT 1 FROM decisions WHERE task_id = ?", (task_id,)).fetchone()
@@ -368,22 +377,48 @@ class FileCatalog:
                     f"cannot record a verdict for {task_id}: it is"
                     f" {current.admission_status.value}, not pending_review"
                 )
-            if apply is None:
-                return current
-            moved = apply(current)
-            if moved == current:
-                return moved
-            if moved.admission_status is not current.admission_status:
-                self._check_transition(task_id, current.admission_status, moved.admission_status)
-            self._store(
-                conn,
-                replace(moved, collected_at=current.collected_at, updated_at=self.clock()),
+            moved = apply(current) if apply is not None else current
+            if moved != current:
+                if moved.admission_status is not current.admission_status:
+                    self._check_transition(
+                        task_id, current.admission_status, moved.admission_status
+                    )
+                moved = replace(moved, collected_at=current.collected_at, updated_at=self.clock())
+                self._store(conn, moved)
+            conn.execute(
+                "INSERT INTO review_verdicts"
+                " (task_id, reviewer, verdict, reasons_json, pruned_json, decided_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    reviewer,
+                    verdict,
+                    json.dumps(list(row.reasons)),
+                    json.dumps(list(row.pruned_tests)),
+                    row.decided_at.isoformat(),
+                ),
             )
             return moved
 
     def review_verdicts(self, task_id: str) -> tuple[ReviewVerdict, ...]:
         """The verdicts recorded for ``task_id``, oldest first (E8)."""
-        return ()  # stub: answers harmlessly wrong until E8's audit lands
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT reviewer, verdict, reasons_json, pruned_json, decided_at"
+                " FROM review_verdicts WHERE task_id = ? ORDER BY id",
+                (task_id,),
+            ).fetchall()
+        return tuple(
+            ReviewVerdict(
+                task_id,
+                row[0],
+                row[1],
+                tuple(json.loads(row[2])),
+                tuple(json.loads(row[3])),
+                datetime.fromisoformat(row[4]),
+            )
+            for row in rows
+        )
 
     def get_watermark(self, source_id: str) -> Watermark | None:
         with self._translated():
