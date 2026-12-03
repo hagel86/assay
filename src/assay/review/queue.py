@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from assay._validation import require_task_id
 from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord, VerificationTier
 from assay.catalog.store import FileCatalog
 from assay.config.schema import CollectorConfig
@@ -116,6 +117,35 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _require_task_id(task_id: str) -> None:
+    """Refuse an id that is no catalog task id before anything is read or written.
+
+    The store would raise a ``ValueError`` from ``ReviewVerdict`` in the middle of
+    the verdict transaction; the reviewer gets a :class:`ReviewError` — the CLI's
+    exit 2 — instead.
+    """
+    try:
+        require_task_id(task_id, "task_id")
+    except ValueError as error:
+        raise ReviewError(str(error)) from error
+
+
+def _require_reviewer(reviewer: str) -> None:
+    """Refuse a blank reviewer: the audit row must name who signed the verdict."""
+    if not isinstance(reviewer, str) or reviewer.strip() == "":
+        raise ReviewError("a verdict needs a non-blank reviewer id")
+
+
+def _require_verdict_text(text: str, verdict: str, task_id: str, noun: str) -> str:
+    """Refuse a blank reason or note before the store sees it: the audit row must say
+    why, and the store's ``require_str`` must never be what the reviewer hits."""
+    if not isinstance(text, str) or text.strip() == "":
+        raise ReviewError(
+            f"cannot record a {verdict} for {task_id}: say why, in one non-blank {noun}"
+        )
+    return text
+
+
 def approve(
     catalog: FileCatalog,
     task_id: str,
@@ -134,6 +164,8 @@ def approve(
     severity 0 item needs neither, but whatever is given must be valid. Pruning
     fail-to-pass tests rides on ``prune_f2p`` with ``prune_reason``.
     """
+    _require_task_id(task_id)
+    _require_reviewer(reviewer)
     pruned = tuple(prune_f2p)
     audit_reasons: tuple[str, ...] = ()
     if pruned:
@@ -228,6 +260,9 @@ def reject(
     decided_at: datetime | None = None,
 ) -> TaskRecord:
     """Reject the item as ``review_rejected``, with the reviewer's reason (E8)."""
+    _require_task_id(task_id)
+    _require_reviewer(reviewer)
+    reason = _require_verdict_text(reason, "reject", task_id, "reason")
     return catalog.record_review_verdict(
         task_id,
         reviewer=reviewer,
@@ -251,6 +286,9 @@ def request_changes(
     decided_at: datetime | None = None,
 ) -> TaskRecord:
     """Record the reviewer's note and keep the item pending (E8)."""
+    _require_task_id(task_id)
+    _require_reviewer(reviewer)
+    note = _require_verdict_text(note, "request_changes", task_id, "note")
     return catalog.record_review_verdict(
         task_id,
         reviewer=reviewer,
@@ -315,7 +353,14 @@ def run_approve(
     reason: str | None,
 ) -> int:
     """`assay review approve TASK_ID`: admit the item with the reviewer's labels (E8)."""
-    text = Path(brief_file).read_text(encoding="utf-8") if brief_file is not None else brief
+    text = brief
+    if brief_file is not None:
+        try:
+            text = Path(brief_file).read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            raise ReviewError(
+                f"cannot approve {task_id}: brief file {brief_file} is not UTF-8"
+            ) from error
     with FileCatalog(_catalog_root(config)) as catalog:
         record = approve(
             catalog,
