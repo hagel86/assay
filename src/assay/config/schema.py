@@ -40,6 +40,7 @@ TRACKER_TYPES = ("jira", "github_issues", "gitlab_issues", "linear", "none")
 AUTH_METHODS = ("none", "token", "basic", "app")
 FLAKE_POLICIES = ("instance", "test")
 REVIEW_MODES = ("human", "auto")
+SNAPSHOT_HISTORIES = ("none", "shallow")
 
 SCHEMA_VERSION = 1
 
@@ -104,6 +105,20 @@ class PathFilters:
 
 
 @dataclass(frozen=True)
+class SnapshotConfig:
+    """The git history a task snapshot carries (E6, COLLECTOR 5.2).
+
+    ``history: none`` — the default — exports the tree at ``base_commit`` only, no
+    ``.git`` directory, byte-identical to the collector's output before the option
+    existed. ``history: shallow`` builds the snapshot as a real git repository whose
+    history stops at ``base_commit`` with no remotes, for a harness under test that
+    needs git.
+    """
+
+    history: str = "none"
+
+
+@dataclass(frozen=True)
 class SourceRetention:
     on_remove: RemovePolicy = RemovePolicy.KEEP
 
@@ -118,6 +133,7 @@ class SourceConfig:
     default_branch: str
     issue_tracker: IssueTrackerConfig
     environment: EnvironmentConfig
+    snapshot: SnapshotConfig = SnapshotConfig()
     host: str = ""
     api_base_url: str | None = None  # the https API root; the provider's default when None
     data_classification: str = ""
@@ -565,6 +581,7 @@ _ENVIRONMENT_SPEC = (
     _Field("test_timeout", _duration, timedelta(minutes=15)),
     _Field("test_parallelism", _integer(1), 1),
 )
+_SNAPSHOT_SPEC = (_Field("history", _one_of(SNAPSHOT_HISTORIES), "none"),)
 _TRACKER_SPEC = (
     _Field("type", _one_of(TRACKER_TYPES), required=True),
     _Field("host", _string),
@@ -607,6 +624,7 @@ _SOURCE_SPEC = (
     _Field("pull_links", _regex_list, ()),
     _Field("issue_tracker", _block(IssueTrackerConfig, _TRACKER_SPEC), required=True),
     _Field("environment", _environment, required=True),
+    _Field("snapshot", _block(SnapshotConfig, _SNAPSHOT_SPEC), SnapshotConfig()),
     _Field("cutoff_date", _date),
     _Field("watermark_overlap", _duration, timedelta(days=7)),
     _Field("schedule", _cron),

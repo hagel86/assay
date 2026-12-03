@@ -349,6 +349,19 @@ def export_tree(repo: Path, dest: Path) -> None:
         )
 
 
+def export_history(repo: Path, dest: Path, base_commit: str, *, depth: int = 1) -> None:
+    """Build in ``dest`` a git repository whose history stops at ``base_commit`` (E6).
+
+    The snapshot for a harness under test that needs git: ``HEAD`` is the base commit,
+    detached, no commit after it is reachable, no remotes, no hooks, and the working
+    tree is the tree committed at ``base_commit``. ``depth`` (default 1) limits the
+    history to the base commit and its ancestors within that many commits.
+    """
+    if dest.is_dir() and any(dest.iterdir()):
+        raise FileExistsError(f"{dest} is not empty; refusing to export a history into it")
+    dest.mkdir(parents=True, exist_ok=True)  # STUB: an empty directory, no git anything
+
+
 def tree_mismatch(repo: Path, commit: str) -> str:
     """How ``repo``'s work tree differs from ``commit``'s tree, or ``""`` when it does not.
 

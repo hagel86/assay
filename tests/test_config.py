@@ -881,9 +881,10 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # catalog stops matching if any of these moves, so changing one of them is a deliberate act:
 # update these values in the same commit and say why.
 # Moved for E1: issue_tracker gained allow_pull_statement (default false), which takes part.
-GOLDEN_DOCUMENT_HASH = "sha256:5418905d19fc58290baec1745dbdb390b29e6a6842bb4df14c556a67e60ca196"
-GOLDEN_NON_ASCII_HASH = "sha256:a1ab8a76a94d9ea0b505aeecbc287329b937ba782888db91f3d82d81414d53ac"
-GOLDEN_DOCS_SITE_HASH = "sha256:5ba7a74f8bdc7a8c7a39f50a64063873776244b82d70d5a0d025b1e3c6d10a04"
+# Moved for E6: each source gained snapshot.history (default none), which takes part.
+GOLDEN_DOCUMENT_HASH = "sha256:a3ff37ec7682ede9828c0cd08393648f7407a11d78c709dffe2ec4f72571595d"
+GOLDEN_NON_ASCII_HASH = "sha256:47297935263656c4db0a4bb9acd280378fcd87a115ba3d4ab60c38c6354fc5eb"
+GOLDEN_DOCS_SITE_HASH = "sha256:a20b108104002caf759762bf9a6a13362a573c222981726b6f122c48901afbb0"
 
 
 def test_config_hash_of_the_reference_document_is_a_known_value() -> None:
