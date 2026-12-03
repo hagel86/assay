@@ -87,13 +87,13 @@ def _closing_keys(candidate: Candidate) -> tuple[str, ...]:
         for match in _CLOSING_REFERENCE.finditer(text):
             number = match.group("number")
             if number is not None:
-                key = str(int(number))
+                key = number.lstrip("0") or "0"
             else:
                 where = match.group("where") or ""
                 if not _same_repo(where, candidate.repo):  # another repository's ticket
                     continue
                 cross = match.group("cross") or ""
-                key = str(int(cross)) if cross else ""
+                key = cross.lstrip("0") or "0" if cross else ""
             if key and key not in keys:
                 keys.append(key)
     return tuple(keys)
