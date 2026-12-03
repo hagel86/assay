@@ -244,40 +244,44 @@ GIT_PROBES: dict[str, list[str]] = {
     "inside": ["rev-parse", "--is-inside-work-tree"],
     "head": ["rev-parse", "HEAD"],
     "rev_list": ["rev-list", "--all"],
+    "objects": ["rev-list", "--all", "--objects"],
     "log_all": ["log", "--all", "--format=%H"],
     "remote": ["remote"],
     "refs": ["for-each-ref", "--format=%(objectname)"],
     "reflog": ["reflog"],
     "stash": ["stash", "list"],
-    "status": ["status", "--porcelain"],
+    "status": ["status", "--porcelain", "--untracked-files=all"],
 }
 
 
 class GitInspectRunner(FakeTestRunner):
-    """A fake runner that lists every tree it is handed and inspects the first with git.
+    """A fake runner that lists every tree it is handed and inspects each with git.
 
-    The first tree of a validation is the base, and whether it holds a git repository —
-    and what that repository's history and configuration are — is what the snapshot
-    option decides (E6). Every probe runs read-only while the tree exists; results are
-    kept for the assertions after the run has removed the candidate's directory.
+    Whether a tree holds a git repository — and what that repository's history and
+    configuration are — is what the snapshot option decides (E6), for the base and
+    for the two smoke trees alike. Every probe runs read-only while the tree exists;
+    results are kept for the assertions after the run has removed the candidate's
+    directory. ``probes`` is the first tree's probes (the base, for the tests that
+    only inspect that one); ``tree_probes`` keeps every tree's.
     """
 
     def __init__(self, script: Sequence[tuple[int, str] | Exception]) -> None:
         super().__init__(script)
         self.tree_files: list[list[str]] = []
+        self.tree_probes: list[dict[str, subprocess.CompletedProcess[bytes]]] = []
         self.probes: dict[str, subprocess.CompletedProcess[bytes]] = {}
 
     def run(
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
     ) -> tuple[int, str]:
         self.tree_files.append(sorted(str(p.relative_to(tree)) for p in tree.rglob("*")))
+        probes = {
+            name: subprocess.run(["git", "-C", str(tree), *args], check=False, capture_output=True)
+            for name, args in GIT_PROBES.items()
+        }
+        self.tree_probes.append(probes)
         if not self.probes:
-            self.probes = {
-                name: subprocess.run(
-                    ["git", "-C", str(tree), *args], check=False, capture_output=True
-                )
-                for name, args in GIT_PROBES.items()
-            }
+            self.probes = probes
         return super().run(image_digest, tree, test_cmd, timeout)
 
     def out(self, name: str) -> str:
@@ -568,8 +572,30 @@ def test_a_shallow_snapshot_holds_a_git_repository_whose_history_ends_at_the_bas
     assert ".git/HEAD" in runner.tree_files[0]
     plain = {name for name in runner.tree_files[0] if not name.startswith(".git")}
     assert plain == {"README.md"}
-    for files in runner.tree_files[1:]:  # B and C stay plain trees, no .git
-        assert not any(name.startswith(".git") for name in files)
+    base_objects = set(runner.out("objects").split("\n"))
+
+    def probed(tree: dict[str, subprocess.CompletedProcess[bytes]], name: str) -> str:
+        return tree[name].stdout.decode("utf-8", "replace").strip()
+
+    for files, probes, patched in (
+        # B, first of its three visits: the tests patch alone. C: the tests patch is
+        # already applied to the clone, so C is the pull's head tree, as ever.
+        (runner.tree_files[1], runner.tree_probes[1], {"tests/test_n1.py"}),
+        (runner.tree_files[4], runner.tree_probes[4], {"tests/test_n1.py", "src/mod1.py"}),
+    ):
+        # B and C are snapshots too: the same shallow .git as A — history ending at
+        # the base, nothing beyond it — with the patch living on the working tree.
+        assert ".git/HEAD" in files
+        assert probed(probes, "head") == base
+        assert probed(probes, "rev_list") == base
+        assert probed(probes, "remote") == ""
+        assert set(probed(probes, "objects").split("\n")) == base_objects
+        assert set(probed(probes, "status").split("\n")) == {f"?? {name}" for name in patched}
+        assert {name for name in files if not name.startswith(".git")} == {
+            "README.md",
+            *(name.rsplit("/", 1)[0] for name in patched),  # the dirs the patch creates
+            *patched,
+        }
 
 
 def test_a_run_leaves_only_its_cache_in_the_work_directory(
@@ -1565,6 +1591,86 @@ def test_a_merge_commit_git_cannot_compare_rejects_the_pull_as_git_error(
     )
     assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
     assert runner.calls == []
+
+
+def test_a_shallow_export_git_cannot_do_rejects_the_pull_as_git_error(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The shallow snapshot's git fails on the pull, not the machine: decided like the
+    # checkout's failure beside it, never crashing the run.
+    history.land(1)
+
+    def refuses(*args: object, **kwargs: object) -> object:
+        raise GitError("git fetch failed", 128, "fatal: bad object")
+
+    monkeypatch.setattr("assay.git.export_history", refuses)
+    runner = FakeTestRunner([])
+
+    try:
+        result = run_once(
+            history,
+            catalog,
+            runner,
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+    except GitError:
+        raise AssertionError(
+            "an export_history GitError aborted the run instead of deciding the pull"
+        ) from None
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+    assert catalog.get_record("github:acme/payments-core:1") is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.known == (1,)  # the decision stands; the pull is not decided twice
+    assert again.decisions == ()
+
+
+def test_a_shallow_export_timeout_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A timeout is git's transient failure (returncode 124), not the pull's: the run
+    # aborts like a clone failure, writes nothing for the pull, and the pull is retried.
+    history.land(1)
+
+    def timed_out(*args: object, **kwargs: object) -> object:
+        raise GitError("git fetch timed out after 600s", 124, "")
+
+    monkeypatch.setattr("assay.git.export_history", timed_out)
+
+    with pytest.raises(GitError):
+        run_once(
+            history,
+            catalog,
+            FakeTestRunner([]),
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
 
 
 def test_a_checkout_timeout_aborts_the_run_and_the_pull_is_retried(

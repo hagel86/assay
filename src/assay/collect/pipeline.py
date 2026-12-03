@@ -327,6 +327,7 @@ def _take_pull(
         else:
             git.export_tree(repo, base)
         trees = Trees(base, candidate_dir / "with_tests", candidate_dir / "with_fix")
+        shallow = effective.source.snapshot.history == "shallow"
         for patch, tree in (
             (split.test_patch, trees.with_tests),
             (split.gold_patch, trees.with_fix),
@@ -337,7 +338,14 @@ def _take_pull(
                     decide("rejected", "patch_does_not_apply", "split")
                     return None, decisions
                 git.apply(repo, patch)
-            shutil.copytree(repo, tree, ignore=shutil.ignore_patterns(".git"))
+            if shallow:
+                # A harness under test that needs git needs it in every tree (E6):
+                # each smoke tree is the same shallow base snapshot as A, and the
+                # patch lives on its working tree alone — in no history, no object.
+                git.export_history(repo, tree, base_commit)
+            shutil.copytree(
+                repo, tree, ignore=shutil.ignore_patterns(".git"), dirs_exist_ok=shallow
+            )
         if fetched:  # text patch plus binary blobs rebuild the head tree (E5): in the
             # reproduction's work tree, whose match the check below compares, and in the
             # with_fix tree the post-fix runs grade
