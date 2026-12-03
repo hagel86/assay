@@ -22,14 +22,23 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
+from assay import git
 from assay.sources.base import PatchFile
 
 # A binary blob is capped per file and per record's gold side, hard-coded like every other
 # size threshold (Q5); a pull over either cap skips as ``gold_too_large``, no record.
 DEFAULT_BLOB_CAP = 5 * 1024 * 1024
 DEFAULT_TOTAL_CAP = 20 * 1024 * 1024
+
+# The host's change status and the entry status it becomes: a removed file is deleted at
+# the head commit, and a renamed one becomes no entry at all.
+_STATUS: Final[dict[str, Literal["added", "modified", "deleted"]]] = {
+    "added": "added",
+    "modified": "modified",
+    "removed": "deleted",
+}
 
 
 @dataclass(frozen=True)
@@ -77,13 +86,46 @@ def fetch_gold_binaries(
     file is read or refused whole: the first refusal answers for the pull, so no partial
     entry list comes back and no blob is written.
     """
-    if not files:
-        return ()  # nothing to fetch: the harmless answer, with no pull refused
-    return Refused("binary_gold_patch")  # STUB: today's rejection, harmless
+    blob_limit = DEFAULT_BLOB_CAP if blob_cap is None else blob_cap
+    total_limit = DEFAULT_TOTAL_CAP if total_cap is None else total_cap
+    fetched: list[Fetched] = []
+    total = 0
+    for file in files:
+        status = _STATUS.get(file.status)
+        if status is None:  # a rename is no content entry of its own: nothing to keep
+            return Refused("no_patch_text")
+        if status == "deleted":  # gone at the head commit: an entry without a blob
+            fetched.append(Fetched(file.path, "", "deleted", b""))
+            continue
+        if not _safe_path(file.path):
+            return Refused("unsafe_binary_path")
+        entry = git.entry_at(repo, head_sha, file.path)
+        if entry is None:  # the head tree lacks a file the host says added or modified
+            return Refused("git_error")
+        if entry.kind != "blob" or entry.mode == "120000":  # a submodule, or a symlink
+            return Refused("binary_gold_patch")
+        if entry.size == 0 and status == "added":  # an empty added file: C11's no_patch_text
+            return Refused("no_patch_text")
+        # The size comes from git before the bytes do: nothing over a cap is ever read.
+        if entry.size is None or entry.size > blob_limit or total + entry.size > total_limit:
+            return Refused("gold_too_large")
+        data = git.blob_bytes(repo, entry.sha)
+        total += len(data)
+        fetched.append(Fetched(file.path, entry.mode, status, data))
+    return tuple(fetched)
 
 
 def materialize(tree: Path, fetched: Sequence[Fetched]) -> None:
     """Write ``fetched`` into a tree the text patches were applied to, so the patches plus
     the blobs rebuild the head tree: an added or modified file is written with its mode, a
-    deleted one is removed."""
-    return  # STUB
+    deleted one is removed. A path that could leave the tree raises."""
+    for entry in fetched:
+        if not _safe_path(entry.path):
+            raise ValueError(f"a gold binary path must stay inside the tree, got {entry.path!r}")
+        target = tree / entry.path
+        if entry.status == "deleted":
+            target.unlink(missing_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(entry.data)
+        target.chmod(0o755 if entry.mode == "100755" else 0o644)

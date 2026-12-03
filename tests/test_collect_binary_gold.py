@@ -89,7 +89,9 @@ def test_a_removed_binary_is_a_deleted_entry_without_a_blob_or_a_git_call(
 ) -> None:
     # No repository is passed at all: a deleted file has no head content, so the fetch
     # must not so much as look at the tree.
-    entries = entries_of(fetch_gold_binaries(tmp_path, "0" * 40, [gold("assets/icon.bin")]))
+    entries = entries_of(
+        fetch_gold_binaries(tmp_path, "0" * 40, [gold("assets/icon.bin", "removed")])
+    )
 
     assert [(entry.path, entry.mode, entry.status, entry.data) for entry in entries] == [
         ("assets/icon.bin", "", "deleted", b"")

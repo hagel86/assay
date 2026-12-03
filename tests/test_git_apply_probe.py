@@ -176,7 +176,10 @@ SCENARIOS = {
             ("w", "src/m.py", LINES + b"q\n"),
             ("w", "tests/test_a.py", LINES + b"q\n"),
         ),
-        expected="rejected binary_gold_patch",
+        # E5: the split hands the rename to the head fetch, which refuses it as
+        # no_patch_text — C11's own code for a rename no patch could carry, now reached
+        # through the fetch because the host marks the file binary.
+        expected="rejected no_patch_text",
     ),
     "an empty file added carries no patch": Scenario(
         base=(("src/m.py", LINES, None), ("tests/test_a.py", LINES, None)),
@@ -185,7 +188,7 @@ SCENARIOS = {
             ("w", "src/m.py", LINES + b"q\n"),
             ("w", "tests/test_a.py", LINES + b"q\n"),
         ),
-        expected="rejected binary_gold_patch",
+        expected="rejected no_patch_text",
     ),
     "a rename from src into tests": Scenario(
         base=(("src/helper.py", LINES, None), ("src/m.py", LINES, None)),

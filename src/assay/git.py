@@ -126,10 +126,11 @@ def _environment(extra_env: dict[str, str] | None) -> dict[str, str]:
     return env
 
 
-def _run(
+def _spawn(
     args: Sequence[str], *, stdin: str | None = None, extra_env: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    """Run ``git`` with ``args`` (the words after the leading ``git``) and capture its output."""
+) -> tuple[bytes, bytes, int]:
+    """Run ``git`` with ``args`` (the words after the leading ``git``) and return its raw
+    standard output, standard error and exit code, each stream captured in full."""
     input_bytes = stdin.encode() if stdin is not None else None
     with subprocess.Popen(
         ["git", *args],
@@ -159,14 +160,34 @@ def _run(
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
             raise
+    return stdout_bytes, stderr_bytes, proc.returncode
+
+
+def _run(
+    args: Sequence[str], *, stdin: str | None = None, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git`` with ``args`` and capture its output, decoded as strict UTF-8."""
+    stdout_bytes, stderr_bytes, returncode = _spawn(args, stdin=stdin, extra_env=extra_env)
     try:
         stdout = stdout_bytes.decode("utf-8")
         stderr = stderr_bytes.decode("utf-8")
     except UnicodeDecodeError:
         raise GitError(
-            f"git {_subcommand(args)} produced output that is not UTF-8", proc.returncode, ""
+            f"git {_subcommand(args)} produced output that is not UTF-8", returncode, ""
         ) from None
-    return subprocess.CompletedProcess(["git", *args], proc.returncode, stdout, stderr)
+    return subprocess.CompletedProcess(["git", *args], returncode, stdout, stderr)
+
+
+def _run_bytes(args: Sequence[str], *, extra_env: dict[str, str] | None = None) -> bytes:
+    """Run ``git`` and return its raw standard output: the one path for output that is not
+    text and must not be decoded. A non-zero exit raises :class:`GitError`."""
+    stdout_bytes, stderr_bytes, returncode = _spawn(args, extra_env=extra_env)
+    if returncode != 0:
+        stderr = stderr_bytes.decode("utf-8", "replace").strip()
+        raise GitError(
+            f"git {_subcommand(args)} failed (exit {returncode}): {stderr}", returncode, stderr
+        )
+    return stdout_bytes
 
 
 def _subcommand(args: Sequence[str]) -> str:
@@ -374,11 +395,19 @@ def entry_at(repo: Path, commit: str, path: str) -> TreeEntry | None:
     """
     if not _SHA.fullmatch(commit):
         raise ValueError(f"{commit!r} is not a commit id: expected 40 or 64 hexadecimal characters")
-    return None  # STUB: the caller reads this as "the path is not there"
+    # ``-z`` keeps every path verbatim on its NUL-terminated record; ``-l`` adds the byte
+    # size (a dash for a non-blob), so the caller can size-cap a blob before reading it.
+    listed = _must(["-C", str(repo), "ls-tree", "-z", "-l", commit, "--", path]).stdout
+    record = listed.split("\0")[0]
+    if not record:
+        return None
+    meta = record.split("\t", 1)[0].split()
+    mode, kind, sha, size = meta[0], meta[1], meta[2], meta[3]
+    return TreeEntry(mode, kind, sha, None if size == "-" else int(size))
 
 
 def blob_bytes(repo: Path, sha: str) -> bytes:
     """The bytes of the blob object ``sha``, raw: binary content is not decoded as text."""
     if not _SHA.fullmatch(sha):
         raise ValueError(f"{sha!r} is not an object id: expected 40 or 64 hexadecimal characters")
-    return b""  # STUB: no bytes come back yet
+    return _run_bytes(["-C", str(repo), "cat-file", "blob", sha])

@@ -1706,12 +1706,11 @@ def test_entry_at_reports_a_symlink_by_its_mode(git_repo: GitRepo) -> None:
     entry = git.entry_at(git_repo.path, head(git_repo), "assets/link.png")
 
     assert entry is not None
-    assert (entry.mode, entry.kind, entry.size) == ("120000", "blob", None)
+    # A symlink is a blob: ls-tree reports its byte size, the link target's length.
+    assert (entry.mode, entry.kind, entry.size) == ("120000", "blob", len("logo.png"))
 
 
-def test_entry_at_reports_a_submodule_as_a_commit_entry(
-    git_repo: GitRepo, tmp_path: Path
-) -> None:
+def test_entry_at_reports_a_submodule_as_a_commit_entry(git_repo: GitRepo, tmp_path: Path) -> None:
     binary_commit(git_repo)
     child = tmp_path / "child"
     child.mkdir()
@@ -1749,5 +1748,3 @@ def test_blob_bytes_return_the_raw_bytes_of_a_binary_blob(git_repo: GitRepo) -> 
     assert entry is not None
 
     assert git.blob_bytes(git_repo.path, entry.sha) == PNG
-
-
