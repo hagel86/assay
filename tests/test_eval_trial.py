@@ -47,15 +47,23 @@ def _make_repo_and_task(tmp_path: Path) -> tuple[TreeCache, EvalTask]:
     }
     subprocess.run(["git", "-C", str(repo), "init", "--quiet"], env=env, check=True)
     subprocess.run(["git", "-C", str(repo), "add", "."], env=env, check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "base"], env=env, check=True, capture_output=True
+    )
     base_sha = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True, capture_output=True, text=True
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
     with_tests = tmp_path / "with_tests"
     shutil.copytree(repo, with_tests)
     (with_tests / "tests" / "test_app.py").write_text(
-        "from app import add\ndef test_p2p():\n    assert True\ndef test_f2p():\n    assert add(1, 2) == 3\n",
+        "from app import add\n"
+        "def test_p2p():\n    assert True\n"
+        "def test_f2p():\n    assert add(1, 2) == 3\n",
         encoding="utf-8",
     )
     ex = extract_patch(repo, with_tests)
@@ -98,7 +106,9 @@ def _config(tmp_path: Path) -> EvalConfig:
     )
 
 
-def _setup_trial(cat: FileCatalog, run_id: str = "run-1", arm_id: str = "arm-a") -> tuple[EvalStore, EvalTrial]:
+def _setup_trial(
+    cat: FileCatalog, run_id: str = "run-1", arm_id: str = "arm-a"
+) -> tuple[EvalStore, EvalTrial]:
     store = EvalStore(cat)
     if store.get_run(run_id) is None:
         store.create_run(
@@ -283,7 +293,12 @@ def test_timeout_crash_rejected_patch_and_infra_retries(tmp_path: Path) -> None:
                 script=[
                     FakeExecStep(
                         result=ExecResult(
-                            exit_code=2, timed_out=False, stdout="", stderr="boom", truncated=False, wall_seconds=0.5
+                            exit_code=2,
+                            timed_out=False,
+                            stdout="",
+                            stderr="boom",
+                            truncated=False,
+                            wall_seconds=0.5,
                         )
                     )
                 ]
@@ -310,7 +325,12 @@ def test_timeout_crash_rejected_patch_and_infra_retries(tmp_path: Path) -> None:
                 script=[
                     FakeExecStep(
                         result=ExecResult(
-                            exit_code=0, timed_out=False, stdout="", stderr="", truncated=False, wall_seconds=0.5
+                            exit_code=0,
+                            timed_out=False,
+                            stdout="",
+                            stderr="",
+                            truncated=False,
+                            wall_seconds=0.5,
                         ),
                         mutate=lambda w: os.symlink("/etc/passwd", w / "badlink"),
                     )
@@ -327,7 +347,7 @@ def test_timeout_crash_rejected_patch_and_infra_retries(tmp_path: Path) -> None:
         assert res3.score == 0
         assert len(runner3.calls) == 0
 
-        # 4. Backend raising infra error -> retried 3 times, INFRA_ERROR, score None, workdir cleaned
+        # 4. Backend raising infra error -> 3 retries, INFRA_ERROR, score None, workdir cleaned
         _, t4 = _setup_trial(cat, run_id="r-infra")
         sb4 = FakeBackend(
             script=[
@@ -363,9 +383,7 @@ def test_timeout_crash_rejected_patch_and_infra_retries(tmp_path: Path) -> None:
             task,
             cfg.arms[0],
             FakeAdapter(script=[_step_ok()]),
-            FakeBackend(
-                script=[FakeExecStep(result=ExecResult(0, False, "", "", False, 0.2))]
-            ),
+            FakeBackend(script=[FakeExecStep(result=ExecResult(0, False, "", "", False, 0.2))]),
             trees,
             Grader(FakeTestRunner([RunnerTimeout("t"), RunnerTimeout("t"), RunnerTimeout("t")])),
             store,
