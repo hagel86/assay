@@ -59,6 +59,16 @@ def normalize_test_id(nodeid: str) -> str:
     return nodeid.strip().casefold()
 
 
+def count_reports(log: str) -> int:
+    """Count line-starting JSON objects with a list ``tests`` in ``log`` (EV8)."""
+    raise NotImplementedError
+
+
+def raw_report(log: str) -> dict[str, object] | None:
+    """Return the last line-starting report dict, or None if none exists (EV8)."""
+    raise NotImplementedError
+
+
 def _last_report(log: str) -> object:
     """The last line-starting ``{`` that decodes to an object with a list ``tests``."""
     decoder = json.JSONDecoder()
