@@ -11,7 +11,7 @@ import hashlib
 import json
 import sqlite3
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1718,6 +1718,45 @@ def test_the_collect_run_builds_from_a_staged_context(
     assert argv[argv.index("--file") + 1] == str(context / "a.Dockerfile"), argv
     assert context != tmp_path / "env" and str(context) != str(Path.cwd())
     assert not context.exists()
+
+
+def test_the_staged_context_leaves_out_the_source_test_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+) -> None:
+    """A source's ``test_paths`` are its own definition of its tests — the same globs
+    that split the diff — so whatever they match is not staged either, and the default
+    test paths are still removed: a configured list adds, never replaces."""
+    history = History(git_repo)
+    history.land(1)
+    (tmp_path / "env" / "tests").mkdir(parents=True)
+    (tmp_path / "env" / "tests" / "test_x.py").write_text("def test_x(): ...\n", encoding="utf-8")
+    (tmp_path / "env" / "spec").mkdir()
+    (tmp_path / "env" / "spec" / "login_spec.rb").write_text("login\n", encoding="utf-8")
+    (tmp_path / "env" / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
+    entry = dockerfile_entry("a", "acme/payments-core", tmp_path, f"FROM python@{PIN}\nCOPY . /app\n")
+    entry["test_paths"] = ["spec/**"]
+    config = write_config(tmp_path, [entry])
+    fake_providers(monkeypatch, {"a": history.source})
+    fake = FakeDocker(inspect_id="sha256:" + "b31d" * 16)
+    seen: list[list[str]] = []
+
+    def spy(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        if argv[1:2] == ["build"]:
+            staged = Path(argv[-1])
+            seen.append(sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*")))
+        return fake(argv, env, timeout)
+
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: spy)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert seen == [["a.Dockerfile", "requirements.txt", "spec"]], seen
+    assert not Path(fake.calls[0].argv[-1]).exists()
 
 
 # --- pins: the mutants the gauntlet's first pass let through ----------------------
