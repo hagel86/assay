@@ -162,7 +162,9 @@ def test_private_clone_passes_cred_name_and_never_leaks_token(
             env = dict(kwargs.get("env") or {})
             captured.append((argv, env))
             if len(argv) >= 2 and argv[1] == "clone":
-                argv = [str(repo) if a == "https://private.example/org/repo.git" else a for a in argv]
+                argv = [
+                    str(repo) if a == "https://private.example/org/repo.git" else a for a in argv
+                ]
             super().__init__(argv, *pargs, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", SpyPopen)
