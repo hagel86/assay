@@ -1,0 +1,30 @@
+"""Pure harness adapters and adapter registry (EV5)."""
+
+from __future__ import annotations
+
+from assay.eval.adapters.base import (
+    AgentProcessResult,
+    AgentReport,
+    HarnessAdapter,
+    Invocation,
+    ReplayEvent,
+    TrialContext,
+    Usage,
+    check_adapter_contract,
+)
+from assay.eval.adapters.cli_adapter import CliAdapter
+from assay.eval.adapters.registry import adapter_for, register
+
+__all__ = [
+    "AgentProcessResult",
+    "AgentReport",
+    "CliAdapter",
+    "HarnessAdapter",
+    "Invocation",
+    "ReplayEvent",
+    "TrialContext",
+    "Usage",
+    "adapter_for",
+    "check_adapter_contract",
+    "register",
+]
