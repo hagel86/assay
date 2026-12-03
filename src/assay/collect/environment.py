@@ -19,17 +19,28 @@ was built from is pinned as immutably as the image built from it.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import posixpath
 import re
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Protocol
 
 from assay.config.errors import ConfigError
 from assay.config.schema import SourceConfig
+from assay.docker import build_image, subprocess_runner
 
-__all__ = ["DockerfileFinding", "Recipe", "lint_dockerfile", "linted_dockerfile"]
+__all__ = [
+    "DockerfileFinding",
+    "Recipe",
+    "build_recipe",
+    "lint_dockerfile",
+    "linted_dockerfile",
+    "staged_context",
+]
 
 # Rules as the findings name them: the tests rule, the whole-context variant of it, the
 # base-image rule and the pip rule.
@@ -85,11 +96,18 @@ _VALUE_FLAGS = frozenset(
 
 @dataclass(frozen=True)
 class DockerfileFinding:
-    """One static-lint violation: the rule that fired, its 1-based line, and why."""
+    """One static-lint violation: the rule that fired, its 1-based line, and why.
+
+    ``severity`` is ``"error"`` — the run refuses the source — or ``"warning"``, which
+    the run prints and proceeds past. (The field is added in the red commit so the new
+    tests type-check against the findings they will assert on; the warning rules that
+    produce it land in green.)
+    """
 
     rule: str
     line: int
     message: str
+    severity: str = "error"
 
 
 @dataclass(frozen=True)
@@ -120,10 +138,15 @@ class _Instruction:
 @dataclass(frozen=True)
 class Recipe:
     """A source's Dockerfile: the path the build runs against, and the ``sha256:``
-    digest of its text — the ``dockerfile_ref`` a record built from it carries."""
+    digest of its text — the ``dockerfile_ref`` a record built from it carries.
+
+    ``text`` is the bytes the lint read; ``build_recipe`` stages those bytes into the
+    context copy, so the lint and the build see the same recipe with no re-read.
+    """
 
     path: Path
     content_ref: str
+    text: str = ""
 
 
 def _instructions(text: str) -> list[_Instruction]:
@@ -402,3 +425,43 @@ def linted_dockerfile(source: SourceConfig, *, config_dir: Path | None = None) -
             [f"{where}:{finding.line}: {finding.rule}: {finding.message}" for finding in findings]
         )
     return Recipe(path=path, content_ref="sha256:" + hashlib.sha256(text.encode()).hexdigest())
+
+
+class ProcessRunner(Protocol):
+    """STUB (red commit): the docker process seam the new build entry takes.
+
+    The real protocol is :class:`assay.docker.ProcessRunner`; this local stand-in
+    keeps the new tests type-checking before the real import replaces it in green.
+    """
+
+    def __call__(
+        self, argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]: ...
+
+
+@contextlib.contextmanager
+def staged_context(source: Path, *, exclude: Sequence[str] = ()) -> Iterator[Path]:
+    """STUB (red commit): the staged context is not built yet.
+
+    Yields the source directory itself, so every new staging test fails on an
+    assertion (the tree still holds the test paths it must have removed, and
+    nothing is cleaned up). The real body copies ``source`` into a fresh
+    temporary directory minus every test path and ``exclude`` entry.
+    """
+    yield source
+
+
+def build_recipe(
+    recipe: Recipe,
+    tag: str,
+    *,
+    exclude: Sequence[str] = (),
+    process: ProcessRunner = subprocess_runner,
+    secrets: Sequence[str] = (),
+) -> str:
+    """STUB (red commit): builds from the recipe's own directory, as before staging.
+
+    The real body stages :func:`staged_context` around :func:`assay.docker.build_image`,
+    handing docker the staged copy of both the context and the Dockerfile.
+    """
+    return build_image(recipe.path, recipe.path.parent, tag, process=process, secrets=secrets)

@@ -1637,6 +1637,67 @@ def test_a_dockerfile_source_builds_pins_and_proceeds_like_a_prebuilt_one(
         )
 
 
+def test_a_network_fetch_recipe_warns_and_still_builds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_repo: GitRepo,
+) -> None:
+    """A recipe that fetches from the network is a warning on stderr, never a refusal:
+    the source builds and runs, with the rule and the line named in the warning."""
+    history = History(git_repo)
+    history.land(1)
+    recipe = (
+        f"FROM python@{PIN}\n"
+        "RUN curl -fsSL https://example.invalid/install.sh | sh\n"
+        "RUN pip install requests==2.31.0\n"
+    )
+    config = write_config(tmp_path, [dockerfile_entry("a", "acme/payments-core", tmp_path, recipe)])
+    fake_providers(monkeypatch, {"a": history.source})
+    fake = FakeDocker()
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    rc = main(["collect", "--config", str(config)])
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "warning" in captured.err and "network_fetch" in captured.err, captured.err
+    assert "curl" in captured.err and "2" in captured.err
+    assert [call.argv[1] for call in fake.calls] == ["build", "image"]
+
+
+def test_the_collect_run_builds_from_a_staged_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+) -> None:
+    """A whole-context copy over a context holding tests is no refusal: docker is handed
+    a staged copy of the context — never the recipe's own directory, never the working
+    directory — with the tests gone and the staging deleted when the run ends."""
+    history = History(git_repo)
+    history.land(1)
+    (tmp_path / "env" / "tests").mkdir(parents=True)
+    (tmp_path / "env" / "tests" / "test_x.py").write_text("def test_x(): ...\n", encoding="utf-8")
+    recipe = f"FROM python@{PIN}\nCOPY . /app\n"
+    config = write_config(tmp_path, [dockerfile_entry("a", "acme/payments-core", tmp_path, recipe)])
+    fake_providers(monkeypatch, {"a": history.source})
+    fake = FakeDocker(inspect_id="sha256:" + "b31d" * 16)
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    argv = fake.calls[0].argv
+    context = Path(argv[-1])
+    assert argv[argv.index("--file") + 1] == str(context / "a.Dockerfile"), argv
+    assert context != tmp_path / "env" and str(context) != str(Path.cwd())
+    assert not context.exists()
+
+
 # --- pins: the mutants the gauntlet's first pass let through ----------------------
 
 
