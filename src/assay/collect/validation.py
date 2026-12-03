@@ -289,6 +289,10 @@ def validate(
             abnormal.append(f"{name} {status_before.value}->{status_after.value}")
         # else skipped or erroring in both trees and their kin: in no list, no error
 
+    # flake_policy test (E7): the flaky bucket is not a rejection but the prune list —
+    # every varying test (and any id a run itself reported twice) is dropped from F2P
+    # and P2P alike, named on the result, and the gates hold on the tests that remain.
+    pruned = tuple(flaky) if flake_policy == "test" else ()
     if flaky and flake_policy != "test":
         return Rejected("flaky", "compare", ", ".join(flaky))
     if regressions:
@@ -296,14 +300,12 @@ def validate(
     if abnormal:
         return Rejected("abnormal_transition", "compare", ", ".join(abnormal))
     if not fail_to_pass:
+        if pruned:  # pruning emptied the fail-to-pass list: rejected like a flake
+            return Rejected("flaky", "compare", ", ".join(pruned))
         return Rejected(
             "no_fail_to_pass", "compare", "no test failed before the fix and passed after it"
         )
 
-    # flake_policy test (E7): the flaky bucket is not a rejection but the prune list —
-    # every varying test (and any id a run itself reported twice) is dropped from F2P
-    # and P2P alike, named on the result, and the gates hold on the tests that remain.
-    pruned = tuple(flaky) if flake_policy == "test" else ()
     return Validated(
         fail_to_pass=tuple(fail_to_pass),
         pass_to_pass=tuple(pass_to_pass),
