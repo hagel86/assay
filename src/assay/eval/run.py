@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 from assay import __version__
 from assay.catalog.errors import CatalogError
@@ -406,3 +407,49 @@ def run_eval(
             arms=arm_ids,
             backend=config.sandbox.backend,
         )
+
+
+_CLI_SANDBOX_FACTORY: Callable[[EvalConfig], SandboxBackend] = lambda cfg: backend_for(
+    cfg.sandbox.backend
+)
+_CLI_TREES_FACTORY: Callable[[EvalConfig], TreeCache] = _default_trees
+_CLI_GRADER_FACTORY: Callable[[EvalConfig], Grader] = _default_grader
+_CLI_ADAPTER_FACTORY: Callable[[HarnessSpec], HarnessAdapter] = adapter_for
+
+
+def run_tasks(
+    config: EvalConfig,
+    *,
+    include_held_out: bool = False,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    raise NotImplementedError
+
+
+def run_status(
+    config: EvalConfig,
+    run_id: str,
+    *,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    raise NotImplementedError
+
+
+def run_cli_eval(
+    config: EvalConfig,
+    *,
+    arms: Sequence[str] | None = None,
+    limit: int | None = None,
+    epochs: int | None = None,
+    resume: str | None = None,
+    dry_run: bool = False,
+    include_held_out: bool = False,
+    keep_workdirs: bool = False,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+) -> int:
+    raise NotImplementedError

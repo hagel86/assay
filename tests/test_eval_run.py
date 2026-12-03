@@ -397,3 +397,74 @@ def test_infra_error_exits_2_unopenable_catalog_exits_4_and_failed_preflight_exi
     )
     assert out_pre.exit_code == 1
     assert len(sb_never.calls) == 0
+
+
+def test_parallel_workers_cap_overlap_single_thread_store_and_record_worker_exception(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    cfg, trees = _seed_env(tmp_path, n_tasks=3, max_trials=20)
+    # 3 tasks * 2 arms * 1 epoch = 6 trials with max_parallel=2
+    lock = threading.Lock()
+    state = {"active": 0, "max_active": 0, "calls": 0}
+    store_threads: set[int] = set()
+
+    class _OverlapBackend(FakeBackend):
+        def exec(
+            self,
+            handle: Any,
+            argv: Sequence[str],
+            *,
+            stdin: str | None,
+            timeout: Any,
+            max_output_bytes: int,
+        ) -> ExecResult:
+            with lock:
+                state["active"] += 1
+                state["calls"] += 1
+                call_num = state["calls"]
+                state["max_active"] = max(state["max_active"], state["active"])
+            try:
+                time.sleep(0.05)
+                if call_num == 3:
+                    raise RuntimeError("unexpected worker crash")
+                return ExecResult(0, False, "", "", False, 0.05)
+            finally:
+                with lock:
+                    state["active"] -= 1
+
+    class _ThreadStore(EvalStore):
+        def finish_trial(self, *args: Any, **kwargs: Any) -> Any:
+            store_threads.add(threading.get_ident())
+            return super().finish_trial(*args, **kwargs)
+
+    class _ThreadSafeAdapter(FakeAdapter):
+        def invocation(self, ctx: Any) -> Invocation:
+            _ = ctx
+            return Invocation(argv=("/bin/ok",), env={}, stdin=None, files={})
+
+        def report(self, ctx: Any, result: Any) -> AgentReport:
+            _ = ctx, result
+            return AgentReport(usage=None, events=(), crashed=False)
+
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=2,
+        store_factory=_ThreadStore,
+        adapter_factory=lambda spec: _ThreadSafeAdapter(spec),
+        sandbox=_OverlapBackend(),
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(6)])),
+    )
+    assert state["max_active"] == 2
+    assert len(store_threads) == 1
+    assert out.exit_code == 2  # one worker RuntimeError -> INFRA_ERROR
+    assert out.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        rows = EvalStore(cat).trials(out.run_id)
+        assert len(rows) == 6
+        assert all(r.status == "done" for r in rows)
+        assert sum(1 for r in rows if r.outcome == "infra_error") == 1
+        assert sum(1 for r in rows if r.outcome == "passed") == 5

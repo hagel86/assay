@@ -13,6 +13,8 @@ from assay.catalog.errors import CatalogError, RetireRefused, UnknownTask
 from assay.collect.journal import JournalError
 from assay.collect.run import run_collect, run_resume, run_status
 from assay.config import ConfigError, load_config
+from assay.eval import run as eval_run
+from assay.eval.config import load_eval_config
 from assay.review.errors import ReviewError
 from assay.review.queue import run_approve, run_list, run_reject, run_request_changes, run_show
 
@@ -288,6 +290,33 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         metavar="ID",
         help="who removes it (default: the account running the command)",
     )
+    eval_cmd = commands.add_parser(
+        "eval",
+        help="run and inspect coding-agent evaluations",
+    )
+    eval_commands = eval_cmd.add_subparsers(
+        dest="eval_command", metavar="<command>", required=True
+    )
+    eval_tasks = eval_commands.add_parser("tasks", help="list selected and excluded tasks")
+    eval_tasks.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
+    eval_tasks.add_argument("--include-held-out", action="store_true")
+    eval_tasks.add_argument("--json", dest="as_json", action="store_true")
+
+    eval_run_p = eval_commands.add_parser("run", help="run eval trials")
+    eval_run_p.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
+    eval_run_p.add_argument("--arm", action="append", default=None, metavar="ID")
+    eval_run_p.add_argument("--limit", type=int, default=None, metavar="N")
+    eval_run_p.add_argument("--epochs", type=int, default=None, metavar="K")
+    eval_run_p.add_argument("--resume", default=None, metavar="RUN_ID")
+    eval_run_p.add_argument("--dry-run", action="store_true")
+    eval_run_p.add_argument("--include-held-out", action="store_true")
+    eval_run_p.add_argument("--keep-workdirs", action="store_true")
+    eval_run_p.add_argument("--json", dest="as_json", action="store_true")
+
+    eval_status = eval_commands.add_parser("status", help="show counts and totals for an eval run")
+    eval_status.add_argument("run_id", metavar="RUN_ID")
+    eval_status.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
+    eval_status.add_argument("--json", dest="as_json", action="store_true")
     return parser, collect
 
 
@@ -443,6 +472,39 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         except JournalError as error:
             print(f"assay: {error}", file=sys.stderr)
+            return 1
+        except CatalogError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 4
+        except KeyboardInterrupt:
+            print("assay: interrupted", file=sys.stderr)
+            return 3
+
+    if args.command == "eval":
+        try:
+            eval_config = load_eval_config(args.config)
+            if args.eval_command == "tasks":
+                return eval_run.run_tasks(
+                    eval_config,
+                    include_held_out=args.include_held_out,
+                    as_json=args.as_json,
+                )
+            if args.eval_command == "status":
+                return eval_run.run_status(eval_config, args.run_id, as_json=args.as_json)
+            return eval_run.run_cli_eval(
+                eval_config,
+                arms=args.arm,
+                limit=args.limit,
+                epochs=args.epochs,
+                resume=args.resume,
+                dry_run=args.dry_run,
+                include_held_out=args.include_held_out,
+                keep_workdirs=args.keep_workdirs,
+                as_json=args.as_json,
+            )
+        except ConfigError as error:
+            for problem in error.problems:
+                print(f"assay: {problem}", file=sys.stderr)
             return 1
         except CatalogError as error:
             print(f"assay: {error}", file=sys.stderr)
