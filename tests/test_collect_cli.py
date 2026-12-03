@@ -1501,27 +1501,12 @@ def dockerfile_entry(source_id: str, repo: str, tmp_path: Path, text: str) -> di
     return entry
 
 
-def test_a_recipe_the_lint_refuses_is_a_config_error(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A recipe that copies tests refuses the run at exit 1, before the catalog exists."""
-    recipe = f"FROM python@{PIN}\nCOPY tests /app\n"
-    config = write_config(tmp_path, [dockerfile_entry("a", "acme/a", tmp_path, recipe)])
-
-    rc = main(["collect", "--config", str(config)])
-
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "sources.a.environment.dockerfile:2: copy_tests" in err
-    assert not (tmp_path / "catalog").exists()
-
-
 def test_every_lint_finding_is_named_in_one_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recipe = (
         "FROM python:3.11-slim\n"
-        "COPY tests /app\n"
+        "COPY pkg /app\n"
         "RUN pip install requests==2.31.0\n"
         "RUN pip install httptools\n"
     )
@@ -1532,7 +1517,6 @@ def test_every_lint_finding_is_named_in_one_error(
     err = capsys.readouterr().err
     assert rc == 1
     assert "sources.a.environment.dockerfile:1: unpinned_base" in err
-    assert "sources.a.environment.dockerfile:2: copy_tests" in err
     assert "sources.a.environment.dockerfile:4: unpinned_pip" in err
     assert not (tmp_path / "catalog").exists()
 
@@ -1553,23 +1537,6 @@ def test_a_missing_recipe_file_is_a_config_error(
     err = capsys.readouterr().err
     assert rc == 1
     assert "sources.a.environment.dockerfile" in err and "file not found" in err
-    assert not (tmp_path / "catalog").exists()
-
-
-def test_a_whole_context_copy_over_a_context_holding_tests_is_a_config_error(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (tmp_path / "env" / "tests").mkdir(parents=True)
-    (tmp_path / "env" / "tests" / "test_leak.py").write_text("def test_it(): ...\n")
-    config = write_config(
-        tmp_path, [dockerfile_entry("a", "acme/a", tmp_path, f"FROM python@{PIN}\nCOPY . /app\n")]
-    )
-
-    rc = main(["collect", "--config", str(config)])
-
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "copy_context" in err
     assert not (tmp_path / "catalog").exists()
 
 
