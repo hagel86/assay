@@ -14,7 +14,8 @@ The leak a static rule could only chase through Docker's spellings is closed at 
 root instead: :func:`build_recipe` never builds from the recipe's own directory. It
 copies the context into a temporary directory (:func:`staged_context`) minus every test
 path — a test-named directory at any depth, every file :func:`assay.collect.paths.
-is_test_path` calls a test path, and the caller's explicit ``exclude`` entries — and
+is_test_path` calls a test path (the default matcher and, beside it, the source's own
+``test_paths`` globs), and the caller's explicit ``exclude`` entries — and
 hands docker the staged copy of both the context and the recipe text, so whatever a
 ``COPY`` spells, there is no test path in the context for it to name. Symlinks are
 never copied and never followed: nothing outside the context is ever read. The staged
@@ -468,14 +469,18 @@ def linted_dockerfile(source: SourceConfig, *, config_dir: Path | None = None) -
 
 
 @contextlib.contextmanager
-def staged_context(source: Path, *, exclude: Sequence[str] = ()) -> Iterator[Path]:
+def staged_context(
+    source: Path, *, exclude: Sequence[str] = (), test_paths: Sequence[str] = ()
+) -> Iterator[Path]:
     """A copy of ``source`` in a fresh temporary directory, minus every test path.
 
     Removed: a test-named directory at any depth (``test``, ``tests``, ``testing``,
     ``e2e`` — the names :func:`assay.collect.paths.is_test_path` keys on, under which
-    every file is a test path), every file ``is_test_path`` calls a test path, and every
-    ``exclude`` entry — a context-relative path, or a directory with everything under
-    it. Everything else is copied, contents included; directories that lose all their
+    every file is a test path), every file ``is_test_path`` calls a test path — the
+    default matcher and, beside it, the ``test_paths`` globs a caller passes (a
+    configured list adds to the default, it never replaces it) — and every ``exclude``
+    entry — a context-relative path, or a directory with everything under it.
+    Everything else is copied, contents included; directories that lose all their
     files still exist in the copy. A symlink is never copied and never followed: the
     copy holds no link out of the context, and nothing outside the context is ever read.
 
@@ -485,14 +490,21 @@ def staged_context(source: Path, *, exclude: Sequence[str] = ()) -> Iterator[Pat
     temporary = tempfile.TemporaryDirectory(prefix="assay-context-")
     try:
         staged = Path(temporary.name)
-        _stage_tree(source, staged, frozenset(posixpath.normpath(name) for name in exclude))
+        _stage_tree(
+            source,
+            staged,
+            frozenset(posixpath.normpath(name) for name in exclude),
+            tuple(test_paths),
+        )
         yield staged
     finally:
         with contextlib.suppress(OSError):  # best effort: the body's error is the one that surfaces
             temporary.cleanup()
 
 
-def _stage_tree(source: Path, staged: Path, exclude: frozenset[str]) -> None:
+def _stage_tree(
+    source: Path, staged: Path, exclude: frozenset[str], test_paths: tuple[str, ...]
+) -> None:
     """Copy ``source`` into ``staged`` without its test paths, ``exclude`` entries and
     symlinks. Directory symlinks are not descended; a surviving directory is created
     even when nothing in it survives."""
@@ -514,6 +526,7 @@ def _stage_tree(source: Path, staged: Path, exclude: frozenset[str]) -> None:
                 or key in exclude
                 or any(key.startswith(entry + "/") for entry in exclude)
                 or is_test_path(key)
+                or is_test_path(key, test_paths)
             ):
                 continue
             destination = staged / relative / name
@@ -526,6 +539,7 @@ def build_recipe(
     tag: str,
     *,
     exclude: Sequence[str] = (),
+    test_paths: Sequence[str] = (),
     process: ProcessRunner = subprocess_runner,
     secrets: Sequence[str] = (),
 ) -> str:
@@ -538,14 +552,16 @@ def build_recipe(
     same recipe with no re-read. The staging is deleted when the build ends, a build
     failure included; :func:`assay.docker.build_image` pins what was built by digest.
 
-    ``exclude`` removes further context-relative paths: a caller that already knows
-    test files by name — a task's F2P/P2P files, gold-only files — can name them here.
-    The run wires none today, because the build happens once per source, before any
-    candidate exists whose test files could be known: the any-depth test-directory and
-    test-file-pattern removal is what carries the isolation, and per-candidate excludes
-    remain an open call.
+    ``test_paths`` is the source's own definition of its tests — the same globs that
+    split the diff — and the staging removes whatever they match beside the default
+    matcher. ``exclude`` removes further context-relative paths: a caller that already
+    knows test files by name — a task's F2P/P2P files, gold-only files — can name them
+    here. The run wires ``test_paths`` and none of ``exclude`` today, because the build
+    happens once per source, before any candidate exists whose per-candidate test files
+    could be known: the any-depth test-directory and test-file-pattern removal is what
+    carries the isolation, and per-candidate excludes remain an open call.
     """
-    with staged_context(recipe.path.parent, exclude=exclude) as staged:
+    with staged_context(recipe.path.parent, exclude=exclude, test_paths=test_paths) as staged:
         staged_recipe = staged / recipe.path.name
         staged_recipe.write_text(recipe.text, encoding="utf-8")
         return build_image(staged_recipe, staged, tag, process=process, secrets=secrets)

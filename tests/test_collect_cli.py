@@ -1735,7 +1735,8 @@ def test_the_staged_context_leaves_out_the_source_test_paths(
     (tmp_path / "env" / "spec").mkdir()
     (tmp_path / "env" / "spec" / "login_spec.rb").write_text("login\n", encoding="utf-8")
     (tmp_path / "env" / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
-    entry = dockerfile_entry("a", "acme/payments-core", tmp_path, f"FROM python@{PIN}\nCOPY . /app\n")
+    recipe = f"FROM python@{PIN}\nCOPY . /app\n"
+    entry = dockerfile_entry("a", "acme/payments-core", tmp_path, recipe)
     entry["test_paths"] = ["spec/**"]
     config = write_config(tmp_path, [entry])
     fake_providers(monkeypatch, {"a": history.source})

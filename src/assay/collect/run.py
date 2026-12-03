@@ -313,6 +313,7 @@ def _run_sources(
                 digest = build_recipe(
                     recipe,
                     f"assay-{entry.source.id}",
+                    test_paths=entry.source.test_paths,
                     process=registry.build_process(),
                     secrets=entry.secret_values,
                 )
