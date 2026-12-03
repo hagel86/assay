@@ -1685,6 +1685,23 @@ def binary_commit(repo: GitRepo) -> tuple[str, str]:
     return base, repo.git("rev-parse", "HEAD").strip()
 
 
+def test_entry_at_reports_a_path_the_commit_does_not_have_as_none(git_repo: GitRepo) -> None:
+    base, head_sha = binary_commit(git_repo)
+
+    assert git.entry_at(git_repo.path, head_sha, "assets/gone.png") is None
+    assert git.entry_at(git_repo.path, base, "assets/logo.png") is None
+
+
+def test_entry_at_refuses_a_ref_that_is_not_a_commit_id(git_repo: GitRepo) -> None:
+    with pytest.raises(ValueError, match="commit id"):
+        git.entry_at(git_repo.path, "main", "src/a.py")
+
+
+def test_blob_bytes_refuse_a_sha_that_is_not_an_object_id(git_repo: GitRepo) -> None:
+    with pytest.raises(ValueError, match="object id"):
+        git.blob_bytes(git_repo.path, "not-a-sha")
+
+
 def test_entry_at_reports_the_mode_kind_and_size_of_a_blob(git_repo: GitRepo) -> None:
     _, head_sha = binary_commit(git_repo)
 

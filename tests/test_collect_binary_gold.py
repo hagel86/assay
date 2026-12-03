@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import cast
 
@@ -123,6 +124,51 @@ def test_the_first_refusal_answers_for_the_whole_pull_so_no_partial_list_comes_b
     )
 
     assert refusal_of(result) == "gold_too_large"
+
+
+def test_a_symlink_is_refused_as_binary_gold_patch_not_fetched(git_repo: GitRepo) -> None:
+    head = write_binaries(git_repo, {"assets/logo.png": PNG})
+    (git_repo.path / "assets/link.png").symlink_to("logo.png")
+    git_repo.git("add", "-A")
+    git_repo.git("commit", "-q", "-m", "link")
+    head = git_repo.git("rev-parse", "HEAD").strip()
+
+    result = fetch_gold_binaries(git_repo.path, head, [gold("assets/link.png")])
+
+    assert refusal_of(result) == "binary_gold_patch"
+
+
+def test_a_submodule_is_refused_as_binary_gold_patch_not_fetched(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    child = tmp_path / "child"
+    child.mkdir()
+    (child / "c.txt").write_text("c\n")
+    git_repo.commit({"src/a.py": "one\n"}, "base")
+    for args in (
+        ["git", "init", "-q", "-b", "main", str(child)],
+        ["git", "-C", str(child), "add", "-A"],
+        ["git", "-C", str(child), "commit", "-q", "-m", "c"],
+        [
+            "git",
+            "-C",
+            str(git_repo.path),
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            str(child),
+            "vendor/child",
+        ],
+    ):
+        subprocess.run(args, check=True, capture_output=True)
+    git_repo.git("commit", "-q", "-m", "submodule")
+    head = git_repo.git("rev-parse", "HEAD").strip()
+
+    result = fetch_gold_binaries(git_repo.path, head, [gold("vendor/child")])
+
+    assert refusal_of(result) == "binary_gold_patch"
 
 
 def test_an_added_binary_the_head_tree_does_not_have_is_a_git_error(git_repo: GitRepo) -> None:
