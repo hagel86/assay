@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from assay.catalog.blobs import BlobStoreError
+from assay.catalog.errors import RetireRefused
 from assay.catalog.records import (
     AdmissionStatus,
     RecordFilter,
@@ -33,6 +34,17 @@ from assay.config.schema import VISIBILITIES, CollectorConfig
 def _catalog_root(config: CollectorConfig) -> Path:
     """The local directory the config's ``file://`` catalog URI names."""
     return Path(urlsplit(config.catalog).path)
+
+
+def _round_trips_utf8(value: str) -> bool:
+    """False for argv text carrying surrogate escapes — bytes no UTF-8 decode could
+    read. SQLite cannot bind such a string, so every catalog command refuses it up
+    front, before the store can see the argument."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _status_value(value: str) -> AdmissionStatus:
@@ -224,6 +236,10 @@ def run_list(
     as_json: bool = False,
 ) -> int:
     """``assay catalog list``: the records matching the filters, task-id order (E9)."""
+    for flag, value in (("--tenant", tenant), ("--source", source_id)):
+        if value is not None and not _round_trips_utf8(value):
+            print(f"assay: catalog list: {flag} {ascii(value)} is not UTF-8 text", file=sys.stderr)
+            return 2
     record_filter = RecordFilter(
         tenant=tenant,
         statuses=tuple(statuses),
@@ -264,6 +280,9 @@ def _blobs_line(catalog: FileCatalog, record: TaskRecord) -> str:
 
 def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) -> int:
     """``assay catalog show TASK_ID``: one record's metadata, gates and refs (E9)."""
+    if not _round_trips_utf8(task_id):
+        print(f"assay: catalog show: task id {ascii(task_id)} is not UTF-8 text", file=sys.stderr)
+        return 2
     with FileCatalog(_catalog_root(config)) as catalog:
         record = catalog.get_record(task_id)
         if record is None:
@@ -311,6 +330,11 @@ def run_retire(
     config: CollectorConfig, task_id: str, *, reason: str, retired_by: str | None
 ) -> int:
     """``assay catalog retire TASK_ID --reason TEXT``: retire, keeping every blob (E9)."""
+    for what, value in (("task id", task_id), ("--reason", reason), ("--retired-by", retired_by)):
+        if not _round_trips_utf8(value or ""):
+            # ascii(), never the value itself: the escapes must survive a stderr whose
+            # encoding is strict, and a surrogate in the message would crash the print.
+            raise RetireRefused(f"{what} {ascii(value)} is not UTF-8 text, so nothing is retired")
     by = retired_by if retired_by else _default_retired_by()
     with FileCatalog(_catalog_root(config)) as catalog:
         record = catalog.retire(task_id, reason=reason, retired_by=by, retired_at=datetime.now(UTC))
