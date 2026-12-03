@@ -1171,7 +1171,7 @@ def _token_config(tmp_path: Path) -> Path:
     )
 
 
-@pytest.mark.parametrize("field", ["brief", "brief-file", "reason", "note"])
+@pytest.mark.parametrize("field", ["brief", "brief-file", "reason", "prune-reason", "note"])
 def test_a_credential_in_reviewer_text_is_stored_scrubbed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1186,7 +1186,12 @@ def test_a_credential_in_reviewer_text_is_stored_scrubbed(
     brief_file = tmp_path / "brief.txt"
     brief_file.write_text(f"expected: retries; {FAKE_TOKEN}\n", encoding="utf-8")
     with FileCatalog(tmp_path / "catalog") as catalog:
-        task_id = store_pending(catalog, 1)
+        if field == "prune-reason":
+            task_id = store_pending(
+                catalog, 1, fail_to_pass=(F2P_A, F2P_B), difficulty=Difficulty(size="s")
+            )
+        else:
+            task_id = store_pending(catalog, 1)
 
     if field == "brief":
         args = [
@@ -1223,6 +1228,20 @@ def test_a_credential_in_reviewer_text_is_stored_scrubbed(
             REVIEWER,
             "--reason",
             f"the statement leaks {FAKE_TOKEN}",
+        ]
+    elif field == "prune-reason":
+        args = [
+            "review",
+            "approve",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--prune-f2p",
+            F2P_A,
+            "--reason",
+            f"unstable across runs: {FAKE_TOKEN}",
         ]
     else:
         args = [
