@@ -4,7 +4,8 @@
 or ``--entry-file``, with a few key flags to fill or override it — is validated
 through the loader's own rules in memory first, then the file is rewritten atomically,
 so an invalid entry never changes a byte and nothing ever contacts a host. ``remove``
-lands with its tests.
+applies the entry's removal policy to the catalog first, in one transaction, and
+rewrites the config second; ``purge`` is refused.
 """
 
 from __future__ import annotations
@@ -12,9 +13,12 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
-from assay.config import add_source
+from assay.catalog.cli import _catalog_root, _default_retired_by
+from assay.catalog.store import FileCatalog
+from assay.config import add_source, remove_source
 from assay.config.errors import ConfigError
 from assay.config.loader import parse_yaml, read_config_text
 from assay.config.schema import CollectorConfig, RemovePolicy
@@ -76,10 +80,46 @@ def run_remove(
 ) -> int:
     """``assay source remove ID``: apply the policy and drop the entry (E10).
 
-    Stub: answers exit 1 and writes nothing yet.
+    The policy is the flag, else the entry's ``retention.on_remove``, else ``keep``.
+    The catalog changes first, in one transaction — records marked
+    ``source_status: removed``, admitted records retired under ``retire``,
+    in-flight sign-off items cancelled, the watermark dropped, the removal row
+    written — and the config file is rewritten second: a catalog failure leaves the
+    file untouched, and a rewrite failure after the catalog step is reported at
+    exit 1 with the removal already recorded; re-running the command is idempotent
+    (the catalog step then finds nothing left to do) and a re-run of a completed
+    removal — the entry gone — is the same ``no source with id`` exit 1 any unknown
+    id gets. ``purge`` is refused at exit 2 before anything is written: it is not
+    supported yet (COLLECTOR 11 keeps it for legal and privacy requests).
     """
-    _ = config, source_id, path, policy, removed_by
-    return 1
+    entry = remove_source(config, source_id)
+    effective = RemovePolicy(policy) if policy is not None else entry.policy
+    if effective is RemovePolicy.PURGE:
+        print(
+            f"assay: source {source_id}: policy purge is not supported yet; use keep or retire",
+            file=sys.stderr,
+        )
+        return 2
+    by = removed_by if removed_by else _default_retired_by()
+    with FileCatalog(_catalog_root(config)) as catalog:
+        summary = catalog.remove_source(
+            source_id, policy=effective, removed_by=by, removed_at=datetime.now(UTC)
+        )
+    try:
+        remove_source(config, source_id, path=path)
+    except ConfigError as error:
+        print(
+            f"assay: source {source_id}: the removal is recorded in the catalog, but the"
+            f" config file could not be rewritten ({'; '.join(error.problems)}); fix the"
+            " file and run the command again",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"{source_id}: removed (policy {effective.value}), {summary.marked} record(s) marked,"
+        f" {len(summary.retired)} retired, {len(summary.cancelled)} review item(s) cancelled"
+    )
+    return 0
 
 
 __all__ = ["run_add", "run_remove"]

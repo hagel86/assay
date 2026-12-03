@@ -2073,3 +2073,44 @@ def test_two_sources_on_one_ghe_repository_with_the_same_api_base_load(
     config = load(tmp_path, data)
 
     assert [source.id for source in config.sources] == ["docs-site", "ghe"]
+
+
+# --- removing the last entry, adding to an empty list --------------------------------------------
+
+
+def test_remove_source_of_the_last_entry_leaves_a_loadable_empty_list(tmp_path: Path) -> None:
+    """A config with no sources still loads: dropping the last entry rewrites the
+    list as the empty flow list, since an empty block list is no YAML."""
+    path = write(tmp_path, yaml.safe_dump(document() | {"sources": [entry()]}, sort_keys=False))
+    try:
+        removed = remove_source(
+            load_config(path, running_version=RUNNING), "payments-core", path=path
+        )
+    except ConfigError as error:
+        pytest.fail(f"the last entry cannot be removed yet: {error.problems}")
+
+    assert removed.config.sources == ()
+    after = load_config(path, running_version=RUNNING)
+    assert after.sources == ()
+    assert after == removed.config
+    assert "sources: []" in path.read_text(encoding="utf-8")
+
+
+def test_add_source_seeds_an_empty_sources_list(tmp_path: Path) -> None:
+    """Adding to a `sources: []` config starts a fresh block-style list, so the file
+    stays editable the way every other config is."""
+    path = write(tmp_path, yaml.safe_dump(document() | {"sources": []}, sort_keys=False))
+    try:
+        added = add_source(
+            load_config(path, running_version=RUNNING),
+            entry(id="ledger", repo="acme/ledger"),
+            path=path,
+        )
+    except ConfigError as error:
+        pytest.fail(f"an empty sources list cannot be added to yet: {error.problems}")
+
+    assert [source.id for source in added.sources] == ["ledger"]
+    assert load_config(path, running_version=RUNNING) == added
+    text = path.read_text(encoding="utf-8")
+    assert text.count("- id: ledger") == 1
+    assert "sources: []" not in text

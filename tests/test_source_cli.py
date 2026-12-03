@@ -316,8 +316,9 @@ def store_records(tmp_path: Path, source_id: str, *numbers: int, **overrides: An
 
 
 def records_of(tmp_path: Path, source_id: str) -> list[Any]:
+    """The catalog's records of one source id."""
     with FileCatalog(tmp_path / "catalog") as catalog:
-        return list(catalog.list_records())
+        return [record for record in catalog.list_records() if record.source.source_id == source_id]
 
 
 def removals_of(tmp_path: Path) -> tuple[Any, ...]:
