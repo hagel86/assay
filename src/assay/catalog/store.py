@@ -541,6 +541,7 @@ class FileCatalog:
             fail("removed_by", "be a non-blank string", removed_by)
         require_aware(removed_at, "removed_at")
         with self._transaction() as conn:
+            retired: list[str] = []
             cancelled: list[str] = []
             marked = 0
             rows = conn.execute(
@@ -573,6 +574,25 @@ class FileCatalog:
                         ),
                     )
                     cancelled.append(record.task_id)
+                elif (
+                    record.admission_status is AdmissionStatus.ADMITTED
+                    and policy is RemovePolicy.RETIRE
+                ):
+                    # E9's retire path, inside the same transaction: only an admitted
+                    # record retires, an already-retired one keeps its earlier reason
+                    # and gets no second audit row, and no blob is touched.
+                    moved = replace(
+                        moved,
+                        admission_status=AdmissionStatus.RETIRED,
+                        retire_reason=SOURCE_REMOVED,
+                        retired_at=removed_at,
+                    )
+                    conn.execute(
+                        "INSERT INTO retirements (task_id, retired_by, reason, retired_at)"
+                        " VALUES (?, ?, ?, ?)",
+                        (record.task_id, removed_by, SOURCE_REMOVED, removed_at.isoformat()),
+                    )
+                    retired.append(record.task_id)
                 if moved.source_status != "removed":
                     moved = replace(moved, source_status="removed", updated_at=self.clock())
                     self._store(conn, moved)
@@ -589,14 +609,14 @@ class FileCatalog:
                     policy.value,
                     removed_by,
                     removed_at.isoformat(),
-                    "[]",
+                    json.dumps(retired),
                     json.dumps(cancelled),
                     marked,
                 ),
             )
             conn.execute("DELETE FROM watermarks WHERE source_id = ?", (source_id,))
             return SourceRemoval(
-                source_id, policy, removed_by, removed_at, (), tuple(cancelled), marked
+                source_id, policy, removed_by, removed_at, tuple(retired), tuple(cancelled), marked
             )
 
     def source_removals(self) -> tuple[SourceRemoval, ...]:
