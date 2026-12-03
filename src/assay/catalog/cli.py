@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -28,7 +29,9 @@ from assay.catalog.records import (
     TaskRecord,
 )
 from assay.catalog.store import FileCatalog
+from assay.config.redact import scrub
 from assay.config.schema import VISIBILITIES, CollectorConfig
+from assay.review.queue import _secrets
 
 
 def _catalog_root(config: CollectorConfig) -> Path:
@@ -335,7 +338,12 @@ def run_retire(
             # ascii(), never the value itself: the escapes must survive a stderr whose
             # encoding is strict, and a surrogate in the message would crash the print.
             raise RetireRefused(f"{what} {ascii(value)} is not UTF-8 text, so nothing is retired")
-    by = retired_by if retired_by else _default_retired_by()
+    # The free text is scrubbed of the config's resolved credentials before the store
+    # sees it — before the blank check inside retire, too — the way a review verdict's
+    # reason and brief are (E8): a pasted key must reach no record, audit row or show.
+    secrets = _secrets(config, os.environ)
+    reason = scrub(reason, secrets)
+    by = scrub(retired_by if retired_by else _default_retired_by(), secrets)
     with FileCatalog(_catalog_root(config)) as catalog:
         record = catalog.retire(task_id, reason=reason, retired_by=by, retired_at=datetime.now(UTC))
     print(f"{record.task_id}: retired")
