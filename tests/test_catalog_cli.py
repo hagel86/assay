@@ -20,6 +20,7 @@ import pytest
 import yaml
 from conftest import COLLECTED
 from test_catalog_store import FakeClock, make_record
+from test_collect_cli import source_entry
 
 from assay.catalog.errors import CatalogError, RetireRefused, UnknownTask
 from assay.catalog.records import (
@@ -313,13 +314,13 @@ def test_retiring_an_unknown_task_id_names_it(tmp_path: Path) -> None:
 # --- the CLI: dispatch, views and exit codes ------------------------------------------------------
 
 
-def write_config(tmp_path: Path) -> Path:
+def write_config(tmp_path: Path, sources: list[dict[str, object]] | None = None) -> Path:
     """A collector YAML whose catalog is the tmp directory (the catalog commands' --config)."""
     document: dict[str, object] = {
         "schema_version": 1,
         "collector_version": "0.1.0",
         "catalog": f"file://{tmp_path / 'catalog'}",
-        "sources": [],
+        "sources": sources or [],
     }
     path = tmp_path / "collector.yaml"
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
@@ -858,6 +859,81 @@ def test_show_refuses_a_non_utf8_task_id(
     assert len(captured.err.strip().splitlines()) == 1
     assert "UTF-8" in captured.err
     assert captured.out == ""
+
+
+# --- the retire's free text is scrubbed of credential values (E9-fix) -----------------------------
+
+FAKE_TOKEN = "ghp_CANARYcanaryCANARYcanary0123456789"
+
+
+def _token_config(tmp_path: Path) -> Path:
+    """A collector YAML whose one source resolves ASSAY_REVIEW_TOKEN: the variable the
+    retire's free text is scrubbed against, the way a review verdict's is (E8)."""
+    return write_config(
+        tmp_path,
+        sources=[
+            source_entry(
+                "a",
+                "acme/payments-core",
+                auth={"method": "token", "token_env": "ASSAY_REVIEW_TOKEN"},
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize("field", ["reason", "retired-by"])
+def test_a_credential_in_the_retire_text_is_stored_scrubbed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+) -> None:
+    """The retire's free text runs through the E8 scrubber before the store sees it:
+    a credential pasted into the reason or `--retired-by` reaches the record JSON,
+    the retirements row, `catalog show` and its JSON only scrubbed."""
+    monkeypatch.setenv("ASSAY_REVIEW_TOKEN", FAKE_TOKEN)
+    config = _token_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    reason = f"license change; leaked {FAKE_TOKEN}" if field == "reason" else "license change"
+    by = f"ops-{FAKE_TOKEN}" if field == "retired-by" else "ops"
+    assert (
+        main(
+            [
+                "catalog",
+                "retire",
+                record.task_id,
+                "--config",
+                str(config),
+                "--reason",
+                reason,
+                "--retired-by",
+                by,
+            ]
+        )
+        == 0
+    )
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        moved = catalog.get_record(record.task_id)
+        assert moved is not None
+        (audit,) = catalog.retirements(record.task_id)
+    if field == "reason":
+        assert moved.retire_reason == "license change; leaked ***"
+    else:
+        assert audit.retired_by == "ops-***"
+    stored_text = f"{moved.retire_reason}\x00{audit.reason}\x00{audit.retired_by}"
+    assert FAKE_TOKEN not in stored_text
+
+    capsys.readouterr()
+    assert main(["catalog", "show", record.task_id, "--config", str(config), "--json"]) == 0
+    assert FAKE_TOKEN not in capsys.readouterr().out
+    assert main(["catalog", "show", record.task_id, "--config", str(config)]) == 0
+    assert FAKE_TOKEN not in capsys.readouterr().out
+
+    blob = b"".join(p.read_bytes() for p in (tmp_path / "catalog").rglob("*") if p.is_file())
+    assert FAKE_TOKEN.encode("utf-8") not in blob
 
 
 def test_list_records_ands_the_sql_fields_status_and_source(tmp_path: Path) -> None:
