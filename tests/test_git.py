@@ -1687,6 +1687,31 @@ def test_a_clone_with_a_credential_env_configures_the_helper_for_that_call_alone
     assert not [name for name in checkout_env if name.startswith("GIT_CONFIG_KEY_")]
 
 
+def test_the_credential_variable_reaches_the_clone_call_and_no_later_call(
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The token variable is lent to the one private clone: every git call after it —
+    # a checkout, an apply, an export — runs without it, so no command inherits a
+    # credential it has no use for.
+    fake_git()  # after the commits: the fake answers nothing a checkout could read back
+    monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
+    mark = len(git_calls)
+
+    git.clone("https://github.com/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR)
+    git.checkout(tmp_path / "clone", FULL_40)
+    git.apply(tmp_path / "clone", GOOD_PATCH)
+
+    ours = git_calls[mark:]
+    assert len(ours) == 3
+    assert ours[0][1]["env"].get(HELPER_VAR) == HELPER_TOKEN  # the clone's helper answers from it
+    for argv, kwargs in ours[1:]:
+        assert HELPER_VAR not in kwargs["env"]
+        assert HELPER_TOKEN not in " ".join(argv)
+
+
 def test_the_helper_is_given_the_host_the_clone_url_names(
     tmp_path: Path,
     git_calls: list[tuple[list[str], dict[str, Any]]],
