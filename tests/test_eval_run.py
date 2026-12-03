@@ -1,0 +1,382 @@
+"""Acceptance tests for EV10a: assay eval run core (serial)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import threading
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from assay.catalog.errors import CatalogUnwritable
+from assay.catalog.records import (
+    AdmissionStatus,
+    Difficulty,
+    EnvironmentRef,
+    GateResults,
+    SourceInfo,
+    TaskRecord,
+    TrackerInfo,
+    Watermark,
+)
+from assay.catalog.store import FileCatalog
+from assay.eval.adapters.base import AgentReport, HarnessAdapter, Invocation
+from assay.eval.config import parse_eval_config
+from assay.eval.grader import Grader
+from assay.eval.patch import Extracted, extract_patch
+from assay.eval.run import plan, run_eval
+from assay.eval.sandbox.base import ExecResult, SandboxError
+from assay.eval.store import EvalStore
+from assay.eval.tasks import select_tasks
+from assay.eval.trees import SourceTarget, TreeCache
+from assay.eval.types import EvalConfig, HarnessSpec
+from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
+from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
+from assay.testing.fake_testrunner import FakeTestRunner
+
+_HASH = "sha256:" + "a" * 64
+
+
+def _pass_log() -> str:
+    return json.dumps(
+        {
+            "exitcode": 0,
+            "tests": [
+                {"nodeid": "tests/test_app.py::test_f2p", "outcome": "passed"},
+                {"nodeid": "tests/test_app.py::test_p2p", "outcome": "passed"},
+            ],
+            "summary": {"total": 2},
+        }
+    )
+
+
+def _seed_env(
+    tmp_path: Path, n_tasks: int = 4, *, max_trials: int = 50, max_wall_hours: float = 1.0, seed: int = 11,
+    with_cred: bool = False,
+) -> tuple[EvalConfig, TreeCache]:
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "tests" / "test_app.py").write_text("def test_p2p(): assert True\n", encoding="utf-8")
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_AUTHOR_NAME": "T",
+        "GIT_AUTHOR_EMAIL": "t@e",
+        "GIT_COMMITTER_NAME": "T",
+        "GIT_COMMITTER_EMAIL": "t@e",
+    }
+    subprocess.run(["git", "-C", str(repo), "init", "--quiet"], env=env, check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], env=env, check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], env=env, check=True, capture_output=True)
+    base_sha = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    with_tests = tmp_path / "with_tests"
+    shutil.copytree(repo, with_tests)
+    (with_tests / "tests" / "test_app.py").write_text(
+        "def test_p2p(): assert True\ndef test_f2p(): assert True\n", encoding="utf-8"
+    )
+    ex = extract_patch(repo, with_tests)
+    assert isinstance(ex, Extracted)
+
+    cat_dir = tmp_path / "cat"
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    with FileCatalog(cat_dir) as cat:
+        test_ref = cat.put_blob(ex.patch.encode("utf-8"))
+        gold_ref = cat.put_blob(b"diff --git a/g b/g\n")
+        for i in range(1, n_tasks + 1):
+            stmt_ref = cat.put_blob(f"Task {i}".encode())
+            cat.upsert_record(
+                TaskRecord(
+                    task_id=f"github:org/repo:{i}",
+                    content_hash=f"sha256:{i:064x}",
+                    source=SourceInfo(
+                        source_id="src1",
+                        provider="github",
+                        host="github.com",
+                        owner="org",
+                        repo="repo",
+                        pull_id=i,
+                        base_commit=base_sha,
+                        merge_commit="2" * 40,
+                        created_at=now,
+                        merged_at=now,
+                        first_commit_at=now,
+                    ),
+                    tracker=TrackerInfo("none", "", None, None, "pull_request", ()),
+                    environment=EnvironmentRef("e1", _HASH, None, ("pytest",), "pytest_json"),
+                    problem_statement_ref=stmt_ref,
+                    hints_ref=None,
+                    test_patch_ref=test_ref,
+                    gold_patch_ref=gold_ref,
+                    fail_to_pass=("tests/test_app.py::test_f2p",),
+                    pass_to_pass=("tests/test_app.py::test_p2p",),
+                    difficulty=Difficulty("s", "under_15_min", 10, "estimated"),
+                    gates=GateResults(True, True, 3, "not_run", (), 0),
+                    admission_status=AdmissionStatus.ADMITTED,
+                    rejection_code=None,
+                    tenant="default",
+                    visibility="public",
+                    source_status="active",
+                    collector_version="0.1.0",
+                    config_hash=_HASH,
+                    canary_id=cat.canary_id,
+                    watermark=Watermark(now, i),
+                    flake_runs=3,
+                    collected_at=now,
+                    updated_at=now,
+                )
+            )
+
+    doc: dict[str, Any] = {
+        "schema_version": 1,
+        "catalog": f"file://{cat_dir}",
+        "workdir": str(tmp_path / "work"),
+        "epochs": 2,
+        "stats": {"seed": seed},
+        "budget": {"max_trials": max_trials, "max_wall_hours": max_wall_hours},
+        "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+        "arms": [
+            {"id": "arm-a", "harness": "fake", "model": "m1"},
+            {"id": "arm-b", "harness": "fake", "model": "m2"},
+        ],
+    }
+    if with_cred:
+        doc["budget"]["max_tokens"] = 1_000_000
+        doc["budget"]["max_tokens_per_trial"] = 100_000
+        doc["credentials"] = {
+            "sub": {
+                "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                "hosts": ["api.anthropic.com"],
+                "source_env": "ASSAY_CLAUDE_TOKEN",
+            }
+        }
+        doc["arms"][0]["credential"] = "sub"
+    cfg = parse_eval_config(doc)
+    trees = TreeCache(tmp_path / "trees", provider_for=lambda _: SourceTarget(str(repo)))
+    return cfg, trees
+
+
+def _adapter_factory(n: int) -> Any:
+    steps = [
+        FakeAdapterStep(
+            invocation=Invocation(argv=("/bin/ok",), env={}, stdin=None, files={}),
+            report=AgentReport(usage=None, events=(), crashed=False),
+        )
+        for _ in range(n)
+    ]
+    shared = FakeAdapter(script=steps)
+
+    def _make(spec: HarnessSpec) -> HarnessAdapter:
+        _ = spec
+        return shared
+
+    return _make
+
+
+def test_run_eval_limit_writes_rows_shuffles_interleaves_and_uses_single_thread(
+    tmp_path: Path,
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=4, seed=7)
+    cfg_other, _ = _seed_env(tmp_path / "other", n_tasks=4, seed=99)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        sel = select_tasks(cat, cfg)
+    p1 = plan(cfg, sel, limit=3)
+    p2 = plan(cfg, sel, limit=3)
+    p_other = plan(cfg_other, sel, limit=3)
+    assert p1.items == p2.items
+    assert len(p1.items) == 3 * 2 * 2
+    assert p1.items != p_other.items
+    # Interleaving: consecutive items do not run all of one arm before the second arm
+    assert {p1.items[0].arm_id, p1.items[1].arm_id} == {"arm-a", "arm-b"}
+
+    seen_threads: set[int] = set()
+
+    class _ThreadCheckingStore(EvalStore):
+        def finish_trial(self, *args: Any, **kwargs: Any) -> Any:
+            seen_threads.add(threading.get_ident())
+            return super().finish_trial(*args, **kwargs)
+
+    n = len(p1.items)
+    sb = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(n)]
+    )
+    gr = Grader(FakeTestRunner([(0, _pass_log()) for _ in range(n)]))
+    out = run_eval(
+        cfg,
+        limit=3,
+        store_factory=_ThreadCheckingStore,
+        adapter_factory=_adapter_factory(n),
+        sandbox=sb,
+        trees=trees,
+        grader=gr,
+    )
+    assert out.exit_code == 0
+    assert out.run_id is not None
+    assert out.completed_trials == n
+    assert len(seen_threads) == 1
+    with FileCatalog(cfg.catalog_path()) as cat:
+        rows = EvalStore(cat).trials(out.run_id)
+        assert len(rows) == n
+        assert all(r.status == "done" for r in rows)
+
+
+def test_dry_run_and_max_trials_cap_and_wall_cap(tmp_path: Path) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=3, max_trials=10, max_wall_hours=1.0)
+    # 3 tasks * 2 arms * 2 epochs = 12 > max_trials(10) -> refused with exit 1
+    refused = run_eval(cfg, dry_run=True, trees=trees)
+    assert refused.exit_code == 1
+    assert refused.planned_trials == 12
+
+    # Limit 2 -> 8 <= 10 -> dry_run succeeds, runs 0 trials
+    dry = run_eval(cfg, limit=2, dry_run=True, trees=trees)
+    assert dry.exit_code == 0
+    assert dry.planned_trials == 8
+    assert dry.backend == "docker"
+    assert dry.arms == ("arm-a", "arm-b")
+
+    # Clock jumps past max_wall_hours after 1 trial -> interrupted, exit 2, resumable
+    ticks = iter([0.0, 0.0, 10.0, 4000.0, 4000.0, 4000.0])
+    sb = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(8)]
+    )
+    gr = Grader(FakeTestRunner([(0, _pass_log()) for _ in range(8)]))
+    stopped = run_eval(
+        cfg,
+        limit=2,
+        adapter_factory=_adapter_factory(8),
+        sandbox=sb,
+        trees=trees,
+        grader=gr,
+        clock=lambda: next(ticks, 4000.0),
+    )
+    assert stopped.exit_code == 2
+    assert stopped.status == "interrupted"
+    assert stopped.completed_trials == 1
+    assert stopped.run_id is not None
+
+    # Resume with fresh clock finishes the remaining 7 trials
+    resumed = run_eval(
+        cfg,
+        resume=stopped.run_id,
+        adapter_factory=_adapter_factory(7),
+        sandbox=FakeBackend(
+            script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(7)]
+        ),
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(7)])),
+        clock=lambda: 0.0,
+        docker_process=lambda a, e, t: (0, "", ""),
+    )
+    assert resumed.exit_code == 0
+    assert resumed.completed_trials == 8
+
+
+def test_keyboard_interrupt_resume_retries_infra_and_cleans_leftovers(tmp_path: Path) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=2, max_trials=10)
+    # 2 tasks * 2 arms * 1 epoch = 4 trials:
+    # trial 1 passes, trial 2 INFRA_ERROR (3 failed attempts), trial 3 raises KeyboardInterrupt!
+    sb1 = FakeBackend(
+        script=[
+            FakeExecStep(ExecResult(0, False, "", "", False, 0.1)),
+            FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down")),
+            FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down")),
+            FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down")),
+            FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=KeyboardInterrupt()),
+        ]
+    )
+    interrupted = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(10),
+        sandbox=sb1,
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log())])),
+    )
+    assert interrupted.exit_code == 3
+    assert interrupted.status == "interrupted"
+    assert interrupted.run_id is not None
+
+    docker_calls: list[list[str]] = []
+    cleaned = [False]
+
+    def fake_docker(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        _ = env, timeout
+        docker_calls.append(list(argv))
+        if argv[:3] == ["docker", "ps", "-aq"]:
+            return (0, "cid-1\n", "")
+        if argv[:3] == ["docker", "network", "ls"]:
+            return (0, "assay-eval-oldnet\n", "")
+        return (0, "", "")
+
+    # On resume: trial 1 (PASSED) is skipped; trial 2 (INFRA_ERROR) + trials 3 & 4 run = 3 trials
+    resumed = run_eval(
+        cfg,
+        resume=interrupted.run_id,
+        adapter_factory=_adapter_factory(3),
+        sandbox=FakeBackend(
+            script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(3)]
+        ),
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(3)])),
+        docker_process=fake_docker,
+        cleanup_hook=lambda: cleaned.__setitem__(0, True),
+    )
+    assert resumed.exit_code == 0
+    assert cleaned[0] is True
+    assert ["docker", "rm", "-f", "cid-1"] in docker_calls
+    assert ["docker", "network", "rm", "assay-eval-oldnet"] in docker_calls
+    with FileCatalog(cfg.catalog_path()) as cat:
+        rows = EvalStore(cat).trials(interrupted.run_id)
+        assert len(rows) == 4
+        assert all(r.outcome == "passed" for r in rows)
+
+
+def test_infra_error_exits_2_unopenable_catalog_exits_4_and_failed_preflight_exits_1(
+    tmp_path: Path,
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, max_trials=10)
+    # 1. Run ending with INFRA_ERROR exits 2
+    sb_err = FakeBackend(
+        script=[
+            FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("bad"))
+            for _ in range(6)
+        ]
+    )
+    out_infra = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(6),
+        sandbox=sb_err,
+        trees=trees,
+        grader=Grader(FakeTestRunner([])),
+    )
+    assert out_infra.exit_code == 2
+
+    # 2. Unopenable catalog exits 4
+    def broken_catalog(path: Path) -> FileCatalog:
+        raise CatalogUnwritable(f"cannot open {path}")
+
+    out_cat = run_eval(cfg, catalog_factory=broken_catalog)
+    assert out_cat.exit_code == 4
+
+    # 3. Egress run whose firewall preflight fails exits 1 and starts no trial
+    cfg_egress, trees_e = _seed_env(tmp_path / "eg", n_tasks=1, with_cred=True)
+    sb_never = FakeBackend(script=[])
+    out_pre = run_eval(
+        cfg_egress,
+        epochs=1,
+        sandbox=sb_never,
+        trees=trees_e,
+        egress_preflight=lambda: False,
+    )
+    assert out_pre.exit_code == 1
+    assert len(sb_never.calls) == 0

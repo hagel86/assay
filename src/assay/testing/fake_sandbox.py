@@ -32,7 +32,7 @@ class FakeExecStep:
     result: ExecResult
     mutate: Callable[[Path], object] | None = None
     denials: tuple[EgressDenial, ...] = ()
-    raise_error: Exception | None = None
+    raise_error: BaseException | None = None
 
 
 class FakeBackend:
