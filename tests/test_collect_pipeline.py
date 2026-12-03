@@ -116,8 +116,13 @@ class History:
         merged_at: datetime | None = None,
         base_ref: str = "main",
         executable: Sequence[str] = (),
+        binaries: dict[str, bytes | None] | None = None,
     ) -> Landed:
-        """Merge pull ``number``: by default one new test file and one new source file."""
+        """Merge pull ``number``: by default one new test file and one new source file.
+
+        ``binaries`` adds real binary files the way the host reports them (no patch
+        text); a None value deletes one.
+        """
         changes = files or {
             f"tests/test_n{number}.py": "def test_it(): ...\n",
             f"src/mod{number}.py": f"N = {number}\n",
@@ -129,6 +134,21 @@ class History:
             target.write_text(text)
             if name in executable:
                 os.chmod(target, 0o755)
+        binary_status: dict[str, str] = {}
+        for name, data in (binaries or {}).items():
+            target = self.repo.path / name
+            try:
+                self.repo.git("cat-file", "-e", f"{parent}:{name}")
+                existed = True
+            except subprocess.CalledProcessError:
+                existed = False
+            if data is None:
+                target.unlink()
+                binary_status[name] = "removed"
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                binary_status[name] = "modified" if existed else "added"
         self.repo.git("add", "-A")
         self.repo.git("commit", "-q", "-m", f"pull {number}")
         merge = self.repo.git("rev-parse", "HEAD").strip()
@@ -142,6 +162,17 @@ class History:
                 diff=hunks_of(self.repo, parent, merge, name),
             )
             for name in changes
+        ]
+        patch_files += [
+            PatchFile(
+                path=name,
+                status=cast(Any, binary_status[name]),
+                before_blob="0" * 40,
+                after_blob="1" * 40,
+                is_binary=True,
+                diff=None,
+            )
+            for name in (binaries or {})
         ]
         when = merged_at or T0 + number * HOUR
         pull = PullRequest(
@@ -1085,6 +1116,146 @@ def test_a_pull_whose_split_would_reject_is_still_decided_at_the_merge_base_stag
         "merge_base",
     )
     assert result.decisions == (("github:acme/payments-core:1", "merge_kind_unknown"),)
+
+
+# --- the gold side's binary blobs (E5) ---------------------------------------------------
+
+LOGO = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+ICON = b"\x00\x01\x02\x03icon"
+
+
+def test_a_binary_gold_file_is_fetched_and_the_pull_becomes_a_record(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, binaries={"assets/logo.png": LOGO})
+    runner = FakeTestRunner(good(1))
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    record = record_of(catalog, 1)
+    assert len(record.gold_binaries) == 1
+    entry = record.gold_binaries[0]
+    assert (entry.path, entry.mode, entry.status) == ("assets/logo.png", "100644", "added")
+    assert entry.size == len(LOGO)
+    assert catalog.get_blob(entry.sha256) == LOGO  # read back, digest verified
+    assert len(runner.calls) == 7  # the rebuilt tree matched, so validation ran
+    assert history.calls("get_file") == []  # the fetch came from the cache clone, not the API
+
+
+def test_a_modified_binary_gold_file_is_fetched_at_the_head_commit(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, binaries={"assets/logo.png": ICON})
+    history.land(2, binaries={"assets/logo.png": LOGO})
+    runner = FakeTestRunner([*good(1), *good(2)])
+
+    run_once(history, catalog, runner, tmp_path)
+
+    added = record_of(catalog, 1).gold_binaries[0]
+    modified = record_of(catalog, 2).gold_binaries[0]
+    assert added.status == "added"
+    assert catalog.get_blob(added.sha256) == ICON
+    assert modified.status == "modified"
+    assert catalog.get_blob(modified.sha256) == LOGO  # the head's bytes, not the base's
+
+
+def test_a_deleted_binary_gold_file_is_an_entry_without_a_blob(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, binaries={"assets/icon.bin": ICON})
+    history.land(2, binaries={"assets/icon.bin": None})
+    runner = FakeTestRunner([*good(1), *good(2)])
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    assert result.records == ("github:acme/payments-core:1", "github:acme/payments-core:2")
+    entry = record_of(catalog, 2).gold_binaries[0]
+    assert (entry.path, entry.status) == ("assets/icon.bin", "deleted")
+    assert entry.sha256 is None
+    assert entry.size == 0
+
+
+def test_a_renamed_binary_gold_file_is_rejected_as_no_patch_text(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    landed = history.land(1, {"src/anchor.py": "A = 1\n"})
+    history.source.add_pull(
+        landed.pull,
+        files=[
+            text("tests/test_a.py"),
+            PatchFile("src/logo.png", "renamed", "0" * 40, "1" * 40, True, None, "src/old.png"),
+        ],
+        merge_base=landed.merge_base,
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "no_patch_text",
+        "split",
+    )
+    assert result.records == ()
+
+
+def test_a_gold_binary_over_the_blob_cap_skips_as_gold_too_large(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    from assay.collect.binary_gold import DEFAULT_BLOB_CAP
+
+    landed = history.land(
+        1,
+        {"tests/test_n1.py": "def test_it(): ...\n"},
+        binaries={"assets/huge.png": b"\0" * (DEFAULT_BLOB_CAP + 1)},
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "gold_too_large",
+        "split",
+    )
+    assert result.records == ()
+    assert result.watermark == Watermark(landed.pull.merged_at, 1)  # the pull stays settled
+
+
+def test_a_gold_binary_at_the_blob_cap_becomes_a_record(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    from assay.collect.binary_gold import DEFAULT_BLOB_CAP
+
+    history.land(
+        1,
+        {"tests/test_n1.py": "def test_it(): ...\n"},
+        binaries={"assets/huge.png": b"\0" * DEFAULT_BLOB_CAP},
+    )
+    runner = FakeTestRunner(good(1))
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    entry = record_of(catalog, 1).gold_binaries[0]
+    assert entry.size == DEFAULT_BLOB_CAP  # == the cap is allowed; one more is not
+
+
+def test_a_gold_binary_on_a_path_that_leaves_the_tree_is_rejected(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    seeded(history, [text("tests/test_a.py"), binary("../escape.png")])
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "unsafe_binary_path",
+        "split",
+    )
+    assert result.records == ()
 
 
 # --- the split stage: reproduction and patch text ----------------------------------------------
