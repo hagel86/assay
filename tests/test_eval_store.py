@@ -1,0 +1,275 @@
+"""Acceptance tests for EV2: migrations 0008-0009 and EvalStore."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from assay.catalog import migrations
+from assay.catalog.errors import CatalogSchemaTooNew
+from assay.catalog.records import (
+    AdmissionStatus,
+    Difficulty,
+    EnvironmentRef,
+    GateResults,
+    SourceInfo,
+    TaskRecord,
+    TrackerInfo,
+    Watermark,
+)
+from assay.catalog.store import FileCatalog
+from assay.eval.store import EvalArm, EvalStore, EvalStoreError
+from assay.types import Outcome
+
+_HASH = "sha256:" + "a" * 64
+
+
+def _sample_record(catalog: FileCatalog, task_id: str = "github:org/repo:1") -> TaskRecord:
+    ref = catalog.put_blob(b"payload")
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    return TaskRecord(
+        task_id=task_id,
+        content_hash=_HASH,
+        source=SourceInfo(
+            source_id="src1",
+            provider="github",
+            host="github.com",
+            owner="org",
+            repo="repo",
+            pull_id=1,
+            base_commit="1" * 40,
+            merge_commit="2" * 40,
+            created_at=now,
+            merged_at=now,
+            first_commit_at=now,
+        ),
+        tracker=TrackerInfo(
+            kind="none",
+            host="",
+            ticket_id=None,
+            ticket_created_at=None,
+            statement_source="pull_request",
+            link_sources=(),
+        ),
+        environment=EnvironmentRef(
+            environment_id="env1",
+            image_digest=_HASH,
+            dockerfile_ref=None,
+            test_cmd=("pytest",),
+            log_parser="pytest_json",
+        ),
+        problem_statement_ref=ref,
+        hints_ref=None,
+        test_patch_ref=ref,
+        gold_patch_ref=ref,
+        fail_to_pass=("tests/test_a.py::test_one",),
+        pass_to_pass=("tests/test_a.py::test_two",),
+        difficulty=Difficulty(
+            size="s",
+            human_bucket="under_15_min",
+            human_minutes=15,
+            human_origin="estimated",
+        ),
+        gates=GateResults(
+            g1_oracle=True,
+            g2_pre_fix_failure=True,
+            g3_flake_runs=3,
+            g4_exploit="not_run",
+            leak_flags=(),
+            redactions=0,
+        ),
+        admission_status=AdmissionStatus.ADMITTED,
+        rejection_code=None,
+        tenant="default",
+        visibility="public",
+        source_status="active",
+        collector_version="0.1.0",
+        config_hash=_HASH,
+        canary_id=catalog.canary_id,
+        watermark=Watermark(last_merged_at=now, last_pull_number=1),
+        flake_runs=3,
+        collected_at=now,
+        updated_at=now,
+    )
+
+
+def _seed_run(store: EvalStore, run_id: str = "run-1") -> None:
+    store.create_run(
+        run_id=run_id,
+        config_hash=_HASH,
+        config_blob=_HASH,
+        task_set_hash=_HASH,
+        prompt_hash=_HASH,
+        seed=11,
+        sandbox_backend="docker",
+        budget_json='{"max_trials": 10, "max_wall_hours": 1}',
+        assay_version="0.1.0",
+    )
+    store.add_arm(
+        EvalArm(
+            run_id=run_id,
+            arm_id="arm-a",
+            fingerprint=_HASH,
+            harness="fake",
+            harness_version="1.0",
+            bundle_digest=None,
+            credential=None,
+            model="m1",
+            params_json="{}",
+        )
+    )
+
+
+def test_fresh_catalog_is_v9_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
+    fresh = tmp_path / "fresh"
+    with FileCatalog(fresh) as cat:
+        with cat.transaction() as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+
+    old_dir = tmp_path / "v7"
+    old_dir.mkdir()
+    conn = sqlite3.connect(old_dir / "catalog.sqlite")
+    for _, script in migrations._migrations()[:7]:
+        for stmt in script.split(";"):
+            if stmt.strip():
+                conn.execute(stmt)
+    conn.execute("PRAGMA user_version = 7")
+    conn.commit()
+    conn.close()
+
+    with FileCatalog(old_dir) as cat:
+        rec = _sample_record(cat)
+        cat.upsert_record(rec)
+    # Re-pin schema to 7 keeping records row to simulate pre-EV2 upgrade.
+    conn = sqlite3.connect(old_dir / "catalog.sqlite")
+    conn.execute("DROP TABLE eval_artifacts")
+    conn.execute("DROP TABLE eval_trials")
+    conn.execute("DROP TABLE eval_arms")
+    conn.execute("DROP TABLE eval_runs")
+    conn.execute("PRAGMA user_version = 7")
+    conn.commit()
+    conn.close()
+
+    with FileCatalog(old_dir) as upgraded:
+        with upgraded.transaction() as c:
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert upgraded.get_record("github:org/repo:1") is not None
+
+
+def test_plan_trials_is_idempotent_and_creates_pending_rows(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        items = [("arm-a", "t1", 0), ("arm-a", "t1", 1), ("arm-a", "t2", 0)]
+        first = store.plan_trials("run-1", items)
+        second = store.plan_trials("run-1", items)
+        assert len(first) == 3
+        assert len(second) == 3
+        assert {t.trial_id for t in first} == {t.trial_id for t in second}
+        assert all(t.status == "pending" for t in store.trials("run-1", "arm-a"))
+
+
+def test_claim_trial_hands_each_pending_row_to_one_concurrent_caller(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        store.plan_trials("run-1", [("arm-a", f"t{i}", 0) for i in range(12)])
+
+    claimed: list[list[str]] = [[], []]
+    barrier = threading.Barrier(2)
+
+    def worker(idx: int) -> None:
+        with FileCatalog(tmp_path) as local_cat:
+            local_store = EvalStore(local_cat)
+            barrier.wait()
+            while True:
+                t = local_store.claim_trial("run-1")
+                if t is None:
+                    break
+                claimed[idx].append(t.trial_id)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+
+    all_ids = claimed[0] + claimed[1]
+    assert len(all_ids) == 12
+    assert len(set(all_ids)) == 12
+
+
+def test_finish_trial_scores_rejects_unknown_and_blocks_outcome_change(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        t_pass, t_fail, t_infra = store.plan_trials(
+            "run-1", [("arm-a", "t1", 0), ("arm-a", "t2", 0), ("arm-a", "t3", 0)]
+        )
+        done_pass = store.finish_trial(t_pass.trial_id, Outcome.PASSED, f2p_passed=1, f2p_total=1)
+        done_fail = store.finish_trial(t_fail.trial_id, "failed_tests", agent_wall_seconds=4.5)
+        done_infra = store.finish_trial(t_infra.trial_id, Outcome.INFRA_ERROR, error_code="boom")
+
+        assert done_pass.score == 1
+        assert done_fail.score == 0
+        assert done_infra.score is None
+
+        with pytest.raises(EvalStoreError):
+            store.finish_trial(t_pass.trial_id, "not_an_outcome")
+        with pytest.raises(EvalStoreError):
+            store.finish_trial(t_pass.trial_id, Outcome.FAILED_TESTS)
+
+        status = store.run_status("run-1")
+        assert status.by_outcome["passed"] == 1
+        assert status.by_outcome["failed_tests"] == 1
+        assert status.by_outcome["infra_error"] == 1
+        assert status.total_wall_seconds == pytest.approx(4.5)
+
+
+def test_eval_writes_leave_collector_tables_unchanged_and_store_artifacts(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as cat:
+        rec = _sample_record(cat)
+        cat.upsert_record(rec)
+        cat.record_decision(
+            "github:org/repo:2",
+            source_id="src1",
+            outcome="rejected",
+            code="no_test_change",
+            stage="gate",
+            collector_version="0.1.0",
+            config_hash=_HASH,
+        )
+        with cat.transaction() as conn:
+            before = {
+                tbl: conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+                for tbl in ("records", "decisions", "watermarks")
+            }
+
+        store = EvalStore(cat)
+        _seed_run(store)
+        (trial,) = store.plan_trials("run-1", [("arm-a", "t1", 0)])
+        art = store.put_artifact(trial.trial_id, "agent_stdout", b"hello", truncated=False)
+        assert cat.get_blob(art.blob_ref) == b"hello"
+        assert store.artifacts(trial.trial_id) == (art,)
+
+        with cat.transaction() as conn:
+            after = {
+                tbl: conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+                for tbl in ("records", "decisions", "watermarks")
+            }
+        assert before == after
+
+
+def test_older_schema_ceiling_still_raises_catalog_schema_too_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with FileCatalog(tmp_path):
+        pass
+    older = migrations._migrations()[:7]
+    monkeypatch.setattr(migrations, "_migrations", lambda: older)
+    with pytest.raises(CatalogSchemaTooNew):
+        FileCatalog(tmp_path)
