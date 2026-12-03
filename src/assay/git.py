@@ -33,6 +33,7 @@ import contextlib
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -353,13 +354,52 @@ def export_history(repo: Path, dest: Path, base_commit: str, *, depth: int = 1) 
     """Build in ``dest`` a git repository whose history stops at ``base_commit`` (E6).
 
     The snapshot for a harness under test that needs git: ``HEAD`` is the base commit,
-    detached, no commit after it is reachable, no remotes, no hooks, and the working
-    tree is the tree committed at ``base_commit``. ``depth`` (default 1) limits the
-    history to the base commit and its ancestors within that many commits.
+    detached, and the working tree is exactly the tree committed there, index clean.
+    The base commit object is copied verbatim — tree, message, author and committer
+    are kept, nothing is normalised. No commit after ``base_commit`` is reachable and
+    none of its objects exists (``depth`` — default 1 — bounds how many ancestors
+    below the base the history carries); there are no remotes, no remote
+    configuration, no branches, no tags, no reflog, no stash, no hooks, and no
+    configuration from the source repository or the host. A base that is not a commit
+    of ``repo`` — unknown, or another object's id — is refused before anything is
+    built, as is a ``dest`` that already holds files; ``dest`` is created with
+    missing parents.
     """
+    if not _SHA.fullmatch(base_commit):
+        raise ValueError(
+            f"{base_commit!r} is not a commit id: expected 40 or 64 hexadecimal characters"
+        )
+    if depth < 1:
+        raise ValueError(f"{depth!r} is not a depth: expected at least 1 commit")
     if dest.is_dir() and any(dest.iterdir()):
         raise FileExistsError(f"{dest} is not empty; refusing to export a history into it")
-    dest.mkdir(parents=True, exist_ok=True)  # STUB: an empty directory, no git anything
+    _must(["-C", str(repo), "cat-file", "-e", f"{base_commit}^{{commit}}"])
+    # A minimal repository: ``--template=`` copies no hooks (not even samples) and no
+    # information files, so nothing of the host's surroundings arrives by construction.
+    dest.mkdir(parents=True, exist_ok=True)
+    _must(["init", "--quiet", "--template=", str(dest)])
+    # The history window, fetched by commit id over the local path — never the network.
+    # With ``--depth`` the shallow cut lands ``depth`` commits below the base, so no
+    # commit after the base is ever fetched and none of its objects is transferred.
+    # upload-pack answers a raw commit id only when allowed to; the flag travels the
+    # same ``GIT_CONFIG_COUNT`` mechanism as a credential helper, inside this call's
+    # own hardened environment.
+    _must(
+        ["-C", str(dest), "fetch", "--quiet", f"--depth={depth}", str(repo), base_commit],
+        extra_env={
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "uploadpack.allowAnySHA1InWant",
+            "GIT_CONFIG_VALUE_0": "true",
+        },
+    )
+    checkout(dest, base_commit)
+    git_dir = dest / ".git"
+    (git_dir / "FETCH_HEAD").unlink(missing_ok=True)  # the fetch's want list: not a ref, but a root
+    shutil.rmtree(git_dir / "logs", ignore_errors=True)  # the reflog records the checkout
+    shutil.rmtree(git_dir / "hooks", ignore_errors=True)  # --template= leaves none; defence
+    # Whatever was fetched and is not reachable — there is none in the flow above, this
+    # is the guarantee, not the repair — is gone once this returns.
+    _must(["-C", str(dest), "gc", "--prune=now", "--quiet"])
 
 
 def tree_mismatch(repo: Path, commit: str) -> str:

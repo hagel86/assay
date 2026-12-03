@@ -488,7 +488,7 @@ def test_export_history_keeps_the_base_commit_untouched(git_repo: GitRepo, tmp_p
 
     assert probed(dest, "rev-parse", "HEAD") == marks["base"]  # the very commit object
     fields = "--format=%T%n%an%n%ae%n%cn%n%ce%n%s"
-    there = git_repo.git("log", "-1", fields, marks["base"])
+    there = git_repo.git("log", "-1", fields, marks["base"]).strip()
     assert probed(dest, "log", "-1", fields) == there
 
 
