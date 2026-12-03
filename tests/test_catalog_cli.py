@@ -9,6 +9,7 @@ exists at this base — the file catalog over SQLite — so the store tests are 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from conftest import COLLECTED
 from test_catalog_store import make_record
@@ -21,7 +22,7 @@ def tid(number: int) -> str:
     return f"github:acme/payments-core:{number}"
 
 
-def store(catalog: FileCatalog, number: int, **overrides: object) -> str:
+def store(catalog: FileCatalog, number: int, **overrides: Any) -> str:
     """Store one admitted record under ``github:acme/payments-core:<number>``."""
     record = make_record(tid(number), "payments-core", collected_at=COLLECTED, **overrides)
     catalog.upsert_record(record)

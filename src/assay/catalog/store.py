@@ -427,9 +427,34 @@ class FileCatalog:
     def list_records(self, record_filter: RecordFilter | None = None) -> tuple[TaskRecord, ...]:
         """Every record matching ``record_filter``, ordered by task id (E9).
 
-        STUB (E9): lists nothing yet; the tests pin the real behaviour.
+        Status and source are matched in SQL — the columns exist — while tenant and
+        visibility live inside ``record_json`` and are matched as the rows stream
+        out, in the same task-id order. Every filter is an exact match: ORs inside
+        ``statuses``/``visibilities``, ANDs across the fields, and an absent field
+        constrains nothing.
         """
-        return ()
+        wanted = record_filter if record_filter is not None else RecordFilter()
+        clauses: list[str] = []
+        params: list[str] = []
+        if wanted.statuses:
+            marks = ", ".join("?" for _ in wanted.statuses)
+            clauses.append(f"admission_status IN ({marks})")
+            params.extend(status.value for status in wanted.statuses)
+        if wanted.source_id is not None:
+            clauses.append("source_id = ?")
+            params.append(wanted.source_id)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._translated():
+            rows = self._conn.execute(
+                f"SELECT record_json FROM records{where} ORDER BY task_id", params
+            ).fetchall()
+        records = [from_json_dict(TaskRecord, json.loads(row[0])) for row in rows]
+        if wanted.tenant is not None:
+            records = [record for record in records if record.tenant == wanted.tenant]
+        if wanted.visibilities:
+            keep = set(wanted.visibilities)
+            records = [record for record in records if record.visibility in keep]
+        return tuple(records)
 
     def retire(
         self, task_id: str, *, reason: str, retired_by: str, retired_at: datetime
