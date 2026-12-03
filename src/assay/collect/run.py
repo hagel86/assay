@@ -8,6 +8,7 @@ selected source before the catalog is touched, so nothing is ever half-written.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -24,7 +25,7 @@ from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
 from assay.collect.environment import Recipe, linted_dockerfile
 from assay.collect.gate import require_linker
-from assay.collect.journal import RunJournal
+from assay.collect.journal import RunJournal, counts_line, find_journal, funnel, read_events
 from assay.collect.paths import check_globs
 from assay.collect.pipeline import LEASE_TTL, collect_source
 from assay.collect.validation import RunnerInstallError
@@ -142,8 +143,56 @@ def _resume_pages(root: Path, run_id: str) -> dict[str, datetime | None]:
 
 
 def run_status(config: CollectorConfig, *, run_id: str | None = None, as_json: bool = False) -> int:
-    """Report one run's journal: the run state and its funnel counts (a stub for now)."""
+    """Report one run's journal: the run state and its funnel counts (COLLECTOR 10).
+
+    The latest run by default. The catalog is opened only for a run without a run_end
+    line — the lease is what tells a running run from an interrupted one.
+    """
+    root = _catalog_root(config)
+    path = find_journal(root, run_id)
+    events = read_events(path)
+    live: str | None = None
+    if all(event.get("kind") != "run_end" for event in events):
+        with FileCatalog(root) as catalog:
+            live = catalog.lease_holder()
+    report = funnel(events, run_id=_journal_run_id(events, path.stem), live_holder=live)
+    if as_json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        _print_report(report)
     return 0
+
+
+def _journal_run_id(events: Sequence[Mapping[str, object]], stem: str) -> str:
+    """The run id the journal's own start line names, or the file's stem."""
+    for event in events:
+        if event.get("kind") in ("run_start", "resumed"):
+            value = event.get("run_id")
+            if isinstance(value, str):
+                return value
+    return stem
+
+
+def _print_report(report: Mapping[str, object]) -> None:
+    """The human form of a funnel report: the run, its times, one line per source."""
+    print(f"run {report.get('run_id')}: {report.get('state')}")
+    started = report.get("started_at")
+    if isinstance(started, str):
+        line = f"started {started}"
+        ended = report.get("ended_at")
+        if isinstance(ended, str):
+            line += f", ended {ended}"
+        print(line)
+    digest = report.get("config_hash")
+    if isinstance(digest, str):
+        print(f"config {digest}")
+    sources = report.get("sources")
+    if isinstance(sources, dict):
+        for name, counts in sorted(sources.items()):
+            print(f"{name}: {counts_line(counts)}")
+    total = report.get("total")
+    if isinstance(total, dict):
+        print(f"total: {counts_line(total)}")
 
 
 def _selected(config: CollectorConfig, source_ids: Sequence[str]) -> tuple[SourceConfig, ...]:

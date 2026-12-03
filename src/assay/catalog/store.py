@@ -509,6 +509,12 @@ class FileCatalog:
 
     def lease_holder(self) -> str | None:
         """The holder of the live lease, or None when it is free or expired."""
+        with self._translated():
+            row = self._conn.execute("SELECT holder, expires_at FROM lease WHERE id = 1").fetchone()
+        if row is None:
+            return None
+        if self._lease_expiry(row[1]) > self.clock():
+            return str(row[0])
         return None
 
 

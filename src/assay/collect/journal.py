@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO
@@ -211,5 +212,140 @@ def page_cursor(events: Sequence[Mapping[str, object]], source_id: str) -> datet
 def funnel(
     events: Sequence[Mapping[str, object]], *, run_id: str, live_holder: str | None
 ) -> dict[str, object]:
-    """The run's state and funnel counts: per source and total."""
-    return {}
+    """The run's state and funnel counts, per source and total.
+
+    The state is the run_end line's when there is one — ``finished`` for a run that ran
+    to the end of its sources (exit 0 or 2), ``aborted`` for one that stopped on purpose
+    mid-way (exit 3). Without a run_end line the run never finished: ``running`` while
+    the catalog still holds a live lease for it, ``interrupted`` once the lease is gone.
+    """
+    counts: dict[str, _Counts] = {}
+    started: str | None = None
+    ended: str | None = None
+    state: str | None = None
+    digest: str | None = None
+    for event in events:
+        kind = event.get("kind")
+        if kind in ("run_start", "resumed"):
+            if started is None:
+                started = _text_of(event, "ts") or None
+            if digest is None:
+                digest = _text_of(event, "config_hash") or None
+            for name in _names_of(event):
+                _for(counts, name)
+        elif kind == "page":
+            _for(counts, _text_of(event, "source")).listed += _int_of(event.get("pulls"))
+        elif kind == "candidate_started":
+            _for(counts, _text_of(event, "source")).candidates += 1
+        elif kind == "candidate_finished":
+            entry = _for(counts, _text_of(event, "source"))
+            outcome = _text_of(event, "outcome")
+            if outcome == "skipped":
+                reason = _text_of(event, "code")
+                entry.skipped[reason] = entry.skipped.get(reason, 0) + 1
+            elif outcome == "admitted":
+                entry.admitted += 1
+            elif outcome == "rejected":
+                entry.rejected += 1
+            elif outcome == "duplicate":
+                entry.duplicate += 1
+        elif kind == "source_aborted":
+            _for(counts, _text_of(event, "source")).aborted += 1
+        elif kind == "run_end":
+            ended = _text_of(event, "ts") or None
+            state = _text_of(event, "state") or None
+    if state not in ("finished", "aborted"):
+        state = "running" if live_holder == run_id else "interrupted"
+    total = _Counts()
+    for entry in counts.values():
+        total.absorb(entry)
+    return {
+        "run_id": run_id,
+        "state": state,
+        "started_at": started,
+        "ended_at": ended,
+        "config_hash": digest,
+        "sources": {name: counts[name].as_dict() for name in sorted(counts)},
+        "total": total.as_dict(),
+    }
+
+
+@dataclass
+class _Counts:
+    """One source's — or the whole run's — funnel counters."""
+
+    listed: int = 0
+    candidates: int = 0
+    skipped: dict[str, int] = field(default_factory=dict)
+    admitted: int = 0
+    rejected: int = 0
+    duplicate: int = 0
+    aborted: int = 0
+
+    def absorb(self, other: _Counts) -> None:
+        """Add another source's counters into this one."""
+        self.listed += other.listed
+        self.candidates += other.candidates
+        for reason, count in other.skipped.items():
+            self.skipped[reason] = self.skipped.get(reason, 0) + count
+        self.admitted += other.admitted
+        self.rejected += other.rejected
+        self.duplicate += other.duplicate
+        self.aborted += other.aborted
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "listed": self.listed,
+            "candidates": self.candidates,
+            "skipped": dict(sorted(self.skipped.items())),
+            "admitted": self.admitted,
+            "rejected": self.rejected,
+            "duplicate": self.duplicate,
+            "aborted": self.aborted,
+        }
+
+
+def counts_line(counts: object) -> str:
+    """One funnel entry as a human line, its skip reasons named when there are any."""
+    entry = counts if isinstance(counts, dict) else {}
+    skipped = entry.get("skipped")
+    reasons = (
+        {str(reason): _int_of(count) for reason, count in skipped.items()}
+        if isinstance(skipped, dict)
+        else {}
+    )
+    line = (
+        f"listed {_int_of(entry.get('listed'))}, candidates {_int_of(entry.get('candidates'))},"
+        f" admitted {_int_of(entry.get('admitted'))}, rejected {_int_of(entry.get('rejected'))},"
+        f" duplicate {_int_of(entry.get('duplicate'))}, skipped {sum(reasons.values())}"
+    )
+    if reasons:
+        line += " (" + ", ".join(f"{reason} {count}" for reason, count in sorted(reasons.items()))
+        line += ")"
+    line += f", aborted {_int_of(entry.get('aborted'))}"
+    return line
+
+
+def _text_of(event: Mapping[str, object], key: str) -> str:
+    value = event.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _int_of(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _names_of(event: Mapping[str, object]) -> list[str]:
+    value = event.get("sources")
+    if isinstance(value, list):
+        return [str(name) for name in value if isinstance(name, str)]
+    return []
+
+
+def _for(counts: dict[str, _Counts], name: str) -> _Counts:
+    """The counter bucket of one source, created on the first mention."""
+    entry = counts.get(name)
+    if entry is None:
+        entry = _Counts()
+        counts[name] = entry
+    return entry

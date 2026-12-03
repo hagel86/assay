@@ -376,7 +376,7 @@ def test_the_funnel_counts_stages_per_source_and_in_total() -> None:
         "duplicate": 1,
         "aborted": 0,
     }
-    zero = {key: ({} if key == "skipped" else 0) for key in per_source}
+    zero: dict[str, object] = {key: ({} if key == "skipped" else 0) for key in per_source}
     assert report == {
         "run_id": "assay-x",
         "state": "interrupted",  # no run_end, no live lease
