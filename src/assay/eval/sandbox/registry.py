@@ -1,20 +1,16 @@
-"""Registry of SandboxBackend implementations (EV6a)."""
+"""Registry of SandboxBackend implementations (EV6a, EV6c)."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
 from assay.config.errors import ConfigError
-from assay.eval.sandbox.base import BackendUnsupported, SandboxBackend
+from assay.eval.sandbox.base import SandboxBackend
+from assay.eval.sandbox.docker_backend import DockerBackend
 
 BackendFactory = Callable[[], SandboxBackend]
 
-
-def _unimplemented_docker() -> SandboxBackend:
-    raise BackendUnsupported("docker backend is implemented in EV6b/EV6c")
-
-
-_BACKENDS: dict[str, BackendFactory] = {"docker": _unimplemented_docker}
+_BACKENDS: dict[str, BackendFactory] = {"docker": DockerBackend}
 
 
 def register_backend(name: str, factory: BackendFactory) -> None:

@@ -63,12 +63,13 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import ClassVar, Protocol
+from typing import IO, ClassVar, Protocol
 
 from assay.collect.validation import RunnerInstallError, RunnerTimeout
 from assay.config.redact import scrub
@@ -169,7 +170,87 @@ def streaming_runner(
     stdin: str | None,
     max_output_bytes: int,
 ) -> tuple[int | None, str, str, bool]:
-    raise NotImplementedError
+    """Run ``argv`` with optional stdin, bounded stdout/stderr capture, and process-group kill."""
+    cap = max(0, max_output_bytes)
+    lock = threading.Lock()
+    remaining = [cap]
+    truncated = [False]
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+
+    def _drain(stream: IO[bytes] | None, target: list[bytes]) -> None:
+        if stream is None:
+            return
+        while True:
+            chunk = stream.read(8192)
+            if not chunk:
+                break
+            with lock:
+                avail = remaining[0]
+                if avail > 0:
+                    take = chunk[:avail]
+                    target.append(take)
+                    remaining[0] -= len(take)
+                    if len(take) < len(chunk):
+                        truncated[0] = True
+                else:
+                    truncated[0] = True
+
+    def _feed(pipe: IO[bytes] | None, payload: bytes) -> None:
+        if pipe is None:
+            return
+        try:
+            pipe.write(payload)
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                pipe.close()
+
+    with subprocess.Popen(
+        list(argv),
+        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=dict(env),
+        start_new_session=True,
+    ) as proc:
+        t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+        t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+        t_out.start()
+        t_err.start()
+        t_in: threading.Thread | None = None
+        if stdin is not None and proc.stdin is not None:
+            t_in = threading.Thread(
+                target=_feed, args=(proc.stdin, stdin.encode("utf-8")), daemon=True
+            )
+            t_in.start()
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_KILL_WAIT_SECONDS)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_KILL_WAIT_SECONDS)
+            raise
+        t_out.join(timeout=_KILL_WAIT_SECONDS)
+        t_err.join(timeout=_KILL_WAIT_SECONDS)
+        if t_in is not None:
+            t_in.join(timeout=1.0)
+        code: int | None = None if timed_out else proc.returncode
+    return (
+        code,
+        b"".join(out_chunks).decode("utf-8", "replace"),
+        b"".join(err_chunks).decode("utf-8", "replace"),
+        truncated[0],
+    )
 
 
 def pinned_ref(image: str) -> tuple[str, str]:

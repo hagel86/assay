@@ -128,7 +128,9 @@ def test_timeout_kills_and_rm_f_even_when_kill_fails_and_copy_out_works(tmp_path
 
     backend = DockerBackend(stream=fake_stream, process=fake_proc)
     h = backend.create(_spec(work))
-    res = backend.exec(h, ["/bin/sleep"], stdin=None, timeout=timedelta(seconds=1), max_output_bytes=1024)
+    res = backend.exec(
+        h, ["/bin/sleep"], stdin=None, timeout=timedelta(seconds=1), max_output_bytes=1024
+    )
     assert res.timed_out is True
     assert res.exit_code is None
 

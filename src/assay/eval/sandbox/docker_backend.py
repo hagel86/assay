@@ -1,9 +1,15 @@
-"""Docker SandboxBackend: argv builder and backend skeleton (EV6b; execution in EV6c)."""
+"""Docker SandboxBackend: argv builder and container lifecycle (EV6b + EV6c)."""
 
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
+import tempfile
+import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar
@@ -21,9 +27,12 @@ from assay.eval.sandbox.base import (
     BackendUnsupported,
     EgressDenial,
     ExecResult,
+    SandboxError,
     SandboxHandle,
     SandboxSpec,
 )
+
+_CLEANUP_TIMEOUT_SECONDS = 10.0
 
 _DEFAULT_CONTAINER_ENV: Mapping[str, str] = {
     "HOME": "/tmp/home",
@@ -37,6 +46,18 @@ def _check_mount(path: Path, label: str) -> str:
     if not path.is_absolute() or ":" in text:
         raise ValueError(f"{label} mount {text!r} must be an absolute path without ':'")
     return text
+
+
+def _write_input_files(root: Path, files: Mapping[str, bytes]) -> None:
+    resolved_root = root.resolve()
+    for rel, data in files.items():
+        if not rel or rel.startswith("/") or ".." in Path(rel).parts:
+            raise SandboxError(f"unsafe input file path: {rel!r}")
+        dest = (root / rel).resolve()
+        if resolved_root not in dest.parents:
+            raise SandboxError(f"input file escapes input_dir: {rel!r}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
 
 
 def agent_argv(
@@ -119,7 +140,22 @@ def agent_argv(
     return tuple(argv), docker_child_env()
 
 
+@dataclass
+class DockerHandle:
+    spec: SandboxSpec
+    container_name: str
+    input_dir: Path
+    network_name: str | None = None
+    vars: Mapping[str, str] = field(default_factory=dict)
+    destroyed: bool = False
+    started: bool = False
+    denial_snapshot: tuple[EgressDenial, ...] = ()
+    network_enabled: bool = False
+
+
 class DockerBackend:
+    """Default SandboxBackend using hardened plain Docker containers."""
+
     name: ClassVar[str] = "docker"
 
     def __init__(
@@ -133,7 +169,7 @@ class DockerBackend:
     ) -> None:
         self._stream = stream
         self._process = process
-        self._clock = clock
+        self._clock = clock or time.monotonic
         self._user = user
         self._setup_network = setup_network
         self._active: set[str] = set()
@@ -142,8 +178,43 @@ class DockerBackend:
     def active_handles(self) -> int:
         return len(self._active)
 
+    def _remove_container(self, name: str, env: Mapping[str, str]) -> None:
+        for argv in (["docker", "kill", name], ["docker", "rm", "-f", name]):
+            with contextlib.suppress(BaseException):
+                self._process(argv, env, _CLEANUP_TIMEOUT_SECONDS)
+
+    def _remove_network(self, network_name: str, env: Mapping[str, str]) -> None:
+        with contextlib.suppress(BaseException):
+            self._process(["docker", "network", "rm", network_name], env, _CLEANUP_TIMEOUT_SECONDS)
+
     def create(self, spec: SandboxSpec) -> SandboxHandle:
-        raise NotImplementedError
+        if spec.egress and self._setup_network is None:
+            raise BackendUnsupported(
+                "docker backend egress is not yet supported (implemented in EV14b)"
+            )
+        container_name = f"assay-eval-{uuid.uuid4()}"
+        input_dir = Path(tempfile.mkdtemp(prefix="assay-in-"))
+        network_name: str | None = None
+        env = docker_child_env()
+        try:
+            if self._setup_network is not None:
+                network_name = self._setup_network(spec)
+            _write_input_files(input_dir, spec.input_files)
+            self._active.add(container_name)
+        except BaseException:
+            if network_name is not None:
+                self._remove_network(network_name, env)
+            shutil.rmtree(input_dir, ignore_errors=True)
+            self._active.discard(container_name)
+            raise
+        return DockerHandle(
+            spec=spec,
+            container_name=container_name,
+            input_dir=input_dir,
+            network_name=network_name,
+            vars={"bundle_dir": "/opt/harness"},
+            network_enabled=network_name is not None,
+        )
 
     def exec(
         self,
@@ -154,13 +225,67 @@ class DockerBackend:
         timeout: timedelta,
         max_output_bytes: int,
     ) -> ExecResult:
-        raise NotImplementedError
+        assert isinstance(handle, DockerHandle)
+        if handle.destroyed:
+            raise SandboxError("cannot exec on destroyed docker sandbox")
+        network = handle.network_name or "none"
+        docker_argv, child_env = agent_argv(
+            handle.spec,
+            handle.input_dir,
+            handle.container_name,
+            cmd=argv,
+            user=self._user,
+            network=network,
+        )
+        handle.started = True
+        start = self._clock()
+        try:
+            code, stdout, stderr, truncated = self._stream(
+                docker_argv, child_env, timeout.total_seconds(), stdin, max_output_bytes
+            )
+        except OSError as exc:
+            self._remove_container(handle.container_name, child_env)
+            raise SandboxError(f"failed to start docker: {exc}") from None
+        except BaseException:
+            self._remove_container(handle.container_name, child_env)
+            raise
+        wall = max(0.0, self._clock() - start)
+        timed_out = code is None
+        if timed_out:
+            self._remove_container(handle.container_name, child_env)
+        handle.denial_snapshot = ()
+        return ExecResult(
+            exit_code=code,
+            timed_out=timed_out,
+            stdout=stdout,
+            stderr=stderr,
+            truncated=truncated,
+            wall_seconds=wall,
+        )
 
     def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
-        raise NotImplementedError
+        assert isinstance(handle, DockerHandle)
+        if handle.destroyed:
+            raise SandboxError("cannot copy_out from destroyed docker sandbox")
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(handle.spec.work_tree, dest, symlinks=True)
 
     def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
-        raise NotImplementedError
+        assert isinstance(handle, DockerHandle)
+        return handle.denial_snapshot
 
     def destroy(self, handle: SandboxHandle) -> None:
-        raise NotImplementedError
+        assert isinstance(handle, DockerHandle)
+        if handle.destroyed:
+            return
+        env = docker_child_env()
+        try:
+            if handle.started:
+                self._remove_container(handle.container_name, env)
+            if handle.network_name is not None:
+                self._remove_network(handle.network_name, env)
+            shutil.rmtree(handle.input_dir, ignore_errors=True)
+        finally:
+            handle.destroyed = True
+            self._active.discard(handle.container_name)
