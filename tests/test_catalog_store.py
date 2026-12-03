@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import IO, Any, cast
 
 import pytest
-from conftest import COLLECTED, make_task_record
+from conftest import COLLECTED, MERGED, make_task_record
 
 import assay
 from assay.catalog import migrations, records
@@ -28,8 +28,12 @@ from assay.catalog import store as store_module
 from assay.catalog.blobs import BlobCorrupt
 from assay.catalog.records import (
     DECISION_STAGES,
+    SOURCE_REMOVED,
     AdmissionStatus,
     Decision,
+    Retirement,
+    ReviewVerdict,
+    SourceRemoval,
     TaskRecord,
     Watermark,
 )
@@ -46,6 +50,7 @@ from assay.catalog.store import (
     LeaseStatus,
     Stamp,
 )
+from assay.config.schema import RemovePolicy
 from assay.serde import from_json_dict, to_json_dict
 
 PATCH = b"diff --git a/tests/test_refund.py b/tests/test_refund.py\n+def test_retry_twice(): ...\n"
@@ -1029,6 +1034,12 @@ def test_read_only_catalog_root_fails_with_a_distinct_error(tmp_path: Path) -> N
 
 PULL_7 = "github:acme/payments-core:7"
 PULL_8 = "github:acme/payments-core:8"
+
+
+def tid(number: int) -> str:
+    return f"github:acme/payments-core:{number}"
+
+
 DECIDED = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
@@ -1662,3 +1673,323 @@ def test_a_set_validation_ref_round_trips_through_the_store_and_json(tmp_path: P
 def test_a_malformed_validation_ref_is_refused() -> None:
     with pytest.raises(ValueError, match="validation_ref"):
         replace(make_record(PULL_7, "payments-core"), validation_ref="sha256:nothex")
+
+
+# --- remove_source (E10) ----------------------------------------------------------------------
+
+
+REMOVED_AT = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
+
+
+def store_source(catalog: FileCatalog, source_id: str, *numbers: int, **overrides: Any) -> None:
+    """Store one settled record per named pull, all under ``source_id``."""
+    for number in numbers:
+        catalog.upsert_record(
+            make_record(tid(number), source_id, collected_at=COLLECTED, **overrides)
+        )
+
+
+def test_remove_source_records_the_policy_and_marks_the_records_removed(tmp_path: Path) -> None:
+    """`keep` records the removal row, marks the source's records `removed`, cancels the
+    source's pending items, drops the watermark — and stays admitted otherwise."""
+    with FileCatalog(tmp_path, clock=FakeClock(REMOVED_AT)) as catalog:
+        store_source(catalog, "payments-core", 4821)
+        catalog.upsert_record(
+            make_record(
+                tid(4822),
+                "payments-core",
+                status=AdmissionStatus.PENDING_REVIEW,
+                collected_at=COLLECTED,
+            )
+        )
+        store_source(catalog, "other-source", 4823)
+        catalog.set_watermark(
+            "payments-core",
+            Watermark(MERGED, 4822),
+            collector_version=WRITER["collector_version"],
+            config_hash=WRITER["config_hash"],
+        )
+
+        summary = catalog.remove_source(
+            "payments-core", policy=RemovePolicy.KEEP, removed_by="ops", removed_at=REMOVED_AT
+        )
+
+        assert summary == SourceRemoval(
+            "payments-core", RemovePolicy.KEEP, "ops", REMOVED_AT, (), (tid(4822),), 2
+        )
+        kept = catalog.get_record(tid(4821))
+        assert kept is not None
+        # `keep` is not retire: the record stays admitted, only its source_status moves,
+        # and nothing it was collected under — content hash, collection time — changes.
+        assert kept.admission_status is AdmissionStatus.ADMITTED
+        assert kept.source_status == "removed"
+        assert kept.content_hash == sha256(tid(4821).encode())
+        assert kept.collected_at == COLLECTED
+        assert kept.updated_at == REMOVED_AT
+        cancelled = catalog.get_record(tid(4822))
+        assert cancelled is not None
+        # An in-flight sign-off item cannot wait on a source that is gone: the cancel is
+        # a reject with the removal reason and one audit row naming who cancelled it.
+        assert cancelled.admission_status is AdmissionStatus.REJECTED
+        assert cancelled.rejection_code == SOURCE_REMOVED
+        assert cancelled.source_status == "removed"
+        assert catalog.review_verdicts(tid(4822)) == (
+            ReviewVerdict(tid(4822), "ops", "reject", (SOURCE_REMOVED,), (), REMOVED_AT),
+        )
+        other = catalog.get_record(tid(4823))
+        assert other is not None
+        assert other.admission_status is AdmissionStatus.ADMITTED
+        assert other.source_status == "active"
+        assert catalog.get_watermark("payments-core") is None
+        assert catalog.get_watermark("other-source") is None
+        assert catalog.source_removals() == (summary,)
+
+
+def test_remove_source_marks_every_status_and_leaves_a_decision_alone(tmp_path: Path) -> None:
+    """Every stored status is marked `removed` and keeps its own state; a decided pull
+    that produced no record is not a record, so the removal does not touch it."""
+    with FileCatalog(tmp_path, clock=FakeClock(REMOVED_AT)) as catalog:
+        store_source(catalog, "payments-core", 4820, status=AdmissionStatus.CANDIDATE)
+        store_source(catalog, "payments-core", 4821, status=AdmissionStatus.REJECTED)
+        store_source(
+            catalog,
+            "payments-core",
+            4822,
+            status=AdmissionStatus.RETIRED,
+            retire_reason="license change",
+        )
+        store_source(catalog, "payments-core", 4823, status=AdmissionStatus.ORPHANED)
+        catalog.record_decision(
+            tid(4824),
+            source_id="payments-core",
+            outcome="skipped",
+            code="not_merged",
+            stage="gate",
+            collector_version=WRITER["collector_version"],
+            config_hash=WRITER["config_hash"],
+        )
+
+        summary = catalog.remove_source(
+            "payments-core", policy=RemovePolicy.KEEP, removed_by="ops", removed_at=REMOVED_AT
+        )
+
+        assert summary.retired == () and summary.cancelled == () and summary.marked == 4
+        for number, status in (
+            (4820, AdmissionStatus.CANDIDATE),
+            (4821, AdmissionStatus.REJECTED),
+            (4822, AdmissionStatus.RETIRED),
+            (4823, AdmissionStatus.ORPHANED),
+        ):
+            record = catalog.get_record(tid(number))
+            assert record is not None
+            assert record.admission_status is status
+            assert record.source_status == "removed"
+        retired = catalog.get_record(tid(4822))
+        assert retired is not None
+        assert retired.retire_reason == "license change"
+        decision = catalog.get_decision(tid(4824))
+        assert decision is not None
+        assert decision.source_id == "payments-core"
+
+
+def test_a_second_remove_of_the_same_source_changes_nothing_more(tmp_path: Path) -> None:
+    """Removing twice — a retry after a failed config rewrite — is idempotent: the
+    removal row stays one, no verdict row is added, no record is written again."""
+    with FileCatalog(tmp_path, clock=FakeClock(REMOVED_AT)) as catalog:
+        store_source(catalog, "payments-core", 4821)
+        catalog.upsert_record(
+            make_record(
+                tid(4822),
+                "payments-core",
+                status=AdmissionStatus.PENDING_REVIEW,
+                collected_at=COLLECTED,
+            )
+        )
+
+        first = catalog.remove_source(
+            "payments-core", policy=RemovePolicy.KEEP, removed_by="ops", removed_at=REMOVED_AT
+        )
+        second = catalog.remove_source(
+            "payments-core", policy=RemovePolicy.KEEP, removed_by="ops", removed_at=REMOVED_AT
+        )
+
+        assert second == SourceRemoval(
+            "payments-core", RemovePolicy.KEEP, "ops", REMOVED_AT, (), (), 0
+        )
+        assert catalog.source_removals() == (first,)
+        assert len(catalog.review_verdicts(tid(4822))) == 1
+        cancelled = catalog.get_record(tid(4822))
+        assert cancelled is not None
+        assert cancelled.updated_at == REMOVED_AT
+
+
+def test_remove_source_refuses_a_blank_remover_and_writes_nothing(tmp_path: Path) -> None:
+    """The removal row must name who removed the source; a blank id is refused whole."""
+    with FileCatalog(tmp_path) as catalog:
+        store_source(catalog, "payments-core", 4821)
+
+        with pytest.raises(ValueError, match="removed_by"):
+            catalog.remove_source(
+                "payments-core", policy=RemovePolicy.KEEP, removed_by=" ", removed_at=REMOVED_AT
+            )
+
+        record = catalog.get_record(tid(4821))
+        assert record is not None
+        assert record.source_status == "active"
+        assert catalog.source_removals() == ()
+
+
+def test_a_naive_removal_time_is_refused_and_stores_nothing(tmp_path: Path) -> None:
+    """Like every catalog write, the removal instant must carry an offset."""
+    with FileCatalog(tmp_path) as catalog:
+        store_source(catalog, "payments-core", 4821)
+
+        with pytest.raises(ValueError, match="removed_at"):
+            catalog.remove_source(
+                "payments-core",
+                policy=RemovePolicy.KEEP,
+                removed_by="ops",
+                removed_at=datetime(2026, 12, 2, 8, 0),
+            )
+
+        assert catalog.source_removals() == ()
+
+
+# --- remove_source with policy retire (E10) ---------------------------------------------------
+
+
+STATEMENT = b"The refund retry loop double-charges cardholders."
+
+
+def test_retire_policy_retires_only_the_admitted_records_with_the_removal_reason(
+    tmp_path: Path,
+) -> None:
+    """`retire` moves the source's admitted records through the E9 retire path —
+    reason `source_removed`, one audit row each — and marks everything `removed`.
+    A record in any other state keeps its own state: already-retired keeps its
+    earlier reason and gets no second audit row, a rejected one stays rejected.
+    The audit instant is the removal's own, not the write's: the clock here runs an
+    hour past it."""
+    wrote_at = REMOVED_AT + HOUR
+    with FileCatalog(tmp_path, clock=FakeClock(wrote_at)) as catalog:
+        ref = catalog.put_blob(STATEMENT)
+        catalog.upsert_record(
+            make_record(
+                tid(4821), "payments-core", problem_statement_ref=ref, collected_at=COLLECTED
+            )
+        )
+        catalog.upsert_record(
+            make_record(
+                tid(4822),
+                "payments-core",
+                status=AdmissionStatus.PENDING_REVIEW,
+                collected_at=COLLECTED,
+            )
+        )
+        catalog.upsert_record(
+            make_record(
+                tid(4823), "payments-core", status=AdmissionStatus.REJECTED, collected_at=COLLECTED
+            )
+        )
+        catalog.upsert_record(
+            make_record(
+                tid(4824),
+                "payments-core",
+                status=AdmissionStatus.RETIRED,
+                retire_reason="license change",
+                retired_at=datetime(2026, 11, 1, 9, 0, tzinfo=UTC),
+                collected_at=COLLECTED,
+            )
+        )
+
+        summary = catalog.remove_source(
+            "payments-core", policy=RemovePolicy.RETIRE, removed_by="ops", removed_at=REMOVED_AT
+        )
+
+        assert summary == SourceRemoval(
+            "payments-core", RemovePolicy.RETIRE, "ops", REMOVED_AT, (tid(4821),), (tid(4822),), 4
+        )
+        assert catalog.source_removals() == (summary,)
+        retired = catalog.get_record(tid(4821))
+        assert retired is not None
+        assert retired.admission_status is AdmissionStatus.RETIRED
+        assert retired.retire_reason == SOURCE_REMOVED
+        assert retired.retired_at == REMOVED_AT
+        assert retired.updated_at == wrote_at
+        assert retired.source_status == "removed"
+        assert catalog.retirements(tid(4821)) == (
+            Retirement(tid(4821), "ops", SOURCE_REMOVED, REMOVED_AT),
+        )
+        earlier = catalog.get_record(tid(4824))
+        assert earlier is not None
+        assert earlier.retire_reason == "license change"
+        assert earlier.retired_at == datetime(2026, 11, 1, 9, 0, tzinfo=UTC)
+        assert earlier.source_status == "removed"
+        assert catalog.retirements(tid(4824)) == ()
+        rejected = catalog.get_record(tid(4823))
+        assert rejected is not None
+        assert rejected.admission_status is AdmissionStatus.REJECTED
+        assert rejected.rejection_code == "gate_failed"
+        cancelled = catalog.get_record(tid(4822))
+        assert cancelled is not None
+        assert cancelled.rejection_code == SOURCE_REMOVED
+        # Retire is not delete: the blob the record points at is still there, byte for byte.
+        assert catalog.get_blob(ref) == STATEMENT
+
+
+def test_removals_are_listed_oldest_first(tmp_path: Path) -> None:
+    """`source_removals` reads the rows oldest first: by instant, then source id."""
+    with FileCatalog(tmp_path) as catalog:
+        store_source(catalog, "a-source", 4821)
+        store_source(catalog, "b-source", 4822)
+        first = catalog.remove_source(
+            "a-source", policy=RemovePolicy.KEEP, removed_by="ops", removed_at=REMOVED_AT
+        )
+        second = catalog.remove_source(
+            "b-source",
+            policy=RemovePolicy.KEEP,
+            removed_by="ops",
+            removed_at=datetime(2026, 12, 3, 8, 0, tzinfo=UTC),
+        )
+
+        assert catalog.source_removals() == (first, second)
+
+
+def test_a_no_op_removal_with_a_different_policy_keeps_the_row_that_did_something(
+    tmp_path: Path,
+) -> None:
+    """A keep removal after a completed retire moves nothing — the row must stay the
+    retire's: its policy, its retired ids, its remover and instant. A row a no-op pass
+    overwrote with 0/0/0 would tell every later reader of a retire that never happened."""
+    wrote_at = REMOVED_AT + HOUR
+    with FileCatalog(tmp_path, clock=FakeClock(wrote_at)) as catalog:
+        store_source(catalog, "payments-core", 4821)
+        catalog.upsert_record(
+            make_record(
+                tid(4822),
+                "payments-core",
+                status=AdmissionStatus.PENDING_REVIEW,
+                collected_at=COLLECTED,
+            )
+        )
+        first = catalog.remove_source(
+            "payments-core", policy=RemovePolicy.RETIRE, removed_by="ops", removed_at=REMOVED_AT
+        )
+        assert first.retired == (tid(4821),) and first.cancelled == (tid(4822),)
+
+        again = catalog.remove_source(
+            "payments-core", policy=RemovePolicy.KEEP, removed_by="auditor", removed_at=wrote_at
+        )
+
+        assert again.retired == () and again.cancelled == () and again.marked == 0
+        assert catalog.source_removals() == (
+            SourceRemoval(
+                "payments-core",
+                RemovePolicy.RETIRE,
+                "ops",
+                REMOVED_AT,
+                (tid(4821),),
+                (tid(4822),),
+                2,
+            ),
+        )

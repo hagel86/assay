@@ -7,7 +7,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,9 +26,11 @@ from assay.catalog.records import (
     SourceInfo,
     TaskRecord,
     TrackerInfo,
+    VerificationTier,
     Watermark,
 )
 from assay.catalog.store import FileCatalog, InvalidTransition
+from assay.collect.binary_gold import Fetched
 from assay.collect.diffsplit import Split
 from assay.collect.record import (
     assemble,
@@ -511,6 +513,7 @@ def run_assemble(
     gold_patch: str = GOLD_PATCH,
     validation: Validated | None = None,
     base_commit: str = BASE,
+    gold_binaries: Sequence[Fetched] = (),
 ) -> TaskRecord | Decision:
     return assemble(
         catalog,
@@ -521,6 +524,7 @@ def run_assemble(
         split=Split(test_patch=test_patch, gold_patch=gold_patch),
         validation=validation or make_validated(),
         image_digest=IMAGE,
+        gold_binaries=gold_binaries,
     )
 
 
@@ -533,6 +537,72 @@ def assembled(outcome: TaskRecord | Decision) -> TaskRecord:
 def catalog(tmp_path: Path) -> Iterator[FileCatalog]:
     with FileCatalog(tmp_path, clock=Clock()) as opened:
         yield opened
+
+
+# --- the gold side's binary blobs (E5) ---------------------------------------------------
+
+LOGO = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+
+
+def test_the_gold_binaries_are_stored_as_blobs_beside_the_diff(catalog: FileCatalog) -> None:
+    record = assembled(
+        run_assemble(catalog, gold_binaries=[Fetched("assets/logo.png", "100644", "added", LOGO)])
+    )
+
+    assert len(record.gold_binaries) == 1
+    entry = record.gold_binaries[0]
+    assert (entry.path, entry.mode, entry.status) == ("assets/logo.png", "100644", "added")
+    assert entry.sha256 == "sha256:" + hashlib.sha256(LOGO).hexdigest()
+    assert entry.size == len(LOGO)
+    assert catalog.get_blob(entry.sha256) == LOGO
+    # the blob lives beside the diff's own blob, both resolvable from the record
+    assert catalog.get_blob(record.gold_patch_ref) == GOLD_PATCH.encode()
+
+
+def test_a_deleted_gold_binary_is_an_entry_without_a_blob_ref(catalog: FileCatalog) -> None:
+    record = assembled(
+        run_assemble(catalog, gold_binaries=[Fetched("assets/icon.bin", "", "deleted", b"")])
+    )
+
+    entry = record.gold_binaries[0] if record.gold_binaries else None
+    assert entry is not None
+    assert (entry.path, entry.status) == ("assets/icon.bin", "deleted")
+    assert entry.sha256 is None
+    assert entry.size == 0
+    assert entry.mode == ""
+
+
+def test_the_same_gold_bytes_are_stored_once(catalog: FileCatalog) -> None:
+    record = assembled(
+        run_assemble(
+            catalog,
+            gold_binaries=[
+                Fetched("assets/logo.png", "100644", "added", LOGO),
+                Fetched("assets/copy.png", "100644", "added", LOGO),
+            ],
+        )
+    )
+
+    assert len(record.gold_binaries) == 2
+    ref = record.gold_binaries[0].sha256
+    assert ref is not None
+    assert ref == record.gold_binaries[1].sha256
+    stored = list((catalog.root / "blobs").rglob(ref.split(":")[1]))
+    assert len(stored) == 1  # one file on disk for both entries
+
+
+def test_a_gold_of_binaries_only_passes_the_structural_check(catalog: FileCatalog) -> None:
+    # A gold side of binaries renders no patch text at all: with entries in hand the empty
+    # patch is the gold, not garbage.
+    record = assembled(
+        run_assemble(
+            catalog,
+            gold_patch="",
+            gold_binaries=[Fetched("assets/logo.png", "100644", "added", LOGO)],
+        )
+    )
+
+    assert record.gold_binaries[0].path == "assets/logo.png"
 
 
 def test_a_passing_candidate_becomes_a_record_whose_refs_resolve(catalog: FileCatalog) -> None:
@@ -729,6 +799,47 @@ def test_the_review_config_decides_the_status(
     record = assembled(run_assemble(catalog, effective=make_effective(review)))
 
     assert record.admission_status is status
+    assert record.rejection_code is None
+
+
+# --- flake pruning (E7): a pruned record carries the dropped tests and is never auto-admitted
+
+
+DROPPED = ("tests/test_refund.py::test_success",)
+
+
+def test_a_pruned_record_carries_the_flag_and_the_dropped_tests_and_round_trips(
+    catalog: FileCatalog,
+) -> None:
+    validation = make_validated(flake_pruned=True, flake_pruned_tests=DROPPED)
+
+    record = assembled(run_assemble(catalog, validation=validation))
+
+    assert record.flake_pruned is True
+    assert record.flake_pruned_tests == DROPPED
+    assert catalog.get_record(record.task_id) == record
+
+
+def test_the_validation_blob_names_the_prune_and_the_dropped_tests(catalog: FileCatalog) -> None:
+    validation = make_validated(flake_pruned=True, flake_pruned_tests=DROPPED)
+
+    record = assembled(run_assemble(catalog, validation=validation))
+
+    assert record.validation_ref is not None, "the record names no validation blob"
+    blob = json.loads(catalog.get_blob(record.validation_ref))
+    assert blob["flake_pruned"] is True
+    assert blob["flake_pruned_tests"] == list(DROPPED)
+    assert list(blob) == sorted(blob)  # canonical JSON: sorted keys
+
+
+def test_a_pruned_candidate_is_never_auto_admitted(catalog: FileCatalog) -> None:
+    # review.required false and mode auto admit everything else; a pruned candidate waits.
+    effective = make_effective(ReviewConfig(required=False, mode="auto"))
+    validation = make_validated(flake_pruned=True, flake_pruned_tests=DROPPED)
+
+    record = assembled(run_assemble(catalog, effective=effective, validation=validation))
+
+    assert record.admission_status is AdmissionStatus.PENDING_REVIEW
     assert record.rejection_code is None
 
 
@@ -1235,3 +1346,19 @@ def test_an_unchanged_re_assembly_leaves_no_new_blob(tmp_path: Path) -> None:
 
     assert again == first
     assert after == before
+
+
+def test_an_auto_admitted_record_carries_the_auto_tier(catalog: FileCatalog) -> None:
+    record = assembled(
+        run_assemble(catalog, effective=make_effective(ReviewConfig(required=False, mode="auto")))
+    )
+
+    assert record.admission_status is AdmissionStatus.ADMITTED
+    assert record.verification_tier is VerificationTier.AUTO
+
+
+def test_a_pending_record_carries_no_verification_tier_yet(catalog: FileCatalog) -> None:
+    record = assembled(run_assemble(catalog))
+
+    assert record.admission_status is AdmissionStatus.PENDING_REVIEW
+    assert record.verification_tier is None

@@ -8,6 +8,7 @@ selected source before the catalog is touched, so nothing is ever half-written.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -16,22 +17,35 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
-from assay.collect.gate import TicketLinker, require_linker
+from assay.collect.environment import DockerfileFinding, Recipe, build_recipe, linted_dockerfile
+from assay.collect.gate import require_linker
+from assay.collect.journal import (
+    JournalError,
+    RunJournal,
+    check_run_id,
+    counts_line,
+    find_journal,
+    funnel,
+    page_cursor,
+    read_events,
+)
 from assay.collect.paths import check_globs
 from assay.collect.pipeline import LEASE_TTL, collect_source
+from assay.collect.validation import RunnerInstallError
 from assay.config.errors import ConfigError
-from assay.config.loader import effective_source_config
+from assay.config.loader import config_hash, effective_source_config
 from assay.config.schema import CollectorConfig, SourceConfig
 from assay.config.secrets import resolve_secret, source_references
 from assay.docker import _pinned
 from assay.git import GitError
 from assay.sources.base import SourceProvider
+from assay.trackers.base import IssueTracker
 from assay.transport.http import RateLimitAbandoned, TransportError
 
 LEASE_POLL_SECONDS = 1.0  # how often a waiting run asks the catalog for the lease
@@ -44,8 +58,11 @@ class _Prepared:
 
     source: SourceConfig
     provider: SourceProvider
-    linked_tickets: TicketLinker | None
-    image_digest: str
+    tracker: IssueTracker | None
+    image_digest: str | None  # a prebuilt image: the bare digest environment.image pins
+    recipe: Recipe | None  # a Dockerfile: resolved and linted, built when the source runs
+    clone_credential_env: str | None
+    secret_values: tuple[str, ...]  # resolved credential values; only for scrubbing logs
 
 
 def run_collect(
@@ -55,16 +72,65 @@ def run_collect(
     dry_run: bool = False,
     no_wait: bool = False,
     env: Mapping[str, str] | None = None,
+    config_dir: Path | None = None,
+    resume_run_id: str | None = None,
 ) -> int:
-    """Run every selected source once and return the process exit code (COLLECTOR 10)."""
+    """Run every selected source once and return the process exit code (COLLECTOR 10).
+
+    ``config_dir`` is the directory of the config file, which a relative
+    ``environment.dockerfile`` resolves against; without it, the working directory.
+    ``resume_run_id`` re-enters an interrupted run from its journal (E4).
+    """
     environment = os.environ if env is None else env
-    selected = _selected(config, source_ids)
+    root = _catalog_root(config)
+    pages: dict[str, datetime | None] = {}
+    selected_ids: Sequence[str] = source_ids
+    if resume_run_id is not None:
+        # A resume re-enters the interrupted run's own source set — the ids its start
+        # line recorded — never every source the config now names.
+        pages = _resume_plan(root, resume_run_id, config)
+        selected_ids = list(pages)
+    selected = _selected(config, selected_ids)
     if dry_run:
-        _dry_run(selected, environment)
+        _dry_run(selected, environment, config=config, no_wait=no_wait, config_dir=config_dir)
         return 0
-    prepared = [_prepare(config, source, environment, no_wait=no_wait) for source in selected]
-    with FileCatalog(_catalog_root(config)) as catalog:
-        holder = f"assay-{uuid.uuid4().hex}"
+    prepared = [
+        _prepare(config, source, environment, no_wait=no_wait, config_dir=config_dir)
+        for source in selected
+    ]
+    secrets = tuple(value for entry in prepared for value in entry.secret_values)
+    with FileCatalog(root) as catalog:
+        holder = resume_run_id if resume_run_id is not None else f"assay-{uuid.uuid4().hex}"
+        journal = RunJournal(root, holder, secrets=secrets)
+        if resume_run_id is None:
+            journal.run_start(
+                config_hash=config_hash(config),
+                sources=[entry.source.id for entry in prepared],
+                credentials=sorted(
+                    {
+                        ref.name
+                        for entry in prepared
+                        for ref in source_references(entry.source, f"sources.{entry.source.id}")
+                    }
+                ),
+            )
+        else:
+            # A live lease means the interrupted run is not dead: another holder's, or
+            # the run's own id, kept alive by the process that is still working it.
+            # Both refuse — two writers must never share one run. A lease a killed run
+            # left behind is dead once its TTL runs out; only then does resume proceed.
+            live = catalog.lease_holder()
+            if live is not None:
+                held_by = (
+                    "the run's own id (the run is still running)"
+                    if live == holder
+                    else f"another run ({live})"
+                )
+                raise JournalError(f"run {holder}'s lease is held by {held_by}; resume refuses it")
+            journal.resumed(
+                config_hash=config_hash(config), sources=[entry.source.id for entry in prepared]
+            )
+        _report_removals(catalog, journal, config)
         if (
             prepared
             and not no_wait
@@ -79,14 +145,147 @@ def run_collect(
         try:
             workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
             try:
-                return _run_sources(config, catalog, prepared, workdir, holder, no_wait=no_wait)
+                code = _run_sources(
+                    config,
+                    catalog,
+                    prepared,
+                    workdir,
+                    holder,
+                    no_wait=no_wait,
+                    journal=journal,
+                    pages=pages,
+                )
+                journal.run_end(state="finished" if code in (0, 2) else "aborted")
+                return code
             finally:
                 shutil.rmtree(workdir, ignore_errors=True)
         finally:
+            journal.close()
             # Anything raising between the wait and a source's own release — a failing
             # mkdtemp, a config error mid-loop — must not hold the lease until its TTL
             # runs out. Holder-matched and idempotent: a no-op when we hold nothing.
             catalog.release_lease(holder)
+
+
+def _report_removals(catalog: FileCatalog, journal: RunJournal, config: CollectorConfig) -> None:
+    """Report the removals the catalog records for sources this config no longer names.
+
+    A removed source is not in the config, so the run never builds its provider and
+    never contacts its host; the removal record alone is what the run reads to say
+    so, once per recorded removal, and the journal keeps the report (COLLECTOR 11).
+    """
+    named = {source.id for source in config.sources}
+    for removal in catalog.source_removals():
+        if removal.source_id in named:
+            continue
+        print(f"source {removal.source_id}: removed (policy {removal.policy.value}), not contacted")
+        journal.source_removed(removal.source_id, removal.policy.value)
+
+
+def _resume_plan(root: Path, run_id: str, config: CollectorConfig) -> dict[str, datetime | None]:
+    """Refuse a run that cannot be resumed and return its sources' listing cursors.
+
+    The returned mapping is keyed by the source ids the run's start line recorded: its
+    own selection, which is the set a resume runs. A run that already ended has nothing
+    to resume; a config whose digest no longer matches the run's would decide
+    differently; a journal with no run start is not a resume point. Everything is
+    refused before the lease, before any credential is resolved, before anything is
+    written.
+    """
+    events = read_events(find_journal(root, run_id))
+    start = next((event for event in events if event.get("kind") == "run_start"), None)
+    if start is None:
+        raise JournalError(f"the journal of run {run_id} has no run start; it cannot be resumed")
+    end = next((event for event in events if event.get("kind") == "run_end"), None)
+    if end is not None:
+        raise JournalError(
+            f"run {run_id} already ended ({end.get('state')}); there is nothing to resume"
+        )
+    stored = start.get("config_hash")
+    if stored != config_hash(config):
+        raise JournalError(
+            f"the config no longer matches run {run_id}'s digest ({stored}); resume refuses it"
+        )
+    names = start.get("sources")
+    sources = [str(name) for name in names] if isinstance(names, list) else []
+    return {name: page_cursor(events, name) for name in sources}
+
+
+def run_resume(
+    config: CollectorConfig,
+    *,
+    run_id: str | None = None,
+    env: Mapping[str, str] | None = None,
+    config_dir: Path | None = None,
+) -> int:
+    """Re-enter an interrupted run from its journal (COLLECTOR 10, E4).
+
+    The named run, or the latest one. The resumed run keeps the interrupted run's id —
+    the same journal is appended to, and the lease is taken under that id once it is
+    free: a lease still live, under another holder or the run's own id, refuses the
+    resume, since the interrupted run is not dead. Its sources list from the journal's
+    last finished page cursor and leave the decided pulls to the catalog's skip set.
+    """
+    target = run_id if run_id is not None else find_journal(_catalog_root(config), None).stem
+    return run_collect(
+        config,
+        env=env,
+        config_dir=config_dir,
+        resume_run_id=Path(check_run_id(target)).stem,
+    )
+
+
+def run_status(config: CollectorConfig, *, run_id: str | None = None, as_json: bool = False) -> int:
+    """Report one run's journal: the run state and its funnel counts (COLLECTOR 10).
+
+    The latest run by default. The catalog is opened only for a run without a run_end
+    line — the lease is what tells a running run from an interrupted one.
+    """
+    root = _catalog_root(config)
+    path = find_journal(root, run_id)
+    events = read_events(path)
+    live: str | None = None
+    if all(event.get("kind") != "run_end" for event in events):
+        with FileCatalog(root) as catalog:
+            live = catalog.lease_holder()
+    report = funnel(events, run_id=_journal_run_id(events, path.stem), live_holder=live)
+    if as_json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        _print_report(report)
+    return 0
+
+
+def _journal_run_id(events: Sequence[Mapping[str, object]], stem: str) -> str:
+    """The run id the journal's own start line names, or the file's stem."""
+    for event in events:
+        if event.get("kind") in ("run_start", "resumed"):
+            value = event.get("run_id")
+            if isinstance(value, str):
+                return value
+    return stem
+
+
+def _print_report(report: Mapping[str, object]) -> None:
+    """The human form of a funnel report: the run, its times, one line per source."""
+    print(f"run {report.get('run_id')}: {report.get('state')}")
+    started = report.get("started_at")
+    if isinstance(started, str):
+        line = f"started {started}"
+        ended = report.get("ended_at")
+        if isinstance(ended, str):
+            line += f", ended {ended}"
+        print(line)
+    digest = report.get("config_hash")
+    if isinstance(digest, str):
+        print(f"config {digest}")
+    sources = report.get("sources")
+    if isinstance(sources, dict):
+        for name, counts in sorted(sources.items()):
+            print(f"{name}: {counts_line(counts)}")
+    total = report.get("total")
+    if isinstance(total, dict):
+        print(f"total: {counts_line(total)}")
 
 
 def _selected(config: CollectorConfig, source_ids: Sequence[str]) -> tuple[SourceConfig, ...]:
@@ -107,10 +306,24 @@ def _selected(config: CollectorConfig, source_ids: Sequence[str]) -> tuple[Sourc
     return tuple(chosen)
 
 
-def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
+def _dry_run(
+    selected: Sequence[SourceConfig],
+    env: Mapping[str, str],
+    *,
+    config: CollectorConfig,
+    no_wait: bool,
+    config_dir: Path | None,
+) -> None:
     """Print what a run would process and whether each source's credentials resolve: yes
     for a reference that resolves, no for one that does not, none needed for a source
-    that names no credential reference at all — an answer, not a verified credential."""
+    that names no credential reference at all — an answer, not a verified credential.
+
+    Every source whose credentials resolve is also prepared exactly as the real run
+    prepares it, so a source the real run refuses — an unpinned image, an unknown
+    provider, a recipe the linter refuses — fails the dry run the same way, with the
+    same error and exit code: a dry run's blessing is one a real run cannot
+    contradict. A source whose credentials do not resolve only gets its answer. No
+    catalog, no journal, no network call, nothing is built or run."""
     print(f"would process {len(selected)} source(s)")
     for source in selected:
         refs = list(source_references(source, f"sources.{source.id}"))
@@ -123,19 +336,28 @@ def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
             except ConfigError:
                 answer = "no"
         print(f"{source.id}: credentials: {answer}")
+        if answer != "no":
+            _prepare(config, source, env, no_wait=no_wait, config_dir=config_dir)
 
 
 def _prepare(
-    config: CollectorConfig, source: SourceConfig, env: Mapping[str, str], *, no_wait: bool
+    config: CollectorConfig,
+    source: SourceConfig,
+    env: Mapping[str, str],
+    *,
+    no_wait: bool,
+    config_dir: Path | None,
 ) -> _Prepared:
     """Build everything one source's run needs; every problem here is a config error.
 
     The unset credential references are resolved first and reported together, so a
-    source with two unset variables is told about both in one run. Under ``--no-wait``
-    the provider's client is built with ``max_wait`` 0: a rate-limit wait longer than
-    none is abandoned at once instead of sleeping (COLLECTOR 10).
+    source with two unset variables is told about both in one run. A Dockerfile source
+    has its recipe resolved, read and linted here — every finding is a config error,
+    so the build never starts while one stands. Under ``--no-wait`` the provider's
+    client is built with ``max_wait`` 0: a rate-limit wait longer than none is
+    abandoned at once instead of sleeping (COLLECTOR 10).
     """
-    _resolve_credentials(source, env)
+    secret_values = _resolve_credentials(source, env)
     token, token_name = _host_token(source, env)
     rate_limit = replace(config.rate_limit, max_wait=timedelta(0)) if no_wait else config.rate_limit
     request = registry.ProviderRequest(
@@ -148,15 +370,42 @@ def _prepare(
         sleep=registry.sleep(),
     )
     provider = registry.provider_factory(source.provider)(request)
-    linked = registry.linker_for(source.issue_tracker, request)
-    require_linker(source, linked)
+    tracker_token, tracker_token_name = _tracker_token(source, env, token, token_name)
+    tracker = registry.tracker_for(
+        source.issue_tracker, replace(request, token=tracker_token, token_name=tracker_token_name)
+    )
+    require_linker(source, None, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
+    image = source.environment.image
+    digest: str | None = None
+    recipe: Recipe | None = None
+    if image is not None:
+        digest = _pinned_digest(source)
+    else:
+        recipe = linted_dockerfile(source, config_dir=config_dir)
+        _warn(source, recipe.warnings)
     return _Prepared(
         source=source,
         provider=provider,
-        linked_tickets=linked,
-        image_digest=_image_digest(source),
+        tracker=tracker,
+        image_digest=digest,
+        recipe=recipe,
+        clone_credential_env=token_name,
+        secret_values=secret_values,
     )
+
+
+def _warn(source: SourceConfig, warnings: Sequence[DockerfileFinding]) -> None:
+    """Print the recipe's advisory findings to stderr: a network fetch in the build is
+    a warning the run proceeds past, never a refusal — and it is exactly when a build is
+    about to happen that the warning says something."""
+    where = f"sources.{source.id}.environment.dockerfile"
+    for warning in warnings:
+        print(
+            f"assay: source {source.id}: warning: {where}:{warning.line}:"
+            f" {warning.rule}: {warning.message}",
+            file=sys.stderr,
+        )
 
 
 def _host_token(source: SourceConfig, env: Mapping[str, str]) -> tuple[str | None, str | None]:
@@ -168,29 +417,43 @@ def _host_token(source: SourceConfig, env: Mapping[str, str]) -> tuple[str | Non
     return value, ref.name
 
 
-def _resolve_credentials(source: SourceConfig, env: Mapping[str, str]) -> None:
-    """Every reference the source names must resolve; the unset ones are reported together."""
+def _tracker_token(
+    source: SourceConfig, env: Mapping[str, str], host_token: str | None, host_name: str | None
+) -> tuple[str | None, str | None]:
+    """The tracker credential's value and reference name (COLLECTOR 4): its own
+    ``token_env`` when it names one, the host's only when it says ``use_source_auth``.
+    Without any, the tracker talks anonymously — a public repository's issues need no
+    credential. A tracker credential never has to match the host credential."""
+    auth = source.issue_tracker.auth
+    if auth is None:
+        return None, None
+    if auth.use_source_auth:
+        return host_token, host_name
+    if auth.token_env is None:
+        return None, None
+    ref = replace(auth.token_env, path=f"sources.{source.id}.issue_tracker.auth")
+    return resolve_secret(ref, env), auth.token_env.name
+
+
+def _resolve_credentials(source: SourceConfig, env: Mapping[str, str]) -> tuple[str, ...]:
+    """Every reference the source names must resolve; the unset ones are reported
+    together, and the resolved values come back for log scrubbing only."""
+    values: list[str] = []
     problems: list[str] = []
     for ref in source_references(source, f"sources.{source.id}"):
         try:
-            resolve_secret(ref, env)
+            values.append(resolve_secret(ref, env))
         except ConfigError as error:
             problems.extend(error.problems)
     if problems:
         raise ConfigError(problems)
+    return tuple(values)
 
 
-def _image_digest(source: SourceConfig) -> str:
+def _pinned_digest(source: SourceConfig) -> str:
     """The bare digest of the source's prebuilt image; anything unpinned is a config error."""
     image = source.environment.image
-    if image is None:
-        raise ConfigError(
-            [
-                f"sources.{source.id}.environment: this build runs a prebuilt image only;"
-                " name one digest-pinned reference in environment.image"
-                " (building a Dockerfile arrives with E2)"
-            ]
-        )
+    assert image is not None  # only called for a source that names one
     try:
         _, digest = _pinned(image)
     except ValueError as error:
@@ -230,6 +493,8 @@ def _run_sources(
     holder: str,
     *,
     no_wait: bool,
+    journal: RunJournal,
+    pages: Mapping[str, datetime | None],
 ) -> int:
     """Collect each prepared source in turn.
 
@@ -238,11 +503,29 @@ def _run_sources(
     Every source takes its lease through the same wait: ``collect_source`` releases the
     lease when a source ends, so a lease another run took meanwhile is polled out and the
     source then runs — a lease held past a whole TTL is reported the same way as
-    ``--no-wait`` reports one: held, and the run ends with 0.
+    ``--no-wait`` reports one: held, and the run ends with 0. The journal records each
+    source's end, decided or aborted.
     """
     failed = False
     for entry in prepared:
         effective = effective_source_config(config, entry.source.id)
+        digest = entry.image_digest
+        if digest is None:
+            recipe = entry.recipe
+            assert recipe is not None  # a source without an image carries its recipe
+            try:  # a build failure is that source's error: the tail, and nothing secret
+                digest = build_recipe(
+                    recipe,
+                    f"assay-{entry.source.id}",
+                    test_paths=entry.source.test_paths,
+                    process=registry.build_process(),
+                    secrets=entry.secret_values,
+                )
+            except RunnerInstallError as error:
+                print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+                journal.source_aborted(entry.source.id, "build")
+                failed = True
+                continue
         while True:
             try:
                 result = collect_source(
@@ -250,18 +533,25 @@ def _run_sources(
                     entry.provider,
                     catalog,
                     registry.runner(),
-                    image_digest=entry.image_digest,
+                    image_digest=digest,
                     workdir=workdir,
                     holder=holder,
-                    linked_tickets=entry.linked_tickets,
+                    tracker=entry.tracker,
+                    clone_credential_env=entry.clone_credential_env,
+                    dockerfile_ref=entry.recipe.content_ref if entry.recipe else None,
+                    journal=journal,
+                    since_override=pages.get(entry.source.id),
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+                journal.source_aborted(entry.source.id, "rate_limit")
                 return 3
             except (TransportError, GitError, ValueError) as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
+                journal.source_aborted(entry.source.id, _error_class(error))
                 failed = True
                 break
+            journal.source_finished(entry.source.id, result.stopped)
             if result.stopped == "lease_unavailable":
                 if no_wait:
                     print(f"{entry.source.id}: the catalog's lease is held by another run")
@@ -279,3 +569,12 @@ def _run_sources(
             print(f"{entry.source.id}: {result.stopped}, {len(result.records)} new record(s)")
             break
     return 2 if failed else 0
+
+
+def _error_class(error: Exception) -> str:
+    """The journal's class for a source error: the transport family it came from."""
+    if isinstance(error, TransportError):
+        return "transport"
+    if isinstance(error, GitError):
+        return "git"
+    return "value"

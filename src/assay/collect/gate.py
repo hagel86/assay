@@ -23,14 +23,16 @@ from assay.sources.base import PatchFile, PullRequest
 TicketLinker = Callable[[PullRequest], Sequence[str]]
 
 
-def require_linker(source: SourceConfig, linked_tickets: TicketLinker | None) -> None:
+def require_linker(
+    source: SourceConfig, linked_tickets: TicketLinker | None, tracker: object | None = None
+) -> None:
     """A source with a tracker needs a ticket linker. Without one the gate cannot tell a pull
     with no ticket from a pull it cannot check, and a wrong ``no_linked_ticket`` decision would
-    hide the pull from every later run."""
-    tracker = source.issue_tracker.type
-    if tracker != "none" and linked_tickets is None:
+    hide the pull from every later run. A tracker object serves as its own linker."""
+    tracker_type = source.issue_tracker.type
+    if tracker_type != "none" and linked_tickets is None and tracker is None:
         where = f"sources[{source.id}].issue_tracker.type"
-        raise ConfigError([f"{where}: {tracker!r} needs a ticket linker, and none was given"])
+        raise ConfigError([f"{where}: {tracker_type!r} needs a ticket linker, and none was given"])
 
 
 def metadata_code(
@@ -51,7 +53,9 @@ def metadata_code(
             return "before_cutoff"
     require_linker(source, linked_tickets)
     if linked_tickets is not None and source.issue_tracker.type != "none":
-        if not linked_tickets(pull):
+        if not linked_tickets(pull) and not source.issue_tracker.allow_pull_statement:
+            # ``allow_pull_statement`` lets a pull with no ticket through: its own text
+            # becomes the statement at assembly. Without it a tracker pull needs a key.
             return "no_linked_ticket"
     return None
 

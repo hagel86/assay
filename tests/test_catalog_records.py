@@ -16,8 +16,10 @@ from assay.catalog.records import (
     Difficulty,
     EnvironmentRef,
     GateResults,
+    GoldBinary,
     TaskRecord,
     TrackerInfo,
+    VerificationTier,
     Watermark,
 )
 from assay.serde import from_json_dict, to_json_dict
@@ -35,6 +37,111 @@ SPEC_STATUSES = {
 }
 
 Mutate = Callable[[TaskRecord], dict[str, Any]]
+
+
+# --- the gold side's binary blobs (E5) ---------------------------------------------------
+
+DIGEST = "sha256:" + "cafe" * 16
+
+
+def gold_binary(**overrides: object) -> GoldBinary:
+    fields: dict[str, object] = {
+        "path": "assets/logo.png",
+        "mode": "100644",
+        "sha256": DIGEST,
+        "size": 12,
+        "status": "added",
+    }
+    fields.update(overrides)
+    return GoldBinary(**fields)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("make", "field"),
+    [
+        (lambda: gold_binary(), ""),
+        (lambda: gold_binary(status="modified"), ""),
+        (lambda: gold_binary(mode="100755"), ""),
+        (lambda: gold_binary(status="deleted", sha256=None, size=0, mode=""), ""),
+        (lambda: gold_binary(path="../escape.png"), "path"),
+        (lambda: gold_binary(path="/etc/escape.png"), "path"),
+        (lambda: gold_binary(path="assets/../../escape.png"), "path"),
+        (lambda: gold_binary(path=""), "path"),
+        (lambda: gold_binary(status="renamed"), "status"),
+        (lambda: gold_binary(status=""), "status"),
+        (lambda: gold_binary(mode="120000"), "mode"),
+        (lambda: gold_binary(mode=""), "mode"),
+        (lambda: gold_binary(sha256="cafe" * 16), "sha256"),
+        (lambda: gold_binary(sha256=None), "sha256"),
+        (lambda: gold_binary(size=-1), "size"),
+        (lambda: gold_binary(status="deleted", sha256=None, size=4, mode=""), "size"),
+        (lambda: gold_binary(status="deleted", sha256=DIGEST, size=0, mode=""), "sha256"),
+        (lambda: gold_binary(status="deleted", sha256=None, size=0, mode="100644"), "mode"),
+    ],
+    ids=[
+        "added",
+        "modified",
+        "executable",
+        "deleted entry",
+        "parent escape",
+        "absolute",
+        "nested parent escape",
+        "empty",
+        "renamed",
+        "blank status",
+        "symlink mode",
+        "blank mode",
+        "bare digest",
+        "missing digest",
+        "negative size",
+        "deleted with size",
+        "deleted with digest",
+        "deleted with mode",
+    ],
+)
+def test_gold_binary_invariants(make: Callable[[], GoldBinary], field: str) -> None:
+    if not field:
+        assert make() is not None
+        return
+    with pytest.raises(ValueError, match=field):
+        make()
+
+
+def test_a_record_with_gold_binaries_round_trips_through_json(task_record: TaskRecord) -> None:
+    carried = replace(
+        task_record,
+        gold_binaries=(
+            gold_binary(),
+            gold_binary(mode="100755", size=3),
+            gold_binary(status="deleted", sha256=None, size=0, mode=""),
+        ),
+    )
+
+    wire = json.loads(json.dumps(to_json_dict(carried)))
+
+    assert from_json_dict(TaskRecord, wire) == carried
+    assert wire["gold_binaries"][0] == {
+        "path": "assets/logo.png",
+        "mode": "100644",
+        "sha256": DIGEST,
+        "size": 12,
+        "status": "added",
+    }
+    assert wire["gold_binaries"][2] == {
+        "path": "assets/logo.png",
+        "mode": "",
+        "sha256": None,
+        "size": 0,
+        "status": "deleted",
+    }
+
+
+def test_a_record_stored_before_e5_still_loads(task_record: TaskRecord) -> None:
+    doc = json.loads(json.dumps(to_json_dict(task_record)))
+    assert doc["gold_binaries"] == []  # a fresh record writes the field, empty
+    del doc["gold_binaries"]  # a catalog that predates E5 wrote no field at all
+
+    assert from_json_dict(TaskRecord, doc) == task_record
 
 
 def test_admission_status_values_match_the_spec() -> None:
@@ -192,6 +299,30 @@ RECORD_CASES: list[tuple[Mutate, bool, str]] = [
     (lambda r: {"watermark": Watermark(None, -1)}, False, "last_pull_number"),
     (lambda r: {"watermark": Watermark(NAIVE, 4821)}, False, "last_merged_at"),
     (lambda r: {"data_classification": ""}, True, ""),
+    # flake pruning (E7): the dropped list exists exactly when the flag does, sorted
+    (
+        lambda r: {
+            "flake_pruned": True,
+            "flake_pruned_tests": ("tests/test_a.py::test_b", "tests/test_a.py::test_z"),
+        },
+        True,
+        "",
+    ),
+    (lambda r: {"flake_pruned": True, "flake_pruned_tests": ()}, False, "flake_pruned_tests"),
+    (
+        lambda r: {
+            "flake_pruned": True,
+            "flake_pruned_tests": ("tests/test_a.py::test_z", "tests/test_a.py::test_b"),
+        },
+        False,
+        "flake_pruned_tests",
+    ),
+    (
+        lambda r: {"flake_pruned": False, "flake_pruned_tests": ("tests/test_a.py::test_b",)},
+        False,
+        "flake_pruned_tests",
+    ),
+    (lambda r: {"flake_pruned": False, "flake_pruned_tests": ()}, True, ""),
 ]
 
 
@@ -277,3 +408,66 @@ def test_difficulty_accepts_every_size_and_both_origins(
 def test_difficulty_rejects_inconsistent_labels(values: dict[str, object], offending: str) -> None:
     with pytest.raises(ValueError, match=offending):
         Difficulty(**{"size": "s", **values})  # type: ignore[arg-type]
+
+
+# --- E8: verification tier and the reviewer-pruned list ------------------------------------------
+
+
+def test_an_auto_tier_is_refused_on_a_waiting_or_refused_record() -> None:
+    # `auto` means the machine admitted it: a record still waiting, or one a reviewer
+    # refused, cannot carry it.
+    with pytest.raises(ValueError, match="verification_tier"):
+        make_task_record(
+            admission_status=AdmissionStatus.PENDING_REVIEW,
+            rejection_code=None,
+            verification_tier=VerificationTier.AUTO,
+        )
+    with pytest.raises(ValueError, match="verification_tier"):
+        make_task_record(
+            admission_status=AdmissionStatus.REJECTED,
+            rejection_code="review_rejected",
+            verification_tier=VerificationTier.AUTO,
+        )
+
+
+def test_reviewed_pruned_tier_requires_a_prune_to_point_at() -> None:
+    with pytest.raises(ValueError, match="verification_tier"):
+        make_task_record(
+            verification_tier=VerificationTier.REVIEWED_PRUNED,
+            flake_pruned=False,
+            review_pruned_tests=(),
+        )
+
+
+def test_reviewed_pruned_tier_accepts_either_prune_kind() -> None:
+    flake = make_task_record(
+        verification_tier=VerificationTier.REVIEWED_PRUNED,
+        flake_pruned=True,
+        flake_pruned_tests=("tests/test_n1.py::test_flaky",),
+    )
+    reviewer = make_task_record(
+        verification_tier=VerificationTier.REVIEWED_PRUNED,
+        fail_to_pass=("tests/test_refund.py::test_still_kept",),
+        review_pruned_tests=("tests/test_refund.py::test_retry_twice",),
+    )
+    assert (flake.flake_pruned, reviewer.review_pruned_tests) == (
+        True,
+        ("tests/test_refund.py::test_retry_twice",),
+    )
+
+
+@pytest.mark.parametrize(
+    "review_pruned",
+    [
+        ("tests/b.py::t", "tests/a.py::t"),  # not sorted
+        ("tests/a.py::t", "tests/a.py::t"),  # a repeat
+    ],
+)
+def test_the_reviewer_pruned_list_is_sorted_without_repeats(review_pruned: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError, match="review_pruned_tests"):
+        make_task_record(review_pruned_tests=review_pruned)
+
+
+def test_the_reviewer_pruned_list_never_repeats_a_kept_f2p_test() -> None:
+    with pytest.raises(ValueError, match="review_pruned_tests"):
+        make_task_record(review_pruned_tests=("tests/test_refund.py::test_retry_twice",))

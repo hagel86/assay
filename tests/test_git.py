@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -315,6 +316,253 @@ def test_export_tree_refuses_a_destination_that_already_has_files(
     assert files_under(dest) == {"keep.txt": "mine\n"}
 
 
+# export_history
+
+
+def probe(dest: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """A read-only git command inside an export, answered whatever it fails — the
+    assertions describe the repository through git itself, not through the module."""
+    return subprocess.run(["git", "-C", str(dest), *args], check=False, capture_output=True)
+
+
+def probed(dest: Path, *args: str) -> str:
+    return probe(dest, *args).stdout.decode("utf-8", "replace").strip()
+
+
+def holds(dest: Path, *args: str) -> bool:
+    """Could git answer the command inside ``dest``? A refusal is an answer too."""
+    return probe(dest, *args).returncode == 0
+
+
+def repo_with_future(repo: GitRepo) -> dict[str, str]:
+    """A repository whose main line runs past ``base``: a descendant, a tag at the tip,
+    a tag at ``base``, a second branch forked after ``base``, and a config leak the
+    export must not carry into the snapshot."""
+    base = repo.commit({"a.py": "one\n", "pkg/b.py": "bee\n"}, "base")
+    later = repo.commit({"later.py": "late\n", "a.py": "three\n"}, "later")
+    tip = repo.commit({"tip.py": "tip\n"}, "tip")
+    repo.git("tag", "at-the-tip")
+    repo.git("tag", "at-the-base", base)
+    repo.git("checkout", "-q", "-b", "fork", later)
+    forked = repo.commit({"forked.py": "fork\n"}, "forked")
+    repo.git("checkout", "-q", "main")
+    repo.git("config", "user.name", "Host User")
+    repo.git("config", "assay.leak", "host-config")
+    return {"base": base, "later": later, "tip": tip, "forked": forked}
+
+
+def test_export_history_refuses_a_destination_that_already_has_files(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    base, _ = base_and_later(git_repo)
+    dest = tmp_path / "snapshot"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("mine\n")
+
+    error = raised(lambda: git.export_history(git_repo.path, dest, base), FileExistsError)
+
+    assert str(dest) in str(error)
+    assert files_under(dest) == {"keep.txt": "mine\n"}
+
+
+def test_export_history_detaches_head_at_the_base_and_checks_out_its_tree(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "--is-inside-work-tree") == "true"
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    assert holds(dest, "symbolic-ref", "-q", "HEAD") is False  # HEAD is detached
+    assert files_under(dest) == {"a.py": "one\n", "pkg/b.py": "bee\n"}
+    assert (
+        probe(dest, "status", "--porcelain").returncode,
+        probed(dest, "status", "--porcelain"),
+    ) == (0, "")
+
+
+def test_export_history_carries_no_commit_after_the_base(git_repo: GitRepo, tmp_path: Path) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]  # the positive control
+    assert probed(dest, "rev-list", "--all") == marks["base"]
+    assert probed(dest, "log", "--all", "--format=%H") == marks["base"]
+    targets = probed(dest, "for-each-ref", "--format=%(objectname)").split()
+    assert set(targets) <= {marks["base"]}  # no ref names a descendant
+
+
+def test_export_history_leaves_no_object_of_a_future_commit(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    for future in (marks["later"], marks["tip"], marks["forked"]):
+        assert holds(dest, "cat-file", "-e", future) is False
+    listed = probed(dest, "rev-list", "--all", "--objects").split()
+    assert not {marks["later"], marks["tip"], marks["forked"]} & set(listed)
+    checked = probe(dest, "fsck", "--lost-found")
+    assert checked.returncode == 0
+    assert b"dangling" not in checked.stdout and b"missing" not in checked.stdout
+    assert not list((dest / ".git").rglob("lost-found/*"))
+
+
+def test_export_history_names_no_remote_and_leaks_no_remote_config(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    assert probed(dest, "remote") == ""
+    assert holds(dest, "config", "--local", "--get-regexp", r"^remote\.") is False
+    assert holds(dest, "config", "--local", "--get-regexp", r"^branch\.") is False
+    assert holds(dest, "config", "--local", "--get-regexp", r"^url") is False
+    assert "url" not in (dest / ".git" / "config").read_text()
+
+
+def test_export_history_leaves_no_reflog_no_stash_and_no_fetch_head(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    assert probed(dest, "reflog") == ""
+    assert probed(dest, "stash", "list") == ""
+    assert not (dest / ".git" / "FETCH_HEAD").exists()
+    assert not (dest / ".git" / "ORIG_HEAD").exists()
+    assert not list((dest / ".git" / "logs").rglob("*"))
+
+
+def test_export_history_at_depth_one_keeps_only_the_base_commit(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    root = git_repo.commit({"root.py": "r\n"}, "root")
+    mid = git_repo.commit({"mid.py": "m\n"}, "mid")
+    base = git_repo.commit({"base.py": "b\n"}, "base")
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, base)
+
+    assert probed(dest, "rev-parse", "HEAD") == base
+    assert probed(dest, "rev-list", "--all") == base
+    assert holds(dest, "cat-file", "-e", root) is False
+    assert holds(dest, "cat-file", "-e", mid) is False
+
+
+def test_export_history_depth_keeps_the_ancestors_within_the_depth(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    root = git_repo.commit({"root.py": "r\n"}, "root")
+    mid = git_repo.commit({"mid.py": "m\n"}, "mid")
+    base = git_repo.commit({"base.py": "b\n"}, "base")
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, base, depth=2)
+
+    assert probed(dest, "rev-parse", "HEAD") == base
+    assert set(probed(dest, "rev-list", "--all").split()) == {base, mid}
+    assert root not in probed(dest, "rev-list", "--all", "--objects")
+    assert holds(dest, "cat-file", "-e", mid) is True
+    assert holds(dest, "cat-file", "-e", root) is False
+
+
+def test_export_history_keeps_the_base_commit_untouched(git_repo: GitRepo, tmp_path: Path) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]  # the very commit object
+    fields = "--format=%T%n%an%n%ae%n%cn%n%ce%n%s"
+    there = git_repo.git("log", "-1", fields, marks["base"]).strip()
+    assert probed(dest, "log", "-1", fields) == there
+
+
+def test_export_history_refuses_a_base_that_is_not_a_commit_in_the_source(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    blob = git_repo.git("hash-object", "-w", str(git_repo.path / "a.py")).strip()
+
+    missing = raised(lambda: git.export_history(git_repo.path, tmp_path / "s1", FULL_40), GitError)
+    assert "cat-file" in str(missing)
+    not_a_commit = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s2", blob), GitError
+    )
+    assert "cat-file" in str(not_a_commit)
+    branch_name = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s3", "main"), ValueError
+    )
+    assert repr("main") in str(branch_name)
+    abbreviation = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s4", "beef"), ValueError
+    )
+    assert repr("beef") in str(abbreviation)
+    # The refusal happens before anything is built: no destination was touched.
+    for name in ("s1", "s2", "s3", "s4"):
+        assert not (tmp_path / name).exists()
+    assert holds(git_repo.path, "cat-file", "-e", marks["base"])  # the helper's own sanity
+
+
+def test_export_history_refuses_a_depth_below_one(git_repo: GitRepo, tmp_path: Path) -> None:
+    base, _ = base_and_later(git_repo)
+
+    zero = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s0", base, depth=0), ValueError
+    )
+    assert repr(0) in str(zero)
+    negative = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s-neg", base, depth=-3), ValueError
+    )
+    assert repr(-3) in str(negative)
+    # Refused before anything is built: no destination was touched.
+    assert not (tmp_path / "s0").exists()
+    assert not (tmp_path / "s-neg").exists()
+
+
+def test_export_history_runs_no_hook_and_leaks_no_source_config(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    assert not list((dest / ".git" / "hooks").rglob("*"))  # no hook, not even a sample
+    assert holds(dest, "config", "--local", "user.name") is False
+    assert holds(dest, "config", "--local", "user.email") is False
+    assert holds(dest, "config", "--local", "assay.leak") is False
+
+
+def test_export_history_working_tree_equals_the_exported_tree(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    plain = tmp_path / "plain"
+    dest = tmp_path / "snapshot"
+
+    git.checkout(git_repo.path, marks["base"])
+    git.export_tree(git_repo.path, plain)
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert files_under(plain) == files_under(dest)
+
+
 # clone
 
 
@@ -408,6 +656,24 @@ def test_clone_refuses_a_url_with_credentials_or_a_query_before_running_git(
     assert "secret" not in str(error)
     assert "token" not in str(error)
     assert "example.com" not in str(error)
+    assert not (tmp_path / "clone").exists()
+
+
+@pytest.mark.parametrize("url", ["https:///repo.git", "http:///repo.git"])
+def test_clone_refuses_an_http_url_with_an_empty_host_before_running_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    # An http(s) URL whose host is empty is refused in the URL check itself — with or
+    # without a credential helper — and git never runs; the error quotes nothing from
+    # the URL. `file:///x` stays allowed (it clones in the tests above).
+    calls: list[object] = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append((a, k)))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
+
+    error = raised(lambda: git.clone(url, tmp_path / "clone"), ValueError)
+
+    assert calls == []
+    assert url not in str(error)
     assert not (tmp_path / "clone").exists()
 
 
@@ -1396,3 +1662,420 @@ def test_a_url_with_a_single_colon_is_not_a_remote_helper(
     git.clone(url, tmp_path / "clone")
 
     assert log.read_text().splitlines() == [f"clone --quiet -- {url} {tmp_path / 'clone'}"]
+
+
+# the credential helper for private clones
+
+
+HELPER_TOKEN = "tok-E3clone7Kq2mZx9"  # made up: no real credential has this shape
+HELPER_VAR = "ASSAY_E3_CLONE_TOKEN"
+
+
+def test_a_clone_with_a_credential_env_configures_the_helper_for_that_call_alone(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, _ = base_and_later(git_repo)
+    fake_git()  # after the commits: the fake answers nothing a checkout could read back
+    monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
+    mark = len(git_calls)
+
+    git.clone("https://github.com/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR)
+    git.checkout(tmp_path / "clone", base)
+
+    ours = git_calls[mark:]
+    assert len(ours) == 2
+    clone_argv, clone_kwargs = ours[0]
+    checkout_env = ours[1][1]["env"]
+    assert "clone" in clone_argv
+    assert HELPER_TOKEN not in " ".join(clone_argv)  # the token rides the environment, not argv
+    assert HELPER_TOKEN not in str(clone_argv)
+    clone_env = clone_kwargs["env"]
+    assert clone_env.get("GIT_CONFIG_COUNT") == "1"
+    assert clone_env.get("GIT_CONFIG_KEY_0") == "credential.helper"
+    assert clone_env.get("GIT_CONFIG_VALUE_0") == (
+        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host github.com"
+    )
+    assert clone_env["GIT_TERMINAL_PROMPT"] == "0"
+    # the helper is configured for that one call: the next command answers for no host
+    assert "GIT_CONFIG_COUNT" not in checkout_env
+    assert not [name for name in checkout_env if name.startswith("GIT_CONFIG_KEY_")]
+
+
+def test_the_credential_variable_reaches_the_clone_call_and_no_later_call(
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The token variable is lent to the one private clone: every git call after it —
+    # a checkout, an apply, an export — runs without it, so no command inherits a
+    # credential it has no use for.
+    fake_git()  # after the commits: the fake answers nothing a checkout could read back
+    monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
+    mark = len(git_calls)
+
+    git.clone("https://github.com/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR)
+    git.checkout(tmp_path / "clone", FULL_40)
+    git.apply(tmp_path / "clone", GOOD_PATCH)
+
+    ours = git_calls[mark:]
+    assert len(ours) == 3
+    assert ours[0][1]["env"].get(HELPER_VAR) == HELPER_TOKEN  # the clone's helper answers from it
+    for argv, kwargs in ours[1:]:
+        assert HELPER_VAR not in kwargs["env"]
+        assert HELPER_TOKEN not in " ".join(argv)
+
+
+def test_the_helper_is_given_the_host_the_clone_url_names(
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_git()
+    mark = len(git_calls)
+
+    git.clone(
+        "https://ghe.example.com:8443/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR
+    )
+
+    env = git_calls[mark:][0][1]["env"]
+    assert env.get("GIT_CONFIG_VALUE_0") == (
+        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host ghe.example.com:8443"
+    )
+
+
+def test_the_helper_is_given_the_bare_host_without_the_bare_git_user(
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[..., Path],
+) -> None:
+    # ssh://git@example.com passes the URL check with its bare user; the helper must be
+    # given example.com — the host it could ever answer for — not git@example.com.
+    fake_git()
+    mark = len(git_calls)
+
+    git.clone("ssh://git@example.com/o/r.git", tmp_path / "clone", credential_env=HELPER_VAR)
+
+    env = git_calls[mark:][0][1]["env"]
+    assert env.get("GIT_CONFIG_VALUE_0") == (
+        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host example.com"
+    )
+
+
+def test_a_clone_url_without_a_host_refuses_a_credential_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[object] = []
+
+    def no_git(*args: object, **kwargs: object) -> None:
+        calls.append((args, kwargs))
+        raise AssertionError("git ran")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    monkeypatch.setattr(subprocess, "Popen", no_git)
+
+    for url in ("/srv/repos/r.git", "git@example.com:o/r.git", "file:///srv/repos/r.git"):
+
+        def attempt(url: str = url) -> None:
+            git.clone(url, tmp_path / "clone", credential_env=HELPER_VAR)
+
+        error = raised(attempt, ValueError)
+        assert calls == []
+        assert "host" in str(error)
+        assert url not in str(error)
+        assert not (tmp_path / "clone").exists()
+
+
+def fill_with_the_configured_helper(
+    host: str, *, set_var: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Real ``git credential fill`` against the helper config ``clone`` would hand git,
+    with the environment ``git._run`` builds."""
+    config = git.credential_config("https://github.com/acme/repo.git", HELPER_VAR)
+    env = git._environment(config)
+    if set_var:
+        env[HELPER_VAR] = HELPER_TOKEN
+    return subprocess.run(
+        ["git", "credential", "fill"],
+        input=f"protocol=https\nhost={host}\n\n",
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+
+
+def test_the_helper_config_round_trips_through_real_git() -> None:
+    done = fill_with_the_configured_helper("github.com")
+
+    assert done.returncode == 0, done.stderr
+    assert "username=x-access-token" in done.stdout
+    assert f"password={HELPER_TOKEN}" in done.stdout
+
+
+def test_real_git_asks_another_host_and_is_answered_nothing() -> None:
+    done = fill_with_the_configured_helper("gitlab.com")
+
+    assert done.returncode != 0
+    assert "password" not in done.stdout
+    assert "not the configured https host" in done.stderr
+    assert HELPER_TOKEN not in done.stderr
+
+
+def test_real_git_reports_a_missing_variable_by_name_and_gets_no_password() -> None:
+    done = fill_with_the_configured_helper("github.com", set_var=False)
+
+    assert done.returncode != 0
+    assert "password" not in done.stdout
+    assert HELPER_VAR in done.stderr
+    assert HELPER_TOKEN not in done.stderr
+
+
+# inherited proxy variables
+
+
+PROXY_VARS = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+]
+
+
+def test_inherited_proxy_variables_never_reach_git(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A proxy hop inherited from the environment would see every credential git sends,
+    # the helper's answer included; a proxy is a deliberate choice, never an accident.
+    git_repo.commit({"a.py": "one\n"})
+    mark = len(git_calls)
+    for name in PROXY_VARS:
+        monkeypatch.setenv(name, "http://192.0.2.1:3128")
+
+    succeeds(lambda: git.apply_check(git_repo.path, GOOD_PATCH))
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        env = kwargs["env"]
+        assert [name for name in PROXY_VARS if name in env] == []
+
+
+def test_a_proxy_passed_in_extra_env_is_the_caller_s_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in PROXY_VARS:
+        monkeypatch.setenv(name, "http://192.0.2.1:3128")
+    deliberate = {"HTTPS_PROXY": "http://192.0.2.2:3128"}
+
+    env = git._environment(deliberate)
+
+    assert [name for name in PROXY_VARS if name in env] == ["HTTPS_PROXY"]
+    assert env["HTTPS_PROXY"] == "http://192.0.2.2:3128"
+
+
+# inherited verify bypasses, askpass programs and traces
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "GIT_SSL_NO_VERIFY",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_CURL_VERBOSE",
+    ],
+    ids=["ssl-no-verify", "git-askpass", "ssh-askpass", "curl-verbose"],
+)
+def test_an_inherited_verify_bypass_askpass_or_curl_log_never_reaches_git(
+    git_repo: GitRepo,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    # A verify bypass inherited from the environment hands every credential git sends
+    # to a peer git was told not to verify; an inherited askpass answers git's prompts
+    # for it, a redirect target included, after the helper refused; curl logging folds
+    # the credentials into stderr, which a GitError quotes. Like a proxy, each is a
+    # deliberate choice in extra_env, never an accident of the environment.
+    git_repo.commit({"a.py": "one\n"})
+    mark = len(git_calls)
+    monkeypatch.setenv(name, "1")
+
+    succeeds(lambda: git.apply_check(git_repo.path, GOOD_PATCH))
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        assert name not in kwargs["env"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["GIT_TRACE", "GIT_TRACE_CURL", "GIT_TRACE_PACKET", "GIT_TRACE_X"],
+    ids=["trace", "trace-curl", "trace-packet", "trace-anything"],
+)
+def test_an_inherited_git_trace_variable_never_reaches_git(
+    git_repo: GitRepo,
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    # Every GIT_TRACE* variable inherited from the environment is dropped, whatever
+    # git names next: a trace of the transport can carry the credential into stderr,
+    # which a GitError quotes into its message.
+    git_repo.commit({"a.py": "one\n"})
+    mark = len(git_calls)
+    monkeypatch.setenv(name, "1")
+
+    succeeds(lambda: git.apply_check(git_repo.path, GOOD_PATCH))
+
+    ours = git_calls[mark:]
+    assert ours
+    for _, kwargs in ours:
+        assert name not in kwargs["env"]
+
+
+def test_git_trace_redact_is_forced_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Trace output is only safe to quote into a GitError while redaction is on, so
+    # GIT_TRACE_REDACT=1 is forced past both the environment and extra_env; the
+    # traces themselves stay the caller's choice.
+    monkeypatch.setenv("GIT_TRACE_REDACT", "0")
+
+    env = git._environment({"GIT_TRACE_REDACT": "0", "GIT_CURL_VERBOSE": "1"})
+
+    assert env.get("GIT_TRACE_REDACT") == "1"
+    assert env["GIT_CURL_VERBOSE"] == "1"
+
+
+# inherited private-CA variables
+
+
+CA_VARS = ["GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"]
+
+
+def test_the_inherited_private_ca_variables_reach_git_and_no_verify_is_still_stripped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A private CA is part of the surroundings a self-hosted host needs, not an
+    # accident: the CA variables are inherited on purpose (a GitHub Enterprise host
+    # behind a corporate CA), so _environment passes each through verbatim — while the
+    # inherited verification bypass is still dropped, here as in the parametrized test
+    # above, so the pin cannot drift into trusting whatever the environment says.
+    for name in CA_VARS:
+        monkeypatch.setenv(name, "/etc/pki/assay-ca.pem")
+    monkeypatch.setenv("GIT_SSL_NO_VERIFY", "1")
+
+    env = git._environment(None)
+
+    assert [name for name in CA_VARS if env.get(name) != "/etc/pki/assay-ca.pem"] == []
+    assert "GIT_SSL_NO_VERIFY" not in env
+
+
+# --- tree entries and blob bytes at a commit (E5) ------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+
+
+def binary_commit(repo: GitRepo) -> tuple[str, str]:
+    """A base commit without the binary and a later one that adds it."""
+    base = repo.commit({"src/a.py": "one\n"}, "base")
+    (repo.path / "assets/logo.png").parent.mkdir(parents=True, exist_ok=True)
+    (repo.path / "assets/logo.png").write_bytes(PNG)
+    repo.git("add", "-A")
+    repo.git("commit", "-q", "-m", "binary")
+    return base, repo.git("rev-parse", "HEAD").strip()
+
+
+def test_entry_at_reports_a_path_the_commit_does_not_have_as_none(git_repo: GitRepo) -> None:
+    base, head_sha = binary_commit(git_repo)
+
+    assert git.entry_at(git_repo.path, head_sha, "assets/gone.png") is None
+    assert git.entry_at(git_repo.path, base, "assets/logo.png") is None
+
+
+def test_entry_at_refuses_a_ref_that_is_not_a_commit_id(git_repo: GitRepo) -> None:
+    with pytest.raises(ValueError, match="commit id"):
+        git.entry_at(git_repo.path, "main", "src/a.py")
+
+
+def test_blob_bytes_refuse_a_sha_that_is_not_an_object_id(git_repo: GitRepo) -> None:
+    with pytest.raises(ValueError, match="object id"):
+        git.blob_bytes(git_repo.path, "not-a-sha")
+
+
+def test_entry_at_reports_the_mode_kind_and_size_of_a_blob(git_repo: GitRepo) -> None:
+    _, head_sha = binary_commit(git_repo)
+
+    entry = git.entry_at(git_repo.path, head_sha, "assets/logo.png")
+
+    assert entry is not None
+    assert entry.mode == "100644"
+    assert entry.kind == "blob"
+    assert entry.size == len(PNG)
+    assert re.fullmatch(r"[0-9a-f]{40}", entry.sha)
+
+
+def test_entry_at_reports_a_symlink_by_its_mode(git_repo: GitRepo) -> None:
+    binary_commit(git_repo)
+    (git_repo.path / "assets/link.png").symlink_to("logo.png")
+    git_repo.git("add", "-A")
+    git_repo.git("commit", "-q", "-m", "link")
+
+    entry = git.entry_at(git_repo.path, head(git_repo), "assets/link.png")
+
+    assert entry is not None
+    # A symlink is a blob: ls-tree reports its byte size, the link target's length.
+    assert (entry.mode, entry.kind, entry.size) == ("120000", "blob", len("logo.png"))
+
+
+def test_entry_at_reports_a_submodule_as_a_commit_entry(git_repo: GitRepo, tmp_path: Path) -> None:
+    binary_commit(git_repo)
+    child = tmp_path / "child"
+    child.mkdir()
+    (child / "c.txt").write_text("c\n")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(child)], check=True)
+    subprocess.run(["git", "-C", str(child), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(child), "commit", "-q", "-m", "c"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(git_repo.path),
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            str(child),
+            "vendor/child",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    git_repo.git("commit", "-q", "-m", "submodule")
+
+    entry = git.entry_at(git_repo.path, head(git_repo), "vendor/child")
+
+    assert entry is not None
+    assert (entry.mode, entry.kind, entry.size) == ("160000", "commit", None)
+
+
+def test_blob_bytes_return_the_raw_bytes_of_a_binary_blob(git_repo: GitRepo) -> None:
+    _, head_sha = binary_commit(git_repo)
+    entry = git.entry_at(git_repo.path, head_sha, "assets/logo.png")
+    assert entry is not None
+
+    assert git.blob_bytes(git_repo.path, entry.sha) == PNG

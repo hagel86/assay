@@ -1,0 +1,451 @@
+"""The sign-off queue (COLLECTOR section 12): review items, severity, verdicts.
+
+A queue item is a record whose status is ``pending_review``. A reviewer lists the
+queue, looks at one item, and records a verdict — ``approve``, ``reject`` or
+``request_changes`` — which the store writes atomically with the status move it
+carries and one audit row naming the reviewer, the reasons and the aware instant.
+
+**Severity (MVP default, documented here because COLLECTOR leaves it to the
+reviewer's checklist ratings).** The record carries no reviewer ratings yet, so the
+item's severity is derived from what the collector already stored, on COLLECTOR's
+0–3 scale: each leak flag of section 7 rows 1–2 rates by how much it can have hurt
+the statement — ``html_comment`` (a comment was stripped) 1, ``unclosed_html_comment``
+(the rest of the text was dropped) 2 — and a flake-pruned record rates 1, since its
+test list is already known to be unstable. The severity is the highest of those; an
+item with no flag and no pruning is 0. An approve of a severity > 0 item must carry a
+human bucket and a ``requirements_brief``; a severity 0 item needs neither.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from assay._validation import require_task_id
+from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord, VerificationTier
+from assay.catalog.store import FileCatalog
+from assay.config.errors import ConfigError
+from assay.config.redact import scrub
+from assay.config.schema import CollectorConfig
+from assay.config.secrets import resolve_secret, source_references
+from assay.review.errors import ApprovalRequirements, PruneNotAllowed, ReviewError
+
+# The time buckets of COLLECTOR section 6, spelled the way ``difficulty.human_bucket``
+# stores them; an approve must name one of these when the item's severity > 0.
+HUMAN_BUCKETS: tuple[str, ...] = ("under_15_min", "15_min_1_h", "1_4_h", "over_4_h")
+
+# The rejection code a review reject writes (COLLECTOR section 8's ``rejection_code``).
+REVIEW_REJECTED = "review_rejected"
+
+# The representative minute value of each bucket: ``Difficulty`` refuses an origin
+# without a minute value, and the bucket is the reviewer's actual answer, so the
+# record keeps the middle of the range the reviewer picked.
+BUCKET_MINUTES: dict[str, int] = {
+    "under_15_min": 10,
+    "15_min_1_h": 30,
+    "1_4_h": 120,
+    "over_4_h": 300,
+}
+
+# The leak flags' severity (see the module docstring): the unclosed form is the worse
+# leak because it silently dropped the rest of the statement's text.
+_LEAK_SEVERITY: dict[str, int] = {"html_comment": 1, "unclosed_html_comment": 2}
+_FLAKE_PRUNED_SEVERITY = 1
+
+
+def item_severity(record: TaskRecord) -> int:
+    """The item's severity on COLLECTOR's 0–3 scale (see the module docstring)."""
+    from_flags = max((_LEAK_SEVERITY.get(flag, 0) for flag in record.gates.leak_flags), default=0)
+    return max(from_flags, _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0)
+
+
+def item_view(record: TaskRecord, verdicts: Sequence[ReviewVerdict]) -> dict[str, object]:
+    """The queue item `review show` prints: identity, tests, gates, severity, verdicts."""
+    return {
+        "task_id": record.task_id,
+        "tenant": record.tenant,
+        "source_id": record.source.source_id,
+        "pull_id": record.source.pull_id,
+        "created_at": record.source.created_at.isoformat(),
+        "merged_at": record.source.merged_at.isoformat(),
+        "admission_status": record.admission_status.value,
+        "severity": item_severity(record),
+        "leak_flags": list(record.gates.leak_flags),
+        "flake_pruned": record.flake_pruned,
+        "flake_pruned_tests": list(record.flake_pruned_tests),
+        "review_pruned_tests": list(record.review_pruned_tests),
+        "fail_to_pass": list(record.fail_to_pass),
+        "pass_to_pass": list(record.pass_to_pass),
+        "gates": {
+            "g1_oracle": record.gates.g1_oracle,
+            "g2_pre_fix_failure": record.gates.g2_pre_fix_failure,
+            "g3_flake_runs": record.gates.g3_flake_runs,
+            "g4_exploit": record.gates.g4_exploit,
+            "redactions": record.gates.redactions,
+        },
+        "difficulty": {
+            "size": record.difficulty.size,
+            "human_bucket": record.difficulty.human_bucket,
+            "human_minutes": record.difficulty.human_minutes,
+            "human_origin": record.difficulty.human_origin,
+        },
+        "verification_tier": (
+            None if record.verification_tier is None else record.verification_tier.value
+        ),
+        "requirements_brief": record.requirements_brief,
+        "verdicts": [
+            {
+                "reviewer": verdict.reviewer,
+                "verdict": verdict.verdict,
+                "reasons": list(verdict.reasons),
+                "pruned_tests": list(verdict.pruned_tests),
+                "decided_at": verdict.decided_at.isoformat(),
+            }
+            for verdict in verdicts
+        ],
+    }
+
+
+def pending(catalog: FileCatalog) -> tuple[TaskRecord, ...]:
+    """The queue: every record waiting for a verdict, ordered by task id."""
+    return catalog.pending_review_items()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _secrets(config: CollectorConfig, env: Mapping[str, str]) -> tuple[str, ...]:
+    """The credential values the config's sources resolve to, for scrubbing the
+    reviewer's free text the way a run's journal is scrubbed. A reference the
+    environment cannot resolve is skipped: a reviewer reads a catalog they may hold
+    no credentials for, and an unset variable is not a refusal here.
+    """
+    values: list[str] = []
+    for source in config.sources:
+        for ref in source_references(source, f"sources.{source.id}"):
+            try:
+                values.append(resolve_secret(ref, env))
+            except ConfigError:
+                continue
+    return tuple(values)
+
+
+def _require_task_id(task_id: str) -> None:
+    """Refuse an id that is no catalog task id before anything is read or written.
+
+    The store would raise a ``ValueError`` from ``ReviewVerdict`` in the middle of
+    the verdict transaction; the reviewer gets a :class:`ReviewError` — the CLI's
+    exit 2 — instead.
+    """
+    try:
+        require_task_id(task_id, "task_id")
+    except ValueError as error:
+        raise ReviewError(str(error)) from error
+
+
+def _require_reviewer(reviewer: str) -> None:
+    """Refuse a blank reviewer: the audit row must name who signed the verdict."""
+    if not isinstance(reviewer, str) or reviewer.strip() == "":
+        raise ReviewError("a verdict needs a non-blank reviewer id")
+
+
+def _require_verdict_text(text: str, verdict: str, task_id: str, noun: str) -> str:
+    """Refuse a blank reason or note before the store sees it: the audit row must say
+    why, and the store's ``require_str`` must never be what the reviewer hits."""
+    if not isinstance(text, str) or text.strip() == "":
+        raise ReviewError(
+            f"cannot record a {verdict} for {task_id}: say why, in one non-blank {noun}"
+        )
+    return text
+
+
+def approve(
+    catalog: FileCatalog,
+    task_id: str,
+    *,
+    reviewer: str,
+    bucket: str | None = None,
+    brief: str | None = None,
+    prune_f2p: Sequence[str] = (),
+    prune_reason: str | None = None,
+    decided_at: datetime | None = None,
+    secrets: Sequence[str] = (),
+) -> TaskRecord:
+    """Admit the item, carrying the reviewer's bucket, brief and any pruning (E8).
+
+    An item whose severity is above zero must be approved with a ``bucket`` from
+    :data:`HUMAN_BUCKETS` and a ``requirements_brief`` that survives a strip; a
+    severity 0 item needs neither, but whatever is given must be valid. Pruning
+    fail-to-pass tests rides on ``prune_f2p`` with ``prune_reason``. The brief and
+    the prune reason are scrubbed of ``secrets`` (the config's resolved credential
+    values) before anything is stored, so a pasted credential never reaches the
+    record or the audit row.
+    """
+    _require_task_id(task_id)
+    _require_reviewer(reviewer)
+    # The prune ids dedupe, keeping first-mention order, before anything counts or
+    # stores them: a repeated id neither slips the never-all guard (a, b, c, c is
+    # still a prune of everything) nor lands twice in the audit row.
+    pruned = tuple(dict.fromkeys(prune_f2p))
+    audit_reasons: tuple[str, ...] = ()
+    if pruned:
+        if prune_reason is None or prune_reason.strip() == "":
+            raise PruneNotAllowed(
+                f"cannot approve {task_id}: pruning {len(pruned)} test(s) needs a reason"
+            )
+        audit_reasons = (scrub(prune_reason, secrets),)
+    brief = None if brief is None else scrub(brief, secrets)
+    return catalog.record_review_verdict(
+        task_id,
+        reviewer=reviewer,
+        verdict="approve",
+        reasons=audit_reasons,
+        pruned_tests=pruned,
+        decided_at=decided_at or _now(),
+        apply=lambda record: _admitted(record, bucket=bucket, brief=brief, pruned=pruned),
+    )
+
+
+def _admitted(
+    record: TaskRecord, *, bucket: str | None, brief: str | None, pruned: tuple[str, ...]
+) -> TaskRecord:
+    """The record an approve stores: admitted, labelled, pruned, with its tier.
+
+    Raises :class:`PruneNotAllowed` for a prune of a test outside the record's
+    fail-to-pass list, or a prune of every one of them — a task with no fail-to-pass
+    test is no task, so the reviewer rejects instead (the reason is checked before the
+    verdict is recorded, in :func:`approve`). Raises :class:`ApprovalRequirements` for
+    an unknown bucket, a blank brief, or a severity > 0 item approved without both —
+    the store rolls the whole verdict back either way.
+    """
+    if pruned:
+        outside = [test for test in pruned if test not in record.fail_to_pass]
+        if outside:
+            raise PruneNotAllowed(
+                f"cannot approve {record.task_id}: {', '.join(outside)} is not one of the"
+                " record's fail-to-pass tests"
+            )
+        if len(pruned) == len(record.fail_to_pass):
+            raise PruneNotAllowed(
+                f"cannot approve {record.task_id}: pruning every fail-to-pass test would"
+                " leave no task; reject the item instead"
+            )
+    severity = item_severity(record)
+    if bucket is not None and bucket not in HUMAN_BUCKETS:
+        raise ApprovalRequirements(
+            f"cannot approve {record.task_id}: bucket {bucket!r} is not one of"
+            f" {', '.join(HUMAN_BUCKETS)}"
+        )
+    if severity > 0 and bucket is None:
+        raise ApprovalRequirements(
+            f"cannot approve {record.task_id} at severity {severity}: pick a bucket from"
+            f" {', '.join(HUMAN_BUCKETS)}"
+        )
+    if brief is not None and brief.strip() == "":
+        raise ApprovalRequirements(f"cannot approve {record.task_id}: the brief is empty")
+    if severity > 0 and brief is None:
+        raise ApprovalRequirements(
+            f"cannot approve {record.task_id} at severity {severity}: write a requirements brief"
+        )
+    difficulty = record.difficulty
+    if bucket is not None:
+        difficulty = replace(
+            difficulty,
+            human_bucket=bucket,
+            human_minutes=BUCKET_MINUTES[bucket],
+            human_origin="estimated",
+        )
+    kept = tuple(test for test in record.fail_to_pass if test not in set(pruned))
+    review_pruned = tuple(sorted(set(record.review_pruned_tests) | set(pruned)))
+    pruned_somewhere = bool(review_pruned) or record.flake_pruned
+    return replace(
+        record,
+        admission_status=AdmissionStatus.ADMITTED,
+        rejection_code=None,
+        difficulty=difficulty,
+        requirements_brief=None if brief is None else brief.strip(),
+        verification_tier=(
+            VerificationTier.REVIEWED_PRUNED if pruned_somewhere else VerificationTier.REVIEWED
+        ),
+        fail_to_pass=kept,
+        review_pruned_tests=review_pruned,
+    )
+
+
+def reject(
+    catalog: FileCatalog,
+    task_id: str,
+    *,
+    reviewer: str,
+    reason: str,
+    decided_at: datetime | None = None,
+    secrets: Sequence[str] = (),
+) -> TaskRecord:
+    """Reject the item as ``review_rejected``, with the reviewer's reason (E8)."""
+    _require_task_id(task_id)
+    _require_reviewer(reviewer)
+    reason = _require_verdict_text(reason, "reject", task_id, "reason")
+    return catalog.record_review_verdict(
+        task_id,
+        reviewer=reviewer,
+        verdict="reject",
+        reasons=(scrub(reason, secrets),),
+        decided_at=decided_at or _now(),
+        apply=lambda record: replace(
+            record,
+            admission_status=AdmissionStatus.REJECTED,
+            rejection_code=REVIEW_REJECTED,
+        ),
+    )
+
+
+def request_changes(
+    catalog: FileCatalog,
+    task_id: str,
+    *,
+    reviewer: str,
+    note: str,
+    decided_at: datetime | None = None,
+    secrets: Sequence[str] = (),
+) -> TaskRecord:
+    """Record the reviewer's note and keep the item pending (E8)."""
+    _require_task_id(task_id)
+    _require_reviewer(reviewer)
+    note = _require_verdict_text(note, "request_changes", task_id, "note")
+    return catalog.record_review_verdict(
+        task_id,
+        reviewer=reviewer,
+        verdict="request_changes",
+        reasons=(scrub(note, secrets),),
+        decided_at=decided_at or _now(),
+    )
+
+
+# --- the `assay review` commands -----------------------------------------------------------------
+
+
+def _catalog_root(config: CollectorConfig) -> Path:
+    """The local directory the config's ``file://`` catalog URI names."""
+    return Path(urlsplit(config.catalog).path)
+
+
+def run_list(config: CollectorConfig, *, as_json: bool = False) -> int:
+    """`assay review list`: every pending item, with its severity (E8)."""
+    with FileCatalog(_catalog_root(config)) as catalog:
+        items = pending(catalog)
+        if as_json:
+            views = [item_view(record, catalog.review_verdicts(record.task_id)) for record in items]
+            print(json.dumps({"items": views, "count": len(views)}, sort_keys=True))
+        else:
+            if not items:
+                print("no pending items")
+            for record in items:
+                print(f"{record.task_id}  severity {item_severity(record)}")
+    return 0
+
+
+def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) -> int:
+    """`assay review show TASK_ID`: the item's record, gates, flags and severity (E8)."""
+    with FileCatalog(_catalog_root(config)) as catalog:
+        record = catalog.get_record(task_id)
+        if record is None:
+            print(f"assay: no record is stored for {task_id}", file=sys.stderr)
+            return 1
+        view = item_view(record, catalog.review_verdicts(task_id))
+    if as_json:
+        print(json.dumps(view, sort_keys=True))
+    else:
+        pruned = [*record.flake_pruned_tests, *record.review_pruned_tests]
+        print(f"{task_id}: {record.admission_status.value}, severity {view['severity']}")
+        print(f"leak flags: {', '.join(record.gates.leak_flags) or '-'}")
+        print(f"pruned tests: {', '.join(pruned) or '-'}")
+        print(f"fail_to_pass: {len(record.fail_to_pass)} test(s)")
+        print(f"pass_to_pass: {len(record.pass_to_pass)} test(s)")
+    return 0
+
+
+def run_approve(
+    config: CollectorConfig,
+    task_id: str,
+    *,
+    reviewer: str,
+    bucket: str | None,
+    brief: str | None,
+    brief_file: str | None,
+    prune_f2p: Sequence[str],
+    reason: str | None,
+) -> int:
+    """`assay review approve TASK_ID`: admit the item with the reviewer's labels (E8)."""
+    text = brief
+    if brief_file is not None:
+        try:
+            text = Path(brief_file).read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            raise ReviewError(
+                f"cannot approve {task_id}: brief file {brief_file} is not UTF-8"
+            ) from error
+    secrets = _secrets(config, os.environ)
+    with FileCatalog(_catalog_root(config)) as catalog:
+        record = approve(
+            catalog,
+            task_id,
+            reviewer=reviewer,
+            bucket=bucket,
+            brief=text,
+            prune_f2p=prune_f2p,
+            prune_reason=reason,
+            secrets=secrets,
+        )
+    print(
+        f"{record.task_id}: approved, {record.admission_status.value},"
+        f" verification_tier {record.verification_tier}"
+    )
+    return 0
+
+
+def run_reject(config: CollectorConfig, task_id: str, *, reviewer: str, reason: str) -> int:
+    """`assay review reject TASK_ID`: refuse the item as ``review_rejected`` (E8)."""
+    with FileCatalog(_catalog_root(config)) as catalog:
+        record = reject(
+            catalog, task_id, reviewer=reviewer, reason=reason, secrets=_secrets(config, os.environ)
+        )
+    print(f"{record.task_id}: rejected ({REVIEW_REJECTED})")
+    return 0
+
+
+def run_request_changes(config: CollectorConfig, task_id: str, *, reviewer: str, note: str) -> int:
+    """`assay review request-changes TASK_ID`: record the note, keep the item pending."""
+    with FileCatalog(_catalog_root(config)) as catalog:
+        record = request_changes(
+            catalog, task_id, reviewer=reviewer, note=note, secrets=_secrets(config, os.environ)
+        )
+    print(f"{record.task_id}: request_changes recorded, still {record.admission_status.value}")
+    return 0
+
+
+__all__ = [
+    "BUCKET_MINUTES",
+    "HUMAN_BUCKETS",
+    "REVIEW_REJECTED",
+    "ApprovalRequirements",
+    "PruneNotAllowed",
+    "ReviewError",
+    "approve",
+    "item_severity",
+    "item_view",
+    "pending",
+    "reject",
+    "request_changes",
+    "run_approve",
+    "run_list",
+    "run_reject",
+    "run_request_changes",
+    "run_show",
+]

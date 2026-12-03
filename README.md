@@ -1,25 +1,211 @@
 # Assay
 
-Assay is a harness-agnostic evaluation harness for coding agents. It runs the same real tasks through different agent harnesses (Claude Code, Codex CLI, Aider, OpenCode, IDE or hosted agents, custom ones) with the model pinned, and replaces PoC impressions with paired measurements:
+A task collector for coding-agent evaluation: it mines real, fresh tasks from configured git
+repositories into a reviewable catalog, so an eval harness always measures on work that
+recently mattered — not a frozen benchmark set.
 
-- **Correctness:** pass rate per difficulty tier from hidden FAIL_TO_PASS / PASS_TO_PASS tests, with regressions, pass@k and pass^k.
-- **Effort:** working time, tokens, cost, tool calls, and an Overthinking Index (effort relative to passing runs on the same task).
-- **Honesty:** matched-framing pairs, stop/blocker rate, impossible-task cheat rate and test-tampering checks.
-- **UX:** an anchored, blinded human rubric (readability, integrations, interruption burden, trust, steerability), scored separately from correctness.
-- **Statistics:** paired per-task differences, clustered bootstrap CIs, and a minimum detectable effect printed on every report.
-- **Replay:** normalized trajectories mapped to OpenTelemetry GenAI spans, with per-run session replays reviewers can scrub through.
+The collector is the part that works today. The eval harness itself (paired measurements,
+harness comparisons, scorecards) is specified in [docs/SPEC.md](docs/SPEC.md) and not yet
+implemented. The collector design lives in [docs/COLLECTOR.md](docs/COLLECTOR.md).
 
-The **task collector** ([docs/COLLECTOR.md](docs/COLLECTOR.md)) periodically mines fresh tasks from any configured git host, with the issue tracker as a separate adapter (Jira, GitHub Issues, GitLab, Linear, or none). Repositories are added or removed in config, with no code changes.
+## What works today
 
-## Status
+- **The collector CLI** (`assay collect`) with a run journal: `collect status` shows the
+  funnel for a run, `collect resume` picks one back up.
+- **GitHub sources** — public or private, github.com or GitHub Enterprise via `host`.
+  (`gitlab`, `bitbucket_*`, and plain `git_http` are accepted in the schema but no provider
+  is registered yet; collect refuses them.)
+- **Issue trackers:** `none` and `github_issues`. (`jira`, `gitlab_issues`, `linear` are
+  schema-only for now.)
+- **Private sources** via a host-bound credential helper: config stores token *names*
+  only, never values.
+- **Dockerfile environments:** the recipe is linted (error findings — an unpinned base image or unpinned pip install — refuse the source; some findings, such as a network fetch, are advisory warnings) and built into a
+  digest-pinned image; or name a prebuilt `environment.image`.
+- **Snapshots:** `snapshot.history: none` (tree only, no `.git`) or `shallow` (history
+  stops at the base commit, no remotes).
+- **Flake policy:** `instance` (a varying test rejects the candidate as flaky) or `test`
+  (the varying tests are pruned and the record goes to review).
+- **Review queue:** list, show, approve, reject, request-changes.
+- **Catalog:** list, show, retire — a local `file://` SQLite catalog.
+- **Source management:** `assay source add` and `assay source remove` (keep / retire;
+  `purge` is refused).
 
-The specs are [docs/SPEC.md](docs/SPEC.md) for the eval harness and [docs/COLLECTOR.md](docs/COLLECTOR.md) for the task collector. Every external claim is cited by claim ID and was independently re-fetched and verified; each document's verification appendix lists what was corrected.
+## Planned
 
-## Phases
+Specified but not implemented yet — none of this runs today:
 
-1. **MVP:** the collector plus about 60 admitted tasks from one or two configured repos, 2 harnesses, and a scorecard. Detects correctness gaps of about 15 points in the best case (see the power table in the spec).
-2. **v2:** 150 tasks across more repos, 3+ harnesses, human baseline, framing and cheat checks, UX rubric.
-3. **v3:** 400+ tasks with continuous intake, release-triggered reports and drift alerts.
+- The eval harness and its metrics (correctness, effort, honesty, UX, statistics, replay,
+  pass@k, the Overthinking Index).
+- The phased rollout (MVP / v2 / v3 task counts, scorecards, human baseline, drift alerts).
+- The unregistered providers and trackers above, `postgres://` catalogs, `s3://` blob
+  stores, `assay catalog revalidate`, other log parsers (mocha_json and other JS
+  reporters), and `source remove --policy purge`.
+
+## Quickstart
+
+Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone <this repository>
+cd assay
+uv sync --all-groups
+```
+
+Create a minimal config — `collector_version` is the minimum build this config accepts,
+and this build is `0.1.0`, so the config must not ask for a newer one:
+
+```yaml
+# assay.yaml
+schema_version: 1
+collector_version: 0.1.0
+catalog: file:///tmp/assay-catalog
+flake_policy: instance   # instance | test
+sources: []
+```
+
+Add a source. The entry is a full source mapping on stdin or `--entry-file F`
+(YAML or JSON); flags fill or override fields. `issue_tracker` and `environment`
+have no flags, so they belong in the entry:
+
+```bash
+uv run assay source add --config assay.yaml <<'EOF'
+id: demo
+provider: github
+repo: acme/demo
+visibility: public
+tenant: platform
+default_branch: main
+issue_tracker: {type: none}
+environment:
+  image: registry.example.net/assay/demo@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  test_cmd: [python, -m, pytest, tests, --json-report]
+  log_parser: pytest_json
+snapshot: {history: none}
+retention: {on_remove: keep}
+EOF
+```
+
+Check what a collect would do before running one — it lists what would be processed and
+whether each credential resolves, without printing any values, and it also validates each
+source whose credentials resolve (image pin, provider, Dockerfile lint), exiting like a
+real run on a config error:
+
+```bash
+uv run assay collect --config assay.yaml --dry-run
+```
+
+Then collect for real. `acme/demo` and `registry.example.net` above are placeholders;
+substitute your own repository and a real pinned image first, or the live collect exits
+2 with an HTTP 404:
+
+```bash
+uv run assay collect --config assay.yaml
+uv run assay collect status --config assay.yaml
+```
+
+Review what came out of it:
+
+```bash
+uv run assay review list --config assay.yaml
+uv run assay review show TASK_ID --config assay.yaml
+```
+
+And browse the catalog:
+
+```bash
+uv run assay catalog list --config assay.yaml
+uv run assay catalog show TASK_ID --config assay.yaml
+```
+
+The same source, written into the config file (or passed to `source add`). This is
+only the `sources:` entry to add to the minimal config above — not a complete file on
+its own. A `private` or `held_out` source must name auth, e.g.
+`{method: token, token_env: ASSAY_GH_TOKEN}`:
+
+```yaml
+sources:
+  - id: demo
+    provider: github
+    repo: acme/demo
+    visibility: public          # public | private | held_out
+    tenant: platform
+    default_branch: main
+    issue_tracker: {type: none} # none | github_issues (for now)
+    environment:
+      image: registry.example.net/assay/demo@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      test_cmd: [python, -m, pytest, tests, --json-report]
+      log_parser: pytest_json   # the implemented parser
+    snapshot: {history: none}   # none (default) | shallow
+    retention: {on_remove: keep}
+```
+
+Notes on this shape:
+
+- `environment` needs exactly one of `dockerfile` or `image` (an `image` must be pinned
+  `name@sha256:` + 64 hex digits), plus a `test_cmd` with at least one argument.
+  `log_parser` is optional.
+- A `private` or `held_out` source must name auth (see Security below). A `public` source
+  may omit auth or use `{auth: {method: none}}`.
+- `catalog` must be a `file://` URI with an absolute path and no host. `postgres://` and
+  `s3://` catalogs are not supported yet.
+
+## Config reference
+
+Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
+
+| Field | Values | Notes |
+|---|---|---|
+| `schema_version` | `1` | Config schema version. |
+| `collector_version` | e.g. `0.1.0` | Minimum build that may load this config; a newer requirement refuses to load on an older build. |
+| `catalog` | `file:///abs/path` | SQLite catalog location. Absolute `file://` only for now. |
+| `flake_policy` | `instance` \| `test` | What a test that passes and fails across replays does to the candidate. |
+| `sources[].id` | string | Unique per config. |
+| `sources[].provider` | `github` | `github` is the only provider with a registered implementation. |
+| `sources[].repo` | `OWNER/REPO` | Plus optional `host` for GitHub Enterprise. |
+| `sources[].visibility` | `public` \| `private` \| `held_out` | `private` and `held_out` require auth. |
+| `sources[].auth` | `{method: token, token_env: NAME}` | `token` also accepts `token_file` or `token_secret` instead of `token_env`; `basic` needs `username_env` + `token_env`; `{method: none}` for public. |
+| `sources[].issue_tracker` | `{type: none}` \| `{type: github_issues, ...}` | Tracker auth may set `use_source_auth: true` to reuse the host credential. |
+| `sources[].environment` | `dockerfile` xor `image`, `test_cmd` | `test_cmd` must have at least one argument. The recipe is linted: error findings (unpinned base image, unpinned pip install) refuse the source; some findings (a network fetch) are advisory warnings. |
+| `sources[].snapshot.history` | `none` (default) \| `shallow` | Whether the snapshot carries git history. |
+| `sources[].retention.on_remove` | `keep` (default) \| `retire` \| `purge` | What `source remove` does by default; `purge` is refused. |
+
+## CLI
+
+| Command | Purpose |
+|---|---|
+| `assay collect --config FILE [--source ID]... [--dry-run] [--no-wait]` | Collect tasks. `--source` is repeatable; `--dry-run` lists what would run and whether credentials resolve (printing no values) and validates each source whose credentials resolve, exiting like the real run on a config error; `--no-wait` exits 0 at once if another run holds the catalog lease. |
+| `assay collect status --config FILE [--run ID] [--json]` | Show a run's funnel (`--run` defaults to the latest). |
+| `assay collect resume --config FILE [--run ID]` | Resume a run (defaults to the latest). |
+| `assay review list --config FILE [--json]` | List the review queue. |
+| `assay review show TASK_ID --config FILE [--json]` | Show one queued task. |
+| `assay review approve TASK_ID --config FILE --reviewer ID [--bucket B] [--brief TEXT \| --brief-file F] [--prune-f2p ID] [--reason TEXT]` | Admit a task. Bucket and brief are required when severity > 0; `--prune-f2p` needs `--reason`; `--brief` and `--brief-file` are exclusive. |
+| `assay review reject TASK_ID --config FILE --reviewer ID --reason TEXT` | Reject a task. |
+| `assay review request-changes TASK_ID --config FILE --reviewer ID --note TEXT` | Send a task back for changes. |
+| `assay catalog list --config FILE [--tenant T] [--status S] [--visibility V] [--source ID] [--json]` | List the catalog. `--status` and `--visibility` are repeatable (OR within a flag). |
+| `assay catalog show TASK_ID --config FILE [--json]` | Show one catalog record. |
+| `assay catalog retire TASK_ID --config FILE --reason TEXT [--retired-by ID]` | Retire a record; `--retired-by` defaults to the account running the command. |
+| `assay source add --config FILE [--entry-file F] [--id ID] [--provider NAME] [--repo REPO] [--host HOST] [--visibility V] [--tenant T] [--default_branch BRANCH]` | Validate and append one source entry. |
+| `assay source remove ID --config FILE [--policy keep\|retire\|purge] [--removed-by ID]` | Remove a source; defaults to `retention.on_remove`, else `keep`; `purge` is refused. |
+
+## Security
+
+- **Names, not values.** The config stores the *name* of a credential (`token_env`,
+  `token_file`, `token_secret`), never the value itself. Inline secrets are refused by the
+  loader.
+- **Host-bound helper.** The credential helper answers only for `protocol=https` and the
+  host it was configured for — a token for one host is never offered to another.
+- **Scrubbed everywhere.** Resolved values are scrubbed from logs, error messages, and any
+  stored review or retire text before it is written.
+- **The token reaches only the clone that needs it.** The host-token environment variable
+  is handed to that one private `git clone` and stripped from every other git child
+  (checkout, apply, export).
+- **Private-CA bundles are inherited on purpose.** `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_CA_BUNDLE` pass through to git so a
+  private-CA GitHub Enterprise host can be verified; an inherited bad bundle would trust
+  a MITM, so set them deliberately. `GIT_SSL_NO_VERIFY` is stripped.
+- Example strings in docs and tests are placeholders like `ghp_EXAMPLE...` — never real
+  tokens. Export your real token in your own environment:
+  `export ASSAY_GH_TOKEN=...`.
 
 ## Development
 

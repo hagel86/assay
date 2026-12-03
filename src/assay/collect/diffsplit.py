@@ -2,12 +2,15 @@
 
 Each changed file goes to the test side when its new path matches
 :func:`assay.collect.paths.is_test_path` (the metadata gate's matcher) and to the gold side
-otherwise. A pull is rejected with the first code that applies: ``empty_gold_patch`` or
-``empty_test_patch`` when a side is empty, ``mode_change`` when any file is a mode-only change
-(GitHub's ``changed`` status, which carries no patch), ``binary_test_patch`` or
-``binary_gold_patch`` when a binary file is on either side; otherwise each side is rendered as
-git-style patch text, one block per file in input order. Paths that a C string could not carry
-verbatim are C-quoted in the header lines, exactly as git quotes them.
+otherwise. A pull is rejected with the first code that applies: ``empty_gold_patch`` when
+the gold side is empty (a pull with no test-side file never gets here — the metadata gate
+rejects it as ``no_test_change`` first), ``mode_change`` when any file is a mode-only change
+(GitHub's ``changed`` status, which carries no patch), ``binary_test_patch`` when a binary file
+is on the test side, ``binary_gold_patch`` when a gold file without patch text is not marked
+binary; otherwise each side is rendered as git-style patch text, one block per file in input
+order. A gold file the host marks binary (E5) is no rejection: it lands in the split's
+``gold_binaries`` for the head fetch, with no text block of its own. Paths that a C string
+could not carry verbatim are C-quoted in the header lines, exactly as git quotes them.
 """
 
 from __future__ import annotations
@@ -23,6 +26,9 @@ from assay.sources.base import PatchFile
 class Split:
     test_patch: str
     gold_patch: str
+    # The gold side's binary files (E5): no text block of their own, fetched at head_sha
+    # instead of rejecting the pull.
+    gold_binaries: tuple[PatchFile, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -110,15 +116,20 @@ def split_diff(files: Sequence[PatchFile], test_paths: Sequence[str] = ()) -> Sp
     gold = [file for file in files if not is_test_path(file.path, test_paths)]
     if not gold:
         return Rejected("empty_gold_patch")
-    if not tests:
-        return Rejected("empty_test_patch")
     if any(file.status == "changed" for file in files):
         return Rejected("mode_change")
     if any(_is_binary(file) for file in tests):
         return Rejected("binary_test_patch")
-    if any(_is_binary(file) for file in gold):
+    # A gold file without patch text that the host does not call binary — a pure rename,
+    # an empty added file, a textless removal — still rejects as ``binary_gold_patch``;
+    # the pipeline re-reads that code as ``no_patch_text``. One the host does call binary
+    # (E5) is no rejection: it becomes a ``gold_binaries`` entry for the head fetch, and
+    # no text block is rendered for it.
+    if any(not file.diff and not file.is_binary for file in gold):
         return Rejected("binary_gold_patch")
+    gold_binaries = tuple(file for file in gold if file.is_binary)
     return Split(
         test_patch="".join(_block(file) for file in tests),
-        gold_patch="".join(_block(file) for file in gold),
+        gold_patch="".join(_block(file) for file in gold if not file.is_binary),
+        gold_binaries=gold_binaries,
     )

@@ -51,6 +51,18 @@ class DuplicateContent(CatalogError):
         self.duplicate_of = duplicate_of
 
 
+class UnknownTask(CatalogError):
+    """No record is stored under this task id."""
+
+    code = "unknown_task"
+
+
+class RetireRefused(CatalogError):
+    """A retire the catalog refuses: the record is not admitted, or the reason is empty."""
+
+    code = "retire_refused"
+
+
 __all__ = [
     "CatalogBusy",
     "CatalogCorrupt",
@@ -60,4 +72,6 @@ __all__ = [
     "CatalogUnwritable",
     "DuplicateContent",
     "InvalidTransition",
+    "RetireRefused",
+    "UnknownTask",
 ]

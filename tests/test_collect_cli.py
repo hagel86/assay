@@ -7,9 +7,12 @@ The CLI never imports a concrete adapter, so every test injects its fakes throug
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,19 +21,31 @@ import pytest
 import yaml
 from conftest import GitRepo
 from test_collect_pipeline import History, good
+from test_environment import PIN
 from test_transport import ScriptedBackend
 
 import assay.catalog.migrations as migrations
 import assay.collect.registry as registry
 import assay.collect.run as collect_run
+from assay import git
 from assay.catalog.errors import CatalogError, CatalogSchemaGap, CatalogSchemaTooNew
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
+from assay.collect.pipeline import CollectResult
+from assay.config.schema import (
+    EnvironmentConfig,
+    IssueTrackerConfig,
+    RateLimitConfig,
+    RetryConfig,
+    SourceConfig,
+)
 from assay.git import GitError
-from assay.sources.base import PullRequest, SourceProvider
+from assay.sources.base import Commit, PullRequest, SourceProvider
+from assay.testing.fake_docker import FakeDocker
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
+from assay.trackers.base import Candidate
 from assay.transport import Response
 from assay.transport.http import AuthError, RateLimitAbandoned
 
@@ -210,8 +225,9 @@ def test_dry_run_prints_each_credential_answer_and_writes_nothing(
 
     out = capsys.readouterr().out
     assert rc == 0
-    assert "a: credentials: no" in out
-    assert "b: credentials: none needed" in out
+    # the whole printed line: a suffix tacked onto the answer must not read as the answer
+    assert "a: credentials: no" in out.splitlines()
+    assert "b: credentials: none needed" in out.splitlines()
     assert not (tmp_path / "catalog").exists()
 
 
@@ -268,6 +284,76 @@ def test_dry_run_touches_no_git_and_no_catalog_or_work_directory(
     assert "would process 2 source(s)" in out
     assert "a: credentials: none needed" in out
     assert "b: credentials: none needed" in out
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["collector.yaml"]
+
+
+def test_a_dry_run_refuses_an_unpinned_image_exactly_as_the_real_run_does(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The real run exits 1 on an unpinned image; a dry run that read "would process"
+    # for it would bless what the real run refuses. --dry-run must refuse it too, with
+    # the real run's own stderr — and still write nothing and run nothing.
+    entry = source_entry(
+        "a", "acme/a", environment={"image": "registry.example.net/assay/payments:latest"}
+    )
+    config = write_config(tmp_path, [entry])
+
+    dry_rc = main(["collect", "--config", str(config), "--dry-run"])
+    dry = capsys.readouterr()
+    assert dry_rc == 1
+    assert not (tmp_path / "catalog").exists()
+
+    real_rc = main(["collect", "--config", str(config)])
+    real = capsys.readouterr()
+    assert real_rc == 1
+    assert dry.err == real.err
+
+
+def test_a_dry_run_refuses_a_lint_failing_dockerfile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A recipe the linter refuses fails the real run with exit 1 before the build; the
+    # dry run must fail the same way and name the same findings, building nothing.
+    config = write_config(
+        tmp_path,
+        [
+            dockerfile_entry(
+                "a",
+                "acme/a",
+                tmp_path,
+                "FROM python:3.11-slim\nRUN pip install requests==2.31.0\n",
+            )
+        ],
+    )
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "sources.a.environment.dockerfile:1: unpinned_base" in err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_a_dry_run_of_a_valid_source_still_prints_the_plan_and_exit_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The prepare a dry run now shares with the real run touches nothing: no git
+    # command, no work directory, no catalog — a valid source still reads as a plan.
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+
+    def no_git(*args: object, **kwargs: object) -> object:
+        raise AssertionError(f"--dry-run ran git or made a work directory: {args} {kwargs}")
+
+    monkeypatch.setattr("assay.git._run", no_git)
+    monkeypatch.setattr("assay.git.clone", no_git)
+    monkeypatch.setattr(tempfile, "mkdtemp", no_git)
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "would process 1 source(s)" in out
+    assert "a: credentials: none needed" in out
     assert sorted(path.name for path in tmp_path.iterdir()) == ["collector.yaml"]
 
 
@@ -831,7 +917,7 @@ def test_unset_references_are_reported_together_in_one_error(
 def test_a_source_without_a_prebuilt_image_is_a_config_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """This build runs a prebuilt image only; a Dockerfile source is refused with 1."""
+    """A Dockerfile source whose recipe cannot be used is refused with 1."""
     entry = source_entry("a", "acme/a")
     entry["environment"] = {
         "dockerfile": "env/a.Dockerfile",
@@ -1079,3 +1165,835 @@ def test_the_real_github_factory_sends_the_bearer_token(
     method, url, headers = backend.calls[0]
     assert method == "GET" and url.startswith("https://api.github.com/repos/acme/a/pulls")
     assert headers["Authorization"] == "Bearer bearer-value-never-printed"
+
+
+def test_the_real_github_factory_uses_a_configured_api_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source with an api_base_url talks to that root, through the registry's factory."""
+    monkeypatch.setenv("ASSAY_TOKEN_A", "bearer-value-never-printed")
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a",
+                "acme/a",
+                # the base names the source's own host: the loader binds them
+                host="ghe.example",
+                api_base_url="https://ghe.example/api/v3",
+                auth={"method": "token", "token_env": "ASSAY_TOKEN_A"},
+            )
+        ],
+    )
+    backend = ScriptedBackend(Response(200, {}, b"[]"))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    method, url, headers = backend.calls[0]
+    assert method == "GET"
+    assert url.startswith("https://ghe.example/api/v3/repos/acme/a/pulls")
+    assert headers["Authorization"] == "Bearer bearer-value-never-printed"
+    assert "bearer-value-never-printed" not in url
+
+
+def test_the_real_github_factory_keeps_a_ghe_host_s_own_api_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without api_base_url, an Enterprise host's root is https://{host}/api/v3 — never
+    the github.com default the factory could fall back to."""
+    monkeypatch.setenv("ASSAY_TOKEN_A", "bearer-value-never-printed")
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a",
+                "acme/a",
+                host="ghe.example.com",
+                auth={"method": "token", "token_env": "ASSAY_TOKEN_A"},
+            )
+        ],
+    )
+    backend = ScriptedBackend(Response(200, {}, b"[]"))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    method, url, headers = backend.calls[0]
+    assert method == "GET"
+    assert url.startswith("https://ghe.example.com/api/v3/repos/acme/a/pulls")
+    assert headers["Authorization"] == "Bearer bearer-value-never-printed"
+
+
+# the clone credential of a private source
+
+
+PIPE_TOKEN_VAR = "ASSAY_E3_RUN_TOKEN"
+PIPE_TOKEN = "tok-E3run6Yw3nBv5"  # made up: no real credential has this shape
+
+
+def record_collect_source(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Every ``collect_source`` call of the run, with its keyword arguments; the run is
+    short-circuited to ``done``."""
+    calls: list[dict[str, Any]] = []
+
+    def spy(
+        effective: Any, provider: Any, catalog: Any, runner: Any, **kwargs: Any
+    ) -> CollectResult:
+        calls.append(dict(kwargs))
+        return CollectResult("done", (), (), (), None)
+
+    monkeypatch.setattr(collect_run, "collect_source", spy)
+    return calls
+
+
+def test_a_source_with_a_token_env_hands_its_name_to_the_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", auth={"method": "token", "token_env": PIPE_TOKEN_VAR})],
+    )
+    monkeypatch.setenv(PIPE_TOKEN_VAR, PIPE_TOKEN)
+    fake_providers(monkeypatch, {"a": gated_source()})
+    calls = record_collect_source(monkeypatch)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert calls
+    assert calls[0].get("clone_credential_env") == PIPE_TOKEN_VAR
+
+
+def test_a_source_without_auth_hands_no_token_name_to_the_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+    fake_providers(monkeypatch, {"a": gated_source()})
+    calls = record_collect_source(monkeypatch)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert calls
+    assert "clone_credential_env" in calls[0]
+    assert calls[0]["clone_credential_env"] is None
+
+
+# --- a tracked source through the registry: the ticket the run records ------------
+
+TRACKER_TOKEN = "tracker-token-value-never-printed"
+HOST_TOKEN = "host-token-value-never-printed"
+REPO_URL = "https://api.github.com/repos/acme/payments-core"
+ISSUE_URL = f"{REPO_URL}/issues/12"
+
+
+def tracked_source(**tracker: Any) -> dict[str, Any]:
+    """A public source whose issues live on github.com, hosted by its own token."""
+    return source_entry(
+        "a",
+        "acme/payments-core",
+        auth={"method": "token", "token_env": "ASSAY_TOKEN_A"},
+        issue_tracker={"type": "github_issues", **tracker},
+    )
+
+
+def a_linked_tracker(monkeypatch: pytest.MonkeyPatch) -> ScriptedBackend:
+    """An issue 12 with one comment, served to the tracker the registry builds."""
+    issue = {
+        "number": 12,
+        "title": "Ticket title",
+        "body": "Ticket body",
+        "state": "open",
+        "created_at": "2026-11-01T10:00:00Z",
+    }
+    backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
+        Response(200, {}, json.dumps(issue).encode("utf-8")),
+        Response(200, {}, json.dumps([]).encode("utf-8")),
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    return backend
+
+
+def run_a_tracked_pull(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    entry: dict[str, Any],
+    backend: ScriptedBackend,
+    body: str = "closes #12",
+    message: str = "pull 1",
+    *,
+    author_at: datetime | None = None,
+    committer_at: datetime | None = None,
+) -> int:
+    """One good pull through a full run with its provider faked and its runner scripted."""
+    history = History(git_repo)
+    landed = history.land(1)
+    # The tracker links from the pull's own text: the pull closes issue 12.
+    history.source.add_pull(
+        replace(landed.pull, body=body),
+        files=landed.files,
+        commits=[
+            Commit(
+                landed.pull.head_sha,
+                (landed.pull.base_sha,),
+                author_at or landed.pull.created_at,
+                committer_at or landed.pull.created_at,
+                message,
+            )
+        ],
+        merge_base=landed.merge_base,
+    )
+    # The clone is local (the fake provider's URL is the seed repository); only the
+    # credential-helper configuration is dropped — the tracker's credential is what is
+    # under test here, and the helper itself is pinned by E3's own tests.
+    plain_clone = git.clone
+    monkeypatch.setattr("assay.git.clone", lambda url, dest, **_: plain_clone(url, dest))
+    config = write_config(tmp_path, [entry])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setenv("ASSAY_TOKEN_A", HOST_TOKEN)
+    monkeypatch.setenv("ASSAY_TRACKER_TOKEN", TRACKER_TOKEN)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+    return main(["collect", "--config", str(config)])
+
+
+def test_a_github_issues_source_records_its_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """A source whose tracker is github_issues links, resolves and records the ticket."""
+    backend = a_linked_tracker(monkeypatch)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert (record.tracker.kind, record.tracker.ticket_id) == ("github_issues", "12")
+        assert record.tracker.statement_source == "ticket"
+        assert record.tracker.link_sources == ("closing_reference",)
+        statement = catalog.get_blob(record.problem_statement_ref)
+        assert statement is not None and b"Ticket body" in statement
+    assert backend.calls[0][1] == REPO_URL  # the probe, on the source's own api root
+    issue_url, comments_url = backend.calls[1][1], backend.calls[2][1]
+    assert issue_url == ISSUE_URL
+    assert comments_url == ISSUE_URL + "/comments?per_page=100"
+
+
+def test_the_tracker_rides_the_host_credential_when_it_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    backend = a_linked_tracker(monkeypatch)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 0
+    assert [call[2].get("Authorization") for call in backend.calls][:1] == [f"Bearer {HOST_TOKEN}"]
+    assert all(HOST_TOKEN not in call[1] for call in backend.calls)
+
+
+def test_a_tracker_with_its_own_credential_does_not_use_the_host_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    backend = a_linked_tracker(monkeypatch)
+
+    rc = run_a_tracked_pull(
+        tmp_path,
+        monkeypatch,
+        git_repo,
+        tracked_source(auth={"method": "token", "token_env": "ASSAY_TRACKER_TOKEN"}),
+        backend,
+    )
+
+    assert rc == 0
+    assert [call[2].get("Authorization") for call in backend.calls][:1] == [
+        f"Bearer {TRACKER_TOKEN}"
+    ]
+
+
+def test_a_tracker_on_an_enterprise_host_talks_to_its_api_v3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    backend = a_linked_tracker(monkeypatch)
+    entry = tracked_source(auth={"use_source_auth": True})
+    entry["host"] = "ghe.example.com"
+
+    rc = run_a_tracked_pull(tmp_path, monkeypatch, git_repo, entry, backend)
+
+    assert rc == 0
+    assert [call[1] for call in backend.calls] == [
+        "https://ghe.example.com/api/v3/repos/acme/payments-core",  # the probe
+        "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12",
+        "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12/comments?per_page=100",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tracker_host", "expected_root"),
+    [
+        ("ghe-b.example", "https://ghe-b.example/api/v3"),
+        (None, "https://ghe-a.example/api/v3"),
+    ],
+    ids=["the tracker's own host", "the source's host"],
+)
+def test_a_tracker_calls_the_api_root_its_own_host_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    tracker_host: str | None,
+    expected_root: str,
+) -> None:
+    """Gauntlet probe B: a source on ghe-a.example with an api base, a tracker whose
+    host is ghe-b.example with its own token — the tracker's requests and its token
+    stay on the host its config names, and the source's api base is never carried
+    across. A tracker on the source's own host keeps the source's api base."""
+    backend = a_linked_tracker(monkeypatch)
+    tracker = {} if tracker_host is None else {"host": tracker_host}
+    entry = tracked_source(auth={"method": "token", "token_env": "ASSAY_TRACKER_TOKEN"}, **tracker)
+    entry["host"] = "ghe-a.example"
+    entry["api_base_url"] = "https://ghe-a.example/api/v3"
+
+    rc = run_a_tracked_pull(tmp_path, monkeypatch, git_repo, entry, backend)
+
+    assert rc == 0
+    assert [call[1] for call in backend.calls] == [
+        f"{expected_root}/repos/acme/payments-core",  # the probe
+        f"{expected_root}/repos/acme/payments-core/issues/12",
+        f"{expected_root}/repos/acme/payments-core/issues/12/comments?per_page=100",
+    ]
+    if tracker_host is not None:  # the source's api base never crosses to the tracker's host
+        assert all("ghe-a.example" not in call[1] for call in backend.calls)
+    sent = [call[2].get("Authorization") for call in backend.calls]
+    assert sent == [f"Bearer {TRACKER_TOKEN}"] * len(sent)
+    assert all(HOST_TOKEN not in call[1] for call in backend.calls)
+
+
+def test_a_tracker_that_cannot_authenticate_is_that_source_error_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    backend = ScriptedBackend(Response(401, {}, b'{"message": "Bad credentials"}'))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "source a" in err
+    assert HOST_TOKEN not in err and TRACKER_TOKEN not in err
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_tracker_read_aborts_the_source_with_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any, status: int
+) -> None:
+    """A tracker read the host refuses — a bad credential, a forbidden read, on the
+    probe or on the issue — is the source's error, the transient family: nothing at
+    all is written for the pull (no `no_linked_ticket` decision among it), the
+    watermark stays before it, and the run exits 2."""
+    backend = ScriptedBackend(Response(status, {}, b'{"message": "refused"}'))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 2
+    assert "source a" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_decision("github:acme/payments-core:1") is None
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is None  # retried next run
+
+
+def test_an_issue_refusal_after_a_good_probe_aborts_the_source_with_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """The parametrized refusal above is consumed by the repo probe, so the issue-level
+    refusal needs its own case: past a good probe, the issue read answering 401 is
+    still the source's error — nothing at all is written for the pull, and the run
+    exits 2 like any refused tracker read."""
+    backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
+        Response(401, {}, b'{"message": "refused"}'),  # the issue read
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 2
+    assert backend.calls[0][1] == REPO_URL  # the probe was good; the refusal hit the issue
+    assert backend.calls[1][1] == ISSUE_URL
+    assert "source a" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_decision("github:acme/payments-core:1") is None
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is None  # retried next run
+
+
+def test_a_refused_tracker_probe_aborts_the_source_with_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """The run's one probe — a GET on the tracker's repo endpoint, before the first
+    candidate links — is the tracker read whose 404 aborts the source: the refused URL
+    is the repo endpoint, nothing is written, and the run exits 2 like any refused
+    tracker read."""
+    backend = ScriptedBackend(Response(404, {}, b'{"message": "Not Found"}'))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 2
+    assert backend.calls[0][1] == REPO_URL  # the probe, not an issue read
+    assert "source a" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_decision("github:acme/payments-core:1") is None
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is None  # retried next run
+
+
+def test_an_issue_404_after_a_good_probe_skips_as_no_linked_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """Past a good repo probe, a 404 on the pull's own issue is a ticket that is gone,
+    not the source's error: the pull skips as `no_linked_ticket`, the run continues,
+    and the watermark moves past it — no more stall on a deleted issue."""
+    backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
+        Response(404, {}, b'{"message": "Not Found"}'),  # the issue read
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 0
+    assert [call[1] for call in backend.calls][:2] == [REPO_URL, ISSUE_URL]
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        decision = catalog.get_decision("github:acme/payments-core:1")
+        assert decision is not None
+        assert (decision.outcome, decision.code, decision.stage) == (
+            "skipped",
+            "no_linked_ticket",
+            "gate",
+        )
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is not None  # the run continued past the pull
+
+
+def test_a_closing_reference_in_a_commit_message_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """The candidate the tracker sees carries the commit messages: the reference may
+    live in one of them rather than in the pull's body."""
+    backend = a_linked_tracker(monkeypatch)
+
+    rc = run_a_tracked_pull(
+        tmp_path,
+        monkeypatch,
+        git_repo,
+        tracked_source(auth={"use_source_auth": True}),
+        backend,
+        body="",
+        message="fixes #12",
+    )
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert (record.tracker.ticket_id, record.tracker.statement_source) == ("12", "ticket")
+
+
+def test_the_sources_pull_links_link_when_the_tracker_names_no_patterns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """`link_patterns` falls back to the source's own `pull_links`: a bare `#12` is a
+    ticket when the source says what a ticket reference looks like."""
+    backend = a_linked_tracker(monkeypatch)
+    entry = tracked_source()
+    entry["pull_links"] = [r"#(\d+)"]
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, entry, backend, body="see #12, no keyword there"
+    )
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert record.tracker.statement_source == "ticket"
+
+
+# --- a Dockerfile environment (E2): linted before anything is built ----------------
+
+
+CLEAN_RECIPE = f"FROM python@{PIN}\nRUN pip install requests==2.31.0\n"
+
+
+def dockerfile_entry(source_id: str, repo: str, tmp_path: Path, text: str) -> dict[str, Any]:
+    """A source whose environment is a recipe written beside the config, named relatively."""
+    path = tmp_path / "env" / f"{source_id}.Dockerfile"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    entry = source_entry(source_id, repo, environment=None)
+    entry["environment"] = {
+        "dockerfile": f"env/{source_id}.Dockerfile",
+        "test_cmd": ["python", "-m", "pytest", "tests"],
+        "log_parser": "pytest_json",
+    }
+    return entry
+
+
+def test_every_lint_finding_is_named_in_one_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recipe = (
+        "FROM python:3.11-slim\n"
+        "COPY pkg /app\n"
+        "RUN pip install requests==2.31.0\n"
+        "RUN pip install httptools\n"
+    )
+    config = write_config(tmp_path, [dockerfile_entry("a", "acme/a", tmp_path, recipe)])
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "sources.a.environment.dockerfile:1: unpinned_base" in err
+    assert "sources.a.environment.dockerfile:4: unpinned_pip" in err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_a_missing_recipe_file_is_a_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry = source_entry("a", "acme/a", environment=None)
+    entry["environment"] = {
+        "dockerfile": "env/gone.Dockerfile",
+        "test_cmd": ["python", "-m", "pytest", "tests"],
+        "log_parser": "pytest_json",
+    }
+    config = write_config(tmp_path, [entry])
+
+    rc = main(["collect", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "sources.a.environment.dockerfile" in err and "file not found" in err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_a_failed_build_is_that_source_s_error_and_the_other_source_still_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A build that fails rejects its source with the redacted log tail and exits 2;
+    the secret the build echoes never reaches the error, and source b still runs."""
+    monkeypatch.setenv("ASSAY_TOKEN_A", "ghp_build-secret-value")
+    entry = dockerfile_entry("a", "acme/a", tmp_path, CLEAN_RECIPE)
+    entry["auth"] = {"method": "token", "token_env": "ASSAY_TOKEN_A"}
+    config = write_config(tmp_path, [entry, source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+    fake = FakeDocker(
+        build_results=[(1, "sending ghp_build-secret-value to the registry", "the build died")]
+    )
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+
+    rc = main(["collect", "--config", str(config)])
+
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "assay: source a: docker build assay-a failed (exit 1)" in captured.err
+    assert "the build died" in captured.err
+    assert "ghp_build-secret-value" not in captured.err
+    assert "***" in captured.err
+    assert len(fake.calls) == 1, f"expected only the failed build, got {fake.calls}"
+    assert "ghp_build-secret-value" not in json.dumps(fake.calls[0].env)
+    assert "b: done, 0 new record(s)" in captured.out
+
+
+def test_a_dockerfile_source_builds_pins_and_proceeds_like_a_prebuilt_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+) -> None:
+    """Lint-clean recipe: one build, the built digest everywhere, and a record that
+    carries both the image digest and the recipe's content digest."""
+    history = History(git_repo)
+    history.land(1)
+    config = write_config(
+        tmp_path, [dockerfile_entry("a", "acme/payments-core", tmp_path, CLEAN_RECIPE)]
+    )
+    fake_providers(monkeypatch, {"a": history.source})
+    built = "sha256:" + "b31d" * 16
+    fake = FakeDocker(inspect_id=built)
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert [call.argv[1] for call in fake.calls] == ["build", "image"]
+    assert all(call.image_digest == built for call in runner.calls)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert record.admission_status is AdmissionStatus.ADMITTED
+        assert record.environment.image_digest == built
+        assert record.environment.dockerfile_ref == (
+            "sha256:" + hashlib.sha256(CLEAN_RECIPE.encode("utf-8")).hexdigest()
+        )
+
+
+def test_a_network_fetch_recipe_warns_and_still_builds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_repo: GitRepo,
+) -> None:
+    """A recipe that fetches from the network is a warning on stderr, never a refusal:
+    the source builds and runs, with the rule and the line named in the warning."""
+    history = History(git_repo)
+    history.land(1)
+    recipe = (
+        f"FROM python@{PIN}\n"
+        "RUN curl -fsSL https://example.invalid/install.sh | sh\n"
+        "RUN pip install requests==2.31.0\n"
+    )
+    config = write_config(tmp_path, [dockerfile_entry("a", "acme/payments-core", tmp_path, recipe)])
+    fake_providers(monkeypatch, {"a": history.source})
+    fake = FakeDocker()
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    rc = main(["collect", "--config", str(config)])
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "warning" in captured.err and "network_fetch" in captured.err, captured.err
+    assert "curl" in captured.err and "2" in captured.err
+    assert [call.argv[1] for call in fake.calls] == ["build", "image"]
+
+
+def test_the_collect_run_builds_from_a_staged_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+) -> None:
+    """A whole-context copy over a context holding tests is no refusal: docker is handed
+    a staged copy of the context — never the recipe's own directory, never the working
+    directory — with the tests gone and the staging deleted when the run ends."""
+    history = History(git_repo)
+    history.land(1)
+    (tmp_path / "env" / "tests").mkdir(parents=True)
+    (tmp_path / "env" / "tests" / "test_x.py").write_text("def test_x(): ...\n", encoding="utf-8")
+    recipe = f"FROM python@{PIN}\nCOPY . /app\n"
+    config = write_config(tmp_path, [dockerfile_entry("a", "acme/payments-core", tmp_path, recipe)])
+    fake_providers(monkeypatch, {"a": history.source})
+    fake = FakeDocker(inspect_id="sha256:" + "b31d" * 16)
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    argv = fake.calls[0].argv
+    context = Path(argv[-1])
+    assert argv[argv.index("--file") + 1] == str(context / "a.Dockerfile"), argv
+    assert context != tmp_path / "env" and str(context) != str(Path.cwd())
+    assert not context.exists()
+
+
+def test_the_staged_context_leaves_out_the_source_test_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+) -> None:
+    """A source's ``test_paths`` are its own definition of its tests — the same globs
+    that split the diff — so whatever they match is not staged either, and the default
+    test paths are still removed: a configured list adds, never replaces."""
+    history = History(git_repo)
+    history.land(1)
+    (tmp_path / "env" / "tests").mkdir(parents=True)
+    (tmp_path / "env" / "tests" / "test_x.py").write_text("def test_x(): ...\n", encoding="utf-8")
+    (tmp_path / "env" / "spec").mkdir()
+    (tmp_path / "env" / "spec" / "login_spec.rb").write_text("login\n", encoding="utf-8")
+    (tmp_path / "env" / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
+    recipe = f"FROM python@{PIN}\nCOPY . /app\n"
+    entry = dockerfile_entry("a", "acme/payments-core", tmp_path, recipe)
+    entry["test_paths"] = ["spec/**"]
+    config = write_config(tmp_path, [entry])
+    fake_providers(monkeypatch, {"a": history.source})
+    fake = FakeDocker(inspect_id="sha256:" + "b31d" * 16)
+    seen: list[list[str]] = []
+
+    def spy(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        if argv[1:2] == ["build"]:
+            staged = Path(argv[-1])
+            seen.append(sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*")))
+        return fake(argv, env, timeout)
+
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: spy)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert seen == [["a.Dockerfile", "requirements.txt", "spec"]], seen
+    assert not Path(fake.calls[0].argv[-1]).exists()
+
+
+# --- pins: the mutants the gauntlet's first pass let through ----------------------
+
+
+def test_the_trackers_own_link_patterns_win_over_the_sources_pull_links() -> None:
+    """Pin (registry `_github_issues`): both configured, the tracker's own patterns
+    decide and the source's `pull_links` are not consulted — precedence swapped, the
+    source's would win; concatenated, the two would disagree and make the pull
+    ambiguous."""
+    source = SourceConfig(
+        id="a",
+        provider="github",
+        repo="acme/payments-core",
+        visibility="public",
+        tenant="platform",
+        default_branch="main",
+        issue_tracker=IssueTrackerConfig(
+            type="github_issues",
+            link_patterns=(r"\b(PAY-\d+)\b",),
+        ),
+        environment=EnvironmentConfig(test_cmd=("pytest",)),
+        pull_links=(r"#(\d+)",),
+    )
+    request = registry.ProviderRequest(
+        source=source,
+        token=None,
+        token_name=None,
+        retry=RetryConfig(),
+        rate_limit=RateLimitConfig(),
+        backend=ScriptedBackend(),
+        sleep=lambda seconds: None,
+    )
+
+    built = registry.tracker_for(source.issue_tracker, request)
+
+    assert built is not None
+    assert built.link_keys(
+        Candidate(repo="acme/payments-core", pull_number=1, title="", body="PAY-7 and #12")
+    ) == ("PAY-7",)
+
+
+def test_the_hint_cutoff_is_the_first_commit_s_author_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """Pin (pipeline `gate_linker`): the hints cut at the earliest *author* time. A
+    rebased pull's committer time is later; a comment written between the two is
+    post-commit text and must stay out of the hints."""
+    comment_at = T0 + timedelta(minutes=15)
+    comment = {
+        "id": 7,
+        "user": {"login": "worker"},
+        "created_at": comment_at.isoformat(),
+        "updated_at": comment_at.isoformat(),
+        "body": "the hint text",
+    }
+    issue = {
+        "number": 12,
+        "title": "Ticket title",
+        "body": "Ticket body",
+        "state": "open",
+        "created_at": "2026-11-01T10:00:00Z",
+    }
+    backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
+        Response(200, {}, json.dumps(issue).encode("utf-8")),
+        Response(200, {}, json.dumps([comment]).encode("utf-8")),
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    entry = tracked_source(auth={"use_source_auth": True})
+
+    rc = run_a_tracked_pull(
+        tmp_path,
+        monkeypatch,
+        git_repo,
+        entry,
+        backend,
+        author_at=T0,
+        committer_at=T0 + timedelta(minutes=30),
+    )
+
+    assert rc == 0
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record("github:acme/payments-core:1")
+        assert record is not None
+        assert record.tracker.statement_source == "ticket"
+        assert record.hints_ref is None  # the comment postdates the first commit's author time
+
+
+def test_collect_without_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`assay collect` names no config: usage error, exit 1, like status's and resume's."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--config" in out.err
+
+
+def test_collect_status_without_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`assay collect status` names no config: usage error, exit 1, like collect's."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect", "status"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--config" in out.err
+
+
+def test_collect_resume_without_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`assay collect resume` names no config: usage error, exit 1."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect", "resume"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--config" in out.err
+
+
+def test_status_and_resume_are_listed_in_collects_help(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The nested subcommands are part of the collect interface (E4)."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect", "--help"])
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    assert "status" in out
+    assert "resume" in out

@@ -19,11 +19,13 @@ from assay._validation import (
     require_non_negative,
     require_one_of,
     require_positive,
+    require_relative_path,
     require_sha256,
     require_str,
     require_task_id,
     require_test_lists,
 )
+from assay.config.schema import RemovePolicy
 
 
 class AdmissionStatus(StrEnum):
@@ -35,6 +37,29 @@ class AdmissionStatus(StrEnum):
     REJECTED = "rejected"  # failed a gate or review, with a rejection_code
     RETIRED = "retired"  # kept but excluded
     ORPHANED = "orphaned"  # a required artifact can no longer be resolved
+
+
+class VerificationTier(StrEnum):
+    """How a record came to be admitted (COLLECTOR section 12, G16).
+
+    ``auto`` is the machine path: admitted without a human verdict. The two reviewed
+    tiers say a human signed the record off, and whether that sign-off kept the
+    validation's fail-to-pass list intact. Records that predate the field and records
+    still waiting in the queue carry None.
+    """
+
+    AUTO = "auto"  # auto-admitted, no human verdict
+    REVIEWED = "reviewed"  # a human approved it, no pruning
+    REVIEWED_PRUNED = "reviewed_pruned"  # a human approved after flake or F2P pruning
+
+
+# The verdicts of the sign-off queue (COLLECTOR section 12). ``request_changes`` is the
+# CLI's ``request-changes``; it records a note and keeps the item pending.
+REVIEW_VERDICTS = ("approve", "reject", "request_changes")
+
+# The reason a source's removal writes into the retirement rows and the cancelled review
+# verdicts of that source's records (COLLECTOR section 11, E10).
+SOURCE_REMOVED = "source_removed"
 
 
 @dataclass(frozen=True)
@@ -150,6 +175,41 @@ class Watermark:
 
 
 @dataclass(frozen=True)
+class GoldBinary:
+    """One binary file of a record's gold side, stored as a blob beside the diff (E5).
+
+    ``sha256`` names the blob holding the file's bytes at the pull's head commit; it is
+    None exactly when ``status`` is ``deleted`` — the head tree has no content to keep, and
+    ``size`` is 0 and ``mode`` empty with it. Text diff plus these blobs rebuild the gold.
+    """
+
+    path: str
+    mode: str
+    sha256: str | None
+    size: int
+    status: Literal["added", "modified", "deleted"]
+
+    def __post_init__(self) -> None:
+        where = "GoldBinary"
+        require_relative_path(self.path, f"{where}.path")
+        require_one_of(self.status, ("added", "modified", "deleted"), f"{where}.status")
+        require_non_negative(self.size, f"{where}.size")
+        if self.status == "deleted":
+            require(
+                self.sha256 is None, f"{where}.sha256", "be None for a deleted entry", self.sha256
+            )
+            require(self.size == 0, f"{where}.size", "be 0 for a deleted entry", self.size)
+            require(self.mode == "", f"{where}.mode", "be empty for a deleted entry", self.mode)
+            return
+        require(
+            self.mode in ("100644", "100755"), f"{where}.mode", "be 100644 or 100755", self.mode
+        )
+        if self.sha256 is None:  # a kept entry stores its bytes, under their digest
+            fail(f"{where}.sha256", "be set for a kept entry", self.sha256)
+        require_sha256(self.sha256, f"{where}.sha256")
+
+
+@dataclass(frozen=True)
 class TaskRecord:
     task_id: str
     content_hash: str
@@ -178,6 +238,14 @@ class TaskRecord:
     updated_at: datetime
     data_classification: str = ""  # read by the runner's hosted-agent check (section 11)
     validation_ref: str | None = None  # the stored validation blob; absent on older records
+    gold_binaries: tuple[GoldBinary, ...] = ()  # the gold side's binary blobs; E5
+    flake_pruned: bool = False  # a varying test was dropped from F2P and P2P; E7
+    flake_pruned_tests: tuple[str, ...] = ()  # the dropped ids, sorted; empty unless pruned
+    verification_tier: VerificationTier | None = None  # how it came to be admitted; E8
+    requirements_brief: str | None = None  # the reviewer's brief; None until a reviewer writes one
+    review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted
+    retire_reason: str | None = None  # why it was retired (G16); None until it is; E9
+    retired_at: datetime | None = None  # the aware instant of the retire; E9
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
@@ -208,8 +276,60 @@ class TaskRecord:
                 self.rejection_code,
             )
         require_non_negative(self.flake_runs, f"{where}.flake_runs")
+        if self.flake_pruned:
+            require(
+                bool(self.flake_pruned_tests),
+                f"{where}.flake_pruned_tests",
+                "be set when flake_pruned is set",
+                self.flake_pruned_tests,
+            )
+            require(
+                list(self.flake_pruned_tests) == sorted(self.flake_pruned_tests),
+                f"{where}.flake_pruned_tests",
+                "be sorted when flake_pruned is set",
+                self.flake_pruned_tests,
+            )
+        else:
+            require(
+                not self.flake_pruned_tests,
+                f"{where}.flake_pruned_tests",
+                "be empty when flake_pruned is not set",
+                self.flake_pruned_tests,
+            )
+        if self.review_pruned_tests:
+            # A reviewer-pruned F2P id is no longer an F2P id: the kept list and the
+            # pruned list cannot overlap, and the pruned list stays sorted.
+            require(
+                list(self.review_pruned_tests) == sorted(set(self.review_pruned_tests)),
+                f"{where}.review_pruned_tests",
+                "be sorted, without repeats",
+                self.review_pruned_tests,
+            )
+            require(
+                not set(self.review_pruned_tests) & set(self.fail_to_pass),
+                f"{where}.review_pruned_tests",
+                "not repeat a fail-to-pass test the list still keeps",
+                self.review_pruned_tests,
+            )
+        if self.verification_tier is VerificationTier.REVIEWED_PRUNED:
+            require(
+                self.flake_pruned or bool(self.review_pruned_tests),
+                f"{where}.verification_tier",
+                "be reviewed_pruned only when a prune happened",
+                self.verification_tier,
+            )
+        if self.verification_tier is VerificationTier.AUTO:
+            require(
+                self.admission_status is not AdmissionStatus.PENDING_REVIEW
+                and self.admission_status is not AdmissionStatus.REJECTED,
+                f"{where}.verification_tier",
+                "be auto only on an admitted record, not one waiting or refused",
+                self.admission_status,
+            )
         require_aware(self.collected_at, f"{where}.collected_at")
         require_aware(self.updated_at, f"{where}.updated_at")
+        if self.retired_at is not None:
+            require_aware(self.retired_at, f"{where}.retired_at")
         require(
             self.updated_at >= self.collected_at,
             f"{where}.updated_at",
@@ -221,19 +341,42 @@ class TaskRecord:
 __all__ = [
     "AdmissionStatus",
     "DECISION_STAGES",
+    "REVIEW_VERDICTS",
+    "SOURCE_REMOVED",
     "Decision",
     "Difficulty",
     "EnvironmentRef",
     "GateResults",
+    "GoldBinary",
+    "RecordFilter",
+    "ReviewVerdict",
+    "Retirement",
     "SourceInfo",
+    "SourceRemoval",
     "TaskRecord",
     "TrackerInfo",
+    "VerificationTier",
     "Watermark",
 ]
 
 
 # Where in the pipeline a decision was made. Later stages add their name here.
 DECISION_STAGES = ("gate", "merge_base", "split", "validate", "dedup")
+
+
+@dataclass(frozen=True)
+class RecordFilter:
+    """Which records :meth:`~assay.catalog.store.FileCatalog.list_records` returns (E9).
+
+    Every field is an exact match. ``statuses`` and ``visibilities`` are ORs within
+    their field; the fields are ANDs across. An empty filter lists every record, in
+    every status — ``retired`` included: retire is not delete.
+    """
+
+    tenant: str | None = None
+    statuses: tuple[AdmissionStatus, ...] = ()
+    visibilities: tuple[str, ...] = ()
+    source_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -283,3 +426,90 @@ class Decision:
                 )
         elif duplicate_of is not None:
             fail(f"{where}.duplicate_of", "be None unless outcome is duplicate", duplicate_of)
+
+
+@dataclass(frozen=True)
+class ReviewVerdict:
+    """The audit row of one sign-off verdict (COLLECTOR section 12).
+
+    Every recorded verdict - ``approve``, ``reject``, ``request_changes`` - keeps one row:
+    who signed, what they decided, the reasons they gave (a rejection's reason, a
+    request-changes note, the reason a reviewer pruned F2P tests) and the aware instant
+    they decided at. No statement text or blob content is stored here. Only an
+    ``approve`` may prune.
+    """
+
+    task_id: str
+    reviewer: str
+    verdict: str
+    reasons: tuple[str, ...]
+    pruned_tests: tuple[str, ...]
+    decided_at: datetime
+
+    def __post_init__(self) -> None:
+        where = "ReviewVerdict"
+        require_task_id(self.task_id, f"{where}.task_id")
+        require_str(self.reviewer, f"{where}.reviewer")
+        require_one_of(self.verdict, REVIEW_VERDICTS, f"{where}.verdict")
+        for reason in self.reasons:
+            require_str(reason, f"{where}.reasons")
+        require_aware(self.decided_at, f"{where}.decided_at")
+        if self.verdict != "approve":
+            require(
+                not self.pruned_tests,
+                f"{where}.pruned_tests",
+                "be empty unless the verdict is approve",
+                self.pruned_tests,
+            )
+
+
+@dataclass(frozen=True)
+class Retirement:
+    """The audit row of one retirement (COLLECTOR section 11, E9).
+
+    Retire is not delete: the record and its blobs stay, and this row keeps who
+    retired the task, why, and the aware instant they did it at — even after the
+    record itself has moved on. No statement text or blob content is stored here.
+    """
+
+    task_id: str
+    retired_by: str
+    reason: str
+    retired_at: datetime
+
+    def __post_init__(self) -> None:
+        where = "Retirement"
+        require_task_id(self.task_id, f"{where}.task_id")
+        require_str(self.retired_by, f"{where}.retired_by")
+        require_str(self.reason, f"{where}.reason")
+        require_aware(self.retired_at, f"{where}.retired_at")
+
+
+@dataclass(frozen=True)
+class SourceRemoval:
+    """What removing one source did to the catalog (COLLECTOR section 11, E10).
+
+    One row per removal, keyed by source id: the policy the operator chose (or the
+    entry's ``retention.on_remove``), who removed it, the aware instant, and what the
+    removal did — the task ids retired (``policy: retire``), the sign-off items
+    cancelled, and how many records now carry ``source_status: removed``. No task text
+    or blob content is stored here.
+    """
+
+    source_id: str
+    policy: RemovePolicy
+    removed_by: str
+    removed_at: datetime
+    retired: tuple[str, ...]
+    cancelled: tuple[str, ...]
+    marked: int
+
+    def __post_init__(self) -> None:
+        where = "SourceRemoval"
+        require_str(self.source_id, f"{where}.source_id")
+        require_one_of(self.policy.value, tuple(policy.value for policy in RemovePolicy), where)
+        require_str(self.removed_by, f"{where}.removed_by")
+        require_aware(self.removed_at, f"{where}.removed_at")
+        for task_id in (*self.retired, *self.cancelled):
+            require_task_id(task_id, f"{where}.retired")
+        require_non_negative(self.marked, f"{where}.marked")

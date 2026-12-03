@@ -276,6 +276,38 @@ def test_document_defaults(tmp_path: Path) -> None:
     assert config.retention.clone_cache == timedelta(days=14)
 
 
+def test_allow_pull_statement_defaults_to_false_and_loads_when_set(tmp_path: Path) -> None:
+    data = document()
+    config = load(tmp_path, data)
+
+    assert config.sources[0].issue_tracker.allow_pull_statement is False
+
+    set_path(data, ("sources", 0, "issue_tracker", "allow_pull_statement"), True)
+    assert load(tmp_path, data).sources[0].issue_tracker.allow_pull_statement is True
+
+
+def test_allow_pull_statement_that_is_not_a_boolean_is_refused(tmp_path: Path) -> None:
+    data = document()
+    set_path(data, ("sources", 0, "issue_tracker", "allow_pull_statement"), "yes")
+
+    with pytest.raises(ConfigError) as raised:
+        load(tmp_path, data)
+
+    assert problems_of(raised) == [
+        "sources[0].issue_tracker.allow_pull_statement: expected a boolean"
+    ]
+
+
+def test_snapshot_history_defaults_to_none_and_loads_when_set(tmp_path: Path) -> None:
+    data = document()
+    config = load(tmp_path, data)
+
+    assert config.sources[0].snapshot.history == "none"
+
+    set_path(data, ("sources", 0, "snapshot", "history"), "shallow")
+    assert load(tmp_path, data).sources[0].snapshot.history == "shallow"
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -727,6 +759,26 @@ VALIDATION_CASES: list[Case] = [
         "(expected one of keep, retire, purge)",
     ),
     (
+        "snapshot history",
+        lambda d: set_path(d, ("sources", 0, "snapshot", "history"), "full"),
+        "sources[0].snapshot.history: unknown value 'full' (expected one of none, shallow)",
+    ),
+    (
+        "snapshot not a mapping",
+        lambda d: set_path(d, ("sources", 0, "snapshot"), "shallow"),
+        "sources[0].snapshot: expected a mapping",
+    ),
+    (
+        "snapshot history not a string",
+        lambda d: set_path(d, ("sources", 0, "snapshot", "history"), True),
+        "sources[0].snapshot.history: expected a string",
+    ),
+    (
+        "snapshot unknown key",
+        lambda d: set_path(d, ("sources", 0, "snapshot", "depth"), 2),
+        "sources[0].snapshot.depth: unknown key",
+    ),
+    (
         "collector_version not a version",
         lambda d: set_path(d, ("collector_version",), "latest"),
         "collector_version: expected a version such as 1.0.0",
@@ -858,9 +910,11 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # compact separators, ASCII escapes) and every field that takes part. A hash recorded in a
 # catalog stops matching if any of these moves, so changing one of them is a deliberate act:
 # update these values in the same commit and say why.
-GOLDEN_DOCUMENT_HASH = "sha256:731a71afb70c41b677e41be306f85e7d4ff08a01287ac44200eac27b6d46b5af"
-GOLDEN_NON_ASCII_HASH = "sha256:fcd20d833eac31a0382659af4f2326c191b8bba2d302f9f3f2c78ef6621de631"
-GOLDEN_DOCS_SITE_HASH = "sha256:bbaa86eafd8ec4a112783d64105f71e5f3a7349df074755fda626d7f86a7f624"
+# Moved for E1: issue_tracker gained allow_pull_statement (default false), which takes part.
+# Moved for E6: each source gained snapshot.history (default none), which takes part.
+GOLDEN_DOCUMENT_HASH = "sha256:a3ff37ec7682ede9828c0cd08393648f7407a11d78c709dffe2ec4f72571595d"
+GOLDEN_NON_ASCII_HASH = "sha256:47297935263656c4db0a4bb9acd280378fcd87a115ba3d4ab60c38c6354fc5eb"
+GOLDEN_DOCS_SITE_HASH = "sha256:a20b108104002caf759762bf9a6a13362a573c222981726b6f122c48901afbb0"
 
 
 def test_config_hash_of_the_reference_document_is_a_known_value() -> None:
@@ -919,6 +973,7 @@ HASH_CHANGES: list[Change] = [
     (("sources", 0, "environment", "test_timeout"), "30m"),
     (("sources", 0, "cutoff_date"), date(2025, 2, 1)),
     (("sources", 0, "retention", "on_remove"), "retire"),
+    (("sources", 0, "snapshot", "history"), "shallow"),
     (("sources", 0, "acl", "read"), ["payments", "ai-enablement"]),
 ]
 
@@ -1130,6 +1185,336 @@ def test_one_repository_under_two_providers_loads(tmp_path: Path) -> None:
     config = load(tmp_path, data)
 
     assert [source.id for source in config.sources] == ["docs-site", "other"]
+
+
+# --- api_base_url (E3): the API root a github source talks to ---------------------
+
+
+def test_an_api_base_url_that_is_not_a_string_is_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {"id": "ghe", "repo": "platform/ghe", "api_base_url": 7}
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == ["sources[1].api_base_url: expected a string"]
+
+
+_BAD_API_BASES = [
+    "http://ghe.example.com/api/v3",
+    "ghe.example.com/api/v3",
+    "https://token@ghe.example.com/api/v3",
+    "https://ghe.example.com/api/v3?x=1",
+    "https://ghe.example.com/api/v3#fragment",
+    "https://ghe.example.com/api/v3/",
+    "https:///api/v3",
+]
+
+
+@pytest.mark.parametrize("value", _BAD_API_BASES)
+def test_an_api_base_url_that_is_not_a_bare_https_root_is_refused(
+    tmp_path: Path, value: str
+) -> None:
+    # The message is one fixed line: it quotes nothing from the value.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": value,
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL with a host, and no userinfo,"
+        " query, fragment or trailing slash"
+    ]
+
+
+# --- api_base_url's host: the source's own (E3) -----------------------------------
+
+
+def test_an_api_base_url_on_another_host_than_the_source_is_refused(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.corp.example",
+        "api_base_url": "https://collector.other.example/api",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on ghe.corp.example (the source's host)"
+    ]
+
+
+def test_an_api_base_url_on_another_host_than_the_default_is_refused(tmp_path: Path) -> None:
+    # No host: the source collects from github.com, so its API base must be served
+    # by github.com too — a base on ghe.example.com is not.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": "https://ghe.example.com/api/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on github.com (the source's host)"
+    ]
+
+
+def test_an_api_base_url_on_a_port_the_host_does_not_name_is_refused(tmp_path: Path) -> None:
+    # The port compares as written: a base on :8443 is another endpoint than the
+    # host's own, not a spelling of it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com",
+        "api_base_url": "https://ghe.example.com:8443/api/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on ghe.example.com (the source's host)"
+    ]
+
+
+def test_an_api_base_url_on_the_host_loads_whatever_the_case(tmp_path: Path) -> None:
+    # Case is not a difference: either spelling of one host binds.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "GHE.Example.COM",
+        "api_base_url": "https://ghe.EXAMPLE.com/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://ghe.EXAMPLE.com/api/v3"
+
+
+def test_an_api_base_url_on_the_default_host_loads(tmp_path: Path) -> None:
+    # No host: the source collects from github.com, and a base served by github.com
+    # is bound to it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": "https://github.com/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://github.com/api/v3"
+
+
+def test_an_api_base_url_on_the_port_the_host_names_loads(tmp_path: Path) -> None:
+    # A host and its base may both name the port, as long as they name the same one.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com:8443",
+        "api_base_url": "https://ghe.example.com:8443/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://ghe.example.com:8443/api/v3"
+
+
+def test_the_official_api_root_loads_for_a_github_com_source(tmp_path: Path) -> None:
+    # github.com's records are served by api.github.com, not by https://github.com:
+    # exactly that official root — https, api.github.com, no port — binds to a source
+    # whose host is github.com or omitted.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": "https://api.github.com",
+    }
+
+    try:
+        config = load(tmp_path, data)
+    except ConfigError as error:
+        pytest.fail(f"the official API root must load for a github.com source: {error.problems}")
+
+    assert config.sources[1].api_base_url == "https://api.github.com"
+
+
+def test_the_official_api_root_loads_when_the_host_names_github_com(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "github.com",
+        "api_base_url": "https://api.github.com/v3",
+    }
+
+    try:
+        config = load(tmp_path, data)
+    except ConfigError as error:
+        pytest.fail(f"the official API root must load for a github.com source: {error.problems}")
+
+    assert config.sources[1].api_base_url == "https://api.github.com/v3"
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "https://api.github.com:443/v3",
+        "https://api.github.com.evil.example/v3",
+        "https://metadata.github.com/v3",
+    ],
+    ids=["a port", "a look-alike host", "another host"],
+)
+def test_an_api_base_url_that_is_not_exactly_the_official_root_is_refused(
+    tmp_path: Path, base: str
+) -> None:
+    # Only the official root itself is exempt from the host bind: a port, a scheme or
+    # a longer host that merely contains api.github.com is refused like any other base.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": base,
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on github.com (the source's host)"
+    ]
+
+
+def test_the_official_api_root_is_refused_for_an_enterprise_host(tmp_path: Path) -> None:
+    # The exemption runs one way only: api.github.com answers for github.com's
+    # records, so a ghe.example.com source must not bind to it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com",
+        "api_base_url": "https://api.github.com/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on ghe.example.com (the source's host)"
+    ]
+
+
+def test_two_sources_on_one_repository_with_different_api_bases_are_refused(
+    tmp_path: Path,
+) -> None:
+    # The first source omits the API base, the second names one: two API roots for one
+    # repository would give it two identities and two watermarks, like two hosts.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/docs-site",
+        "api_base_url": "https://ghe.example.com/api/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems == [
+        "sources[1].repo: repository 'platform/docs-site' is already collected from"
+        " github.com with its provider's default API base by source 'docs-site';"
+        " one repository must not be collected from two API bases"
+    ]
+
+
+def test_two_sources_on_one_repository_with_the_api_bases_the_other_way_round_are_refused(
+    tmp_path: Path,
+) -> None:
+    data = all_public_document()
+    data["sources"][0] = public_entry() | {"api_base_url": "https://ghe.example.com/api/v3"}
+    data["sources"][1] = public_entry() | {"id": "ghe", "repo": "platform/docs-site"}
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    problems = [p for p in problems_of(exc) if p.startswith("sources[1].repo:")]
+    assert problems == [
+        "sources[1].repo: repository 'platform/docs-site' is already collected from"
+        " github.com with the API base 'https://ghe.example.com/api/v3' by source"
+        " 'docs-site'; one repository must not be collected from two API bases"
+    ]
+
+
+# --- the tracker's credential host binding (E1) -----------------------------------
+
+
+def test_use_source_auth_on_a_tracker_on_another_host_is_refused(tmp_path: Path) -> None:
+    # Gauntlet probe A: `use_source_auth` hands the host's bearer token to the
+    # tracker's client, so a tracker on another host would carry it to a machine the
+    # source's host rule never named. The load refuses it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "tracked",
+        "repo": "platform/tracked",
+        "auth": {"method": "token", "token_env": "ASSAY_GH_TOKEN"},
+        "issue_tracker": {
+            "type": "github_issues",
+            "host": "tracker.other.example",
+            "auth": {"use_source_auth": True},
+        },
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].issue_tracker.auth.use_source_auth: the tracker's host"
+        " 'tracker.other.example' is not the source's (github.com);"
+        " the source's credential must not leave its host"
+    ]
+
+
+def test_the_api_base_url_is_a_value_of_the_source_in_the_config_hash(tmp_path: Path) -> None:
+    # both documents name the same host, so the hash difference is api_base_url's alone
+    entry = {"id": "ghe", "repo": "platform/ghe", "host": "ghe.example.com"}
+    base = all_public_document()
+    base["sources"][1] = public_entry() | entry
+    named = all_public_document()
+    named["sources"][1] = (
+        public_entry()
+        | entry
+        # the base names the source's own host: the loader binds them
+        | {"api_base_url": "https://ghe.example.com/api/v3"}
+    )
+    assert base["sources"][1] != named["sources"][1]
+
+    hash_of_base = config_hash(load(tmp_path, base))
+    (tmp_path / "second").mkdir()
+    hash_of_named = config_hash(load(tmp_path / "second", named))
+
+    assert hash_of_base != hash_of_named
+
+
+def test_allow_pull_statement_is_a_value_of_the_source_in_the_config_hash(tmp_path: Path) -> None:
+    plain = document()
+    allowed = document()
+    set_path(allowed, ("sources", 0, "issue_tracker", "allow_pull_statement"), True)
+
+    assert config_hash(load(tmp_path, plain)) != config_hash(load(tmp_path, allowed))
 
 
 def test_two_non_github_sources_with_omitted_hosts_load(tmp_path: Path) -> None:
@@ -1648,15 +2033,24 @@ def test_edits_refuse_to_leave_a_file_that_would_not_load(tmp_path: Path) -> Non
 
     with pytest.raises(ConfigError) as invalid:
         add_source(config, entry(id="ledger", repo="acme/ledger", tenant=None), path=path)
-    with pytest.raises(ConfigError) as uneditable:
-        add_source(config, entry(id="ledger", repo="acme/ledger"), path=path)
 
     assert problems_of(invalid) == ["sources[0].tenant: required"]
+    assert path.read_bytes() == original
+
+    # A flow-style list cannot be edited while preserving its formatting; since E10
+    # the empty list is not that refusal, so the flow document below carries it.
+    flow = tmp_path / "flow.yaml"
+    flow.write_text(yaml.safe_dump(document(), default_flow_style=True), encoding="utf-8")
+    flow_original = flow.read_bytes()
+
+    with pytest.raises(ConfigError) as uneditable:
+        add_source(load_config(flow), entry(id="ledger", repo="acme/ledger"), path=flow)
+
     assert problems_of(uneditable) == [
-        "collector.yaml: sources is not a block-style list, so the file cannot be edited "
+        "flow.yaml: sources is not a block-style list, so the file cannot be edited "
         "while preserving its formatting"
     ]
-    assert path.read_bytes() == original
+    assert flow.read_bytes() == flow_original
 
 
 def test_add_source_writes_nothing_when_the_entry_is_invalid(tmp_path: Path) -> None:
@@ -1672,13 +2066,21 @@ def test_add_source_writes_nothing_when_the_entry_is_invalid(tmp_path: Path) -> 
 
 
 def test_remove_source_writes_nothing_when_the_result_would_not_load(tmp_path: Path) -> None:
-    path = write(tmp_path, yaml.safe_dump(document() | {"sources": [entry()]}, sort_keys=False))
+    # Removing from a flow-style list is refused — the formatting cannot be kept —
+    # and the file stays byte-identical. (E10: removing a config's only entry from a
+    # block-style list now succeeds, rewriting the list as `sources: []`; the unloadable
+    # `sources:` left behind by the old refusal is gone, see the removal test of the
+    # last entry below.)
+    path = write(tmp_path, yaml.safe_dump(document(), default_flow_style=True))
     original = path.read_bytes()
 
     with pytest.raises(ConfigError) as exc:
         remove_source(load_config(path), "payments-core", path=path)
 
-    assert problems_of(exc) == ["collector.yaml: the edit would not load (sources: required)"]
+    assert problems_of(exc) == [
+        "collector.yaml: sources is not a block-style list, so the file cannot be edited "
+        "while preserving its formatting"
+    ]
     assert path.read_bytes() == original
 
 
@@ -1744,3 +2146,73 @@ def test_parse_config_takes_an_already_loaded_mapping() -> None:
     with pytest.raises(ConfigError) as exc:
         parse_config(["not", "a", "mapping"])
     assert problems_of(exc) == ["expected a mapping at the root"]
+
+
+def test_a_ghe_host_with_an_api_base_url_loads(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com",
+        "api_base_url": "https://ghe.example.com/api/v3",
+    }
+
+    config = load(tmp_path, data)
+
+    assert config.sources[1].api_base_url == "https://ghe.example.com/api/v3"
+    assert config.sources[1].host == "ghe.example.com"
+
+
+def test_two_sources_on_one_ghe_repository_with_the_same_api_base_load(
+    tmp_path: Path,
+) -> None:
+    # One repository, one host, one API base: one identity, so it loads.
+    data = all_public_document()
+    entry = {"host": "ghe.example.com", "api_base_url": "https://ghe.example.com/api/v3"}
+    data["sources"][0] = public_entry() | entry
+    data["sources"][1] = public_entry() | entry | {"id": "ghe", "repo": "platform/docs-site"}
+
+    config = load(tmp_path, data)
+
+    assert [source.id for source in config.sources] == ["docs-site", "ghe"]
+
+
+# --- removing the last entry, adding to an empty list --------------------------------------------
+
+
+def test_remove_source_of_the_last_entry_leaves_a_loadable_empty_list(tmp_path: Path) -> None:
+    """A config with no sources still loads: dropping the last entry rewrites the
+    list as the empty flow list, since an empty block list is no YAML."""
+    path = write(tmp_path, yaml.safe_dump(document() | {"sources": [entry()]}, sort_keys=False))
+    try:
+        removed = remove_source(
+            load_config(path, running_version=RUNNING), "payments-core", path=path
+        )
+    except ConfigError as error:
+        pytest.fail(f"the last entry cannot be removed yet: {error.problems}")
+
+    assert removed.config.sources == ()
+    after = load_config(path, running_version=RUNNING)
+    assert after.sources == ()
+    assert after == removed.config
+    assert "sources: []" in path.read_text(encoding="utf-8")
+
+
+def test_add_source_seeds_an_empty_sources_list(tmp_path: Path) -> None:
+    """Adding to a `sources: []` config starts a fresh block-style list, so the file
+    stays editable the way every other config is."""
+    path = write(tmp_path, yaml.safe_dump(document() | {"sources": []}, sort_keys=False))
+    try:
+        added = add_source(
+            load_config(path, running_version=RUNNING),
+            entry(id="ledger", repo="acme/ledger"),
+            path=path,
+        )
+    except ConfigError as error:
+        pytest.fail(f"an empty sources list cannot be added to yet: {error.problems}")
+
+    assert [source.id for source in added.sources] == ["ledger"]
+    assert load_config(path, running_version=RUNNING) == added
+    text = path.read_text(encoding="utf-8")
+    assert text.count("- id: ledger") == 1
+    assert "sources: []" not in text

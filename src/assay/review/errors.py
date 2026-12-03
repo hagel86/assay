@@ -1,0 +1,38 @@
+"""The typed refusals of the sign-off queue (E8).
+
+A refused verdict writes nothing: the store's transaction rolls back before any row
+changes. These errors are the CLI's exit 2, never a traceback.
+"""
+
+from __future__ import annotations
+
+
+class ReviewError(Exception):
+    """Base class for the sign-off queue's refusals."""
+
+    code = "review_error"
+
+
+class NotPendingReview(ReviewError):
+    """The item is missing, is a decision row, or has already been decided."""
+
+    code = "not_pending_review"
+
+
+class ApprovalRequirements(ReviewError):
+    """An approve verdict does not carry what the item's severity requires.
+
+    The bucket is unknown, the brief is empty, or a severity > 0 item was approved
+    without both.
+    """
+
+    code = "approval_requirements"
+
+
+class PruneNotAllowed(ReviewError):
+    """The verdict prunes tests it may not prune, or prunes without saying why."""
+
+    code = "prune_not_allowed"
+
+
+__all__ = ["ApprovalRequirements", "NotPendingReview", "PruneNotAllowed", "ReviewError"]

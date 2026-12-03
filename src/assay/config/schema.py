@@ -40,6 +40,7 @@ TRACKER_TYPES = ("jira", "github_issues", "gitlab_issues", "linear", "none")
 AUTH_METHODS = ("none", "token", "basic", "app")
 FLAKE_POLICIES = ("instance", "test")
 REVIEW_MODES = ("human", "auto")
+SNAPSHOT_HISTORIES = ("none", "shallow")
 
 SCHEMA_VERSION = 1
 
@@ -77,6 +78,7 @@ class IssueTrackerConfig:
     project_keys: tuple[str, ...] = ()
     link_patterns: tuple[str, ...] = ()
     include_hints: bool = True
+    allow_pull_statement: bool = False  # the pull's own text may stand in when no ticket links
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,20 @@ class PathFilters:
 
 
 @dataclass(frozen=True)
+class SnapshotConfig:
+    """The git history a task snapshot carries (E6, COLLECTOR 5.2).
+
+    ``history: none`` — the default — exports the tree at ``base_commit`` only, no
+    ``.git`` directory, byte-identical to the collector's output before the option
+    existed. ``history: shallow`` builds the snapshot as a real git repository whose
+    history stops at ``base_commit`` with no remotes, for a harness under test that
+    needs git.
+    """
+
+    history: str = "none"
+
+
+@dataclass(frozen=True)
 class SourceRetention:
     on_remove: RemovePolicy = RemovePolicy.KEEP
 
@@ -117,7 +133,9 @@ class SourceConfig:
     default_branch: str
     issue_tracker: IssueTrackerConfig
     environment: EnvironmentConfig
+    snapshot: SnapshotConfig = SnapshotConfig()
     host: str = ""
+    api_base_url: str | None = None  # the https API root; the provider's default when None
     data_classification: str = ""
     merge_targets: tuple[str, ...] = ()
     auth: AuthConfig | None = None
@@ -371,6 +389,37 @@ def _catalog(value: Any, path: str, r: _Collector) -> str | None:
     return value
 
 
+def _api_base_url(value: Any, path: str, r: _Collector) -> str | None:
+    """An https API root (E3): a host, and no userinfo, query, fragment or trailing
+    slash — the provider joins endpoint paths onto it, so its shape is pinned here.
+    The refusal is one fixed line: it quotes nothing from the value."""
+    text = _string(value, path, r)
+    if text is None:
+        return None
+    if _api_base_problem(text) is not None:
+        r.add(path, _API_BASE_MESSAGE)
+        return None
+    return text
+
+
+_API_BASE_MESSAGE = (
+    "expected an https:// URL with a host, and no userinfo, query, fragment or trailing slash"
+)
+
+
+def _api_base_problem(text: str) -> str | None:
+    try:
+        parts = urlsplit(text)
+        hostname = parts.hostname
+    except ValueError:  # a bracketed host that never closes, for instance
+        return _API_BASE_MESSAGE
+    if parts.scheme.lower() != "https" or not hostname:
+        return _API_BASE_MESSAGE
+    if "@" in parts.netloc or parts.query or parts.fragment or text.endswith("/"):
+        return _API_BASE_MESSAGE
+    return None
+
+
 def _cron(value: Any, path: str, r: _Collector) -> str | None:
     text = _string(value, path, r)
     if text is not None and len(text.split()) != 5:
@@ -532,6 +581,7 @@ _ENVIRONMENT_SPEC = (
     _Field("test_timeout", _duration, timedelta(minutes=15)),
     _Field("test_parallelism", _integer(1), 1),
 )
+_SNAPSHOT_SPEC = (_Field("history", _one_of(SNAPSHOT_HISTORIES), "none"),)
 _TRACKER_SPEC = (
     _Field("type", _one_of(TRACKER_TYPES), required=True),
     _Field("host", _string),
@@ -539,6 +589,7 @@ _TRACKER_SPEC = (
     _Field("project_keys", _string_list, ()),
     _Field("link_patterns", _regex_list, ()),
     _Field("include_hints", _boolean, True),
+    _Field("allow_pull_statement", _boolean, False),
 )
 _PATHS_SPEC = (
     _Field("include", _string_list, ()),
@@ -561,6 +612,7 @@ _SOURCE_SPEC = (
     _Field("id", _string, required=True),
     _Field("provider", _one_of(PROVIDERS), required=True),
     _Field("host", _string),
+    _Field("api_base_url", _api_base_url),
     _Field("repo", _string, required=True),
     _Field("visibility", _one_of(VISIBILITIES), required=True),
     _Field("data_classification", _string),
@@ -572,6 +624,7 @@ _SOURCE_SPEC = (
     _Field("pull_links", _regex_list, ()),
     _Field("issue_tracker", _block(IssueTrackerConfig, _TRACKER_SPEC), required=True),
     _Field("environment", _environment, required=True),
+    _Field("snapshot", _block(SnapshotConfig, _SNAPSHOT_SPEC), SnapshotConfig()),
     _Field("cutoff_date", _date),
     _Field("watermark_overlap", _duration, timedelta(days=7)),
     _Field("schedule", _cron),
@@ -633,6 +686,57 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
             "the host source names no credential to reuse",
         )
 
+    # A tracker that reuses the source's credential must sit on the source's own host
+    # (E1): ``use_source_auth`` hands the host's bearer token to the tracker's client,
+    # and a tracker on another host would carry it to a machine the source's host rule
+    # never named. The rule binds the tracker E1 wires — the one whose client would
+    # carry the token; the other types' reuse semantics arrive with their adapters
+    # (E11). One host is compared the identity way — no scheme, no case, no port; an
+    # omitted host is its provider's default.
+    base, host, provider = values["api_base_url"], values["host"], values["provider"]
+    tracker = values["issue_tracker"]
+    if (
+        tracker is not None
+        and tracker.type == "github_issues"
+        and tracker_auth is not None
+        and tracker_auth.use_source_auth
+        and tracker.host
+        and provider is not None
+        and not ("host" in data and host is None)
+    ):
+        source_host = host or default_host(provider)
+        if host_identity(tracker.host) != host_identity(source_host):
+            where = source_host or "its provider's default host"
+            r.add(
+                _at(path, "issue_tracker.auth.use_source_auth"),
+                f"the tracker's host {tracker.host!r} is not the source's ({where}); "
+                "the source's credential must not leave its host",
+            )
+
+    # An api_base_url serves one host: the source's own. A base on another host would
+    # send the repository's records — and its bearer token — to a machine the source's
+    # host rule never named, so the load refuses it (E3). The comparison lowercases and
+    # drops a scheme, and compares the port as written; a source with no host collects
+    # from its provider's default. One base is exempt: github.com's records are served
+    # by the official API root api.github.com, not by https://github.com, so exactly
+    # that root — https, api.github.com, no port — binds to a github.com source, and to
+    # no other host's source. A provider without a default names no host to bind
+    # to, and a sibling that was already rejected is not judged again: its own problem
+    # is already reported.
+    if base is None or provider is None or ("host" in data and host is None):
+        return
+    expected = _api_base_host(host or default_host(provider))
+    served_by = urlsplit(base).netloc.lower()
+    if (
+        expected
+        and served_by != expected
+        and not (expected == "github.com" and served_by == "api.github.com")
+    ):
+        r.add(
+            _at(path, "api_base_url"),
+            f"expected an https:// URL on {expected} (the source's host)",
+        )
+
 
 def _source(value: Any, path: str, r: _Collector) -> SourceConfig | None:
     data = _mapping(value, path, r)
@@ -656,6 +760,22 @@ def _host_identity(host: str) -> str:
     return text.rstrip("/")
 
 
+def host_identity(host: str) -> str:
+    """The comparison spelling of a host for rules outside this module (E1: the
+    tracker's credential host binding) — the same spelling :func:`_host_identity` uses."""
+    return _host_identity(host)
+
+
+def _api_base_host(host: str) -> str:
+    """The comparison spelling of the host an api_base_url must be served by: no
+    scheme, no case, the port as written — ``ghe.example.com`` and
+    ``ghe.example.com:8443`` are different endpoints, not spellings of one."""
+    text = host.strip().lower()
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    return text.rstrip("/")
+
+
 def _repo_identity(repo: str) -> str:
     """The comparison spelling of a repository: no case — ``Acme/X`` and ``acme/x``
     are one repository on every host the adapters serve."""
@@ -668,7 +788,7 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
         return ()
     sources: list[SourceConfig] = []
     first_seen: dict[str, str] = {}
-    first_host: dict[tuple[str, str], tuple[str, str]] = {}
+    first_host: dict[tuple[str, str], tuple[str, str, str]] = {}
     for index, item in enumerate(value):
         at = f"{path}[{index}]"
         source = _source(item, at, r)
@@ -681,13 +801,15 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
             )
         else:
             first_seen[source.id] = at
-        # One repository collected from two hosts would give one repository two identities
-        # and two watermarks; the hosts must agree (Gauntlet #29 design call, 2 Dec 2026).
+        # One repository collected from two hosts — or under two API bases — would give
+        # one repository two identities and two watermarks; the hosts must agree
+        # (Gauntlet #29 design call, 2 Dec 2026).
         # The comparison spells host and repository their identity way: no case, no
         # scheme, no port — a difference in spelling is not a difference of identity,
         # in either direction. A source whose repository was rejected has no identity
         # to compare; its own problems are already reported.
         host = source.host or default_host(source.provider)
+        base = source.api_base_url or ""
         if source.repo is None:
             sources.append(source)
             continue
@@ -700,8 +822,21 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
                 f"repository {source.repo!r} is already collected from {where} "
                 f"by source {earlier[1]!r}; one repository must not be collected from two hosts",
             )
+        elif earlier is not None and earlier[2] != base:
+            where = earlier[0] or "its provider's default host"
+            earlier_base = (
+                f"with the API base {earlier[2]!r}"
+                if earlier[2]
+                else "with its provider's default API base"
+            )
+            r.add(
+                _at(at, "repo"),
+                f"repository {source.repo!r} is already collected from {where} "
+                f"{earlier_base} by source {earlier[1]!r}; "
+                "one repository must not be collected from two API bases",
+            )
         elif earlier is None:
-            first_host[repo_key] = (host, source.id)
+            first_host[repo_key] = (host, source.id, base)
         sources.append(source)
     return tuple(sources)
 

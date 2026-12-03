@@ -17,6 +17,7 @@ import pytest
 from conftest import GitRepo
 
 from assay import git
+from assay.collect.binary_gold import Refused, fetch_gold_binaries, materialize
 from assay.collect.diffsplit import Rejected, Split, split_diff
 from assay.sources.base import PatchFile
 
@@ -109,9 +110,15 @@ def outcome(repo: GitRepo, scenario: Scenario, tmp_path: Path) -> str:
     clone = tmp_path / "clone"
     git.clone(str(repo.path), clone)
     git.checkout(clone, base)
+    fetched = fetch_gold_binaries(clone, head, result.gold_binaries)
+    if isinstance(fetched, Refused):
+        return f"rejected {fetched.code}"
     for patch in (result.gold_patch, result.test_patch):
+        if not patch:
+            continue  # a gold side of binaries only carries no text to apply
         assert git.apply_check(clone, patch) == (True, ""), patch
         git.apply(clone, patch)
+    materialize(clone, fetched)
     mismatch = git.tree_mismatch(clone, head)
     if not mismatch:
         return "matches"
@@ -169,7 +176,10 @@ SCENARIOS = {
             ("w", "src/m.py", LINES + b"q\n"),
             ("w", "tests/test_a.py", LINES + b"q\n"),
         ),
-        expected="rejected binary_gold_patch",
+        # E5: the split hands the rename to the head fetch, which refuses it as
+        # no_patch_text — C11's own code for a rename no patch could carry, now reached
+        # through the fetch because the host marks the file binary.
+        expected="rejected no_patch_text",
     ),
     "an empty file added carries no patch": Scenario(
         base=(("src/m.py", LINES, None), ("tests/test_a.py", LINES, None)),
@@ -178,7 +188,7 @@ SCENARIOS = {
             ("w", "src/m.py", LINES + b"q\n"),
             ("w", "tests/test_a.py", LINES + b"q\n"),
         ),
-        expected="rejected binary_gold_patch",
+        expected="rejected no_patch_text",
     ),
     "a rename from src into tests": Scenario(
         base=(("src/helper.py", LINES, None), ("src/m.py", LINES, None)),

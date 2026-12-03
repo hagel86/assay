@@ -12,14 +12,20 @@ import json
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
-from assay._validation import require_sha256, require_str
+from assay._validation import (
+    fail,
+    require_aware,
+    require_one_of,
+    require_sha256,
+    require_str,
+)
 from assay.catalog import migrations
 from assay.catalog.blobs import BlobStore
 from assay.catalog.errors import (
@@ -31,8 +37,23 @@ from assay.catalog.errors import (
     CatalogUnwritable,
     DuplicateContent,
     InvalidTransition,
+    RetireRefused,
+    UnknownTask,
 )
-from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
+from assay.catalog.records import (
+    REVIEW_VERDICTS,
+    SOURCE_REMOVED,
+    AdmissionStatus,
+    Decision,
+    RecordFilter,
+    Retirement,
+    ReviewVerdict,
+    SourceRemoval,
+    TaskRecord,
+    Watermark,
+)
+from assay.config.schema import RemovePolicy
+from assay.review.errors import NotPendingReview, ReviewError
 from assay.serde import from_json_dict, to_json_dict
 
 
@@ -312,6 +333,334 @@ class FileCatalog:
                 f"cannot move {task_id} from {current.value} to {requested.value}"
             )
 
+    def pending_review_items(self) -> tuple[TaskRecord, ...]:
+        """Every record waiting in the sign-off queue, ordered by task id (E8)."""
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT record_json FROM records WHERE admission_status = ? ORDER BY task_id",
+                (AdmissionStatus.PENDING_REVIEW.value,),
+            ).fetchall()
+        return tuple(from_json_dict(TaskRecord, json.loads(row[0])) for row in rows)
+
+    def record_review_verdict(
+        self,
+        task_id: str,
+        *,
+        reviewer: str,
+        verdict: str,
+        reasons: Sequence[str] = (),
+        pruned_tests: Sequence[str] = (),
+        decided_at: datetime,
+        apply: Callable[[TaskRecord], TaskRecord] | None = None,
+    ) -> TaskRecord:
+        """Record one sign-off verdict atomically with the status move it carries (E8).
+
+        Only a record whose status is ``pending_review`` accepts a verdict: a missing
+        id, a decision row and a decided record are refused with :class:`NotPendingReview`
+        and nothing is written. ``apply`` builds the moved record from the stored one
+        inside the transaction, so the verdict and the move it carries land together.
+        """
+        require_str(reviewer, "reviewer")
+        require_one_of(verdict, REVIEW_VERDICTS, "verdict")
+        require_aware(decided_at, "decided_at")
+        for reason in reasons:
+            require_str(reason, "reasons")
+        row = ReviewVerdict(
+            task_id, reviewer, verdict, tuple(reasons), tuple(pruned_tests), decided_at
+        )
+        if verdict in ("reject", "request_changes") and (
+            len(reasons) != 1 or reasons[0].strip() == ""
+        ):
+            raise ReviewError(
+                f"cannot record a {verdict} for {task_id}: say why, in one non-blank reason"
+            )
+        with self._transaction() as conn:
+            if (
+                conn.execute("SELECT 1 FROM decisions WHERE task_id = ?", (task_id,)).fetchone()
+                is not None
+            ):
+                raise NotPendingReview(
+                    f"cannot record a verdict for {task_id}: it is a decision row, not an item"
+                )
+            current = self._load(conn, task_id)
+            if current is None:
+                raise NotPendingReview(f"cannot record a verdict for {task_id}: no such item")
+            if current.admission_status is not AdmissionStatus.PENDING_REVIEW:
+                raise NotPendingReview(
+                    f"cannot record a verdict for {task_id}: it is"
+                    f" {current.admission_status.value}, not pending_review"
+                )
+            moved = apply(current) if apply is not None else current
+            if moved != current:
+                if moved.admission_status is not current.admission_status:
+                    self._check_transition(
+                        task_id, current.admission_status, moved.admission_status
+                    )
+                moved = replace(moved, collected_at=current.collected_at, updated_at=self.clock())
+                self._store(conn, moved)
+            conn.execute(
+                "INSERT INTO review_verdicts"
+                " (task_id, reviewer, verdict, reasons_json, pruned_json, decided_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    reviewer,
+                    verdict,
+                    json.dumps(list(row.reasons)),
+                    json.dumps(list(row.pruned_tests)),
+                    row.decided_at.isoformat(),
+                ),
+            )
+            return moved
+
+    def review_verdicts(self, task_id: str) -> tuple[ReviewVerdict, ...]:
+        """The verdicts recorded for ``task_id``, oldest first (E8)."""
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT reviewer, verdict, reasons_json, pruned_json, decided_at"
+                " FROM review_verdicts WHERE task_id = ? ORDER BY id",
+                (task_id,),
+            ).fetchall()
+        return tuple(
+            ReviewVerdict(
+                task_id,
+                row[0],
+                row[1],
+                tuple(json.loads(row[2])),
+                tuple(json.loads(row[3])),
+                datetime.fromisoformat(row[4]),
+            )
+            for row in rows
+        )
+
+    def list_records(self, record_filter: RecordFilter | None = None) -> tuple[TaskRecord, ...]:
+        """Every record matching ``record_filter``, ordered by task id (E9).
+
+        Status and source are matched in SQL — the columns exist — while tenant and
+        visibility live inside ``record_json`` and are matched as the rows stream
+        out, in the same task-id order. Every filter is an exact match: ORs inside
+        ``statuses``/``visibilities``, ANDs across the fields, and an absent field
+        constrains nothing.
+        """
+        wanted = record_filter if record_filter is not None else RecordFilter()
+        clauses: list[str] = []
+        params: list[str] = []
+        if wanted.statuses:
+            marks = ", ".join("?" for _ in wanted.statuses)
+            clauses.append(f"admission_status IN ({marks})")
+            params.extend(status.value for status in wanted.statuses)
+        if wanted.source_id is not None:
+            clauses.append("source_id = ?")
+            params.append(wanted.source_id)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._translated():
+            rows = self._conn.execute(
+                f"SELECT record_json FROM records{where} ORDER BY task_id", params
+            ).fetchall()
+        records = [from_json_dict(TaskRecord, json.loads(row[0])) for row in rows]
+        if wanted.tenant is not None:
+            records = [record for record in records if record.tenant == wanted.tenant]
+        if wanted.visibilities:
+            keep = set(wanted.visibilities)
+            records = [record for record in records if record.visibility in keep]
+        return tuple(records)
+
+    def retire(
+        self, task_id: str, *, reason: str, retired_by: str, retired_at: datetime
+    ) -> TaskRecord:
+        """Move an admitted record to ``retired`` atomically with its audit row (E9).
+
+        Retire is not delete: no blob is touched, and the record stays listed under
+        its status. Only an admitted record retires — a missing id raises
+        :class:`UnknownTask`, any other state (a retired one again included)
+        raises :class:`RetireRefused`, and nothing is written; the same refusal
+        answers a reason that survives no strip.
+        """
+        require_str(retired_by, "retired_by")
+        require_aware(retired_at, "retired_at")
+        # The blank check comes before the type check: a reason that survives no
+        # strip is a refused retire, not a malformed call.
+        stripped = reason.strip() if isinstance(reason, str) else ""
+        if stripped == "":
+            raise RetireRefused(
+                f"cannot retire {task_id}: say why, in a reason that survives a strip"
+            )
+        require_str(reason, "reason")
+        with self._transaction() as conn:
+            current = self._load(conn, task_id)
+            if current is None:
+                raise UnknownTask(f"no record is stored for {task_id}")
+            if current.admission_status is not AdmissionStatus.ADMITTED:
+                raise RetireRefused(
+                    f"cannot retire {task_id}: it is {current.admission_status.value}, not admitted"
+                )
+            moved = replace(
+                current,
+                admission_status=AdmissionStatus.RETIRED,
+                retire_reason=stripped,
+                retired_at=retired_at,
+                updated_at=self.clock(),
+            )
+            self._store(conn, moved)
+            conn.execute(
+                "INSERT INTO retirements (task_id, retired_by, reason, retired_at)"
+                " VALUES (?, ?, ?, ?)",
+                (task_id, retired_by, stripped, retired_at.isoformat()),
+            )
+            return moved
+
+    def retirements(self, task_id: str) -> tuple[Retirement, ...]:
+        """The retirements recorded for ``task_id``, oldest first (E9)."""
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT retired_by, reason, retired_at FROM retirements"
+                " WHERE task_id = ? ORDER BY id",
+                (task_id,),
+            ).fetchall()
+        return tuple(
+            Retirement(task_id, row[0], row[1], datetime.fromisoformat(row[2])) for row in rows
+        )
+
+    def remove_source(
+        self, source_id: str, *, policy: RemovePolicy, removed_by: str, removed_at: datetime
+    ) -> SourceRemoval:
+        """Apply a source's removal policy to the catalog in one transaction (E10).
+
+        The removal row, the source records' ``source_status: removed``, the
+        cancellation of the source's pending items — a reject with the reason
+        ``source_removed`` and one verdict row naming who cancelled them — and the
+        watermark's deletion land together: a failure mid-way leaves none of them
+        behind. The config file is the caller's concern and is rewritten after this
+        commits (COLLECTOR 11). Nothing here reads or writes a blob.
+        A record is stored again whenever this pass changed it — through a retire or
+        a cancel — or when it does not yet carry ``source_status: removed``; a retry
+        after a failed config rewrite finds every record already marked and
+        unchanged, and writes nothing (E10-fix). The row keeps one entry per source
+        id and holds the latest removal that did anything: it is replaced with the
+        current policy, remover, instant and this pass's counts — and a removal that
+        moved nothing leaves it exactly as it is, whatever policy either named, so a
+        no-op pass never retells a retire as its own 0/0/0. A retry of the same
+        completed removal — same policy, nothing moved — leaves the stored row byte
+        for byte.
+        """
+        require_str(removed_by, "removed_by")
+        if removed_by.strip() == "":
+            fail("removed_by", "be a non-blank string", removed_by)
+        require_aware(removed_at, "removed_at")
+        with self._transaction() as conn:
+            retired: list[str] = []
+            cancelled: list[str] = []
+            marked = 0
+            rows = conn.execute(
+                "SELECT record_json FROM records WHERE source_id = ? ORDER BY task_id",
+                (source_id,),
+            ).fetchall()
+            for row in rows:
+                record = from_json_dict(TaskRecord, json.loads(row[0]))
+                moved = record
+                if record.admission_status is AdmissionStatus.PENDING_REVIEW:
+                    # An in-flight sign-off item cannot wait on a source that is gone:
+                    # the cancel is a reject with the removal reason and one audit row
+                    # naming who cancelled it (COLLECTOR 11).
+                    moved = replace(
+                        moved,
+                        admission_status=AdmissionStatus.REJECTED,
+                        rejection_code=SOURCE_REMOVED,
+                    )
+                    conn.execute(
+                        "INSERT INTO review_verdicts"
+                        " (task_id, reviewer, verdict, reasons_json, pruned_json, decided_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            record.task_id,
+                            removed_by,
+                            "reject",
+                            json.dumps([SOURCE_REMOVED]),
+                            json.dumps([]),
+                            removed_at.isoformat(),
+                        ),
+                    )
+                    cancelled.append(record.task_id)
+                elif (
+                    record.admission_status is AdmissionStatus.ADMITTED
+                    and policy is RemovePolicy.RETIRE
+                ):
+                    # E9's retire path, inside the same transaction: only an admitted
+                    # record retires, an already-retired one keeps its earlier reason
+                    # and gets no second audit row, and no blob is touched.
+                    moved = replace(
+                        moved,
+                        admission_status=AdmissionStatus.RETIRED,
+                        retire_reason=SOURCE_REMOVED,
+                        retired_at=removed_at,
+                    )
+                    conn.execute(
+                        "INSERT INTO retirements (task_id, retired_by, reason, retired_at)"
+                        " VALUES (?, ?, ?, ?)",
+                        (record.task_id, removed_by, SOURCE_REMOVED, removed_at.isoformat()),
+                    )
+                    retired.append(record.task_id)
+                # The whole moved record decides, not the status flag alone (E10-fix):
+                # a record this pass retired or cancelled is stored even though its
+                # ``source_status`` already said removed, while a record the policy
+                # leaves untouched and already marked is left — a retry's no-op.
+                if moved != record or moved.source_status != "removed":
+                    moved = replace(moved, source_status="removed", updated_at=self.clock())
+                    self._store(conn, moved)
+                    marked += 1
+            # The row holds the latest removal that did anything (E10-fix): ``source_id``
+            # is the primary key, so the update is in place and every reader keeps taking
+            # the one row. A removal that moved nothing — same policy or not — leaves the
+            # stored row byte for byte: a no-op pass must not retell a completed removal
+            # as its own 0/0/0.
+            stored = conn.execute(
+                "SELECT policy FROM source_removals WHERE source_id = ?", (source_id,)
+            ).fetchone()
+            if stored is None or retired or cancelled or marked:
+                conn.execute(
+                    "INSERT OR REPLACE INTO source_removals"
+                    " (source_id, policy, removed_by, removed_at, retired_json, cancelled_json,"
+                    " marked) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        source_id,
+                        policy.value,
+                        removed_by,
+                        removed_at.isoformat(),
+                        json.dumps(retired),
+                        json.dumps(cancelled),
+                        marked,
+                    ),
+                )
+            conn.execute("DELETE FROM watermarks WHERE source_id = ?", (source_id,))
+            return SourceRemoval(
+                source_id, policy, removed_by, removed_at, tuple(retired), tuple(cancelled), marked
+            )
+
+    def source_removals(self) -> tuple[SourceRemoval, ...]:
+        """Every recorded source removal, oldest first (E10).
+
+        One row per source id, holding the latest removal that did anything: its
+        counts are the ones that removal wrote. A retry of a completed removal — or
+        any removal that moves nothing — changes no row.
+        """
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT source_id, policy, removed_by, removed_at, retired_json, cancelled_json,"
+                " marked FROM source_removals ORDER BY removed_at, source_id"
+            ).fetchall()
+        return tuple(
+            SourceRemoval(
+                row[0],
+                RemovePolicy(row[1]),
+                row[2],
+                datetime.fromisoformat(row[3]),
+                tuple(json.loads(row[4])),
+                tuple(json.loads(row[5])),
+                int(row[6]),
+            )
+            for row in rows
+        )
+
     def get_watermark(self, source_id: str) -> Watermark | None:
         with self._translated():
             row = self._conn.execute(
@@ -507,6 +856,16 @@ class FileCatalog:
         with self._transaction() as conn:
             conn.execute("DELETE FROM lease WHERE id = 1 AND holder = ?", (holder,))
 
+    def lease_holder(self) -> str | None:
+        """The holder of the live lease, or None when it is free or expired."""
+        with self._translated():
+            row = self._conn.execute("SELECT holder, expires_at FROM lease WHERE id = 1").fetchone()
+        if row is None:
+            return None
+        if self._lease_expiry(row[1]) > self.clock():
+            return str(row[0])
+        return None
+
 
 __all__ = [
     "CatalogBusy",
@@ -519,5 +878,7 @@ __all__ = [
     "FileCatalog",
     "InvalidTransition",
     "LeaseStatus",
+    "RetireRefused",
     "Stamp",
+    "UnknownTask",
 ]

@@ -18,6 +18,22 @@ FILE_STATUSES = frozenset({"added", "modified", "removed", "renamed", "changed"}
 T = TypeVar("T", dict[Any, Any], list[Any])
 
 
+def bare_host(host: str) -> str:
+    """The configured host without any userinfo: credentials never go into a URL."""
+    return (host or "github.com").rpartition("@")[2]
+
+
+def api_root(host: str, api_base: str) -> str:
+    """The API root a github source or tracker talks to (COLLECTOR 3): a configured
+    ``api_base`` stands alone; otherwise ``https://api.github.com`` for github.com and
+    ``https://{host}/api/v3`` for an Enterprise host. The token is never part of it —
+    it rides the client's ``Authorization`` header."""
+    if api_base:
+        return api_base
+    bare = bare_host(host)
+    return "https://api.github.com" if bare == "github.com" else f"https://{bare}/api/v3"
+
+
 class GitHubDataError(ValueError):
     """The host answered, but not with data assay can read: a missing field, an unknown
     value, a body that is not the thing that was asked for."""
@@ -93,21 +109,30 @@ class GitHubSource(SourceProvider):
     name: ClassVar[str] = "github"
 
     def __init__(
-        self, repo: str, client: HttpClient, *, host: str = "", page_size: int = 100
+        self,
+        repo: str,
+        client: HttpClient,
+        *,
+        host: str = "",
+        page_size: int = 100,
+        api_base: str = "",
     ) -> None:
         self._repo = repo
         self._client = client
         self._host = host
         self._page_size = page_size
+        self._api_base = api_base
 
     def _bare_host(self) -> str:
         """The configured host without any userinfo: credentials never go into a URL."""
-        return (self._host or "github.com").rpartition("@")[2]
+        return bare_host(self._host)
 
     def _root(self) -> str:
-        if self._bare_host() == "github.com":
-            return "https://api.github.com"
-        return f"https://{self._bare_host()}/api/v3"
+        """The API root: a configured ``api_base`` stands alone; otherwise
+        ``https://api.github.com`` for github.com and ``https://{host}/api/v3`` for an
+        Enterprise host. The token is never part of it — the client carries it in the
+        ``Authorization`` header."""
+        return api_root(self._host, self._api_base)
 
     def list_merged_pulls(self, since: datetime | None) -> Iterator[PullRequest]:
         url = (

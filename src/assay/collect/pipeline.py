@@ -12,10 +12,17 @@ and again before every runner call, so a validation longer than the TTL cannot o
 it; past the bound the run stops with ``max_pulls`` before the pull is touched, and a
 renewal it cannot take stops it with ``lease_lost``, before a candidate or between the
 runner calls of one. A taken pull passes, in order, the
-metadata gate, the diff gate, the merge base, the split, the rebuilt trees (cloned
-lazily, once per run, into ``workdir/cache``) and the A/B/C validation — each stage
-writing a skipped or rejected decision — and a pull that passes them all is assembled
-into a task record. A git failure at the checkout or in the reproduction check rejects
+metadata gate, the diff gate, the merge base, the split — whose gold side's binary
+files (E5) are fetched from the cache clone at the pull's head commit and stored as
+blobs beside the diff, a pull that cannot be held that way deciding instead — the
+rebuilt trees (cloned lazily, once per run, into ``workdir/cache``; the fetched
+binaries are written into the with_fix tree so text patch plus blobs rebuild the head)
+— the snapshot those trees start from is a bare export of the base commit's tree unless
+the source's ``snapshot.history`` is ``shallow``, in which case it is a git repository
+whose history stops at the base commit (E6) — and the A/B/C validation — each stage
+writing a skipped or rejected decision — and a
+pull that passes them all is assembled into a task record. A git failure at the
+checkout, the head fetch of those binaries, or in the reproduction check rejects
 the pull as ``git_error``; a git timeout, and a git failure with an OSError underneath
 it — a full disk, a failing device — are transient: like a clone failure, the source's
 and not the pull's, aborting the run with nothing written, retried next run. The
@@ -28,9 +35,10 @@ candidate's directory is removed.
 from __future__ import annotations
 
 import shutil
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import ClassVar, Literal
 
@@ -38,8 +46,10 @@ import assay
 from assay import git
 from assay.catalog.records import Decision, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
+from assay.collect.binary_gold import Fetched, Refused, fetch_gold_binaries, materialize
 from assay.collect.diffsplit import Rejected, split_diff
 from assay.collect.gate import TicketLinker, diff_code, metadata_code, require_linker
+from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
 from assay.collect.paths import check_globs, is_test_path
 from assay.collect.record import assemble
 from assay.collect.validation import Rejected as ValidationRejected
@@ -48,6 +58,8 @@ from assay.collect.window import window_since
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.git import GitError
 from assay.sources.base import PatchFile, PullRequest, SourceProvider
+from assay.trackers.base import Candidate, IssueTracker, Resolved
+from assay.trackers.linking import LinkAmbiguous
 
 LEASE_TTL = timedelta(minutes=10)
 _GIT_TIMEOUT = 124  # the code _run gives a git command that ran past its timeout
@@ -168,17 +180,31 @@ def _take_pull(
     image_digest: str,
     workdir: Path,
     linked_tickets: TicketLinker | None,
+    tracker: IssueTracker | None = None,
+    clone_credential_env: str | None = None,
+    dockerfile_ref: str | None = None,
+    journal: RunJournal | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
 
     The candidate's directory under ``workdir`` is removed when it is done, on a
     rejection as on a crash; a runner crash other than a timeout or an install failure
-    propagates and leaves nothing written for the pull.
+    propagates and leaves nothing written for the pull. ``clone_credential_env`` names
+    the environment variable the run's cache clone answers from; the per-candidate clone
+    is from the local cache and carries no credential. ``tracker``, when given, is asked
+    for the pull's ticket keys at the metadata gate; the candidate it needs is built
+    once, on the first ask, and carries the commit messages the closing references scan.
+    ``dockerfile_ref`` is the recipe content digest a record stores beside the image
+    digest when the environment was built from a Dockerfile (None for a prebuilt one).
+    ``journal``, when given, records the candidate's start and its decisions.
     """
     source = effective.source
     task_id = f"{source.provider}:{source.repo}:{pull.number}"
     decisions: list[tuple[str, str]] = []
+    candidate: Candidate | None = None
+    if journal is not None:
+        journal.candidate_started(source.id, task_id, pull.number)
 
     def decide(outcome: str, code: str, stage: str) -> None:
         """Store the decision the pull just earned and remember it for the result."""
@@ -191,12 +217,51 @@ def _take_pull(
             collector_version=stamp.collector_version,
             config_hash=stamp.config_hash,
         )
+        if journal is not None:
+            journal.candidate_finished(source.id, task_id, outcome, code, stage)
         decisions.append((task_id, code))
 
-    code = metadata_code(pull, source, linked_tickets)
+    def gate_linker(gate_pull: PullRequest) -> Sequence[str]:
+        """The tracker's keys for this pull; builds the candidate on the first ask."""
+        nonlocal candidate
+        if candidate is None:
+            commits = provider.get_commits(gate_pull.number)
+            candidate = Candidate(
+                repo=source.repo,
+                pull_number=gate_pull.number,
+                title=gate_pull.title,
+                body=gate_pull.body,
+                commit_messages=tuple(commit.message for commit in commits),
+                first_commit_at=min((commit.author_at for commit in commits), default=None),
+            )
+        return tracker.link_keys(candidate) if tracker is not None else ()
+
+    gate_link = (
+        linked_tickets
+        if linked_tickets is not None
+        else (gate_linker if tracker is not None else None)
+    )
+    try:
+        code = metadata_code(pull, source, gate_link)
+    except LinkAmbiguous:
+        decide("skipped", "link_ambiguous", "gate")
+        return None, decisions
     if code is not None:
         decide("skipped", code, "gate")
         return None, decisions
+    # The gate found keys; the tracker now resolves the one key it serves: the ticket
+    # and the comments that precede the pull's first commit. A key that resolves to a
+    # pull request object — or, past the run's repo probe, to an issue that is gone
+    # (404) — resolves to None: no statement can be built from it, so the pull skips
+    # unless the config allows the pull's own text to stand in. A tracker read the
+    # host refuses — 401, 403 — propagates: the source's error, not a decision,
+    # retried next run.
+    resolved: Resolved | None = None
+    if tracker is not None and candidate is not None:
+        resolved = tracker.resolve(candidate)
+        if resolved is None and not source.issue_tracker.allow_pull_statement:
+            decide("skipped", "no_linked_ticket", "gate")
+            return None, decisions
     files = provider.get_diff(pull.number)
     code = diff_code(files, source)
     if code is not None:
@@ -212,12 +277,33 @@ def _take_pull(
         decide("rejected", split_rejection_code(files, split.code, source.test_paths), "split")
         return None, decisions
 
-    candidate = workdir / str(pull.number)
+    candidate_dir = workdir / str(pull.number)
     try:
         cache = workdir / "cache"
         if not cache.is_dir():  # one clone per run serves every candidate
-            git.clone(provider.clone_url(), cache)
-        repo = candidate / "repo"
+            git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
+        # The gold side's binaries (E5) are read from the cache clone at the pull's head
+        # — the merge commit the change produced, never a second fetch over the network
+        # — before any tree is built, so a refusal decides the pull before its
+        # reproduction runs, and the entries can be written into the rebuilt with_fix
+        # tree.
+        fetched: tuple[Fetched, ...] = ()
+        if split.gold_binaries:
+            head_sha = pull.merge_commit_sha
+            assert head_sha is not None  # a merged pull carries the commit its trees rebuild
+            try:
+                entries = fetch_gold_binaries(cache, head_sha, split.gold_binaries)
+            except GitError as error:
+                if _transient(error):  # the machine's failure: abort, retried next run
+                    raise
+                decide("rejected", "git_error", "split")
+                return None, decisions
+            if isinstance(entries, Refused):
+                outcome = "skipped" if entries.code == "gold_too_large" else "rejected"
+                decide(outcome, entries.code, "split")
+                return None, decisions
+            fetched = entries
+        repo = candidate_dir / "repo"
         git.clone(str(cache), repo)
         try:
             git.checkout(repo, base_commit)
@@ -226,19 +312,56 @@ def _take_pull(
                 raise
             decide("rejected", "git_error", "split")
             return None, decisions
-        base = candidate / "base"
-        git.export_tree(repo, base)
-        trees = Trees(base, candidate / "with_tests", candidate / "with_fix")
+        base = candidate_dir / "base"
+        if effective.source.snapshot.history == "shallow":
+            # A harness under test that needs git (E6): the snapshot is a repository
+            # whose history stops at the base commit. A failure is decided like the
+            # checkout's just above — the pull's git_error, unless it is transient,
+            # the machine's, and the run's.
+            try:
+                git.export_history(repo, base, base_commit)
+            except GitError as error:
+                if _transient(error):
+                    raise
+                decide("rejected", "git_error", "split")
+                return None, decisions
+        else:
+            git.export_tree(repo, base)
+        trees = Trees(base, candidate_dir / "with_tests", candidate_dir / "with_fix")
         for patch, tree in (
             (split.test_patch, trees.with_tests),
             (split.gold_patch, trees.with_fix),
         ):
-            applies, _ = git.apply_check(repo, patch)
-            if not applies:
-                decide("rejected", "patch_does_not_apply", "split")
-                return None, decisions
-            git.apply(repo, patch)
+            if patch:  # a gold side of binaries only carries no text to apply
+                applies, _ = git.apply_check(repo, patch)
+                if not applies:
+                    decide("rejected", "patch_does_not_apply", "split")
+                    return None, decisions
+                git.apply(repo, patch)
             shutil.copytree(repo, tree, ignore=shutil.ignore_patterns(".git"))
+        if effective.source.snapshot.history == "shallow":
+            # A harness under test that needs git needs it in every tree (E6): the
+            # base's shallow repository is exported once into a scratch directory and
+            # only its .git is copied into B and C — their working trees are the plain
+            # repo export above, so a file the patch deletes is deleted there too, and
+            # the patch lives on the working tree alone, in no history, no object. A
+            # failure is decided like the base export's just above.
+            with tempfile.TemporaryDirectory() as tmp:
+                scratch = Path(tmp) / "base"
+                try:
+                    git.export_history(repo, scratch, base_commit)
+                except GitError as error:
+                    if _transient(error):
+                        raise
+                    decide("rejected", "git_error", "split")
+                    return None, decisions
+                for tree in (trees.with_tests, trees.with_fix):
+                    shutil.copytree(scratch / ".git", tree / ".git")
+        if fetched:  # text patch plus binary blobs rebuild the head tree (E5): in the
+            # reproduction's work tree, whose match the check below compares, and in the
+            # with_fix tree the post-fix runs grade
+            materialize(repo, fetched)
+            materialize(trees.with_fix, fetched)
         merge_commit = pull.merge_commit_sha
         assert merge_commit is not None  # a merged pull carries the commit its trees rebuild
         try:
@@ -263,12 +386,15 @@ def _take_pull(
             flake_policy=effective.flake_policy,
         )
     finally:
-        shutil.rmtree(candidate, ignore_errors=True)
+        shutil.rmtree(candidate_dir, ignore_errors=True)
     if isinstance(validation, ValidationRejected):
         decide("rejected", validation.code, "validate")
         return None, decisions
-    commits = provider.get_commits(pull.number)
-    first_commit_at = min((commit.author_at for commit in commits), default=None)
+    if candidate is not None:  # a tracked pull fetched its commits for the gate already
+        first_commit_at = candidate.first_commit_at
+    else:
+        commits = provider.get_commits(pull.number)
+        first_commit_at = min((commit.author_at for commit in commits), default=None)
     assembled = assemble(
         catalog,
         effective=effective,
@@ -278,10 +404,22 @@ def _take_pull(
         split=split,
         validation=validation,
         image_digest=image_digest,
+        resolved=resolved,
+        dockerfile_ref=dockerfile_ref,
+        gold_binaries=fetched,
     )
     if isinstance(assembled, Decision):
+        if journal is not None:
+            journal.candidate_finished(
+                source.id, task_id, assembled.outcome, assembled.code, assembled.stage
+            )
         decisions.append((task_id, assembled.code))
         return None, decisions
+    if journal is not None:
+        # A flake-pruned record (E7) never auto-admits: it waits for review, and the
+        # funnel counts it there rather than among the admitted.
+        outcome = "review" if validation.flake_pruned else "admitted"
+        journal.candidate_finished(source.id, assembled.task_id, outcome, None, None)
     return assembled.task_id, decisions
 
 
@@ -295,10 +433,26 @@ def collect_source(
     workdir: Path,
     holder: str,
     linked_tickets: TicketLinker | None = None,
+    tracker: IssueTracker | None = None,
+    clone_credential_env: str | None = None,
+    dockerfile_ref: str | None = None,
+    journal: RunJournal | None = None,
+    since_override: datetime | None = None,
 ) -> CollectResult:
-    """Mine one source once; see the module docs for the order of the stages."""
+    """Mine one source once; see the module docs for the order of the stages.
+
+    ``clone_credential_env`` names the environment variable the source's cache clone
+    answers its credential from (the name only; the value reaches git through the
+    environment) — the host token's variable for a private source, ``None`` for a public
+    one. ``tracker`` is the source's issue tracker; a source with a tracker but neither
+    a tracker nor a ticket linker is a config error before the lease. ``dockerfile_ref``
+    is the recipe content digest a record stores beside the image digest when the
+    environment was built from a Dockerfile (None for a prebuilt image). ``journal``,
+    when given, records the listing pages, the candidates and the source's end.
+    ``since_override`` replaces the watermark's listing window — a resume lists from the
+    journal's last finished page cursor instead (E4)."""
     source = effective.source
-    require_linker(source, linked_tickets)
+    require_linker(source, linked_tickets, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
     ttl = LEASE_TTL + source.environment.test_timeout
     if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
@@ -307,13 +461,30 @@ def collect_source(
     runner = _RenewingRunner(runner, catalog, holder, ttl)
     known_ids = set(catalog.known_task_ids(source.id))
     stored = catalog.get_watermark(source.id)
-    since = window_since(stored, source)
+    since = since_override if since_override is not None else window_since(stored, source)
     records: list[str] = []
     decisions: list[tuple[str, str]] = []
     known: list[int] = []
     processed = 0
     stopped: Stopped = "done"
+    page_number = 0
+    listed = 0
+    cursor: tuple[datetime | None, int] | None = None
+
+    def finish_page() -> None:
+        """Journal the listing pulls accumulated since the last page line, if any."""
+        nonlocal listed, page_number
+        if journal is not None and listed:
+            journal.page(source.id, page_number, listed, cursor)
+        page_number += 1
+        listed = 0
+
     try:
+        if tracker is not None:
+            # One repo probe per run, before the first candidate links: a tracker repo
+            # that is gone or unreadable is the source's error — nothing written,
+            # retried next run — not a refusal to decide per candidate.
+            tracker.probe()
         # A cache clone left by an earlier run lacks the newest merges: drop it and let
         # the first candidate that needs trees clone a fresh one.
         shutil.rmtree(workdir / "cache", ignore_errors=True)
@@ -340,6 +511,10 @@ def collect_source(
                         image_digest=image_digest,
                         workdir=workdir,
                         linked_tickets=linked_tickets,
+                        tracker=tracker,
+                        clone_credential_env=clone_credential_env,
+                        dockerfile_ref=dockerfile_ref,
+                        journal=journal,
                     )
                 except _LeaseLost:
                     stopped = "lease_lost"
@@ -356,7 +531,13 @@ def collect_source(
                     config_hash=stamp.config_hash,
                 )
                 stored = mark
+            listed += 1
+            cursor = (pull.merged_at, pull.number)
+            if listed == JOURNAL_PAGE_SIZE:
+                finish_page()
+        finish_page()
     finally:
+        finish_page()  # a crash mid-chunk still leaves the pulls it got through journaled
         catalog.release_lease(holder)
         if workdir.is_dir():
             for entry in workdir.iterdir():

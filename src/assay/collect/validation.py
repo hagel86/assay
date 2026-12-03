@@ -8,7 +8,10 @@ spelling of the first C run. Every runner failure, unreadable log, pre-fix colle
 error, per-run collection error in C, pre-fix import skip that no C run repeats, or
 suspicious status transition rejects the candidate, naming the offending test ids;
 only a candidate whose C runs pass every former failure in every repeat without
-flaking is validated, so the three gates hold on every :class:`Validated`.
+flaking is validated, so the three gates hold on every :class:`Validated`. Under
+``flake_policy: test`` (E7) a test whose status varies across the repeats is instead
+pruned from the fail-to-pass and pass-to-pass lists — named on the result, and the
+gates hold on the tests that remain.
 """
 
 from __future__ import annotations
@@ -83,6 +86,8 @@ class Validated:
     g2_pre_fix_failure: bool
     g3_flakiness: bool
     f2p_from: Mapping[str, str] = field(default_factory=dict)
+    flake_pruned: bool = False
+    flake_pruned_tests: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -157,10 +162,13 @@ def validate(
     Every list, ``f2p_from`` key and detail is published under the spelling of the
     first C run. The remaining checks run in precedence order: flaky tests — including
     any id a run itself reported twice with two different outcomes — regressions,
-    abnormal transitions, and finally the absence of any fail-to-pass test.
+    abnormal transitions, and finally the absence of any fail-to-pass test. A flaky
+    test rejects under ``instance``; under ``test`` it is pruned from both lists and
+    named in ``flake_pruned_tests``, and the result is validated when at least one
+    fail-to-pass test remains.
     """
-    if flake_policy != "instance":
-        raise ValueError(f"unsupported flake policy: {flake_policy!r} (only 'instance')")
+    if flake_policy not in ("instance", "test"):
+        raise ValueError(f"unsupported flake policy: {flake_policy!r} (only 'instance' or 'test')")
     if flake_runs < 1:
         raise ValueError(f"flake_runs must be at least 1, got {flake_runs}")
 
@@ -281,13 +289,19 @@ def validate(
             abnormal.append(f"{name} {status_before.value}->{status_after.value}")
         # else skipped or erroring in both trees and their kin: in no list, no error
 
-    if flaky:
+    # flake_policy test (E7): the flaky bucket is not a rejection but the prune list —
+    # every varying test (and any id a run itself reported twice) is dropped from F2P
+    # and P2P alike, named on the result, and the gates hold on the tests that remain.
+    pruned = tuple(flaky) if flake_policy == "test" else ()
+    if flaky and flake_policy != "test":
         return Rejected("flaky", "compare", ", ".join(flaky))
     if regressions:
         return Rejected("regression", "compare", ", ".join(regressions))
     if abnormal:
         return Rejected("abnormal_transition", "compare", ", ".join(abnormal))
     if not fail_to_pass:
+        if pruned:  # pruning emptied the fail-to-pass list: rejected like a flake
+            return Rejected("flaky", "compare", ", ".join(pruned))
         return Rejected(
             "no_fail_to_pass", "compare", "no test failed before the fix and passed after it"
         )
@@ -304,4 +318,6 @@ def validate(
         g2_pre_fix_failure=True,
         g3_flakiness=True,
         f2p_from=f2p_from,
+        flake_pruned=bool(pruned),
+        flake_pruned_tests=pruned,
     )

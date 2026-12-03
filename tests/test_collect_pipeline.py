@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -15,9 +17,11 @@ import pytest
 from conftest import GitRepo
 
 import assay
-from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
+from assay import git
+from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, TrackerInfo, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.pipeline import LEASE_TTL, CollectResult, collect_source, split_rejection_code
+from assay.collect.record import build_statement
 from assay.config.errors import ConfigError
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.config.schema import (
@@ -26,12 +30,16 @@ from assay.config.schema import (
     RateLimitConfig,
     RetryConfig,
     ReviewConfig,
+    SnapshotConfig,
     SourceConfig,
 )
 from assay.git import GitError
 from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
+from assay.testing.fake_tracker import FakeTracker
+from assay.trackers.base import IssueTracker, Ticket, TicketComment
+from assay.transport.http import HttpStatusError, TransportError
 
 IMAGE = "sha256:" + "5c9d" * 16
 T0 = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
@@ -48,7 +56,9 @@ class Clock:
         return self.now
 
 
-def make_effective(max_pulls_per_run: int = 50, **source: object) -> EffectiveSourceConfig:
+def make_effective(
+    max_pulls_per_run: int = 50, flake_policy: str = "instance", **source: object
+) -> EffectiveSourceConfig:
     base = SourceConfig(
         id=SOURCE_ID,
         provider="github",
@@ -67,7 +77,7 @@ def make_effective(max_pulls_per_run: int = 50, **source: object) -> EffectiveSo
         source=replace(base, **source),  # type: ignore[arg-type]
         collector_version="0.1.0",
         flake_runs=3,
-        flake_policy="instance",
+        flake_policy=flake_policy,
         review=ReviewConfig(),
         max_pulls_per_run=max_pulls_per_run,
         retry=RetryConfig(),
@@ -110,8 +120,13 @@ class History:
         merged_at: datetime | None = None,
         base_ref: str = "main",
         executable: Sequence[str] = (),
+        binaries: dict[str, bytes | None] | None = None,
     ) -> Landed:
-        """Merge pull ``number``: by default one new test file and one new source file."""
+        """Merge pull ``number``: by default one new test file and one new source file.
+
+        ``binaries`` adds real binary files the way the host reports them (no patch
+        text); a None value deletes one.
+        """
         changes = files or {
             f"tests/test_n{number}.py": "def test_it(): ...\n",
             f"src/mod{number}.py": f"N = {number}\n",
@@ -123,6 +138,21 @@ class History:
             target.write_text(text)
             if name in executable:
                 os.chmod(target, 0o755)
+        binary_status: dict[str, str] = {}
+        for name, data in (binaries or {}).items():
+            target = self.repo.path / name
+            try:
+                self.repo.git("cat-file", "-e", f"{parent}:{name}")
+                existed = True
+            except subprocess.CalledProcessError:
+                existed = False
+            if data is None:
+                target.unlink()
+                binary_status[name] = "removed"
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                binary_status[name] = "modified" if existed else "added"
         self.repo.git("add", "-A")
         self.repo.git("commit", "-q", "-m", f"pull {number}")
         merge = self.repo.git("rev-parse", "HEAD").strip()
@@ -136,6 +166,17 @@ class History:
                 diff=hunks_of(self.repo, parent, merge, name),
             )
             for name in changes
+        ]
+        patch_files += [
+            PatchFile(
+                path=name,
+                status=cast(Any, binary_status[name]),
+                before_blob="0" * 40,
+                after_blob="1" * 40,
+                is_binary=True,
+                diff=None,
+            )
+            for name in (binaries or {})
         ]
         when = merged_at or T0 + number * HOUR
         pull = PullRequest(
@@ -161,6 +202,48 @@ class History:
 
     def calls(self, name: str) -> list[tuple[str, ...]]:
         return [call for call in self.source.calls if call[0] == name]
+
+
+def land_removal(history: History, number: int, paths: Sequence[str]) -> Landed:
+    """Merge a pull whose diff only deletes text files, the way ``land`` merges additions."""
+    parent = history.repo.git("rev-parse", "HEAD").strip()
+    for name in paths:
+        (history.repo.path / name).unlink()
+    history.repo.git("add", "-A")
+    history.repo.git("commit", "-q", "-m", f"pull {number}")
+    merge = history.repo.git("rev-parse", "HEAD").strip()
+    patch_files = [
+        PatchFile(
+            path=name,
+            status="removed",
+            before_blob="0" * 40,
+            after_blob="1" * 40,
+            is_binary=False,
+            diff=hunks_of(history.repo, parent, merge, name),
+        )
+        for name in paths
+    ]
+    when = T0 + number * HOUR
+    pull = PullRequest(
+        number=number,
+        title=f"Pull {number}",
+        body="",
+        head_ref=f"fix/{number}",
+        base_ref="main",
+        base_sha=parent,
+        head_sha=merge,
+        merge_commit_sha=merge,
+        created_at=when - HOUR,
+        updated_at=when,
+        merged_at=when,
+        is_merged=True,
+    )
+    commit = Commit(merge, (parent,), when - HOUR, when - HOUR, f"pull {number}")
+    merge_base = MergeBase(parent, (merge,), parent, "squash")
+    landed = Landed(pull, patch_files, merge_base)
+    history.source.add_pull(pull, files=patch_files, commits=[commit], merge_base=merge_base)
+    history.landed[number] = landed
+    return landed
 
 
 def report(outcomes: dict[str, str]) -> str:
@@ -198,6 +281,57 @@ class SnapshotRunner(FakeTestRunner):
         if self.before_call is not None:
             self.before_call(len(self.calls) + 1)
         return super().run(image_digest, tree, test_cmd, timeout)
+
+
+GIT_PROBES: dict[str, list[str]] = {
+    "inside": ["rev-parse", "--is-inside-work-tree"],
+    "head": ["rev-parse", "HEAD"],
+    "rev_list": ["rev-list", "--all"],
+    "objects": ["rev-list", "--all", "--objects"],
+    "log_all": ["log", "--all", "--format=%H"],
+    "remote": ["remote"],
+    "refs": ["for-each-ref", "--format=%(objectname)"],
+    "reflog": ["reflog"],
+    "stash": ["stash", "list"],
+    "status": ["status", "--porcelain", "--untracked-files=all"],
+}
+
+
+class GitInspectRunner(FakeTestRunner):
+    """A fake runner that lists every tree it is handed and inspects each with git.
+
+    Whether a tree holds a git repository — and what that repository's history and
+    configuration are — is what the snapshot option decides (E6), for the base and
+    for the two smoke trees alike. Every probe runs read-only while the tree exists;
+    results are kept for the assertions after the run has removed the candidate's
+    directory. ``probes`` is the first tree's probes (the base, for the tests that
+    only inspect that one); ``tree_probes`` keeps every tree's.
+    """
+
+    def __init__(self, script: Sequence[tuple[int, str] | Exception]) -> None:
+        super().__init__(script)
+        self.tree_files: list[list[str]] = []
+        self.tree_probes: list[dict[str, subprocess.CompletedProcess[bytes]]] = []
+        self.probes: dict[str, subprocess.CompletedProcess[bytes]] = {}
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]:
+        self.tree_files.append(sorted(str(p.relative_to(tree)) for p in tree.rglob("*")))
+        probes = {
+            name: subprocess.run(["git", "-C", str(tree), *args], check=False, capture_output=True)
+            for name, args in GIT_PROBES.items()
+        }
+        self.tree_probes.append(probes)
+        if not self.probes:
+            self.probes = probes
+        return super().run(image_digest, tree, test_cmd, timeout)
+
+    def out(self, name: str) -> str:
+        return self.probes[name].stdout.decode("utf-8", "replace").strip()
+
+    def rc(self, name: str) -> int:
+        return self.probes[name].returncode
 
 
 class CountingCatalog(FileCatalog):
@@ -256,6 +390,8 @@ def run_once(
     *,
     effective: EffectiveSourceConfig | None = None,
     holder: str = "run-1",
+    clone_credential_env: str | None = None,
+    tracker: IssueTracker | None = None,
 ) -> CollectResult:
     workdir = tmp_path / "work"
     workdir.mkdir(exist_ok=True)
@@ -267,6 +403,8 @@ def run_once(
         image_digest=IMAGE,
         workdir=workdir,
         holder=holder,
+        tracker=tracker,
+        clone_credential_env=clone_credential_env,
     )
 
 
@@ -323,6 +461,64 @@ def test_three_pulls_give_one_record_and_two_decisions_and_the_watermark_moves_t
     assert result.watermark == Watermark(newest.merged_at, 3)
 
 
+# --- flake_policy: test (E7): a pruned candidate is a record routed to review -----------------
+
+
+def flaky_module_script(number: int) -> list[tuple[int, str]]:
+    """A pull of three tests: one gated F2P, one stable P2P, one that flakes in B."""
+    module = f"tests/test_n{number}.py"
+    gated, stays, flaky = (
+        f"{module}::test_gated",
+        f"{module}::test_stays",
+        f"{module}::test_flaky",
+    )
+    before = {gated: "failed", stays: "passed"}
+    after = {gated: "passed", stays: "passed", flaky: "passed"}
+    return [
+        (0, ""),
+        *[(1, report({**before, flaky: status})) for status in ("failed", "passed", "failed")],
+        *[(0, report(after))] * 3,
+    ]
+
+
+def all_varying_script(number: int) -> list[tuple[int, str]]:
+    """A pull whose only test flakes in B: nothing is left to gate after pruning."""
+    test = f"tests/test_n{number}.py::test_it"
+    return [
+        (0, ""),
+        *[(1, report({test: status})) for status in ("failed", "passed", "failed")],
+        *[(0, report({test: "passed"}))] * 3,
+    ]
+
+
+def test_a_pruned_candidate_stays_a_record_routed_to_review_and_a_full_flake_rejects(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(
+        1,
+        files={
+            "tests/test_n1.py": (
+                "def test_gated(): ...\n\ndef test_stays(): ...\n\ndef test_flaky(): ...\n"
+            ),
+            "src/mod1.py": "N = 1\n",
+        },
+    )
+    history.land(2)
+    script = [*flaky_module_script(1), *all_varying_script(2)]
+
+    effective = make_effective(flake_policy="test")
+    result = run_once(history, catalog, FakeTestRunner(script), tmp_path, effective=effective)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    assert result.decisions == (("github:acme/payments-core:2", "flaky"),)
+    record = record_of(catalog, 1)
+    assert record.flake_pruned is True
+    assert record.flake_pruned_tests == ("tests/test_n1.py::test_flaky",)
+    assert record.admission_status is AdmissionStatus.PENDING_REVIEW
+    rejection = decision_of(catalog, 2)
+    assert (rejection.outcome, rejection.code, rejection.stage) == ("rejected", "flaky", "validate")
+
+
 def test_decisions_and_the_watermark_carry_the_build_and_config_stamp(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
@@ -372,6 +568,195 @@ def test_the_record_holds_the_validated_tests_and_the_image(
     assert record.source.base_commit == landed.merge_base.base_commit
     assert record.source.merge_commit == landed.pull.merge_commit_sha
     assert record.source.first_commit_at == landed.pull.created_at
+
+
+def test_the_default_snapshot_holds_no_git_anywhere(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    runner = GitInspectRunner(good(1))
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    # The base tree is no repository at all: every git probe refuses, and no path of
+    # any tree the validation sees sits under .git.
+    for name in GIT_PROBES:
+        assert runner.rc(name) != 0
+    assert len(runner.tree_files) == 7  # A once, B and C flake_runs times each
+    assert runner.tree_files[0] == ["README.md"]
+    for files in runner.tree_files:
+        assert not any(name.startswith(".git") for name in files)
+
+
+def test_a_shallow_snapshot_holds_a_git_repository_whose_history_ends_at_the_base(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # Pull 2 lands after pull 1, so the repository the snapshot is exported from holds
+    # commits after pull 1's base — the future the export must not carry (E6).
+    landed = history.land(1)
+    history.land(2, {"src/only.py": "X = 2\n"})  # skipped at the gate; its merge is future
+    runner = GitInspectRunner(good(1))
+    effective = make_effective(snapshot=SnapshotConfig(history="shallow"))
+
+    result = run_once(history, catalog, runner, tmp_path, effective=effective)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    base = landed.merge_base.base_commit
+    assert runner.rc("inside") == 0
+    assert runner.out("head") == base
+    assert runner.out("rev_list") == base
+    assert runner.out("log_all") == base
+    assert runner.out("remote") == ""
+    assert runner.out("refs") == ""
+    assert runner.out("reflog") == ""
+    assert runner.out("stash") == ""
+    assert (runner.rc("status"), runner.out("status")) == (0, "")
+    assert ".git/HEAD" in runner.tree_files[0]
+    plain = {name for name in runner.tree_files[0] if not name.startswith(".git")}
+    assert plain == {"README.md"}
+    base_objects = set(runner.out("objects").split("\n"))
+
+    def probed(tree: dict[str, subprocess.CompletedProcess[bytes]], name: str) -> str:
+        return tree[name].stdout.decode("utf-8", "replace").strip()
+
+    for files, probes, patched in (
+        # B, first of its three visits: the tests patch alone. C: the tests patch is
+        # already applied to the clone, so C is the pull's head tree, as ever.
+        (runner.tree_files[1], runner.tree_probes[1], {"tests/test_n1.py"}),
+        (runner.tree_files[4], runner.tree_probes[4], {"tests/test_n1.py", "src/mod1.py"}),
+    ):
+        # B and C are snapshots too: the same shallow .git as A — history ending at
+        # the base, nothing beyond it — with the patch living on the working tree.
+        assert ".git/HEAD" in files
+        assert probed(probes, "head") == base
+        assert probed(probes, "rev_list") == base
+        assert probed(probes, "remote") == ""
+        assert set(probed(probes, "objects").split("\n")) == base_objects
+        assert set(probed(probes, "status").split("\n")) == {f"?? {name}" for name in patched}
+        assert {name for name in files if not name.startswith(".git")} == {
+            "README.md",
+            *(name.rsplit("/", 1)[0] for name in patched),  # the dirs the patch creates
+            *patched,
+        }
+
+
+def scratches_of(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every scratch directory the run makes, the pipeline's and git's alike.
+
+    What is recorded is kept alive for the length of the test, so nothing the run
+    created is ever cleaned by garbage collection: only the run's own cleanup can
+    remove a recorded directory.
+    """
+    scratches: list[str] = []
+    held: list[object] = []
+    make_scratch: Callable[..., tempfile.TemporaryDirectory[str]] = tempfile.TemporaryDirectory
+    make_dir: Callable[..., str] = tempfile.mkdtemp
+
+    def recording(*args: object, **kwargs: object) -> tempfile.TemporaryDirectory[str]:
+        scratch = make_scratch(*args, **kwargs)
+        scratches.append(scratch.name)
+        held.append(scratch)
+        return scratch
+
+    def recording_dir(*args: object, **kwargs: object) -> str:
+        scratches.append(make_dir(*args, **kwargs))
+        return scratches[-1]
+
+    monkeypatch.setattr("tempfile.TemporaryDirectory", recording)
+    monkeypatch.setattr("tempfile.mkdtemp", recording_dir)
+    return scratches
+
+
+def land_gone_files(history: History) -> None:
+    """The base gains two tracked text files, and pull 1 deletes them: ``src/gone.py``
+    with its gold patch, ``tests/test_gone.py`` with its test patch."""
+    history.repo.commit(
+        {"src/gone.py": "GONE = True\n", "tests/test_gone.py": "def test_gone(): ...\n"}
+    )
+    land_removal(history, 1, ("src/gone.py", "tests/test_gone.py"))
+
+
+def status_of(
+    tree_probes: list[dict[str, subprocess.CompletedProcess[bytes]]], index: int
+) -> set[str]:
+    lines = tree_probes[index]["status"].stdout.decode("utf-8", "replace").splitlines()
+    return {line for line in lines if line}
+
+
+def test_a_shallow_smoke_tree_carries_the_patch_deletions(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A patch may delete files the base tracks, and the overlay the smoke trees were
+    # built with only adds and overwrites: a deleted file stayed behind in B and C. The
+    # trees must hold the patch's deletions — gone from the working tree, shown by git
+    # as tracked removals against the shallow base — and the scratch their .git was
+    # borrowed from must be gone once the run is done.
+    land_gone_files(history)
+    scratches = scratches_of(monkeypatch)
+    runner = GitInspectRunner(good(1))
+
+    result = run_once(
+        history,
+        catalog,
+        runner,
+        tmp_path,
+        effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+    )
+
+    assert result.records == ("github:acme/payments-core:1",)
+    # A holds the base with both files still tracked; B and C hold the deletions.
+    assert "src/gone.py" in runner.tree_files[0]
+    assert "tests/test_gone.py" in runner.tree_files[0]
+    assert "tests/test_gone.py" not in runner.tree_files[1]  # B: the test patch deleted it
+    assert "src/gone.py" not in runner.tree_files[4]  # C: the gold patch deleted it
+    assert "tests/test_gone.py" not in runner.tree_files[4]
+    # git sees the deletions as tracked removals against the shallow base, not a
+    # clean tree and not untracked leftovers.
+    assert status_of(runner.tree_probes, 1) == {" D tests/test_gone.py"}
+    assert status_of(runner.tree_probes, 4) == {" D src/gone.py", " D tests/test_gone.py"}
+    assert scratches  # the smoke trees' scratch export ran
+    assert all(not Path(name).exists() for name in scratches)
+
+
+def test_a_failed_smoke_tree_copy_leaves_no_scratch_behind(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The scratch the smoke trees borrow their .git from is removed on every exit: a
+    # failure while copying it into a tree surfaces as the error it is, and the
+    # scratch is still gone.
+    land_gone_files(history)
+    scratches = scratches_of(monkeypatch)
+    real_copytree: Callable[..., object] = shutil.copytree
+
+    def fails_on_a_git_copy(*args: object, **kwargs: object) -> object:
+        if str(args[1]).endswith("/.git"):
+            raise OSError("the copy of .git failed")
+        return real_copytree(*args, **kwargs)
+
+    monkeypatch.setattr("shutil.copytree", fails_on_a_git_copy)
+
+    raised: OSError | None = None
+    try:
+        run_once(
+            history,
+            catalog,
+            FakeTestRunner(good(1)),
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+    except OSError as error:
+        raised = error
+
+    assert isinstance(raised, OSError)
+    assert scratches
+    assert all(not Path(name).exists() for name in scratches)
 
 
 def test_a_run_leaves_only_its_cache_in_the_work_directory(
@@ -1077,6 +1462,184 @@ def test_a_pull_whose_split_would_reject_is_still_decided_at_the_merge_base_stag
     assert result.decisions == (("github:acme/payments-core:1", "merge_kind_unknown"),)
 
 
+# --- the gold side's binary blobs (E5) ---------------------------------------------------
+
+LOGO = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+ICON = b"\x00\x01\x02\x03icon"
+
+
+def test_a_binary_gold_file_is_fetched_and_the_pull_becomes_a_record(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, binaries={"assets/logo.png": LOGO})
+    runner = FakeTestRunner(good(1))
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    record = record_of(catalog, 1)
+    assert len(record.gold_binaries) == 1
+    entry = record.gold_binaries[0]
+    assert (entry.path, entry.mode, entry.status) == ("assets/logo.png", "100644", "added")
+    assert entry.size == len(LOGO)
+    assert entry.sha256 is not None
+    assert catalog.get_blob(entry.sha256) == LOGO  # read back, digest verified
+    assert len(runner.calls) == 7  # the rebuilt tree matched, so validation ran
+    assert history.calls("get_file") == []  # the fetch came from the cache clone, not the API
+
+
+def test_a_modified_binary_gold_file_is_fetched_at_the_head_commit(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, binaries={"assets/logo.png": ICON})
+    history.land(2, binaries={"assets/logo.png": LOGO})
+    runner = FakeTestRunner([*good(1), *good(2)])
+
+    run_once(history, catalog, runner, tmp_path)
+
+    added = record_of(catalog, 1).gold_binaries[0]
+    modified = record_of(catalog, 2).gold_binaries[0]
+    assert added.status == "added"
+    assert added.sha256 is not None
+    assert catalog.get_blob(added.sha256) == ICON
+    assert modified.status == "modified"
+    assert modified.sha256 is not None
+    assert catalog.get_blob(modified.sha256) == LOGO  # the head's bytes, not the base's
+
+
+def test_a_deleted_binary_gold_file_is_an_entry_without_a_blob(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, binaries={"assets/icon.bin": ICON})
+    history.land(2, binaries={"assets/icon.bin": None})
+    runner = FakeTestRunner([*good(1), *good(2)])
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    assert result.records == ("github:acme/payments-core:1", "github:acme/payments-core:2")
+    entry = record_of(catalog, 2).gold_binaries[0]
+    assert (entry.path, entry.status) == ("assets/icon.bin", "deleted")
+    assert entry.sha256 is None
+    assert entry.size == 0
+
+
+def test_a_renamed_binary_gold_file_is_rejected_as_no_patch_text(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    landed = history.land(1, {"src/anchor.py": "A = 1\n"})
+    history.source.add_pull(
+        landed.pull,
+        files=[
+            text("tests/test_a.py"),
+            PatchFile("src/logo.png", "renamed", "0" * 40, "1" * 40, True, None, "src/old.png"),
+        ],
+        merge_base=landed.merge_base,
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "no_patch_text",
+        "split",
+    )
+    assert result.records == ()
+
+
+def test_a_gold_binary_over_the_blob_cap_skips_as_gold_too_large(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    from assay.collect.binary_gold import DEFAULT_BLOB_CAP
+
+    landed = history.land(
+        1,
+        {"tests/test_n1.py": "def test_it(): ...\n"},
+        binaries={"assets/huge.png": b"\0" * (DEFAULT_BLOB_CAP + 1)},
+    )
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "gold_too_large",
+        "split",
+    )
+    assert result.records == ()
+    assert result.watermark == Watermark(landed.pull.merged_at, 1)  # the pull stays settled
+
+
+def test_a_gold_binary_at_the_blob_cap_becomes_a_record(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    from assay.collect.binary_gold import DEFAULT_BLOB_CAP
+
+    history.land(
+        1,
+        {"tests/test_n1.py": "def test_it(): ...\n"},
+        binaries={"assets/huge.png": b"\0" * DEFAULT_BLOB_CAP},
+    )
+    runner = FakeTestRunner(good(1))
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    entry = record_of(catalog, 1).gold_binaries[0]
+    assert entry.size == DEFAULT_BLOB_CAP  # == the cap is allowed; one more is not
+
+
+def test_a_gold_binary_on_a_path_that_leaves_the_tree_is_rejected(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    seeded(history, [text("tests/test_a.py"), binary("../escape.png")])
+
+    result = run_once(history, catalog, FakeTestRunner([]), tmp_path)
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "unsafe_binary_path",
+        "split",
+    )
+    assert result.records == ()
+
+
+def test_the_fetched_binary_is_in_the_tree_the_post_fix_runs_grade(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The gold is reconstructible in the with_fix tree the C runs grade: the fetched
+    # blobs are written there beside the text patches, not only into the checked work
+    # tree the reproduction check compares.
+    history.land(1, binaries={"assets/logo.png": LOGO})
+    runner = SnapshotRunner(good(1))
+
+    run_once(history, catalog, runner, tmp_path)
+
+    assert "assets/logo.png" in runner.trees[4]  # the first post-fix (C) run's tree
+    assert "assets/logo.png" not in runner.trees[1]  # the pre-fix (B) tree, as text left it
+
+
+def test_a_transient_failure_at_the_head_fetch_aborts_the_run(
+    history: History, catalog: FileCatalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A timeout at the fetch is the machine's, not the pull's: the run aborts with
+    # nothing written and is retried, never decided git_error.
+    history.land(1, binaries={"assets/logo.png": LOGO})
+
+    def timed_out(repo: Path, commit: str, path: str) -> object:
+        raise GitError("git ls-tree timed out after 600s", 124, "")
+
+    monkeypatch.setattr(git, "entry_at", timed_out)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark("payments-core") is None
+
+
 # --- the split stage: reproduction and patch text ----------------------------------------------
 
 
@@ -1189,6 +1752,180 @@ def test_a_merge_commit_git_cannot_compare_rejects_the_pull_as_git_error(
     )
     assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
     assert runner.calls == []
+
+
+def test_a_shallow_export_git_cannot_do_rejects_the_pull_as_git_error(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The shallow snapshot's git fails on the pull, not the machine: decided like the
+    # checkout's failure beside it, never crashing the run.
+    history.land(1)
+
+    def refuses(*args: object, **kwargs: object) -> object:
+        raise GitError("git fetch failed", 128, "fatal: bad object")
+
+    monkeypatch.setattr("assay.git.export_history", refuses)
+    runner = FakeTestRunner([])
+
+    try:
+        result = run_once(
+            history,
+            catalog,
+            runner,
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+    except GitError:
+        raise AssertionError(
+            "an export_history GitError aborted the run instead of deciding the pull"
+        ) from None
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+    assert catalog.get_record("github:acme/payments-core:1") is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.known == (1,)  # the decision stands; the pull is not decided twice
+    assert again.decisions == ()
+
+
+def test_a_shallow_export_timeout_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A timeout is git's transient failure (returncode 124), not the pull's: the run
+    # aborts like a clone failure, writes nothing for the pull, and the pull is retried.
+    history.land(1)
+
+    def timed_out(*args: object, **kwargs: object) -> object:
+        raise GitError("git fetch timed out after 600s", 124, "")
+
+    monkeypatch.setattr("assay.git.export_history", timed_out)
+
+    with pytest.raises(GitError):
+        run_once(
+            history,
+            catalog,
+            FakeTestRunner([]),
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def refuse_the_smoke_export(monkeypatch: pytest.MonkeyPatch, error: GitError) -> list[Path]:
+    """Refuse only the smoke trees' export — the base snapshot's still happens, so the
+    second ``export_history`` call is the one the refusal lands on."""
+    calls: list[Path] = []
+    real_export: Callable[..., None] = git.export_history
+
+    def refuses(*args: object, **kwargs: object) -> None:
+        calls.append(cast("Path", args[1]))
+        if len(calls) > 1:
+            raise error
+        real_export(*args, **kwargs)
+
+    monkeypatch.setattr("assay.git.export_history", refuses)
+    return calls
+
+
+def test_a_smoke_export_git_cannot_do_rejects_the_pull_as_git_error(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The smoke trees' export can fail on the pull too, after the base snapshot's has
+    # succeeded: decided like that export's failure beside it, never crashing the run.
+    history.land(1)
+    calls = refuse_the_smoke_export(
+        monkeypatch, GitError("git fetch failed", 128, "fatal: bad object")
+    )
+    runner = FakeTestRunner([])
+
+    try:
+        result = run_once(
+            history,
+            catalog,
+            runner,
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+    except GitError:
+        raise AssertionError(
+            "a smoke export_history GitError aborted the run instead of deciding the pull"
+        ) from None
+
+    assert len(calls) == 2  # the base snapshot's export and the smoke trees'
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+    assert catalog.get_record("github:acme/payments-core:1") is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.known == (1,)  # the decision stands; the pull is not decided twice
+    assert again.decisions == ()
+
+
+def test_a_smoke_export_timeout_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A smoke export timeout is git's transient failure (returncode 124), not the
+    # pull's: the run aborts like the base export's, nothing written, retried next run.
+    history.land(1)
+    calls = refuse_the_smoke_export(
+        monkeypatch, GitError("git fetch timed out after 600s", 124, "")
+    )
+
+    with pytest.raises(GitError):
+        run_once(
+            history,
+            catalog,
+            FakeTestRunner([]),
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+
+    assert len(calls) == 2  # the base snapshot's export and the smoke trees'
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
 
 
 def test_a_checkout_timeout_aborts_the_run_and_the_pull_is_retried(
@@ -1481,7 +2218,10 @@ def seeded(history: History, files: list[PatchFile]) -> None:
             ],
             "no_patch_text",
         ),
-        ([text("tests/test_a.py"), text("src/a.py"), binary("src/logo.png")], "binary_gold_patch"),
+        # E5: a gold binary no longer rejects at the split — it goes to the head fetch.
+        # The seeded repository has no src/logo.png at the merge commit, so the fetch of
+        # this added binary is the pull's own broken reproduction: git_error.
+        ([text("tests/test_a.py"), text("src/a.py"), binary("src/logo.png")], "git_error"),
         (
             [text("tests/test_a.py"), text("src/a.py"), binary("tests/data.bin")],
             "binary_test_patch",
@@ -1660,3 +2400,465 @@ def test_a_gold_patch_that_does_not_apply_is_rejected_as_patch_does_not_apply(
         "split",
     )
     assert runner.calls == []
+
+
+# the credential helper for a private source's cache clone
+
+
+CLONE_TOKEN = "tok-E3pipe4Rt8mZq1"  # made up: no real credential has this shape
+CLONE_VAR = "ASSAY_E3_PIPE_TOKEN"
+
+
+def record_clones(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    """Every ``git.clone`` call of the run, as ``(url, keyword arguments)``, recorded and
+    then no-op'd: the wiring is the behaviour here, not the clone."""
+    clones: list[tuple[str, dict[str, Any]]] = []
+
+    def spy(url: str, dest: Path, **kwargs: Any) -> None:
+        clones.append((url, dict(kwargs)))
+
+    monkeypatch.setattr(git, "clone", spy)
+    return clones
+
+
+def record_processes(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Every process argv of the run, recorded while the real process starts."""
+    argvs: list[list[str]] = []
+    real = subprocess.Popen
+
+    class Spy(real):  # type: ignore[misc, valid-type]
+        def __init__(self, argv: list[str], *args: Any, **kwargs: Any) -> None:
+            argvs.append(list(argv))
+            super().__init__(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", Spy)
+    return argvs
+
+
+def test_a_source_with_a_token_env_clones_the_cache_through_the_helper(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(CLONE_VAR, CLONE_TOKEN)
+    monkeypatch.setattr(
+        history.source, "clone_url", lambda: "https://github.com/acme/payments-core.git"
+    )
+    history.land(1)
+    clones = record_clones(monkeypatch)
+    argvs = record_processes(monkeypatch)
+
+    result = run_once(
+        history, catalog, FakeTestRunner(good(1)), tmp_path, clone_credential_env=CLONE_VAR
+    )
+
+    # the recorded clone never runs, so the candidate is rejected at its checkout: it did
+    # reach the clone stage
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert len(clones) == 2
+    cache_url, cache_kwargs = clones[0]
+    assert cache_url == "https://github.com/acme/payments-core.git"
+    assert cache_kwargs == {"credential_env": CLONE_VAR}
+    candidate_url, candidate_kwargs = clones[1]
+    assert candidate_url.endswith("/cache")  # the candidate clone is from the local cache
+    assert candidate_kwargs == {}  # and needs no credential
+    joined = " ".join(word for argv in argvs for word in argv)
+    assert CLONE_TOKEN not in joined
+    assert CLONE_TOKEN not in str(argvs)
+
+
+def test_a_source_without_a_token_configures_no_helper(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        history.source, "clone_url", lambda: "https://github.com/acme/payments-core.git"
+    )
+    history.land(1)
+    clones = record_clones(monkeypatch)
+
+    result = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    cache_url, cache_kwargs = clones[0]
+    assert cache_url == "https://github.com/acme/payments-core.git"
+    assert cache_kwargs == {"credential_env": None}
+
+
+# --- a tracked source: the ticket, the hints and the pull-statement fallback -----
+
+
+def tracked(ticket_cfg: IssueTrackerConfig | None = None) -> EffectiveSourceConfig:
+    return make_effective(issue_tracker=ticket_cfg or IssueTrackerConfig(type="github_issues"))
+
+
+def a_ticket(key: str = "12") -> Ticket:
+    return Ticket(key, "Ticket title", "Ticket body", "open", T0)
+
+
+def link_one(history: History, ticket: Ticket) -> FakeTracker:
+    """A tracker that links pull 1 to ``ticket`` and seeds no comments."""
+    return FakeTracker(
+        keys_by_number={1: (ticket.key,)},
+        tickets={ticket.key: ticket},
+        link_sources=("closing_reference",),
+    )
+
+
+def test_a_tracked_pull_records_its_ticket_as_the_statement(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(),
+        tracker=link_one(history, a_ticket()),
+    )
+
+    assert result.records == ("github:acme/payments-core:1",)
+    record = record_of(catalog, 1)
+    assert record.tracker == TrackerInfo(
+        kind="github_issues",
+        host="github.com",
+        ticket_id="12",
+        ticket_created_at=T0,
+        statement_source="ticket",
+        link_sources=("closing_reference",),
+    )
+    assert catalog.get_blob(record.problem_statement_ref) == build_statement(
+        "Ticket title", "Ticket body", catalog.canary_id
+    ).encode("utf-8")
+    assert record.hints_ref is None  # no comments were seeded
+
+
+def test_the_tracked_pull_fetches_its_commits_once_not_once_per_stage(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(),
+        tracker=link_one(history, a_ticket()),
+    )
+
+    assert [call[1] for call in history.calls("get_commits")] == ["1"]
+
+
+def test_hints_from_before_the_first_commit_are_stored_as_a_blob(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    early = TicketComment("1", "worker", T0 - timedelta(hours=2), T0 - timedelta(hours=2), "early")
+    late = TicketComment("2", "worker", T0 + timedelta(hours=2), T0 + timedelta(hours=2), "late")
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        comments={"12": (early, late)},
+        link_sources=("closing_reference",),
+    )
+
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake)
+
+    record = record_of(catalog, 1)
+    assert record.hints_ref is not None
+    assert catalog.get_blob(record.hints_ref) == b"early"
+
+
+def test_include_hints_false_stores_no_hints_blob(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    early = TicketComment("1", "worker", T0 - timedelta(hours=2), T0 - timedelta(hours=2), "early")
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        comments={"12": (early,)},
+        link_sources=("closing_reference",),
+    )
+
+    run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(IssueTrackerConfig(type="github_issues", include_hints=False)),
+        tracker=fake,
+    )
+
+    assert record_of(catalog, 1).hints_ref is None
+
+
+def test_leak_flags_describe_the_ticket_text_the_statement_was_built_from(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    ticket = Ticket("12", "Ticket title", "<!-- the fix is gold.py -->\nTicket body", "open", T0)
+
+    run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(),
+        tracker=link_one(history, ticket),
+    )
+
+    record = record_of(catalog, 1)
+    assert record.gates.leak_flags == ("html_comment",)
+    assert b"gold.py" not in catalog.get_blob(record.problem_statement_ref)
+
+
+def test_an_ambiguous_link_is_a_gate_skip_that_never_fetches_the_diff(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner([]),
+        tmp_path,
+        effective=tracked(),
+        tracker=FakeTracker(ambiguous=(1,)),
+    )
+
+    assert (decision_of(catalog, 1).outcome, decision_of(catalog, 1).code) == (
+        "skipped",
+        "link_ambiguous",
+    )
+    assert decision_of(catalog, 1).stage == "gate"
+    assert result.decisions == (("github:acme/payments-core:1", "link_ambiguous"),)
+    assert history.calls("get_diff") == []
+
+
+def test_a_key_that_resolves_to_no_ticket_skips_as_no_linked_ticket(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The key linked at the gate, but the tracker's resolve answers None — the issue
+    # endpoint answered with a pull-request object: with the pull's own text
+    # disallowed, there is no statement to build and the pull is skipped. A read the
+    # host refuses (404 among it) is not this path: that aborts with no decision.
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(never_fails(1)),
+        tmp_path,
+        effective=tracked(),
+        tracker=FakeTracker(keys_by_number={1: ("99",)}),
+    )
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "no_linked_ticket",
+        "gate",
+    )
+    assert result.records == ()
+    assert history.calls("get_diff") == []
+
+
+def test_allow_pull_statement_lets_a_pull_without_any_ticket_through(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(IssueTrackerConfig(type="github_issues", allow_pull_statement=True)),
+        tracker=FakeTracker(),  # links nothing at all
+    )
+
+    assert result.records == ("github:acme/payments-core:1",)
+    record = record_of(catalog, 1)
+    assert record.tracker.statement_source == "pull_request"
+    assert record.tracker.ticket_id is None
+
+
+def test_allow_pull_statement_also_covers_a_key_that_resolves_to_no_ticket(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    fake = FakeTracker(keys_by_number={1: ("99",)})  # the key resolves to no ticket
+
+    run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=tracked(IssueTrackerConfig(type="github_issues", allow_pull_statement=True)),
+        tracker=fake,
+    )
+
+    assert fake.resolved == [1]  # the tracker was asked, and the pull still assembled
+    record = record_of(catalog, 1)
+    assert record.tracker.statement_source == "pull_request"
+
+
+def test_a_tracker_error_is_the_run_s_error_and_writes_nothing_for_the_pull(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    fake = FakeTracker(  # the key links; the resolution itself fails
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        errors={1: TransportError("the tracker is unreachable")},
+        link_sources=("closing_reference",),
+    )
+
+    with pytest.raises(TransportError):
+        run_once(
+            history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark("payments-core") is None  # retried next run
+
+
+def test_the_probe_runs_once_per_source_not_once_per_candidate(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    history.land(2)
+    fake = FakeTracker(  # both pulls link the same live ticket
+        keys_by_number={1: ("12",), 2: ("12",)},
+        tickets={"12": a_ticket()},
+        link_sources=("closing_reference",),
+    )
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner([*good(1), *good(2)]),
+        tmp_path,
+        effective=tracked(),
+        tracker=fake,
+    )
+
+    assert fake.probes == 1  # one repo probe per run, before the first candidate
+    assert result.records == ("github:acme/payments-core:1", "github:acme/payments-core:2")
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_refused_probe_aborts_the_source_with_no_decision(
+    status: int, history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    """A probe the tracker repo refuses — unauthorized, forbidden, or a repo that is
+    gone — is the tracker-read abort: the exception rides out of ``collect_source``
+    with no decision, no record and no watermark move, retried next run."""
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        probe_error=HttpStatusError("GET", "api.github.com", "/repos/acme/payments-core", status),
+        link_sources=("closing_reference",),
+    )
+
+    with pytest.raises(TransportError):
+        run_once(
+            history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake
+        )
+
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None  # retried next run
+
+
+def test_a_403_on_the_issue_still_aborts_the_source_with_no_decision(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    """A forbidden ticket read stays the source's error after a good probe — only a
+    404 resolves to no ticket. Nothing is written for the pull."""
+    history.land(1)
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        errors={
+            1: HttpStatusError("GET", "api.github.com", "/repos/acme/payments-core/issues/12", 403)
+        },
+        link_sources=("closing_reference",),
+    )
+
+    with pytest.raises(TransportError):
+        run_once(
+            history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake
+        )
+
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None  # retried next run
+
+
+def test_tracker_none_still_records_the_pull_statement_with_no_tracker(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=make_effective(issue_tracker=IssueTrackerConfig(type="none")),
+    )
+
+    record = record_of(catalog, 1)
+    assert result.records == ("github:acme/payments-core:1",)
+    assert record.tracker.kind == "none"
+    assert record.tracker.statement_source == "pull_request"
+    assert history.calls("get_commits") == [("get_commits", "1")]
+
+
+def test_the_hints_are_cut_at_the_earliest_commit_not_the_latest(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    """A pull with two commits: hints stop before the first author time, not the last."""
+    history.land(1)
+    landed = history.landed[1]
+    early, late = landed.pull.created_at, landed.pull.updated_at  # one hour apart
+    history.source.add_pull(
+        landed.pull,
+        files=landed.files,
+        commits=[
+            Commit(landed.pull.head_sha, (landed.pull.base_sha,), early, early, "pull 1"),
+            Commit(landed.pull.head_sha, (landed.pull.base_sha,), late, late, "pull 1, amended"),
+        ],
+        merge_base=landed.merge_base,
+    )
+    between = TicketComment(
+        "1",
+        "worker",
+        early + timedelta(minutes=30),
+        early + timedelta(minutes=30),
+        "between",
+    )
+    before = TicketComment(
+        "2", "worker", early - timedelta(hours=1), early - timedelta(hours=1), "before"
+    )
+    fake = FakeTracker(
+        keys_by_number={1: ("12",)},
+        tickets={"12": a_ticket()},
+        comments={"12": (before, between)},
+        link_sources=("closing_reference",),
+    )
+
+    run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, effective=tracked(), tracker=fake)
+
+    record = record_of(catalog, 1)
+    assert record.hints_ref is not None
+    assert catalog.get_blob(record.hints_ref) == b"before"
