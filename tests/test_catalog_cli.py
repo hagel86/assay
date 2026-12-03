@@ -301,6 +301,20 @@ def test_a_blank_reason_refuses_the_retire(tmp_path: Path) -> None:
         assert catalog.retirements(task_id) == ()
 
 
+def test_the_store_refuses_a_blank_retired_by(tmp_path: Path) -> None:
+    """Pin (mutation M20 backstop): the store's own `require_str` lock on retired_by
+    stays. The CLI refuses a blank `--retired-by` first, so only a direct store call
+    can reach this second lock — with the guard removed, the blank is stored."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store(catalog, 4821)
+
+        with pytest.raises(ValueError, match="retired_by"):
+            catalog.retire(task_id, reason=REASON, retired_by="", retired_at=RETIRED_AT)
+
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(task_id) == ()
+
+
 def test_retiring_an_unknown_task_id_names_it(tmp_path: Path) -> None:
     """An id with no record is an unknown task, not a refusal: nothing to retire."""
     with FileCatalog(tmp_path) as catalog:
