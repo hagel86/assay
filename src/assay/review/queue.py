@@ -166,7 +166,10 @@ def approve(
     """
     _require_task_id(task_id)
     _require_reviewer(reviewer)
-    pruned = tuple(prune_f2p)
+    # The prune ids dedupe, keeping first-mention order, before anything counts or
+    # stores them: a repeated id neither slips the never-all guard (a, b, c, c is
+    # still a prune of everything) nor lands twice in the audit row.
+    pruned = tuple(dict.fromkeys(prune_f2p))
     audit_reasons: tuple[str, ...] = ()
     if pruned:
         if prune_reason is None or prune_reason.strip() == "":
