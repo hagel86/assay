@@ -26,6 +26,7 @@ from assay.catalog.records import (
     SourceInfo,
     TaskRecord,
     TrackerInfo,
+    VerificationTier,
     Watermark,
 )
 from assay.catalog.store import FileCatalog
@@ -362,6 +363,7 @@ def assemble(
         ),
         admission_status=(AdmissionStatus.ADMITTED if admitted else AdmissionStatus.PENDING_REVIEW),
         rejection_code=None,
+        verification_tier=VerificationTier.AUTO if admitted else None,
         tenant=source.tenant,
         visibility=cast(Literal["public", "private", "held_out"], source.visibility),
         data_classification=source.data_classification or "",

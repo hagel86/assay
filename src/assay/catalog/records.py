@@ -289,6 +289,36 @@ class TaskRecord:
                 "be empty when flake_pruned is not set",
                 self.flake_pruned_tests,
             )
+        if self.review_pruned_tests:
+            # A reviewer-pruned F2P id is no longer an F2P id: the kept list and the
+            # pruned list cannot overlap, and the pruned list stays sorted.
+            require(
+                list(self.review_pruned_tests) == sorted(set(self.review_pruned_tests)),
+                f"{where}.review_pruned_tests",
+                "be sorted, without repeats",
+                self.review_pruned_tests,
+            )
+            require(
+                not set(self.review_pruned_tests) & set(self.fail_to_pass),
+                f"{where}.review_pruned_tests",
+                "not repeat a fail-to-pass test the list still keeps",
+                self.review_pruned_tests,
+            )
+        if self.verification_tier is VerificationTier.REVIEWED_PRUNED:
+            require(
+                self.flake_pruned or bool(self.review_pruned_tests),
+                f"{where}.verification_tier",
+                "be reviewed_pruned only when a prune happened",
+                self.verification_tier,
+            )
+        if self.verification_tier is VerificationTier.AUTO:
+            require(
+                self.admission_status is not AdmissionStatus.PENDING_REVIEW
+                and self.admission_status is not AdmissionStatus.REJECTED,
+                f"{where}.verification_tier",
+                "be auto only on an admitted record, not one waiting or refused",
+                self.admission_status,
+            )
         require_aware(self.collected_at, f"{where}.collected_at")
         require_aware(self.updated_at, f"{where}.updated_at")
         require(

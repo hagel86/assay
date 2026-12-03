@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord, VerificationTier
 from assay.catalog.store import FileCatalog
 from assay.config.schema import CollectorConfig
-from assay.review.errors import ApprovalRequirements, ReviewError
+from assay.review.errors import ApprovalRequirements, PruneNotAllowed, ReviewError
 
 # The time buckets of COLLECTOR section 6, spelled the way ``difficulty.human_bucket``
 # stores them; an approve must name one of these when the item's severity > 0.
@@ -134,21 +134,49 @@ def approve(
     severity 0 item needs neither, but whatever is given must be valid. Pruning
     fail-to-pass tests rides on ``prune_f2p`` with ``prune_reason``.
     """
+    pruned = tuple(prune_f2p)
+    audit_reasons: tuple[str, ...] = ()
+    if pruned:
+        if prune_reason is None or prune_reason.strip() == "":
+            raise PruneNotAllowed(
+                f"cannot approve {task_id}: pruning {len(pruned)} test(s) needs a reason"
+            )
+        audit_reasons = (prune_reason,)
     return catalog.record_review_verdict(
         task_id,
         reviewer=reviewer,
         verdict="approve",
+        reasons=audit_reasons,
+        pruned_tests=pruned,
         decided_at=decided_at or _now(),
-        apply=lambda record: _admitted(record, bucket=bucket, brief=brief),
+        apply=lambda record: _admitted(record, bucket=bucket, brief=brief, pruned=pruned),
     )
 
 
-def _admitted(record: TaskRecord, *, bucket: str | None, brief: str | None) -> TaskRecord:
-    """The record an approve stores: admitted, labelled, with tier ``reviewed``.
+def _admitted(
+    record: TaskRecord, *, bucket: str | None, brief: str | None, pruned: tuple[str, ...]
+) -> TaskRecord:
+    """The record an approve stores: admitted, labelled, pruned, with its tier.
 
-    Raises :class:`ApprovalRequirements` for an unknown bucket, a blank brief, or a
-    severity > 0 item approved without both — the store rolls the whole verdict back.
+    Raises :class:`PruneNotAllowed` for a prune of a test outside the record's
+    fail-to-pass list, or a prune of every one of them — a task with no fail-to-pass
+    test is no task, so the reviewer rejects instead (the reason is checked before the
+    verdict is recorded, in :func:`approve`). Raises :class:`ApprovalRequirements` for
+    an unknown bucket, a blank brief, or a severity > 0 item approved without both —
+    the store rolls the whole verdict back either way.
     """
+    if pruned:
+        outside = [test for test in pruned if test not in record.fail_to_pass]
+        if outside:
+            raise PruneNotAllowed(
+                f"cannot approve {record.task_id}: {', '.join(outside)} is not one of the"
+                " record's fail-to-pass tests"
+            )
+        if len(pruned) == len(record.fail_to_pass):
+            raise PruneNotAllowed(
+                f"cannot approve {record.task_id}: pruning every fail-to-pass test would"
+                " leave no task; reject the item instead"
+            )
     severity = item_severity(record)
     if bucket is not None and bucket not in HUMAN_BUCKETS:
         raise ApprovalRequirements(
@@ -174,13 +202,20 @@ def _admitted(record: TaskRecord, *, bucket: str | None, brief: str | None) -> T
             human_minutes=BUCKET_MINUTES[bucket],
             human_origin="estimated",
         )
+    kept = tuple(test for test in record.fail_to_pass if test not in set(pruned))
+    review_pruned = tuple(sorted(set(record.review_pruned_tests) | set(pruned)))
+    pruned_somewhere = bool(review_pruned) or record.flake_pruned
     return replace(
         record,
         admission_status=AdmissionStatus.ADMITTED,
         rejection_code=None,
         difficulty=difficulty,
         requirements_brief=None if brief is None else brief.strip(),
-        verification_tier=VerificationTier.REVIEWED,
+        verification_tier=(
+            VerificationTier.REVIEWED_PRUNED if pruned_somewhere else VerificationTier.REVIEWED
+        ),
+        fail_to_pass=kept,
+        review_pruned_tests=review_pruned,
     )
 
 
@@ -319,6 +354,7 @@ __all__ = [
     "HUMAN_BUCKETS",
     "REVIEW_REJECTED",
     "ApprovalRequirements",
+    "PruneNotAllowed",
     "ReviewError",
     "approve",
     "item_severity",
