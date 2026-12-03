@@ -239,6 +239,8 @@ class TaskRecord:
     verification_tier: VerificationTier | None = None  # how it came to be admitted; E8
     requirements_brief: str | None = None  # the reviewer's brief; None until a reviewer writes one
     review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted
+    retire_reason: str | None = None  # why it was retired (G16); None until it is; E9
+    retired_at: datetime | None = None  # the aware instant of the retire; E9
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
@@ -321,6 +323,8 @@ class TaskRecord:
             )
         require_aware(self.collected_at, f"{where}.collected_at")
         require_aware(self.updated_at, f"{where}.updated_at")
+        if self.retired_at is not None:
+            require_aware(self.retired_at, f"{where}.retired_at")
         require(
             self.updated_at >= self.collected_at,
             f"{where}.updated_at",
@@ -338,7 +342,9 @@ __all__ = [
     "EnvironmentRef",
     "GateResults",
     "GoldBinary",
+    "RecordFilter",
     "ReviewVerdict",
+    "Retirement",
     "SourceInfo",
     "TaskRecord",
     "TrackerInfo",
@@ -349,6 +355,21 @@ __all__ = [
 
 # Where in the pipeline a decision was made. Later stages add their name here.
 DECISION_STAGES = ("gate", "merge_base", "split", "validate", "dedup")
+
+
+@dataclass(frozen=True)
+class RecordFilter:
+    """Which records :meth:`~assay.catalog.store.FileCatalog.list_records` returns (E9).
+
+    Every field is an exact match. ``statuses`` and ``visibilities`` are ORs within
+    their field; the fields are ANDs across. An empty filter lists every record, in
+    every status — ``retired`` included: retire is not delete.
+    """
+
+    tenant: str | None = None
+    statuses: tuple[AdmissionStatus, ...] = ()
+    visibilities: tuple[str, ...] = ()
+    source_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -433,3 +454,25 @@ class ReviewVerdict:
                 "be empty unless the verdict is approve",
                 self.pruned_tests,
             )
+
+
+@dataclass(frozen=True)
+class Retirement:
+    """The audit row of one retirement (COLLECTOR section 11, E9).
+
+    Retire is not delete: the record and its blobs stay, and this row keeps who
+    retired the task, why, and the aware instant they did it at — even after the
+    record itself has moved on. No statement text or blob content is stored here.
+    """
+
+    task_id: str
+    retired_by: str
+    reason: str
+    retired_at: datetime
+
+    def __post_init__(self) -> None:
+        where = "Retirement"
+        require_task_id(self.task_id, f"{where}.task_id")
+        require_str(self.retired_by, f"{where}.retired_by")
+        require_str(self.reason, f"{where}.reason")
+        require_aware(self.retired_at, f"{where}.retired_at")

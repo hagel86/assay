@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import NoReturn
 
 from assay import __version__
-from assay.catalog.errors import CatalogError
+from assay.catalog import cli as catalog_cli
+from assay.catalog.errors import CatalogError, RetireRefused, UnknownTask
 from assay.collect.journal import JournalError
 from assay.collect.run import run_collect, run_resume, run_status
 from assay.config import ConfigError, load_config
@@ -170,6 +171,69 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     review_changes.add_argument(
         "--note", required=True, metavar="TEXT", help="what the collector or a reviewer must fix"
     )
+    catalog = commands.add_parser(
+        "catalog",
+        help="query and retire the task catalog (E9)",
+    )
+    catalog_commands = catalog.add_subparsers(
+        dest="catalog_command", metavar="<command>", required=True
+    )
+    catalog_list = catalog_commands.add_parser(
+        "list",
+        help="the records matching the filters, metadata only",
+    )
+    catalog_list.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    catalog_list.add_argument("--tenant", metavar="T", help="exact-match tenant filter")
+    catalog_list.add_argument(
+        "--status",
+        action="append",
+        type=catalog_cli._status_value,
+        default=[],
+        metavar="S",
+        help="only records in this status; repeatable, the values are ORs",
+    )
+    catalog_list.add_argument(
+        "--visibility",
+        action="append",
+        type=catalog_cli._visibility_value,
+        default=[],
+        metavar="V",
+        help="only records with this visibility; repeatable, the values are ORs",
+    )
+    catalog_list.add_argument("--source", metavar="ID", help="exact-match source id filter")
+    catalog_list.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="print the records as JSON with stable keys",
+    )
+    catalog_show = catalog_commands.add_parser(
+        "show",
+        help="one record: metadata, gates, verdicts and blob references (no bodies)",
+    )
+    catalog_show.add_argument("task_id", metavar="TASK_ID")
+    catalog_show.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    catalog_show.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="print the record as one JSON object with stable keys",
+    )
+    catalog_retire = catalog_commands.add_parser(
+        "retire",
+        help="retire an admitted record, keeping every blob",
+    )
+    catalog_retire.add_argument("task_id", metavar="TASK_ID")
+    catalog_retire.add_argument(
+        "--config", required=True, metavar="FILE", help="the collector YAML"
+    )
+    catalog_retire.add_argument("--reason", required=True, metavar="TEXT", help="why it is retired")
+    catalog_retire.add_argument(
+        "--retired-by",
+        dest="retired_by",
+        metavar="ID",
+        help="who retires it (default: the account running the command)",
+    )
     return parser, collect
 
 
@@ -215,6 +279,40 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"assay: {problem}", file=sys.stderr)
             return 1
         except ReviewError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 2
+        except OSError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 1
+        except CatalogError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 4
+
+    if args.command == "catalog":
+        try:
+            config = load_config(args.config)
+            if args.catalog_command == "list":
+                return catalog_cli.run_list(
+                    config,
+                    tenant=args.tenant,
+                    statuses=args.status,
+                    visibilities=args.visibility,
+                    source_id=args.source,
+                    as_json=args.as_json,
+                )
+            if args.catalog_command == "show":
+                return catalog_cli.run_show(config, args.task_id, as_json=args.as_json)
+            return catalog_cli.run_retire(
+                config, args.task_id, reason=args.reason, retired_by=args.retired_by
+            )
+        except ConfigError as error:
+            for problem in error.problems:
+                print(f"assay: {problem}", file=sys.stderr)
+            return 1
+        except UnknownTask as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 1
+        except RetireRefused as error:
             print(f"assay: {error}", file=sys.stderr)
             return 2
         except OSError as error:

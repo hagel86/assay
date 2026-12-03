@@ -31,11 +31,15 @@ from assay.catalog.errors import (
     CatalogUnwritable,
     DuplicateContent,
     InvalidTransition,
+    RetireRefused,
+    UnknownTask,
 )
 from assay.catalog.records import (
     REVIEW_VERDICTS,
     AdmissionStatus,
     Decision,
+    RecordFilter,
+    Retirement,
     ReviewVerdict,
     TaskRecord,
     Watermark,
@@ -420,6 +424,32 @@ class FileCatalog:
             for row in rows
         )
 
+    def list_records(self, record_filter: RecordFilter | None = None) -> tuple[TaskRecord, ...]:
+        """Every record matching ``record_filter``, ordered by task id (E9).
+
+        STUB (E9): lists nothing yet; the tests pin the real behaviour.
+        """
+        return ()
+
+    def retire(
+        self, task_id: str, *, reason: str, retired_by: str, retired_at: datetime
+    ) -> TaskRecord:
+        """Move an admitted record to ``retired`` atomically with its audit row (E9).
+
+        STUB (E9): refuses nothing and writes nothing yet.
+        """
+        record = self.get_record(task_id)
+        if record is None:
+            raise CatalogError(f"no record is stored for {task_id}")
+        return record
+
+    def retirements(self, task_id: str) -> tuple[Retirement, ...]:
+        """The retirements recorded for ``task_id``, oldest first (E9).
+
+        STUB (E9): reports none yet.
+        """
+        return ()
+
     def get_watermark(self, source_id: str) -> Watermark | None:
         with self._translated():
             row = self._conn.execute(
@@ -637,5 +667,7 @@ __all__ = [
     "FileCatalog",
     "InvalidTransition",
     "LeaseStatus",
+    "RetireRefused",
     "Stamp",
+    "UnknownTask",
 ]
