@@ -22,6 +22,7 @@ import yaml
 from test_catalog_store import make_record
 from test_transport import ScriptedBackend
 
+import assay.catalog.source_cli as source_cli
 import assay.collect.registry as registry
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog
@@ -301,6 +302,88 @@ def test_add_builds_no_provider_and_touches_no_transport(
     feed_stdin(monkeypatch, yaml.safe_dump(source_entry("ledger", "acme/ledger")))
 
     assert main(["source", "add", "--config", str(config)]) == 0
+
+
+# --- every string round-trips UTF-8 before the file is written (E10-fix) --------------------------
+
+
+def assert_add_wrote_nothing(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, original: bytes, rc: int
+) -> None:
+    """A refused add exits 2 with one line of stderr and leaves the file byte-identical:
+    no surrogate escape in the file, no temporary file left behind."""
+    out = capsys.readouterr()
+    assert rc == 2
+    assert len(out.err.strip().splitlines()) == 1
+    assert "UTF-8" in out.err
+    assert config.read_bytes() == original
+    assert b"DCFF" not in config.read_bytes()
+    assert directory_names(tmp_path) == ["collector.yaml"]
+
+
+def test_add_refuses_a_non_utf8_id_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A surrogate `--id` cannot be written as UTF-8 text: refused at exit 2 before the
+    file is touched, so the config cannot be poisoned into an unremovable entry."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    feed_stdin(monkeypatch, yaml.safe_dump(source_entry("ledger", "acme/ledger")))
+
+    rc = refusal_rc(["source", "add", "--config", str(config), "--id", os.fsdecode(b"x\xff")])
+
+    assert_add_wrote_nothing(capsys, tmp_path, config, original, rc)
+
+
+def test_add_refuses_a_non_utf8_tenant_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A surrogate `--tenant` is refused the same way, before any write."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    feed_stdin(monkeypatch, yaml.safe_dump(source_entry("ledger", "acme/ledger")))
+
+    rc = refusal_rc(["source", "add", "--config", str(config), "--tenant", os.fsdecode(b"t\xff")])
+
+    assert_add_wrote_nothing(capsys, tmp_path, config, original, rc)
+
+
+def test_add_refuses_a_non_utf8_provider_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every override is checked, not just the identity fields: a surrogate
+    `--provider` is refused at exit 2 before the file is written."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    feed_stdin(monkeypatch, yaml.safe_dump(source_entry("ledger", "acme/ledger")))
+
+    rc = refusal_rc(
+        ["source", "add", "--config", str(config), "--provider", os.fsdecode(b"git\xffhub")]
+    )
+
+    assert_add_wrote_nothing(capsys, tmp_path, config, original, rc)
+
+
+def test_add_refuses_a_non_utf8_string_inside_the_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The parsed entry's own strings are checked the same way, before the merge.
+    Every real path into the parser refuses undecodable bytes first — the loader
+    answers them 'invalid YAML (special characters are not allowed)' — so the guard
+    is reached the way a wrapper handing over a pre-parsed mapping would: the parse
+    is staged to return the document, and the guard under test stays the real one."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    entry = source_entry("ledger", "acme/ledger")
+    entry["tenant"] = os.fsdecode(b"t\xff")
+    feed_stdin(monkeypatch, yaml.safe_dump(source_entry("ledger", "acme/ledger")))
+    monkeypatch.setattr(source_cli, "parse_yaml", lambda text, label: entry)
+
+    rc = main(["source", "add", "--config", str(config)])
+
+    assert_add_wrote_nothing(capsys, tmp_path, config, original, rc)
 
 
 # --- remove --------------------------------------------------------------------------------------
