@@ -248,6 +248,7 @@ def test_the_build_gets_the_scrubbed_child_env_and_its_own_time_box(
     assert len(fake.calls) == 2, f"expected a build and an inspect, got {fake.calls}"
     call = fake.calls[0]
     assert call.timeout == docker._BUILD_TIMEOUT_SECONDS
+    assert docker._BUILD_TIMEOUT_SECONDS == 1800.0  # thirty minutes, pinned not to drift
     assert set(call.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
     assert not any(name.startswith("ASSAY_") for name in call.env)
     assert "ghp_build-secret-value" not in json.dumps(call.env)
