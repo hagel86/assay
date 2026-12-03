@@ -22,6 +22,7 @@ from assay.catalog.records import (
     Difficulty,
     EnvironmentRef,
     GateResults,
+    GoldBinary,
     SourceInfo,
     TaskRecord,
     TrackerInfo,
@@ -220,9 +221,12 @@ def assemble(
     collector_version = assay.__version__
     stamp = config_hash(effective)
 
-    if not split.test_patch.startswith("diff --git ") or not split.gold_patch.startswith(
-        "diff --git "
-    ):
+    # A gold side of binaries only renders no patch text: with entries in hand the empty
+    # patch is the gold, not garbage.
+    structural = not split.test_patch.startswith("diff --git ") or (
+        not split.gold_patch.startswith("diff --git ") and not gold_binaries
+    )
+    if structural:
         return catalog.record_decision(
             task_id,
             source_id=source.id,
@@ -287,6 +291,18 @@ def assemble(
         hints_ref = None
     test_patch_ref = catalog.put_blob(split.test_patch.encode("utf-8"))
     gold_patch_ref = catalog.put_blob(split.gold_patch.encode("utf-8"))
+    # The gold side's binaries go into the same content-addressed store, so the same bytes
+    # are stored once wherever they appear (E5); a deleted file has no content to store.
+    gold_binary_entries = tuple(
+        GoldBinary(
+            path=entry.path,
+            mode=entry.mode,
+            sha256=None if entry.status == "deleted" else catalog.put_blob(entry.data),
+            size=0 if entry.status == "deleted" else len(entry.data),
+            status=entry.status,
+        )
+        for entry in gold_binaries
+    )
     validation_ref = catalog.put_blob(
         json.dumps(to_json_dict(validation), sort_keys=True).encode("utf-8")
     )
@@ -326,6 +342,7 @@ def assemble(
         hints_ref=hints_ref,
         test_patch_ref=test_patch_ref,
         gold_patch_ref=gold_patch_ref,
+        gold_binaries=gold_binary_entries,
         fail_to_pass=validation.fail_to_pass,
         pass_to_pass=validation.pass_to_pass,
         difficulty=Difficulty(size=difficulty_size(split.gold_patch, len(validation.fail_to_pass))),

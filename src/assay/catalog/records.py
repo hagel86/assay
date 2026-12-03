@@ -19,6 +19,7 @@ from assay._validation import (
     require_non_negative,
     require_one_of,
     require_positive,
+    require_relative_path,
     require_sha256,
     require_str,
     require_task_id,
@@ -163,6 +164,25 @@ class GoldBinary:
     sha256: str | None
     size: int
     status: Literal["added", "modified", "deleted"]
+
+    def __post_init__(self) -> None:
+        where = "GoldBinary"
+        require_relative_path(self.path, f"{where}.path")
+        require_one_of(self.status, ("added", "modified", "deleted"), f"{where}.status")
+        require_non_negative(self.size, f"{where}.size")
+        if self.status == "deleted":
+            require(
+                self.sha256 is None, f"{where}.sha256", "be None for a deleted entry", self.sha256
+            )
+            require(self.size == 0, f"{where}.size", "be 0 for a deleted entry", self.size)
+            require(self.mode == "", f"{where}.mode", "be empty for a deleted entry", self.mode)
+            return
+        require(
+            self.mode in ("100644", "100755"), f"{where}.mode", "be 100644 or 100755", self.mode
+        )
+        if self.sha256 is None:  # a kept entry stores its bytes, under their digest
+            fail(f"{where}.sha256", "be set for a kept entry", self.sha256)
+        require_sha256(self.sha256, f"{where}.sha256")
 
 
 @dataclass(frozen=True)

@@ -103,3 +103,10 @@ def require_test_lists(
     require(len(fail_to_pass) > 0, where_f2p, "contain at least one test id", fail_to_pass)
     overlap = sorted(set(fail_to_pass) & set(pass_to_pass))
     require(not overlap, where_f2p, "be disjoint from pass_to_pass", overlap)
+
+
+def require_relative_path(value: str, where: str) -> None:
+    """Require a diff path that can only name something inside the tree it came from:
+    relative, non-empty, and with no ``..`` component."""
+    if not isinstance(value, str) or not value or value.startswith("/") or ".." in value.split("/"):
+        fail(where, "be a relative path with no '..' component", value)

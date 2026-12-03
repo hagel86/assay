@@ -583,8 +583,10 @@ def test_the_same_gold_bytes_are_stored_once(catalog: FileCatalog) -> None:
     )
 
     assert len(record.gold_binaries) == 2
-    assert record.gold_binaries[0].sha256 == record.gold_binaries[1].sha256
-    stored = list((catalog.root / "blobs").rglob(record.gold_binaries[0].sha256.split(":")[1]))
+    ref = record.gold_binaries[0].sha256
+    assert ref is not None
+    assert ref == record.gold_binaries[1].sha256
+    stored = list((catalog.root / "blobs").rglob(ref.split(":")[1]))
     assert len(stored) == 1  # one file on disk for both entries
 
 
