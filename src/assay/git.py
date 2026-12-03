@@ -225,8 +225,10 @@ def _must(
 
 def _check_url(url: str) -> None:
     """Refuse a ``clone`` URL that names a remote helper (``ext::``, ``fd::``, any ``name::``),
-    carries a query string, a fragment or credentials; userinfo is only allowed as the bare user
-    ``git`` over ``ssh`` or ``git+ssh``. The error says nothing about the URL."""
+    carries a query string, a fragment or credentials, or — over ``http``/``https`` — names an
+    empty host (``file:///x`` keeps its empty host; a local path names no host by design).
+    Userinfo is only allowed as the bare user ``git`` over ``ssh`` or ``git+ssh``. The error
+    says nothing about the URL."""
     if _REMOTE_HELPER.match(url):  # a remote helper runs an arbitrary command; refuse it first
         raise ValueError(
             "refusing to clone: the URL names a remote helper;"
@@ -241,6 +243,12 @@ def _check_url(url: str) -> None:
     scheme = _SCHEME.match(url)
     if scheme is not None:  # scheme URL: https://host/... — scp-like and paths fall through
         netloc = url.split("://", 1)[1].split("/", 1)[0]
+        if (
+            scheme.group(0)[:-3].lower() in ("http", "https")
+            # an empty host: bare, userinfo-only, or a port with nothing before it
+            and netloc.rpartition("@")[2].split(":")[0] == ""
+        ):
+            raise ValueError("refusing to clone: the URL names no host to clone from")
         if "@" in netloc and not (
             scheme.group(0)[:-3].lower() in ("ssh", "git+ssh")
             and netloc.rpartition("@")[0] == "git"

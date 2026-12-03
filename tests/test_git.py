@@ -659,6 +659,24 @@ def test_clone_refuses_a_url_with_credentials_or_a_query_before_running_git(
     assert not (tmp_path / "clone").exists()
 
 
+@pytest.mark.parametrize("url", ["https:///repo.git", "http:///repo.git"])
+def test_clone_refuses_an_http_url_with_an_empty_host_before_running_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    # An http(s) URL whose host is empty is refused in the URL check itself — with or
+    # without a credential helper — and git never runs; the error quotes nothing from
+    # the URL. `file:///x` stays allowed (it clones in the tests above).
+    calls: list[object] = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append((a, k)))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
+
+    error = raised(lambda: git.clone(url, tmp_path / "clone"), ValueError)
+
+    assert calls == []
+    assert url not in str(error)
+    assert not (tmp_path / "clone").exists()
+
+
 @pytest.fixture
 def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Path]:
     """Put a ``git`` first on PATH that runs the given shell body. It appends its arguments
