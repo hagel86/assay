@@ -43,10 +43,11 @@ _KEYWORDS = "|".join(
 )
 # A closing reference is `<keyword> #N` in the same repository, or
 # `<keyword> owner/repo#N` for another repository's ticket — GitHub requires the
-# keyword in both forms, and a keyword may carry a colon (`Fixes: #7`). A bare `#N`,
-# keyword or no, links nothing.
+# keyword in both forms, and a keyword may carry a colon (`Fixes: #7`). The number
+# ends at the reference's end (`#5abc` is no reference to 5). A bare `#N`, keyword or
+# no, links nothing.
 _CLOSING_REFERENCE = re.compile(
-    rf"\b(?:{_KEYWORDS}):?\s+(?:#(?P<number>\d+)|(?P<where>[^\s#]+/[^\s#]+)#(?P<cross>\d+))",
+    rf"\b(?:{_KEYWORDS}):?\s+(?:#(?P<number>\d+)\b|(?P<where>[^\s#]+/[^\s#]+)#(?P<cross>\d+)\b)",
     re.IGNORECASE,
 )
 
@@ -78,17 +79,21 @@ def _same_repo(where: str, repo: str) -> bool:
 
 
 def _closing_keys(candidate: Candidate) -> tuple[str, ...]:
-    """Every repository's closing references, first found first, duplicates dropped."""
+    """Every repository's closing references, first found first, duplicates dropped.
+    The number is the host's spelling of the ticket: leading zeroes are dropped, so
+    `#005` and `#5` name one ticket."""
     keys: list[str] = []
     for text in _texts(candidate):
         for match in _CLOSING_REFERENCE.finditer(text):
-            if match.group("number") is not None:
-                key = match.group("number")
+            number = match.group("number")
+            if number is not None:
+                key = str(int(number))
             else:
                 where = match.group("where") or ""
                 if not _same_repo(where, candidate.repo):  # another repository's ticket
                     continue
-                key = match.group("cross") or ""
+                cross = match.group("cross") or ""
+                key = str(int(cross)) if cross else ""
             if key and key not in keys:
                 keys.append(key)
     return tuple(keys)
@@ -111,6 +116,16 @@ def _regex_keys(candidate: Candidate, patterns: Sequence[str]) -> tuple[str, ...
     return tuple(keys)
 
 
+def _in_project(key: str, prefix: str) -> bool:
+    """Whether ``key`` belongs to the project ``prefix`` names: the prefix is a project,
+    not any string that happens to start with it — PAY admits ``PAY-9``, never
+    ``PAYROLL-9``. A prefix that already ends in the separator matches by it as it
+    always did."""
+    if prefix.endswith("-"):
+        return key.startswith(prefix)
+    return key == prefix or key.startswith(f"{prefix}-")
+
+
 def link(
     candidate: Candidate,
     *,
@@ -120,7 +135,7 @@ def link(
     """The keys ``candidate`` links to, best first, and the step that found them.
 
     Raises :class:`LinkAmbiguous` when the regex step counts several distinct keys —
-    the keys left after ``project_keys`` kept only the ones with a listed prefix."""
+    the keys left after ``project_keys`` kept only the ones of a listed project."""
     closing = _closing_keys(candidate)
     if closing:  # step 1 wins; the regexes are not consulted at all. G17: one ticket per
         # record, so several closing references pick the first in scan order, and the
@@ -128,9 +143,7 @@ def link(
         return Link(closing[:1], CLOSING_SOURCE)
     keys = _regex_keys(candidate, link_patterns)
     counted = [
-        key
-        for key in keys
-        if not project_keys or any(key.startswith(prefix) for prefix in project_keys)
+        key for key in keys if not project_keys or any(_in_project(key, p) for p in project_keys)
     ]
     if len(counted) > 1:
         raise LinkAmbiguous("several ticket keys match: " + ", ".join(counted))

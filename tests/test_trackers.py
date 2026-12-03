@@ -220,24 +220,16 @@ def test_project_keys_match_the_project_not_any_string_with_the_prefix() -> None
     # The prefix names a project: PAY admits PAY-9, never PAYROLL-9, whose project is
     # PAYROLL — while a configured prefix that already ends in the separator keeps
     # matching by it.
+    assert keys_of(
+        cand(body="PAY-9"), project_keys=("PAY",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
+    ) == ("PAY-9",)
     assert (
-        keys_of(
-            cand(body="PAY-9"), project_keys=("PAY",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
-        )
-        == ("PAY-9",)
-    )
-    assert (
-        keys_of(
-            cand(body="PAYROLL-9"), project_keys=("PAY",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
-        )
+        keys_of(cand(body="PAYROLL-9"), project_keys=("PAY",), link_patterns=(r"\b([A-Z]+-\d+)\b",))
         == ()
     )
-    assert (
-        keys_of(
-            cand(body="PAY-9"), project_keys=("PAY-",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
-        )
-        == ("PAY-9",)
-    )
+    assert keys_of(
+        cand(body="PAY-9"), project_keys=("PAY-",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
+    ) == ("PAY-9",)
 
 
 # --- hints: the comments written strictly before the first commit ----------------
