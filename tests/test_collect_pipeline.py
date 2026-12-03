@@ -29,6 +29,7 @@ from assay.config.schema import (
     RateLimitConfig,
     RetryConfig,
     ReviewConfig,
+    SnapshotConfig,
     SourceConfig,
 )
 from assay.git import GitError
@@ -478,6 +479,36 @@ def test_the_default_snapshot_holds_no_git_anywhere(
     assert len(runner.tree_files) == 7  # A once, B and C flake_runs times each
     assert runner.tree_files[0] == ["README.md"]
     for files in runner.tree_files:
+        assert not any(name.startswith(".git") for name in files)
+
+
+def test_a_shallow_snapshot_holds_a_git_repository_whose_history_ends_at_the_base(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # Pull 2 lands after pull 1, so the repository the snapshot is exported from holds
+    # commits after pull 1's base — the future the export must not carry (E6).
+    landed = history.land(1)
+    history.land(2, {"src/only.py": "X = 2\n"})  # skipped at the gate; its merge is future
+    runner = GitInspectRunner(good(1))
+    effective = make_effective(snapshot=SnapshotConfig(history="shallow"))
+
+    result = run_once(history, catalog, runner, tmp_path, effective=effective)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    base = landed.merge_base.base_commit
+    assert runner.rc("inside") == 0
+    assert runner.out("head") == base
+    assert runner.out("rev_list") == base
+    assert runner.out("log_all") == base
+    assert runner.out("remote") == ""
+    assert runner.out("refs") == ""
+    assert runner.out("reflog") == ""
+    assert runner.out("stash") == ""
+    assert (runner.rc("status"), runner.out("status")) == (0, "")
+    assert ".git/HEAD" in runner.tree_files[0]
+    plain = {name for name in runner.tree_files[0] if not name.startswith(".git")}
+    assert plain == {"README.md"}
+    for files in runner.tree_files[1:]:  # B and C stay plain trees, no .git
         assert not any(name.startswith(".git") for name in files)
 
 
