@@ -523,7 +523,9 @@ def test_status_reports_each_selected_source(
     assert rc == 0
     assert sorted(report["sources"]) == ["a", "b"]
     assert report["total"]["candidates"] == 2
-    assert report["total"]["skipped"] == {"merge_target": 2}
+    total = report["total"]
+    assert isinstance(total, dict)
+    assert total["skipped"] == {"merge_target": 2}
 
 
 def test_status_without_a_journal_is_a_clear_non_zero_error(tmp_path: Path, capsys: Any) -> None:
@@ -863,9 +865,14 @@ def test_status_reads_an_expired_lease_as_interrupted(
     fake_providers(monkeypatch, {"a": _FailingSource(KeyboardInterrupt())})
     assert main(["collect", "--config", str(config)]) == 3
     capsys.readouterr()
+    run_id = journal_of(tmp_path).stem
+    # a process killed outright leaves its lease row behind; one past its TTL is not live
     db = sqlite3.connect(tmp_path / "catalog" / "catalog.sqlite")
     try:
-        db.execute("UPDATE lease SET expires_at = '2020-01-01T00:00:00+00:00'")
+        db.execute(
+            "INSERT OR REPLACE INTO lease (id, holder, expires_at) VALUES (1, ?, ?)",
+            (run_id, "2020-01-01T00:00:00+00:00"),
+        )
         db.commit()
     finally:
         db.close()
@@ -997,3 +1004,46 @@ def test_a_failed_build_is_journaled_as_a_build_abort(
         event for event in events_of(journal_of(tmp_path)) if event["kind"] == "source_aborted"
     ]
     assert aborted == [{**aborted[0], "kind": "source_aborted", "source": "a", "class": "build"}]
+
+
+def test_the_funnel_sums_repeated_reasons_within_one_source() -> None:
+    """Two skips of one reason in a single source count twice, not once."""
+    events: list[dict[str, object]] = [
+        _run_start("a"),
+        {"kind": "candidate_started", "source": "a", "task_id": "t1", "pull": 1},
+        {
+            "kind": "candidate_finished",
+            "source": "a",
+            "task_id": "t1",
+            "outcome": "skipped",
+            "code": "merge_target",
+            "stage": "gate",
+        },
+        {"kind": "candidate_started", "source": "a", "task_id": "t2", "pull": 2},
+        {
+            "kind": "candidate_finished",
+            "source": "a",
+            "task_id": "t2",
+            "outcome": "skipped",
+            "code": "merge_target",
+            "stage": "gate",
+        },
+    ]
+
+    report = funnel(events, run_id="assay-x", live_holder=None)
+
+    sources = report["sources"]
+    assert isinstance(sources, dict)
+    entry = sources["a"]
+    assert entry == {
+        "listed": 0,
+        "candidates": 2,
+        "skipped": {"merge_target": 2},
+        "admitted": 0,
+        "rejected": 0,
+        "duplicate": 0,
+        "aborted": 0,
+    }
+    total = report["total"]
+    assert isinstance(total, dict)
+    assert total["skipped"] == {"merge_target": 2}
