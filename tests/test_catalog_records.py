@@ -106,6 +106,43 @@ def test_gold_binary_invariants(make: Callable[[], GoldBinary], field: str) -> N
         make()
 
 
+def test_a_record_with_gold_binaries_round_trips_through_json(task_record: TaskRecord) -> None:
+    carried = replace(
+        task_record,
+        gold_binaries=(
+            gold_binary(),
+            gold_binary(mode="100755", size=3),
+            gold_binary(status="deleted", sha256=None, size=0, mode=""),
+        ),
+    )
+
+    wire = json.loads(json.dumps(to_json_dict(carried)))
+
+    assert from_json_dict(TaskRecord, wire) == carried
+    assert wire["gold_binaries"][0] == {
+        "path": "assets/logo.png",
+        "mode": "100644",
+        "sha256": DIGEST,
+        "size": 12,
+        "status": "added",
+    }
+    assert wire["gold_binaries"][2] == {
+        "path": "assets/logo.png",
+        "mode": "",
+        "sha256": None,
+        "size": 0,
+        "status": "deleted",
+    }
+
+
+def test_a_record_stored_before_e5_still_loads(task_record: TaskRecord) -> None:
+    doc = json.loads(json.dumps(to_json_dict(task_record)))
+    assert doc["gold_binaries"] == []  # a fresh record writes the field, empty
+    del doc["gold_binaries"]  # a catalog that predates E5 wrote no field at all
+
+    assert from_json_dict(TaskRecord, doc) == task_record
+
+
 def test_admission_status_values_match_the_spec() -> None:
     assert {status.value for status in AdmissionStatus} == set(SPEC_STATUSES)
 
