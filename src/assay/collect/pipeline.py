@@ -17,7 +17,10 @@ files (E5) are fetched from the cache clone at the pull's head commit and stored
 blobs beside the diff, a pull that cannot be held that way deciding instead — the
 rebuilt trees (cloned lazily, once per run, into ``workdir/cache``; the fetched
 binaries are written into the with_fix tree so text patch plus blobs rebuild the head)
-and the A/B/C validation — each stage writing a skipped or rejected decision — and a
+— the snapshot those trees start from is a bare export of the base commit's tree unless
+the source's ``snapshot.history`` is ``shallow``, in which case it is a git repository
+whose history stops at the base commit (E6) — and the A/B/C validation — each stage
+writing a skipped or rejected decision — and a
 pull that passes them all is assembled into a task record. A git failure at the
 checkout, the head fetch of those binaries, or in the reproduction check rejects
 the pull as ``git_error``; a git timeout, and a git failure with an OSError underneath
@@ -309,7 +312,20 @@ def _take_pull(
             decide("rejected", "git_error", "split")
             return None, decisions
         base = candidate_dir / "base"
-        git.export_tree(repo, base)
+        if effective.source.snapshot.history == "shallow":
+            # A harness under test that needs git (E6): the snapshot is a repository
+            # whose history stops at the base commit. A failure is decided like the
+            # checkout's just above — the pull's git_error, unless it is transient,
+            # the machine's, and the run's.
+            try:
+                git.export_history(repo, base, base_commit)
+            except GitError as error:
+                if _transient(error):
+                    raise
+                decide("rejected", "git_error", "split")
+                return None, decisions
+        else:
+            git.export_tree(repo, base)
         trees = Trees(base, candidate_dir / "with_tests", candidate_dir / "with_fix")
         for patch, tree in (
             (split.test_patch, trees.with_tests),
