@@ -1022,3 +1022,26 @@ def test_a_flake_pruned_record_from_a_collect_run_is_approved_as_reviewed_pruned
         assert admitted.flake_pruned_tests == ("tests/test_n1.py::test_flaky",)
         assert admitted.review_pruned_tests == ()
     assert "reviewed_pruned" in capsys.readouterr().out
+
+
+def test_a_broken_config_is_a_config_error_for_the_review_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A YAML the loader refuses exits 1 for review, as it does for collect."""
+    # An inline credential is refused at load, before the catalog is opened.
+    config = tmp_path / "collector.yaml"
+    config.write_text(
+        "schema_version: 1\n"
+        "collector_version: 0.1.0\n"
+        f"catalog: file://{tmp_path / 'catalog'}\n"
+        "sources: [{id: a, provider: github, repo: acme/a, visibility: public, tenant: t,"
+        " default_branch: main, issue_tracker: {type: none},"
+        " auth: {method: token, token_env: sk-live-0123456789},"
+        " environment: {image: img:1, test_cmd: [pytest]}}]\n",
+        encoding="utf-8",
+    )
+
+    rc = main(["review", "list", "--config", str(config)])
+
+    assert rc == 1
+    assert "token_env" in capsys.readouterr().err

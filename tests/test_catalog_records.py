@@ -19,6 +19,7 @@ from assay.catalog.records import (
     GoldBinary,
     TaskRecord,
     TrackerInfo,
+    VerificationTier,
     Watermark,
 )
 from assay.serde import from_json_dict, to_json_dict
@@ -407,3 +408,66 @@ def test_difficulty_accepts_every_size_and_both_origins(
 def test_difficulty_rejects_inconsistent_labels(values: dict[str, object], offending: str) -> None:
     with pytest.raises(ValueError, match=offending):
         Difficulty(**{"size": "s", **values})  # type: ignore[arg-type]
+
+
+# --- E8: verification tier and the reviewer-pruned list ------------------------------------------
+
+
+def test_an_auto_tier_is_refused_on_a_waiting_or_refused_record() -> None:
+    # `auto` means the machine admitted it: a record still waiting, or one a reviewer
+    # refused, cannot carry it.
+    with pytest.raises(ValueError, match="verification_tier"):
+        make_task_record(
+            admission_status=AdmissionStatus.PENDING_REVIEW,
+            rejection_code=None,
+            verification_tier=VerificationTier.AUTO,
+        )
+    with pytest.raises(ValueError, match="verification_tier"):
+        make_task_record(
+            admission_status=AdmissionStatus.REJECTED,
+            rejection_code="review_rejected",
+            verification_tier=VerificationTier.AUTO,
+        )
+
+
+def test_reviewed_pruned_tier_requires_a_prune_to_point_at() -> None:
+    with pytest.raises(ValueError, match="verification_tier"):
+        make_task_record(
+            verification_tier=VerificationTier.REVIEWED_PRUNED,
+            flake_pruned=False,
+            review_pruned_tests=(),
+        )
+
+
+def test_reviewed_pruned_tier_accepts_either_prune_kind() -> None:
+    flake = make_task_record(
+        verification_tier=VerificationTier.REVIEWED_PRUNED,
+        flake_pruned=True,
+        flake_pruned_tests=("tests/test_n1.py::test_flaky",),
+    )
+    reviewer = make_task_record(
+        verification_tier=VerificationTier.REVIEWED_PRUNED,
+        fail_to_pass=("tests/test_refund.py::test_still_kept",),
+        review_pruned_tests=("tests/test_refund.py::test_retry_twice",),
+    )
+    assert (flake.flake_pruned, reviewer.review_pruned_tests) == (
+        True,
+        ("tests/test_refund.py::test_retry_twice",),
+    )
+
+
+@pytest.mark.parametrize(
+    "review_pruned",
+    [
+        ("tests/b.py::t", "tests/a.py::t"),  # not sorted
+        ("tests/a.py::t", "tests/a.py::t"),  # a repeat
+    ],
+)
+def test_the_reviewer_pruned_list_is_sorted_without_repeats(review_pruned: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError, match="review_pruned_tests"):
+        make_task_record(review_pruned_tests=review_pruned)
+
+
+def test_the_reviewer_pruned_list_never_repeats_a_kept_f2p_test() -> None:
+    with pytest.raises(ValueError, match="review_pruned_tests"):
+        make_task_record(review_pruned_tests=("tests/test_refund.py::test_retry_twice",))
