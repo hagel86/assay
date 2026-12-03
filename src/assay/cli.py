@@ -315,6 +315,11 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     eval_status.add_argument("run_id", metavar="RUN_ID")
     eval_status.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
     eval_status.add_argument("--json", dest="as_json", action="store_true")
+
+    eval_report = eval_commands.add_parser("report", help="per-arm pass@1 report with intervals")
+    eval_report.add_argument("run_id", metavar="RUN_ID")
+    eval_report.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
+    eval_report.add_argument("--json", dest="as_json", action="store_true")
     return parser, collect
 
 
@@ -489,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if args.eval_command == "status":
                 return eval_run.run_status(eval_config, args.run_id, as_json=args.as_json)
+            if args.eval_command == "report":
+                return eval_run.run_report(eval_config, args.run_id, as_json=args.as_json)
             return eval_run.run_cli_eval(
                 eval_config,
                 arms=args.arm,

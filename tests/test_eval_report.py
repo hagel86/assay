@@ -1,0 +1,233 @@
+"""Acceptance tests for EV12: assay eval report."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from assay.catalog.records import (
+    AdmissionStatus,
+    Difficulty,
+    EnvironmentRef,
+    GateResults,
+    SourceInfo,
+    TaskRecord,
+    TrackerInfo,
+    Watermark,
+)
+from assay.catalog.store import FileCatalog
+from assay.eval.config import parse_eval_config
+from assay.eval.report import EmptyReportError, build_report, render_json, render_text
+from assay.eval.run import run_report
+from assay.eval.stats import wilson
+from assay.eval.store import EvalArm, EvalStore
+from assay.eval.types import EvalConfig, canonical_json
+from assay.types import Outcome
+
+_HASH = "sha256:" + "a" * 64
+
+
+def _cfg(cat_dir: Path, *, max_excluded_share: float = 0.10) -> EvalConfig:
+    doc: dict[str, Any] = {
+        "schema_version": 1,
+        "catalog": f"file://{cat_dir}",
+        "workdir": str(cat_dir.parent / "work"),
+        "epochs": 1,
+        "stats": {"seed": 11, "bootstrap": 500, "max_excluded_share": max_excluded_share},
+        "budget": {
+            "max_trials": 50,
+            "max_wall_hours": 1,
+            "max_tokens": 1_000_000,
+            "max_tokens_per_trial": 100_000,
+        },
+        "credentials": {
+            "claude-sub": {
+                "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                "hosts": ["api.anthropic.com"],
+                "source_env": "ASSAY_CLAUDE_TOKEN",
+            }
+        },
+        "harnesses": {"claude": {"adapter": "cli", "version": "2.1.3", "command": ["/bin/a"]}},
+        "arms": [
+            {
+                "id": "arm-a",
+                "harness": "claude",
+                "model": "sonnet-4",
+                "credential": "claude-sub",
+                "declared_confound": "provider web search on",
+            }
+        ],
+    }
+    return parse_eval_config(doc)
+
+
+def _seed_tasks(cat: FileCatalog, buckets: dict[int, str]) -> None:
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    ref = cat.put_blob(b"data")
+    for idx, bucket in buckets.items():
+        cat.upsert_record(
+            TaskRecord(
+                task_id=f"github:org/repo:{idx}",
+                content_hash=f"sha256:{idx:064x}",
+                source=SourceInfo(
+                    "src1", "github", "github.com", "org", "repo", idx, "1" * 40, "2" * 40, now, now, now
+                ),
+                tracker=TrackerInfo("none", "", None, None, "pull_request", ()),
+                environment=EnvironmentRef("e1", _HASH, None, ("pytest",), "pytest_json"),
+                problem_statement_ref=ref,
+                hints_ref=None,
+                test_patch_ref=ref,
+                gold_patch_ref=ref,
+                fail_to_pass=("t::f",),
+                pass_to_pass=(),
+                difficulty=Difficulty("s", bucket, 15, "estimated"),
+                gates=GateResults(True, True, 3, "not_run", (), 0),
+                admission_status=AdmissionStatus.ADMITTED,
+                rejection_code=None,
+                tenant="default",
+                visibility="public",
+                source_status="active",
+                collector_version="0.1.0",
+                config_hash=_HASH,
+                canary_id=cat.canary_id,
+                watermark=Watermark(now, idx),
+                flake_runs=3,
+                collected_at=now,
+                updated_at=now,
+            )
+        )
+
+
+def test_report_computes_fixture_metrics_header_tiers_crash_adjusted_and_json(
+    tmp_path: Path,
+) -> None:
+    cat_dir = tmp_path / "cat"
+    cfg = _cfg(cat_dir)
+    with FileCatalog(cat_dir) as cat:
+        _seed_tasks(cat, {1: "under_15_min", 2: "under_15_min", 3: "15_min_1_h", 4: "15_min_1_h"})
+        store = EvalStore(cat)
+        cfg_blob = cat.put_blob(canonical_json(cfg).encode("utf-8"))
+        store.create_run(
+            run_id="run-1",
+            config_hash=_HASH,
+            config_blob=cfg_blob,
+            task_set_hash="sha256:" + "1" * 64,
+            prompt_hash="sha256:" + "2" * 64,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json='{"max_trials": 50, "max_wall_hours": 1}',
+            assay_version="0.1.0",
+            status="finished",
+        )
+        store.add_arm(
+            EvalArm(
+                run_id="run-1",
+                arm_id="arm-a",
+                fingerprint="sha256:" + "f" * 64,
+                harness="claude",
+                harness_version="2.1.3",
+                bundle_digest="sha256:" + "d" * 64,
+                credential="claude-sub",
+                model="sonnet-4",
+                params_json="{}",
+            )
+        )
+        trials = store.plan_trials("run-1", [("arm-a", f"github:org/repo:{i}", 0) for i in range(1, 5)])
+        # t1 PASS (under_15_min), t2 FAIL (under_15_min), t3 PASS (15_min_1_h), t4 HARNESS_CRASH (15_min_1_h)
+        store.finish_trial(trials[0].trial_id, Outcome.PASSED, agent_wall_seconds=10.0, egress_denied=1)
+        store.finish_trial(trials[1].trial_id, Outcome.FAILED_TESTS, agent_wall_seconds=20.0)
+        store.finish_trial(trials[2].trial_id, Outcome.PASSED, agent_wall_seconds=30.0)
+        store.finish_trial(trials[3].trial_id, Outcome.HARNESS_CRASH, agent_wall_seconds=40.0, egress_denied=2)
+
+        rep = build_report(store, "run-1", catalog=cat, config=cfg)
+        assert rep.incomplete is False
+        assert rep.unreliable is False
+        arm = rep.arms[0]
+        assert arm.n_tasks == 4
+        assert arm.k_epochs == 1
+        assert arm.pass_at_1 == pytest.approx(0.5)
+        assert arm.wilson_ci == pytest.approx(wilson(2, 4))
+        assert arm.bootstrap_ci is not None
+        # Crash-adjusted drops t4 (HARNESS_CRASH): 2 passes / 3 non-crash tasks = 2/3
+        assert arm.crash_adjusted_pass_at_1 == pytest.approx(2.0 / 3.0)
+        assert arm.mean_wall_seconds == pytest.approx(25.0)
+        assert arm.excluded_rate == pytest.approx(0.0)
+        assert arm.egress_denied == 3
+        tiers = {t.tier: (t.n_tasks, t.pass_at_1) for t in arm.tiers}
+        assert tiers == {"under_15_min": (2, 0.5), "15_min_1_h": (2, 0.5)}
+
+        text = render_text(rep)
+        for expected in (
+            "sha256:" + "1" * 64,
+            "sha256:" + "2" * 64,
+            "sha256:" + "f" * 64,
+            "2.1.3",
+            "sha256:" + "d" * 64,
+            "docker",
+            "api.anthropic.com",
+            "claude-sub",
+            "provider web search on",
+            "seed: 11",
+        ):
+            assert expected in text
+
+        parsed = json.loads(render_json(rep))
+        assert parsed["arms"][0]["pass_at_1"] == pytest.approx(arm.pass_at_1)
+        assert parsed["arms"][0]["crash_adjusted_pass_at_1"] == pytest.approx(2.0 / 3.0)
+        assert parsed["arms"][0]["egress_denied"] == 3
+
+
+def test_unreliable_incomplete_and_empty_runs_banners_and_exit_codes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cat_dir = tmp_path / "cat"
+    cfg = _cfg(cat_dir, max_excluded_share=0.10)
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        # 1. Empty run (0 finished trials) -> EmptyReportError and CLI exit 1 with "no results"
+        store.create_run(
+            run_id="run-empty",
+            config_hash=_HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=_HASH,
+            prompt_hash=_HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("run-empty", "arm-a", _HASH, "claude", "2.1.3", None, None, "m1", "{}"))
+        store.plan_trials("run-empty", [("arm-a", "t1", 0)])
+        with pytest.raises(EmptyReportError):
+            build_report(store, "run-empty", catalog=cat, config=cfg)
+
+        # 2. High excluded share (>10%) + interrupted -> UNRELIABLE + INCOMPLETE + exit 2
+        store.create_run(
+            run_id="run-bad",
+            config_hash=_HASH,
+            config_blob=cat.put_blob(canonical_json(cfg).encode("utf-8")),
+            task_set_hash=_HASH,
+            prompt_hash=_HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="interrupted",
+        )
+        store.add_arm(EvalArm("run-bad", "arm-a", _HASH, "claude", "2.1.3", None, "claude-sub", "m1", "{}"))
+        t1, t2, _t3 = store.plan_trials("run-bad", [("arm-a", f"t{i}", 0) for i in range(1, 4)])
+        store.finish_trial(t1.trial_id, Outcome.PASSED, agent_wall_seconds=5.0)
+        store.finish_trial(t2.trial_id, Outcome.INFRA_ERROR, error_code="boom")
+
+    assert run_report(cfg, "run-empty") == 1
+    assert "no results" in capsys.readouterr().err.lower()
+
+    assert run_report(cfg, "run-bad") == 2
+    out = capsys.readouterr().out
+    assert "UNRELIABLE" in out
+    assert "INCOMPLETE" in out
+    assert "1/3" in out  # valid vs planned coverage

@@ -242,3 +242,36 @@ def test_eval_run_cli_prints_run_id_and_bad_config_lists_all_problems(
     stderr = capsys.readouterr().err
     assert "mystery" in stderr
     assert "catalog" in stderr
+
+
+def test_eval_report_cli_json_and_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cat_dir, _ = _seed_catalog_and_trees(tmp_path, n_tasks=2)
+    cfg_path = _write_eval_yaml(tmp_path, cat_dir, tmp_path / "work")
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        store.create_run(
+            run_id="run-rep",
+            config_hash=_HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=_HASH,
+            prompt_hash=_HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+        )
+        store.add_arm(EvalArm("run-rep", "arm-a", _HASH, "fake", "1.0", None, None, "m1", "{}"))
+        t1, t2 = store.plan_trials(
+            "run-rep", [("arm-a", "github:org/repo:1", 0), ("arm-a", "github:org/repo:2", 0)]
+        )
+        store.finish_trial(t1.trial_id, Outcome.PASSED, agent_wall_seconds=2.0)
+        store.finish_trial(t2.trial_id, Outcome.FAILED_TESTS, agent_wall_seconds=4.0)
+
+    assert cli.main(["eval", "report", "run-rep", "--config", str(cfg_path), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["arms"][0]["pass_at_1"] == pytest.approx(0.5)
+    assert cli.main(["eval", "report", "run-rep", "--config", str(cfg_path)]) == 0
+    assert "pass@1" in capsys.readouterr().out

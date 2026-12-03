@@ -650,3 +650,14 @@ def run_cli_eval(
         if result.message:
             print(f"assay: {result.message}", file=sys.stderr)
     return result.exit_code
+
+
+def run_report(
+    config: EvalConfig,
+    run_id: str,
+    *,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    raise NotImplementedError
