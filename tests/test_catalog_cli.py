@@ -1057,4 +1057,78 @@ def test_retirements_answers_only_the_task_they_name(tmp_path: Path) -> None:
         assert catalog.retirements(second) == (
             Retirement(second, "revalidate", "upstream_ref_missing", RETIRED_AT),
         )
+        # a third id, never retired, has no rows to answer with
         assert catalog.retirements(tid(9999)) == ()
+
+
+# --- pins: every list filter survives the trip through argparse -----------------------------------
+
+
+def test_list_status_selects_by_status_through_the_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pin (mutants C01, M01): `--status` reaches the query through argparse. Two
+    records of one source, tenant and visibility that differ only in status — one
+    admitted, one retired — list separately under `--status retired`/`--status
+    admitted`, each excluding the other; no other filter masks the answer."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+        store(catalog, 4822)
+        catalog.retire(tid(4822), reason="license change", retired_by="ops", retired_at=RETIRED_AT)
+
+    assert main(["catalog", "list", "--config", str(config), "--status", "retired"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4822)}  retired  payments  private" in out
+    assert tid(4821) not in out
+
+    assert main(["catalog", "list", "--config", str(config), "--status", "admitted"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4821)}  admitted  payments  private" in out
+    assert tid(4822) not in out
+
+
+def test_list_source_selects_by_source_through_the_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pin (mutant K03): `--source` reaches the query through argparse. Two records
+    that share tenant and visibility and differ only in their source id list apart,
+    both directions; no other filter masks the answer."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+        catalog.upsert_record(
+            make_record("gitlab:acme/docs-site:4823", "docs-site", collected_at=COLLECTED)
+        )
+
+    assert main(["catalog", "list", "--config", str(config), "--source", "docs-site"]) == 0
+    out = capsys.readouterr().out
+    assert "gitlab:acme/docs-site:4823  admitted  payments  private" in out
+    assert tid(4821) not in out
+
+    assert main(["catalog", "list", "--config", str(config), "--source", "payments-core"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4821)}  admitted  payments  private" in out
+    assert "gitlab:acme/docs-site:4823" not in out
+
+
+def test_list_visibility_selects_by_visibility_through_the_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pin (mutant K05): `--visibility` reaches the query through argparse. Two
+    admitted records of one source and tenant that differ only in visibility list
+    apart, both directions; no other filter masks the answer."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+        store(catalog, 4822, visibility="public")
+
+    assert main(["catalog", "list", "--config", str(config), "--visibility", "public"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4822)}  admitted  payments  public" in out
+    assert tid(4821) not in out
+
+    assert main(["catalog", "list", "--config", str(config), "--visibility", "private"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4821)}  admitted  payments  private" in out
+    assert tid(4822) not in out
