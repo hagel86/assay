@@ -105,11 +105,13 @@ def _rewrite(
     name = path.name
     # newline="" keeps the file's line endings as they are, CRLF included.
     text = read_config_text(path, newline="")
-    items = _list_items(parse_yaml(text, name, yaml.compose))
-    if items is None:
-        raise ConfigError([f"{name}: {_UNEDITABLE}"])
+    root = parse_yaml(text, name, yaml.compose)
+    items = _list_items(root)
+    ending = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines(keepends=True)
     if drop is not None:
+        if items is None:
+            raise ConfigError([f"{name}: {_UNEDITABLE}"])
         ids = [_id(item) for item in items]
         if drop not in ids:
             raise ConfigError([f"{name}: sources has no entry with id {drop!r}"])
@@ -119,19 +121,33 @@ def _rewrite(
         while _is_noise(lines[first - 1]):
             first -= 1
         del lines[first : _last_line(items[index], lines) + 1]
+        if len(items) == 1:
+            # The last entry is gone, and an empty block list is no YAML: the key line
+            # spells the empty flow list instead, so the file still loads. A later add
+            # seeds a fresh block-style list from it.
+            key = first - 1
+            indent = " " * (len(lines[key]) - len(lines[key].lstrip()))
+            lines[key : key + 1] = [f"{indent}sources: []{ending}"]
     else:
         assert insert is not None
-        node = items[-1]
-        at = _last_line(node, lines) + 1
-        # The file's own ending, not the unterminated last line's: a file that stops
-        # without a newline still says CRLF or LF everywhere it does end a line.
-        ending = "\r\n" if "\r\n" in text else "\n"
-        if not lines[at - 1].endswith("\n"):
-            lines[at - 1] += ending
-        pad = " " * lines[node.start_mark.line].index("-")
-        block = yaml.safe_dump(insert, sort_keys=False).replace("\r\n", "\n").replace("\n", ending)
-        first, *rest = block.splitlines(keepends=True)
-        lines[at:at] = [pad + "- " + first, *(pad + "  " + line for line in rest)]
+        node = _sources_node(root)
+        if node is not None and not node.value:
+            # An empty list (``sources: []``) has no entry to append after: the whole
+            # list becomes a fresh block-style list holding the new entry.
+            at = node.start_mark.line
+            pad = " " * (len(lines[at]) - len(lines[at].lstrip()))
+            lines[at : at + 1] = [f"{pad}sources:{ending}", *_block(insert, ending, pad)]
+        else:
+            if items is None:
+                raise ConfigError([f"{name}: {_UNEDITABLE}"])
+            last = items[-1]
+            at = _last_line(last, lines) + 1
+            # The file's own ending, not the unterminated last line's: a file that stops
+            # without a newline still says CRLF or LF everywhere it does end a line.
+            if not lines[at - 1].endswith("\n"):
+                lines[at - 1] += ending
+            pad = " " * lines[last.start_mark.line].index("-")
+            lines[at:at] = _block(insert, ending, pad)
 
     edited = "".join(lines)
     try:
@@ -180,6 +196,21 @@ def _list_items(root: yaml.Node | None) -> list[yaml.Node] | None:
     if not isinstance(node, yaml.SequenceNode) or node.flow_style or not node.value:
         return None
     return list(node.value)
+
+
+def _sources_node(root: yaml.Node | None) -> yaml.SequenceNode | None:
+    """The document's ``sources`` sequence node, empty or not; None when there is none."""
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    node = next((value for key, value in root.value if key.value == "sources"), None)
+    return node if isinstance(node, yaml.SequenceNode) else None
+
+
+def _block(insert: dict[str, Any], ending: str, pad: str) -> list[str]:
+    """The entry's block-style lines at the list's indentation."""
+    block = yaml.safe_dump(insert, sort_keys=False).replace("\r\n", "\n").replace("\n", ending)
+    first, *rest = block.splitlines(keepends=True)
+    return [pad + "- " + first, *(pad + "  " + line for line in rest)]
 
 
 def _id(item: yaml.Node) -> object:

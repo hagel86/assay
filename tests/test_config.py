@@ -1948,15 +1948,24 @@ def test_edits_refuse_to_leave_a_file_that_would_not_load(tmp_path: Path) -> Non
 
     with pytest.raises(ConfigError) as invalid:
         add_source(config, entry(id="ledger", repo="acme/ledger", tenant=None), path=path)
-    with pytest.raises(ConfigError) as uneditable:
-        add_source(config, entry(id="ledger", repo="acme/ledger"), path=path)
 
     assert problems_of(invalid) == ["sources[0].tenant: required"]
+    assert path.read_bytes() == original
+
+    # A flow-style list cannot be edited while preserving its formatting; since E10
+    # the empty list is not that refusal, so the flow document below carries it.
+    flow = tmp_path / "flow.yaml"
+    flow.write_text(yaml.safe_dump(document(), default_flow_style=True), encoding="utf-8")
+    flow_original = flow.read_bytes()
+
+    with pytest.raises(ConfigError) as uneditable:
+        add_source(load_config(flow), entry(id="ledger", repo="acme/ledger"), path=flow)
+
     assert problems_of(uneditable) == [
-        "collector.yaml: sources is not a block-style list, so the file cannot be edited "
+        "flow.yaml: sources is not a block-style list, so the file cannot be edited "
         "while preserving its formatting"
     ]
-    assert path.read_bytes() == original
+    assert flow.read_bytes() == flow_original
 
 
 def test_add_source_writes_nothing_when_the_entry_is_invalid(tmp_path: Path) -> None:
@@ -1972,13 +1981,21 @@ def test_add_source_writes_nothing_when_the_entry_is_invalid(tmp_path: Path) -> 
 
 
 def test_remove_source_writes_nothing_when_the_result_would_not_load(tmp_path: Path) -> None:
-    path = write(tmp_path, yaml.safe_dump(document() | {"sources": [entry()]}, sort_keys=False))
+    # Removing from a flow-style list is refused — the formatting cannot be kept —
+    # and the file stays byte-identical. (E10: removing a config's only entry from a
+    # block-style list now succeeds, rewriting the list as `sources: []`; the unloadable
+    # `sources:` left behind by the old refusal is gone, see the removal test of the
+    # last entry below.)
+    path = write(tmp_path, yaml.safe_dump(document(), default_flow_style=True))
     original = path.read_bytes()
 
     with pytest.raises(ConfigError) as exc:
         remove_source(load_config(path), "payments-core", path=path)
 
-    assert problems_of(exc) == ["collector.yaml: the edit would not load (sources: required)"]
+    assert problems_of(exc) == [
+        "collector.yaml: sources is not a block-style list, so the file cannot be edited "
+        "while preserving its formatting"
+    ]
     assert path.read_bytes() == original
 
 
