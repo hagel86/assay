@@ -48,6 +48,25 @@ def _entry_text(entry_file: str | None) -> str:
     return text
 
 
+def _non_utf8_value(node: object) -> str | None:
+    """The first string in a parsed entry — mapping keys included — that no UTF-8
+    decode could read, or ``None`` when every string in it round-trips."""
+    if isinstance(node, str):
+        return None if _round_trips_utf8(node) else node
+    if isinstance(node, dict):
+        for key, value in node.items():
+            found = _non_utf8_value(key) or _non_utf8_value(value)
+            if found is not None:
+                return found
+        return None
+    if isinstance(node, list):
+        for value in node:
+            found = _non_utf8_value(value)
+            if found is not None:
+                return found
+    return None
+
+
 def run_add(
     config: CollectorConfig, path: Path, *, entry_file: str | None, overrides: Mapping[str, str]
 ) -> int:
@@ -62,10 +81,33 @@ def run_add(
     entry and the file stays byte-identical; then the file is rewritten atomically,
     the entry appended after the last one with the rest of the file kept as it is.
     Nothing contacts the host.
+
+    A string that no UTF-8 decode could read is refused at exit 2 before anything
+    is read further or written (E10-fix): every override value is checked first,
+    then every string of the parsed entry — the loader's own text reader answers
+    undecodable bytes on the entry paths, so argv is the way one arrives — because
+    a surrogate the file did hold would come back as an entry no command could
+    name again.
     """
+    for name, value in overrides.items():
+        if not _round_trips_utf8(value):
+            flag = f"--{name.replace('_', '-')}"
+            print(
+                f"assay: source add: {flag} {ascii(value)} is not UTF-8 text, so nothing is added",
+                file=sys.stderr,
+            )
+            return 2
     entry = parse_yaml(_entry_text(entry_file), "entry")
     if not isinstance(entry, dict):
         raise ConfigError(["entry: expected a mapping"])
+    hidden = _non_utf8_value(entry)
+    if hidden is not None:
+        print(
+            f"assay: source add: entry value {ascii(hidden)} is not UTF-8 text,"
+            " so nothing is added",
+            file=sys.stderr,
+        )
+        return 2
     entry.update(overrides)
     added = add_source(config, entry, path=path)
     source = added.sources[-1]
