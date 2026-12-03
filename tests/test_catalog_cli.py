@@ -8,14 +8,37 @@ exists at this base — the file catalog over SQLite — so the store tests are 
 
 from __future__ import annotations
 
+import hashlib
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from conftest import COLLECTED
-from test_catalog_store import make_record
+from test_catalog_store import FakeClock, make_record
 
-from assay.catalog.records import AdmissionStatus, RecordFilter
+from assay.catalog.errors import CatalogError, RetireRefused, UnknownTask
+from assay.catalog.records import (
+    AdmissionStatus,
+    GoldBinary,
+    RecordFilter,
+    Retirement,
+    TaskRecord,
+)
 from assay.catalog.store import FileCatalog
+
+RETIRED_AT = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
+RETIRED_BY = "ops"
+REASON = "  license change  "
+STRIPPED = "license change"
+
+STATEMENT = b"The refund retry loop double-charges cardholders."
+TEST_PATCH = (
+    b"diff --git a/tests/test_refund.py b/tests/test_refund.py\n+def test_retry_twice(): ...\n"
+)
+GOLD_PATCH = b"diff --git a/src/refund.py b/src/refund.py\n+while charged: retry()\n"
+GOLD_BINARY = b"\x89PNG\r\n\x1a\nnot really a png, but bytes are bytes"
+VALIDATION = b'{"fail_to_pass": ["tests/test_refund.py::test_retry_twice"]}'
 
 
 def tid(number: int) -> str:
@@ -27,6 +50,52 @@ def store(catalog: FileCatalog, number: int, **overrides: Any) -> str:
     record = make_record(tid(number), "payments-core", collected_at=COLLECTED, **overrides)
     catalog.upsert_record(record)
     return record.task_id
+
+
+def store_with_blobs(catalog: FileCatalog, number: int, **overrides: Any) -> TaskRecord:
+    """One admitted record whose statement, patches, gold binary and validation are blobs."""
+    record = make_record(
+        tid(number),
+        "payments-core",
+        collected_at=COLLECTED,
+        problem_statement_ref=catalog.put_blob(STATEMENT),
+        test_patch_ref=catalog.put_blob(TEST_PATCH),
+        gold_patch_ref=catalog.put_blob(GOLD_PATCH),
+        validation_ref=catalog.put_blob(VALIDATION),
+        gold_binaries=(
+            GoldBinary(
+                path="assets/logo.png",
+                mode="100644",
+                sha256=catalog.put_blob(GOLD_BINARY),
+                size=len(GOLD_BINARY),
+                status="added",
+            ),
+        ),
+        **overrides,
+    )
+    catalog.upsert_record(record)
+    return record
+
+
+def blob_bodies(record: TaskRecord) -> dict[str, bytes]:
+    """Every blob key of the record, named: statement, patches, binaries, validation."""
+    bodies = {
+        "statement": record.problem_statement_ref,
+        "test_patch": record.test_patch_ref,
+        "gold_patch": record.gold_patch_ref,
+        "validation": record.validation_ref,
+    }
+    for binary in record.gold_binaries:
+        if binary.sha256 is not None:
+            bodies[f"gold_binary:{binary.path}"] = binary.sha256
+    return bodies  # type: ignore[dict-item]
+
+
+def stored(catalog: FileCatalog, number: int) -> TaskRecord:
+    """The record stored under ``github:acme/payments-core:<number>``, never None."""
+    record = catalog.get_record(tid(number))
+    assert record is not None
+    return record
 
 
 # --- the store: list_records ----------------------------------------------------------------------
@@ -125,3 +194,109 @@ def test_list_records_ands_the_filter_fields(tmp_path: Path) -> None:
         )
 
     assert [record.task_id for record in matches] == [tid(4821), tid(4823)]
+
+
+# --- the store: retire ----------------------------------------------------------------------------
+
+
+def test_retire_moves_an_admitted_record_audits_it_and_keeps_every_blob(
+    tmp_path: Path,
+) -> None:
+    """Retire is not delete: the record moves with its reason and date, the audit row
+    lands with it, and every blob still reads back and verifies against its ref."""
+    clock = FakeClock(COLLECTED)
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+        moved = catalog.retire(
+            record.task_id, reason=REASON, retired_by=RETIRED_BY, retired_at=RETIRED_AT
+        )
+
+        assert moved.admission_status is AdmissionStatus.RETIRED
+        assert moved.retire_reason == STRIPPED  # the reason is stored stripped
+        assert moved.retired_at == RETIRED_AT
+        assert moved.collected_at == COLLECTED  # the first collection time is the record's
+        assert [entry.task_id for entry in catalog.retirements(record.task_id)] == [record.task_id]
+        audit = catalog.retirements(record.task_id)[0]
+        assert audit == Retirement(record.task_id, RETIRED_BY, STRIPPED, RETIRED_AT)
+        # Nothing left the blob store: every key reads back and hashes to its ref.
+        for name, ref in blob_bodies(moved).items():
+            body = catalog.get_blob(ref)
+            assert hashlib.sha256(body).hexdigest() == ref.removeprefix("sha256:"), name
+        assert catalog.get_blob(moved.gold_binaries[0].sha256) == GOLD_BINARY  # type: ignore[index]
+
+
+def test_retired_records_stay_listed_under_their_status(tmp_path: Path) -> None:
+    """Retire is not delete: the record stays listed, under `--status retired` and unfiltered."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store(catalog, 4821)
+        catalog.retire(task_id, reason=REASON, retired_by=RETIRED_BY, retired_at=RETIRED_AT)
+
+        retired = catalog.list_records(RecordFilter(statuses=(AdmissionStatus.RETIRED,)))
+
+    assert [record.task_id for record in retired] == [task_id]
+    assert retired[0].retire_reason == STRIPPED
+    assert retired[0].retired_at == RETIRED_AT
+
+
+@pytest.mark.parametrize(
+    ("status", "rejection"),
+    [
+        (AdmissionStatus.PENDING_REVIEW, None),
+        (AdmissionStatus.REJECTED, "gate_failed"),
+        (AdmissionStatus.CANDIDATE, None),
+        (AdmissionStatus.ORPHANED, None),
+    ],
+)
+def test_only_an_admitted_record_retires_and_a_refusal_writes_nothing(
+    tmp_path: Path, status: AdmissionStatus, rejection: str | None
+) -> None:
+    """`pending_review`, `rejected`, `candidate` and `orphaned` refuse, naming their state."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store(catalog, 4821, status=status, rejection_code=rejection)
+
+        with pytest.raises(RetireRefused) as excinfo:
+            catalog.retire(task_id, reason=REASON, retired_by=RETIRED_BY, retired_at=RETIRED_AT)
+
+        assert str(excinfo.value) == f"cannot retire {task_id}: it is {status.value}, not admitted"
+        unchanged = catalog.get_record(task_id)
+        assert unchanged is not None
+        assert unchanged.admission_status is status
+        assert unchanged.retire_reason is None
+        assert catalog.retirements(task_id) == ()
+
+
+def test_retiring_twice_is_refused_not_a_no_op(tmp_path: Path) -> None:
+    """An already-retired record refuses a second retire: the first audit row stands alone."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store(catalog, 4821)
+        catalog.retire(task_id, reason=REASON, retired_by=RETIRED_BY, retired_at=RETIRED_AT)
+
+        with pytest.raises(RetireRefused) as excinfo:
+            catalog.retire(task_id, reason="again", retired_by=RETIRED_BY, retired_at=RETIRED_AT)
+
+        assert str(excinfo.value) == f"cannot retire {task_id}: it is retired, not admitted"
+        assert len(catalog.retirements(task_id)) == 1
+
+
+def test_a_blank_reason_refuses_the_retire(tmp_path: Path) -> None:
+    """A reason that survives no strip retires nothing: the audit must say why."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store(catalog, 4821)
+
+        for blank in ("", "   ", "\n\t "):
+            with pytest.raises(RetireRefused, match="say why"):
+                catalog.retire(task_id, reason=blank, retired_by=RETIRED_BY, retired_at=RETIRED_AT)
+
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(task_id) == ()
+
+
+def test_retiring_an_unknown_task_id_names_it(tmp_path: Path) -> None:
+    """An id with no record is an unknown task, not a refusal: nothing to retire."""
+    with FileCatalog(tmp_path) as catalog:
+        with pytest.raises(CatalogError) as excinfo:
+            catalog.retire(tid(9999), reason=REASON, retired_by=RETIRED_BY, retired_at=RETIRED_AT)
+
+        assert isinstance(excinfo.value, UnknownTask)
+        assert "no record is stored" in str(excinfo.value)
