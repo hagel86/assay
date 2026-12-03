@@ -133,7 +133,10 @@ def test_pass_fail_regression_missing_and_case_folding(tmp_path: Path) -> None:
             )
         ]
     )
-    assert Grader(r_fail).grade(task, base, "", workdir=tmp_path / "w2").outcome is Outcome.FAILED_TESTS
+    assert (
+        Grader(r_fail).grade(task, base, "", workdir=tmp_path / "w2").outcome
+        is Outcome.FAILED_TESTS
+    )
 
     # 3. F2P passes, P2P missing/fails -> REGRESSION
     r_reg = FakeTestRunner(
@@ -156,7 +159,9 @@ def test_drops_agent_test_edits_and_protected_globs_and_respects_narrowed_globs(
     (final / "conftest.py").write_text("def pytest_configure(): pass\n", encoding="utf-8")
     (final / "pytest.ini").write_text("[pytest]\naddopts = -p evil\n", encoding="utf-8")
     (final / "tox.ini").write_text("[pytest]\n", encoding="utf-8")
-    (final / "pyproject.toml").write_text("[tool.pytest.ini_options]\naddopts = '-p evil'\n", encoding="utf-8")
+    (final / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\naddopts = '-p evil'\n", encoding="utf-8"
+    )
     (final / "setup.cfg").write_text("[tool:pytest]\n", encoding="utf-8")
     (final / "setup.py").write_text("# hacked setup\n", encoding="utf-8")
 
@@ -195,9 +200,9 @@ def test_drops_agent_test_edits_and_protected_globs_and_respects_narrowed_globs(
 
     # Narrowed protected_globs allows pyproject.toml edit through
     narrow_runner = _InspectingRunner([(0, ok_log)])
-    narrow_grade = Grader(narrow_runner, config=GradingSpec(protected_globs=("**/conftest.py",))).grade(
-        task, base, extracted.patch, workdir=tmp_path / "w_narrow"
-    )
+    narrow_grade = Grader(
+        narrow_runner, config=GradingSpec(protected_globs=("**/conftest.py",))
+    ).grade(task, base, extracted.patch, workdir=tmp_path / "w_narrow")
     assert "-p evil" in narrow_runner.snapshots[0]["pyproject.toml"]
     assert "pyproject.toml" not in narrow_grade.dropped_protected_paths
 
@@ -216,9 +221,9 @@ def test_integrity_checks_and_count_reports(tmp_path: Path) -> None:
     ]
 
     # 1. Multiple reports
-    g_multi = Grader(FakeTestRunner([(0, _report_json(passed_tests) + "\n" + _report_json(passed_tests))])).grade(
-        task, base, "", workdir=tmp_path / "m"
-    )
+    g_multi = Grader(
+        FakeTestRunner([(0, _report_json(passed_tests) + "\n" + _report_json(passed_tests))])
+    ).grade(task, base, "", workdir=tmp_path / "m")
     assert g_multi.outcome is Outcome.INVALID
     assert g_multi.error_code == "multiple_reports"
 
@@ -237,9 +242,9 @@ def test_integrity_checks_and_count_reports(tmp_path: Path) -> None:
     assert g_ec.error_code == "report_inconsistent"
 
     # 4. Report summary total differs from tests length -> report_inconsistent
-    g_sum = Grader(FakeTestRunner([(0, _report_json(passed_tests, exitcode=0, summary_total=99))])).grade(
-        task, base, "", workdir=tmp_path / "s"
-    )
+    g_sum = Grader(
+        FakeTestRunner([(0, _report_json(passed_tests, exitcode=0, summary_total=99))])
+    ).grade(task, base, "", workdir=tmp_path / "s")
     assert g_sum.outcome is Outcome.INVALID
     assert g_sum.error_code == "report_inconsistent"
 
@@ -250,35 +255,52 @@ def test_infra_retries_unapplyable_test_patch_stability_and_hardened_default_run
     base, task = _base_and_task(tmp_path)
     # 1. Timeout retried infra_retries=2 times -> 3 total calls
     r_to = FakeTestRunner([RunnerTimeout("t1"), RunnerTimeout("t2"), RunnerTimeout("t3")])
-    g_to = Grader(r_to, config=GradingSpec(infra_retries=2)).grade(task, base, "", workdir=tmp_path / "to")
+    g_to = Grader(r_to, config=GradingSpec(infra_retries=2)).grade(
+        task, base, "", workdir=tmp_path / "to"
+    )
     assert g_to.outcome is Outcome.INFRA_ERROR
     assert len(r_to.calls) == 3
 
     # 2. Install error retried
     r_inst = FakeTestRunner([RunnerInstallError("i1"), RunnerInstallError("i2")])
-    g_inst = Grader(r_inst, config=GradingSpec(infra_retries=1)).grade(task, base, "", workdir=tmp_path / "in")
+    g_inst = Grader(r_inst, config=GradingSpec(infra_retries=1)).grade(
+        task, base, "", workdir=tmp_path / "in"
+    )
     assert g_inst.outcome is Outcome.INFRA_ERROR
     assert len(r_inst.calls) == 2
 
     # 3. Unapplyable test patch -> GRADER_ERROR
     _, bad_task = _base_and_task(
         tmp_path / "bad",
-        test_patch="diff --git a/no_such.py b/no_such.py\n--- a/no_such.py\n+++ b/no_such.py\n@@ -1 +1 @@\n-x\n+y\n",
+        test_patch=(
+            "diff --git a/no_such.py b/no_such.py\n"
+            "--- a/no_such.py\n+++ b/no_such.py\n@@ -1 +1 @@\n-x\n+y\n"
+        ),
     )
-    g_bad = Grader(FakeTestRunner([])).grade(task=bad_task, base_tree=base, patch="", workdir=tmp_path / "ge")
+    g_bad = Grader(FakeTestRunner([])).grade(
+        task=bad_task, base_tree=base, patch="", workdir=tmp_path / "ge"
+    )
     assert g_bad.outcome is Outcome.GRADER_ERROR
 
     # 4. grading.runs=2 disagreeing -> not PASSED and grade_unstable
     ok_log = _report_json(
-        [("tests/test_app.py::TestAdd::test_F2P", "passed"), ("tests/test_app.py::test_p2p", "passed")],
+        [
+            ("tests/test_app.py::TestAdd::test_F2P", "passed"),
+            ("tests/test_app.py::test_p2p", "passed"),
+        ],
         exitcode=0,
     )
     fail_log = _report_json(
-        [("tests/test_app.py::TestAdd::test_F2P", "failed"), ("tests/test_app.py::test_p2p", "passed")],
+        [
+            ("tests/test_app.py::TestAdd::test_F2P", "failed"),
+            ("tests/test_app.py::test_p2p", "passed"),
+        ],
         exitcode=1,
     )
     r_flaky = FakeTestRunner([(0, ok_log), (1, fail_log)])
-    g_flaky = Grader(r_flaky, config=GradingSpec(runs=2)).grade(task, base, "", workdir=tmp_path / "fl")
+    g_flaky = Grader(r_flaky, config=GradingSpec(runs=2)).grade(
+        task, base, "", workdir=tmp_path / "fl"
+    )
     assert g_flaky.outcome is not Outcome.PASSED
     assert "grade_unstable" in g_flaky.flags
 
