@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import sqlite3
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.config import load_config
+from assay.config.schema import RemovePolicy
 from assay.sources.base import PullRequest
 from assay.testing.fake_source import FakeSource
 
@@ -816,6 +818,138 @@ def test_remove_scrubs_a_credential_from_removed_by(
         assert verdict.reviewer == "***"
     assert FAKE_TOKEN.encode() not in (tmp_path / "catalog" / "catalog.sqlite").read_bytes()
     assert FAKE_TOKEN.encode() not in config.read_bytes()
+
+
+# --- a second removal applies its policy and the row names the latest removal (E10-fix) -----------
+
+
+def catalog_tables(tmp_path: Path) -> dict[str, list[tuple[object, ...]]]:
+    """Every row of the tables a removal touches: the state a retry must not change."""
+    connection = sqlite3.connect(tmp_path / "catalog" / "catalog.sqlite")
+    try:
+        return {
+            table: connection.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+            for table in (
+                "records",
+                "retirements",
+                "review_verdicts",
+                "source_removals",
+                "watermarks",
+            )
+        }
+    finally:
+        connection.close()
+
+
+def test_a_second_removal_after_a_re_add_applies_the_current_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Remove `keep`, re-add the source, remove again with `retire`: the records the
+    first removal only marked are retired now — the policy is applied even though the
+    records already carry `source_status: removed` — and the removal row names the
+    current removal. A retry of that completed removal changes nothing at all."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    store_records(tmp_path, "payments-core", 4821, 4822)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.upsert_record(
+            make_record(
+                "github:acme/payments-core:4823",
+                "payments-core",
+                status=AdmissionStatus.PENDING_REVIEW,
+                collected_at=datetime(2026, 11, 17, 6, 0, tzinfo=UTC),
+            )
+        )
+    remove = [
+        "source",
+        "remove",
+        "payments-core",
+        "--config",
+        str(config),
+        "--removed-by",
+    ]
+    assert main([*remove, "alice", "--policy", "keep"]) == 0
+    capsys.readouterr()
+    feed_stdin(monkeypatch, yaml.safe_dump(source_entry("payments-core", "acme/payments-core")))
+    assert main(["source", "add", "--config", str(config)]) == 0
+    capsys.readouterr()
+
+    rc = main([*remove, "bob", "--policy", "retire"])
+
+    capsys.readouterr()
+    assert rc == 0
+    stored = {record.task_id: record for record in records_of(tmp_path, "payments-core")}
+    for retired_id in ("github:acme/payments-core:4821", "github:acme/payments-core:4822"):
+        assert stored[retired_id].admission_status is AdmissionStatus.RETIRED
+        assert stored[retired_id].retire_reason == "source_removed"
+        assert stored[retired_id].source_status == "removed"
+    assert stored["github:acme/payments-core:4823"].admission_status is AdmissionStatus.REJECTED
+    (removal,) = removals_of(tmp_path)
+    assert removal.policy.value == "retire"
+    assert removal.removed_by == "bob"
+    assert removal.retired == ("github:acme/payments-core:4821", "github:acme/payments-core:4822")
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        for retired_id in ("github:acme/payments-core:4821", "github:acme/payments-core:4822"):
+            (audit,) = catalog.retirements(retired_id)
+            assert audit.retired_by == "bob"
+            assert audit.reason == "source_removed"
+
+    # The retry — same removal, nothing left to move — writes nothing: not the row,
+    # not an audit row, not a record byte.
+    before = catalog_tables(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.remove_source(
+            "payments-core",
+            policy=RemovePolicy.RETIRE,
+            removed_by="bob",
+            removed_at=datetime(2026, 12, 3, 9, 0, tzinfo=UTC),
+        )
+    assert catalog_tables(tmp_path) == before
+
+
+def test_a_second_removal_cancels_the_new_pending_items_and_records_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Remove, re-add, gain a new in-flight sign-off item, remove again: the new item
+    is cancelled — its siblings being already marked removed gates nothing — and the
+    removal row names the latest removal and what it cancelled."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    store_records(tmp_path, "payments-core", 4821)
+    remove = ["source", "remove", "payments-core", "--config", str(config), "--removed-by"]
+    assert main([*remove, "alice", "--policy", "keep"]) == 0
+    capsys.readouterr()
+    feed_stdin(monkeypatch, yaml.safe_dump(source_entry("payments-core", "acme/payments-core")))
+    assert main(["source", "add", "--config", str(config)]) == 0
+    capsys.readouterr()
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.upsert_record(
+            make_record(
+                "github:acme/payments-core:4822",
+                "payments-core",
+                status=AdmissionStatus.PENDING_REVIEW,
+                collected_at=datetime(2026, 11, 17, 6, 0, tzinfo=UTC),
+            )
+        )
+
+    rc = main([*remove, "bob", "--policy", "keep"])
+
+    assert rc == 0
+    stored = {record.task_id: record for record in records_of(tmp_path, "payments-core")}
+    cancelled = stored["github:acme/payments-core:4822"]
+    assert cancelled.admission_status is AdmissionStatus.REJECTED
+    assert cancelled.rejection_code == "source_removed"
+    assert stored["github:acme/payments-core:4821"].admission_status is AdmissionStatus.ADMITTED
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        (verdict,) = catalog.review_verdicts("github:acme/payments-core:4822")
+        assert verdict.reviewer == "bob"
+        assert verdict.reasons == ("source_removed",)
+    (removal,) = removals_of(tmp_path)
+    assert removal.removed_by == "bob"
+    assert removal.cancelled == ("github:acme/payments-core:4822",)
+    assert removal.policy.value == "keep"
 
 
 # --- the next run --------------------------------------------------------------------------------
