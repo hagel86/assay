@@ -1953,3 +1953,43 @@ def test_removals_are_listed_oldest_first(tmp_path: Path) -> None:
         )
 
         assert catalog.source_removals() == (first, second)
+
+
+def test_a_no_op_removal_with_a_different_policy_keeps_the_row_that_did_something(
+    tmp_path: Path,
+) -> None:
+    """A keep removal after a completed retire moves nothing — the row must stay the
+    retire's: its policy, its retired ids, its remover and instant. A row a no-op pass
+    overwrote with 0/0/0 would tell every later reader of a retire that never happened."""
+    wrote_at = REMOVED_AT + HOUR
+    with FileCatalog(tmp_path, clock=FakeClock(wrote_at)) as catalog:
+        store_source(catalog, "payments-core", 4821)
+        catalog.upsert_record(
+            make_record(
+                tid(4822),
+                "payments-core",
+                status=AdmissionStatus.PENDING_REVIEW,
+                collected_at=COLLECTED,
+            )
+        )
+        first = catalog.remove_source(
+            "payments-core", policy=RemovePolicy.RETIRE, removed_by="ops", removed_at=REMOVED_AT
+        )
+        assert first.retired == (tid(4821),) and first.cancelled == (tid(4822),)
+
+        again = catalog.remove_source(
+            "payments-core", policy=RemovePolicy.KEEP, removed_by="auditor", removed_at=wrote_at
+        )
+
+        assert again.retired == () and again.cancelled == () and again.marked == 0
+        assert catalog.source_removals() == (
+            SourceRemoval(
+                "payments-core",
+                RemovePolicy.RETIRE,
+                "ops",
+                REMOVED_AT,
+                (tid(4821),),
+                (tid(4822),),
+                2,
+            ),
+        )
