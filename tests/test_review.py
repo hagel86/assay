@@ -576,6 +576,26 @@ def test_a_severity_above_zero_admits_with_the_bucket_and_the_brief(tmp_path: Pa
         assert admitted.verification_tier is VerificationTier.REVIEWED
 
 
+def test_the_under_15_min_bucket_records_ten_minutes(tmp_path: Path) -> None:
+    """Pin (bucket table): an `under_15_min` approve records its representative 10
+    minutes — the one bucket value no test asserted, so a 10 -> 11 typo would ship."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        admitted = queue.approve(
+            catalog,
+            task_id,
+            reviewer=REVIEWER,
+            bucket="under_15_min",
+            brief=BRIEF,
+            decided_at=DECIDED,
+        )
+
+        assert admitted.difficulty.human_bucket == "under_15_min"
+        assert admitted.difficulty.human_minutes == 10
+        assert admitted.requirements_brief == BRIEF
+
+
 # --- pruning fail-to-pass tests on an approve -----------------------------------------------------
 
 PRUNE_REASON = "the test asserts an unstated retry count; the statement never mentions it"
@@ -677,6 +697,76 @@ def test_pruning_every_fail_to_pass_test_is_refused(tmp_path: Path) -> None:
         assert item.admission_status is AdmissionStatus.PENDING_REVIEW
         assert item.fail_to_pass == (F2P_A, F2P_B, F2P_C)
         assert catalog.review_verdicts(task_id) == ()
+
+
+def test_a_prune_list_that_repeats_every_test_is_still_a_refusal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Repeating every F2P id through `--prune-f2p` prunes everything: the duplicate
+    must not carry the count past the never-all guard (and must not traceback)."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = three_f2p(catalog)
+
+    rc = _exit_code(
+        [
+            "review",
+            "approve",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--prune-f2p",
+            F2P_A,
+            "--prune-f2p",
+            F2P_B,
+            "--prune-f2p",
+            F2P_C,
+            "--prune-f2p",
+            F2P_C,
+            "--reason",
+            PRUNE_REASON,
+        ]
+    )
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.startswith("assay:") and err.count("\n") == 1
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        item = catalog.get_record(task_id)
+        assert item is not None and item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert item is not None and item.fail_to_pass == (F2P_A, F2P_B, F2P_C)
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_a_duplicated_prune_id_is_deduped_before_the_guards_and_the_audit_row(
+    tmp_path: Path,
+) -> None:
+    """(a, a) against an F2P list of (a, b) prunes a once and keeps b: the duplicate
+    is dropped, order-preserving, before the never-all guard counts and before the
+    audit row is written."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(
+            catalog, 1, fail_to_pass=(F2P_A, F2P_B), difficulty=Difficulty(size="s")
+        )
+        try:
+            admitted = queue.approve(
+                catalog,
+                task_id,
+                reviewer=REVIEWER,
+                prune_f2p=(F2P_A, F2P_A),
+                prune_reason=PRUNE_REASON,
+                decided_at=DECIDED,
+            )
+        except ReviewError as error:
+            pytest.fail(f"the duplicated prune of one test was refused, not accepted: {error}")
+
+        assert admitted.admission_status is AdmissionStatus.ADMITTED
+        assert admitted.fail_to_pass == (F2P_B,)
+        assert admitted.review_pruned_tests == (F2P_A,)
+        (verdict,) = catalog.review_verdicts(task_id)
+        assert verdict.pruned_tests == (F2P_A,)  # the id once, not twice
 
 
 def test_an_approve_with_a_prune_updates_the_record_and_the_audit_row(tmp_path: Path) -> None:
@@ -961,6 +1051,231 @@ def test_a_refused_verdict_exits_2_and_writes_nothing(
         with FileCatalog(tmp_path / "catalog") as again:
             assert again.get_record(pending_id(1)) is not None
             assert len(again.review_verdicts(pending_id(1))) == 1
+
+
+# --- the CLI refuses bad input instead of tracebacking (E8-fix) -----------------------------------
+
+
+def _exit_code(args: list[str]) -> int:
+    """`main`'s exit code. An escaping exception is not a CLI exit code, so it fails
+    here, as the assertion it is: a refused input must be a one-line message."""
+    try:
+        return main(args)
+    except Exception as error:  # noqa: BLE001 - the message names what escaped
+        pytest.fail(f"the CLI raised {type(error).__name__}: {error}")
+
+
+@pytest.mark.parametrize(
+    ("verb", "task_id", "extra"),
+    [
+        pytest.param(
+            "reject", pending_id(1), ["--reviewer", REVIEWER, "--reason", ""], id="empty-reason"
+        ),
+        pytest.param(
+            "request-changes",
+            pending_id(1),
+            ["--reviewer", REVIEWER, "--note", ""],
+            id="empty-note",
+        ),
+        pytest.param("approve", pending_id(1), ["--reviewer", ""], id="empty-reviewer"),
+        pytest.param(
+            "reject", pending_id(1), ["--reviewer", "   ", "--reason", REASON], id="blank-reviewer"
+        ),
+        pytest.param("approve", "", ["--reviewer", REVIEWER], id="empty-task-id"),
+        pytest.param(
+            "request-changes",
+            "../../etc/passwd",
+            ["--reviewer", REVIEWER, "--note", NOTE],
+            id="path-like-task-id",
+        ),
+    ],
+)
+def test_a_bad_verdict_input_exits_2_and_writes_nothing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    verb: str,
+    task_id: str,
+    extra: list[str],
+) -> None:
+    """A verdict the review layer cannot record - blank reviewer, blank reason or
+    note, or an id that is no task id - exits 2 with one line and writes nothing:
+    no status move, no audit row."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_pending(catalog, 1)
+
+    rc = _exit_code(["review", verb, task_id, "--config", str(config), *extra])
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.startswith("assay:") and err.count("\n") == 1
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        item = catalog.get_record(pending_id(1))
+        assert item is not None and item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert catalog.review_verdicts(pending_id(1)) == ()
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_an_undecodable_brief_file_is_a_refusal_naming_the_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `--brief-file` that is not UTF-8 is refused with one line naming the file,
+    not a UnicodeDecodeError traceback."""
+    config = write_config(tmp_path)
+    bad = tmp_path / "brief.bin"
+    bad.write_bytes(b"\xff\xfe not utf-8 \x80")
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_pending(catalog, 1)
+
+    rc = _exit_code(
+        [
+            "review",
+            "approve",
+            pending_id(1),
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--brief-file",
+            str(bad),
+        ]
+    )
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.startswith("assay:") and err.count("\n") == 1
+    assert str(bad) in err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        item = catalog.get_record(pending_id(1))
+        assert item is not None and item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert catalog.review_verdicts(pending_id(1)) == ()
+
+
+# --- reviewer free text is scrubbed of credential values (E8-fix) ---------------------------------
+
+FAKE_TOKEN = "ghp_CANARYcanaryCANARYcanary0123456789"
+
+
+def _token_config(tmp_path: Path) -> Path:
+    """A collector YAML whose one source resolves ASSAY_REVIEW_TOKEN: the variable a
+    review run scrubs free text against, the way a collect run carries its journal."""
+    return write_config(
+        tmp_path,
+        sources=[
+            source_entry(
+                "a",
+                "acme/payments-core",
+                auth={"method": "token", "token_env": "ASSAY_REVIEW_TOKEN"},
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize("field", ["brief", "brief-file", "reason", "prune-reason", "note"])
+def test_a_credential_in_reviewer_text_is_stored_scrubbed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+) -> None:
+    """The reviewer's free text runs through the E4 scrubber before it is stored: a
+    credential value pasted into a brief, a brief file, a reason or a note reaches
+    the record, the audit row and `review show --json` only scrubbed."""
+    monkeypatch.setenv("ASSAY_REVIEW_TOKEN", FAKE_TOKEN)
+    config = _token_config(tmp_path)
+    brief_file = tmp_path / "brief.txt"
+    brief_file.write_text(f"expected: retries; {FAKE_TOKEN}\n", encoding="utf-8")
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        if field == "prune-reason":
+            task_id = store_pending(
+                catalog, 1, fail_to_pass=(F2P_A, F2P_B), difficulty=Difficulty(size="s")
+            )
+        else:
+            task_id = store_pending(catalog, 1)
+
+    if field == "brief":
+        args = [
+            "review",
+            "approve",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--brief",
+            f"retries then {FAKE_TOKEN} surfaces",
+        ]
+    elif field == "brief-file":
+        args = [
+            "review",
+            "approve",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--brief-file",
+            str(brief_file),
+        ]
+    elif field == "reason":
+        args = [
+            "review",
+            "reject",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--reason",
+            f"the statement leaks {FAKE_TOKEN}",
+        ]
+    elif field == "prune-reason":
+        args = [
+            "review",
+            "approve",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--prune-f2p",
+            F2P_A,
+            "--reason",
+            f"unstable across runs: {FAKE_TOKEN}",
+        ]
+    else:
+        args = [
+            "review",
+            "request-changes",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--note",
+            f"see {FAKE_TOKEN} in the statement",
+        ]
+
+    assert main(args) == 0
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record(task_id)
+        assert record is not None
+        (verdict,) = catalog.review_verdicts(task_id)
+        if field in ("brief", "brief-file"):
+            brief = record.requirements_brief
+            assert brief is not None and FAKE_TOKEN not in brief and "***" in brief
+        else:
+            assert record.requirements_brief is None
+            assert len(verdict.reasons) == 1
+            assert FAKE_TOKEN not in verdict.reasons[0] and "***" in verdict.reasons[0]
+
+    capsys.readouterr()
+    assert main(["review", "show", task_id, "--config", str(config), "--json"]) == 0
+    assert FAKE_TOKEN not in capsys.readouterr().out
+
+    blob = b"".join(p.read_bytes() for p in (tmp_path / "catalog").rglob("*") if p.is_file())
+    assert FAKE_TOKEN.encode("utf-8") not in blob
 
 
 # --- end to end: a flake-pruned collect run through the queue -------------------------------------
