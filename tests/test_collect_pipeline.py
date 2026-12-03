@@ -1507,6 +1507,86 @@ def test_a_merge_commit_git_cannot_compare_rejects_the_pull_as_git_error(
     assert runner.calls == []
 
 
+def test_a_shallow_export_git_cannot_do_rejects_the_pull_as_git_error(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The shallow snapshot's git fails on the pull, not the machine: decided like the
+    # checkout's failure beside it, never crashing the run.
+    history.land(1)
+
+    def refuses(*args: object, **kwargs: object) -> object:
+        raise GitError("git fetch failed", 128, "fatal: bad object")
+
+    monkeypatch.setattr("assay.git.export_history", refuses)
+    runner = FakeTestRunner([])
+
+    try:
+        result = run_once(
+            history,
+            catalog,
+            runner,
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+    except GitError:
+        raise AssertionError(
+            "an export_history GitError aborted the run instead of deciding the pull"
+        ) from None
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+    assert catalog.get_record("github:acme/payments-core:1") is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.known == (1,)  # the decision stands; the pull is not decided twice
+    assert again.decisions == ()
+
+
+def test_a_shallow_export_timeout_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A timeout is git's transient failure (returncode 124), not the pull's: the run
+    # aborts like a clone failure, writes nothing for the pull, and the pull is retried.
+    history.land(1)
+
+    def timed_out(*args: object, **kwargs: object) -> object:
+        raise GitError("git fetch timed out after 600s", 124, "")
+
+    monkeypatch.setattr("assay.git.export_history", timed_out)
+
+    with pytest.raises(GitError):
+        run_once(
+            history,
+            catalog,
+            FakeTestRunner([]),
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
 def test_a_checkout_timeout_aborts_the_run_and_the_pull_is_retried(
     history: History,
     catalog: FileCatalog,
