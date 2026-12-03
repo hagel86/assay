@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+import json
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 DEFAULT_PROMPT_TEMPLATE = (
@@ -206,19 +209,59 @@ class EvalConfig:
         raise KeyError(arm_id)
 
 
+def canonical_json(value: Any) -> str:
+    return json.dumps(_plain(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _plain(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, timedelta):
+        sec = value.total_seconds()
+        return int(sec) if sec.is_integer() else sec
+    if isinstance(value, tuple):
+        return [_plain(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in sorted(value.items())}
+    if is_dataclass(value):
+        return {f.name: _plain(getattr(value, f.name)) for f in fields(value) if f.compare}
+    raise TypeError(f"cannot serialize {type(value).__name__}")
+
+
+def _sha256_json(payload: Any) -> str:
+    return "sha256:" + hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
 def prompt_hash(prompt: PromptSpec) -> str:
-    raise NotImplementedError
+    return _sha256_json({"template": prompt.template, "include_hints": prompt.include_hints})
 
 
-def arm_fingerprint(
-    config: EvalConfig, arm: ArmSpec, *, bundle_digest: str | None = None
-) -> str:
-    raise NotImplementedError
+def arm_fingerprint(config: EvalConfig, arm: ArmSpec, *, bundle_digest: str | None = None) -> str:
+    harness = config.harness_by_name(arm.harness)
+    cred = config.credential_by_name(arm.credential) if arm.credential is not None else None
+    effective_timeout = arm.timeout if arm.timeout is not None else config.sandbox.default_timeout
+    payload = {
+        "harness": harness,
+        "bundle_digest": bundle_digest,
+        "model": arm.model,
+        "allowed_models": arm.allowed_models,
+        "credential": {"name": cred.name, "hosts": cred.hosts} if cred is not None else None,
+        "params": dict(arm.params),
+        "prompt_hash": prompt_hash(config.prompt),
+        "sandbox_limits": {
+            "cpus": config.sandbox.cpus,
+            "memory_mb": config.sandbox.memory_mb,
+            "pids": config.sandbox.pids,
+            "tmp_size_mb": config.sandbox.tmp_size_mb,
+            "max_tree_mb": config.sandbox.max_tree_mb,
+        },
+        "timeout": effective_timeout,
+        "backend": config.sandbox.backend,
+    }
+    return _sha256_json(payload)
 
 
 class Fingerprint:
     @staticmethod
-    def for_arm(
-        config: EvalConfig, arm: ArmSpec, *, bundle_digest: str | None = None
-    ) -> str:
+    def for_arm(config: EvalConfig, arm: ArmSpec, *, bundle_digest: str | None = None) -> str:
         return arm_fingerprint(config, arm, bundle_digest=bundle_digest)

@@ -2,18 +2,697 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
+import string
+from collections.abc import Mapping
+from datetime import timedelta
 from pathlib import Path
+from typing import Any, TypeGuard
+from urllib.parse import urlsplit
 
-from assay.eval.types import EvalConfig
+from assay.config.duration import parse_duration
+from assay.config.errors import ConfigError
+from assay.config.loader import parse_yaml, read_config_text
+from assay.config.redact import looks_like_credential, shown
+from assay.eval.types import (
+    DEFAULT_PROMPT_TEMPLATE,
+    DEFAULT_PROTECTED_GLOBS,
+    ArmSpec,
+    BudgetSpec,
+    CredentialSpec,
+    EvalConfig,
+    GatewayConfig,
+    GradingSpec,
+    HarnessSpec,
+    OpenShellSpec,
+    PatchSpec,
+    PromptSpec,
+    ReplaySpec,
+    SampleSpec,
+    SandboxConfig,
+    StatsSpec,
+    TasksSpec,
+    TreesSpec,
+    UpstreamSpec,
+    canonical_json,
+)
 
-
-def parse_eval_config(data: object) -> EvalConfig:
-    raise NotImplementedError
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PROVIDER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_ARM_ID = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_MEMORY = re.compile(r"^([1-9][0-9]*)([mgMG])$")
+_PARAM_FIELD = re.compile(r"^param\.[A-Za-z_][A-Za-z0-9_-]*$")
+_FIXED_PLACEHOLDERS = frozenset(
+    {"prompt", "prompt_file", "model", "workdir", "base_url", "credential", "bundle_dir"}
+)
+_TOP_KEYS = frozenset(
+    {
+        "schema_version",
+        "catalog",
+        "collector_config",
+        "workdir",
+        "tasks",
+        "prompt",
+        "epochs",
+        "max_parallel",
+        "budget",
+        "sandbox",
+        "trees",
+        "patch",
+        "grading",
+        "credentials",
+        "gateway",
+        "stats",
+        "replay",
+        "harnesses",
+        "arms",
+    }
+)
 
 
 def load_eval_config(path: Path | str) -> EvalConfig:
-    raise NotImplementedError
+    p = Path(path)
+    return parse_eval_config(parse_yaml(read_config_text(p), p.name))
 
 
 def eval_config_hash(config: EvalConfig) -> str:
-    raise NotImplementedError
+    return "sha256:" + hashlib.sha256(canonical_json(config).encode("utf-8")).hexdigest()
+
+
+def _is_int(v: object) -> TypeGuard[int]:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_num(v: object) -> TypeGuard[int | float]:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+class _V:
+    """Validation accumulator collecting dotted-path config problems."""
+
+    def __init__(self) -> None:
+        self.probs: list[str] = []
+
+    def err(self, path: str, msg: str) -> None:
+        self.probs.append(f"{path}: {msg}" if path else msg)
+
+    def mapping(
+        self, v: object, path: str, allowed: frozenset[str] | None = None
+    ) -> Mapping[str, Any] | None:
+        if not isinstance(v, Mapping):
+            self.err(path, "expected a mapping")
+            return None
+        if any(not isinstance(k, str) for k in v):
+            self.err(path, "mapping keys must be strings")
+            return None
+        if allowed is not None:
+            for k in v:
+                if k not in allowed:
+                    self.err(f"{path}.{k}" if path else k, "unknown key")
+        return v
+
+    def text(self, v: object, path: str, *, allow_empty: bool = False) -> str | None:
+        if not isinstance(v, str) or (not allow_empty and not v.strip()):
+            self.err(path, "expected a string" if allow_empty else "expected a non-empty string")
+            return None
+        return v
+
+    def choice(self, v: object, path: str, options: tuple[str, ...], default: str) -> str:
+        if v not in options:
+            self.err(path, f"expected one of {', '.join(options)}")
+            return default
+        return str(v)
+
+    def int_min(self, v: object, path: str, minimum: int, default: int) -> int:
+        if not _is_int(v) or v < minimum:
+            self.err(path, f"expected an integer >= {minimum}")
+            return default
+        return v
+
+    def pos_float(self, v: object, path: str, default: float) -> float:
+        if not _is_num(v) or float(v) <= 0:
+            self.err(path, "expected a positive number")
+            return default
+        return float(v)
+
+    def flag(self, v: object, path: str, default: bool = False) -> bool:
+        if not isinstance(v, bool):
+            self.err(path, "expected a boolean")
+            return default
+        return v
+
+    def dur(self, v: object, path: str, default: timedelta) -> timedelta:
+        if not isinstance(v, str):
+            self.err(path, "expected a duration string such as '30m'")
+            return default
+        try:
+            return parse_duration(v)
+        except ValueError as exc:
+            self.err(path, str(exc))
+            return default
+
+    def str_list(self, v: object, path: str, *, non_empty: bool = False) -> tuple[str, ...]:
+        if not isinstance(v, list):
+            self.err(path, "expected a list of strings")
+            return ()
+        out = [s for i, item in enumerate(v) if (s := self.text(item, f"{path}[{i}]")) is not None]
+        if non_empty and not out:
+            self.err(path, "must not be empty")
+        return tuple(out)
+
+    def str_map(
+        self, v: object, path: str, *, check_placeholders: bool = False
+    ) -> tuple[tuple[str, str], ...]:
+        m = self.mapping(v, path)
+        if m is None:
+            return ()
+        out: list[tuple[str, str]] = []
+        for k, val in sorted(m.items()):
+            s = self.text(val, f"{path}.{k}", allow_empty=True)
+            if s is None:
+                continue
+            if looks_like_credential(s):
+                self.err(f"{path}.{k}", "value looks like a credential (use a reference)")
+                continue
+            if check_placeholders:
+                self.placeholders(s, f"{path}.{k}")
+            out.append((k, s))
+        return tuple(out)
+
+    def placeholders(self, text: str, path: str) -> None:
+        try:
+            parsed = list(string.Formatter().parse(text))
+        except ValueError:
+            self.err(path, "invalid placeholder syntax")
+            return
+        for _, field, _, _ in parsed:
+            if field is None:
+                continue
+            if field not in _FIXED_PLACEHOLDERS and _PARAM_FIELD.fullmatch(field) is None:
+                self.err(path, f"unknown placeholder {shown('{' + field + '}')}")
+
+    def ref_name(self, v: object, path: str, pattern: re.Pattern[str], label: str) -> str | None:
+        s = self.text(v, path)
+        if s is None:
+            return None
+        if pattern.fullmatch(s) is None or looks_like_credential(s):
+            self.err(path, f"expected a {label} name, not a value")
+            return None
+        return s
+
+
+def parse_eval_config(data: object) -> EvalConfig:
+    v = _V()
+    root = v.mapping(data, "", _TOP_KEYS)
+    if root is None:
+        raise ConfigError(["config: root document must be a mapping"])
+
+    sv = root.get("schema_version")
+    if not _is_int(sv) or sv != 1:
+        v.err("schema_version", "expected 1")
+    catalog = _parse_catalog(v, root.get("catalog"))
+    workdir = v.text(root.get("workdir"), "workdir") or ""
+    cc_raw = root.get("collector_config")
+    collector_config = v.text(cc_raw, "collector_config") if cc_raw is not None else None
+    epochs = v.int_min(root.get("epochs", 3), "epochs", 1, 3)
+    max_parallel = v.int_min(root.get("max_parallel", 2), "max_parallel", 1, 2)
+
+    tasks = _parse_tasks(v, root.get("tasks"))
+    prompt = _parse_prompt(v, root.get("prompt"))
+    sandbox = _parse_sandbox(v, root.get("sandbox"))
+    trees = _parse_trees(v, root.get("trees"), workdir)
+    patch = _parse_patch(v, root.get("patch"))
+    grading = _parse_grading(v, root.get("grading"))
+    stats = _parse_stats(v, root.get("stats"))
+    replay = _parse_replay(v, root.get("replay"))
+    creds = _parse_credentials(v, root.get("credentials"), sandbox.backend)
+    cred_names = {c.name for c in creds}
+    gateway = _parse_gateway(v, root.get("gateway"), cred_names)
+    harnesses = _parse_harnesses(v, root.get("harnesses"))
+    arms = _parse_arms(v, root.get("arms"), {h.name for h in harnesses}, cred_names)
+    needs_tokens = sandbox.backend == "docker" and any(a.credential is not None for a in arms)
+    budget = _parse_budget(v, root.get("budget"), needs_tokens)
+
+    if v.probs:
+        raise ConfigError(v.probs)
+    return EvalConfig(
+        schema_version=1,
+        catalog=catalog,
+        workdir=workdir,
+        collector_config=collector_config,
+        tasks=tasks,
+        prompt=prompt,
+        epochs=epochs,
+        max_parallel=max_parallel,
+        budget=budget,
+        sandbox=sandbox,
+        trees=trees,
+        patch=patch,
+        grading=grading,
+        credentials=creds,
+        gateway=gateway,
+        stats=stats,
+        replay=replay,
+        harnesses=harnesses,
+        arms=arms,
+    )
+
+
+def _parse_catalog(v: _V, raw: object) -> str:
+    if not isinstance(raw, str):
+        v.err("catalog", "expected a file:///abs/path URI")
+        return ""
+    uri = urlsplit(raw)
+    if not raw.startswith("file://") or uri.netloc or not uri.path.startswith("/"):
+        v.err("catalog", "expected a file:///abs/path URI")
+        return ""
+    return raw
+
+
+def _parse_tasks(v: _V, raw: object) -> TasksSpec:
+    if raw is None:
+        return TasksSpec()
+    m = v.mapping(
+        raw, "tasks", frozenset({"tenant", "visibility", "allow_private", "tiers", "ids", "sample"})
+    )
+    if m is None:
+        return TasksSpec()
+    vis = v.str_list(m.get("visibility", ["public"]), "tasks.visibility")
+    for i, item in enumerate(vis):
+        if item not in ("public", "private", "held_out"):
+            v.err(f"tasks.visibility[{i}]", "expected public, private, or held_out")
+    sample: SampleSpec | None = None
+    if m.get("sample") is not None:
+        sm = v.mapping(m["sample"], "tasks.sample", frozenset({"n", "seed"}))
+        if sm is not None:
+            n = v.int_min(sm.get("n"), "tasks.sample.n", 1, 1)
+            seed = sm.get("seed")
+            if not _is_int(seed):
+                v.err("tasks.sample.seed", "expected an integer")
+            else:
+                sample = SampleSpec(n=n, seed=seed)
+    return TasksSpec(
+        tenant=v.text(m.get("tenant", "default"), "tasks.tenant") or "default",
+        visibility=vis,
+        allow_private=v.flag(m.get("allow_private", False), "tasks.allow_private"),
+        tiers=v.str_list(m.get("tiers", []), "tasks.tiers"),
+        ids=v.str_list(m.get("ids", []), "tasks.ids"),
+        sample=sample,
+    )
+
+
+def _parse_prompt(v: _V, raw: object) -> PromptSpec:
+    if raw is None:
+        return PromptSpec()
+    m = v.mapping(raw, "prompt", frozenset({"template", "include_hints"}))
+    if m is None:
+        return PromptSpec()
+    tpl = v.text(m.get("template", DEFAULT_PROMPT_TEMPLATE), "prompt.template")
+    return PromptSpec(
+        template=tpl or DEFAULT_PROMPT_TEMPLATE,
+        include_hints=v.flag(m.get("include_hints", False), "prompt.include_hints"),
+    )
+
+
+def _parse_budget(v: _V, raw: object, needs_tokens: bool) -> BudgetSpec:
+    if raw is None:
+        v.err("budget", "required")
+        return BudgetSpec(max_trials=1, max_wall_hours=1.0)
+    m = v.mapping(
+        raw,
+        "budget",
+        frozenset({"max_trials", "max_wall_hours", "max_tokens", "max_tokens_per_trial"}),
+    )
+    if m is None:
+        return BudgetSpec(max_trials=1, max_wall_hours=1.0)
+    mt, mpt = m.get("max_tokens"), m.get("max_tokens_per_trial")
+    max_tokens = v.int_min(mt, "budget.max_tokens", 1, 1) if mt is not None else None
+    max_per_trial = v.int_min(mpt, "budget.max_tokens_per_trial", 1, 1) if mpt is not None else None
+    if needs_tokens:
+        if mt is None:
+            v.err("budget.max_tokens", "required for gateway-backed Docker arms")
+        if mpt is None:
+            v.err("budget.max_tokens_per_trial", "required for gateway-backed Docker arms")
+    return BudgetSpec(
+        max_trials=v.int_min(m.get("max_trials"), "budget.max_trials", 1, 1),
+        max_wall_hours=v.pos_float(m.get("max_wall_hours"), "budget.max_wall_hours", 1.0),
+        max_tokens=max_tokens,
+        max_tokens_per_trial=max_per_trial,
+    )
+
+
+def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
+    if raw is None:
+        return SandboxConfig()
+    keys = frozenset(
+        {
+            "backend",
+            "cpus",
+            "memory",
+            "pids",
+            "tmp_size_mb",
+            "user",
+            "default_timeout",
+            "max_log_mb",
+            "max_tree_mb",
+            "openshell",
+        }
+    )
+    m = v.mapping(raw, "sandbox", keys)
+    if m is None:
+        return SandboxConfig()
+    mem_raw = m.get("memory", "4g")
+    mem_m = _MEMORY.fullmatch(mem_raw) if isinstance(mem_raw, str) else None
+    if mem_m is None:
+        v.err("sandbox.memory", "invalid memory size (expected '<int>m' or '<int>g')")
+        mem_str, mem_mb = "4g", 4096
+    else:
+        amt = int(mem_m.group(1))
+        mem_str, mem_mb = str(mem_raw), amt * 1024 if mem_m.group(2).lower() == "g" else amt
+    os_spec = OpenShellSpec()
+    if m.get("openshell") is not None:
+        om = v.mapping(
+            m["openshell"],
+            "sandbox.openshell",
+            frozenset({"binary", "boundary_policy", "workspace", "max_parallel"}),
+        )
+        if om is not None:
+            os_spec = OpenShellSpec(
+                binary=v.text(om.get("binary", "openshell"), "sandbox.openshell.binary")
+                or "openshell",
+                boundary_policy=v.text(
+                    om.get("boundary_policy", "policies/boundary.yaml"),
+                    "sandbox.openshell.boundary_policy",
+                )
+                or "policies/boundary.yaml",
+                workspace=v.text(om.get("workspace", "default"), "sandbox.openshell.workspace")
+                or "default",
+                max_parallel=v.int_min(
+                    om.get("max_parallel", 2), "sandbox.openshell.max_parallel", 1, 2
+                ),
+            )
+    return SandboxConfig(
+        backend=v.choice(
+            m.get("backend", "docker"), "sandbox.backend", ("docker", "openshell"), "docker"
+        ),
+        cpus=v.pos_float(m.get("cpus", 2.0), "sandbox.cpus", 2.0),
+        memory=mem_str,
+        memory_mb=mem_mb,
+        pids=v.int_min(m.get("pids", 512), "sandbox.pids", 1, 512),
+        tmp_size_mb=v.int_min(m.get("tmp_size_mb", 512), "sandbox.tmp_size_mb", 1, 512),
+        user=v.text(m.get("user", "host"), "sandbox.user") or "host",
+        default_timeout=v.dur(
+            m.get("default_timeout", "30m"), "sandbox.default_timeout", timedelta(minutes=30)
+        ),
+        max_log_mb=v.int_min(m.get("max_log_mb", 20), "sandbox.max_log_mb", 1, 20),
+        max_tree_mb=v.int_min(m.get("max_tree_mb", 500), "sandbox.max_tree_mb", 1, 500),
+        openshell=os_spec,
+    )
+
+
+def _parse_trees(v: _V, raw: object, workdir: str) -> TreesSpec:
+    default_cache = f"{workdir}/trees" if workdir else ""
+    if raw is None:
+        return TreesSpec(history="none", cache=default_cache)
+    m = v.mapping(raw, "trees", frozenset({"history", "cache"}))
+    if m is None:
+        return TreesSpec(history="none", cache=default_cache)
+    cache_raw = m.get("cache", default_cache)
+    cache = v.text(cache_raw, "trees.cache") if cache_raw != "" else ""
+    return TreesSpec(
+        history=v.choice(m.get("history", "none"), "trees.history", ("none", "shallow"), "none"),
+        cache=(cache or default_cache).replace("${workdir}", workdir),
+    )
+
+
+def _parse_patch(v: _V, raw: object) -> PatchSpec:
+    if raw is None:
+        return PatchSpec()
+    m = v.mapping(raw, "patch", frozenset({"allow_binary", "max_kb"}))
+    if m is None:
+        return PatchSpec()
+    return PatchSpec(
+        allow_binary=v.flag(m.get("allow_binary", False), "patch.allow_binary"),
+        max_kb=v.int_min(m.get("max_kb", 1024), "patch.max_kb", 1, 1024),
+    )
+
+
+def _parse_grading(v: _V, raw: object) -> GradingSpec:
+    if raw is None:
+        return GradingSpec()
+    keys = frozenset({"runs", "timeout", "infra_retries", "protected_globs", "test_paths"})
+    m = v.mapping(raw, "grading", keys)
+    if m is None:
+        return GradingSpec()
+    globs = (
+        v.str_list(m["protected_globs"], "grading.protected_globs")
+        if "protected_globs" in m
+        else DEFAULT_PROTECTED_GLOBS
+    )
+    return GradingSpec(
+        runs=v.int_min(m.get("runs", 1), "grading.runs", 1, 1),
+        timeout=v.dur(m.get("timeout", "15m"), "grading.timeout", timedelta(minutes=15)),
+        infra_retries=v.int_min(m.get("infra_retries", 2), "grading.infra_retries", 0, 2),
+        protected_globs=globs,
+        test_paths=v.str_list(m.get("test_paths", []), "grading.test_paths"),
+    )
+
+
+def _parse_credentials(v: _V, raw: object, backend: str) -> tuple[CredentialSpec, ...]:
+    if raw is None:
+        return ()
+    m = v.mapping(raw, "credentials")
+    if m is None:
+        return ()
+    allowed = frozenset(
+        {"env_var", "hosts", "source_env", "openshell_provider", "shape", "placeholder_prefix"}
+    )
+    out: list[CredentialSpec] = []
+    for name, entry in sorted(m.items()):
+        p = f"credentials.{name}"
+        cm = v.mapping(entry, p, allowed)
+        if cm is None:
+            continue
+        env_var = v.ref_name(cm.get("env_var"), f"{p}.env_var", _ENV_NAME, "env variable") or ""
+        hosts = v.str_list(cm.get("hosts"), f"{p}.hosts", non_empty=True)
+        for i, h in enumerate(hosts):
+            if "*" in h:
+                v.err(f"{p}.hosts[{i}]", "wildcards are not allowed")
+        src_env: str | None = None
+        if cm.get("source_env") is not None:
+            src_env = v.ref_name(cm["source_env"], f"{p}.source_env", _ENV_NAME, "env variable")
+        elif backend == "docker":
+            v.err(f"{p}.source_env", "required for the docker backend")
+        os_prov: str | None = None
+        if cm.get("openshell_provider") is not None:
+            os_prov = v.ref_name(
+                cm["openshell_provider"], f"{p}.openshell_provider", _PROVIDER_NAME, "provider"
+            )
+        elif backend == "openshell":
+            v.err(f"{p}.openshell_provider", "required for the openshell backend")
+        out.append(
+            CredentialSpec(
+                name=name,
+                env_var=env_var,
+                hosts=hosts,
+                source_env=src_env,
+                openshell_provider=os_prov,
+                shape=v.choice(
+                    cm.get("shape", "anthropic"), f"{p}.shape", ("anthropic", "openai"), "anthropic"
+                ),
+                placeholder_prefix=v.text(
+                    cm.get("placeholder_prefix", ""), f"{p}.placeholder_prefix", allow_empty=True
+                )
+                or "",
+            )
+        )
+    return tuple(out)
+
+
+def _parse_gateway(v: _V, raw: object, cred_names: set[str]) -> GatewayConfig:
+    if raw is None:
+        return GatewayConfig()
+    m = v.mapping(raw, "gateway", frozenset({"upstreams"}))
+    if m is None:
+        return GatewayConfig()
+    ups = m.get("upstreams", [])
+    if not isinstance(ups, list):
+        v.err("gateway.upstreams", "expected a list")
+        return GatewayConfig()
+    out: list[UpstreamSpec] = []
+    allowed = frozenset({"credential", "base_url", "paths", "extra_headers"})
+    for i, item in enumerate(ups):
+        p = f"gateway.upstreams[{i}]"
+        um = v.mapping(item, p, allowed)
+        if um is None:
+            continue
+        cred = v.text(um.get("credential"), f"{p}.credential") or ""
+        if cred and cred not in cred_names:
+            v.err(f"{p}.credential", f"unknown credential {shown(cred)}")
+        base_url = v.text(um.get("base_url"), f"{p}.base_url") or ""
+        if base_url and not base_url.startswith("https://"):
+            v.err(f"{p}.base_url", "expected an https:// URL")
+        out.append(
+            UpstreamSpec(
+                credential=cred,
+                base_url=base_url,
+                paths=v.str_list(um.get("paths", []), f"{p}.paths"),
+                extra_headers=v.str_map(um.get("extra_headers", {}), f"{p}.extra_headers"),
+            )
+        )
+    return GatewayConfig(upstreams=tuple(out))
+
+
+def _parse_stats(v: _V, raw: object) -> StatsSpec:
+    if raw is None:
+        return StatsSpec()
+    m = v.mapping(
+        raw, "stats", frozenset({"seed", "bootstrap", "permutations", "max_excluded_share"})
+    )
+    if m is None:
+        return StatsSpec()
+    seed_raw = m.get("seed", 11)
+    if not _is_int(seed_raw):
+        v.err("stats.seed", "expected an integer")
+        seed = 11
+    else:
+        seed = seed_raw
+    mes = m.get("max_excluded_share", 0.10)
+    if not _is_num(mes) or not (0.0 <= float(mes) <= 1.0):
+        v.err("stats.max_excluded_share", "expected a number between 0 and 1")
+        share = 0.10
+    else:
+        share = float(mes)
+    return StatsSpec(
+        seed=seed,
+        bootstrap=v.int_min(m.get("bootstrap", 10000), "stats.bootstrap", 1, 10000),
+        permutations=v.int_min(m.get("permutations", 20000), "stats.permutations", 1, 20000),
+        max_excluded_share=share,
+    )
+
+
+def _parse_replay(v: _V, raw: object) -> ReplaySpec:
+    if raw is None:
+        return ReplaySpec()
+    m = v.mapping(raw, "replay", frozenset({"store", "max_mb"}))
+    if m is None:
+        return ReplaySpec()
+    return ReplaySpec(
+        store=v.choice(m.get("store", "all"), "replay.store", ("all", "failures", "none"), "all"),
+        max_mb=v.int_min(m.get("max_mb", 20), "replay.max_mb", 1, 20),
+    )
+
+
+def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:
+    if raw is None:
+        v.err("harnesses", "required")
+        return ()
+    m = v.mapping(raw, "harnesses")
+    if m is None:
+        return ()
+    allowed = frozenset({"adapter", "version", "bundle", "command", "stdin", "env", "usage"})
+    out: list[HarnessSpec] = []
+    for name, entry in sorted(m.items()):
+        p = f"harnesses.{name}"
+        hm = v.mapping(entry, p, allowed)
+        if hm is None:
+            continue
+        cmd = v.str_list(hm.get("command", []), f"{p}.command")
+        for i, arg in enumerate(cmd):
+            v.placeholders(arg, f"{p}.command[{i}]")
+            if looks_like_credential(arg):
+                v.err(f"{p}.command[{i}]", "value looks like a credential")
+        out.append(
+            HarnessSpec(
+                name=name,
+                adapter=v.text(hm.get("adapter"), f"{p}.adapter") or "",
+                version=v.text(hm.get("version", ""), f"{p}.version", allow_empty=True) or "",
+                bundle=v.text(hm["bundle"], f"{p}.bundle")
+                if hm.get("bundle") is not None
+                else None,
+                command=cmd,
+                stdin=v.choice(hm.get("stdin", "none"), f"{p}.stdin", ("prompt", "none"), "none"),
+                env=v.str_map(hm.get("env", {}), f"{p}.env", check_placeholders=True),
+                usage=v.choice(
+                    hm.get("usage", "none"),
+                    f"{p}.usage",
+                    ("none", "anthropic_json", "openai_json"),
+                    "none",
+                ),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_arms(
+    v: _V, raw: object, harness_names: set[str], cred_names: set[str]
+) -> tuple[ArmSpec, ...]:
+    if not isinstance(raw, list) or not raw:
+        v.err("arms", "expected a non-empty list")
+        return ()
+    allowed = frozenset(
+        {
+            "id",
+            "harness",
+            "model",
+            "credential",
+            "allowed_models",
+            "params",
+            "timeout",
+            "declared_confound",
+        }
+    )
+    seen: set[str] = set()
+    out: list[ArmSpec] = []
+    for i, entry in enumerate(raw):
+        p = f"arms[{i}]"
+        am = v.mapping(entry, p, allowed)
+        if am is None:
+            continue
+        arm_id = v.text(am.get("id"), f"{p}.id") or ""
+        if arm_id:
+            if _ARM_ID.fullmatch(arm_id) is None:
+                v.err(f"{p}.id", "must match [a-z0-9][a-z0-9_-]*")
+            elif arm_id in seen:
+                v.err(f"{p}.id", f"duplicate arm id {shown(arm_id)}")
+            seen.add(arm_id)
+        harness = v.text(am.get("harness"), f"{p}.harness") or ""
+        if harness and harness not in harness_names:
+            v.err(f"{p}.harness", f"unknown harness {shown(harness)}")
+        model = v.text(am.get("model"), f"{p}.model") or ""
+        cred = (
+            v.text(am["credential"], f"{p}.credential")
+            if am.get("credential") is not None
+            else None
+        )
+        if cred is not None and cred not in cred_names:
+            v.err(f"{p}.credential", f"unknown credential {shown(cred)}")
+        allowed_models = (
+            v.str_list(am["allowed_models"], f"{p}.allowed_models", non_empty=True)
+            if "allowed_models" in am
+            else ((model,) if model else ())
+        )
+        timeout = (
+            v.dur(am["timeout"], f"{p}.timeout", timedelta(minutes=30))
+            if am.get("timeout") is not None
+            else None
+        )
+        confound = (
+            v.text(am["declared_confound"], f"{p}.declared_confound")
+            if am.get("declared_confound") is not None
+            else None
+        )
+        out.append(
+            ArmSpec(
+                id=arm_id,
+                harness=harness,
+                model=model,
+                credential=cred,
+                allowed_models=allowed_models,
+                params=v.str_map(am.get("params", {}), f"{p}.params"),
+                timeout=timeout,
+                declared_confound=confound,
+            )
+        )
+    return tuple(out)

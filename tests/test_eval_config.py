@@ -46,7 +46,12 @@ def test_valid_config_loads_and_preserves_model(tmp_path: Path) -> None:
         sandbox={"backend": "docker", "default_timeout": "30m", "memory": "4g"},
         grading={"runs": 2, "timeout": "15m"},
         arms=[
-            {"id": "cc-sonnet", "harness": "fake_cli", "model": "claude-sonnet-4-5", "timeout": "20m"}
+            {
+                "id": "cc-sonnet",
+                "harness": "fake_cli",
+                "model": "claude-sonnet-4-5",
+                "timeout": "20m",
+            }
         ],
     )
     cfg = load_eval_config(_write_yaml(tmp_path, "eval.yaml", doc))
@@ -152,7 +157,10 @@ def test_fingerprints_differ_by_model_and_ignore_key_order(tmp_path: Path) -> No
         (lambda d: d["budget"].pop("max_wall_hours"), "budget.max_wall_hours"),
         (lambda d: d.update(sandbox={"backend": "podman"}), "sandbox.backend"),
         (lambda d: d.update(trees={"history": "full"}), "trees.history"),
-        (lambda d: d.update(sandbox={"openshell": {"max_parallel": 0}}), "sandbox.openshell.max_parallel"),
+        (
+            lambda d: d.update(sandbox={"openshell": {"max_parallel": 0}}),
+            "sandbox.openshell.max_parallel",
+        ),
         (lambda d: d.update(cost={"per_token": 1}), "cost"),
         (lambda d: d.update(pricing={"m": 1}), "pricing"),
         (lambda d: d["budget"].update(max_cost=10), "budget.max_cost"),
@@ -228,7 +236,9 @@ def test_valid_gateway_and_openshell_configs_load() -> None:
                 }
             ]
         },
-        arms=[{"id": "cc-1", "harness": "fake_cli", "model": "sonnet-4", "credential": "claude-sub"}],
+        arms=[
+            {"id": "cc-1", "harness": "fake_cli", "model": "sonnet-4", "credential": "claude-sub"}
+        ],
     )
     cfg = parse_eval_config(doc)
     assert cfg.credentials[0].hosts == ("api.anthropic.com",)
