@@ -286,6 +286,76 @@ def test_dry_run_touches_no_git_and_no_catalog_or_work_directory(
     assert sorted(path.name for path in tmp_path.iterdir()) == ["collector.yaml"]
 
 
+def test_a_dry_run_refuses_an_unpinned_image_exactly_as_the_real_run_does(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The real run exits 1 on an unpinned image; a dry run that read "would process"
+    # for it would bless what the real run refuses. --dry-run must refuse it too, with
+    # the real run's own stderr — and still write nothing and run nothing.
+    entry = source_entry(
+        "a", "acme/a", environment={"image": "registry.example.net/assay/payments:latest"}
+    )
+    config = write_config(tmp_path, [entry])
+
+    dry_rc = main(["collect", "--config", str(config), "--dry-run"])
+    dry = capsys.readouterr()
+    assert dry_rc == 1
+    assert not (tmp_path / "catalog").exists()
+
+    real_rc = main(["collect", "--config", str(config)])
+    real = capsys.readouterr()
+    assert real_rc == 1
+    assert dry.err == real.err
+
+
+def test_a_dry_run_refuses_a_lint_failing_dockerfile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A recipe the linter refuses fails the real run with exit 1 before the build; the
+    # dry run must fail the same way and name the same findings, building nothing.
+    config = write_config(
+        tmp_path,
+        [
+            dockerfile_entry(
+                "a",
+                "acme/a",
+                tmp_path,
+                "FROM python:3.11-slim\nRUN pip install requests==2.31.0\n",
+            )
+        ],
+    )
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "sources.a.environment.dockerfile:1: unpinned_base" in err
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_a_dry_run_of_a_valid_source_still_prints_the_plan_and_exit_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The prepare a dry run now shares with the real run touches nothing: no git
+    # command, no work directory, no catalog — a valid source still reads as a plan.
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+
+    def no_git(*args: object, **kwargs: object) -> object:
+        raise AssertionError(f"--dry-run ran git or made a work directory: {args} {kwargs}")
+
+    monkeypatch.setattr("assay.git._run", no_git)
+    monkeypatch.setattr("assay.git.clone", no_git)
+    monkeypatch.setattr(tempfile, "mkdtemp", no_git)
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "would process 1 source(s)" in out
+    assert "a: credentials: none needed" in out
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["collector.yaml"]
+
+
 def test_a_good_pull_is_admitted_under_auto_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
 ) -> None:
