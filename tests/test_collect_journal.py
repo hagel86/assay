@@ -795,6 +795,7 @@ def test_resume_repairs_a_torn_tail_before_it_appends(
     events = events_of(path)
     assert kinds(events).count("resumed") == 1
     assert events[-1]["kind"] == "run_end" and events[-1]["state"] == "finished"
+    capsys.readouterr()  # the resume's own stdout, before status's report is read
 
     assert main(["collect", "status", "--config", str(config), "--json"]) == 0
     report = report_of(capsys)

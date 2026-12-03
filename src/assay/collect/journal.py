@@ -5,7 +5,8 @@ candidates, sources, run end — into the catalog's state directory, one flushed
 line per event, so a crash leaves a readable prefix. Every written line is scrubbed of
 the run's resolved credential values: names only, never tokens. ``assay collect status``
 and ``assay collect resume`` read the journal back; a torn last line — a crash
-mid-line — is dropped, and the prefix stands.
+mid-line — is dropped, and the prefix stands; the writer drops that tail on open too,
+so an append never welds itself onto it.
 """
 
 from __future__ import annotations
@@ -54,12 +55,38 @@ class RunJournal:
         try:
             if self._stream is None:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._drop_torn_tail()
                 self._stream = self.path.open("a", encoding="utf-8")
             line = scrub(json.dumps(event, sort_keys=True), self._secrets)
             self._stream.write(line + "\n")
             self._stream.flush()
         except OSError:
             self._warn()
+
+    def _drop_torn_tail(self) -> None:
+        """Truncate a torn tail away before the first line is appended: a crash
+        mid-line left a partial JSON line with no trailing newline, and the next
+        append would weld itself onto it into one unreadable line. The reader drops
+        the same tail; the writer drops it on open, so the file stays readable."""
+        try:
+            size = self.path.stat().st_size
+        except OSError:
+            return  # no journal yet, or an unreadable one: nothing to repair
+        keep = -1  # just past the last newline; -1 truncates a newline-less file away
+        window = 65536
+        with self.path.open("rb") as source:
+            end = size
+            while end > 0 and keep < 0:
+                start = max(end - window, 0)
+                source.seek(start)
+                found = source.read(end - start).rfind(b"\n")
+                if found >= 0:
+                    keep = start + found + 1
+                else:
+                    end = start
+        if keep != size:
+            with self.path.open("r+b") as target:
+                target.truncate(max(keep, 0))
 
     def close(self) -> None:
         """Release the journal's file handle, if one is open."""
