@@ -1489,7 +1489,8 @@ def test_use_source_auth_on_a_tracker_on_another_host_is_refused(tmp_path: Path)
 
 
 def test_the_api_base_url_is_a_value_of_the_source_in_the_config_hash(tmp_path: Path) -> None:
-    entry = {"id": "ghe", "repo": "platform/ghe"}
+    # both documents name the same host, so the hash difference is api_base_url's alone
+    entry = {"id": "ghe", "repo": "platform/ghe", "host": "ghe.example.com"}
     base = all_public_document()
     base["sources"][1] = public_entry() | entry
     named = all_public_document()
@@ -1497,7 +1498,7 @@ def test_the_api_base_url_is_a_value_of_the_source_in_the_config_hash(tmp_path: 
         public_entry()
         | entry
         # the base names the source's own host: the loader binds them
-        | {"host": "ghe.example.com", "api_base_url": "https://ghe.example.com/api/v3"}
+        | {"api_base_url": "https://ghe.example.com/api/v3"}
     )
     assert base["sources"][1] != named["sources"][1]
 
