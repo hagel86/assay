@@ -831,6 +831,33 @@ def test_resume_refuses_a_live_lease(
     assert "held by another run" in err
 
 
+def test_resume_refuses_the_run_s_own_live_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """The interrupted run's own process may still be alive, holding the lease under the
+    run id itself: a live lease is a live run, so resume refuses it and writes nothing."""
+    from assay.catalog.store import LeaseStatus
+
+    history = three_pull_history(git_repo)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: CrashAt([*good(2), *good(3)], crash_at=1))
+    assert main(["collect", "--config", str(config)]) == 3
+    run_id = journal_of(tmp_path).stem
+    # the run itself is still going: it holds (renews) the lease under its own holder id
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.acquire_lease(run_id, ttl=timedelta(minutes=10)) is LeaseStatus.ACQUIRED
+
+    rc = main(["collect", "resume", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1, f"resume of a run whose own lease is live exited {rc}"
+    assert "resume refuses" in err
+    # nothing was written: the journal gained no resumed line (and still ends mid-run)
+    assert kinds(events_of(journal_of(tmp_path))).count("resumed") == 0
+    assert kinds(events_of(journal_of(tmp_path)))[-1] != "run_end"
+
+
 # --- pins: the details the mutants went after -----------------------------------------------------
 
 
