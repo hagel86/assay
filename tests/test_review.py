@@ -7,7 +7,7 @@ run ``assay.cli.main`` the way a user does, over a tmp catalog named by a collec
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -174,13 +174,15 @@ def test_a_verdict_on_a_decision_row_is_refused_and_writes_nothing(tmp_path: Pat
         assert catalog.review_verdicts(task_id) == ()
 
 
-def _decide(catalog: FileCatalog, verb: str, task_id: str, reason: str) -> object:
+def _decide(catalog: FileCatalog, verb: str, task_id: str, text: str) -> object:
     """Call the one verdict verb by name, with the arguments that verb carries."""
     if verb == "approve":
         return queue.approve(
             catalog, task_id, reviewer=REVIEWER, bucket="1_4_h", brief="a brief", prune_reason=None
         )
-    return queue.reject(catalog, task_id, reviewer=REVIEWER, reason=reason)
+    if verb == "request_changes":
+        return queue.request_changes(catalog, task_id, reviewer=REVIEWER, note=text)
+    return queue.reject(catalog, task_id, reviewer=REVIEWER, reason=text)
 
 
 # --- the CLI -------------------------------------------------------------------------------------
@@ -426,13 +428,15 @@ def test_the_cli_rejects_a_pending_item_and_refuses_a_blank_reason(
             assert item is not None and item.admission_status is AdmissionStatus.REJECTED
             assert item is not None and item.rejection_code == "review_rejected"
 
+        # a blank note on a still-pending item is a refused verdict, not a usage error
+        other = store_pending(catalog, 2)
         capsys.readouterr()
         assert (
             main(
                 [
                     "review",
                     "request-changes",
-                    task_id,
+                    other,
                     "--config",
                     str(config),
                     "--reviewer",
@@ -443,7 +447,11 @@ def test_the_cli_rejects_a_pending_item_and_refuses_a_blank_reason(
             )
             == 2
         )
-        assert "assay:" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "assay:" in err and "request_changes" in err
+        with FileCatalog(tmp_path / "catalog") as again:
+            assert again.get_record(other) is not None
+            assert again.review_verdicts(other) == ()
 
 
 # --- approve: severity decides what the reviewer must carry --------------------------------------
@@ -563,6 +571,7 @@ def test_a_severity_above_zero_admits_with_the_bucket_and_the_brief(tmp_path: Pa
         assert admitted.admission_status is AdmissionStatus.ADMITTED
         assert admitted.difficulty.human_bucket == "over_4_h"
         assert admitted.difficulty.human_origin == "estimated"
+        assert admitted.difficulty.human_minutes == 300  # this bucket's representative
         assert admitted.requirements_brief == BRIEF
         assert admitted.verification_tier is VerificationTier.REVIEWED
 
@@ -1045,3 +1054,60 @@ def test_a_broken_config_is_a_config_error_for_the_review_cli(
 
     assert rc == 1
     assert "token_env" in capsys.readouterr().err
+
+
+# --- pins from the mutation round -----------------------------------------------------------------
+
+
+def test_a_refusal_names_why_the_item_took_no_verdict(tmp_path: Path) -> None:
+    """Pin (store guard): the three refusal shapes stay distinguishable — a decision
+    row, a missing id and a decided record each say which one it was; collapsing the
+    guards makes every refusal read like a missing item."""
+    with FileCatalog(tmp_path) as catalog:
+        decided = store_pending(catalog, 1)
+        decided_row = make_record(decided, "payments-core", collected_at=COLLECTED)
+        catalog.upsert_record(decided_row)
+        catalog.record_decision(
+            pending_id(2),
+            source_id="payments-core",
+            outcome="skipped",
+            code="not_merged",
+            stage="gate",
+            collector_version=STAMP[0],
+            config_hash=STAMP[1],
+        )
+
+        with pytest.raises(NotPendingReview, match="decision row"):
+            queue.approve(catalog, pending_id(2), reviewer=REVIEWER, bucket="1_4_h", brief=BRIEF)
+        with pytest.raises(NotPendingReview, match="no such item"):
+            queue.reject(catalog, pending_id(3), reviewer=REVIEWER, reason=REASON)
+        with pytest.raises(NotPendingReview, match="not pending_review"):
+            queue.reject(catalog, decided, reviewer=REVIEWER, reason=REASON)
+
+
+def test_two_verdicts_on_one_item_are_listed_oldest_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pin (store reader): two request-changes notes are legal and come back oldest
+    first, in the store's rows and in the item's JSON view alike."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = store_pending(catalog, 1)
+        queue.request_changes(
+            catalog, task_id, reviewer="first-reviewer", note=NOTE, decided_at=DECIDED
+        )
+        queue.request_changes(
+            catalog,
+            task_id,
+            reviewer="second-reviewer",
+            note="and the tests assert an unstated retry count",
+            decided_at=DECIDED + timedelta(hours=1),
+        )
+
+        verdicts = catalog.review_verdicts(task_id)
+        assert [v.reviewer for v in verdicts] == ["first-reviewer", "second-reviewer"]
+        assert verdicts[1].verdict == "request_changes"
+
+    assert main(["review", "show", task_id, "--config", str(config), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert [v["reviewer"] for v in view["verdicts"]] == ["first-reviewer", "second-reviewer"]
