@@ -532,9 +532,14 @@ class FileCatalog:
         watermark's deletion land together: a failure mid-way leaves none of them
         behind. The config file is the caller's concern and is rewritten after this
         commits (COLLECTOR 11). Nothing here reads or writes a blob.
-        Re-running a removal — a retry after a failed config rewrite — adds nothing:
-        the row keeps its first policy and counts, a record already cancelled or
-        marked is written again only if it changed, and the watermark is already gone.
+        A record is stored again whenever this pass changed it — through a retire or
+        a cancel — or when it does not yet carry ``source_status: removed``; a retry
+        after a failed config rewrite finds every record already marked and
+        unchanged, and writes nothing (E10-fix). The row keeps one entry per source
+        id and holds the latest removal that did anything — or any removal naming a
+        different policy: it is replaced with the current policy, remover, instant
+        and this pass's counts. A retry of the same completed removal — same policy,
+        nothing moved — leaves the stored row exactly as it is.
         """
         require_str(removed_by, "removed_by")
         if removed_by.strip() == "":
@@ -593,27 +598,37 @@ class FileCatalog:
                         (record.task_id, removed_by, SOURCE_REMOVED, removed_at.isoformat()),
                     )
                     retired.append(record.task_id)
-                if moved.source_status != "removed":
+                # The whole moved record decides, not the status flag alone (E10-fix):
+                # a record this pass retired or cancelled is stored even though its
+                # ``source_status`` already said removed, while a record the policy
+                # leaves untouched and already marked is left — a retry's no-op.
+                if moved != record or moved.source_status != "removed":
                     moved = replace(moved, source_status="removed", updated_at=self.clock())
                     self._store(conn, moved)
                     marked += 1
-            # The row is written once: a retry after a failed config rewrite lands here
-            # again with nothing left to do, and the first removal's policy and counts
-            # are the ones that stand (INSERT OR IGNORE keeps them).
-            conn.execute(
-                "INSERT OR IGNORE INTO source_removals"
-                " (source_id, policy, removed_by, removed_at, retired_json, cancelled_json,"
-                " marked) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    source_id,
-                    policy.value,
-                    removed_by,
-                    removed_at.isoformat(),
-                    json.dumps(retired),
-                    json.dumps(cancelled),
-                    marked,
-                ),
-            )
+            # The row holds the latest removal that did anything, or any removal with
+            # a different policy (E10-fix): ``source_id`` is the primary key, so the
+            # update is in place and every reader keeps taking the one row. A retry
+            # of the same completed removal — same policy, nothing moved — keeps the
+            # stored row byte for byte.
+            stored = conn.execute(
+                "SELECT policy FROM source_removals WHERE source_id = ?", (source_id,)
+            ).fetchone()
+            if stored is None or retired or cancelled or marked or stored[0] != policy.value:
+                conn.execute(
+                    "INSERT OR REPLACE INTO source_removals"
+                    " (source_id, policy, removed_by, removed_at, retired_json, cancelled_json,"
+                    " marked) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        source_id,
+                        policy.value,
+                        removed_by,
+                        removed_at.isoformat(),
+                        json.dumps(retired),
+                        json.dumps(cancelled),
+                        marked,
+                    ),
+                )
             conn.execute("DELETE FROM watermarks WHERE source_id = ?", (source_id,))
             return SourceRemoval(
                 source_id, policy, removed_by, removed_at, tuple(retired), tuple(cancelled), marked
@@ -622,8 +637,9 @@ class FileCatalog:
     def source_removals(self) -> tuple[SourceRemoval, ...]:
         """Every recorded source removal, oldest first (E10).
 
-        The counts are the ones the removal wrote: a later re-run changes no record,
-        so the first removal's answer is the answer that is kept.
+        One row per source id, holding the latest removal that did anything or the
+        latest policy a removal named: its counts are the ones that removal wrote.
+        A retry of a completed removal changes no row.
         """
         with self._translated():
             rows = self._conn.execute(
