@@ -365,6 +365,188 @@ def test_export_history_refuses_a_destination_that_already_has_files(
     assert files_under(dest) == {"keep.txt": "mine\n"}
 
 
+def test_export_history_detaches_head_at_the_base_and_checks_out_its_tree(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "--is-inside-work-tree") == "true"
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    assert holds(dest, "symbolic-ref", "-q", "HEAD") is False  # HEAD is detached
+    assert files_under(dest) == {"a.py": "one\n", "pkg/b.py": "bee\n"}
+    assert (
+        probe(dest, "status", "--porcelain").returncode,
+        probed(dest, "status", "--porcelain"),
+    ) == (0, "")
+
+
+def test_export_history_carries_no_commit_after_the_base(git_repo: GitRepo, tmp_path: Path) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]  # the positive control
+    assert probed(dest, "rev-list", "--all") == marks["base"]
+    assert probed(dest, "log", "--all", "--format=%H") == marks["base"]
+    targets = probed(dest, "for-each-ref", "--format=%(objectname)").split()
+    assert set(targets) <= {marks["base"]}  # no ref names a descendant
+
+
+def test_export_history_leaves_no_object_of_a_future_commit(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    for future in (marks["later"], marks["tip"], marks["forked"]):
+        assert holds(dest, "cat-file", "-e", future) is False
+    listed = probed(dest, "rev-list", "--all", "--objects").split()
+    assert not {marks["later"], marks["tip"], marks["forked"]} & set(listed)
+    checked = probe(dest, "fsck", "--lost-found")
+    assert checked.returncode == 0
+    assert b"dangling" not in checked.stdout and b"missing" not in checked.stdout
+    assert not list((dest / ".git").rglob("lost-found/*"))
+
+
+def test_export_history_names_no_remote_and_leaks_no_remote_config(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    assert probed(dest, "remote") == ""
+    assert holds(dest, "config", "--local", "--get-regexp", r"^remote\.") is False
+    assert holds(dest, "config", "--local", "--get-regexp", r"^branch\.") is False
+    assert holds(dest, "config", "--local", "--get-regexp", r"^url") is False
+    assert "url" not in (dest / ".git" / "config").read_text()
+
+
+def test_export_history_leaves_no_reflog_no_stash_and_no_fetch_head(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    assert probed(dest, "reflog") == ""
+    assert probed(dest, "stash", "list") == ""
+    assert not (dest / ".git" / "FETCH_HEAD").exists()
+    assert not (dest / ".git" / "ORIG_HEAD").exists()
+    assert not list((dest / ".git" / "logs").rglob("*"))
+
+
+def test_export_history_at_depth_one_keeps_only_the_base_commit(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    root = git_repo.commit({"root.py": "r\n"}, "root")
+    mid = git_repo.commit({"mid.py": "m\n"}, "mid")
+    base = git_repo.commit({"base.py": "b\n"}, "base")
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, base)
+
+    assert probed(dest, "rev-parse", "HEAD") == base
+    assert probed(dest, "rev-list", "--all") == base
+    assert holds(dest, "cat-file", "-e", root) is False
+    assert holds(dest, "cat-file", "-e", mid) is False
+
+
+def test_export_history_depth_keeps_the_ancestors_within_the_depth(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    root = git_repo.commit({"root.py": "r\n"}, "root")
+    mid = git_repo.commit({"mid.py": "m\n"}, "mid")
+    base = git_repo.commit({"base.py": "b\n"}, "base")
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, base, depth=2)
+
+    assert probed(dest, "rev-parse", "HEAD") == base
+    assert set(probed(dest, "rev-list", "--all").split()) == {base, mid}
+    assert root not in probed(dest, "rev-list", "--all", "--objects")
+    assert holds(dest, "cat-file", "-e", mid) is True
+    assert holds(dest, "cat-file", "-e", root) is False
+
+
+def test_export_history_keeps_the_base_commit_untouched(git_repo: GitRepo, tmp_path: Path) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]  # the very commit object
+    fields = "--format=%T%n%an%n%ae%n%cn%n%ce%n%s"
+    there = git_repo.git("log", "-1", fields, marks["base"])
+    assert probed(dest, "log", "-1", fields) == there
+
+
+def test_export_history_refuses_a_base_that_is_not_a_commit_in_the_source(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    blob = git_repo.git("hash-object", "-w", str(git_repo.path / "a.py")).strip()
+
+    missing = raised(lambda: git.export_history(git_repo.path, tmp_path / "s1", FULL_40), GitError)
+    assert "cat-file" in str(missing)
+    not_a_commit = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s2", blob), GitError
+    )
+    assert "cat-file" in str(not_a_commit)
+    branch_name = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s3", "main"), ValueError
+    )
+    assert repr("main") in str(branch_name)
+    abbreviation = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s4", "beef"), ValueError
+    )
+    assert repr("beef") in str(abbreviation)
+    # The refusal happens before anything is built: no destination was touched.
+    for name in ("s1", "s2", "s3", "s4"):
+        assert not (tmp_path / name).exists()
+    assert holds(git_repo.path, "cat-file", "-e", marks["base"])  # the helper's own sanity
+
+
+def test_export_history_runs_no_hook_and_leaks_no_source_config(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    dest = tmp_path / "snapshot"
+
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert probed(dest, "rev-parse", "HEAD") == marks["base"]
+    assert not list((dest / ".git" / "hooks").rglob("*"))  # no hook, not even a sample
+    assert holds(dest, "config", "--local", "user.name") is False
+    assert holds(dest, "config", "--local", "user.email") is False
+    assert holds(dest, "config", "--local", "assay.leak") is False
+
+
+def test_export_history_working_tree_equals_the_exported_tree(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    marks = repo_with_future(git_repo)
+    plain = tmp_path / "plain"
+    dest = tmp_path / "snapshot"
+
+    git.checkout(git_repo.path, marks["base"])
+    git.export_tree(git_repo.path, plain)
+    git.export_history(git_repo.path, dest, marks["base"])
+
+    assert files_under(plain) == files_under(dest)
+
+
 # clone
 
 
