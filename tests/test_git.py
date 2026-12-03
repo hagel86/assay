@@ -518,6 +518,22 @@ def test_export_history_refuses_a_base_that_is_not_a_commit_in_the_source(
     assert holds(git_repo.path, "cat-file", "-e", marks["base"])  # the helper's own sanity
 
 
+def test_export_history_refuses_a_depth_below_one(git_repo: GitRepo, tmp_path: Path) -> None:
+    base, _ = base_and_later(git_repo)
+
+    zero = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s0", base, depth=0), ValueError
+    )
+    assert repr(0) in str(zero)
+    negative = raised(
+        lambda: git.export_history(git_repo.path, tmp_path / "s-neg", base, depth=-3), ValueError
+    )
+    assert repr(-3) in str(negative)
+    # Refused before anything is built: no destination was touched.
+    assert not (tmp_path / "s0").exists()
+    assert not (tmp_path / "s-neg").exists()
+
+
 def test_export_history_runs_no_hook_and_leaks_no_source_config(
     git_repo: GitRepo, tmp_path: Path
 ) -> None:
