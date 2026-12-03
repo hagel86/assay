@@ -26,10 +26,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord
+from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord, VerificationTier
 from assay.catalog.store import FileCatalog
 from assay.config.schema import CollectorConfig
-from assay.review.errors import ReviewError
+from assay.review.errors import ApprovalRequirements, ReviewError
 
 # The time buckets of COLLECTOR section 6, spelled the way ``difficulty.human_bucket``
 # stores them; an approve must name one of these when the item's severity > 0.
@@ -37,6 +37,16 @@ HUMAN_BUCKETS: tuple[str, ...] = ("under_15_min", "15_min_1_h", "1_4_h", "over_4
 
 # The rejection code a review reject writes (COLLECTOR section 8's ``rejection_code``).
 REVIEW_REJECTED = "review_rejected"
+
+# The representative minute value of each bucket: ``Difficulty`` refuses an origin
+# without a minute value, and the bucket is the reviewer's actual answer, so the
+# record keeps the middle of the range the reviewer picked.
+BUCKET_MINUTES: dict[str, int] = {
+    "under_15_min": 10,
+    "15_min_1_h": 30,
+    "1_4_h": 120,
+    "over_4_h": 300,
+}
 
 # The leak flags' severity (see the module docstring): the unclosed form is the worse
 # leak because it silently dropped the rest of the statement's text.
@@ -117,12 +127,60 @@ def approve(
     prune_reason: str | None = None,
     decided_at: datetime | None = None,
 ) -> TaskRecord:
-    """Admit the item, carrying the reviewer's bucket, brief and any pruning (E8)."""
+    """Admit the item, carrying the reviewer's bucket, brief and any pruning (E8).
+
+    An item whose severity is above zero must be approved with a ``bucket`` from
+    :data:`HUMAN_BUCKETS` and a ``requirements_brief`` that survives a strip; a
+    severity 0 item needs neither, but whatever is given must be valid. Pruning
+    fail-to-pass tests rides on ``prune_f2p`` with ``prune_reason``.
+    """
     return catalog.record_review_verdict(
         task_id,
         reviewer=reviewer,
         verdict="approve",
         decided_at=decided_at or _now(),
+        apply=lambda record: _admitted(record, bucket=bucket, brief=brief),
+    )
+
+
+def _admitted(record: TaskRecord, *, bucket: str | None, brief: str | None) -> TaskRecord:
+    """The record an approve stores: admitted, labelled, with tier ``reviewed``.
+
+    Raises :class:`ApprovalRequirements` for an unknown bucket, a blank brief, or a
+    severity > 0 item approved without both — the store rolls the whole verdict back.
+    """
+    severity = item_severity(record)
+    if bucket is not None and bucket not in HUMAN_BUCKETS:
+        raise ApprovalRequirements(
+            f"cannot approve {record.task_id}: bucket {bucket!r} is not one of"
+            f" {', '.join(HUMAN_BUCKETS)}"
+        )
+    if severity > 0 and bucket is None:
+        raise ApprovalRequirements(
+            f"cannot approve {record.task_id} at severity {severity}: pick a bucket from"
+            f" {', '.join(HUMAN_BUCKETS)}"
+        )
+    if brief is not None and brief.strip() == "":
+        raise ApprovalRequirements(f"cannot approve {record.task_id}: the brief is empty")
+    if severity > 0 and brief is None:
+        raise ApprovalRequirements(
+            f"cannot approve {record.task_id} at severity {severity}: write a requirements brief"
+        )
+    difficulty = record.difficulty
+    if bucket is not None:
+        difficulty = replace(
+            difficulty,
+            human_bucket=bucket,
+            human_minutes=BUCKET_MINUTES[bucket],
+            human_origin="estimated",
+        )
+    return replace(
+        record,
+        admission_status=AdmissionStatus.ADMITTED,
+        rejection_code=None,
+        difficulty=difficulty,
+        requirements_brief=None if brief is None else brief.strip(),
+        verification_tier=VerificationTier.REVIEWED,
     )
 
 
@@ -257,8 +315,10 @@ def run_request_changes(config: CollectorConfig, task_id: str, *, reviewer: str,
 
 
 __all__ = [
+    "BUCKET_MINUTES",
     "HUMAN_BUCKETS",
     "REVIEW_REJECTED",
+    "ApprovalRequirements",
     "ReviewError",
     "approve",
     "item_severity",
