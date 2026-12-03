@@ -7,7 +7,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,6 +29,7 @@ from assay.catalog.records import (
     Watermark,
 )
 from assay.catalog.store import FileCatalog, InvalidTransition
+from assay.collect.binary_gold import Fetched
 from assay.collect.diffsplit import Split
 from assay.collect.record import (
     assemble,
@@ -511,6 +512,7 @@ def run_assemble(
     gold_patch: str = GOLD_PATCH,
     validation: Validated | None = None,
     base_commit: str = BASE,
+    gold_binaries: Sequence[Fetched] = (),
 ) -> TaskRecord | Decision:
     return assemble(
         catalog,
@@ -521,6 +523,7 @@ def run_assemble(
         split=Split(test_patch=test_patch, gold_patch=gold_patch),
         validation=validation or make_validated(),
         image_digest=IMAGE,
+        gold_binaries=gold_binaries,
     )
 
 
@@ -533,6 +536,70 @@ def assembled(outcome: TaskRecord | Decision) -> TaskRecord:
 def catalog(tmp_path: Path) -> Iterator[FileCatalog]:
     with FileCatalog(tmp_path, clock=Clock()) as opened:
         yield opened
+
+
+# --- the gold side's binary blobs (E5) ---------------------------------------------------
+
+LOGO = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+
+
+def test_the_gold_binaries_are_stored_as_blobs_beside_the_diff(catalog: FileCatalog) -> None:
+    record = assembled(
+        run_assemble(catalog, gold_binaries=[Fetched("assets/logo.png", "100644", "added", LOGO)])
+    )
+
+    assert len(record.gold_binaries) == 1
+    entry = record.gold_binaries[0]
+    assert (entry.path, entry.mode, entry.status) == ("assets/logo.png", "100644", "added")
+    assert entry.sha256 == "sha256:" + hashlib.sha256(LOGO).hexdigest()
+    assert entry.size == len(LOGO)
+    assert catalog.get_blob(entry.sha256) == LOGO
+    # the blob lives beside the diff's own blob, both resolvable from the record
+    assert catalog.get_blob(record.gold_patch_ref) == GOLD_PATCH.encode()
+
+
+def test_a_deleted_gold_binary_is_an_entry_without_a_blob_ref(catalog: FileCatalog) -> None:
+    record = assembled(
+        run_assemble(catalog, gold_binaries=[Fetched("assets/icon.bin", "", "deleted", b"")])
+    )
+
+    entry = record.gold_binaries[0] if record.gold_binaries else None
+    assert entry is not None
+    assert (entry.path, entry.status) == ("assets/icon.bin", "deleted")
+    assert entry.sha256 is None
+    assert entry.size == 0
+    assert entry.mode == ""
+
+
+def test_the_same_gold_bytes_are_stored_once(catalog: FileCatalog) -> None:
+    record = assembled(
+        run_assemble(
+            catalog,
+            gold_binaries=[
+                Fetched("assets/logo.png", "100644", "added", LOGO),
+                Fetched("assets/copy.png", "100644", "added", LOGO),
+            ],
+        )
+    )
+
+    assert len(record.gold_binaries) == 2
+    assert record.gold_binaries[0].sha256 == record.gold_binaries[1].sha256
+    stored = list((catalog.root / "blobs").rglob(record.gold_binaries[0].sha256.split(":")[1]))
+    assert len(stored) == 1  # one file on disk for both entries
+
+
+def test_a_gold_of_binaries_only_passes_the_structural_check(catalog: FileCatalog) -> None:
+    # A gold side of binaries renders no patch text at all: with entries in hand the empty
+    # patch is the gold, not garbage.
+    record = assembled(
+        run_assemble(
+            catalog,
+            gold_patch="",
+            gold_binaries=[Fetched("assets/logo.png", "100644", "added", LOGO)],
+        )
+    )
+
+    assert record.gold_binaries[0].path == "assets/logo.png"
 
 
 def test_a_passing_candidate_becomes_a_record_whose_refs_resolve(catalog: FileCatalog) -> None:

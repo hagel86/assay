@@ -16,6 +16,7 @@ from assay.catalog.records import (
     Difficulty,
     EnvironmentRef,
     GateResults,
+    GoldBinary,
     TaskRecord,
     TrackerInfo,
     Watermark,
@@ -35,6 +36,74 @@ SPEC_STATUSES = {
 }
 
 Mutate = Callable[[TaskRecord], dict[str, Any]]
+
+
+# --- the gold side's binary blobs (E5) ---------------------------------------------------
+
+DIGEST = "sha256:" + "cafe" * 16
+
+
+def gold_binary(**overrides: object) -> GoldBinary:
+    fields: dict[str, object] = {
+        "path": "assets/logo.png",
+        "mode": "100644",
+        "sha256": DIGEST,
+        "size": 12,
+        "status": "added",
+    }
+    fields.update(overrides)
+    return GoldBinary(**fields)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("make", "field"),
+    [
+        (lambda: gold_binary(), ""),
+        (lambda: gold_binary(status="modified"), ""),
+        (lambda: gold_binary(mode="100755"), ""),
+        (lambda: gold_binary(status="deleted", sha256=None, size=0, mode=""), ""),
+        (lambda: gold_binary(path="../escape.png"), "path"),
+        (lambda: gold_binary(path="/etc/escape.png"), "path"),
+        (lambda: gold_binary(path="assets/../../escape.png"), "path"),
+        (lambda: gold_binary(path=""), "path"),
+        (lambda: gold_binary(status="renamed"), "status"),
+        (lambda: gold_binary(status=""), "status"),
+        (lambda: gold_binary(mode="120000"), "mode"),
+        (lambda: gold_binary(mode=""), "mode"),
+        (lambda: gold_binary(sha256="cafe" * 16), "sha256"),
+        (lambda: gold_binary(sha256=None), "sha256"),
+        (lambda: gold_binary(size=-1), "size"),
+        (lambda: gold_binary(status="deleted", sha256=None, size=4, mode=""), "size"),
+        (lambda: gold_binary(status="deleted", sha256=DIGEST, size=0, mode=""), "sha256"),
+        (lambda: gold_binary(status="deleted", sha256=None, size=0, mode="100644"), "mode"),
+    ],
+    ids=[
+        "added",
+        "modified",
+        "executable",
+        "deleted entry",
+        "parent escape",
+        "absolute",
+        "nested parent escape",
+        "empty",
+        "renamed",
+        "blank status",
+        "symlink mode",
+        "blank mode",
+        "bare digest",
+        "missing digest",
+        "negative size",
+        "deleted with size",
+        "deleted with digest",
+        "deleted with mode",
+    ],
+)
+def test_gold_binary_invariants(make: Callable[[], GoldBinary], field: str) -> None:
+    if not field:
+        assert make() is not None
+        return
+    with pytest.raises(ValueError, match=field):
+        make()
 
 
 def test_admission_status_values_match_the_spec() -> None:
