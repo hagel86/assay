@@ -853,6 +853,35 @@ def test_resume_refuses_a_config_that_no_longer_matches(
     assert len(history.calls("get_diff")) == 1  # pull 2 only, in the crashed run
 
 
+def test_resume_runs_only_the_interrupted_run_s_own_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """A run started with ``--source a`` re-enters only a: the source set the run's
+    start line recorded is what a resume runs, not every source the config names."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+    assert main(["collect", "--config", str(config), "--source", "a"]) == 0
+    path = journal_of(tmp_path)
+    # interrupt: the run_end line is gone, every other line stands
+    kept = [line for line in path.read_bytes().split(b"\n") if line and b'"run_end"' not in line]
+    path.write_bytes(b"\n".join(kept) + b"\n")
+    capsys.readouterr()
+
+    assert main(["collect", "resume", "--config", str(config)]) == 0
+
+    events = events_of(path)
+    resumed = next(event for event in events if event["kind"] == "resumed")
+    assert resumed["sources"] == ["a"]
+    touched = [
+        (str(event["kind"]), str(event.get("source")))
+        for event in events
+        if event["kind"] in ("page", "candidate_started", "source_finished")
+    ]
+    from_b = [pair for pair in touched if pair[1] == "b"]
+    assert not from_b, f"resume of a --source a run collected source b: {from_b}"
+    assert ("page", "a") in touched  # and a itself was actually re-run
+
+
 def test_resume_refuses_a_live_lease(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
 ) -> None:
