@@ -438,11 +438,16 @@ def listing(staged: Path) -> list[str]:
 
 def test_staging_removes_test_paths_at_any_depth_and_keeps_the_rest(tmp_path: Path) -> None:
     root = a_context(tmp_path)
+    staging = staged_context(root)
 
-    with staged_context(root) as staged:
+    with staging as staged:
         assert staged != root and staged != Path.cwd()
         assert listing(staged) == KEEP, listing(staged)
         assert (staged / "requirements.txt").read_text(encoding="utf-8") == "requests==2.31.0\n"
+
+    # deleted on exit while ``staging`` is still referenced: the cleanup is explicit,
+    # not something the garbage collector got away with
+    assert not staged.exists()
 
 
 def test_staging_removes_the_excludes_the_caller_names(tmp_path: Path) -> None:
@@ -478,11 +483,14 @@ def test_staging_does_not_follow_a_symlink_out_of_the_context(tmp_path: Path) ->
 
 def test_staging_cleans_up_when_the_body_raises(tmp_path: Path) -> None:
     root = a_context(tmp_path)
+    staging = staged_context(root)
 
-    with pytest.raises(RuntimeError), staged_context(root) as staged:
+    with pytest.raises(RuntimeError), staging as staged:
         assert staged.exists() and staged != root
         raise RuntimeError("boom")
 
+    # ``staging`` is still referenced here, so the deletion was the ``finally``, not
+    # the garbage collector — the raise is no exemption
     assert not staged.exists()
 
 
