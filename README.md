@@ -19,7 +19,7 @@ implemented. The collector design lives in [docs/COLLECTOR.md](docs/COLLECTOR.md
   schema-only for now.)
 - **Private sources** via a host-bound credential helper: config stores token *names*
   only, never values.
-- **Dockerfile environments:** the recipe is linted (advisory) and built into a
+- **Dockerfile environments:** the recipe is linted (error findings — an unpinned base image or unpinned pip install — refuse the source; some findings, such as a network fetch, are advisory warnings) and built into a
   digest-pinned image; or name a prebuilt `environment.image`.
 - **Snapshots:** `snapshot.history: none` (tree only, no `.git`) or `shallow` (history
   stops at the base commit, no remotes).
@@ -86,13 +86,17 @@ EOF
 ```
 
 Check what a collect would do before running one — it lists what would be processed and
-whether each credential resolves, without printing any values:
+whether each credential resolves, without printing any values, and it also validates each
+source whose credentials resolve (image pin, provider, Dockerfile lint), exiting like a
+real run on a config error:
 
 ```bash
 uv run assay collect --config assay.yaml --dry-run
 ```
 
-Then collect for real:
+Then collect for real. `acme/demo` and `registry.example.net` above are placeholders;
+substitute your own repository and a real pinned image first, or the live collect exits
+2 with an HTTP 404:
 
 ```bash
 uv run assay collect --config assay.yaml
@@ -113,8 +117,10 @@ uv run assay catalog list --config assay.yaml
 uv run assay catalog show TASK_ID --config assay.yaml
 ```
 
-The same source, written into the config file (or passed to `source add`). A
-`private` or `held_out` source must name auth, e.g. `{method: token, token_env: ASSAY_GH_TOKEN}`:
+The same source, written into the config file (or passed to `source add`). This is
+only the `sources:` entry to add to the minimal config above — not a complete file on
+its own. A `private` or `held_out` source must name auth, e.g.
+`{method: token, token_env: ASSAY_GH_TOKEN}`:
 
 ```yaml
 sources:
@@ -159,7 +165,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `sources[].visibility` | `public` \| `private` \| `held_out` | `private` and `held_out` require auth. |
 | `sources[].auth` | `{method: token, token_env: NAME}` | `token` also accepts `token_file` or `token_secret` instead of `token_env`; `basic` needs `username_env` + `token_env`; `{method: none}` for public. |
 | `sources[].issue_tracker` | `{type: none}` \| `{type: github_issues, ...}` | Tracker auth may set `use_source_auth: true` to reuse the host credential. |
-| `sources[].environment` | `dockerfile` xor `image`, `test_cmd` | `test_cmd` must have at least one argument. Dockerfile lint is advisory. |
+| `sources[].environment` | `dockerfile` xor `image`, `test_cmd` | `test_cmd` must have at least one argument. The recipe is linted: error findings (unpinned base image, unpinned pip install) refuse the source; some findings (a network fetch) are advisory warnings. |
 | `sources[].snapshot.history` | `none` (default) \| `shallow` | Whether the snapshot carries git history. |
 | `sources[].retention.on_remove` | `keep` (default) \| `retire` \| `purge` | What `source remove` does by default; `purge` is refused. |
 
@@ -167,7 +173,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 
 | Command | Purpose |
 |---|---|
-| `assay collect --config FILE [--source ID]... [--dry-run] [--no-wait]` | Collect tasks. `--source` is repeatable; `--dry-run` lists what would run and whether credentials resolve, printing no values; `--no-wait` exits 0 at once if another run holds the catalog lease. |
+| `assay collect --config FILE [--source ID]... [--dry-run] [--no-wait]` | Collect tasks. `--source` is repeatable; `--dry-run` lists what would run and whether credentials resolve (printing no values) and validates each source whose credentials resolve, exiting like the real run on a config error; `--no-wait` exits 0 at once if another run holds the catalog lease. |
 | `assay collect status --config FILE [--run ID] [--json]` | Show a run's funnel (`--run` defaults to the latest). |
 | `assay collect resume --config FILE [--run ID]` | Resume a run (defaults to the latest). |
 | `assay review list --config FILE [--json]` | List the review queue. |
@@ -190,6 +196,13 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
   host it was configured for — a token for one host is never offered to another.
 - **Scrubbed everywhere.** Resolved values are scrubbed from logs, error messages, and any
   stored review or retire text before it is written.
+- **The token reaches only the clone that needs it.** The host-token environment variable
+  is handed to that one private `git clone` and stripped from every other git child
+  (checkout, apply, export).
+- **Private-CA bundles are inherited on purpose.** `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_CA_BUNDLE` pass through to git so a
+  private-CA GitHub Enterprise host can be verified; an inherited bad bundle would trust
+  a MITM, so set them deliberately. `GIT_SSL_NO_VERIFY` is stripped.
 - Example strings in docs and tests are placeholders like `ghp_EXAMPLE...` — never real
   tokens. Export your real token in your own environment:
   `export ASSAY_GH_TOKEN=...`.
