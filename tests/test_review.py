@@ -12,9 +12,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import COLLECTED
+import yaml
+from conftest import COLLECTED, GitRepo
 from test_catalog_store import make_record, sha256
+from test_collect_cli import fake_providers, source_entry
+from test_collect_pipeline import History, flaky_module_script
 
+import assay.collect.registry as registry
 from assay.catalog.errors import CatalogError
 from assay.catalog.records import (
     AdmissionStatus,
@@ -32,6 +36,7 @@ from assay.review.errors import (
     PruneNotAllowed,
     ReviewError,
 )
+from assay.testing.fake_testrunner import FakeTestRunner
 
 REVIEWER = "hana"
 REASON = "the fix is not the change the statement asks for"
@@ -181,16 +186,23 @@ def _decide(catalog: FileCatalog, verb: str, task_id: str, reason: str) -> objec
 # --- the CLI -------------------------------------------------------------------------------------
 
 
-def write_config(tmp_path: Path) -> Path:
-    """A collector YAML whose catalog is the tmp directory (the review commands' --config)."""
+def write_config(
+    tmp_path: Path, sources: list[dict[str, object]] | None = None, **extra: object
+) -> Path:
+    """A collector YAML whose catalog is the tmp directory (the review commands' --config).
+
+    The review defaults apply: `review.required` is true, so a collected record lands
+    in the queue unless it was flake-pruned into it by an explicit `flake_policy`.
+    """
+    document: dict[str, object] = {
+        "schema_version": 1,
+        "collector_version": "0.1.0",
+        "catalog": f"file://{tmp_path / 'catalog'}",
+        "sources": sources or [],
+    }
+    document.update(extra)
     path = tmp_path / "collector.yaml"
-    path.write_text(
-        "schema_version: 1\n"
-        "collector_version: 0.1.0\n"
-        f"catalog: file://{tmp_path / 'catalog'}\n"
-        "sources: []\n",
-        encoding="utf-8",
-    )
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
     return path
 
 
@@ -212,7 +224,7 @@ def test_review_list_reports_the_pending_items(
 # --- severity ------------------------------------------------------------------------------------
 
 
-def record_with_leaks(*flags: str) -> object:
+def record_with_leaks(*flags: str) -> TaskRecord:
     """A pending record whose gates carry the named leak flags."""
     return make_record(
         pending_id(1),
@@ -240,7 +252,7 @@ def test_an_item_without_a_leak_or_a_prune_has_severity_zero(tmp_path: Path) -> 
 
 def test_a_stripped_comment_rates_severity_1(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(record_with_leaks("html_comment"))  # type: ignore[arg-type]
+        catalog.upsert_record(record_with_leaks("html_comment"))
 
         assert queue.item_severity(stored(catalog, 1)) == 1
 
@@ -248,16 +260,15 @@ def test_a_stripped_comment_rates_severity_1(tmp_path: Path) -> None:
 def test_an_unclosed_comment_rates_severity_2(tmp_path: Path) -> None:
     # The unclosed form is the worse leak: stripping it dropped the rest of the text.
     with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(record_with_leaks("unclosed_html_comment"))  # type: ignore[arg-type]
+        catalog.upsert_record(record_with_leaks("unclosed_html_comment"))
 
         assert queue.item_severity(stored(catalog, 1)) == 2
 
 
 def test_the_severity_is_the_highest_signal_an_item_carries(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(
-            record_with_leaks("html_comment", "unclosed_html_comment")  # type: ignore[arg-type]
-        )
+        both = record_with_leaks("html_comment", "unclosed_html_comment")
+        catalog.upsert_record(both)
 
         assert queue.item_severity(stored(catalog, 1)) == 2
 
@@ -278,7 +289,7 @@ def test_an_unknown_leak_flag_rates_nothing_by_itself(tmp_path: Path) -> None:
     # Severity reads the flags the MVP defines; an unknown future flag adds no severity
     # until this table names it, rather than guessing one.
     with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(record_with_leaks("statement_leak"))  # type: ignore[arg-type]
+        catalog.upsert_record(record_with_leaks("statement_leak"))
 
         assert queue.item_severity(stored(catalog, 1)) == 0
 
@@ -288,7 +299,7 @@ def test_the_cli_reports_the_severity_of_the_queue_and_one_item(
 ) -> None:
     config = write_config(tmp_path)
     with FileCatalog(tmp_path / "catalog") as catalog:
-        catalog.upsert_record(record_with_leaks("unclosed_html_comment"))  # type: ignore[arg-type]
+        catalog.upsert_record(record_with_leaks("unclosed_html_comment"))
 
     assert main(["review", "list", "--config", str(config)]) == 0
     assert "severity 2" in capsys.readouterr().out
@@ -517,7 +528,7 @@ def test_a_blank_brief_is_refused(tmp_path: Path) -> None:
 
 def test_a_severity_above_zero_needs_a_bucket_and_a_brief(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(record_with_leaks("html_comment"))  # type: ignore[arg-type]
+        catalog.upsert_record(record_with_leaks("html_comment"))
 
         with pytest.raises((ReviewError, CatalogError)) as missing_bucket:
             queue.approve(
@@ -538,9 +549,7 @@ def test_a_severity_above_zero_needs_a_bucket_and_a_brief(tmp_path: Path) -> Non
 
 def test_a_severity_above_zero_admits_with_the_bucket_and_the_brief(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
-        catalog.upsert_record(
-            record_with_leaks("unclosed_html_comment")  # type: ignore[arg-type]
-        )
+        catalog.upsert_record(record_with_leaks("unclosed_html_comment"))
 
         admitted = queue.approve(
             catalog,
@@ -730,3 +739,286 @@ def test_a_pruned_admission_shows_in_the_items_json_view(
     assert view["review_pruned_tests"] == [F2P_B]
     assert view["fail_to_pass"] == [F2P_A, F2P_C]
     assert view["difficulty"]["human_bucket"] is None  # no bucket was required or given
+
+
+# --- the CLI: dispatch and exit codes ------------------------------------------------------------
+
+
+def test_the_review_commands_are_listed_in_the_help(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as top:
+        main(["--help"])
+    assert top.value.code == 0
+    assert "review" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as sub:
+        main(["review", "--help"])
+    assert sub.value.code == 0
+    out = capsys.readouterr().out
+    for name in ("list", "show", "approve", "reject", "request-changes"):
+        assert name in out
+
+
+def test_review_without_a_subcommand_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["review"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+
+
+def test_review_without_a_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["review", "list"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "--config" in out.err
+
+
+def test_a_verdict_without_a_reviewer_is_a_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with pytest.raises(SystemExit) as excinfo:
+        main(
+            [
+                "review",
+                "reject",
+                pending_id(1),
+                "--config",
+                str(config),
+                "--reason",
+                REASON,
+            ]
+        )
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "--reviewer" in out.err
+
+
+def test_review_list_json_lists_the_queue_with_stable_keys(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_pending(catalog, 2)
+        store_pending(catalog, 1)
+
+    assert main(["review", "list", "--config", str(config), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["count"] == 2
+    assert [item["task_id"] for item in report["items"]] == [pending_id(1), pending_id(2)]
+    assert "severity" in report["items"][0]
+    assert "verdicts" in report["items"][0]
+
+
+def test_review_show_of_an_unknown_id_exits_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+
+    rc = main(["review", "show", pending_id(1), "--config", str(config)])
+
+    assert rc == 1
+    assert pending_id(1) in capsys.readouterr().err
+
+
+def test_an_approve_reads_the_brief_from_a_file_and_refuses_a_double_brief(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.upsert_record(record_with_leaks("html_comment"))
+    brief_path = tmp_path / "brief.txt"
+    brief_path.write_text(f"{BRIEF}\n", encoding="utf-8")
+
+    assert (
+        main(
+            [
+                "review",
+                "approve",
+                pending_id(1),
+                "--config",
+                str(config),
+                "--reviewer",
+                REVIEWER,
+                "--bucket",
+                "1_4_h",
+                "--brief-file",
+                str(brief_path),
+            ]
+        )
+        == 0
+    )
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        admitted = catalog.get_record(pending_id(1))
+        assert admitted is not None
+        assert admitted.admission_status is AdmissionStatus.ADMITTED
+        assert admitted.requirements_brief == BRIEF  # the file's trailing newline is gone
+        assert admitted.difficulty.human_bucket == "1_4_h"
+    assert "reviewed" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(
+            [
+                "review",
+                "approve",
+                pending_id(1),
+                "--config",
+                str(config),
+                "--reviewer",
+                REVIEWER,
+                "--brief",
+                BRIEF,
+                "--brief-file",
+                str(brief_path),
+            ]
+        )
+    assert excinfo.value.code == 1
+
+
+def test_a_refused_verdict_exits_2_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.upsert_record(record_with_leaks("html_comment"))
+
+        # severity 1 with neither bucket nor brief: refused, nothing written
+        assert (
+            main(
+                [
+                    "review",
+                    "approve",
+                    pending_id(1),
+                    "--config",
+                    str(config),
+                    "--reviewer",
+                    REVIEWER,
+                ]
+            )
+            == 2
+        )
+        # The refusal names the first missing requirement: the bucket.
+        err = capsys.readouterr().err
+        assert "bucket" in err
+        item = catalog.get_record(pending_id(1))
+        assert item is not None and item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert catalog.review_verdicts(pending_id(1)) == ()
+
+        # a decided item takes no second verdict
+        assert (
+            main(
+                [
+                    "review",
+                    "approve",
+                    pending_id(1),
+                    "--config",
+                    str(config),
+                    "--reviewer",
+                    REVIEWER,
+                    "--bucket",
+                    "1_4_h",
+                    "--brief",
+                    BRIEF,
+                ]
+            )
+            == 0
+        )
+        capsys.readouterr()
+        assert (
+            main(
+                [
+                    "review",
+                    "approve",
+                    pending_id(1),
+                    "--config",
+                    str(config),
+                    "--reviewer",
+                    "another-reviewer",
+                    "--bucket",
+                    "1_4_h",
+                    "--brief",
+                    BRIEF,
+                ]
+            )
+            == 2
+        )
+        with FileCatalog(tmp_path / "catalog") as again:
+            assert again.get_record(pending_id(1)) is not None
+            assert len(again.review_verdicts(pending_id(1))) == 1
+
+
+# --- end to end: a flake-pruned collect run through the queue -------------------------------------
+
+
+def test_a_flake_pruned_record_from_a_collect_run_is_approved_as_reviewed_pruned(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Collect routes a flake-pruned candidate to the queue; the reviewer's approve
+    admits it with the bucket and the brief, and the tier says it was pruned."""
+    history = History(git_repo)
+    history.land(
+        1,
+        files={
+            "tests/test_n1.py": (
+                "def test_gated(): ...\n\ndef test_stays(): ...\n\ndef test_flaky(): ...\n"
+            ),
+            "src/mod1.py": "N = 1\n",
+        },
+    )
+    config = write_config(
+        tmp_path,
+        sources=[source_entry("a", "acme/payments-core")],
+        flake_policy="test",
+    )
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(flaky_module_script(1)))
+
+    assert main(["collect", "--config", str(config)]) == 0
+    task_id = "github:acme/payments-core:1"
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        pended = catalog.get_record(task_id)
+        assert pended is not None
+        assert pended.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert pended.flake_pruned is True
+        assert pended.verification_tier is None
+
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "review",
+                "approve",
+                task_id,
+                "--config",
+                str(config),
+                "--reviewer",
+                REVIEWER,
+                "--bucket",
+                "1_4_h",
+                "--brief",
+                BRIEF,
+            ]
+        )
+        == 0
+    )
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        admitted = catalog.get_record(task_id)
+        assert admitted is not None
+        assert admitted.admission_status is AdmissionStatus.ADMITTED
+        assert admitted.verification_tier is VerificationTier.REVIEWED_PRUNED
+        assert admitted.difficulty.human_bucket == "1_4_h"
+        assert admitted.difficulty.human_origin == "estimated"
+        assert admitted.requirements_brief == BRIEF
+        assert admitted.flake_pruned_tests == ("tests/test_n1.py::test_flaky",)
+        assert admitted.review_pruned_tests == ()
+    assert "reviewed_pruned" in capsys.readouterr().out
