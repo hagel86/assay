@@ -724,3 +724,47 @@ def test_retire_without_a_reason_is_a_usage_error(
     out = capsys.readouterr()
     assert excinfo.value.code == 1
     assert "--reason" in out.err
+
+
+def test_list_records_ands_the_sql_fields_status_and_source(tmp_path: Path) -> None:
+    """Pin (mutation backstop): status and source are both SQL clauses, so their AND is
+    visible only when a filter names both — a record of another source that matches the
+    status must stay out, and so must a record of the source in another status."""
+    with FileCatalog(tmp_path) as catalog:
+        store(catalog, 4821)
+        store(catalog, 4822, status=AdmissionStatus.PENDING_REVIEW, rejection_code=None)
+        other = make_record("gitlab:acme/docs-site:77", "docs-site", collected_at=COLLECTED)
+        catalog.upsert_record(other)
+
+        matches = catalog.list_records(
+            RecordFilter(statuses=(AdmissionStatus.ADMITTED,), source_id="docs-site")
+        )
+        both = catalog.list_records(
+            RecordFilter(
+                statuses=(AdmissionStatus.ADMITTED, AdmissionStatus.PENDING_REVIEW),
+                source_id="payments-core",
+            )
+        )
+
+    assert [record.task_id for record in matches] == ["gitlab:acme/docs-site:77"]
+    assert [record.task_id for record in both] == [tid(4821), tid(4822)]
+
+
+def test_retirements_answers_only_the_task_they_name(tmp_path: Path) -> None:
+    """Pin (mutation backstop): the audit read is per task — one task's rows are not
+    another's, so a refusal or a tally for A cannot be answered from B's rows."""
+    with FileCatalog(tmp_path) as catalog:
+        first = store(catalog, 4821)
+        second = store(catalog, 4822, tenant="platform")
+        catalog.retire(first, reason="license change", retired_by="ops", retired_at=RETIRED_AT)
+        catalog.retire(
+            second, reason="upstream_ref_missing", retired_by="revalidate", retired_at=RETIRED_AT
+        )
+
+        assert catalog.retirements(first) == (
+            Retirement(first, "ops", "license change", RETIRED_AT),
+        )
+        assert catalog.retirements(second) == (
+            Retirement(second, "revalidate", "upstream_ref_missing", RETIRED_AT),
+        )
+        assert catalog.retirements(tid(9999)) == ()
