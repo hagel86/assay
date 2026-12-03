@@ -984,9 +984,12 @@ def _exit_code(args: list[str]) -> int:
         pytest.param(
             "reject", pending_id(1), ["--reviewer", "   ", "--reason", REASON], id="blank-reviewer"
         ),
-        pytest.param("approve", "", ["--brief", BRIEF], id="empty-task-id"),
+        pytest.param("approve", "", ["--reviewer", REVIEWER], id="empty-task-id"),
         pytest.param(
-            "request-changes", "../../etc/passwd", ["--note", NOTE], id="path-like-task-id"
+            "request-changes",
+            "../../etc/passwd",
+            ["--reviewer", REVIEWER, "--note", NOTE],
+            id="path-like-task-id",
         ),
     ],
 )
