@@ -1261,6 +1261,41 @@ def test_a_gold_binary_on_a_path_that_leaves_the_tree_is_rejected(
     assert result.records == ()
 
 
+def test_the_fetched_binary_is_in_the_tree_the_post_fix_runs_grade(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # The gold is reconstructible in the with_fix tree the C runs grade: the fetched
+    # blobs are written there beside the text patches, not only into the checked work
+    # tree the reproduction check compares.
+    history.land(1, binaries={"assets/logo.png": LOGO})
+    runner = SnapshotRunner(good(1))
+
+    run_once(history, catalog, runner, tmp_path)
+
+    assert "assets/logo.png" in runner.trees[4]  # the first post-fix (C) run's tree
+    assert "assets/logo.png" not in runner.trees[1]  # the pre-fix (B) tree, as text left it
+
+
+def test_a_transient_failure_at_the_head_fetch_aborts_the_run(
+    history: History, catalog: FileCatalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A timeout at the fetch is the machine's, not the pull's: the run aborts with
+    # nothing written and is retried, never decided git_error.
+    history.land(1, binaries={"assets/logo.png": LOGO})
+
+    def timed_out(repo: Path, commit: str, path: str) -> object:
+        raise GitError("git ls-tree timed out after 600s", 124, "")
+
+    monkeypatch.setattr(git, "entry_at", timed_out)
+
+    with pytest.raises(GitError):
+        run_once(history, catalog, FakeTestRunner(good(1)), tmp_path)
+
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark("payments-core") is None
+
+
 # --- the split stage: reproduction and patch text ----------------------------------------------
 
 
