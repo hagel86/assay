@@ -23,7 +23,7 @@ from test_collect_cli import (
     source_entry,
     write_config,
 )
-from test_collect_pipeline import History, good
+from test_collect_pipeline import History, good, report
 
 import assay.collect.registry as registry
 from assay.catalog.store import FileCatalog
@@ -424,6 +424,7 @@ def test_the_funnel_counts_stages_per_source_and_in_total() -> None:
         "candidates": 3,
         "skipped": {"no_test_change": 1},
         "admitted": 0,
+        "review": 0,
         "rejected": 1,
         "duplicate": 1,
         "aborted": 0,
@@ -441,11 +442,44 @@ def test_the_funnel_counts_stages_per_source_and_in_total() -> None:
             "candidates": 3,
             "skipped": {"no_test_change": 1},
             "admitted": 0,
+            "review": 0,
             "rejected": 1,
             "duplicate": 1,
             "aborted": 1,
         },
     }
+
+
+def test_the_funnel_counts_a_pruned_candidate_as_review() -> None:
+    """A candidate flake pruning sent to the queue (E7) is its own outcome, not admitted."""
+    events: list[dict[str, object]] = [
+        _run_start("a"),
+        {"kind": "candidate_started", "source": "a", "task_id": "t1", "pull": 1},
+        {
+            "kind": "candidate_finished",
+            "source": "a",
+            "task_id": "t1",
+            "outcome": "review",
+            "code": None,
+            "stage": None,
+        },
+    ]
+
+    report = funnel(events, run_id="assay-x", live_holder=None)
+
+    assert report["sources"] == {
+        "a": {
+            "listed": 0,
+            "candidates": 1,
+            "skipped": {},
+            "admitted": 0,
+            "review": 1,
+            "rejected": 0,
+            "duplicate": 0,
+            "aborted": 0,
+        }
+    }
+    assert report["total"] == report["sources"]["a"]
 
 
 def test_the_funnel_reports_a_live_run_and_an_ended_one() -> None:
@@ -484,6 +518,7 @@ def test_status_prints_the_latest_run_as_a_human_summary(
     assert rc == 0
     assert ": finished" in out
     assert "admitted 1" in out
+    assert "review 0" in out
     assert "skipped 1 (merge_target 1)" in out
     assert "listed 2" in out
     assert "total:" in out
@@ -524,6 +559,7 @@ def test_status_json_has_stable_keys_and_counts(
         "candidates": 1,
         "skipped": {},
         "admitted": 1,
+        "review": 0,
         "rejected": 0,
         "duplicate": 0,
         "aborted": 0,
@@ -535,10 +571,58 @@ def test_status_json_has_stable_keys_and_counts(
         "candidates",
         "skipped",
         "admitted",
+        "review",
         "rejected",
         "duplicate",
         "aborted",
     }
+
+
+def flaky_module_script(number: int) -> list[tuple[int, str]]:
+    """A pull of three tests: one gated F2P, one stable P2P, one that flakes in B."""
+    module = f"tests/test_n{number}.py"
+    gated, stays, flaky = f"{module}::test_gated", f"{module}::test_stays", f"{module}::test_flaky"
+    before = {gated: "failed", stays: "passed"}
+    after = {gated: "passed", stays: "passed", flaky: "passed"}
+    return [
+        (0, ""),
+        *[(1, report({**before, flaky: status})) for status in ("failed", "passed", "failed")],
+        *[(0, report(after))] * 3,
+    ]
+
+
+def test_a_pruned_candidate_journals_review_and_status_counts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """flake_policy test with auto review: the pruned record waits, journaled as review."""
+    history = History(git_repo)
+    history.land(
+        1,
+        files={
+            "tests/test_n1.py": (
+                "def test_gated(): ...\n\ndef test_stays(): ...\n\ndef test_flaky(): ...\n"
+            ),
+            "src/mod1.py": "N = 1\n",
+        },
+    )
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")], flake_policy="test")
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(flaky_module_script(1)))
+
+    assert main(["collect", "--config", str(config)]) == 0
+
+    finished = [
+        event
+        for event in events_of(journal_of(tmp_path))
+        if event.get("kind") == "candidate_finished"
+    ]
+    outcomes = [(str(event["task_id"]), str(event["outcome"]), event["code"]) for event in finished]
+    assert outcomes == [("github:acme/payments-core:1", "review", None)]
+
+    assert main(["collect", "status", "--config", str(config), "--json"]) == 0
+    counts = report_of(capsys)["sources"]["a"]
+    assert counts.get("review") == 1
+    assert counts.get("admitted") == 0
 
 
 def test_status_reports_each_selected_source(

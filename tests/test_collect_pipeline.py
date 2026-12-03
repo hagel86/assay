@@ -55,7 +55,9 @@ class Clock:
         return self.now
 
 
-def make_effective(max_pulls_per_run: int = 50, **source: object) -> EffectiveSourceConfig:
+def make_effective(
+    max_pulls_per_run: int = 50, flake_policy: str = "instance", **source: object
+) -> EffectiveSourceConfig:
     base = SourceConfig(
         id=SOURCE_ID,
         provider="github",
@@ -74,7 +76,7 @@ def make_effective(max_pulls_per_run: int = 50, **source: object) -> EffectiveSo
         source=replace(base, **source),  # type: ignore[arg-type]
         collector_version="0.1.0",
         flake_runs=3,
-        flake_policy="instance",
+        flake_policy=flake_policy,
         review=ReviewConfig(),
         max_pulls_per_run=max_pulls_per_run,
         retry=RetryConfig(),
@@ -410,6 +412,64 @@ def test_three_pulls_give_one_record_and_two_decisions_and_the_watermark_moves_t
     newest = history.landed[3].pull
     assert catalog.get_watermark(SOURCE_ID) == Watermark(newest.merged_at, 3)
     assert result.watermark == Watermark(newest.merged_at, 3)
+
+
+# --- flake_policy: test (E7): a pruned candidate is a record routed to review -----------------
+
+
+def flaky_module_script(number: int) -> list[tuple[int, str]]:
+    """A pull of three tests: one gated F2P, one stable P2P, one that flakes in B."""
+    module = f"tests/test_n{number}.py"
+    gated, stays, flaky = (
+        f"{module}::test_gated",
+        f"{module}::test_stays",
+        f"{module}::test_flaky",
+    )
+    before = {gated: "failed", stays: "passed"}
+    after = {gated: "passed", stays: "passed", flaky: "passed"}
+    return [
+        (0, ""),
+        *[(1, report({**before, flaky: status})) for status in ("failed", "passed", "failed")],
+        *[(0, report(after))] * 3,
+    ]
+
+
+def all_varying_script(number: int) -> list[tuple[int, str]]:
+    """A pull whose only test flakes in B: nothing is left to gate after pruning."""
+    test = f"tests/test_n{number}.py::test_it"
+    return [
+        (0, ""),
+        *[(1, report({test: status})) for status in ("failed", "passed", "failed")],
+        *[(0, report({test: "passed"}))] * 3,
+    ]
+
+
+def test_a_pruned_candidate_stays_a_record_routed_to_review_and_a_full_flake_rejects(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(
+        1,
+        files={
+            "tests/test_n1.py": (
+                "def test_gated(): ...\n\ndef test_stays(): ...\n\ndef test_flaky(): ...\n"
+            ),
+            "src/mod1.py": "N = 1\n",
+        },
+    )
+    history.land(2)
+    script = [*flaky_module_script(1), *all_varying_script(2)]
+
+    effective = make_effective(flake_policy="test")
+    result = run_once(history, catalog, FakeTestRunner(script), tmp_path, effective=effective)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    assert result.decisions == (("github:acme/payments-core:2", "flaky"),)
+    record = record_of(catalog, 1)
+    assert record.flake_pruned is True
+    assert record.flake_pruned_tests == ("tests/test_n1.py::test_flaky",)
+    assert record.admission_status is AdmissionStatus.PENDING_REVIEW
+    rejection = decision_of(catalog, 2)
+    assert (rejection.outcome, rejection.code, rejection.stage) == ("rejected", "flaky", "validate")
 
 
 def test_decisions_and_the_watermark_carry_the_build_and_config_stamp(
