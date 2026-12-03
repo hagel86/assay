@@ -225,8 +225,9 @@ def test_dry_run_prints_each_credential_answer_and_writes_nothing(
 
     out = capsys.readouterr().out
     assert rc == 0
-    assert "a: credentials: no" in out
-    assert "b: credentials: none needed" in out
+    # the whole printed line: a suffix tacked onto the answer must not read as the answer
+    assert "a: credentials: no" in out.splitlines()
+    assert "b: credentials: none needed" in out.splitlines()
     assert not (tmp_path / "catalog").exists()
 
 
