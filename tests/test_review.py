@@ -16,11 +16,11 @@ from conftest import COLLECTED
 from test_catalog_store import make_record, sha256
 
 from assay.catalog.errors import CatalogError
-from assay.catalog.records import AdmissionStatus, GateResults, TaskRecord
+from assay.catalog.records import AdmissionStatus, GateResults, TaskRecord, VerificationTier
 from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.review import queue
-from assay.review.errors import NotPendingReview, ReviewError
+from assay.review.errors import ApprovalRequirements, NotPendingReview, ReviewError
 
 REVIEWER = "hana"
 REASON = "the fix is not the change the statement asks for"
@@ -422,3 +422,125 @@ def test_the_cli_rejects_a_pending_item_and_refuses_a_blank_reason(
             == 2
         )
         assert "assay:" in capsys.readouterr().err
+
+
+# --- approve: severity decides what the reviewer must carry --------------------------------------
+
+BRIEF = "Expected behaviour: the refund retries twice, then surfaces the gateway error."
+
+
+def test_a_severity_zero_item_is_admitted_without_a_bucket_or_a_brief(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        admitted = queue.approve(catalog, task_id, reviewer=REVIEWER, decided_at=DECIDED)
+
+        assert admitted.admission_status is AdmissionStatus.ADMITTED
+        assert admitted.rejection_code is None
+        assert admitted.difficulty.human_bucket is None  # nothing was labelled
+        assert admitted.difficulty.human_origin is None
+        assert admitted.requirements_brief is None
+        assert admitted.verification_tier is VerificationTier.REVIEWED
+        verdicts = catalog.review_verdicts(task_id)
+        assert len(verdicts) == 1
+        assert (verdicts[0].verdict, verdicts[0].reviewer, verdicts[0].reasons) == (
+            "approve",
+            REVIEWER,
+            (),
+        )
+        assert verdicts[0].decided_at == DECIDED
+
+
+def test_a_severity_zero_item_still_stores_a_bucket_and_brief_when_given(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        admitted = queue.approve(
+            catalog,
+            task_id,
+            reviewer=REVIEWER,
+            bucket="15_min_1_h",
+            brief=f"  {BRIEF}\n",
+            decided_at=DECIDED,
+        )
+
+        assert admitted.difficulty.human_bucket == "15_min_1_h"
+        assert admitted.difficulty.human_origin == "estimated"
+        assert admitted.difficulty.human_minutes == 30  # the bucket's representative minutes
+        assert admitted.requirements_brief == BRIEF  # stripped
+        assert admitted.verification_tier is VerificationTier.REVIEWED
+
+
+def test_an_unknown_bucket_is_refused_even_on_a_severity_zero_item(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        with pytest.raises((ReviewError, CatalogError)) as excinfo:
+            queue.approve(
+                catalog, task_id, reviewer=REVIEWER, bucket="hours", brief=BRIEF, decided_at=DECIDED
+            )
+        assert isinstance(excinfo.value, ApprovalRequirements)
+        item = stored(catalog, 1)
+        assert item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_a_blank_brief_is_refused(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        with pytest.raises((ReviewError, CatalogError)) as excinfo:
+            queue.approve(
+                catalog,
+                task_id,
+                reviewer=REVIEWER,
+                bucket="1_4_h",
+                brief=" \n\t",
+                decided_at=DECIDED,
+            )
+        assert isinstance(excinfo.value, ApprovalRequirements)
+        assert stored(catalog, 1).admission_status is AdmissionStatus.PENDING_REVIEW
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_a_severity_above_zero_needs_a_bucket_and_a_brief(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(record_with_leaks("html_comment"))  # type: ignore[arg-type]
+
+        with pytest.raises((ReviewError, CatalogError)) as missing_bucket:
+            queue.approve(
+                catalog, pending_id(1), reviewer=REVIEWER, brief=BRIEF, decided_at=DECIDED
+            )
+        assert isinstance(missing_bucket.value, ApprovalRequirements)
+
+        with pytest.raises((ReviewError, CatalogError)) as missing_brief:
+            queue.approve(
+                catalog, pending_id(1), reviewer=REVIEWER, bucket="1_4_h", decided_at=DECIDED
+            )
+        assert isinstance(missing_brief.value, ApprovalRequirements)
+
+        item = stored(catalog, 1)
+        assert item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert catalog.review_verdicts(pending_id(1)) == ()
+
+
+def test_a_severity_above_zero_admits_with_the_bucket_and_the_brief(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(
+            record_with_leaks("unclosed_html_comment")  # type: ignore[arg-type]
+        )
+
+        admitted = queue.approve(
+            catalog,
+            pending_id(1),
+            reviewer=REVIEWER,
+            bucket="over_4_h",
+            brief=BRIEF,
+            decided_at=DECIDED,
+        )
+
+        assert admitted.admission_status is AdmissionStatus.ADMITTED
+        assert admitted.difficulty.human_bucket == "over_4_h"
+        assert admitted.difficulty.human_origin == "estimated"
+        assert admitted.requirements_brief == BRIEF
+        assert admitted.verification_tier is VerificationTier.REVIEWED
