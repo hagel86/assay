@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar
 
 from assay.config.redact import looks_like_credential
-from assay.docker import docker_child_env, pinned_ref
+from assay.docker import (
+    ProcessRunner,
+    StreamingRunner,
+    docker_child_env,
+    pinned_ref,
+    streaming_runner,
+    subprocess_runner,
+)
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     EgressDenial,
@@ -114,6 +121,26 @@ def agent_argv(
 
 class DockerBackend:
     name: ClassVar[str] = "docker"
+
+    def __init__(
+        self,
+        *,
+        stream: StreamingRunner = streaming_runner,
+        process: ProcessRunner = subprocess_runner,
+        clock: Callable[[], float] | None = None,
+        user: str = "host",
+        setup_network: Callable[[SandboxSpec], str | None] | None = None,
+    ) -> None:
+        self._stream = stream
+        self._process = process
+        self._clock = clock
+        self._user = user
+        self._setup_network = setup_network
+        self._active: set[str] = set()
+
+    @property
+    def active_handles(self) -> int:
+        return len(self._active)
 
     def create(self, spec: SandboxSpec) -> SandboxHandle:
         raise NotImplementedError

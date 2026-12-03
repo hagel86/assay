@@ -77,10 +77,12 @@ __all__ = [
     "DockerLimits",
     "DockerTestRunner",
     "ProcessRunner",
+    "StreamingRunner",
     "build_image",
     "docker_child_env",
     "pinned_ref",
     "resolve_image_digest",
+    "streaming_runner",
     "subprocess_runner",
 ]
 
@@ -145,6 +147,29 @@ class ProcessRunner(Protocol):
     def __call__(
         self, argv: Sequence[str], env: Mapping[str, str], timeout: float
     ) -> tuple[int, str, str]: ...
+
+
+class StreamingRunner(Protocol):
+    """Streamed subprocess call for agent execution (EV6c)."""
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]: ...
+
+
+def streaming_runner(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    timeout: float,
+    stdin: str | None,
+    max_output_bytes: int,
+) -> tuple[int | None, str, str, bool]:
+    raise NotImplementedError
 
 
 def pinned_ref(image: str) -> tuple[str, str]:
