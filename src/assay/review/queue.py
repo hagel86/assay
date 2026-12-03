@@ -45,7 +45,8 @@ _FLAKE_PRUNED_SEVERITY = 1
 
 def item_severity(record: TaskRecord) -> int:
     """The item's severity on COLLECTOR's 0–3 scale (see the module docstring)."""
-    return 0  # stub: answers harmlessly wrong until E8's severity lands
+    from_flags = max((_LEAK_SEVERITY.get(flag, 0) for flag in record.gates.leak_flags), default=0)
+    return max(from_flags, _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0)
 
 
 def item_view(record: TaskRecord, verdicts: Sequence[ReviewVerdict]) -> dict[str, object]:

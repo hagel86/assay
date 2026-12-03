@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import COLLECTED
 from test_catalog_store import make_record, sha256
 
 from assay.catalog.errors import CatalogError
-from assay.catalog.records import AdmissionStatus, GateResults
+from assay.catalog.records import AdmissionStatus, GateResults, TaskRecord
 from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.review import queue
@@ -29,7 +30,7 @@ def pending_id(number: int) -> str:
     return f"github:acme/payments-core:{number}"
 
 
-def store_pending(catalog: FileCatalog, number: int, **overrides: object) -> str:
+def store_pending(catalog: FileCatalog, number: int, **overrides: Any) -> str:
     """Store one pending_review record under ``github:acme/payments-core:<number>``."""
     record = make_record(
         pending_id(number),
@@ -41,6 +42,13 @@ def store_pending(catalog: FileCatalog, number: int, **overrides: object) -> str
     )
     catalog.upsert_record(record)
     return record.task_id
+
+
+def stored(catalog: FileCatalog, number: int) -> TaskRecord:
+    """The record stored under ``github:acme/payments-core:<number>``, never None."""
+    record = catalog.get_record(pending_id(number))
+    assert record is not None
+    return record
 
 
 # --- the queue: the pending list and the only-pending guard --------------------------------------
@@ -215,14 +223,14 @@ def test_an_item_without_a_leak_or_a_prune_has_severity_zero(tmp_path: Path) -> 
     with FileCatalog(tmp_path) as catalog:
         store_pending(catalog, 1)
 
-        assert queue.item_severity(catalog.get_record(pending_id(1))) == 0
+        assert queue.item_severity(stored(catalog, 1)) == 0
 
 
 def test_a_stripped_comment_rates_severity_1(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
         catalog.upsert_record(record_with_leaks("html_comment"))  # type: ignore[arg-type]
 
-        assert queue.item_severity(catalog.get_record(pending_id(1))) == 1
+        assert queue.item_severity(stored(catalog, 1)) == 1
 
 
 def test_an_unclosed_comment_rates_severity_2(tmp_path: Path) -> None:
@@ -230,7 +238,7 @@ def test_an_unclosed_comment_rates_severity_2(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
         catalog.upsert_record(record_with_leaks("unclosed_html_comment"))  # type: ignore[arg-type]
 
-        assert queue.item_severity(catalog.get_record(pending_id(1))) == 2
+        assert queue.item_severity(stored(catalog, 1)) == 2
 
 
 def test_the_severity_is_the_highest_signal_an_item_carries(tmp_path: Path) -> None:
@@ -239,7 +247,7 @@ def test_the_severity_is_the_highest_signal_an_item_carries(tmp_path: Path) -> N
             record_with_leaks("html_comment", "unclosed_html_comment")  # type: ignore[arg-type]
         )
 
-        assert queue.item_severity(catalog.get_record(pending_id(1))) == 2
+        assert queue.item_severity(stored(catalog, 1)) == 2
 
 
 def test_a_flake_pruned_item_rates_severity_1(tmp_path: Path) -> None:
@@ -251,7 +259,7 @@ def test_a_flake_pruned_item_rates_severity_1(tmp_path: Path) -> None:
             flake_pruned_tests=("tests/test_n1.py::test_flaky",),
         )
 
-        assert queue.item_severity(catalog.get_record(pending_id(1))) == 1
+        assert queue.item_severity(stored(catalog, 1)) == 1
 
 
 def test_an_unknown_leak_flag_rates_nothing_by_itself(tmp_path: Path) -> None:
@@ -260,7 +268,7 @@ def test_an_unknown_leak_flag_rates_nothing_by_itself(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
         catalog.upsert_record(record_with_leaks("statement_leak"))  # type: ignore[arg-type]
 
-        assert queue.item_severity(catalog.get_record(pending_id(1))) == 0
+        assert queue.item_severity(stored(catalog, 1)) == 0
 
 
 def test_the_cli_reports_the_severity_of_the_queue_and_one_item(
