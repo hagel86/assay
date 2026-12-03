@@ -2,8 +2,9 @@
 
 Each changed file goes to the test side when its new path matches
 :func:`assay.collect.paths.is_test_path` (the metadata gate's matcher) and to the gold side
-otherwise. A pull is rejected with the first code that applies: ``empty_gold_patch`` or
-``empty_test_patch`` when a side is empty, ``mode_change`` when any file is a mode-only change
+otherwise. A pull is rejected with the first code that applies: ``empty_gold_patch`` when
+the gold side is empty (a pull with no test-side file never gets here — the metadata gate
+rejects it as ``no_test_change`` first), ``mode_change`` when any file is a mode-only change
 (GitHub's ``changed`` status, which carries no patch), ``binary_test_patch`` when a binary file
 is on the test side, ``binary_gold_patch`` when a gold file without patch text is not marked
 binary; otherwise each side is rendered as git-style patch text, one block per file in input
@@ -115,8 +116,6 @@ def split_diff(files: Sequence[PatchFile], test_paths: Sequence[str] = ()) -> Sp
     gold = [file for file in files if not is_test_path(file.path, test_paths)]
     if not gold:
         return Rejected("empty_gold_patch")
-    if not tests:
-        return Rejected("empty_test_patch")
     if any(file.status == "changed" for file in files):
         return Rejected("mode_change")
     if any(_is_binary(file) for file in tests):

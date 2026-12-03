@@ -143,10 +143,6 @@ def test_no_gold_file_is_an_empty_gold_patch() -> None:
     assert rejection(make_file("tests/test_a.py"), make_file("e2e/x.js")) == "empty_gold_patch"
 
 
-def test_no_test_file_is_an_empty_test_patch() -> None:
-    assert rejection(make_file("src/a.py"), make_file("contest/a.py")) == "empty_test_patch"
-
-
 def test_no_files_at_all_is_reported_as_an_empty_gold_patch() -> None:
     assert rejection() == "empty_gold_patch"
 
@@ -194,7 +190,6 @@ def test_a_binary_test_file_is_reported_before_a_binary_gold_file() -> None:
 
 def test_an_empty_patch_is_reported_before_a_binary_file() -> None:
     assert rejection(binary("tests/data.png")) == "empty_gold_patch"
-    assert rejection(binary("assets/logo.png")) == "empty_test_patch"
 
 
 @pytest.mark.parametrize("diff", [None, ""], ids=["none", "empty"])
@@ -382,5 +377,4 @@ def test_a_mode_only_change_is_reported_before_a_binary_file() -> None:
 
 
 def test_an_empty_side_is_reported_before_a_mode_only_change() -> None:
-    assert rejection(mode_only("src/tool.sh")) == "empty_test_patch"
     assert rejection(mode_only("tests/run.sh")) == "empty_gold_patch"
