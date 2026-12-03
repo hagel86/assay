@@ -1061,3 +1061,121 @@ def test_import_skips_named_from_different_b_runs_are_listed_sorted() -> None:
     outcome, _ = check(results)
 
     assert rejected(outcome).detail == f"skipped by a failed import: {second}, {first}"
+
+
+# --- flake_policy: test (E7): a varying test is pruned from both lists, not a rejection -----
+
+
+def varying_f2p(where: str) -> tuple[list[Outcomes], list[Outcomes]]:
+    """Three B and three C runs in which TWO varies (and passes somewhere) in B or in C."""
+    statuses = ("failed", "passed", "failed")
+    before: list[Outcomes] = [TWO_FAIL] * 3
+    after: list[Outcomes] = [ALL_PASS] * 3
+    if where == "b":
+        before = [{**TWO_FAIL, TWO: status} for status in statuses]
+    else:
+        after = [{**ALL_PASS, TWO: status} for status in statuses]
+    return before, after
+
+
+@pytest.mark.parametrize("where", ["b", "c"])
+def test_policy_test_prunes_a_fail_to_pass_test_that_varies_in_b_or_in_c(where: str) -> None:
+    before, after = varying_f2p(where)
+
+    outcome, _ = check(varying_script(ALL_PASS, before, after), flake_policy="test")
+
+    assert isinstance(outcome, Validated), outcome
+    assert outcome.flake_pruned is True
+    assert outcome.flake_pruned_tests == (TWO,)
+    assert outcome.fail_to_pass == (ONE,)
+    assert outcome.pass_to_pass == (FOUR, THREE)
+    assert outcome.flake_policy == "test"
+    assert (outcome.g1_oracle, outcome.g2_pre_fix_failure, outcome.g3_flakiness) == (
+        True,
+        True,
+        True,
+    )
+
+
+def test_policy_test_prunes_a_pass_to_pass_test_that_varies_in_c() -> None:
+    after = [{**ALL_PASS, FOUR: status} for status in ("passed", "failed", "passed")]
+
+    outcome, _ = check(varying_script(ALL_PASS, [TWO_FAIL] * 3, after), flake_policy="test")
+
+    assert isinstance(outcome, Validated), outcome
+    assert outcome.flake_pruned is True
+    assert outcome.flake_pruned_tests == (FOUR,)
+    assert outcome.fail_to_pass == (ONE, TWO)
+    assert outcome.pass_to_pass == (THREE,)
+
+
+def test_policy_test_prunes_an_id_one_run_reports_twice_with_two_outcomes() -> None:
+    outcome, _ = check(disputed_script((1, 2, 3), ("failed", "passed")), flake_policy="test")
+
+    assert isinstance(outcome, Validated), outcome
+    assert outcome.flake_pruned is True
+    assert outcome.flake_pruned_tests == (DISPUTED,)
+    assert outcome.fail_to_pass == (ONE, TWO)
+
+
+def test_policy_test_lists_the_dropped_tests_sorted() -> None:
+    late, early = "tests/test_a.py::test_z", "tests/test_a.py::test_b"
+    statuses = ("failed", "passed", "failed")
+    runs_before = [{**TWO_FAIL, late: s, early: s} for s in statuses]
+    runs_after = [{**ALL_PASS, late: s, early: s} for s in statuses]
+
+    outcome, _ = check(varying_script(ALL_PASS, runs_before, runs_after), flake_policy="test")
+
+    assert isinstance(outcome, Validated), outcome
+    assert outcome.flake_pruned_tests == (early, late)
+    assert outcome.fail_to_pass == (ONE, TWO)
+
+
+def test_policy_test_still_rejects_a_regression_beside_a_pruned_test() -> None:
+    before = [{**TWO_FAIL, ONE: status} for status in ("failed", "passed", "failed")]
+    after = [{**ALL_PASS, FOUR: "failed"}] * 3  # a pass-to-pass test the fix breaks
+
+    outcome, _ = check(varying_script(ALL_PASS, before, after), flake_policy="test")
+
+    result = outcome
+    assert isinstance(result, Rejected), result
+    assert (result.code, result.step, result.detail) == ("regression", "compare", FOUR)
+
+
+def test_policy_test_still_rejects_an_abnormal_transition_beside_a_pruned_test() -> None:
+    before = [{**TWO_FAIL, ONE: status} for status in ("failed", "passed", "failed")]
+    after = [{**ALL_PASS, FOUR: "error"}] * 3  # PASSED->NONE
+
+    outcome, _ = check(varying_script(ALL_PASS, before, after), flake_policy="test")
+
+    result = outcome
+    assert isinstance(result, Rejected), result
+    assert (result.code, result.step, result.detail) == (
+        "abnormal_transition",
+        "compare",
+        f"{FOUR} PASSED->NONE",
+    )
+
+
+def test_policy_test_without_variance_changes_nothing_and_prunes_nothing() -> None:
+    outcome, _ = check(script(ALL_PASS, TWO_FAIL, ALL_PASS), flake_policy="test")
+
+    result = validated(outcome)
+
+    assert result.flake_pruned is False
+    assert result.flake_pruned_tests == ()
+    assert result.fail_to_pass == (ONE, TWO)
+    assert result.pass_to_pass == (FOUR, THREE)
+
+
+def test_policy_test_leaves_a_never_passing_varying_test_in_varying_and_prunes_nothing() -> None:
+    runs_before = [{**TWO_FAIL, THREE: status} for status in ("failed", "error", "skipped")]
+    runs_after = [{**ALL_PASS, THREE: status} for status in ("failed", "skipped", "error")]
+
+    outcome, _ = check(varying_script(ALL_PASS, runs_before, runs_after), flake_policy="test")
+
+    result = validated(outcome)
+
+    assert result.varying == (THREE,)
+    assert result.flake_pruned is False
+    assert result.flake_pruned_tests == ()
