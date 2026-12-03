@@ -717,13 +717,21 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
     # send the repository's records — and its bearer token — to a machine the source's
     # host rule never named, so the load refuses it (E3). The comparison lowercases and
     # drops a scheme, and compares the port as written; a source with no host collects
-    # from its provider's default. A provider without a default names no host to bind
+    # from its provider's default. One base is exempt: github.com's records are served
+    # by the official API root api.github.com, not by https://github.com, so exactly
+    # that root — https, api.github.com, no port — binds to a github.com source, and to
+    # no other host's source. A provider without a default names no host to bind
     # to, and a sibling that was already rejected is not judged again: its own problem
     # is already reported.
     if base is None or provider is None or ("host" in data and host is None):
         return
     expected = _api_base_host(host or default_host(provider))
-    if expected and urlsplit(base).netloc.lower() != expected:
+    served_by = urlsplit(base).netloc.lower()
+    if (
+        expected
+        and served_by != expected
+        and not (expected == "github.com" and served_by == "api.github.com")
+    ):
         r.add(
             _at(path, "api_base_url"),
             f"expected an https:// URL on {expected} (the source's host)",
