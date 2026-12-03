@@ -679,6 +679,76 @@ def test_pruning_every_fail_to_pass_test_is_refused(tmp_path: Path) -> None:
         assert catalog.review_verdicts(task_id) == ()
 
 
+def test_a_prune_list_that_repeats_every_test_is_still_a_refusal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Repeating every F2P id through `--prune-f2p` prunes everything: the duplicate
+    must not carry the count past the never-all guard (and must not traceback)."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = three_f2p(catalog)
+
+    rc = _exit_code(
+        [
+            "review",
+            "approve",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--prune-f2p",
+            F2P_A,
+            "--prune-f2p",
+            F2P_B,
+            "--prune-f2p",
+            F2P_C,
+            "--prune-f2p",
+            F2P_C,
+            "--reason",
+            PRUNE_REASON,
+        ]
+    )
+
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.startswith("assay:") and err.count("\n") == 1
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        item = catalog.get_record(task_id)
+        assert item is not None and item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert item is not None and item.fail_to_pass == (F2P_A, F2P_B, F2P_C)
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_a_duplicated_prune_id_is_deduped_before_the_guards_and_the_audit_row(
+    tmp_path: Path,
+) -> None:
+    """(a, a) against an F2P list of (a, b) prunes a once and keeps b: the duplicate
+    is dropped, order-preserving, before the never-all guard counts and before the
+    audit row is written."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(
+            catalog, 1, fail_to_pass=(F2P_A, F2P_B), difficulty=Difficulty(size="s")
+        )
+        try:
+            admitted = queue.approve(
+                catalog,
+                task_id,
+                reviewer=REVIEWER,
+                prune_f2p=(F2P_A, F2P_A),
+                prune_reason=PRUNE_REASON,
+                decided_at=DECIDED,
+            )
+        except ReviewError as error:
+            pytest.fail(f"the duplicated prune of one test was refused, not accepted: {error}")
+
+        assert admitted.admission_status is AdmissionStatus.ADMITTED
+        assert admitted.fail_to_pass == (F2P_B,)
+        assert admitted.review_pruned_tests == (F2P_A,)
+        (verdict,) = catalog.review_verdicts(task_id)
+        assert verdict.pruned_tests == (F2P_A,)  # the id once, not twice
+
+
 def test_an_approve_with_a_prune_updates_the_record_and_the_audit_row(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
         task_id = three_f2p(catalog)
