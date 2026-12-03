@@ -700,6 +700,40 @@ def test_retire_falls_back_to_unknown_when_the_account_is_unavailable(
         assert catalog.retirements(record.task_id)[0].retired_by == "unknown"
 
 
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_retire_refuses_a_blank_retired_by(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], blank: str
+) -> None:
+    """A `--retired-by` that survives no strip is refused like a blank reviewer (E8):
+    the audit row must name who retired it, so exit 2, one line and nothing written.
+    The empty string refuses too — it must not fall back to the OS account."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            record.task_id,
+            "--config",
+            str(config),
+            "--reason",
+            "license change",
+            "--retired-by",
+            blank,
+        ]
+    )
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "retired-by" in captured.err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(record.task_id) == ()
+
+
 def test_retire_refuses_a_record_that_is_not_admitted(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
