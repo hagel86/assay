@@ -584,10 +584,10 @@ def test_a_shallow_snapshot_holds_a_git_repository_whose_history_ends_at_the_bas
 def scratches_of(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record every scratch directory the run makes, the pipeline's and git's alike."""
     scratches: list[str] = []
-    real_temporary_directory = tempfile.TemporaryDirectory
+    make_scratch: Callable[..., tempfile.TemporaryDirectory[str]] = tempfile.TemporaryDirectory
 
     def recording(*args: object, **kwargs: object) -> tempfile.TemporaryDirectory[str]:
-        scratch = real_temporary_directory(*args, **kwargs)  # type: ignore[arg-type]
+        scratch = make_scratch(*args, **kwargs)
         scratches.append(scratch.name)
         return scratch
 
@@ -660,12 +660,12 @@ def test_a_failed_smoke_tree_copy_leaves_no_scratch_behind(
     # scratch is still gone.
     land_gone_files(history)
     scratches = scratches_of(monkeypatch)
-    real_copytree = shutil.copytree
+    real_copytree: Callable[..., object] = shutil.copytree
 
     def fails_on_a_git_copy(*args: object, **kwargs: object) -> object:
         if str(args[1]).endswith("/.git"):
             raise OSError("the copy of .git failed")
-        return real_copytree(*args, **kwargs)  # type: ignore[arg-type]
+        return real_copytree(*args, **kwargs)
 
     monkeypatch.setattr("shutil.copytree", fails_on_a_git_copy)
 
