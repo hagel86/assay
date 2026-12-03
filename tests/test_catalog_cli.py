@@ -11,6 +11,7 @@ from __future__ import annotations
 import getpass
 import hashlib
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ import pytest
 import yaml
 from conftest import COLLECTED
 from test_catalog_store import FakeClock, make_record
+from test_collect_cli import source_entry
 
 from assay.catalog.errors import CatalogError, RetireRefused, UnknownTask
 from assay.catalog.records import (
@@ -299,6 +301,20 @@ def test_a_blank_reason_refuses_the_retire(tmp_path: Path) -> None:
         assert catalog.retirements(task_id) == ()
 
 
+def test_the_store_refuses_a_blank_retired_by(tmp_path: Path) -> None:
+    """Pin (mutation M20 backstop): the store's own `require_str` lock on retired_by
+    stays. The CLI refuses a blank `--retired-by` first, so only a direct store call
+    can reach this second lock — with the guard removed, the blank is stored."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store(catalog, 4821)
+
+        with pytest.raises(ValueError, match="retired_by"):
+            catalog.retire(task_id, reason=REASON, retired_by="", retired_at=RETIRED_AT)
+
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(task_id) == ()
+
+
 def test_retiring_an_unknown_task_id_names_it(tmp_path: Path) -> None:
     """An id with no record is an unknown task, not a refusal: nothing to retire."""
     with FileCatalog(tmp_path) as catalog:
@@ -312,13 +328,13 @@ def test_retiring_an_unknown_task_id_names_it(tmp_path: Path) -> None:
 # --- the CLI: dispatch, views and exit codes ------------------------------------------------------
 
 
-def write_config(tmp_path: Path) -> Path:
+def write_config(tmp_path: Path, sources: list[dict[str, object]] | None = None) -> Path:
     """A collector YAML whose catalog is the tmp directory (the catalog commands' --config)."""
     document: dict[str, object] = {
         "schema_version": 1,
         "collector_version": "0.1.0",
         "catalog": f"file://{tmp_path / 'catalog'}",
-        "sources": [],
+        "sources": sources or [],
     }
     path = tmp_path / "collector.yaml"
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
@@ -666,6 +682,72 @@ def test_retire_defaults_to_the_account_running_the_command(
         assert catalog.retirements(record.task_id)[0].retired_by == "ops-oncall"
 
 
+@pytest.mark.parametrize("broken", ["keyerror", "oserror", "blank"])
+def test_retire_falls_back_to_unknown_when_the_account_is_unavailable(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    broken: str,
+) -> None:
+    """`getpass.getuser` raises KeyError for a uid with no passwd entry on Python
+    3.11/3.12 (OSError from 3.13) and can come back empty: the audit row then names
+    "unknown" instead of the retire crashing or storing a blank."""
+    config = write_config(tmp_path)
+
+    def broken_getuser() -> str:
+        if broken == "keyerror":
+            raise KeyError("getpwuid(): uid not found: 1000")
+        if broken == "oserror":
+            raise OSError("no passwd entry for this uid")
+        return ""
+
+    monkeypatch.setattr(getpass, "getuser", broken_getuser)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    assert (
+        main(["catalog", "retire", record.task_id, "--config", str(config), "--reason", "stale"])
+        == 0
+    )
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.retirements(record.task_id)[0].retired_by == "unknown"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_retire_refuses_a_blank_retired_by(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], blank: str
+) -> None:
+    """A `--retired-by` that survives no strip is refused like a blank reviewer (E8):
+    the audit row must name who retired it, so exit 2, one line and nothing written.
+    The empty string refuses too — it must not fall back to the OS account."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            record.task_id,
+            "--config",
+            str(config),
+            "--reason",
+            "license change",
+            "--retired-by",
+            blank,
+        ]
+    )
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "retired-by" in captured.err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(record.task_id) == ()
+
+
 def test_retire_refuses_a_record_that_is_not_admitted(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -726,6 +808,214 @@ def test_retire_without_a_reason_is_a_usage_error(
     assert "--reason" in out.err
 
 
+# --- non-UTF-8 argv is refused up front, before any store call (E9-fix) ---------------------------
+
+
+def test_retire_refuses_a_non_utf8_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """argv bytes no UTF-8 decode could read arrive as surrogate escapes, and sqlite
+    cannot bind them: the command refuses one line at exit 2 before the store sees
+    the argument, instead of a traceback, and writes nothing."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            record.task_id,
+            "--config",
+            str(config),
+            "--reason",
+            os.fsdecode(b"bad\xffbytes"),
+        ]
+    )
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(record.task_id) == ()
+
+
+def test_retire_refuses_a_non_utf8_retired_by(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `--retired-by` carrying surrogate escapes is refused at exit 2, one line,
+    before the store call: the audit row it would land in cannot hold the bytes."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            record.task_id,
+            "--config",
+            str(config),
+            "--reason",
+            "license change",
+            "--retired-by",
+            os.fsdecode(b"b\xff"),
+        ]
+    )
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(record.task_id) == ()
+
+
+def test_retire_refuses_a_non_utf8_task_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A TASK_ID carrying surrogate escapes is refused at exit 2, one line, before
+    the store looks the id up — the lookup itself is what cannot bind the bytes."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            os.fsdecode(b"github:acme/payments-core:4821\xff"),
+            "--config",
+            str(config),
+            "--reason",
+            "license change",
+        ]
+    )
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(tid(4821)) == ()
+
+
+@pytest.mark.parametrize("flag", ["--source", "--tenant"])
+def test_list_refuses_a_non_utf8_string_filter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """A `--source` or `--tenant` value carrying surrogate escapes is refused with one
+    clean line at exit 2, before the query: no traceback and nothing listed."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+
+    rc = main(["catalog", "list", "--config", str(config), flag, os.fsdecode(b"acme\xff")])
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    assert captured.out == ""
+
+
+def test_show_refuses_a_non_utf8_task_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `show` id carrying surrogate escapes is refused with one clean line at exit
+    2, before the lookup that would bind the bytes."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+
+    rc = main(["catalog", "show", os.fsdecode(b"task\xff"), "--config", str(config)])
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    assert captured.out == ""
+
+
+# --- the retire's free text is scrubbed of credential values (E9-fix) -----------------------------
+
+FAKE_TOKEN = "ghp_CANARYcanaryCANARYcanary0123456789"
+
+
+def _token_config(tmp_path: Path) -> Path:
+    """A collector YAML whose one source resolves ASSAY_REVIEW_TOKEN: the variable the
+    retire's free text is scrubbed against, the way a review verdict's is (E8)."""
+    return write_config(
+        tmp_path,
+        sources=[
+            source_entry(
+                "a",
+                "acme/payments-core",
+                auth={"method": "token", "token_env": "ASSAY_REVIEW_TOKEN"},
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize("field", ["reason", "retired-by"])
+def test_a_credential_in_the_retire_text_is_stored_scrubbed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+) -> None:
+    """The retire's free text runs through the E8 scrubber before the store sees it:
+    a credential pasted into the reason or `--retired-by` reaches the record JSON,
+    the retirements row, `catalog show` and its JSON only scrubbed."""
+    monkeypatch.setenv("ASSAY_REVIEW_TOKEN", FAKE_TOKEN)
+    config = _token_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    reason = f"license change; leaked {FAKE_TOKEN}" if field == "reason" else "license change"
+    by = f"ops-{FAKE_TOKEN}" if field == "retired-by" else "ops"
+    assert (
+        main(
+            [
+                "catalog",
+                "retire",
+                record.task_id,
+                "--config",
+                str(config),
+                "--reason",
+                reason,
+                "--retired-by",
+                by,
+            ]
+        )
+        == 0
+    )
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        moved = catalog.get_record(record.task_id)
+        assert moved is not None
+        (audit,) = catalog.retirements(record.task_id)
+    if field == "reason":
+        assert moved.retire_reason == "license change; leaked ***"
+    else:
+        assert audit.retired_by == "ops-***"
+    stored_text = f"{moved.retire_reason}\x00{audit.reason}\x00{audit.retired_by}"
+    assert FAKE_TOKEN not in stored_text
+
+    capsys.readouterr()
+    assert main(["catalog", "show", record.task_id, "--config", str(config), "--json"]) == 0
+    assert FAKE_TOKEN not in capsys.readouterr().out
+    assert main(["catalog", "show", record.task_id, "--config", str(config)]) == 0
+    assert FAKE_TOKEN not in capsys.readouterr().out
+
+    blob = b"".join(p.read_bytes() for p in (tmp_path / "catalog").rglob("*") if p.is_file())
+    assert FAKE_TOKEN.encode("utf-8") not in blob
+
+
 def test_list_records_ands_the_sql_fields_status_and_source(tmp_path: Path) -> None:
     """Pin (mutation backstop): status and source are both SQL clauses, so their AND is
     visible only when a filter names both — a record of another source that matches the
@@ -767,4 +1057,78 @@ def test_retirements_answers_only_the_task_they_name(tmp_path: Path) -> None:
         assert catalog.retirements(second) == (
             Retirement(second, "revalidate", "upstream_ref_missing", RETIRED_AT),
         )
+        # a third id, never retired, has no rows to answer with
         assert catalog.retirements(tid(9999)) == ()
+
+
+# --- pins: every list filter survives the trip through argparse -----------------------------------
+
+
+def test_list_status_selects_by_status_through_the_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pin (mutants C01, M01): `--status` reaches the query through argparse. Two
+    records of one source, tenant and visibility that differ only in status — one
+    admitted, one retired — list separately under `--status retired`/`--status
+    admitted`, each excluding the other; no other filter masks the answer."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+        store(catalog, 4822)
+        catalog.retire(tid(4822), reason="license change", retired_by="ops", retired_at=RETIRED_AT)
+
+    assert main(["catalog", "list", "--config", str(config), "--status", "retired"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4822)}  retired  payments  private" in out
+    assert tid(4821) not in out
+
+    assert main(["catalog", "list", "--config", str(config), "--status", "admitted"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4821)}  admitted  payments  private" in out
+    assert tid(4822) not in out
+
+
+def test_list_source_selects_by_source_through_the_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pin (mutant K03): `--source` reaches the query through argparse. Two records
+    that share tenant and visibility and differ only in their source id list apart,
+    both directions; no other filter masks the answer."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+        catalog.upsert_record(
+            make_record("gitlab:acme/docs-site:4823", "docs-site", collected_at=COLLECTED)
+        )
+
+    assert main(["catalog", "list", "--config", str(config), "--source", "docs-site"]) == 0
+    out = capsys.readouterr().out
+    assert "gitlab:acme/docs-site:4823  admitted  payments  private" in out
+    assert tid(4821) not in out
+
+    assert main(["catalog", "list", "--config", str(config), "--source", "payments-core"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4821)}  admitted  payments  private" in out
+    assert "gitlab:acme/docs-site:4823" not in out
+
+
+def test_list_visibility_selects_by_visibility_through_the_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pin (mutant K05): `--visibility` reaches the query through argparse. Two
+    admitted records of one source and tenant that differ only in visibility list
+    apart, both directions; no other filter masks the answer."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+        store(catalog, 4822, visibility="public")
+
+    assert main(["catalog", "list", "--config", str(config), "--visibility", "public"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4822)}  admitted  payments  public" in out
+    assert tid(4821) not in out
+
+    assert main(["catalog", "list", "--config", str(config), "--visibility", "private"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4821)}  admitted  payments  private" in out
+    assert tid(4822) not in out
