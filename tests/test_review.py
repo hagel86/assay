@@ -1151,6 +1151,114 @@ def test_an_undecodable_brief_file_is_a_refusal_naming_the_path(
         assert catalog.review_verdicts(pending_id(1)) == ()
 
 
+# --- reviewer free text is scrubbed of credential values (E8-fix) ---------------------------------
+
+FAKE_TOKEN = "ghp_CANARYcanaryCANARYcanary0123456789"
+
+
+def _token_config(tmp_path: Path) -> Path:
+    """A collector YAML whose one source resolves ASSAY_REVIEW_TOKEN: the variable a
+    review run scrubs free text against, the way a collect run carries its journal."""
+    return write_config(
+        tmp_path,
+        sources=[
+            source_entry(
+                "a",
+                "acme/payments-core",
+                auth={"method": "token", "token_env": "ASSAY_REVIEW_TOKEN"},
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize("field", ["brief", "brief-file", "reason", "note"])
+def test_a_credential_in_reviewer_text_is_stored_scrubbed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+) -> None:
+    """The reviewer's free text runs through the E4 scrubber before it is stored: a
+    credential value pasted into a brief, a brief file, a reason or a note reaches
+    the record, the audit row and `review show --json` only scrubbed."""
+    monkeypatch.setenv("ASSAY_REVIEW_TOKEN", FAKE_TOKEN)
+    config = _token_config(tmp_path)
+    brief_file = tmp_path / "brief.txt"
+    brief_file.write_text(f"expected: retries; {FAKE_TOKEN}\n", encoding="utf-8")
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = store_pending(catalog, 1)
+
+    if field == "brief":
+        args = [
+            "review",
+            "approve",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--brief",
+            f"retries then {FAKE_TOKEN} surfaces",
+        ]
+    elif field == "brief-file":
+        args = [
+            "review",
+            "approve",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--brief-file",
+            str(brief_file),
+        ]
+    elif field == "reason":
+        args = [
+            "review",
+            "reject",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--reason",
+            f"the statement leaks {FAKE_TOKEN}",
+        ]
+    else:
+        args = [
+            "review",
+            "request-changes",
+            task_id,
+            "--config",
+            str(config),
+            "--reviewer",
+            REVIEWER,
+            "--note",
+            f"see {FAKE_TOKEN} in the statement",
+        ]
+
+    assert main(args) == 0
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record(task_id)
+        assert record is not None
+        (verdict,) = catalog.review_verdicts(task_id)
+        if field in ("brief", "brief-file"):
+            brief = record.requirements_brief
+            assert brief is not None and FAKE_TOKEN not in brief and "***" in brief
+        else:
+            assert record.requirements_brief is None
+            assert len(verdict.reasons) == 1
+            assert FAKE_TOKEN not in verdict.reasons[0] and "***" in verdict.reasons[0]
+
+    capsys.readouterr()
+    assert main(["review", "show", task_id, "--config", str(config), "--json"]) == 0
+    assert FAKE_TOKEN not in capsys.readouterr().out
+
+    blob = b"".join(p.read_bytes() for p in (tmp_path / "catalog").rglob("*") if p.is_file())
+    assert FAKE_TOKEN.encode("utf-8") not in blob
+
+
 # --- end to end: a flake-pruned collect run through the queue -------------------------------------
 
 
