@@ -1138,6 +1138,7 @@ def test_a_binary_gold_file_is_fetched_and_the_pull_becomes_a_record(
     entry = record.gold_binaries[0]
     assert (entry.path, entry.mode, entry.status) == ("assets/logo.png", "100644", "added")
     assert entry.size == len(LOGO)
+    assert entry.sha256 is not None
     assert catalog.get_blob(entry.sha256) == LOGO  # read back, digest verified
     assert len(runner.calls) == 7  # the rebuilt tree matched, so validation ran
     assert history.calls("get_file") == []  # the fetch came from the cache clone, not the API
@@ -1155,8 +1156,10 @@ def test_a_modified_binary_gold_file_is_fetched_at_the_head_commit(
     added = record_of(catalog, 1).gold_binaries[0]
     modified = record_of(catalog, 2).gold_binaries[0]
     assert added.status == "added"
+    assert added.sha256 is not None
     assert catalog.get_blob(added.sha256) == ICON
     assert modified.status == "modified"
+    assert modified.sha256 is not None
     assert catalog.get_blob(modified.sha256) == LOGO  # the head's bytes, not the base's
 
 

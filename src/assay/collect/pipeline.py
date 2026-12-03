@@ -12,10 +12,14 @@ and again before every runner call, so a validation longer than the TTL cannot o
 it; past the bound the run stops with ``max_pulls`` before the pull is touched, and a
 renewal it cannot take stops it with ``lease_lost``, before a candidate or between the
 runner calls of one. A taken pull passes, in order, the
-metadata gate, the diff gate, the merge base, the split, the rebuilt trees (cloned
-lazily, once per run, into ``workdir/cache``) and the A/B/C validation — each stage
-writing a skipped or rejected decision — and a pull that passes them all is assembled
-into a task record. A git failure at the checkout or in the reproduction check rejects
+metadata gate, the diff gate, the merge base, the split — whose gold side's binary
+files (E5) are fetched from the cache clone at the pull's head commit and stored as
+blobs beside the diff, a pull that cannot be held that way deciding instead — the
+rebuilt trees (cloned lazily, once per run, into ``workdir/cache``; the fetched
+binaries are written into the with_fix tree so text patch plus blobs rebuild the head)
+and the A/B/C validation — each stage writing a skipped or rejected decision — and a
+pull that passes them all is assembled into a task record. A git failure at the
+checkout, the head fetch of those binaries, or in the reproduction check rejects
 the pull as ``git_error``; a git timeout, and a git failure with an OSError underneath
 it — a full disk, a failing device — are transient: like a clone failure, the source's
 and not the pull's, aborting the run with nothing written, retried next run. The
@@ -38,6 +42,7 @@ import assay
 from assay import git
 from assay.catalog.records import Decision, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
+from assay.collect.binary_gold import Fetched, Refused, fetch_gold_binaries, materialize
 from assay.collect.diffsplit import Rejected, split_diff
 from assay.collect.gate import TicketLinker, diff_code, metadata_code, require_linker
 from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
@@ -273,6 +278,27 @@ def _take_pull(
         cache = workdir / "cache"
         if not cache.is_dir():  # one clone per run serves every candidate
             git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
+        # The gold side's binaries (E5) are read from the cache clone at the pull's head
+        # — the merge commit the change produced, never a second fetch over the network
+        # — before any tree is built, so a refusal decides the pull before its
+        # reproduction runs, and the entries can be written into the rebuilt with_fix
+        # tree.
+        fetched: tuple[Fetched, ...] = ()
+        if split.gold_binaries:
+            head_sha = pull.merge_commit_sha
+            assert head_sha is not None  # a merged pull carries the commit its trees rebuild
+            try:
+                entries = fetch_gold_binaries(cache, head_sha, split.gold_binaries)
+            except GitError as error:
+                if _transient(error):  # the machine's failure: abort, retried next run
+                    raise
+                decide("rejected", "git_error", "split")
+                return None, decisions
+            if isinstance(entries, Refused):
+                outcome = "skipped" if entries.code == "gold_too_large" else "rejected"
+                decide(outcome, entries.code, "split")
+                return None, decisions
+            fetched = entries
         repo = candidate_dir / "repo"
         git.clone(str(cache), repo)
         try:
@@ -289,12 +315,18 @@ def _take_pull(
             (split.test_patch, trees.with_tests),
             (split.gold_patch, trees.with_fix),
         ):
-            applies, _ = git.apply_check(repo, patch)
-            if not applies:
-                decide("rejected", "patch_does_not_apply", "split")
-                return None, decisions
-            git.apply(repo, patch)
+            if patch:  # a gold side of binaries only carries no text to apply
+                applies, _ = git.apply_check(repo, patch)
+                if not applies:
+                    decide("rejected", "patch_does_not_apply", "split")
+                    return None, decisions
+                git.apply(repo, patch)
             shutil.copytree(repo, tree, ignore=shutil.ignore_patterns(".git"))
+        if fetched:  # text patch plus binary blobs rebuild the head tree (E5): in the
+            # reproduction's work tree, whose match the check below compares, and in the
+            # with_fix tree the post-fix runs grade
+            materialize(repo, fetched)
+            materialize(trees.with_fix, fetched)
         merge_commit = pull.merge_commit_sha
         assert merge_commit is not None  # a merged pull carries the commit its trees rebuild
         try:
@@ -339,6 +371,7 @@ def _take_pull(
         image_digest=image_digest,
         resolved=resolved,
         dockerfile_ref=dockerfile_ref,
+        gold_binaries=fetched,
     )
     if isinstance(assembled, Decision):
         if journal is not None:
