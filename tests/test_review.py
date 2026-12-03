@@ -6,6 +6,7 @@ run ``assay.cli.main`` the way a user does, over a tmp catalog named by a collec
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from conftest import COLLECTED
 from test_catalog_store import make_record, sha256
 
 from assay.catalog.errors import CatalogError
-from assay.catalog.records import AdmissionStatus
+from assay.catalog.records import AdmissionStatus, GateResults
 from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.review import queue
@@ -186,3 +187,93 @@ def test_review_list_reports_the_pending_items(
     out = capsys.readouterr().out
     assert pending_id(7) in out
     assert "severity" in out
+
+
+# --- severity ------------------------------------------------------------------------------------
+
+
+def record_with_leaks(*flags: str) -> object:
+    """A pending record whose gates carry the named leak flags."""
+    return make_record(
+        pending_id(1),
+        "payments-core",
+        status=AdmissionStatus.PENDING_REVIEW,
+        collected_at=COLLECTED,
+        rejection_code=None,
+        gates=GateResults(
+            g1_oracle=True,
+            g2_pre_fix_failure=True,
+            g3_flake_runs=3,
+            g4_exploit="not_run",
+            leak_flags=tuple(flags),
+            redactions=0,
+        ),
+    )
+
+
+def test_an_item_without_a_leak_or_a_prune_has_severity_zero(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        store_pending(catalog, 1)
+
+        assert queue.item_severity(catalog.get_record(pending_id(1))) == 0
+
+
+def test_a_stripped_comment_rates_severity_1(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(record_with_leaks("html_comment"))  # type: ignore[arg-type]
+
+        assert queue.item_severity(catalog.get_record(pending_id(1))) == 1
+
+
+def test_an_unclosed_comment_rates_severity_2(tmp_path: Path) -> None:
+    # The unclosed form is the worse leak: stripping it dropped the rest of the text.
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(record_with_leaks("unclosed_html_comment"))  # type: ignore[arg-type]
+
+        assert queue.item_severity(catalog.get_record(pending_id(1))) == 2
+
+
+def test_the_severity_is_the_highest_signal_an_item_carries(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(
+            record_with_leaks("html_comment", "unclosed_html_comment")  # type: ignore[arg-type]
+        )
+
+        assert queue.item_severity(catalog.get_record(pending_id(1))) == 2
+
+
+def test_a_flake_pruned_item_rates_severity_1(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        store_pending(
+            catalog,
+            1,
+            flake_pruned=True,
+            flake_pruned_tests=("tests/test_n1.py::test_flaky",),
+        )
+
+        assert queue.item_severity(catalog.get_record(pending_id(1))) == 1
+
+
+def test_an_unknown_leak_flag_rates_nothing_by_itself(tmp_path: Path) -> None:
+    # Severity reads the flags the MVP defines; an unknown future flag adds no severity
+    # until this table names it, rather than guessing one.
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(record_with_leaks("statement_leak"))  # type: ignore[arg-type]
+
+        assert queue.item_severity(catalog.get_record(pending_id(1))) == 0
+
+
+def test_the_cli_reports_the_severity_of_the_queue_and_one_item(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.upsert_record(record_with_leaks("unclosed_html_comment"))  # type: ignore[arg-type]
+
+    assert main(["review", "list", "--config", str(config)]) == 0
+    assert "severity 2" in capsys.readouterr().out
+
+    capsys.readouterr()
+    assert main(["review", "show", pending_id(1), "--config", str(config), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["severity"] == 2
