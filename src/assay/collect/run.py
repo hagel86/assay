@@ -81,7 +81,15 @@ def run_collect(
     ``resume_run_id`` re-enters an interrupted run from its journal (E4).
     """
     environment = os.environ if env is None else env
-    selected = _selected(config, source_ids)
+    root = _catalog_root(config)
+    pages: dict[str, datetime | None] = {}
+    selected_ids: Sequence[str] = source_ids
+    if resume_run_id is not None:
+        # A resume re-enters the interrupted run's own source set — the ids its start
+        # line recorded — never every source the config now names.
+        pages = _resume_plan(root, resume_run_id, config)
+        selected_ids = list(pages)
+    selected = _selected(config, selected_ids)
     if dry_run:
         _dry_run(selected, environment)
         return 0
@@ -89,11 +97,7 @@ def run_collect(
         _prepare(config, source, environment, no_wait=no_wait, config_dir=config_dir)
         for source in selected
     ]
-    root = _catalog_root(config)
     secrets = tuple(value for entry in prepared for value in entry.secret_values)
-    pages: dict[str, datetime | None] = {}
-    if resume_run_id is not None:
-        pages = _resume_plan(root, resume_run_id, config)
     with FileCatalog(root) as catalog:
         holder = resume_run_id if resume_run_id is not None else f"assay-{uuid.uuid4().hex}"
         journal = RunJournal(root, holder, secrets=secrets)
@@ -164,9 +168,12 @@ def run_collect(
 def _resume_plan(root: Path, run_id: str, config: CollectorConfig) -> dict[str, datetime | None]:
     """Refuse a run that cannot be resumed and return its sources' listing cursors.
 
-    A run that already ended has nothing to resume; a config whose digest no longer
-    matches the run's would decide differently; a journal with no run start is not a
-    resume point. Everything is refused before the lease and before anything is written.
+    The returned mapping is keyed by the source ids the run's start line recorded: its
+    own selection, which is the set a resume runs. A run that already ended has nothing
+    to resume; a config whose digest no longer matches the run's would decide
+    differently; a journal with no run start is not a resume point. Everything is
+    refused before the lease, before any credential is resolved, before anything is
+    written.
     """
     events = read_events(find_journal(root, run_id))
     start = next((event for event in events if event.get("kind") == "run_start"), None)
