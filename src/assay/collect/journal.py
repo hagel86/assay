@@ -47,6 +47,9 @@ class RunJournal:
         self.run_id = run_id
         self.path = journal_path(root, run_id)
         self._secrets = tuple(secrets)
+        self._escaped = tuple(
+            form for secret in self._secrets if secret for form in (json.dumps(secret)[1:-1],)
+        )
         self._stream: IO[str] | None = None
         self._warned = False
 
@@ -57,8 +60,12 @@ class RunJournal:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self._drop_torn_tail()
                 self._stream = self.path.open("a", encoding="utf-8")
-            line = scrub(json.dumps(event, sort_keys=True), self._secrets)
-            self._stream.write(line + "\n")
+            # Scrub before encoding: json.dumps escapes quotes, backslashes, control
+            # and non-ASCII characters, so a scrub applied to the encoded line would
+            # miss a secret that only its escaped form could match. The escaped forms
+            # are scrubbed off the line too, defensively, after the walk above them.
+            line = json.dumps(_scrubbed(event, self._secrets), sort_keys=True)
+            self._stream.write(scrub(line, self._escaped) + "\n")
             self._stream.flush()
         except OSError:
             self._warn()
@@ -171,6 +178,20 @@ class RunJournal:
     def run_end(self, *, state: str) -> None:
         """The run's last line: finished (exit 0 or 2) or aborted (exit 3)."""
         self._emit("run_end", state=state)
+
+
+def _scrubbed(value: object, secrets: Sequence[str]) -> object:
+    """The event with every string it holds, at any depth and under every key,
+    scrubbed of the run's resolved credential values."""
+    if isinstance(value, str):
+        return scrub(value, secrets)
+    if isinstance(value, dict):
+        return {
+            str(_scrubbed(key, secrets)): _scrubbed(item, secrets) for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_scrubbed(item, secrets) for item in value]
+    return value
 
 
 def read_events(path: Path) -> list[dict[str, object]]:
