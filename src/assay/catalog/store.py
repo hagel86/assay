@@ -19,7 +19,13 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
-from assay._validation import require_aware, require_one_of, require_sha256, require_str
+from assay._validation import (
+    fail,
+    require_aware,
+    require_one_of,
+    require_sha256,
+    require_str,
+)
 from assay.catalog import migrations
 from assay.catalog.blobs import BlobStore
 from assay.catalog.errors import (
@@ -36,6 +42,7 @@ from assay.catalog.errors import (
 )
 from assay.catalog.records import (
     REVIEW_VERDICTS,
+    SOURCE_REMOVED,
     AdmissionStatus,
     Decision,
     RecordFilter,
@@ -519,16 +526,102 @@ class FileCatalog:
     ) -> SourceRemoval:
         """Apply a source's removal policy to the catalog in one transaction (E10).
 
-        Stub: answers an empty removal and writes nothing yet.
+        The removal row, the source records' ``source_status: removed``, the
+        cancellation of the source's pending items — a reject with the reason
+        ``source_removed`` and one verdict row naming who cancelled them — and the
+        watermark's deletion land together: a failure mid-way leaves none of them
+        behind. The config file is the caller's concern and is rewritten after this
+        commits (COLLECTOR 11). Nothing here reads or writes a blob.
+        Re-running a removal — a retry after a failed config rewrite — adds nothing:
+        the row keeps its first policy and counts, a record already cancelled or
+        marked is written again only if it changed, and the watermark is already gone.
         """
         require_str(removed_by, "removed_by")
+        if removed_by.strip() == "":
+            fail("removed_by", "be a non-blank string", removed_by)
         require_aware(removed_at, "removed_at")
-        _ = source_id, policy
-        return SourceRemoval(source_id, policy, removed_by, removed_at, (), (), 0)
+        with self._transaction() as conn:
+            cancelled: list[str] = []
+            marked = 0
+            rows = conn.execute(
+                "SELECT record_json FROM records WHERE source_id = ? ORDER BY task_id",
+                (source_id,),
+            ).fetchall()
+            for row in rows:
+                record = from_json_dict(TaskRecord, json.loads(row[0]))
+                moved = record
+                if record.admission_status is AdmissionStatus.PENDING_REVIEW:
+                    # An in-flight sign-off item cannot wait on a source that is gone:
+                    # the cancel is a reject with the removal reason and one audit row
+                    # naming who cancelled it (COLLECTOR 11).
+                    moved = replace(
+                        moved,
+                        admission_status=AdmissionStatus.REJECTED,
+                        rejection_code=SOURCE_REMOVED,
+                    )
+                    conn.execute(
+                        "INSERT INTO review_verdicts"
+                        " (task_id, reviewer, verdict, reasons_json, pruned_json, decided_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            record.task_id,
+                            removed_by,
+                            "reject",
+                            json.dumps([SOURCE_REMOVED]),
+                            json.dumps([]),
+                            removed_at.isoformat(),
+                        ),
+                    )
+                    cancelled.append(record.task_id)
+                if moved.source_status != "removed":
+                    moved = replace(moved, source_status="removed", updated_at=self.clock())
+                    self._store(conn, moved)
+                    marked += 1
+            # The row is written once: a retry after a failed config rewrite lands here
+            # again with nothing left to do, and the first removal's policy and counts
+            # are the ones that stand (INSERT OR IGNORE keeps them).
+            conn.execute(
+                "INSERT OR IGNORE INTO source_removals"
+                " (source_id, policy, removed_by, removed_at, retired_json, cancelled_json,"
+                " marked) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    source_id,
+                    policy.value,
+                    removed_by,
+                    removed_at.isoformat(),
+                    "[]",
+                    json.dumps(cancelled),
+                    marked,
+                ),
+            )
+            conn.execute("DELETE FROM watermarks WHERE source_id = ?", (source_id,))
+            return SourceRemoval(
+                source_id, policy, removed_by, removed_at, (), tuple(cancelled), marked
+            )
 
     def source_removals(self) -> tuple[SourceRemoval, ...]:
-        """Every recorded source removal, oldest first (E10). Stub: none yet."""
-        return ()
+        """Every recorded source removal, oldest first (E10).
+
+        The counts are the ones the removal wrote: a later re-run changes no record,
+        so the first removal's answer is the answer that is kept.
+        """
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT source_id, policy, removed_by, removed_at, retired_json, cancelled_json,"
+                " marked FROM source_removals ORDER BY removed_at, source_id"
+            ).fetchall()
+        return tuple(
+            SourceRemoval(
+                row[0],
+                RemovePolicy(row[1]),
+                row[2],
+                datetime.fromisoformat(row[3]),
+                tuple(json.loads(row[4])),
+                tuple(json.loads(row[5])),
+                int(row[6]),
+            )
+            for row in rows
+        )
 
     def get_watermark(self, source_id: str) -> Watermark | None:
         with self._translated():
