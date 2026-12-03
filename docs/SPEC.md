@@ -283,27 +283,81 @@ class RunHandle:
 
 
 class HarnessAdapter(ABC):
-    name: str
-    capabilities: AdapterCapabilities
+    """Pure adapter interface (eval harness MVP, EV5).
+
+    An adapter never touches Docker, the network, or files outside what it is handed.
+    Sandbox lifecycle, egress enforcement, credential brokering, diff extraction, and
+    grading belong to ``SandboxBackend``, ``patch.py``, and ``Grader``.
+    """
+
+    kind: ClassVar[str]  # registry name, e.g. "cli"
+
+    def __init__(self, spec: HarnessSpec) -> None: ...
 
     @abstractmethod
-    def prepare(self, task: TaskSpec, config: RunConfig) -> PreparedRun:
-        """Start the sandbox, install the pinned HUT, write its config, place the task."""
+    def invocation(self, ctx: TrialContext) -> Invocation:
+        """Build the deterministic argv, allowlisted env, stdin, and input files for one trial."""
 
     @abstractmethod
-    def run(self, prepared: PreparedRun, cancel: threading.Event) -> RunHandle:
-        """Invoke the HUT unattended; stream normalized Events until exit or cancellation."""
-
-    @abstractmethod
-    def collect(self, handle: RunHandle) -> tuple[RunResult, Iterator[Event]]:
-        """Extract the diff and native trace; convert to the normalized schema; compute usage."""
-
-    @abstractmethod
-    def teardown(self, handle: RunHandle) -> None:
-        """Destroy the sandbox. Nothing is reused between trials [ST-11]."""
+    def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
+        """Parse process stdout/stderr into optional usage, replay events, and crash flag."""
 ```
 
-Every adapter passes a *fixture test* (a recorded native stream converts into an expected `Event` list) and a *scripted-HUT test* (a trivial adapter applying a known patch yields the known grade).
+The eval-harness adapter types (`TrialContext`, `Invocation`, `AgentProcessResult`, `Usage`, `ReplayEvent`, `AgentReport`) live in `src/assay/eval/adapters/base.py`:
+
+```python
+@dataclass(frozen=True)
+class TrialContext:
+    task_id: str
+    arm_id: str
+    model: str
+    params: Mapping[str, str]
+    prompt: str
+    workdir: str                        # "/work" inside the sandbox
+    input_dir: str                      # "/assay/in" (read-only inside the sandbox)
+    vars: Mapping[str, str]             # backend vars: base_url, credential placeholder, bundle_dir
+
+
+@dataclass(frozen=True)
+class Invocation:
+    argv: tuple[str, ...]
+    env: Mapping[str, str]
+    stdin: str | None
+    files: Mapping[str, bytes]
+
+
+@dataclass(frozen=True)
+class AgentProcessResult:
+    exit_code: int | None
+    timed_out: bool
+    stdout: str
+    stderr: str
+    wall_seconds: float
+
+
+@dataclass(frozen=True)
+class Usage:
+    input_tokens: int
+    output_tokens: int                  # no dollar cost: subscription tokens have no per-token price
+
+
+@dataclass(frozen=True)
+class ReplayEvent:
+    seq: int
+    kind: str                           # "message" | "tool_call" | "tool_result" | "note"
+    text: str
+
+
+@dataclass(frozen=True)
+class AgentReport:
+    usage: Usage | None
+    events: tuple[ReplayEvent, ...]
+    crashed: bool
+```
+
+Every adapter passes the shared contract check (`check_adapter_contract`): `invocation` is deterministic, embeds no credential-looking value outside the backend-supplied placeholder, and does no I/O; `report` never raises on malformed output. Adding a CLI harness (such as Claude Code or Codex) is a config entry on the generic `cli` adapter (with a read-only harness bundle at `/opt/harness`), or a thin subclass overriding `report`.
+
+> **Dropped earlier interface (`prepare` / `run` / `collect` / `teardown`).** An earlier draft placed sandbox creation, process execution, diff collection, and teardown inside `HarnessAdapter` (using `PreparedRun` and `RunHandle`, which remain in `src/assay/types.py` for compatibility). That coupled every harness to container management and duplicated isolation logic across adapters. Splitting execution out into a six-operation `SandboxBackend` (Docker default, built first; OpenShell second) keeps adapters pure, trivial to test, and reusable across both backends. The eval harness also uses 0-based epochs (`epoch >= 0`) and the catalog's bare `sha256:<64 hex>` image digests directly rather than `TaskSpec.image`'s `name@sha256:...` form.
 
 ### 3.2 Per-HUT notes
 
@@ -318,7 +372,7 @@ Every adapter passes a *fixture test* (a recorded native stream converts into an
 
 ### 3.3 Model proxy, and why transcripts can misreport
 
-Inspect's `sandbox_agent_bridge()` runs a proxy server inside the sandbox (localhost port 13131) that relays CLI agents' API calls to the eval's model provider [TR-19], and Inspect SWE proxies external agents' calls so any model can be used while token/time limits and transcripts still work [IN-02]. We propose the same as an optional channel. Caveats: it drops reasoning-effort and other generation parameters unless `forward_generation_config=True` is passed, and harnesses rename MCP tools under their own schemes [TR-19]; bridged agents often call more than one model, such as Claude Code's background calls to a smaller model, so secondary models must be pinned and usage attributed per role [IN-04]. And **the transcript is the agent's own account of its tool use**: Inspect does not run or verify the tools the agent executes inside the sandbox [IN-03]. Tokens and cost come from the proxy, tool-call counts from harness logs are lower bounds, and the file-system diff beats any transcript claim.
+Inspect's `sandbox_agent_bridge()` runs a proxy server inside the sandbox (localhost port 13131) that relays CLI agents' API calls to the eval's model provider [TR-19], and Inspect SWE proxies external agents' calls so any model can be used while token/time limits and transcripts still work [IN-02]. **In the Assay MVP, a minimal credential-injecting model gateway (`src/assay/eval/gateway.py`) is in scope for the default Docker backend** (resolving the earlier SPEC/PLAN disagreement): the agent never holds the real credential, receives an opaque per-trial placeholder, and talks over a per-trial `--internal` Docker network to the host gateway, which injects the real credential only for allowed upstream hosts, enforces `allowed_models` and per-trial token caps, and meters JSON/SSE token usage. On the second sandbox backend (OpenShell), provider credentials perform the analogous placeholder substitution. Caveats still apply: bridged agents can call more than one model (such as background calls to a smaller model, so `allowed_models` pins what is permitted) [IN-04], and **the transcript is the agent's own account of its tool use** [IN-03]. Tokens come from the gateway where present (or adapter output where available), tool-call counts from harness logs are lower bounds, and the host-side file-system diff beats any transcript claim.
 
 ## 4. Sandboxed run environment
 
@@ -553,7 +607,7 @@ New merged PRs flow through the validation gates on a schedule [BM-22].
 
 | Phase | Scope | Deliverables | What its results can say |
 |---|---|---|---|
-| **MVP** | The collector, configured on one or two repos, admits about 60 tasks, all gates passed, mixed easy/medium/hard as the corpus allows. 2 HUTs with headless CLIs. One pinned model through the proxy. 3 trials per task. A 10-task smoke run may precede this to catch adapter, sandbox and grader defects; it is not the MVP. | Working collector (`assay collect`, sign-off queue, catalog with provenance); task store and `TaskSpec` loader; adapter interface with 2 adapters and contract tests; sandbox runner with pinned images and resource limits; grader with F2P/P2P, exit-status cross-check and protected-path diff; model proxy with token and cost accounting per role; trace store with `Event` schema; one replay per run; scorecard with pass rate, working time, tokens, cost, Overthinking Index, CIs and the MDE; the decision rules of 8.4 | Detects correctness gaps of about 15 points in the best case, 18 points if variance is between tasks with ρ = 0.5, and 26 points if ρ = 0 (8.2). Sizes effort and cost. Does not resolve 3 pp differences, and should not be generalized past the one or two source repos. |
+| **MVP** | The collector, configured on one to three repos, admits about 60 tasks, all gates passed, mixed easy/medium/hard as the corpus allows. Headless CLI harnesses delivered via read-only `/opt/harness` bundles, compared across harnesses or models. 3 trials per task (0-based epochs; k = 1 for a 10-task smoke run). Subscription credentials with trial, wall-time and token caps (no dollar cost or price tables). | Working collector (`assay collect`, sign-off queue, catalog with provenance); `EvalTask` loader (bare `sha256:` image digests, gold patch never loaded) and history-free base-tree cache; pure `invocation`/`report` adapter interface with generic `cli` adapter and contract tests; `SandboxBackend` interface with two backends built Docker-first (plain Docker default + minimal credential-injecting model gateway on `--internal` networks, then OpenShell second after the EV18 spike); fresh-container Docker grader (`DockerTestRunner` with `harden=True`, `--network none`, test reset, protected globs, multi-report/exit-status checks); catalog `eval_*` tables + optional scrubbed replay; `assay eval report` and `compare` with pass@1, Wilson and cluster bootstrap CIs, exact McNemar / sign-flip permutation, Holm adjustment, verdict table, and run MDE. | Detects correctness gaps of about 15 points at n = 60 only with k = 3 and correlated arms (about 21 points at k = 1, q = 30%). Sizes wall time and tokens (where measured). Does not resolve 3–10 pp differences, and should not be generalized past the source repos. |
 | **v2** | 150 tasks across at least 8 repositories; at least 3 HUTs, including one IDE or hosted HUT through an API-driven or recorded-session adapter; a human baseline on the same tasks and scorer [IN-25]; a neutral minimal agent as control [BM-14]; a same-HUT control arm. | Paired-framing subset; at least 5 impossible variants; exploit-agent audit report; human review rubric with at least 2 raters and Krippendorff's alpha; Langfuse and Phoenix export; Overthinking Index against a frozen baseline set; nightly canary and drift alerts; cheat, tamper and stop/blocker rates | Differences of roughly 9 points or more (best case; 11–16 pp under between-task variance). First credible UX scores and cheat-rate estimates. Clustered CIs become meaningful with more repos. |
 | **v3** | 400+ tasks with continuous collector intake [BM-22] and an unpublished held-out slice [BM-08]; all supported HUT families. | ATIF export; LLM judge assistant that passed the human-agreement bar [ST-15]; annotation overlay with measured monitor precision and recall [FR-12]; release-triggered full reports; cost dashboards; re-tiering on observed difficulty [BM-15]; optionally a fitted success-versus-human-time curve with hierarchical bootstrap CIs [BM-18], [ST-08] | Differences of roughly 6 points or more (best case; 7–10 pp under between-task variance). Per-family cheat rates; framing gaps with a second-model control [FR-03]. Still short of the 3 pp / ~1,450-task bar. |
 

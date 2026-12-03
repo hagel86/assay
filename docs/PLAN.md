@@ -2,7 +2,7 @@
 
 This plan turns [SPEC.md](SPEC.md) and [COLLECTOR.md](COLLECTOR.md) into reviewable tasks for the MVP phase only (SPEC §11, COLLECTOR §14). Section references such as `C5.6` point at COLLECTOR.md §5.6 and `S8.4` at SPEC.md §8.4.
 
-The foundation (T01–T04) and leftover fixes F1–F4 and D1 are on `main`. Collector work from here is C1–C13 (first useful slice) then E1–E11 (rest of the collector MVP). Harness, runner and reporting tasks keep their T25–T40 ids.
+The foundation (T01–T04), leftover fixes (F1–F5, D1–D2), and collector (C1–C13, E1–E10) are on `main`; E11 (Jira Cloud tracker) is not started and remains absent from the code. The eval harness replaces the unstarted T25–T40 tasks with EV0–EV21, implemented Docker-first (EV0–EV17) followed by the second sandbox backend on OpenShell (EV18–EV21).
 
 ## 1. Conventions
 
@@ -11,16 +11,17 @@ The foundation (T01–T04) and leftover fixes F1–F4 and D1 are on `main`. Coll
   - `src/assay/serde.py` (`to_json_dict` / `from_json_dict`)
   - `src/assay/catalog/records.py` for catalog record types, including `Watermark` (import it from there, never redefine it)
   - `src/assay/catalog/errors.py` for catalog exceptions (re-exported from `assay.catalog.store`)
-  - flat `tests/test_<area>.py` (not `tests/unit/…`)
-- **Typing.** `mypy --strict` covers all of `src` (`[tool.mypy] strict = true`, `files = ["src"]`).
-- **CLI.** The entry point stays `src/assay/cli.py` until that module exceeds ~300 lines. This batch does not add a `cli/` package.
+  - `src/assay/eval/` for the eval harness (`run_*` functions registered in `cli.py`)
+  - flat `tests/test_<area>.py` (not `tests/unit/…` or `tests/integration/…`)
+- **Typing.** `mypy --strict` covers both `src` and `tests` (`[tool.mypy] strict = true`, `files = ["src", "tests"]`).
+- **CLI.** The entry point is `src/assay/cli.py` (455 lines on main). Subcommand logic lives in feature packages (`collect/`, `review/`, `catalog/`, `eval/`) as `run_*` functions registered in `cli.py`; there is no `src/assay/cli/` package.
 - **ABCs.** A subclass missing an abstract method fails at *instantiation* (`TypeError`), not at class creation.
 - **Method.** Strict TDD for every task: write the acceptance tests first, watch them fail for the right reason (a failing *assertion*, not an `ImportError`), write the smallest implementation that passes, then refactor. Land a stub first so the new test can fail on its `assert`. A task is done when its tests pass and the previous tasks' tests still pass.
 - **Non-tautological tests.** Tests exercise behavior through public functions and the CLI: give input, assert the output or the visible side effect (or the call log of an injected fake). They never assert on source text, on the contents of `pyproject.toml` or workflow files, or on constants by reading them back from the module under test. Never weaken a test.
-- **External systems are faked.** GitHub, Jira, docker and the harness CLIs are reached only through small interfaces, and unit tests inject fakes. Git itself runs for real in tests on temporary repositories, because it is local and deterministic.
-- **Integration tests are opt-in.** Anything that needs docker, the network or a real harness CLI is marked `pytest.mark.integration` and lives in `tests/integration/`. The default `pytest` run deselects them; CI never requires them.
+- **External systems are faked.** GitHub, Jira, docker, OpenShell and the harness CLIs are reached only through small interfaces, and unit tests inject fakes. Git itself runs for real in tests on temporary repositories, because it is local and deterministic.
+- **Integration tests are opt-in.** Anything that needs docker, the network or a real harness CLI lives flat under `tests/` (for example `tests/test_docker_integration.py`) with `@pytest.mark.integration`; OpenShell live tests carry `@pytest.mark.openshell`. Both markers are deselected by default in `pytest`, and every such test has a unit-level twin using a fake so CI checks the behavior.
 - **Size.** Each task is one reviewable commit series of roughly under 600 lines including tests. A task that outgrows that is split before it is started, not after. (T02 shipped at about 2.1k lines in PR #6; that size was accepted once and is not a precedent.)
-- **Plan changes** go through a docs PR. No code PR edits `docs/`.
+- **Plan changes** go through a docs PR. No code PR edits `docs/` (except the single doc file a task explicitly names: `docs/DOCKER-EGRESS.md` in EV14c and `docs/OPENSHELL.md` in EV18).
 
 ## 2. Task table
 
@@ -35,14 +36,14 @@ Complexity: L under a day, M one to three days, H three to five days. "Depends" 
 | T03 | Config schema and loader | M | T02 | C9, C3 (auth), C5.1 |
 | T04 | File-backed catalog store | M | T02 | C2 (storage), C8, C5.9 |
 
-### Batch 2 leftovers (off main, in parallel)
+### Batch 2 leftovers (done on main; PRs #15, #16)
 
 | ID | Title | Cx | Depends | Spec refs |
 |---|---|---|---|---|
 | F5 | Blob repair, directory fsync, umask mode | L | — | C2 (storage) |
 | D2 | Re-plan batch 2 in PLAN.md and amend COLLECTOR | M | — | this document |
 
-### Collector, first useful slice (C1–C13; each stacks on D2)
+### Collector, first useful slice (C1–C13; done on main through PR #35)
 
 | ID | Title | Cx | Depends | Spec refs |
 |---|---|---|---|---|
@@ -62,7 +63,7 @@ Complexity: L under a day, M one to three days, H three to five days. "Depends" 
 
 Recommended linear order for one implementer: `D2 → C1 → C2 → C3 → C4 → C5 → C6 → C7 → C8 → C9 → C10 → C11 → C12 → C13`. After D2 merges, a second implementer can run C6→C7, C8 and C9 in parallel off D2, merge-forward before C10. C10's base is the merge of C6, C7, C8 and C9 (in the linear stack that is C9, after C6–C8 have been merged into it). C13 does not depend on F5; F4 is already on main.
 
-### Collector, after the slice (E1–E11; batch 3)
+### Collector, after the slice (E1–E10 done on main through PR #48; E11 not started)
 
 | ID | Title | Cx | Depends | Spec refs |
 |---|---|---|---|---|
@@ -76,40 +77,63 @@ Recommended linear order for one implementer: `D2 → C1 → C2 → C3 → C4 �
 | E8 | Sign-off queue and `verification_tier` | M | C13 | C12 |
 | E9 | `assay catalog list/show/retire` | M | C13 | C10, C11 |
 | E10 | `assay source add/remove` with `keep` / `retire` | M | E9 | C10, C11 |
-| E11 | Jira Cloud tracker | M | E1 | C4, C7 |
+| E11 | Jira Cloud tracker (not started; absent from code) | M | E1 | C4, C7 |
 
 Linear base after C13: `E1 → E2 → E3 → E4 → E5 → E6 → E8 → E7 → E9 → E10`, with E11 stacking on E1 (and merging forward onto E10). E5 needs only C10; E6 needs only C7; E8 needs only C13 and stacks on E6 in the linear line; E7 stacks on E8 because it routes pruned records to the sign-off queue (it does not need E6); E2 needs C12. Those can start earlier and merge forward.
 
-### Harness adapters
+### Eval harness (EV0–EV21; supersedes T25–T40)
 
-| ID | Title | Cx | Depends | Spec refs |
-|---|---|---|---|---|
-| T25 | `HarnessAdapter` interface, contract suite, scripted adapter | M | T02 | S3.1 |
-| T26 | Claude Code adapter | M | T25 | S3.2, S9.2 |
-| T27 | Codex CLI adapter | M | T26 | S3.2 |
+Two interchangeable sandbox backends sit behind one six-operation `SandboxBackend` interface (`src/assay/eval/sandbox/`): plain **Docker** is the default and is built first (EV0–EV17); **OpenShell** is the second backend (EV18–EV21), built after EV17 and gated on the EV18 spike on the Linux trial host. Grading is outside `SandboxBackend` and always uses `DockerTestRunner` with `--network none` and `harden=True`. The minimal credential-injecting model gateway (EV14a–EV14c) is in the MVP. Runs use a subscription token with trial, wall-time and token caps (no dollar cost or price tables). Epochs are 0-based (`epoch >= 0`), and image references use the catalog's bare `sha256:<64 hex>` digest.
 
-### Runner and grader
+| ID | Risk | Title | Depends |
+|---|---|---|---|
+| EV0 | L | Docs: reconcile PLAN and SPEC with the eval design | — |
+| EV1 | M | Eval types and config loader (credentials, budget, backend) | EV0 |
+| EV2 | M | Migrations 0008–0009 and `EvalStore` | EV1 |
+| EV3 | M | Task selection and `EvalTask` loader | EV1, EV2 |
+| EV4 | M | Base-tree builder and cache (history hidden, E3 creds) | EV3 |
+| EV5 | M | Adapter interface, registry, generic CLI adapter, fake adapter | EV1 |
+| EV6a | M | `SandboxBackend` interface, `FakeBackend`, backend contract test, bundle digest | EV5 |
+| EV6b | M | Docker backend: argv, mounts, env allowlist, limits | EV6a |
+| EV6c | M | Docker backend: streaming runner, timeout, cleanup, Docker integration test | EV6b |
+| EV7 | M | Patch extraction and vetting | EV4 |
+| EV8 | H | Grader (fresh Docker container, test reset, integrity checks) | EV7, EV3 |
+| EV9 | H | Trial lifecycle (`run_trial`) | EV2, EV4, EV5, EV6c, EV7, EV8 |
+| EV10a | M | `assay eval run` core: plan, shuffle, resume, trial and wall-time caps (serial) | EV9 |
+| EV10b | M | Parallel workers, `eval tasks`, `eval status`, CLI registration | EV10a |
+| EV11a | M | Statistics core: per-task scores, Wilson, cluster bootstrap | EV1 |
+| EV11b | M | Paired-test functions: exact McNemar, paired bootstrap, sign-flip, Holm, power, MDE | EV11a |
+| EV12 | M | `assay eval report` (first usable result) | EV10b, EV11a |
+| EV13 | M | `assay eval compare`: matching, verdict table, report text | EV11b, EV12 |
+| EV14a | H | Gateway: setup-token credential injection, filters, usage metering, token budget | EV1 |
+| EV14b | M | Docker backend egress: internal network, bridge-bound gateway, credential placeholders | EV6c, EV10b, EV14a |
+| EV14c | M | Integration tests: reachability, firewall rule, public IP/DNS blocked, real-harness check | EV14b |
+| EV15 | M | Session replay | EV9, EV14b |
+| EV16 | M | Budgets: token caps, provider-limit stop, token and time reporting | EV10b, EV14a |
+| EV17 | M | End-to-end smoke test and README section | EV0–EV16 |
+| EV18 | M | OpenShell spike: prove sandbox, placeholder credential, denied egress on the mini PC | EV6a |
+| EV19 | H | `OpenShellBackend` (CLI-driven, fake-CLI tests) | EV6a, EV9, EV18 |
+| EV20 | M | OpenShell strict policy generator, boundary policy, prover CI job | EV19 |
+| EV21 | M | OpenShell wiring, concurrency limit, denial reporting, backend-equivalence test | EV20, EV12 |
 
-| ID | Title | Cx | Depends | Spec refs |
-|---|---|---|---|---|
-| T28 | Sandbox backend: container per run, limits, protected paths | H | T25, C12 | S4.1–S4.4, S4.8 |
-| T29 | Runner: trials, epochs, budgets, error classes | H | T28 | S4.5–S4.7 |
-| T30 | `TaskRecord` to `TaskSpec` loader | M | T02, T04 | C8 (mapping), S2.3 |
-| T31 | Grader: F2P/P2P, exit-status cross-check, protected-path diff | H | T28, T30 | S2.2, S4.8 |
-| T32 | Price table and cost | L | T02 | S5 (cost), S4.2 |
-| T33 | Run store: results, events, content refs | M | T02 | S9.1 |
+#### Superseded T25–T40 mapping
 
-### Metrics, statistics, scorecard
-
-| ID | Title | Cx | Depends | Spec refs |
-|---|---|---|---|---|
-| T34 | Per-trial and per-task metrics | M | T29, T32, T33 | S5 |
-| T35 | Overthinking Index | M | T34 | S5 (OI) |
-| T36 | pass@k and pass^k | L | T34 | S5 |
-| T37 | Statistics: CIs, paired differences, MDE | H | T34 | S8.1, S8.2 |
-| T38 | Decision rules | M | T37 | S8.4 |
-| T39 | Scorecard and `assay report` | M | T35, T36, T38 | S8.3 |
-| T40 | End-to-end smoke: collect, run, scorecard | M | C13, T26, T27, T29, T39 | S11 |
+| Old ID | Replaced by | Notes |
+|---|---|---|
+| T25 | EV5 | Pure `invocation` / `report` `HarnessAdapter` (no `prepare/run/collect/teardown`); `AdapterCapabilities` in `SPEC.md` §3.1 and `types.py` has 12 fields, not 13 |
+| T26, T27 | EV5 + config | Generic `cli` adapter with harness bundles (`/opt/harness`); Claude Code / Codex are config entries (or thin `report` subclasses) |
+| T28 | EV6a–EV6c, EV14a–EV14c, EV18–EV21 | Mostly new work (not a reuse of `DockerTestRunner`): `SandboxBackend` for Docker (default) + OpenShell (second), plus the credential-injecting model gateway in MVP |
+| T29 | EV9, EV10a, EV10b, EV16 | 0-based epochs (`epoch >= 0`); `src/assay/eval/` `run_*` functions registered in `cli.py`; trial, wall-time and token caps + provider-limit stop |
+| T30 | EV3, EV4 | `EvalTask` loader using bare `sha256:` image digests (never loads `gold_patch_ref`), plus host-side `TreeCache` (`trees.history: none \| shallow`); note `COLLECTOR.md` still spells `name@sha256:...` (open doc drift outside EV0) |
+| T31 | EV7, EV8 | Host-side diff extraction (`patch.py`) + fresh-container Docker grader (`DockerTestRunner(..., harden=True)`, test reset, protected globs, multi-report/exit-status checks) |
+| T32 | Dropped (D4) | Subscription tokens have no per-token price; no price tables or dollar cost accounting |
+| T33 | EV2, EV15 | `eval_runs`, `eval_arms`, `eval_trials`, `eval_artifacts` migrations (`0008`–`0009`) in the catalog SQLite + blobs, plus scrubbed optional replay |
+| T34, T36 | EV11a, EV12 | Per-task scores (`pass@1`), Wilson and cluster bootstrap CIs, crash-adjusted rate, per-tier split |
+| T35 | Deferred | Overthinking Index is deferred outside the eval MVP |
+| T37 | EV11b | Exact McNemar, paired bootstrap, sign-flip permutation, Holm adjustment, power and MDE |
+| T38 | EV13 | Verdict table (`unmatched`, `tie`, `better`, `better_but_underpowered`) |
+| T39 | EV12, EV13 | `assay eval report` and `assay eval compare` |
+| T40 | EV17 | End-to-end smoke test (no Docker, no network) and README section |
 
 ## 3. Tasks
 
@@ -199,6 +223,8 @@ Follow-ups already on main: D1 (#10, task-id case in COLLECTOR §5.9), F2 (#11, 
 
 #### F5 — Blob store repairs a corrupt blob, fsyncs the directory, and respects the umask (L)
 
+**Status.** Done on `main` (PR #16).
+
 **Goal.** `BlobStore.put` currently returns early when the path exists, so a corrupt blob can never be repaired. After `os.replace` the directory is not fsynced, so a rename can be lost in a crash. `mkstemp` leaves mode 0600. Fix: if the path exists, hash it; if it matches, return the ref without rewriting (mtime/inode unchanged); if it is corrupt, overwrite atomically with the new bytes. Fsync the file, then the shard directory, and the store root when the shard directory was just created. Set the blob file's mode to `0o666 & ~umask` (typically 0644). Private-repo isolation is the catalog directory's permissions.
 
 **Files.** `src/assay/catalog/blobs.py`, `tests/test_catalog_blobs.py`.
@@ -215,6 +241,8 @@ Follow-ups already on main: D1 (#10, task-id case in COLLECTOR §5.9), F2 (#11, 
 
 #### D2 — Docs: re-plan batch 2 in PLAN.md and amend COLLECTOR (M)
 
+**Status.** Done on `main` (PR #15).
+
 **Goal.** Make the specs match main and the locked decisions before any collector code. Docs only.
 
 **Files.** `docs/PLAN.md`, `docs/COLLECTOR.md`.
@@ -224,6 +252,8 @@ Follow-ups already on main: D1 (#10, task-id case in COLLECTOR §5.9), F2 (#11, 
 **Out of scope.** Code, and rewriting D1's Identity sentence in COLLECTOR §5.9 (already merged). No collector code starts before this PR merges.
 
 ### Collector, first useful slice
+
+**Status (C1–C13).** All done on `main` (merged through PR #35).
 
 Later collector tasks consume T04 APIs; they do not rebuild them. C11 uses `acquire_lease` / `release_lease`. C9 adds `known_task_ids` beside `task_ids_for_source`. C10 uses `find_by_content_hash` and writes a decision for a duplicate, not a second record. Records and decisions stamp `collector_version` as `assay.__version__`.
 
@@ -642,6 +672,8 @@ E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 i
 
 #### E11 — Jira Cloud tracker (M)
 
+**Status.** Not started; absent from the code on `main`.
+
 **Goal.** Jira Cloud tickets with development-panel links, ADF-to-text conversion, and comment cutoffs (COLLECTOR §4).
 
 **Files.** `src/assay/trackers/jira.py`, `tests/test_jira.py`, `tests/fixtures/jira/`.
@@ -657,9 +689,18 @@ E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 i
 **Out of scope.** Jira Data Center / Server, JQL search, Agile boards.
 
 
-### Harness adapters
+### Harness adapters (superseded by EV5)
+
+**Status (T25–T40).** Superseded by EV0–EV21 (see the mapping table in §2). None of T25–T40 was implemented; the original task descriptions below are retained for history, with the following drifts reconciled:
+- **T25** said `AdapterCapabilities` has 13 fields; `SPEC.md` §3.1 and `src/assay/types.py` have 12. EV5 replaces the `prepare`/`run`/`collect`/`teardown` ABC with a pure `invocation`/`report` interface.
+- **T28** called the sandbox a reuse of `DockerTestRunner`. `DockerTestRunner` is a single `docker run --rm` with no CPU, memory, user, or mount options; the eval sandbox (`src/assay/eval/sandbox/`) is mostly new work with two backends (Docker default, built first; OpenShell second). Grading reuses `DockerTestRunner` with opt-in `harden=True`.
+- **T29** numbered epochs from 1 and planned `src/assay/cli/run.py`. Epochs are 0-based (`epoch >= 0`, matching `types.py`), and subcommand logic lives in `src/assay/eval/` as `run_*` functions registered in `src/assay/cli.py`.
+- **T30** specified `name@sha256:...` image refs. The catalog stores bare `sha256:<64 hex>` digests and `docker.py` runs them as is (`COLLECTOR.md` still notes `name@sha256:...` as open doc drift outside EV0).
+- **T32** (price table and dollar cost) is dropped for subscription tokens; runs are capped by trials, wall time, and tokens instead (EV10a, EV16).
 
 #### T25 — `HarnessAdapter` interface, contract suite, scripted adapter (M)
+
+**Status.** Superseded by EV5.
 
 **Goal.** The adapter contract of SPEC §3.1 as an ABC, a shared contract suite that every adapter must pass, and two in-tree adapters used by tests.
 
@@ -668,7 +709,7 @@ E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 i
 **Acceptance tests.**
 - `HarnessAdapter` cannot be instantiated; a subclass missing any of `prepare`, `run`, `collect`, `teardown` fails at instantiation.
 - `normalize_events` assigns `seq` in order of arrival, keeps `ts`, and rejects an event whose `seq` is not the previous one plus one.
-- `capabilities` is a frozen value: each adapter in the registry exposes all thirteen SPEC §3.1 fields with values of the right literal type.
+- `capabilities` is a frozen value: each adapter in the registry exposes all twelve SPEC §3.1 fields with values of the right literal type.
 - Fixture test, run for every registered adapter: the adapter's recorded native stream under `tests/fixtures/harness/<adapter>/stream.*` converts into the expected `Event` list in `expected_events.json`, compared field by field. The suite fails for an adapter whose fixture or expected file is missing, so an adapter cannot opt out.
 - `collect` returns a `RunResult` whose `event_log_ref` resolves to the same events that `run` streamed (checked on the fake adapter).
 - `teardown` is called exactly once even when `run` raises (asserted with a raising fake through a small `run_trial` helper).
@@ -953,27 +994,26 @@ E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 i
 
 ## 4. Merge and commit order
 
-**Batches.** Each batch is a stack of small PRs on top of the previous batch. A PR is one task, or two or three tightly coupled tasks when their tests only make sense together (C8 already joins parser, validation and flake repeats; T36 may ship with T34's tail).
+**Batches.** Each batch is a stack of small PRs on top of the previous batch. A PR is one task of at most about 600 changed lines including tests.
 
 | Batch | Tasks | Notes |
 |---|---|---|
-| 1. Foundation | T01 → T02 → T03 → T04 | Done on main (PRs #4, #6, #7, #8, #9). Shipped serially as one stack, not in parallel. Follow-ups F1–F4 and D1 are also on main (PRs #10–#14). |
-| 2. Leftovers and collector first slice | F5 off main; D2 off main; then C1–C13 as in §2 | Branch names for this batch: `docs/d2-batch-2`, `fix/f5-blobs`, `stack/2-<id>` (e.g. `stack/2-c1`). F5 and D2 are independent. After D2 merges, C6→C7, C8 and C9 may run in parallel off D2 and merge-forward before C10. C13 does not depend on F5. |
-| 3. Collector remainder | E1–E11 after C13 | Bases as in §2. E11 can start off E1 and merge-forward onto E10. |
-| 4. Adapters | T25 → (T26 → T27) ‖ T30 ‖ T32 ‖ T33 | T02 and T04 are on main; this line does not wait for the collector. |
-| 5. Runner | T28 → T29 → T31 | T28 needs C12's docker wrapper and T25's `PreparedRun`. |
-| 6. Reporting | T34 → (T35 ‖ T36 ‖ T37 → T38) → T39 | T34 needs T29, T32, T33. |
-| 7. Smoke | T40 | Last. Needs C13 for `assay collect`. |
+| 1. Foundation | T01 → T02 → T03 → T04 | Done on main (PRs #4, #6, #7, #8, #9). Follow-ups F1–F4 and D1 are also on main (PRs #10–#14). |
+| 2. Leftovers and collector first slice | F5, D2, C1–C13 | Done on main (PRs #15, #16, and through PR #35). |
+| 3. Collector remainder | E1–E10 (done through PR #48); E11 not started | E11 (Jira Cloud tracker) remains absent from the code. |
+| 4. Eval harness — Docker-first slice | EV0 → EV1 → … → EV12 | First usable result: `assay eval report` with pass@1 and confidence intervals on the default Docker backend (fake adapter or offline CLI agent). |
+| 5. Eval harness — comparison, gateway, replay, budgets, smoke | EV13 → EV14a → EV14b → EV14c → EV15 → EV16 → EV17 | Paired comparison (`compare`), credential-injecting model gateway on `--internal` networks, optional scrubbed replay, token/wall-time/trial caps and provider-limit stop, end-to-end smoke test. |
+| 6. Eval harness — OpenShell backend | EV18 → EV19 → EV20 → EV21 | Second `SandboxBackend` after EV17, gated on EV18 spike passing on the Linux trial host; nothing in EV0–EV17 depends on it. |
 
-**Commits.** Work on a branch per task. For this batch: `docs/d2-batch-2`, `fix/f5-blobs`, `stack/2-<id>` (e.g. `stack/2-c1`). Later batches may keep `stack/<batch>-<task-id>`. Inside a task, commit in TDD order where practical: `test:` for the failing acceptance tests (a real assertion, not an import error), `feat:` or `fix:` for the implementation, `refactor:` for cleanup, or one squash commit per task when the intermediate states do not build. A commit that adds a failing test is followed immediately by its implementation commit in the same PR. No co-author or attribution trailers.
+**Commits.** Native stacked PRs: one branch per task, based on its parent's branch (`ev0` on `main`, `ev1` on `ev0`, and so on), merged bottom-up; if a parent changes after review, merge the parent into the child (never rebase or force-push). Inside a task, commit in TDD order: `red:` for failing acceptance tests against a stub (a real assertion, not an import error), `green:` for the implementation, `refactor:` for cleanup. No co-author or attribution trailers.
 
 **Review checklist for every PR.**
 - Every acceptance test in the task's section exists and is named after the behavior it checks.
 - Each new test was seen failing; the PR description says what the failure was. The first red is a failing assertion.
 - No test reads source files or config files to assert on their text.
-- Any test needing docker, the network or a harness CLI carries the `integration` marker.
+- Any test needing docker or the network carries `@pytest.mark.integration`; any test needing live OpenShell carries `@pytest.mark.openshell`; each has a unit-level twin with a fake.
 - The diff is under about 600 lines including tests; if not, the task is split before review.
-- A spec gap found while implementing is written into the PR description and resolved in SPEC.md or COLLECTOR.md in a separate docs PR, not patched over in code. Code PRs do not edit `docs/`.
+- A spec gap found while implementing is written into the PR description and resolved in SPEC.md or COLLECTOR.md in a separate docs PR, not patched over in code. Code PRs do not edit `docs/` (except EV14c `docs/DOCKER-EGRESS.md` and EV18 `docs/OPENSHELL.md`).
 
 ## 5. Deferred (v2 and later)
 
@@ -981,7 +1021,7 @@ Listed so that tasks do not grow into them. All are in scope for v2 or v3 in SPE
 
 **Collecting.**
 - Source providers: GitLab, Bitbucket Cloud and Data Center, `git_http`; GitHub App authentication (`auth.method: app`).
-- Trackers: GitLab issues, Linear, Jira Data Center; `vault` and `file` secret kinds; Postgres and object-store catalog backends.
+- Trackers: GitLab issues, Linear, Jira Cloud (E11, unstarted), Jira Data Center; `vault` and `file` secret kinds; Postgres and object-store catalog backends.
 - Automatic leak detectors for COLLECTOR §7 rows 3–9, and the LLM-judge gate (row 10). The MVP statement builder strips HTML comments (row 1) and applies the first-commit cutoff for hints (row 2); other leaks are caught on the review checklist.
 - The lockfile cheap path for environment builds (checkout plus `environment.setup` inside a cached image before a full rebuild).
 - The `mocha_json` log parser, and other multi-language log parsers (Go, Rust, Java, JUnit XML).
@@ -992,13 +1032,14 @@ Listed so that tasks do not grow into them. All are in scope for v2 or v3 in SPE
 - Multi-reviewer ensembling, measured human time, empirical and calibration difficulty, gate G4 at intake.
 
 **Running and grading.**
-- The model proxy with token and cost ground truth per role. **Note for review:** SPEC §11 lists the proxy as an MVP deliverable. This plan takes tokens and cost from each HUT's own usage report and marks tool counts as lower bounds, which is weaker (S3.3). Move a proxy task into the reporting batch if the MVP must have proxy-sourced numbers.
+- **In MVP (resolved SPEC/PLAN disagreement):** the minimal credential-injecting model gateway (`src/assay/eval/gateway.py`, EV14a–EV14c) is in the MVP for the default Docker backend, injecting real credentials on the host and metering tokens from JSON/SSE responses (OpenShell uses provider credentials instead).
+- Dollar cost accounting and dated price tables are dropped for subscription tokens; runs cap trials, wall time and tokens instead.
 - Sandbox pool and pre-warming; revert-and-regrade for every run; fuzzed holdout tests; hack monitors and their adjudication; exploit-agent runs.
-- Adapters other than Claude Code and Codex CLI (Aider, OpenCode, IDE and hosted HUTs, recorded sessions); OpenTelemetry channel; reasoning-effort and thinking A/B reporting.
-- Same-HUT control arm (noise floor), contamination stratification, cost caps, nightly canary runs and drift alerts.
+- Hosted or IDE-only harnesses (anything that cannot run headless in a container); OpenTelemetry / Langfuse / Phoenix / ATIF export; reasoning-effort and thinking A/B reporting.
+- Same-HUT control arm (noise floor), contamination stratification, nightly canary runs and drift alerts.
 
 **Reporting.**
-- Paired-framing variants, impossible variants and the flag-for-human path, stop and blocker rates, eval-awareness rate, cheat rate.
+- Overthinking Index, paired-framing variants, impossible variants and the flag-for-human path, stop and blocker rates, eval-awareness rate, cheat rate.
 - Human review rubric and rater agreement (Krippendorff's alpha), blinding, the LLM judge as assistant.
 - Trace export: Langfuse, Phoenix, ATIF; vibe-replay integration and one replay HTML per run; the annotation overlay.
 - Hierarchical bootstrap CIs over repositories, re-tiering on observed difficulty, the success-versus-human-time curve, cost dashboards.
