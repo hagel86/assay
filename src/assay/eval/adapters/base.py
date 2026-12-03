@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 
+from assay.config.redact import looks_like_credential
 from assay.eval.types import HarnessSpec
 
 
@@ -75,4 +76,28 @@ class HarnessAdapter(ABC):
 
 
 def check_adapter_contract(adapter: HarnessAdapter, ctx: TrialContext) -> None:
-    raise NotImplementedError
+    """Assert determinism, credential hygiene, and resilient report parsing on an adapter."""
+    inv1 = adapter.invocation(ctx)
+    inv2 = adapter.invocation(ctx)
+    assert inv1 == inv2, "adapter.invocation must be deterministic for identical TrialContext"
+
+    placeholder = ctx.vars.get("credential", "")
+    for item in inv1.argv:
+        if placeholder and item == placeholder:
+            continue
+        assert not looks_like_credential(item), "adapter.invocation embedded a credential in argv"
+    for key, val in inv1.env.items():
+        if placeholder and val == placeholder:
+            continue
+        assert not looks_like_credential(val), (
+            f"adapter.invocation embedded a credential in env[{key!r}]"
+        )
+
+    for sample in ("", "not json", '{"usage": {"input_tokens": 1'):
+        rep = adapter.report(
+            ctx,
+            AgentProcessResult(
+                exit_code=1, timed_out=False, stdout=sample, stderr="err", wall_seconds=0.1
+            ),
+        )
+        assert isinstance(rep, AgentReport)

@@ -108,7 +108,10 @@ def test_cli_adapter_report_handles_malformed_and_extracts_anthropic_usage() -> 
 
     for bad in ("", "not json", '{"usage": {"input_tokens": 10'):
         rep = adapter.report(
-            ctx, AgentProcessResult(exit_code=0, timed_out=False, stdout=bad, stderr="", wall_seconds=1.0)
+            ctx,
+            AgentProcessResult(
+                exit_code=0, timed_out=False, stdout=bad, stderr="", wall_seconds=1.0
+            ),
         )
         assert rep.crashed is True or rep.events == ()
         assert rep.usage is None
@@ -185,9 +188,15 @@ def test_fake_adapter_scripts_invocations_records_calls_and_fails_on_unscripted(
     fake = FakeAdapter(script=[FakeAdapterStep(invocation=inv, report=rep)])
     ctx = _ctx()
     assert fake.invocation(ctx) == inv
-    assert fake.report(
-        ctx, AgentProcessResult(exit_code=0, timed_out=False, stdout="", stderr="", wall_seconds=0.1)
-    ) == rep
+    assert (
+        fake.report(
+            ctx,
+            AgentProcessResult(
+                exit_code=0, timed_out=False, stdout="", stderr="", wall_seconds=0.1
+            ),
+        )
+        == rep
+    )
     assert len(fake.calls) == 2
     with pytest.raises(AssertionError):
         fake.invocation(ctx)

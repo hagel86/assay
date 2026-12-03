@@ -39,7 +39,18 @@ class FakeAdapter(HarnessAdapter):
         self.calls: list[tuple[str, TrialContext]] = []
 
     def invocation(self, ctx: TrialContext) -> Invocation:
-        raise NotImplementedError
+        self.calls.append(("invocation", ctx))
+        if self._inv_index >= len(self._script):
+            raise AssertionError(f"unscripted FakeAdapter.invocation call #{self._inv_index + 1}")
+        step = self._script[self._inv_index]
+        self._inv_index += 1
+        return step.invocation
 
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
-        raise NotImplementedError
+        _ = result
+        self.calls.append(("report", ctx))
+        if self._rep_index >= len(self._script):
+            raise AssertionError(f"unscripted FakeAdapter.report call #{self._rep_index + 1}")
+        step = self._script[self._rep_index]
+        self._rep_index += 1
+        return step.report
