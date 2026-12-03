@@ -155,8 +155,35 @@ def test_a_binary_test_file_rejects_the_pull() -> None:
     assert rejection(make_file("src/a.py"), binary("tests/data.png")) == "binary_test_patch"
 
 
-def test_a_binary_gold_file_rejects_the_pull() -> None:
-    assert rejection(binary("assets/logo.png"), make_file("tests/test_a.py")) == "binary_gold_patch"
+def test_a_binary_gold_file_passes_the_split_as_a_fetchable_entry() -> None:
+    # E5: a binary file on the gold side is no longer a rejection; the split hands it to
+    # the head fetch instead, and renders no text block for it.
+    logo = binary("assets/logo.png")
+
+    result = split(logo, make_file("tests/test_a.py"))
+
+    assert result.gold_binaries == (logo,)
+    assert result.gold_patch == ""
+    assert result.test_patch == modified_block("tests/test_a.py")
+
+
+def test_a_text_split_carries_no_gold_binaries() -> None:
+    result = split(make_file("src/a.py"), make_file("tests/test_a.py"))
+
+    assert result.gold_binaries == ()
+
+
+def test_a_renamed_binary_gold_file_passes_the_split_too() -> None:
+    # A rename of a binary file also lands in gold_binaries: whether it can become an
+    # entry is the fetch's call (a rename has no content entry of its own), not the
+    # split's.
+    renamed = make_file(
+        "src/logo.png", status="renamed", previous_filename="src/old.png", diff=None, is_binary=True
+    )
+
+    result = split(renamed, make_file("tests/test_a.py"))
+
+    assert result.gold_binaries == (renamed,)
 
 
 def test_a_binary_test_file_is_reported_before_a_binary_gold_file() -> None:
@@ -186,10 +213,12 @@ def test_a_binary_file_among_text_files_on_the_test_side_rejects_the_pull() -> N
     assert code == "binary_test_patch"
 
 
-def test_a_binary_file_among_text_files_on_the_gold_side_rejects_the_pull() -> None:
-    code = rejection(make_file("src/a.py"), binary("src/logo.png"), make_file("tests/test_a.py"))
+def test_a_binary_file_among_text_files_on_the_gold_side_is_an_entry_beside_their_blocks() -> None:
+    result = split(make_file("src/a.py"), binary("src/logo.png"), make_file("tests/test_a.py"))
 
-    assert code == "binary_gold_patch"
+    assert result.gold_binaries == (binary("src/logo.png"),)
+    assert result.gold_patch == modified_block("src/a.py")
+    assert result.test_patch == modified_block("tests/test_a.py")
 
 
 QUOTED = [
