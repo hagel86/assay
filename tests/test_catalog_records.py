@@ -298,6 +298,30 @@ RECORD_CASES: list[tuple[Mutate, bool, str]] = [
     (lambda r: {"watermark": Watermark(None, -1)}, False, "last_pull_number"),
     (lambda r: {"watermark": Watermark(NAIVE, 4821)}, False, "last_merged_at"),
     (lambda r: {"data_classification": ""}, True, ""),
+    # flake pruning (E7): the dropped list exists exactly when the flag does, sorted
+    (
+        lambda r: {
+            "flake_pruned": True,
+            "flake_pruned_tests": ("tests/test_a.py::test_b", "tests/test_a.py::test_z"),
+        },
+        True,
+        "",
+    ),
+    (lambda r: {"flake_pruned": True, "flake_pruned_tests": ()}, False, "flake_pruned_tests"),
+    (
+        lambda r: {
+            "flake_pruned": True,
+            "flake_pruned_tests": ("tests/test_a.py::test_z", "tests/test_a.py::test_b"),
+        },
+        False,
+        "flake_pruned_tests",
+    ),
+    (
+        lambda r: {"flake_pruned": False, "flake_pruned_tests": ("tests/test_a.py::test_b",)},
+        False,
+        "flake_pruned_tests",
+    ),
+    (lambda r: {"flake_pruned": False, "flake_pruned_tests": ()}, True, ""),
 ]
 
 
