@@ -28,6 +28,7 @@ from assay.collect.gate import require_linker
 from assay.collect.journal import (
     JournalError,
     RunJournal,
+    check_run_id,
     counts_line,
     find_journal,
     funnel,
@@ -214,7 +215,7 @@ def run_resume(
         config,
         env=env,
         config_dir=config_dir,
-        resume_run_id=Path(target).stem,
+        resume_run_id=Path(check_run_id(target)).stem,
     )
 
 

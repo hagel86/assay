@@ -602,6 +602,40 @@ def test_status_selects_a_named_run_and_refuses_an_unknown_one(
     assert "assay-nope" in err
 
 
+BAD_RUN_IDS = ["", "..", "a/b", "a\\b", "/abs/one", "with\0nul"]
+
+
+@pytest.mark.parametrize("bad", BAD_RUN_IDS)
+def test_status_refuses_a_run_id_that_is_not_a_plain_id(
+    tmp_path: Path, capsys: Any, bad: str
+) -> None:
+    """A ``--run`` that is a path, not a plain id, is refused before any path is
+    built: ``/abs/one`` would name any file on the machine, ``..`` climbs out, ``\0``
+    crashes the open, and the rest are not ids at all."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+
+    rc = main(["collect", "status", "--config", str(config), "--run", bad])
+
+    err = capsys.readouterr().err
+    assert rc == 1, f"run id {bad!r} exited {rc}"
+    assert "not a plain run id" in err
+
+
+@pytest.mark.parametrize("bad", BAD_RUN_IDS)
+def test_resume_refuses_a_run_id_that_is_not_a_plain_id(
+    tmp_path: Path, capsys: Any, bad: str
+) -> None:
+    """Resume applies the same rule, before a run id could be silently rewritten
+    into one of its path's parts."""
+    config = write_config(tmp_path, [source_entry("a", "acme/a")])
+
+    rc = main(["collect", "resume", "--config", str(config), "--run", bad])
+
+    err = capsys.readouterr().err
+    assert rc == 1, f"run id {bad!r} exited {rc}"
+    assert "not a plain run id" in err
+
+
 def test_status_reads_a_crashed_run_as_interrupted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:

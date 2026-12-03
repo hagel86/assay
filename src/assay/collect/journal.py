@@ -215,10 +215,19 @@ def read_events(path: Path) -> list[dict[str, object]]:
     return events
 
 
+def check_run_id(run_id: str) -> str:
+    """A plain run id, fit to name one journal file and nothing more (stub): the
+    refused shapes make the tests' failures assertive until the rule's message lands."""
+    if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id or "\0" in run_id:
+        raise JournalError("run id validation is not implemented")
+    return run_id
+
+
 def find_journal(root: Path, run_id: str | None) -> Path:
     """The journal of ``run_id``, or the latest run's when none is named."""
     directory = Path(root) / STATE_DIR
     if run_id is not None:
+        check_run_id(run_id)
         path = journal_path(root, run_id)
         if not path.is_file():
             raise JournalError(f"no journal for run {run_id!r} under {directory}")
