@@ -1960,6 +1960,30 @@ def test_git_trace_redact_is_forced_on(monkeypatch: pytest.MonkeyPatch) -> None:
     assert env["GIT_CURL_VERBOSE"] == "1"
 
 
+# inherited private-CA variables
+
+
+CA_VARS = ["GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"]
+
+
+def test_the_inherited_private_ca_variables_reach_git_and_no_verify_is_still_stripped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A private CA is part of the surroundings a self-hosted host needs, not an
+    # accident: the CA variables are inherited on purpose (a GitHub Enterprise host
+    # behind a corporate CA), so _environment passes each through verbatim — while the
+    # inherited verification bypass is still dropped, here as in the parametrized test
+    # above, so the pin cannot drift into trusting whatever the environment says.
+    for name in CA_VARS:
+        monkeypatch.setenv(name, "/etc/pki/assay-ca.pem")
+    monkeypatch.setenv("GIT_SSL_NO_VERIFY", "1")
+
+    env = git._environment(None)
+
+    assert [name for name in CA_VARS if env.get(name) != "/etc/pki/assay-ca.pem"] == []
+    assert "GIT_SSL_NO_VERIFY" not in env
+
+
 # --- tree entries and blob bytes at a commit (E5) ------------------------------------------------
 
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
