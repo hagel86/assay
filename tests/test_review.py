@@ -16,7 +16,13 @@ from conftest import COLLECTED
 from test_catalog_store import make_record, sha256
 
 from assay.catalog.errors import CatalogError
-from assay.catalog.records import AdmissionStatus, GateResults, TaskRecord, VerificationTier
+from assay.catalog.records import (
+    AdmissionStatus,
+    Difficulty,
+    GateResults,
+    TaskRecord,
+    VerificationTier,
+)
 from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.review import queue
@@ -431,7 +437,8 @@ BRIEF = "Expected behaviour: the refund retries twice, then surfaces the gateway
 
 def test_a_severity_zero_item_is_admitted_without_a_bucket_or_a_brief(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as catalog:
-        task_id = store_pending(catalog, 1)
+        # As assemble builds it: no human label until a reviewer sets one.
+        task_id = store_pending(catalog, 1, difficulty=Difficulty(size="s"))
 
         admitted = queue.approve(catalog, task_id, reviewer=REVIEWER, decided_at=DECIDED)
 
