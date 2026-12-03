@@ -83,6 +83,8 @@ class Validated:
     g2_pre_fix_failure: bool
     g3_flakiness: bool
     f2p_from: Mapping[str, str] = field(default_factory=dict)
+    flake_pruned: bool = False
+    flake_pruned_tests: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -159,8 +161,8 @@ def validate(
     any id a run itself reported twice with two different outcomes — regressions,
     abnormal transitions, and finally the absence of any fail-to-pass test.
     """
-    if flake_policy != "instance":
-        raise ValueError(f"unsupported flake policy: {flake_policy!r} (only 'instance')")
+    if flake_policy not in ("instance", "test"):
+        raise ValueError(f"unsupported flake policy: {flake_policy!r} (only 'instance' or 'test')")
     if flake_runs < 1:
         raise ValueError(f"flake_runs must be at least 1, got {flake_runs}")
 

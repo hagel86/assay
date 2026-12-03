@@ -215,7 +215,7 @@ def test_a_test_skipped_or_missing_a_status_in_both_b_and_c_is_in_no_list() -> N
     assert result.varying == ()
 
 
-def test_a_flake_policy_other_than_instance_is_refused_before_any_run() -> None:
+def test_a_flake_policy_other_than_instance_or_test_is_refused_before_any_run() -> None:
     runner = FakeTestRunner([])
 
     error = raised(
@@ -226,12 +226,12 @@ def test_a_flake_policy_other_than_instance_is_refused_before_any_run() -> None:
             test_cmd=CMD,
             timeout=TIMEOUT,
             flake_runs=3,
-            flake_policy="test",
+            flake_policy="rerun",
         ),
         ValueError,
     )
 
-    assert str(error) == "unsupported flake policy: 'test' (only 'instance')"
+    assert str(error) == "unsupported flake policy: 'rerun' (only 'instance' or 'test')"
     assert runner.calls == []
 
 

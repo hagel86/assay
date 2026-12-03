@@ -215,6 +215,8 @@ class TaskRecord:
     data_classification: str = ""  # read by the runner's hosted-agent check (section 11)
     validation_ref: str | None = None  # the stored validation blob; absent on older records
     gold_binaries: tuple[GoldBinary, ...] = ()  # the gold side's binary blobs; E5
+    flake_pruned: bool = False  # a varying test was dropped from F2P and P2P; E7
+    flake_pruned_tests: tuple[str, ...] = ()  # the dropped ids, sorted; empty unless pruned
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
@@ -245,6 +247,26 @@ class TaskRecord:
                 self.rejection_code,
             )
         require_non_negative(self.flake_runs, f"{where}.flake_runs")
+        if self.flake_pruned:
+            require(
+                bool(self.flake_pruned_tests),
+                f"{where}.flake_pruned_tests",
+                "be set when flake_pruned is set",
+                self.flake_pruned_tests,
+            )
+            require(
+                list(self.flake_pruned_tests) == sorted(self.flake_pruned_tests),
+                f"{where}.flake_pruned_tests",
+                "be sorted when flake_pruned is set",
+                self.flake_pruned_tests,
+            )
+        else:
+            require(
+                not self.flake_pruned_tests,
+                f"{where}.flake_pruned_tests",
+                "be empty when flake_pruned is not set",
+                self.flake_pruned_tests,
+            )
         require_aware(self.collected_at, f"{where}.collected_at")
         require_aware(self.updated_at, f"{where}.updated_at")
         require(
