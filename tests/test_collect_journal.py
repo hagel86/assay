@@ -8,6 +8,8 @@ No test reaches the network or a docker daemon.
 from __future__ import annotations
 
 import json
+import sqlite3
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -609,3 +611,198 @@ def test_status_reads_an_aborted_run_as_aborted(
     assert rc == 0
     assert report["state"] == "aborted"
     assert report["ended_at"] is not None
+
+
+# --- resume: re-enter an interrupted run ---------------------------------------------------------
+
+
+class CrashAt(FakeTestRunner):
+    """A runner that dies mid-candidate on call ``crash_at``, the way a killed run would."""
+
+    def __init__(
+        self, script: Sequence[tuple[int, str]], crash_at: int, error: BaseException | None = None
+    ) -> None:
+        super().__init__(script)
+        self._crash_at = crash_at
+        self._error = error or KeyboardInterrupt("crash hook")
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]:
+        if len(self.calls) + 1 >= self._crash_at:
+            raise self._error
+        return super().run(image_digest, tree, test_cmd, timeout)
+
+
+def catalog_rows(root: Path) -> tuple[list[tuple[str, str, str, str]], list[tuple[str, str, str]]]:
+    """The decision rows and the identity rows of a catalog, timestamp-free, in order."""
+    db = sqlite3.connect(root / "catalog.sqlite")
+    try:
+        decisions = db.execute(
+            "SELECT task_id, outcome, code, stage FROM decisions ORDER BY task_id"
+        ).fetchall()
+        records = db.execute(
+            "SELECT task_id, content_hash, admission_status FROM records ORDER BY task_id"
+        ).fetchall()
+    finally:
+        db.close()
+    return decisions, records
+
+
+def three_pull_history(git_repo: GitRepo) -> History:
+    """One gate-skipped pull and two good ones: the shape the resume tests reuse."""
+    history = History(git_repo)
+    history.land(1, base_ref="develop")  # skipped at the gate: merge_target
+    history.land(2)
+    history.land(3)
+    return history
+
+
+def test_resume_reproduces_the_uninterrupted_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """Interrupt a run mid-candidate, resume it, and its rows equal a clean run's —
+    reached without re-listing the pages the first run had already finished."""
+    history = three_pull_history(git_repo)
+    full = FakeTestRunner([*good(2), *good(3)])
+    (tmp_path / "ref").mkdir()
+    (tmp_path / "main").mkdir()
+    config_ref = write_config(
+        tmp_path / "ref",
+        [source_entry("a", "acme/payments-core")],
+        catalog=f"file://{tmp_path / 'cat-ref'}",
+    )
+    config_main = write_config(
+        tmp_path / "main",
+        [source_entry("a", "acme/payments-core")],
+        catalog=f"file://{tmp_path / 'cat-main'}",
+    )
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: full)
+    assert main(["collect", "--config", str(config_ref)]) == 0
+
+    monkeypatch.setattr(registry, "_RUNNER", lambda: CrashAt([*good(2), *good(3)], crash_at=1))
+    assert main(["collect", "--config", str(config_main)]) == 3
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([*good(2), *good(3)]))
+
+    rc = main(["collect", "resume", "--config", str(config_main)])
+
+    assert rc == 0
+    ref_rows = catalog_rows(tmp_path / "cat-ref")
+    assert ref_rows == catalog_rows(tmp_path / "cat-main")
+    ref_decisions, ref_records = ref_rows
+    assert ref_decisions == [("github:acme/payments-core:1", "skipped", "merge_target", "gate")]
+    assert [row[0] for row in ref_records] == [
+        "github:acme/payments-core:2",
+        "github:acme/payments-core:3",
+    ]
+    # the resume listed from the first run's last finished page cursor, not the window
+    listings = history.calls("list_merged_pulls")
+    assert len(listings) == 3
+    cursor = history.landed[1].pull.merged_at
+    assert cursor is not None
+    assert listings[-1] == ("list_merged_pulls", cursor.isoformat())
+    # pull 1 was decided: never fetched again; pull 2 was taken again, pull 3 once
+    assert history.calls("get_diff") == [
+        ("get_diff", "2"),
+        ("get_diff", "2"),
+        ("get_diff", "3"),
+    ]
+
+
+def test_resume_appends_to_the_same_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """The resumed run continues the interrupted run's journal: one file, a resumed line."""
+    history = three_pull_history(git_repo)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: CrashAt([*good(2), *good(3)], crash_at=1))
+    assert main(["collect", "--config", str(config)]) == 3
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([*good(2), *good(3)]))
+
+    assert main(["collect", "resume", "--config", str(config)]) == 0
+
+    files = sorted((tmp_path / "catalog" / "state").glob("*.jsonl"))
+    assert len(files) == 1
+    events = events_of(files[0])
+    assert kinds(events).count("resumed") == 1
+    assert kinds(events)[0] == "run_start"
+    assert events[-1]["kind"] == "run_end" and events[-1]["state"] == "finished"
+    assert kinds(events).count("candidate_started") == 3  # pull 2 twice, pull 3 once
+    assert kinds(events).count("candidate_finished") == 2
+    resumed = next(event for event in events if event["kind"] == "resumed")
+    assert resumed["run_id"] == files[0].stem
+
+
+def test_resume_refuses_a_finished_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """A run that already ended is not resumed: named, non-zero, nothing re-run."""
+    history = three_pull_history(git_repo)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([*good(2), *good(3)]))
+    assert main(["collect", "--config", str(config)]) == 0
+    diffs_before = len(history.calls("get_diff"))
+
+    rc = main(["collect", "resume", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "nothing to resume" in err
+    assert len(history.calls("get_diff")) == diffs_before  # nothing was fetched again
+
+
+def test_resume_refuses_a_config_that_no_longer_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """A config edited since the run started would decide differently: refused."""
+    import yaml
+
+    history = three_pull_history(git_repo)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: CrashAt([*good(2), *good(3)], crash_at=1))
+    assert main(["collect", "--config", str(config)]) == 3
+    document = yaml.safe_load(config.read_text(encoding="utf-8"))
+    assert isinstance(document, dict)
+    document["sources"][0]["tenant"] = "moved"
+    config.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    rc = main(["collect", "resume", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "no longer matches" in err
+    # the crash run's settled rows stand; the refusal added nothing and fetched nothing
+    assert catalog_rows(tmp_path / "catalog")[0] == [
+        ("github:acme/payments-core:1", "skipped", "merge_target", "gate")
+    ]
+    assert len(history.calls("get_diff")) == 1  # pull 2 only, in the crashed run
+
+
+def test_resume_refuses_a_live_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """Another run holds the catalog's lease right now: refused, not waited out."""
+    from assay.catalog.store import LeaseStatus
+
+    history = three_pull_history(git_repo)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: CrashAt([*good(2), *good(3)], crash_at=1))
+    assert main(["collect", "--config", str(config)]) == 3
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert (
+            catalog.acquire_lease("another-run", ttl=timedelta(minutes=10)) is LeaseStatus.ACQUIRED
+        )
+    monkeypatch.setattr(
+        registry, "_SLEEP", lambda seconds: (_ for _ in ()).throw(KeyboardInterrupt("no waiting"))
+    )
+
+    rc = main(["collect", "resume", "--config", str(config)])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "held by another run" in err
