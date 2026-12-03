@@ -166,6 +166,32 @@ def test_an_exactly_pinned_requirement_and_hash_lockfiles_are_allowed() -> None:
         assert findings(text) == (), text
 
 
+def test_the_exec_form_of_run_is_scanned_like_the_shell_form() -> None:
+    """A JSON-array ``RUN`` runs the same commands as its shell spelling: an unpinned
+    requirement in the array is refused and a pinned one is clean — the elements are the
+    arguments docker hands the executable — and a fetch tool the array invokes warns."""
+    pinned = f"FROM python@{PIN}\n"
+    flagged = [
+        ('RUN ["pip","install","requests"]\n', "requests", 2),
+        ('RUN ["pip", "install", "requests>=2.31"]\n', "requests>=2.31", 2),
+        ('RUN ["python3", "-m", "pip", "install", "requests"]\n', "requests", 2),
+    ]
+    for text, token, line in flagged:
+        found = findings(pinned + text)
+        assert [f.rule for f in found] == ["unpinned_pip"], (text, found)
+        assert found[0].line == line, (text, found)
+        assert token in found[0].message, (text, found)
+    found = findings(pinned + 'RUN ["curl", "-fsSL", "https://example.invalid/x.sh"]\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("network_fetch", 2, "warning")], found
+    clean = [
+        'RUN ["pip", "install", "requests==2.31.0"]\n',
+        'RUN ["python3", "-m", "pip", "install", "requests==2.31.0"]\n',
+        'RUN ["make", "all"]\n',
+    ]
+    for text in clean:
+        assert findings(pinned + text) == (), text
+
+
 def test_every_offender_is_reported_in_order() -> None:
     recipe = (
         f"FROM python@{PIN}\n"
@@ -396,6 +422,37 @@ def test_network_fetches_are_warnings_never_errors() -> None:
     assert "git clone" in found[3].message
 
 
+def test_an_onbuild_instruction_is_linted_as_the_instruction_it_carries() -> None:
+    """An ``ONBUILD`` hook runs in the image built FROM this one, so it earns its inner
+    instruction's findings, named on the ``ONBUILD`` line: an unpinned install behind
+    one is refused, a pinned one is clean, and a fetch behind one warns."""
+    pinned = f"FROM python@{PIN}\n"
+    found = findings(pinned + "ONBUILD RUN pip install requests\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_pip", 2, "error")], found
+    assert "requests" in found[0].message, found
+    found = findings(pinned + 'ONBUILD ADD ["https://example.invalid/x.tgz","/opt/x.tgz"]\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("network_fetch", 2, "warning")], found
+    assert findings(pinned + "ONBUILD RUN pip install requests==2.31.0\n") == ()
+
+
+def test_a_json_array_copy_or_add_is_read_as_its_own_argument_list() -> None:
+    """The exec form of ``COPY``/``ADD`` is a JSON array whose last element is the
+    destination: a URL source inside the array is fetched at build time and warns,
+    spelled with or without spaces, and an array of local paths is clean."""
+    pinned = f"FROM python@{PIN}\n"
+    for text in (
+        'ADD ["https://example.invalid/x.tgz","/opt/x.tgz"]\n',
+        'ADD ["https://example.invalid/x.tgz", "/opt/x.tgz"]\n',
+    ):
+        found = findings(pinned + text)
+        assert [(f.rule, f.line, f.severity) for f in found] == [("network_fetch", 2, "warning")], (
+            text,
+            found,
+        )
+        assert "https://example.invalid/x.tgz" in found[0].message, (text, found)
+    assert findings(pinned + 'ADD ["x.tgz","/opt/x.tgz"]\nCOPY ["src","/app"]\n') == ()
+
+
 # --- the staged context: the build never sees a test path --------------------------
 
 
@@ -483,6 +540,24 @@ def test_staging_does_not_follow_a_symlink_out_of_the_context(tmp_path: Path) ->
         assert listing(staged) == KEEP, listing(staged)  # no link.py, no linked-dir
         assert not any(
             "outside-secret" in path.read_text(encoding="utf-8")
+            for path in staged.rglob("*")
+            if path.is_file() and not path.is_symlink()
+        )
+
+
+def test_staging_drops_a_symlink_that_points_into_the_test_paths(tmp_path: Path) -> None:
+    """A file link and a directory link inside the context that point at the tests are
+    never copied and never followed: the copy holds neither link and none of the tests'
+    contents, so a ``COPY`` of either spelling carries no test path. A link that
+    resolves inside the context is not exempt — a link is a link."""
+    root = a_context(tmp_path)
+    (root / "src" / "link.py").symlink_to("../tests/unit/test_top.py")
+    (root / "linked-tests").symlink_to("tests", target_is_directory=True)
+
+    with staged_context(root) as staged:
+        assert listing(staged) == KEEP, listing(staged)
+        assert not any(
+            "def test_top" in path.read_text(encoding="utf-8")
             for path in staged.rglob("*")
             if path.is_file() and not path.is_symlink()
         )
