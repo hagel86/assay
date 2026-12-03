@@ -26,6 +26,7 @@ from assay.catalog.records import (
     SourceInfo,
     TaskRecord,
     TrackerInfo,
+    VerificationTier,
     Watermark,
 )
 from assay.catalog.store import FileCatalog, InvalidTransition
@@ -1345,3 +1346,19 @@ def test_an_unchanged_re_assembly_leaves_no_new_blob(tmp_path: Path) -> None:
 
     assert again == first
     assert after == before
+
+
+def test_an_auto_admitted_record_carries_the_auto_tier(catalog: FileCatalog) -> None:
+    record = assembled(
+        run_assemble(catalog, effective=make_effective(ReviewConfig(required=False, mode="auto")))
+    )
+
+    assert record.admission_status is AdmissionStatus.ADMITTED
+    assert record.verification_tier is VerificationTier.AUTO
+
+
+def test_a_pending_record_carries_no_verification_tier_yet(catalog: FileCatalog) -> None:
+    record = assembled(run_assemble(catalog))
+
+    assert record.admission_status is AdmissionStatus.PENDING_REVIEW
+    assert record.verification_tier is None

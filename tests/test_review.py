@@ -26,7 +26,12 @@ from assay.catalog.records import (
 from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.review import queue
-from assay.review.errors import ApprovalRequirements, NotPendingReview, ReviewError
+from assay.review.errors import (
+    ApprovalRequirements,
+    NotPendingReview,
+    PruneNotAllowed,
+    ReviewError,
+)
 
 REVIEWER = "hana"
 REASON = "the fix is not the change the statement asks for"
@@ -551,3 +556,177 @@ def test_a_severity_above_zero_admits_with_the_bucket_and_the_brief(tmp_path: Pa
         assert admitted.difficulty.human_origin == "estimated"
         assert admitted.requirements_brief == BRIEF
         assert admitted.verification_tier is VerificationTier.REVIEWED
+
+
+# --- pruning fail-to-pass tests on an approve -----------------------------------------------------
+
+PRUNE_REASON = "the test asserts an unstated retry count; the statement never mentions it"
+F2P_A = "tests/test_refund.py::test_retry_twice"
+F2P_B = "tests/test_refund.py::test_retry_reports"
+F2P_C = "tests/test_refund.py::test_retry_gives_up"
+
+
+def three_f2p(catalog: FileCatalog) -> str:
+    """A pending item whose fail-to-pass list holds three tests, pruned nowhere yet."""
+    return store_pending(
+        catalog,
+        1,
+        fail_to_pass=(F2P_A, F2P_B, F2P_C),
+        difficulty=Difficulty(size="s"),
+    )
+
+
+def test_a_prune_without_a_reason_is_refused(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = three_f2p(catalog)
+
+        with pytest.raises((ReviewError, CatalogError)) as no_reason:
+            queue.approve(
+                catalog,
+                task_id,
+                reviewer=REVIEWER,
+                prune_f2p=(F2P_A,),
+                decided_at=DECIDED,
+            )
+        assert isinstance(no_reason.value, PruneNotAllowed)
+
+        with pytest.raises((ReviewError, CatalogError)) as blank_reason:
+            queue.approve(
+                catalog,
+                task_id,
+                reviewer=REVIEWER,
+                prune_f2p=(F2P_A,),
+                prune_reason="  ",
+                decided_at=DECIDED,
+            )
+        assert isinstance(blank_reason.value, PruneNotAllowed)
+
+        item = stored(catalog, 1)
+        assert item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert item.fail_to_pass == (F2P_A, F2P_B, F2P_C)
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_a_prune_of_a_test_outside_the_fail_to_pass_list_is_refused(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = three_f2p(catalog)
+
+        with pytest.raises((ReviewError, CatalogError)) as pass_to_pass:
+            queue.approve(
+                catalog,
+                task_id,
+                reviewer=REVIEWER,
+                prune_f2p=("tests/test_refund.py::test_success",),
+                prune_reason=PRUNE_REASON,
+                decided_at=DECIDED,
+            )
+        assert isinstance(pass_to_pass.value, PruneNotAllowed)
+
+        with pytest.raises((ReviewError, CatalogError)) as unknown:
+            queue.approve(
+                catalog,
+                task_id,
+                reviewer=REVIEWER,
+                prune_f2p=("tests/test_refund.py::test_never_existed",),
+                prune_reason=PRUNE_REASON,
+                decided_at=DECIDED,
+            )
+        assert isinstance(unknown.value, PruneNotAllowed)
+
+        assert stored(catalog, 1).fail_to_pass == (F2P_A, F2P_B, F2P_C)
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_pruning_every_fail_to_pass_test_is_refused(tmp_path: Path) -> None:
+    # A task with no fail-to-pass test is no task: the reviewer rejects instead.
+    with FileCatalog(tmp_path) as catalog:
+        task_id = three_f2p(catalog)
+
+        with pytest.raises((ReviewError, CatalogError)) as excinfo:
+            queue.approve(
+                catalog,
+                task_id,
+                reviewer=REVIEWER,
+                prune_f2p=(F2P_A, F2P_B, F2P_C),
+                prune_reason=PRUNE_REASON,
+                decided_at=DECIDED,
+            )
+        assert isinstance(excinfo.value, PruneNotAllowed)
+
+        item = stored(catalog, 1)
+        assert item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert item.fail_to_pass == (F2P_A, F2P_B, F2P_C)
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_an_approve_with_a_prune_updates_the_record_and_the_audit_row(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = three_f2p(catalog)
+
+        admitted = queue.approve(
+            catalog,
+            task_id,
+            reviewer=REVIEWER,
+            prune_f2p=(F2P_B,),
+            prune_reason=PRUNE_REASON,
+            decided_at=DECIDED,
+        )
+
+        assert admitted.admission_status is AdmissionStatus.ADMITTED
+        assert admitted.fail_to_pass == (F2P_A, F2P_C)  # the order of the rest is kept
+        assert admitted.review_pruned_tests == (F2P_B,)
+        assert admitted.verification_tier is VerificationTier.REVIEWED_PRUNED
+        (verdict,) = catalog.review_verdicts(task_id)
+        assert verdict.pruned_tests == (F2P_B,)
+        assert verdict.reasons == (PRUNE_REASON,)
+
+
+def test_a_flake_pruned_item_is_admitted_as_reviewed_pruned(tmp_path: Path) -> None:
+    # E7's routing: a flake-pruned record waits in the queue; its severity is 1, so
+    # the approve carries the bucket and the brief, and the tier says it was pruned.
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(
+            catalog,
+            1,
+            flake_pruned=True,
+            flake_pruned_tests=("tests/test_n1.py::test_flaky",),
+            difficulty=Difficulty(size="s"),
+        )
+
+        admitted = queue.approve(
+            catalog,
+            task_id,
+            reviewer=REVIEWER,
+            bucket="1_4_h",
+            brief=BRIEF,
+            decided_at=DECIDED,
+        )
+
+        assert admitted.admission_status is AdmissionStatus.ADMITTED
+        assert admitted.verification_tier is VerificationTier.REVIEWED_PRUNED
+        assert admitted.review_pruned_tests == ()
+
+
+def test_a_pruned_admission_shows_in_the_items_json_view(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = three_f2p(catalog)
+        queue.approve(
+            catalog,
+            task_id,
+            reviewer=REVIEWER,
+            prune_f2p=(F2P_B,),
+            prune_reason=PRUNE_REASON,
+            decided_at=DECIDED,
+        )
+
+    assert main(["review", "show", task_id, "--config", str(config), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["verification_tier"] == "reviewed_pruned"
+    assert view["review_pruned_tests"] == [F2P_B]
+    assert view["fail_to_pass"] == [F2P_A, F2P_C]
+    assert view["difficulty"]["human_bucket"] is None  # no bucket was required or given
