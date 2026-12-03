@@ -648,3 +648,63 @@ def test_the_run_after_a_removal_does_not_contact_the_removed_source(
         "total",
     }
     assert sorted(report["sources"]) == ["b"]
+
+
+# --- pins for the mutation survivors ------------------------------------------------
+
+
+def test_add_refuses_a_scalar_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The entry must be a mapping: a bare scalar is refused before anything loads."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    feed_stdin(monkeypatch, "5\n")
+
+    rc = main(["source", "add", "--config", str(config)])
+
+    out = capsys.readouterr()
+    assert rc == 1
+    assert "entry: expected a mapping" in out.err
+    assert config.read_bytes() == original
+
+
+def test_a_removal_row_for_a_source_still_in_the_config_is_not_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A recorded removal whose entry is still in the config — the state between the
+    catalog step and a failed rewrite — is not reported and the source still runs:
+    only a removal the config no longer names is one."""
+    from assay.collect.journal import find_journal, read_events
+    from assay.config.schema import RemovePolicy
+
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.remove_source(
+            "a", policy=RemovePolicy.KEEP, removed_by="ops", removed_at=REMOVED_AT
+        )
+    asked: list[str] = []
+
+    def recording_provider(request: registry.ProviderRequest) -> FakeSource:
+        asked.append(request.source.id)
+        return FakeSource().add_pull(skipped_pull(1))
+
+    monkeypatch.setattr(registry, "_PROVIDERS", {"github": recording_provider})
+
+    assert main(["collect", "--config", str(config)]) == 0
+
+    out = capsys.readouterr().out
+    assert asked == ["a", "b"]
+    assert "removed" not in out
+    events = read_events(find_journal(tmp_path / "catalog", None))
+    assert not any(event.get("kind") == "source_removed" for event in events)
+
+
+def test_remove_without_a_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as missing:
+        main(["source", "remove", "payments-core"])
+    out = capsys.readouterr()
+    assert missing.value.code == 1
+    assert "usage" in out.err.lower()

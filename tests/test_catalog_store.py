@@ -1867,8 +1867,11 @@ def test_retire_policy_retires_only_the_admitted_records_with_the_removal_reason
     """`retire` moves the source's admitted records through the E9 retire path —
     reason `source_removed`, one audit row each — and marks everything `removed`.
     A record in any other state keeps its own state: already-retired keeps its
-    earlier reason and gets no second audit row, a rejected one stays rejected."""
-    with FileCatalog(tmp_path, clock=FakeClock(REMOVED_AT)) as catalog:
+    earlier reason and gets no second audit row, a rejected one stays rejected.
+    The audit instant is the removal's own, not the write's: the clock here runs an
+    hour past it."""
+    wrote_at = REMOVED_AT + HOUR
+    with FileCatalog(tmp_path, clock=FakeClock(wrote_at)) as catalog:
         ref = catalog.put_blob(STATEMENT)
         catalog.upsert_record(
             make_record(
@@ -1912,6 +1915,7 @@ def test_retire_policy_retires_only_the_admitted_records_with_the_removal_reason
         assert retired.admission_status is AdmissionStatus.RETIRED
         assert retired.retire_reason == SOURCE_REMOVED
         assert retired.retired_at == REMOVED_AT
+        assert retired.updated_at == wrote_at
         assert retired.source_status == "removed"
         assert catalog.retirements(tid(4821)) == (
             Retirement(tid(4821), "ops", SOURCE_REMOVED, REMOVED_AT),
@@ -1931,3 +1935,21 @@ def test_retire_policy_retires_only_the_admitted_records_with_the_removal_reason
         assert cancelled.rejection_code == SOURCE_REMOVED
         # Retire is not delete: the blob the record points at is still there, byte for byte.
         assert catalog.get_blob(ref) == STATEMENT
+
+
+def test_removals_are_listed_oldest_first(tmp_path: Path) -> None:
+    """`source_removals` reads the rows oldest first: by instant, then source id."""
+    with FileCatalog(tmp_path) as catalog:
+        store_source(catalog, "a-source", 4821)
+        store_source(catalog, "b-source", 4822)
+        first = catalog.remove_source(
+            "a-source", policy=RemovePolicy.KEEP, removed_by="ops", removed_at=REMOVED_AT
+        )
+        second = catalog.remove_source(
+            "b-source",
+            policy=RemovePolicy.KEEP,
+            removed_by="ops",
+            removed_at=datetime(2026, 12, 3, 8, 0, tzinfo=UTC),
+        )
+
+        assert catalog.source_removals() == (first, second)
