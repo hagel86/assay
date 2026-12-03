@@ -324,9 +324,11 @@ def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) ->
 def _default_retired_by() -> str:
     """Who retires when ``--retired-by`` is not given: the account running the command."""
     try:
-        return getpass.getuser()
-    except OSError:
+        user = getpass.getuser()
+    except (OSError, KeyError):
+        # KeyError for a uid with no passwd entry on 3.11/3.12; OSError from 3.13.
         return "unknown"
+    return user if user.strip() else "unknown"
 
 
 def run_retire(
