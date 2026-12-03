@@ -248,7 +248,7 @@ GIT_PROBES: dict[str, list[str]] = {
     "refs": ["for-each-ref", "--format=%(objectname)"],
     "reflog": ["reflog"],
     "stash": ["stash", "list"],
-    "status": ["status", "--porcelain"],
+    "status": ["status", "--porcelain", "--untracked-files=all"],
 }
 
 
@@ -274,9 +274,7 @@ class GitInspectRunner(FakeTestRunner):
     ) -> tuple[int, str]:
         self.tree_files.append(sorted(str(p.relative_to(tree)) for p in tree.rglob("*")))
         probes = {
-            name: subprocess.run(
-                ["git", "-C", str(tree), *args], check=False, capture_output=True
-            )
+            name: subprocess.run(["git", "-C", str(tree), *args], check=False, capture_output=True)
             for name, args in GIT_PROBES.items()
         }
         self.tree_probes.append(probes)
@@ -515,22 +513,28 @@ def test_a_shallow_snapshot_holds_a_git_repository_whose_history_ends_at_the_bas
     plain = {name for name in runner.tree_files[0] if not name.startswith(".git")}
     assert plain == {"README.md"}
     base_objects = set(runner.out("objects").split("\n"))
+
+    def probed(tree: dict[str, subprocess.CompletedProcess[bytes]], name: str) -> str:
+        return tree[name].stdout.decode("utf-8", "replace").strip()
+
     for files, probes, patched in (
-        (runner.tree_files[1], runner.tree_probes[1], "tests/test_n1.py"),  # B, first of three
-        (runner.tree_files[4], runner.tree_probes[4], "src/mod1.py"),  # C, first of three
+        # B, first of its three visits: the tests patch alone. C: the tests patch is
+        # already applied to the clone, so C is the pull's head tree, as ever.
+        (runner.tree_files[1], runner.tree_probes[1], {"tests/test_n1.py"}),
+        (runner.tree_files[4], runner.tree_probes[4], {"tests/test_n1.py", "src/mod1.py"}),
     ):
         # B and C are snapshots too: the same shallow .git as A — history ending at
         # the base, nothing beyond it — with the patch living on the working tree.
         assert ".git/HEAD" in files
-        assert probes.out("head") == base
-        assert probes.out("rev_list") == base
-        assert probes.out("remote") == ""
-        assert set(probes.out("objects").split("\n")) == base_objects
-        assert probes.out("status") == f"?? {patched}"
-        assert patched in files
+        assert probed(probes, "head") == base
+        assert probed(probes, "rev_list") == base
+        assert probed(probes, "remote") == ""
+        assert set(probed(probes, "objects").split("\n")) == base_objects
+        assert set(probed(probes, "status").split("\n")) == {f"?? {name}" for name in patched}
         assert {name for name in files if not name.startswith(".git")} == {
             "README.md",
-            patched,
+            *(name.rsplit("/", 1)[0] for name in patched),  # the dirs the patch creates
+            *patched,
         }
 
 
