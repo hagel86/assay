@@ -576,6 +576,26 @@ def test_a_severity_above_zero_admits_with_the_bucket_and_the_brief(tmp_path: Pa
         assert admitted.verification_tier is VerificationTier.REVIEWED
 
 
+def test_the_under_15_min_bucket_records_ten_minutes(tmp_path: Path) -> None:
+    """Pin (bucket table): an `under_15_min` approve records its representative 10
+    minutes — the one bucket value no test asserted, so a 10 -> 11 typo would ship."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        admitted = queue.approve(
+            catalog,
+            task_id,
+            reviewer=REVIEWER,
+            bucket="under_15_min",
+            brief=BRIEF,
+            decided_at=DECIDED,
+        )
+
+        assert admitted.difficulty.human_bucket == "under_15_min"
+        assert admitted.difficulty.human_minutes == 10
+        assert admitted.requirements_brief == BRIEF
+
+
 # --- pruning fail-to-pass tests on an approve -----------------------------------------------------
 
 PRUNE_REASON = "the test asserts an unstated retry count; the statement never mentions it"
