@@ -1381,6 +1381,7 @@ def test_a_github_issues_source_records_its_ticket(
         assert record.tracker.link_sources == ("closing_reference",)
         statement = catalog.get_blob(record.problem_statement_ref)
         assert statement is not None and b"Ticket body" in statement
+    assert backend.calls[0][1] == REPO_URL  # the probe, on the source's own api root
     issue_url, comments_url = backend.calls[1][1], backend.calls[2][1]
     assert issue_url == ISSUE_URL
     assert comments_url == ISSUE_URL + "/comments?per_page=100"
@@ -1429,8 +1430,10 @@ def test_a_tracker_on_an_enterprise_host_talks_to_its_api_v3(
     rc = run_a_tracked_pull(tmp_path, monkeypatch, git_repo, entry, backend)
 
     assert rc == 0
-    assert [call[1] for call in backend.calls][:1] == [
-        "https://ghe.example.com/api/v3/repos/acme/payments-core"  # the probe
+    assert [call[1] for call in backend.calls] == [
+        "https://ghe.example.com/api/v3/repos/acme/payments-core",  # the probe
+        "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12",
+        "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12/comments?per_page=100",
     ]
 
 
@@ -1462,8 +1465,11 @@ def test_a_tracker_calls_the_api_root_its_own_host_names(
     rc = run_a_tracked_pull(tmp_path, monkeypatch, git_repo, entry, backend)
 
     assert rc == 0
-    probe_url = f"{expected_root}/repos/acme/payments-core"
-    assert [call[1] for call in backend.calls][:1] == [probe_url]
+    assert [call[1] for call in backend.calls] == [
+        f"{expected_root}/repos/acme/payments-core",  # the probe
+        f"{expected_root}/repos/acme/payments-core/issues/12",
+        f"{expected_root}/repos/acme/payments-core/issues/12/comments?per_page=100",
+    ]
     if tracker_host is not None:  # the source's api base never crosses to the tracker's host
         assert all("ghe-a.example" not in call[1] for call in backend.calls)
     sent = [call[2].get("Authorization") for call in backend.calls]
