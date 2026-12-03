@@ -11,6 +11,8 @@ from assay.catalog.errors import CatalogError
 from assay.collect.journal import JournalError
 from assay.collect.run import run_collect, run_resume, run_status
 from assay.config import ConfigError, load_config
+from assay.review.errors import ReviewError
+from assay.review.queue import run_approve, run_list, run_reject, run_request_changes, run_show
 
 
 class _Parser(argparse.ArgumentParser):
@@ -83,6 +85,91 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         metavar="ID",
         help="the run to resume (default: the latest)",
     )
+    review = commands.add_parser(
+        "review",
+        help="the sign-off queue: list, show and decide pending items (E8)",
+    )
+    review_commands = review.add_subparsers(
+        dest="review_command", metavar="<command>", required=True
+    )
+    review_list = review_commands.add_parser(
+        "list",
+        help="every item waiting for a verdict, with its severity",
+    )
+    review_list.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    review_list.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="print the items as JSON with stable keys",
+    )
+    review_show = review_commands.add_parser(
+        "show",
+        help="one item: its record, gates, pruned tests, leak flags and severity",
+    )
+    review_show.add_argument("task_id", metavar="TASK_ID")
+    review_show.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    review_show.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="print the item as one JSON object with stable keys",
+    )
+    review_approve = review_commands.add_parser(
+        "approve",
+        help="admit a pending item, carrying the reviewer's labels and pruning",
+    )
+    review_approve.add_argument("task_id", metavar="TASK_ID")
+    review_approve.add_argument(
+        "--config", required=True, metavar="FILE", help="the collector YAML"
+    )
+    review_approve.add_argument(
+        "--reviewer", required=True, metavar="ID", help="the reviewer signing the verdict"
+    )
+    review_approve.add_argument(
+        "--bucket", metavar="B", help="the difficulty bucket (required when severity > 0)"
+    )
+    review_brief = review_approve.add_mutually_exclusive_group()
+    review_brief.add_argument(
+        "--brief", metavar="TEXT", help="the requirements brief (required when severity > 0)"
+    )
+    review_brief.add_argument(
+        "--brief-file", dest="brief_file", metavar="F", help="read the requirements brief from F"
+    )
+    review_approve.add_argument(
+        "--prune-f2p",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="remove this fail-to-pass test; repeatable (needs --reason)",
+    )
+    review_approve.add_argument(
+        "--reason", metavar="TEXT", help="why the fail-to-pass tests named by --prune-f2p go"
+    )
+    review_reject = review_commands.add_parser(
+        "reject",
+        help="refuse a pending item as review_rejected",
+    )
+    review_reject.add_argument("task_id", metavar="TASK_ID")
+    review_reject.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    review_reject.add_argument(
+        "--reviewer", required=True, metavar="ID", help="the reviewer signing the verdict"
+    )
+    review_reject.add_argument("--reason", required=True, metavar="TEXT", help="why it is refused")
+    review_changes = review_commands.add_parser(
+        "request-changes",
+        help="record a note on a pending item and keep it in the queue",
+    )
+    review_changes.add_argument("task_id", metavar="TASK_ID")
+    review_changes.add_argument(
+        "--config", required=True, metavar="FILE", help="the collector YAML"
+    )
+    review_changes.add_argument(
+        "--reviewer", required=True, metavar="ID", help="the reviewer signing the verdict"
+    )
+    review_changes.add_argument(
+        "--note", required=True, metavar="TEXT", help="what the collector or a reviewer must fix"
+    )
     return parser, collect
 
 
@@ -98,6 +185,44 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_usage(sys.stderr)
         return 2
+
+    if args.command == "review":
+        try:
+            config = load_config(args.config)
+            if args.review_command == "list":
+                return run_list(config, as_json=args.as_json)
+            if args.review_command == "show":
+                return run_show(config, args.task_id, as_json=args.as_json)
+            if args.review_command == "approve":
+                return run_approve(
+                    config,
+                    args.task_id,
+                    reviewer=args.reviewer,
+                    bucket=args.bucket,
+                    brief=args.brief,
+                    brief_file=args.brief_file,
+                    prune_f2p=args.prune_f2p,
+                    reason=args.reason,
+                )
+            if args.review_command == "reject":
+                return run_reject(config, args.task_id, reviewer=args.reviewer, reason=args.reason)
+            if args.review_command == "request-changes":
+                return run_request_changes(
+                    config, args.task_id, reviewer=args.reviewer, note=args.note
+                )
+        except ConfigError as error:
+            for problem in error.problems:
+                print(f"assay: {problem}", file=sys.stderr)
+            return 1
+        except ReviewError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 2
+        except OSError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 1
+        except CatalogError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 4
 
     if args.command == "collect":
         try:

@@ -12,7 +12,7 @@ import json
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -32,7 +32,7 @@ from assay.catalog.errors import (
     DuplicateContent,
     InvalidTransition,
 )
-from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, Watermark
+from assay.catalog.records import AdmissionStatus, Decision, ReviewVerdict, TaskRecord, Watermark
 from assay.serde import from_json_dict, to_json_dict
 
 
@@ -311,6 +311,36 @@ class FileCatalog:
             raise InvalidTransition(
                 f"cannot move {task_id} from {current.value} to {requested.value}"
             )
+
+    def pending_review_items(self) -> tuple[TaskRecord, ...]:
+        """Every record waiting in the sign-off queue, ordered by task id (E8)."""
+        return ()  # stub: answers harmlessly wrong until E8's guard lands
+
+    def record_review_verdict(
+        self,
+        task_id: str,
+        *,
+        reviewer: str,
+        verdict: str,
+        reasons: Sequence[str] = (),
+        pruned_tests: Sequence[str] = (),
+        decided_at: datetime,
+        apply: Callable[[TaskRecord], TaskRecord] | None = None,
+    ) -> TaskRecord:
+        """Record one sign-off verdict atomically with the status move it carries (E8).
+
+        Only a record whose status is ``pending_review`` accepts a verdict. ``apply``
+        builds the moved record from the stored one inside the transaction, so the
+        verdict row and the status move are written or refused together.
+        """
+        current = self.get_record(task_id)
+        if current is None:
+            raise CatalogError(f"no record is stored for {task_id}")
+        return current  # stub: no guard, no audit, no move yet
+
+    def review_verdicts(self, task_id: str) -> tuple[ReviewVerdict, ...]:
+        """The verdicts recorded for ``task_id``, oldest first (E8)."""
+        return ()  # stub: answers harmlessly wrong until E8's audit lands
 
     def get_watermark(self, source_id: str) -> Watermark | None:
         with self._translated():

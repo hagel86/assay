@@ -38,6 +38,25 @@ class AdmissionStatus(StrEnum):
     ORPHANED = "orphaned"  # a required artifact can no longer be resolved
 
 
+class VerificationTier(StrEnum):
+    """How a record came to be admitted (COLLECTOR section 12, G16).
+
+    ``auto`` is the machine path: admitted without a human verdict. The two reviewed
+    tiers say a human signed the record off, and whether that sign-off kept the
+    validation's fail-to-pass list intact. Records that predate the field and records
+    still waiting in the queue carry None.
+    """
+
+    AUTO = "auto"  # auto-admitted, no human verdict
+    REVIEWED = "reviewed"  # a human approved it, no pruning
+    REVIEWED_PRUNED = "reviewed_pruned"  # a human approved after flake or F2P pruning
+
+
+# The verdicts of the sign-off queue (COLLECTOR section 12). ``request_changes`` is the
+# CLI's ``request-changes``; it records a note and keeps the item pending.
+REVIEW_VERDICTS = ("approve", "reject", "request_changes")
+
+
 @dataclass(frozen=True)
 class SourceInfo:
     source_id: str
@@ -217,6 +236,9 @@ class TaskRecord:
     gold_binaries: tuple[GoldBinary, ...] = ()  # the gold side's binary blobs; E5
     flake_pruned: bool = False  # a varying test was dropped from F2P and P2P; E7
     flake_pruned_tests: tuple[str, ...] = ()  # the dropped ids, sorted; empty unless pruned
+    verification_tier: VerificationTier | None = None  # how it came to be admitted; E8
+    requirements_brief: str | None = None  # the reviewer's brief; None until a reviewer writes one
+    review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
@@ -280,14 +302,17 @@ class TaskRecord:
 __all__ = [
     "AdmissionStatus",
     "DECISION_STAGES",
+    "REVIEW_VERDICTS",
     "Decision",
     "Difficulty",
     "EnvironmentRef",
     "GateResults",
     "GoldBinary",
+    "ReviewVerdict",
     "SourceInfo",
     "TaskRecord",
     "TrackerInfo",
+    "VerificationTier",
     "Watermark",
 ]
 
@@ -343,3 +368,38 @@ class Decision:
                 )
         elif duplicate_of is not None:
             fail(f"{where}.duplicate_of", "be None unless outcome is duplicate", duplicate_of)
+
+
+@dataclass(frozen=True)
+class ReviewVerdict:
+    """The audit row of one sign-off verdict (COLLECTOR section 12).
+
+    Every recorded verdict - ``approve``, ``reject``, ``request_changes`` - keeps one row:
+    who signed, what they decided, the reasons they gave (a rejection's reason, a
+    request-changes note, the reason a reviewer pruned F2P tests) and the aware instant
+    they decided at. No statement text or blob content is stored here. Only an
+    ``approve`` may prune.
+    """
+
+    task_id: str
+    reviewer: str
+    verdict: str
+    reasons: tuple[str, ...]
+    pruned_tests: tuple[str, ...]
+    decided_at: datetime
+
+    def __post_init__(self) -> None:
+        where = "ReviewVerdict"
+        require_task_id(self.task_id, f"{where}.task_id")
+        require_str(self.reviewer, f"{where}.reviewer")
+        require_one_of(self.verdict, REVIEW_VERDICTS, f"{where}.verdict")
+        for reason in self.reasons:
+            require_str(reason, f"{where}.reasons")
+        require_aware(self.decided_at, f"{where}.decided_at")
+        if self.verdict != "approve":
+            require(
+                not self.pruned_tests,
+                f"{where}.pruned_tests",
+                "be empty unless the verdict is approve",
+                self.pruned_tests,
+            )
