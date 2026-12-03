@@ -7,6 +7,7 @@ run ``assay.cli.main`` the way a user does, over a tmp catalog named by a collec
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -285,3 +286,139 @@ def test_the_cli_reports_the_severity_of_the_queue_and_one_item(
     assert main(["review", "show", pending_id(1), "--config", str(config), "--json"]) == 0
     view = json.loads(capsys.readouterr().out)
     assert view["severity"] == 2
+
+
+# --- reject and request-changes: verdicts and their audit rows -----------------------------------
+
+DECIDED = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
+NOTE = "the statement never says the refund window is measured in days"
+
+
+def test_a_reject_moves_the_item_to_rejected_as_review_rejected(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        rejected = queue.reject(
+            catalog, task_id, reviewer=REVIEWER, reason=REASON, decided_at=DECIDED
+        )
+
+        assert rejected.admission_status is AdmissionStatus.REJECTED
+        assert rejected.rejection_code == "review_rejected"
+        assert rejected.collected_at == COLLECTED  # the first collection is the record's
+        assert rejected.updated_at > COLLECTED
+
+
+def test_a_reject_writes_one_audit_row_with_the_reviewer_and_the_reason(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        queue.reject(catalog, task_id, reviewer=REVIEWER, reason=REASON, decided_at=DECIDED)
+
+        verdicts = catalog.review_verdicts(task_id)
+        assert len(verdicts) == 1
+        verdict = verdicts[0]
+        assert (verdict.reviewer, verdict.verdict) == (REVIEWER, "reject")
+        assert verdict.reasons == (REASON,)
+        assert verdict.pruned_tests == ()
+        assert verdict.decided_at == DECIDED  # the aware instant the reviewer decided at
+
+
+@pytest.mark.parametrize("verb", ["reject", "request_changes"])
+def test_a_blank_verdict_text_is_refused_and_writes_nothing(tmp_path: Path, verb: str) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        with pytest.raises(ReviewError):
+            _decide(catalog, verb, task_id, "   ")
+
+        item = stored(catalog, 1)
+        assert item.admission_status is AdmissionStatus.PENDING_REVIEW
+        assert item.rejection_code is None
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_a_request_changes_keeps_the_item_pending_and_records_the_note(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+
+        item = queue.request_changes(
+            catalog, task_id, reviewer=REVIEWER, note=NOTE, decided_at=DECIDED
+        )
+
+        assert item.admission_status is AdmissionStatus.PENDING_REVIEW
+        verdicts = catalog.review_verdicts(task_id)
+        assert len(verdicts) == 1
+        assert verdicts[0].verdict == "request_changes"
+        assert (verdicts[0].reviewer, verdicts[0].reasons) == (REVIEWER, (NOTE,))
+        assert verdicts[0].decided_at == DECIDED
+
+
+def test_a_verdict_is_listed_in_the_items_json_view(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = store_pending(catalog, 1)
+        queue.reject(catalog, task_id, reviewer=REVIEWER, reason=REASON, decided_at=DECIDED)
+
+    assert main(["review", "show", task_id, "--config", str(config), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["admission_status"] == "rejected"
+    assert view["verdicts"] == [
+        {
+            "reviewer": REVIEWER,
+            "verdict": "reject",
+            "reasons": [REASON],
+            "pruned_tests": [],
+            "decided_at": DECIDED.isoformat(),
+        }
+    ]
+
+
+def test_the_cli_rejects_a_pending_item_and_refuses_a_blank_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = store_pending(catalog, 1)
+
+        assert (
+            main(
+                [
+                    "review",
+                    "reject",
+                    task_id,
+                    "--config",
+                    str(config),
+                    "--reviewer",
+                    REVIEWER,
+                    "--reason",
+                    REASON,
+                ]
+            )
+            == 0
+        )
+        assert f"{task_id}: rejected (review_rejected)" in capsys.readouterr().out
+        with FileCatalog(tmp_path / "catalog") as again:
+            item = again.get_record(task_id)
+            assert item is not None and item.admission_status is AdmissionStatus.REJECTED
+            assert item is not None and item.rejection_code == "review_rejected"
+
+        capsys.readouterr()
+        assert (
+            main(
+                [
+                    "review",
+                    "request-changes",
+                    task_id,
+                    "--config",
+                    str(config),
+                    "--reviewer",
+                    REVIEWER,
+                    "--note",
+                    "  ",
+                ]
+            )
+            == 2
+        )
+        assert "assay:" in capsys.readouterr().err
