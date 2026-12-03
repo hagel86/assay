@@ -54,6 +54,14 @@ def kinds(events: list[dict[str, Any]]) -> list[str]:
     return [str(event.get("kind")) for event in events]
 
 
+def _parses_as_object(line: bytes) -> bool:
+    """True when one raw journal line is one JSON object, the way a written line must be."""
+    try:
+        return isinstance(json.loads(line), dict)
+    except ValueError:
+        return False
+
+
 def _first_line_start(path: Path) -> datetime:
     """The started_at the journal's first line carries (the default-run ordering)."""
     first = json.loads(path.read_bytes().split(b"\n")[0])
@@ -756,6 +764,45 @@ def test_resume_appends_to_the_same_journal(
     assert kinds(events).count("candidate_finished") == 3
     resumed = next(event for event in events if event["kind"] == "resumed")
     assert resumed["run_id"] == files[0].stem
+
+
+def test_resume_repairs_a_torn_tail_before_it_appends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """A crash mid-line leaves a partial JSON line with no trailing newline; a resume
+    must drop that torn tail before appending, so its first line is not welded onto
+    the partial one into one unreadable line — status still reads the whole journal."""
+    history = three_pull_history(git_repo)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: CrashAt([*good(2), *good(3)], crash_at=1))
+    assert main(["collect", "--config", str(config)]) == 3
+    path = journal_of(tmp_path)
+    data = path.read_bytes()
+    lines = data.split(b"\n")
+    assert lines[-1] == b""
+    # a kill -9 mid-line: cut the last line in half, leaving a partial JSON line
+    path.write_bytes(b"\n".join(lines[:-2]) + b"\n" + lines[-2][:20])
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([*good(2), *good(3)]))
+
+    assert main(["collect", "resume", "--config", str(config)]) == 0
+
+    raw_lines = path.read_bytes().split(b"\n")[:-1]  # the trailing empty piece aside
+    unwritable = [line for line in raw_lines if not _parses_as_object(line)]
+    assert not unwritable, (
+        f"the journal holds {len(unwritable)} unreadable line(s): {unwritable[:1]!r}"
+    )
+    events = events_of(path)
+    assert kinds(events).count("resumed") == 1
+    assert events[-1]["kind"] == "run_end" and events[-1]["state"] == "finished"
+
+    assert main(["collect", "status", "--config", str(config), "--json"]) == 0
+    report = report_of(capsys)
+    assert report["state"] == "finished"
+    assert report["total"]["listed"] == 3
+    assert report["total"]["candidates"] == 4
+    assert report["total"]["admitted"] == 2
+    assert report["total"]["skipped"] == {"merge_target": 1}
 
 
 def test_resume_refuses_a_finished_run(
