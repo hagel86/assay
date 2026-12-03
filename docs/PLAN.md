@@ -580,9 +580,11 @@ These complete the collector MVP in COLLECTOR §14. They start after C13 unless 
 - Varying tests are pruned, `flake_pruned: true`, and the record is routed to review.
 - Empty F2P after pruning → `flaky`.
 
-**Deps.** C8, E8. **Base.** E8.
+**Deps.** C8, E8. **Base.** E6 (landed on the E6 tip; E8 has not run yet).
 
 E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 is the sign-off queue. Shallow-history snapshots (E6) are unrelated.
+
+**Landed (3 Dec 2026), on the E6 base with the E8 follow-up below.** `validate` accepts `flake_policy: test` beside `instance` (any other value still raises `ValueError` before a run, message updated). Under `test`, the compare's flaky bucket — every test that varies across the B or C repeats and passes in some C repeat, plus any id a run itself reported twice with two outcomes (disputed), the same evidence `instance` rejects on — becomes the prune list: dropped from F2P and P2P alike, published sorted on the `Validated` as `flake_pruned` / `flake_pruned_tests` and carried into the record and its validation blob. Pruning recomputes nothing and hides nothing else: a regression or abnormal transition on the remaining tests still rejects, a test that varies but never passes stays in `varying` in no list and prunes nothing, and pruning that empties the F2P list rejects as `flaky` at the same code and stage as `instance`, with the dropped ids in the detail. `assemble` never auto-admits a pruned candidate: `review.required: false` + `review.mode: auto` still admit everything else, a pruned record always lands `pending_review`. The loader already accepted the value (`FLAKE_POLICIES`), so no schema or golden-hash change. The journal's `candidate_finished` writes outcome `review` for a pruned record and `collect status --json` counts a new `review` funnel bucket beside `admitted` (two stable-key expectations updated). **E8 follow-up.** The routing uses the existing `pending_review` admission state; the queue that records the reviewer's verdict — and E8's rule that pruning an F2P test needs a reason — attaches to it when E8 lands. A pruned record's reviewer-facing reason is already on the record (`flake_pruned_tests`) and in the validation blob, so E8 needs no new collector field.
 
 **Out of scope.** None.
 
