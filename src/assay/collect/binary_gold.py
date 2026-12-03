@@ -77,6 +77,8 @@ def fetch_gold_binaries(
     file is read or refused whole: the first refusal answers for the pull, so no partial
     entry list comes back and no blob is written.
     """
+    if not files:
+        return ()  # nothing to fetch: the harmless answer, with no pull refused
     return Refused("binary_gold_patch")  # STUB: today's rejection, harmless
 
 

@@ -17,6 +17,7 @@ import pytest
 from conftest import GitRepo
 
 from assay import git
+from assay.collect.binary_gold import Refused, fetch_gold_binaries, materialize
 from assay.collect.diffsplit import Rejected, Split, split_diff
 from assay.sources.base import PatchFile
 
@@ -109,9 +110,15 @@ def outcome(repo: GitRepo, scenario: Scenario, tmp_path: Path) -> str:
     clone = tmp_path / "clone"
     git.clone(str(repo.path), clone)
     git.checkout(clone, base)
+    fetched = fetch_gold_binaries(clone, head, result.gold_binaries)
+    if isinstance(fetched, Refused):
+        return f"rejected {fetched.code}"
     for patch in (result.gold_patch, result.test_patch):
+        if not patch:
+            continue  # a gold side of binaries only carries no text to apply
         assert git.apply_check(clone, patch) == (True, ""), patch
         git.apply(clone, patch)
+    materialize(clone, fetched)
     mismatch = git.tree_mismatch(clone, head)
     if not mismatch:
         return "matches"

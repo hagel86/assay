@@ -1491,7 +1491,10 @@ def seeded(history: History, files: list[PatchFile]) -> None:
             ],
             "no_patch_text",
         ),
-        ([text("tests/test_a.py"), text("src/a.py"), binary("src/logo.png")], "binary_gold_patch"),
+        # E5: a gold binary no longer rejects at the split — it goes to the head fetch.
+        # The seeded repository has no src/logo.png at the merge commit, so the fetch of
+        # this added binary is the pull's own broken reproduction: git_error.
+        ([text("tests/test_a.py"), text("src/a.py"), binary("src/logo.png")], "git_error"),
         (
             [text("tests/test_a.py"), text("src/a.py"), binary("tests/data.bin")],
             "binary_test_patch",
