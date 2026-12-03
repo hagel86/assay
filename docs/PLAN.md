@@ -553,6 +553,8 @@ These complete the collector MVP in COLLECTOR §14. They start after C13 unless 
 
 **Out of scope.** LFS.
 
+**Landed (2 Dec 2026).** `split_diff` keeps every code but one: a gold file the host marks `is_binary` becomes an entry in the split's new `gold_binaries` tuple (a gold file with no text that is *not* marked binary — a pure rename, an empty added file — still rejects `binary_gold_patch`, re-read as `no_patch_text` by 5.8). New `assay.collect.binary_gold` reads each entry from the run's cache clone at `merge_commit_sha` (`git ls-tree -z -l` then `git cat-file blob`, through `assay.git`'s hardened environment, never a second network fetch), refusing with `no_patch_text` (renamed binary, empty added file), `binary_gold_patch` (symlink, submodule), `git_error` (added/modified but absent from the head tree), `unsafe_binary_path` (absolute or `..` path) or `gold_too_large` (over 5 MiB per blob or 20 MiB per record together, hard-coded per Q5; == cap kept, +1 refused; sizes read from `ls-tree` before any byte). `materialize` writes the fetched bytes and modes into the candidate work tree and the with_fix tree before `tree_mismatch`, and removes deleted entries, so text patch plus blobs rebuild the merge tree exactly. `TaskRecord.gold_binaries` (defaulted, no schema bump) carries `GoldBinary(path, mode, sha256, size, status)`; blobs go through `put_blob` (dedup free, read-back verified). LFS pointers are kept as their pointer text; TaskSpec is unchanged, so an export (E6) does not carry binaries yet.
+
 #### E6 — Shallow-history snapshot (L)
 
 **Goal.** When a harness needs git, the collector builds a shallow history that stops at `base_commit`, with remotes removed (COLLECTOR §5.2).
