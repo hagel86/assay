@@ -345,6 +345,12 @@ def run_retire(
     # reason and brief are (E8): a pasted key must reach no record, audit row or show.
     secrets = _secrets(config, os.environ)
     reason = scrub(reason, secrets)
+    if retired_by is not None and retired_by.strip() == "":
+        # E8's reviewer rule: an audit row that names no one is not an audit. The
+        # empty string refuses too — it must not fall back to the OS account.
+        raise RetireRefused(
+            f"cannot retire {task_id}: say who retired it, in a --retired-by that survives a strip"
+        )
     by = scrub(retired_by if retired_by else _default_retired_by(), secrets)
     with FileCatalog(_catalog_root(config)) as catalog:
         record = catalog.retire(task_id, reason=reason, retired_by=by, retired_at=datetime.now(UTC))
