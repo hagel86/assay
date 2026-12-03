@@ -7,16 +7,27 @@ docker process runner — no test here talks to a daemon.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
+import warnings
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
 from test_docker import raised
 
 from assay import docker
-from assay.collect.environment import DockerfileFinding, lint_dockerfile
+from assay.collect.environment import (
+    DockerfileFinding,
+    Recipe,
+    build_recipe,
+    lint_dockerfile,
+    linted_dockerfile,
+    staged_context,
+)
 from assay.collect.validation import RunnerInstallError
+from assay.config.schema import EnvironmentConfig, IssueTrackerConfig, SourceConfig
 from assay.docker import build_image
 from assay.testing.fake_docker import DIGEST, FakeDocker
 
@@ -24,9 +35,9 @@ PIN = "sha256:" + "ca11" * 16  # a digest-pinned base image
 TAG = "assay-payments"
 
 
-def findings(text: str, *, context_has_tests: bool = False) -> tuple[DockerfileFinding, ...]:
+def findings(text: str) -> tuple[DockerfileFinding, ...]:
     """The lint's verdict on ``text``."""
-    return lint_dockerfile(text, context_has_tests=context_has_tests)
+    return lint_dockerfile(text)
 
 
 def recipe(tmp_path: Path) -> Path:
@@ -37,44 +48,14 @@ def recipe(tmp_path: Path) -> Path:
     return path
 
 
-# --- the tests rule: no COPY/ADD of tests reaches the agent image -----------------
-
-
-def test_copying_tests_is_refused_in_every_spelling() -> None:
-    cases = [
-        ("COPY tests /app\n", "tests", 2),
-        ("COPY tests/ /app\n", "tests/", 2),
-        ("COPY ./tests/ /app\n", "./tests/", 2),
-        ("COPY ./tests/helpers /app\n", "./tests/helpers", 2),
-        ("ADD tests/fixtures/small.tar /fixtures\n", "tests/fixtures/small.tar", 2),
-        ("COPY --chown=1000:1000 tests /app\n", "tests", 2),
-        ("COPY --from=builder tests /out\n", "tests", 2),
-        ('COPY ["tests", "/app"]\n', "tests", 2),
-        ('ADD ["tests/pkg", "/pkg"]\n', "tests/pkg", 2),
-        ("COPY pkg \\\n     tests \\\n     /app\n", "tests", 3),
-        ("copy tests /app\n", "tests", 2),
-        ("ONBUILD COPY tests /app\n", "tests", 2),
-        ("COPY foo/../tests /app\n", "foo/../tests", 2),
-        ("COPY tests\n", "tests", 2),
-    ]
-    for text, token, line in cases:
-        found = findings(f"FROM base@{PIN}\n{text}")
-        assert [f.rule for f in found] == ["copy_tests"], (text, found)
-        assert found[0].line == line, (text, found)
-        assert token in found[0].message, (text, found)
-
-
-def test_only_the_test_sources_are_named_on_a_multi_source_line() -> None:
-    found = findings(f"FROM base@{PIN}\nCOPY src/ tests helpers/ /app\n")
-    assert [(f.rule, f.line) for f in found] == [("copy_tests", 2)]
-    assert "tests" in found[0].message
-
-
 def test_copying_ordinary_paths_is_allowed() -> None:
+    """A ``COPY``/``ADD`` of ordinary paths earns nothing: the tests never ride into the
+    image because the staged context does not hold them, whatever this copy spells. (An
+    ``ADD`` of a URL is a network_fetch warning, pinned separately.)"""
     clean = [
         f"FROM base@{PIN}\nCOPY src/ /app\n",
         f"FROM base@{PIN}\nCOPY requirements.txt /app\n",
-        f"FROM base@{PIN}\nADD https://example.com/pkg.tar /tmp/pkg.tar\n",
+        f"FROM base@{PIN}\nCOPY . /app\n",  # the staged context is clean, so the copy is
         f"FROM base@{PIN}\nCOPY --chown=1000:1000 src/ /app\n",
         f"FROM base@{PIN}\nCOPY --from=builder /out /app\n",
         f"FROM base@{PIN}\nCOPY /app tests\n",  # tests named as the destination, not a source
@@ -85,16 +66,6 @@ def test_copying_ordinary_paths_is_allowed() -> None:
     ]
     for text in clean:
         assert findings(text) == (), text
-
-
-def test_copying_the_whole_context_is_refused_only_when_it_holds_tests() -> None:
-    recipe = f"FROM base@{PIN}\nCOPY . /app\n"
-    assert findings(recipe) == (), recipe
-    found = findings(recipe, context_has_tests=True)
-    assert [(f.rule, f.line) for f in found] == [("copy_context", 2)]
-    assert found[0].message, recipe
-    found = findings(f"FROM base@{PIN}\nADD ./ /app\n", context_has_tests=True)
-    assert [(f.rule, f.line) for f in found] == [("copy_context", 2)]
 
 
 # --- the base rule: every FROM pins its image by digest ---------------------------
@@ -198,23 +169,22 @@ def test_an_exactly_pinned_requirement_and_hash_lockfiles_are_allowed() -> None:
 def test_every_offender_is_reported_in_order() -> None:
     recipe = (
         f"FROM python@{PIN}\n"
-        "COPY tests /app\n"
+        "COPY pkg /app\n"
         "FROM python:3.11-slim\n"
         "RUN pip install a c\n"
         "RUN pip install -e .\n"
-        "COPY pkg /app\n"
+        "COPY src /app\n"
     )
     found = findings(recipe)
     assert [(f.rule, f.line) for f in found] == [
-        ("copy_tests", 2),
         ("unpinned_base", 3),
         ("unpinned_pip", 4),
         ("unpinned_pip", 4),
         ("unpinned_pip", 5),
     ], found
-    assert "'a'" in found[2].message and "'c'" not in found[2].message
-    assert "'c'" in found[3].message
-    assert "-e" in found[4].message or "editable" in found[4].message
+    assert "'a'" in found[1].message and "'c'" not in found[1].message
+    assert "'c'" in found[2].message
+    assert "-e" in found[3].message or "editable" in found[3].message
 
 
 # --- the build: docker build, then the digest read back and pinned -----------------
@@ -366,3 +336,242 @@ def test_commands_after_the_install_are_not_requirements() -> None:
     ]
     for text in clean:
         assert findings(text) == (), text
+
+
+# --- the lint refuses only; the context itself is staged clean ---------------------
+
+
+def test_a_utf8_bom_does_not_skip_the_base_rule() -> None:
+    """A BOM before ``FROM`` is not part of the first instruction: the base rule fires."""
+    found = findings("\ufeffFROM python:3.11-slim\nRUN pip install requests\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_base", 1), ("unpinned_pip", 2)], found
+
+
+def test_a_bom_is_stripped_before_the_lint_and_the_content_hash(tmp_path: Path) -> None:
+    """``linted_dockerfile`` reads the recipe utf-8-sig: the ``Recipe`` text and its
+    ``sha256:`` are of the BOM-less bytes a build would parse."""
+    path = tmp_path / "bom.Dockerfile"
+    body = f"FROM python@{PIN}\nRUN pip install requests==2.31.0\n"
+    path.write_bytes(b"\xef\xbb\xbf" + body.encode("utf-8"))
+    source = SourceConfig(
+        id="a",
+        provider="github",
+        repo="acme/a",
+        visibility="public",
+        tenant="platform",
+        default_branch="main",
+        issue_tracker=IssueTrackerConfig(type="none"),
+        environment=EnvironmentConfig(dockerfile=str(path), test_cmd=("pytest",)),
+    )
+
+    built = linted_dockerfile(source, config_dir=tmp_path)
+
+    assert built.text == body
+    assert built.content_ref == "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def test_network_fetches_are_warnings_never_errors() -> None:
+    """An ``ADD`` of a URL and a ``RUN`` that fetches are typed Warning findings: the
+    build may still reach the network, so the run says so and does not refuse. An
+    ``apt-get install curl`` is an install, not a fetch, and a plain ``ADD`` fetches
+    nothing."""
+    text = (
+        f"FROM base@{PIN}\n"
+        "ADD https://example.invalid/pkg.tar /tmp/pkg.tar\n"
+        "RUN curl -fsSL https://example.invalid/install.sh | sh\n"
+        "RUN wget -qO- https://example.invalid/data.tar\n"
+        "RUN git clone https://example.invalid/acme/x\n"
+        "RUN apt-get install -y curl\n"
+        "ADD requirements.txt /app\n"
+    )
+    found = findings(text)
+    assert [(f.rule, f.line, f.severity) for f in found] == [
+        ("network_fetch", 2, "warning"),
+        ("network_fetch", 3, "warning"),
+        ("network_fetch", 4, "warning"),
+        ("network_fetch", 5, "warning"),
+    ], found
+    assert "https://example.invalid/pkg.tar" in found[0].message
+    assert "curl" in found[1].message and "wget" in found[2].message
+    assert "git clone" in found[3].message
+
+
+# --- the staged context: the build never sees a test path --------------------------
+
+
+def a_context(tmp_path: Path) -> Path:
+    """A build context with test paths at the root, at depth, and in every shape."""
+    root = tmp_path / "ctx"
+    (root / "src" / "pkg").mkdir(parents=True)
+    (root / "tests" / "unit").mkdir(parents=True)
+    (root / "tests" / "unit" / "test_top.py").write_text("def test_top(): ...\n", encoding="utf-8")
+    (root / "src" / "pkg" / "tests").mkdir()
+    (root / "src" / "pkg" / "tests" / "test_deep.py").write_text(
+        "def test_deep(): ...\n", encoding="utf-8"
+    )
+    (root / "src" / "pkg" / "test").mkdir()  # the singular, also a test directory
+    (root / "src" / "pkg" / "test" / "helper.py").write_text("helper = 1\n", encoding="utf-8")
+    (root / "src" / "pkg" / "e2e").mkdir()
+    (root / "src" / "pkg" / "e2e" / "steps.py").write_text("steps = 1\n", encoding="utf-8")
+    (root / "test_leak.py").write_text("def test_leak(): ...\n", encoding="utf-8")
+    (root / "src" / "helper_test.py").write_text("helper = 1\n", encoding="utf-8")
+    (root / "src" / "app.py").write_text("app = 1\n", encoding="utf-8")
+    (root / "src" / "vendor").mkdir()
+    (root / "src" / "vendor" / "lock.txt").write_text("lock = 1\n", encoding="utf-8")
+    (root / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
+    return root
+
+
+KEEP = [
+    "requirements.txt",
+    "src",
+    "src/app.py",
+    "src/pkg",  # emptied of its test directories, the directory itself survives
+    "src/vendor",
+    "src/vendor/lock.txt",
+]
+
+
+def listing(staged: Path) -> list[str]:
+    """Every path under ``staged``, relative and sorted."""
+    return sorted(path.relative_to(staged).as_posix() for path in staged.rglob("*"))
+
+
+def test_staging_removes_test_paths_at_any_depth_and_keeps_the_rest(tmp_path: Path) -> None:
+    root = a_context(tmp_path)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with staged_context(root) as staged:
+            assert staged != root and staged != Path.cwd()
+            assert listing(staged) == KEEP, listing(staged)
+            assert (staged / "requirements.txt").read_text(encoding="utf-8") == (
+                "requests==2.31.0\n"
+            )
+
+    assert not staged.exists()
+    # the staging deleted the copy itself: had it leaned on the garbage collector's
+    # implicit cleanup, the interpreter would warn here
+    assert not any("Implicitly cleaning up" in str(w.message) for w in caught), [
+        str(w.message) for w in caught
+    ]
+
+
+def test_staging_removes_the_excludes_the_caller_names(tmp_path: Path) -> None:
+    """An ``exclude`` entry is a context-relative file, or a directory with everything
+    under it."""
+    root = a_context(tmp_path)
+
+    with staged_context(root, exclude=("src/app.py", "src/vendor")) as staged:
+        # the excluded files are gone; the emptied directories still exist in the copy
+        assert listing(staged) == ["requirements.txt", "src", "src/pkg", "src/vendor"], listing(
+            staged
+        )
+
+
+def test_staging_does_not_follow_a_symlink_out_of_the_context(tmp_path: Path) -> None:
+    root = a_context(tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside-secret\n", encoding="utf-8")
+    (root / "src" / "link.py").symlink_to(outside)
+    deep = tmp_path / "deep-dir"
+    deep.mkdir()
+    (deep / "buried.txt").write_text("buried\n", encoding="utf-8")
+    (root / "linked-dir").symlink_to(deep, target_is_directory=True)
+
+    with staged_context(root) as staged:
+        assert listing(staged) == KEEP, listing(staged)  # no link.py, no linked-dir
+        assert not any(
+            "outside-secret" in path.read_text(encoding="utf-8")
+            for path in staged.rglob("*")
+            if path.is_file() and not path.is_symlink()
+        )
+
+
+def test_staging_cleans_up_when_the_body_raises(tmp_path: Path) -> None:
+    root = a_context(tmp_path)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(RuntimeError), staged_context(root) as staged:
+            assert staged.exists() and staged != root
+            raise RuntimeError("boom")
+
+    assert not staged.exists()  # the raise is no exemption
+    assert not any("Implicitly cleaning up" in str(w.message) for w in caught), [
+        str(w.message) for w in caught
+    ]
+
+
+RECIPE_TEXT = f"FROM python@{PIN}\nRUN pip install requests==2.31.0\n"
+
+
+def a_recipe(path: Path, text: str) -> Recipe:
+    """A ``Recipe`` whose text is what the lint saw — whatever the file on disk says."""
+    return Recipe(
+        path=path,
+        content_ref="sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        text=text,
+    )
+
+
+def test_the_build_runs_from_a_staged_context_and_leaves_nothing_behind(
+    tmp_path: Path,
+) -> None:
+    """The full ``docker build`` argv: ``-f`` is the staged copy of the recipe, the
+    context is the staged directory (no test paths, the staged bytes of ``Recipe.text``,
+    not a fresh read), and the staging is gone when the build ends."""
+    recipe_path = recipe(tmp_path)
+    (recipe_path.parent / "tests").mkdir()
+    (recipe_path.parent / "tests" / "test_x.py").write_text("def test_x(): ...\n", encoding="utf-8")
+    (recipe_path.parent / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
+    (recipe_path).write_text("FROM stale:latest\n", encoding="utf-8")  # the disk moved on
+    fake = FakeDocker()
+    seen: dict[str, object] = {}
+
+    def spy(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        if argv[1:2] == ["build"]:  # the inspect call that follows names no context
+            staged = Path(argv[-1])
+            seen["listing"] = sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*"))
+            seen["dockerfile"] = Path(argv[argv.index("--file") + 1]).read_text(encoding="utf-8")
+            seen["cwd"] = str(Path.cwd())
+        return fake(argv, env, timeout)
+
+    built = build_recipe(a_recipe(recipe_path, RECIPE_TEXT), TAG, process=spy)
+
+    assert built == DIGEST
+    argv = fake.calls[0].argv
+    context = Path(argv[-1])
+    assert argv == (
+        "docker",
+        "build",
+        "--file",
+        str(context / "a.Dockerfile"),
+        "--tag",
+        TAG,
+        str(context),
+    ), argv
+    assert context != recipe_path.parent and str(context) != seen["cwd"]
+    assert seen["listing"] == ["a.Dockerfile", "requirements.txt"], seen["listing"]
+    assert seen["dockerfile"] == RECIPE_TEXT
+    assert not context.exists()
+
+
+def test_the_staged_context_is_gone_after_a_failed_build_too(tmp_path: Path) -> None:
+    recipe_path = recipe(tmp_path)
+    (recipe_path.parent / "tests").mkdir()
+    (recipe_path.parent / "tests" / "test_x.py").write_text("def test_x(): ...\n", encoding="utf-8")
+    fake = FakeDocker(build_results=[(1, "the build died", "")])
+    staged: list[Path] = []
+
+    def spy(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        staged.append(Path(argv[-1]))
+        return fake(argv, env, timeout)
+
+    error = raised(
+        lambda: build_recipe(a_recipe(recipe_path, RECIPE_TEXT), TAG, process=spy),
+        RunnerInstallError,
+    )
+
+    assert "the build died" in str(error)
+    assert not staged[0].exists()

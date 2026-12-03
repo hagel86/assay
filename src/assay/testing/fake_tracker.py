@@ -1,9 +1,10 @@
 """An in-memory :class:`~assay.trackers.base.IssueTracker` for tests of code that links
 and resolves tickets.
 
-The fake is seeded through its builder and records every call in its public ``asked``
-and ``resolved`` logs. Nothing touches a network; a ticket that was not seeded does not
-resolve, the way a pull-request object in the issue endpoint's answer does not.
+The fake is seeded through its builder and records every call in its public ``asked``,
+``resolved`` and ``probes`` logs. Nothing touches a network; a ticket that was not
+seeded does not resolve, the way a pull-request object in the issue endpoint's answer
+does not.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ class FakeTracker:
         tickets: Mapping[str, Ticket] | None = None,
         comments: Mapping[str, Sequence[TicketComment]] | None = None,
         errors: Mapping[int, BaseException] | None = None,
+        probe_error: BaseException | None = None,
         link_sources: Sequence[str] = ("regex",),
     ) -> None:
         self._keys = {number: tuple(keys) for number, keys in (keys_by_number or {}).items()}
@@ -35,9 +37,17 @@ class FakeTracker:
         self._tickets = dict(tickets or {})
         self._comments = {key: tuple(list) for key, list in (comments or {}).items()}
         self._errors = dict(errors or {})
+        self._probe_error = probe_error
         self.link_sources = tuple(link_sources)
         self.asked: list[int] = []
         self.resolved: list[int] = []
+        self.probes: int = 0
+
+    def probe(self) -> None:
+        """The seeded probe error, raised on every probe; a good probe only counts."""
+        self.probes += 1
+        if self._probe_error is not None:
+            raise self._probe_error
 
     def link_keys(self, candidate: Candidate) -> tuple[str, ...]:
         """The seeded keys of the candidate's pull; the seeded ambiguous pulls raise."""

@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
-from assay.collect.environment import Recipe, linted_dockerfile
+from assay.collect.environment import DockerfileFinding, Recipe, build_recipe, linted_dockerfile
 from assay.collect.gate import require_linker
 from assay.collect.journal import (
     JournalError,
@@ -41,7 +41,7 @@ from assay.config.errors import ConfigError
 from assay.config.loader import config_hash, effective_source_config
 from assay.config.schema import CollectorConfig, SourceConfig
 from assay.config.secrets import resolve_secret, source_references
-from assay.docker import _pinned, build_image
+from assay.docker import _pinned
 from assay.git import GitError
 from assay.sources.base import SourceProvider
 from assay.trackers.base import IssueTracker
@@ -337,6 +337,7 @@ def _prepare(
         digest = _pinned_digest(source)
     else:
         recipe = linted_dockerfile(source, config_dir=config_dir)
+        _warn(source, recipe.warnings)
     return _Prepared(
         source=source,
         provider=provider,
@@ -346,6 +347,19 @@ def _prepare(
         clone_credential_env=token_name,
         secret_values=secret_values,
     )
+
+
+def _warn(source: SourceConfig, warnings: Sequence[DockerfileFinding]) -> None:
+    """Print the recipe's advisory findings to stderr: a network fetch in the build is
+    a warning the run proceeds past, never a refusal — and it is exactly when a build is
+    about to happen that the warning says something."""
+    where = f"sources.{source.id}.environment.dockerfile"
+    for warning in warnings:
+        print(
+            f"assay: source {source.id}: warning: {where}:{warning.line}:"
+            f" {warning.rule}: {warning.message}",
+            file=sys.stderr,
+        )
 
 
 def _host_token(source: SourceConfig, env: Mapping[str, str]) -> tuple[str | None, str | None]:
@@ -454,9 +468,8 @@ def _run_sources(
             recipe = entry.recipe
             assert recipe is not None  # a source without an image carries its recipe
             try:  # a build failure is that source's error: the tail, and nothing secret
-                digest = build_image(
-                    recipe.path,
-                    recipe.path.parent,
+                digest = build_recipe(
+                    recipe,
                     f"assay-{entry.source.id}",
                     process=registry.build_process(),
                     secrets=entry.secret_values,

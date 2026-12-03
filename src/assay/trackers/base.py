@@ -81,13 +81,24 @@ class Resolved:
 class IssueTracker(Protocol):
     """What a tracker serves: the link step for the gate, the resolution for the record.
 
+    ``probe`` is the one repo read a run opens with, before its first candidate links.
     ``link_keys`` is pure and never touches the host — the metadata gate asks it before
     any diff is fetched. ``resolve`` fetches the ticket and its comments and may raise
-    the transport errors; only a pull-request object in the issue endpoint's answer
-    comes back as ``None``.
+    the transport errors; only a pull-request object in the issue endpoint's answer —
+    or, past a good probe, a 404 — comes back as ``None``.
     """
 
     name: ClassVar[str]
+
+    def probe(self) -> None:
+        """The one repo/project probe a run makes, before its first candidate links.
+
+        A read on the tracker's own repo endpoint — for GitHub, ``GET /repos/{owner}/
+        {repo}`` on the tracker's api root, with the tracker's credential. A read the
+        host refuses — a bad credential (401), a forbidden one (403), a repo that is
+        gone (404) — raises: the source aborts with nothing written, the way a refused
+        ticket read does, before any candidate is linked."""
+        ...
 
     def link_keys(self, candidate: Candidate) -> tuple[str, ...]:
         """The ticket keys the candidate links to, best first; no network.
@@ -100,9 +111,10 @@ class IssueTracker(Protocol):
         """The linked ticket with its hints, or ``None`` when no ticket resolves.
 
         ``None`` covers a link that resolved to a pull request object rather than an
-        issue. A read the host refuses — a bad credential (401), a forbidden one (403),
-        a ticket that is gone (404) — raises: the source aborts with nothing written,
-        the way a transient failure does, instead of deciding the pull."""
+        issue, and — the repo probe having vouched for the repo — a ticket that is gone
+        (404). A read the host refuses otherwise — a bad credential (401), a forbidden
+        one (403) — raises: the source aborts with nothing written, the way a transient
+        failure does, instead of deciding the pull."""
         ...
 
 

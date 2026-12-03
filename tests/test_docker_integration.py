@@ -13,7 +13,9 @@ which is what Assay pins anyway.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import shutil
 import subprocess
 from datetime import timedelta
@@ -21,10 +23,12 @@ from pathlib import Path
 
 import pytest
 
+from assay.collect.environment import Recipe, build_recipe, lint_dockerfile
 from assay.docker import DockerTestRunner, resolve_image_digest
 
 IMAGE_TAG = "python:3.11-slim"
 TIMEOUT = timedelta(minutes=5)
+BASE_IMAGE_ENV = "ASSAY_TEST_BASE_IMAGE"  # e.g. busybox@sha256:<64 hex digits>; needs a shell
 
 
 def docker_ready() -> bool:
@@ -61,3 +65,41 @@ def test_a_pinned_python_image_runs_a_command_and_the_recorded_digest_matches_th
     code, log = DockerTestRunner().run(reference, tmp_path, ["python", "-c", "print(1)"], TIMEOUT)
     assert code == 0, log
     assert "1" in log
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not docker_ready(), reason="docker is not available")
+@pytest.mark.skipif(
+    os.environ.get(BASE_IMAGE_ENV) is None,
+    reason=f"{BASE_IMAGE_ENV} (a digest-pinned image with a shell) is not set",
+)
+def test_a_staged_context_builds_an_image_that_holds_no_test_file(tmp_path: Path) -> None:
+    """The build context a run hands docker is the staged copy: a top-level ``tests`` and
+    a nested ``pkg/tests`` are gone, every other file is kept. The recipe lists the
+    context from inside the build into ``/seen.txt``; the built image must hold no test
+    file."""
+    root = tmp_path / "env"
+    root.mkdir()
+    (root / "tests").mkdir()
+    (root / "tests" / "test_x.py").write_text("def test_x(): ...\n", encoding="utf-8")
+    (root / "pkg" / "tests").mkdir(parents=True)
+    (root / "pkg" / "tests" / "test_y.py").write_text("def test_y(): ...\n", encoding="utf-8")
+    (root / "keep.txt").write_text("kept\n", encoding="utf-8")
+    text = (
+        f"FROM {os.environ[BASE_IMAGE_ENV]}\n"
+        "COPY . .\n"
+        "RUN --mount=type=bind,source=.,target=/ctx ls -R /ctx > /seen.txt\n"
+    )
+    assert [f.rule for f in lint_dockerfile(text) if f.severity != "warning"] == [], text
+    recipe = Recipe(
+        path=root / "env.Dockerfile",
+        content_ref="sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        text=text,
+    )
+
+    digest = build_recipe(recipe, "assay-staged-context")
+
+    code, log = DockerTestRunner().run(digest, tmp_path, ["cat", "/seen.txt"], TIMEOUT)
+    assert code == 0, log
+    assert "keep.txt" in log
+    assert "test_x" not in log and "test_y" not in log, log

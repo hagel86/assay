@@ -16,7 +16,7 @@ from urllib.parse import quote, urlsplit
 from assay.sources.github import ACCEPT, _json, _need, _stamp, api_root
 from assay.trackers.base import Candidate, Resolved, Ticket, TicketComment
 from assay.trackers.linking import hints_before, link, link_keys
-from assay.transport.http import HttpClient
+from assay.transport.http import HttpClient, HttpStatusError
 
 
 class GitHubIssues:
@@ -46,6 +46,13 @@ class GitHubIssues:
     def _root(self) -> str:
         return api_root(self._host, self._api_base)
 
+    def probe(self) -> None:
+        """The tracker repo probe: one ``GET /repos/{repo}`` on the tracker's own api
+        root, with the tracker's credential. A repo that is gone, forbidden or
+        unauthorized raises the transport's own error — the source aborts before any
+        candidate is linked."""
+        self._client.request("GET", f"{self._root()}/repos/{self._repo}", headers=ACCEPT)
+
     def link_keys(self, candidate: Candidate) -> tuple[str, ...]:
         return link_keys(
             candidate, project_keys=self._project_keys, link_patterns=self._link_patterns
@@ -56,10 +63,11 @@ class GitHubIssues:
         first commit as hints.
 
         A pull that links no key never reaches the host. An issue endpoint that answers
-        with a pull request object is *no ticket* — ``None``, not an error. A read the
-        host refuses — a bad credential (401), a forbidden one (403), a ticket that is
-        gone (404) — is the transport's own error, carrying no token: the source aborts
-        with nothing written instead of deciding the pull."""
+        with a pull request object is *no ticket* — ``None``, not an error — and so is
+        a 404, a ticket gone: the run's repo probe has already vouched for the repo,
+        so a deleted ticket skips instead of stalling the source. A read the host
+        refuses — a bad credential (401), a forbidden one (403) — is the transport's
+        own error, carrying no token: the source aborts with nothing written."""
         found = link(candidate, project_keys=self._project_keys, link_patterns=self._link_patterns)
         if not found.keys:
             return None
@@ -81,11 +89,18 @@ class GitHubIssues:
         )
 
     def _issue(self, key: str) -> dict[str, Any] | None:
-        """The issue that key names, or None when the endpoint answers with a pull
-        request object; a read the host refuses raises the transport error."""
+        """The issue that key names, or None when there is no issue to read: the
+        endpoint answers a pull request object for a pull, and 404 — a ticket gone,
+        seen only past the repo probe — for a deleted one. Every other refusal raises
+        the transport error."""
         url = f"{self._root()}/repos/{self._repo}/issues/{quote(key, safe='')}"
         path = urlsplit(url).path
-        response = self._client.request("GET", url, headers=ACCEPT)
+        try:
+            response = self._client.request("GET", url, headers=ACCEPT)
+        except HttpStatusError as error:
+            if error.status == 404:  # a ticket gone is no ticket: the pull skips
+                return None
+            raise
         obj = _json(response, path, dict)
         if "pull_request" in obj:  # the issues endpoint also answers for pulls: not a ticket
             return None
