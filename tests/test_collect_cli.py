@@ -1516,6 +1516,33 @@ def test_a_refused_tracker_read_aborts_the_source_with_no_decision(
         assert catalog.get_watermark("a") is None  # retried next run
 
 
+def test_an_issue_refusal_after_a_good_probe_aborts_the_source_with_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """The parametrized refusal above is consumed by the repo probe, so the issue-level
+    refusal needs its own case: past a good probe, the issue read answering 401 is
+    still the source's error — nothing at all is written for the pull, and the run
+    exits 2 like any refused tracker read."""
+    backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
+        Response(401, {}, b'{"message": "refused"}'),  # the issue read
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 2
+    assert backend.calls[0][1] == REPO_URL  # the probe was good; the refusal hit the issue
+    assert backend.calls[1][1] == ISSUE_URL
+    assert "source a" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_decision("github:acme/payments-core:1") is None
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is None  # retried next run
+
+
 def test_a_refused_tracker_probe_aborts_the_source_with_no_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
 ) -> None:
