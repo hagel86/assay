@@ -450,6 +450,22 @@ def test_no_key_at_all_never_reaches_the_host() -> None:
     assert backend.calls == []
 
 
+def test_a_comment_whose_user_is_null_reads_as_the_ghost() -> None:
+    # The host answers `user: null` for a comment whose author has since been deleted:
+    # the comment itself is real, so it reads with the host's ghost author instead of
+    # aborting the whole source's read.
+    gone = comment_payload(1, "2026-11-02T09:00:00Z") | {"user": None}
+    backend = ScriptedBackend(page(issue_payload()), page([gone]))
+
+    try:
+        resolved = tracker(backend).resolve(candidate())
+    except Exception as error:  # noqa: BLE001 - any abort here is the bug, not the assertion
+        pytest.fail(f"a null comment user must not abort the ticket read: {error!r}")
+
+    assert resolved is not None
+    assert [comment.author for comment in resolved.hints] == ["ghost"]
+
+
 def test_the_registrator_reads_patterns_from_the_tracker_configuration() -> None:
     body_tracker = tracker(ScriptedBackend(), link_patterns=(r"\b(PAY-\d+)\b",))
 
