@@ -107,7 +107,11 @@ class GitHubIssues:
         return obj
 
     def _comments(self, key: str) -> list[TicketComment]:
-        """Every comment on the issue, in host order, page by page."""
+        """Every comment on the issue, in host order, page by page.
+
+        A comment whose ``user`` is ``null`` — the host's shape for an author that has
+        since been deleted — reads with the ghost author: the comment itself is real,
+        and one deleted author must not abort the source's read."""
         url = (
             f"{self._root()}/repos/{self._repo}/issues/{quote(key, safe='')}"
             f"/comments?per_page={self._page_size}"
@@ -116,11 +120,11 @@ class GitHubIssues:
         comments: list[TicketComment] = []
         for response in self._client.paginate(url, headers=ACCEPT):
             for entry in _json(response, path, list):
-                author = _need(entry, "user", path)
+                user = _need(entry, "user", path)
                 comments.append(
                     TicketComment(
                         id=str(_need(entry, "id", path)),
-                        author=_need(author, "login", path),
+                        author="ghost" if user is None else _need(user, "login", path),
                         created_at=_stamp(_need(entry, "created_at", path), path, "created_at"),
                         updated_at=_stamp(_need(entry, "updated_at", path), path, "updated_at"),
                         body="" if entry.get("body") is None else _need(entry, "body", path),

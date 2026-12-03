@@ -458,7 +458,9 @@ def test_a_comment_whose_user_is_null_reads_as_the_ghost() -> None:
     backend = ScriptedBackend(page(issue_payload()), page([gone]))
 
     try:
-        resolved = tracker(backend).resolve(candidate())
+        resolved = tracker(backend).resolve(
+            candidate(first_commit_at=datetime(2026, 11, 2, 12, 0, tzinfo=UTC))
+        )
     except Exception as error:  # noqa: BLE001 - any abort here is the bug, not the assertion
         pytest.fail(f"a null comment user must not abort the ticket read: {error!r}")
 
