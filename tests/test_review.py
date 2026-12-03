@@ -978,8 +978,15 @@ def _exit_code(args: list[str]) -> int:
 @pytest.mark.parametrize(
     ("verb", "task_id", "extra"),
     [
-        pytest.param("reject", pending_id(1), ["--reason", ""], id="empty-reason"),
-        pytest.param("request-changes", pending_id(1), ["--note", ""], id="empty-note"),
+        pytest.param(
+            "reject", pending_id(1), ["--reviewer", REVIEWER, "--reason", ""], id="empty-reason"
+        ),
+        pytest.param(
+            "request-changes",
+            pending_id(1),
+            ["--reviewer", REVIEWER, "--note", ""],
+            id="empty-note",
+        ),
         pytest.param("approve", pending_id(1), ["--reviewer", ""], id="empty-reviewer"),
         pytest.param(
             "reject", pending_id(1), ["--reviewer", "   ", "--reason", REASON], id="blank-reviewer"
