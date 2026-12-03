@@ -65,6 +65,7 @@ import signal
 import subprocess
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar, Protocol
@@ -73,9 +74,12 @@ from assay.collect.validation import RunnerInstallError, RunnerTimeout
 from assay.config.redact import scrub
 
 __all__ = [
+    "DockerLimits",
     "DockerTestRunner",
     "ProcessRunner",
     "build_image",
+    "docker_child_env",
+    "pinned_ref",
     "resolve_image_digest",
     "subprocess_runner",
 ]
@@ -91,11 +95,14 @@ _LOG_TAIL_LINES = 40  # how much of a failed build's log the error carries
 _LOG_TAIL_CHARACTERS = 4096
 
 
-def _child_env() -> dict[str, str]:
+def docker_child_env() -> dict[str, str]:
     """The environment for a docker CLI call: ``PATH``, ``HOME``, ``DOCKER_HOST`` and
     ``DOCKER_CONFIG`` of the caller's environment, when set, and nothing else — no
     ``ASSAY_*`` variable, no token, no secret reaches the docker CLI."""
     return {name: value for name in _CHILD_ENV_KEYS if (value := os.environ.get(name)) is not None}
+
+
+_child_env = docker_child_env
 
 
 def subprocess_runner(
@@ -140,7 +147,7 @@ class ProcessRunner(Protocol):
     ) -> tuple[int, str, str]: ...
 
 
-def _pinned(image: str) -> tuple[str, str]:
+def pinned_ref(image: str) -> tuple[str, str]:
     """The digest-pinned reference ``image`` and its ``sha256:`` digest.
 
     ``name@sha256:<64 hex digits>`` and the bare ``sha256:<64 hex digits>`` are pinned;
@@ -157,6 +164,18 @@ def _pinned(image: str) -> tuple[str, str]:
             f" 'sha256:<64 hex digits>' — got {image!r}"
         )
     return image, match.group(1)
+
+
+_pinned = pinned_ref
+
+
+@dataclass(frozen=True)
+class DockerLimits:
+    """Optional container resource limits for DockerTestRunner (EV6b)."""
+
+    cpus: float | None = None
+    memory_mb: int | None = None
+    pids: int | None = None
 
 
 def _report_lines(log: str) -> str:
@@ -204,8 +223,18 @@ class DockerTestRunner:
 
     __test__: ClassVar[bool] = False  # the protocol's marker: never a pytest collection target
 
-    def __init__(self, *, process: ProcessRunner = subprocess_runner) -> None:
+    def __init__(
+        self,
+        *,
+        process: ProcessRunner = subprocess_runner,
+        harden: bool = False,
+        limits: DockerLimits | None = None,
+        user: str = "host",
+    ) -> None:
         self._process = process
+        self._harden = harden
+        self._limits = limits
+        self._user = user
 
     def run(
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
