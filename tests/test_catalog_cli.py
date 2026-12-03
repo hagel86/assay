@@ -668,6 +668,38 @@ def test_retire_defaults_to_the_account_running_the_command(
         assert catalog.retirements(record.task_id)[0].retired_by == "ops-oncall"
 
 
+@pytest.mark.parametrize("broken", ["keyerror", "oserror", "blank"])
+def test_retire_falls_back_to_unknown_when_the_account_is_unavailable(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    broken: str,
+) -> None:
+    """`getpass.getuser` raises KeyError for a uid with no passwd entry on Python
+    3.11/3.12 (OSError from 3.13) and can come back empty: the audit row then names
+    "unknown" instead of the retire crashing or storing a blank."""
+    config = write_config(tmp_path)
+
+    def broken_getuser() -> str:
+        if broken == "keyerror":
+            raise KeyError("getpwuid(): uid not found: 1000")
+        if broken == "oserror":
+            raise OSError("no passwd entry for this uid")
+        return ""
+
+    monkeypatch.setattr(getpass, "getuser", broken_getuser)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    assert (
+        main(["catalog", "retire", record.task_id, "--config", str(config), "--reason", "stale"])
+        == 0
+    )
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.retirements(record.task_id)[0].retired_by == "unknown"
+
+
 def test_retire_refuses_a_record_that_is_not_admitted(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
