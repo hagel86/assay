@@ -582,16 +582,29 @@ def test_a_shallow_snapshot_holds_a_git_repository_whose_history_ends_at_the_bas
 
 
 def scratches_of(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record every scratch directory the run makes, the pipeline's and git's alike."""
+    """Record every scratch directory the run makes, the pipeline's and git's alike.
+
+    What is recorded is kept alive for the length of the test, so nothing the run
+    created is ever cleaned by garbage collection: only the run's own cleanup can
+    remove a recorded directory.
+    """
     scratches: list[str] = []
+    held: list[object] = []
     make_scratch: Callable[..., tempfile.TemporaryDirectory[str]] = tempfile.TemporaryDirectory
+    make_dir: Callable[..., str] = tempfile.mkdtemp
 
     def recording(*args: object, **kwargs: object) -> tempfile.TemporaryDirectory[str]:
         scratch = make_scratch(*args, **kwargs)
         scratches.append(scratch.name)
+        held.append(scratch)
         return scratch
 
+    def recording_dir(*args: object, **kwargs: object) -> str:
+        scratches.append(make_dir(*args, **kwargs))
+        return scratches[-1]
+
     monkeypatch.setattr("tempfile.TemporaryDirectory", recording)
+    monkeypatch.setattr("tempfile.mkdtemp", recording_dir)
     return scratches
 
 
@@ -1751,6 +1764,100 @@ def test_a_shallow_export_timeout_aborts_the_run_and_the_pull_is_retried(
             effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
         )
 
+    assert catalog.get_record("github:acme/payments-core:1") is None
+    assert catalog.get_decision("github:acme/payments-core:1") is None
+    assert catalog.get_watermark(SOURCE_ID) is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.records == ("github:acme/payments-core:1",)
+
+
+def refuse_the_smoke_export(monkeypatch: pytest.MonkeyPatch, error: GitError) -> list[Path]:
+    """Refuse only the smoke trees' export — the base snapshot's still happens, so the
+    second ``export_history`` call is the one the refusal lands on."""
+    calls: list[Path] = []
+    real_export: Callable[..., None] = git.export_history
+
+    def refuses(*args: object, **kwargs: object) -> None:
+        calls.append(cast("Path", args[1]))
+        if len(calls) > 1:
+            raise error
+        real_export(*args, **kwargs)
+
+    monkeypatch.setattr("assay.git.export_history", refuses)
+    return calls
+
+
+def test_a_smoke_export_git_cannot_do_rejects_the_pull_as_git_error(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The smoke trees' export can fail on the pull too, after the base snapshot's has
+    # succeeded: decided like that export's failure beside it, never crashing the run.
+    history.land(1)
+    calls = refuse_the_smoke_export(
+        monkeypatch, GitError("git fetch failed", 128, "fatal: bad object")
+    )
+    runner = FakeTestRunner([])
+
+    try:
+        result = run_once(
+            history,
+            catalog,
+            runner,
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+    except GitError:
+        raise AssertionError(
+            "a smoke export_history GitError aborted the run instead of deciding the pull"
+        ) from None
+
+    assert len(calls) == 2  # the base snapshot's export and the smoke trees'
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "rejected",
+        "git_error",
+        "split",
+    )
+    assert result.decisions == (("github:acme/payments-core:1", "git_error"),)
+    assert runner.calls == []
+    assert catalog.get_record("github:acme/payments-core:1") is None
+
+    monkeypatch.undo()
+    again = run_once(history, catalog, FakeTestRunner(good(1)), tmp_path, holder="run-2")
+
+    assert again.known == (1,)  # the decision stands; the pull is not decided twice
+    assert again.decisions == ()
+
+
+def test_a_smoke_export_timeout_aborts_the_run_and_the_pull_is_retried(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A smoke export timeout is git's transient failure (returncode 124), not the
+    # pull's: the run aborts like the base export's, nothing written, retried next run.
+    history.land(1)
+    calls = refuse_the_smoke_export(
+        monkeypatch, GitError("git fetch timed out after 600s", 124, "")
+    )
+
+    with pytest.raises(GitError):
+        run_once(
+            history,
+            catalog,
+            FakeTestRunner([]),
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+
+    assert len(calls) == 2  # the base snapshot's export and the smoke trees'
     assert catalog.get_record("github:acme/payments-core:1") is None
     assert catalog.get_decision("github:acme/payments-core:1") is None
     assert catalog.get_watermark(SOURCE_ID) is None
