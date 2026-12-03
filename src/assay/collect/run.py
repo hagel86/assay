@@ -92,7 +92,7 @@ def run_collect(
         selected_ids = list(pages)
     selected = _selected(config, selected_ids)
     if dry_run:
-        _dry_run(selected, environment)
+        _dry_run(selected, environment, config=config, no_wait=no_wait, config_dir=config_dir)
         return 0
     prepared = [
         _prepare(config, source, environment, no_wait=no_wait, config_dir=config_dir)
@@ -306,10 +306,24 @@ def _selected(config: CollectorConfig, source_ids: Sequence[str]) -> tuple[Sourc
     return tuple(chosen)
 
 
-def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
+def _dry_run(
+    selected: Sequence[SourceConfig],
+    env: Mapping[str, str],
+    *,
+    config: CollectorConfig,
+    no_wait: bool,
+    config_dir: Path | None,
+) -> None:
     """Print what a run would process and whether each source's credentials resolve: yes
     for a reference that resolves, no for one that does not, none needed for a source
-    that names no credential reference at all — an answer, not a verified credential."""
+    that names no credential reference at all — an answer, not a verified credential.
+
+    Every source whose credentials resolve is also prepared exactly as the real run
+    prepares it, so a source the real run refuses — an unpinned image, an unknown
+    provider, a recipe the linter refuses — fails the dry run the same way, with the
+    same error and exit code: a dry run's blessing is one a real run cannot
+    contradict. A source whose credentials do not resolve only gets its answer. No
+    catalog, no journal, no network call, nothing is built or run."""
     print(f"would process {len(selected)} source(s)")
     for source in selected:
         refs = list(source_references(source, f"sources.{source.id}"))
@@ -322,6 +336,8 @@ def _dry_run(selected: Sequence[SourceConfig], env: Mapping[str, str]) -> None:
             except ConfigError:
                 answer = "no"
         print(f"{source.id}: credentials: {answer}")
+        if answer != "no":
+            _prepare(config, source, env, no_wait=no_wait, config_dir=config_dir)
 
 
 def _prepare(
