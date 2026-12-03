@@ -369,6 +369,7 @@ def test_the_probe_reads_the_tracker_repo_endpoint_once() -> None:
 
     assert [(method, url) for method, url, _ in backend.calls] == [("GET", REPO_URL)]
     headers = backend.calls[0][2]
+    assert headers["Accept"] == "application/vnd.github+json"
     assert headers["Authorization"] == f"Bearer {TOKEN}"
     assert TOKEN not in backend.calls[0][1]
 
