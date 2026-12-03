@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO
 
-from assay.config.redact import scrub
+from assay.config.redact import scrub, shown
 
 STATE_DIR = "state"  # the catalog's run-state directory, beside catalog.sqlite and blobs/
 JOURNAL_SUFFIX = ".jsonl"
@@ -216,10 +216,13 @@ def read_events(path: Path) -> list[dict[str, object]]:
 
 
 def check_run_id(run_id: str) -> str:
-    """A plain run id, fit to name one journal file and nothing more (stub): the
-    refused shapes make the tests' failures assertive until the rule's message lands."""
+    """A plain run id: one token naming a journal file, never a path. Anything a
+    filesystem could read out of the state directory — either separator, ``..``, an
+    empty string, a NUL — is refused before any path is built from it."""
     if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id or "\0" in run_id:
-        raise JournalError("run id validation is not implemented")
+        raise JournalError(
+            f"run {shown(run_id)} is not a plain run id: no '/', '\\', '..' or empty"
+        )
     return run_id
 
 
