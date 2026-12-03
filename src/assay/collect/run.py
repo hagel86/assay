@@ -110,13 +110,18 @@ def run_collect(
                 ),
             )
         else:
-            # A crash left the lease row ours until its TTL runs out: the same holder
-            # re-takes it. A live lease under another holder is refused, not waited out.
+            # A live lease means the interrupted run is not dead: another holder's, or
+            # the run's own id, kept alive by the process that is still working it.
+            # Both refuse — two writers must never share one run. A lease a killed run
+            # left behind is dead once its TTL runs out; only then does resume proceed.
             live = catalog.lease_holder()
-            if live is not None and live != holder:
-                raise JournalError(
-                    f"run {holder}'s lease is held by another run ({live}); resume refuses it"
+            if live is not None:
+                held_by = (
+                    "the run's own id (the run is still running)"
+                    if live == holder
+                    else f"another run ({live})"
                 )
+                raise JournalError(f"run {holder}'s lease is held by {held_by}; resume refuses it")
             journal.resumed(
                 config_hash=config_hash(config), sources=[entry.source.id for entry in prepared]
             )
@@ -192,9 +197,10 @@ def run_resume(
     """Re-enter an interrupted run from its journal (COLLECTOR 10, E4).
 
     The named run, or the latest one. The resumed run keeps the interrupted run's id —
-    the same journal is appended to, and a lease row the crash left behind is re-taken
-    by the same holder. Its sources list from the journal's last finished page cursor
-    and leave the decided pulls to the catalog's skip set.
+    the same journal is appended to, and the lease is taken under that id once it is
+    free: a lease still live, under another holder or the run's own id, refuses the
+    resume, since the interrupted run is not dead. Its sources list from the journal's
+    last finished page cursor and leave the decided pulls to the catalog's skip set.
     """
     target = run_id if run_id is not None else find_journal(_catalog_root(config), None).stem
     return run_collect(
