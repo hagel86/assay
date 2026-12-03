@@ -8,6 +8,7 @@ from typing import NoReturn
 
 from assay import __version__
 from assay.catalog import cli as catalog_cli
+from assay.catalog import source_cli
 from assay.catalog.errors import CatalogError, RetireRefused, UnknownTask
 from assay.collect.journal import JournalError
 from assay.collect.run import run_collect, run_resume, run_status
@@ -234,6 +235,59 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         metavar="ID",
         help="who retires it (default: the account running the command)",
     )
+    source = commands.add_parser(
+        "source",
+        help="add and remove sources (E10)",
+    )
+    source_commands = source.add_subparsers(
+        dest="source_command", metavar="<command>", required=True
+    )
+    source_add = source_commands.add_parser(
+        "add",
+        help="validate one source entry and append it to the config",
+    )
+    source_add.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    source_add.add_argument(
+        "--entry-file",
+        dest="entry_file",
+        metavar="F",
+        help="read the entry from F (YAML or JSON; default: stdin)",
+    )
+    for name, metavar, help_text in (
+        ("id", "ID", "the source's id"),
+        ("provider", "NAME", "the provider (github, gitlab, ...)"),
+        ("repo", "REPO", "the repository (owner/repo)"),
+        ("host", "HOST", "the host (default: the provider's own)"),
+        ("visibility", "V", "private, public or held_out"),
+        ("tenant", "T", "the tenant the records belong to"),
+        ("default_branch", "BRANCH", "the branch pulls merge to"),
+    ):
+        source_add.add_argument(
+            f"--{name}",
+            metavar=metavar,
+            help=f"{help_text} (overrides the entry)",
+        )
+    source_remove = source_commands.add_parser(
+        "remove",
+        help="remove a source and record the removal policy in the catalog",
+    )
+    source_remove.add_argument("source_id", metavar="ID")
+    source_remove.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    source_remove.add_argument(
+        "--policy",
+        type=source_cli._policy_value,
+        metavar="NAME",
+        help=(
+            "keep, retire or purge (default: the entry's retention.on_remove, else keep;"
+            " purge is refused)"
+        ),
+    )
+    source_remove.add_argument(
+        "--removed-by",
+        dest="removed_by",
+        metavar="ID",
+        help="who removes it (default: the account running the command)",
+    )
     return parser, collect
 
 
@@ -315,6 +369,44 @@ def main(argv: list[str] | None = None) -> int:
         except RetireRefused as error:
             print(f"assay: {error}", file=sys.stderr)
             return 2
+        except OSError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 1
+        except CatalogError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 4
+
+    if args.command == "source":
+        try:
+            config = load_config(args.config)
+            path = Path(args.config)
+            if args.source_command == "add":
+                names = (
+                    "id",
+                    "provider",
+                    "repo",
+                    "host",
+                    "visibility",
+                    "tenant",
+                    "default_branch",
+                )
+                return source_cli.run_add(
+                    config,
+                    path,
+                    entry_file=args.entry_file,
+                    overrides={name: getattr(args, name) for name in names if getattr(args, name)},
+                )
+            return source_cli.run_remove(
+                config,
+                args.source_id,
+                path=path,
+                policy=args.policy,
+                removed_by=args.removed_by,
+            )
+        except ConfigError as error:
+            for problem in error.problems:
+                print(f"assay: {problem}", file=sys.stderr)
+            return 1
         except OSError as error:
             print(f"assay: {error}", file=sys.stderr)
             return 1

@@ -41,9 +41,11 @@ from assay.catalog.records import (
     RecordFilter,
     Retirement,
     ReviewVerdict,
+    SourceRemoval,
     TaskRecord,
     Watermark,
 )
+from assay.config.schema import RemovePolicy
 from assay.review.errors import NotPendingReview, ReviewError
 from assay.serde import from_json_dict, to_json_dict
 
@@ -511,6 +513,22 @@ class FileCatalog:
         return tuple(
             Retirement(task_id, row[0], row[1], datetime.fromisoformat(row[2])) for row in rows
         )
+
+    def remove_source(
+        self, source_id: str, *, policy: RemovePolicy, removed_by: str, removed_at: datetime
+    ) -> SourceRemoval:
+        """Apply a source's removal policy to the catalog in one transaction (E10).
+
+        Stub: answers an empty removal and writes nothing yet.
+        """
+        require_str(removed_by, "removed_by")
+        require_aware(removed_at, "removed_at")
+        _ = source_id, policy
+        return SourceRemoval(source_id, policy, removed_by, removed_at, (), (), 0)
+
+    def source_removals(self) -> tuple[SourceRemoval, ...]:
+        """Every recorded source removal, oldest first (E10). Stub: none yet."""
+        return ()
 
     def get_watermark(self, source_id: str) -> Watermark | None:
         with self._translated():

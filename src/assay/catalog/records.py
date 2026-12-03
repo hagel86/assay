@@ -25,6 +25,7 @@ from assay._validation import (
     require_task_id,
     require_test_lists,
 )
+from assay.config.schema import RemovePolicy
 
 
 class AdmissionStatus(StrEnum):
@@ -55,6 +56,10 @@ class VerificationTier(StrEnum):
 # The verdicts of the sign-off queue (COLLECTOR section 12). ``request_changes`` is the
 # CLI's ``request-changes``; it records a note and keeps the item pending.
 REVIEW_VERDICTS = ("approve", "reject", "request_changes")
+
+# The reason a source's removal writes into the retirement rows and the cancelled review
+# verdicts of that source's records (COLLECTOR section 11, E10).
+SOURCE_REMOVED = "source_removed"
 
 
 @dataclass(frozen=True)
@@ -337,6 +342,7 @@ __all__ = [
     "AdmissionStatus",
     "DECISION_STAGES",
     "REVIEW_VERDICTS",
+    "SOURCE_REMOVED",
     "Decision",
     "Difficulty",
     "EnvironmentRef",
@@ -346,6 +352,7 @@ __all__ = [
     "ReviewVerdict",
     "Retirement",
     "SourceInfo",
+    "SourceRemoval",
     "TaskRecord",
     "TrackerInfo",
     "VerificationTier",
@@ -476,3 +483,33 @@ class Retirement:
         require_str(self.retired_by, f"{where}.retired_by")
         require_str(self.reason, f"{where}.reason")
         require_aware(self.retired_at, f"{where}.retired_at")
+
+
+@dataclass(frozen=True)
+class SourceRemoval:
+    """What removing one source did to the catalog (COLLECTOR section 11, E10).
+
+    One row per removal, keyed by source id: the policy the operator chose (or the
+    entry's ``retention.on_remove``), who removed it, the aware instant, and what the
+    removal did — the task ids retired (``policy: retire``), the sign-off items
+    cancelled, and how many records now carry ``source_status: removed``. No task text
+    or blob content is stored here.
+    """
+
+    source_id: str
+    policy: RemovePolicy
+    removed_by: str
+    removed_at: datetime
+    retired: tuple[str, ...]
+    cancelled: tuple[str, ...]
+    marked: int
+
+    def __post_init__(self) -> None:
+        where = "SourceRemoval"
+        require_str(self.source_id, f"{where}.source_id")
+        require_one_of(self.policy.value, tuple(policy.value for policy in RemovePolicy), where)
+        require_str(self.removed_by, f"{where}.removed_by")
+        require_aware(self.removed_at, f"{where}.removed_at")
+        for task_id in (*self.retired, *self.cancelled):
+            require_task_id(task_id, f"{where}.retired")
+        require_non_negative(self.marked, f"{where}.marked")

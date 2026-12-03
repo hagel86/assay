@@ -175,6 +175,14 @@ class RunJournal:
             }
         )
 
+    def source_removed(self, source: str, policy: str) -> None:
+        """A removal the catalog records for a source this run does not process (E10).
+
+        The source is not in the config, so the run never contacts it; the event keeps
+        the removal in the run's record. The funnel counts no numbers for it.
+        """
+        self._emit("source_removed", source=source, policy=policy)
+
     def run_end(self, *, state: str) -> None:
         """The run's last line: finished (exit 0 or 2) or aborted (exit 3)."""
         self._emit("run_end", state=state)
