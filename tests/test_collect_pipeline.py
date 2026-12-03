@@ -607,8 +607,8 @@ def land_gone_files(history: History) -> None:
 def status_of(
     tree_probes: list[dict[str, subprocess.CompletedProcess[bytes]]], index: int
 ) -> set[str]:
-    lines = tree_probes[index]["status"].stdout.decode("utf-8", "replace").strip()
-    return set(lines.split("\n")) if lines else set()
+    lines = tree_probes[index]["status"].stdout.decode("utf-8", "replace").splitlines()
+    return {line for line in lines if line}
 
 
 def test_a_shallow_smoke_tree_carries_the_patch_deletions(
