@@ -242,6 +242,7 @@ GIT_PROBES: dict[str, list[str]] = {
     "inside": ["rev-parse", "--is-inside-work-tree"],
     "head": ["rev-parse", "HEAD"],
     "rev_list": ["rev-list", "--all"],
+    "objects": ["rev-list", "--all", "--objects"],
     "log_all": ["log", "--all", "--format=%H"],
     "remote": ["remote"],
     "refs": ["for-each-ref", "--format=%(objectname)"],
@@ -252,30 +253,35 @@ GIT_PROBES: dict[str, list[str]] = {
 
 
 class GitInspectRunner(FakeTestRunner):
-    """A fake runner that lists every tree it is handed and inspects the first with git.
+    """A fake runner that lists every tree it is handed and inspects each with git.
 
-    The first tree of a validation is the base, and whether it holds a git repository —
-    and what that repository's history and configuration are — is what the snapshot
-    option decides (E6). Every probe runs read-only while the tree exists; results are
-    kept for the assertions after the run has removed the candidate's directory.
+    Whether a tree holds a git repository — and what that repository's history and
+    configuration are — is what the snapshot option decides (E6), for the base and
+    for the two smoke trees alike. Every probe runs read-only while the tree exists;
+    results are kept for the assertions after the run has removed the candidate's
+    directory. ``probes`` is the first tree's probes (the base, for the tests that
+    only inspect that one); ``tree_probes`` keeps every tree's.
     """
 
     def __init__(self, script: Sequence[tuple[int, str] | Exception]) -> None:
         super().__init__(script)
         self.tree_files: list[list[str]] = []
+        self.tree_probes: list[dict[str, subprocess.CompletedProcess[bytes]]] = []
         self.probes: dict[str, subprocess.CompletedProcess[bytes]] = {}
 
     def run(
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
     ) -> tuple[int, str]:
         self.tree_files.append(sorted(str(p.relative_to(tree)) for p in tree.rglob("*")))
+        probes = {
+            name: subprocess.run(
+                ["git", "-C", str(tree), *args], check=False, capture_output=True
+            )
+            for name, args in GIT_PROBES.items()
+        }
+        self.tree_probes.append(probes)
         if not self.probes:
-            self.probes = {
-                name: subprocess.run(
-                    ["git", "-C", str(tree), *args], check=False, capture_output=True
-                )
-                for name, args in GIT_PROBES.items()
-            }
+            self.probes = probes
         return super().run(image_digest, tree, test_cmd, timeout)
 
     def out(self, name: str) -> str:
@@ -508,8 +514,24 @@ def test_a_shallow_snapshot_holds_a_git_repository_whose_history_ends_at_the_bas
     assert ".git/HEAD" in runner.tree_files[0]
     plain = {name for name in runner.tree_files[0] if not name.startswith(".git")}
     assert plain == {"README.md"}
-    for files in runner.tree_files[1:]:  # B and C stay plain trees, no .git
-        assert not any(name.startswith(".git") for name in files)
+    base_objects = set(runner.out("objects").split("\n"))
+    for files, probes, patched in (
+        (runner.tree_files[1], runner.tree_probes[1], "tests/test_n1.py"),  # B, first of three
+        (runner.tree_files[4], runner.tree_probes[4], "src/mod1.py"),  # C, first of three
+    ):
+        # B and C are snapshots too: the same shallow .git as A — history ending at
+        # the base, nothing beyond it — with the patch living on the working tree.
+        assert ".git/HEAD" in files
+        assert probes.out("head") == base
+        assert probes.out("rev_list") == base
+        assert probes.out("remote") == ""
+        assert set(probes.out("objects").split("\n")) == base_objects
+        assert probes.out("status") == f"?? {patched}"
+        assert patched in files
+        assert {name for name in files if not name.startswith(".git")} == {
+            "README.md",
+            patched,
+        }
 
 
 def test_a_run_leaves_only_its_cache_in_the_work_directory(
