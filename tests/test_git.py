@@ -1668,3 +1668,86 @@ def test_git_trace_redact_is_forced_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert env.get("GIT_TRACE_REDACT") == "1"
     assert env["GIT_CURL_VERBOSE"] == "1"
+
+
+# --- tree entries and blob bytes at a commit (E5) ------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+
+
+def binary_commit(repo: GitRepo) -> tuple[str, str]:
+    """A base commit without the binary and a later one that adds it."""
+    base = repo.commit({"src/a.py": "one\n"}, "base")
+    (repo.path / "assets/logo.png").parent.mkdir(parents=True, exist_ok=True)
+    (repo.path / "assets/logo.png").write_bytes(PNG)
+    repo.git("add", "-A")
+    repo.git("commit", "-q", "-m", "binary")
+    return base, repo.git("rev-parse", "HEAD").strip()
+
+
+def test_entry_at_reports_the_mode_kind_and_size_of_a_blob(git_repo: GitRepo) -> None:
+    _, head_sha = binary_commit(git_repo)
+
+    entry = git.entry_at(git_repo.path, head_sha, "assets/logo.png")
+
+    assert entry is not None
+    assert entry.mode == "100644"
+    assert entry.kind == "blob"
+    assert entry.size == len(PNG)
+    assert re.fullmatch(r"[0-9a-f]{40}", entry.sha)
+
+
+def test_entry_at_reports_a_symlink_by_its_mode(git_repo: GitRepo) -> None:
+    binary_commit(git_repo)
+    (git_repo.path / "assets/link.png").symlink_to("logo.png")
+    git_repo.git("add", "-A")
+    git_repo.git("commit", "-q", "-m", "link")
+
+    entry = git.entry_at(git_repo.path, head(git_repo), "assets/link.png")
+
+    assert entry is not None
+    assert (entry.mode, entry.kind, entry.size) == ("120000", "blob", None)
+
+
+def test_entry_at_reports_a_submodule_as_a_commit_entry(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    binary_commit(git_repo)
+    child = tmp_path / "child"
+    child.mkdir()
+    (child / "c.txt").write_text("c\n")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(child)], check=True)
+    subprocess.run(["git", "-C", str(child), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(child), "commit", "-q", "-m", "c"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(git_repo.path),
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            str(child),
+            "vendor/child",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    git_repo.git("commit", "-q", "-m", "submodule")
+
+    entry = git.entry_at(git_repo.path, head(git_repo), "vendor/child")
+
+    assert entry is not None
+    assert (entry.mode, entry.kind, entry.size) == ("160000", "commit", None)
+
+
+def test_blob_bytes_return_the_raw_bytes_of_a_binary_blob(git_repo: GitRepo) -> None:
+    _, head_sha = binary_commit(git_repo)
+    entry = git.entry_at(git_repo.path, head_sha, "assets/logo.png")
+    assert entry is not None
+
+    assert git.blob_bytes(git_repo.path, entry.sha) == PNG
+
+
