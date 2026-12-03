@@ -1807,6 +1807,18 @@ def test_the_hint_cutoff_is_the_first_commit_s_author_time(
         assert record.hints_ref is None  # the comment postdates the first commit's author time
 
 
+def test_collect_without_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`assay collect` names no config: usage error, exit 1, like status's and resume's."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["collect"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+    assert "--config" in out.err
+
+
 def test_collect_status_without_config_is_a_usage_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

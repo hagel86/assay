@@ -938,6 +938,35 @@ def test_resume_refuses_the_run_s_own_live_lease(
 # --- pins: the details the mutants went after -----------------------------------------------------
 
 
+@pytest.mark.parametrize("n", [99, 100, 101, 200])
+def test_pages_are_journaled_in_chunks_of_exactly_one_hundred(
+    n: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """A source with more pulls than one page journals a page line the moment the
+    hundredth pull lands in it — chunk boundaries of exactly ``JOURNAL_PAGE_SIZE`` —
+    and the trailing partial chunk when its loop ends. The page number counts the
+    finished chunks, so a mid-loop flush cannot hide in a single final line."""
+    history = History(git_repo)
+    for number in range(1, n + 1):
+        history.land(number, base_ref="develop")  # gate-skipped: no diff is ever fetched
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([]))
+
+    assert main(["collect", "--config", str(config)]) == 0
+
+    pages = [
+        (int(event["page"]), int(event["pulls"]), int(event["cursor"][1]))
+        for event in events_of(journal_of(tmp_path))
+        if event["kind"] == "page"
+    ]
+    full, remainder = divmod(n, 100)
+    expected = [(index, 100, 100 * (index + 1)) for index in range(full)]
+    if remainder:
+        expected.append((full, remainder, n))
+    assert pages == expected, f"pulls {n}: journaled pages {pages}, expected {expected}"
+
+
 def test_status_without_run_reports_the_newest_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
 ) -> None:
