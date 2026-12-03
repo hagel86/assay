@@ -259,8 +259,40 @@ def _instruction_findings(instruction: _Instruction) -> list[DockerfileFinding]:
     if word in ("copy", "add"):
         return _add_url_findings(instruction)
     if word == "run":
-        return [*_pip_findings(instruction), *_fetch_findings(instruction)]
+        exec_form = _exec_form(instruction)
+        scanned = instruction if exec_form is None else exec_form
+        return [*_pip_findings(scanned), *_fetch_findings(scanned)]
     return []
+
+
+def _exec_form(instruction: _Instruction) -> _Instruction | None:
+    """A ``RUN`` exec form as the shell-form instruction it runs.
+
+    ``RUN ["pip","install","requests"]`` carries a JSON array, not a command line: the
+    scanners read prose, so the array is rewritten to the arguments docker hands the
+    executable — the elements joined with newlines, each kept on the line it was written
+    on, so a finding still names its line. ``None`` when the arguments are not a JSON
+    array of strings.
+    """
+    args = instruction.args
+    if not args.startswith("["):
+        return None
+    try:
+        elements, _end = json.JSONDecoder().raw_decode(args)
+    except ValueError:
+        return None
+    if not isinstance(elements, list) or not all(isinstance(item, str) for item in elements):
+        return None
+    cursor = 0
+    lines: list[int] = []
+    for item in elements:
+        offset = args.find(item, cursor)
+        if offset >= 0:
+            cursor = offset + len(item)
+            lines.append(instruction.line_at(offset))
+        else:  # an escaped spelling: the element is judged on the line before it
+            lines.append(lines[-1] if lines else instruction.first_line)
+    return replace(instruction, args="\n".join(elements), piece_lines=tuple(lines))
 
 
 def _pip_findings(instruction: _Instruction) -> list[DockerfileFinding]:

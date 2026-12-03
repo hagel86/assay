@@ -182,9 +182,7 @@ def test_the_exec_form_of_run_is_scanned_like_the_shell_form() -> None:
         assert found[0].line == line, (text, found)
         assert token in found[0].message, (text, found)
     found = findings(pinned + 'RUN ["curl", "-fsSL", "https://example.invalid/x.sh"]\n')
-    assert [(f.rule, f.line, f.severity) for f in found] == [("network_fetch", 2, "warning")], (
-        found
-    )
+    assert [(f.rule, f.line, f.severity) for f in found] == [("network_fetch", 2, "warning")], found
     clean = [
         'RUN ["pip", "install", "requests==2.31.0"]\n',
         'RUN ["python3", "-m", "pip", "install", "requests==2.31.0"]\n',
