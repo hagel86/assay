@@ -237,6 +237,53 @@ class SnapshotRunner(FakeTestRunner):
         return super().run(image_digest, tree, test_cmd, timeout)
 
 
+GIT_PROBES: dict[str, list[str]] = {
+    "inside": ["rev-parse", "--is-inside-work-tree"],
+    "head": ["rev-parse", "HEAD"],
+    "rev_list": ["rev-list", "--all"],
+    "log_all": ["log", "--all", "--format=%H"],
+    "remote": ["remote"],
+    "refs": ["for-each-ref", "--format=%(objectname)"],
+    "reflog": ["reflog"],
+    "stash": ["stash", "list"],
+    "status": ["status", "--porcelain"],
+}
+
+
+class GitInspectRunner(FakeTestRunner):
+    """A fake runner that lists every tree it is handed and inspects the first with git.
+
+    The first tree of a validation is the base, and whether it holds a git repository —
+    and what that repository's history and configuration are — is what the snapshot
+    option decides (E6). Every probe runs read-only while the tree exists; results are
+    kept for the assertions after the run has removed the candidate's directory.
+    """
+
+    def __init__(self, script: Sequence[tuple[int, str] | Exception]) -> None:
+        super().__init__(script)
+        self.tree_files: list[list[str]] = []
+        self.probes: dict[str, subprocess.CompletedProcess[bytes]] = {}
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]:
+        self.tree_files.append(sorted(str(p.relative_to(tree)) for p in tree.rglob("*")))
+        if not self.probes:
+            self.probes = {
+                name: subprocess.run(
+                    ["git", "-C", str(tree), *args], check=False, capture_output=True
+                )
+                for name, args in GIT_PROBES.items()
+            }
+        return super().run(image_digest, tree, test_cmd, timeout)
+
+    def out(self, name: str) -> str:
+        return self.probes[name].stdout.decode("utf-8", "replace").strip()
+
+    def rc(self, name: str) -> int:
+        return self.probes[name].returncode
+
+
 class CountingCatalog(FileCatalog):
     """A catalog that counts its watermark writes, delegating everything else."""
 
@@ -413,6 +460,25 @@ def test_the_record_holds_the_validated_tests_and_the_image(
     assert record.source.base_commit == landed.merge_base.base_commit
     assert record.source.merge_commit == landed.pull.merge_commit_sha
     assert record.source.first_commit_at == landed.pull.created_at
+
+
+def test_the_default_snapshot_holds_no_git_anywhere(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1)
+    runner = GitInspectRunner(good(1))
+
+    result = run_once(history, catalog, runner, tmp_path)
+
+    assert result.records == ("github:acme/payments-core:1",)
+    # The base tree is no repository at all: every git probe refuses, and no path of
+    # any tree the validation sees sits under .git.
+    for name in GIT_PROBES:
+        assert runner.rc(name) != 0
+    assert len(runner.tree_files) == 7  # A once, B and C flake_runs times each
+    assert runner.tree_files[0] == ["README.md"]
+    for files in runner.tree_files:
+        assert not any(name.startswith(".git") for name in files)
 
 
 def test_a_run_leaves_only_its_cache_in_the_work_directory(

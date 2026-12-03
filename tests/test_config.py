@@ -298,6 +298,16 @@ def test_allow_pull_statement_that_is_not_a_boolean_is_refused(tmp_path: Path) -
     ]
 
 
+def test_snapshot_history_defaults_to_none_and_loads_when_set(tmp_path: Path) -> None:
+    data = document()
+    config = load(tmp_path, data)
+
+    assert config.sources[0].snapshot.history == "none"
+
+    set_path(data, ("sources", 0, "snapshot", "history"), "shallow")
+    assert load(tmp_path, data).sources[0].snapshot.history == "shallow"
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -749,6 +759,26 @@ VALIDATION_CASES: list[Case] = [
         "(expected one of keep, retire, purge)",
     ),
     (
+        "snapshot history",
+        lambda d: set_path(d, ("sources", 0, "snapshot", "history"), "full"),
+        "sources[0].snapshot.history: unknown value 'full' (expected one of none, shallow)",
+    ),
+    (
+        "snapshot not a mapping",
+        lambda d: set_path(d, ("sources", 0, "snapshot"), "shallow"),
+        "sources[0].snapshot: expected a mapping",
+    ),
+    (
+        "snapshot history not a string",
+        lambda d: set_path(d, ("sources", 0, "snapshot", "history"), True),
+        "sources[0].snapshot.history: expected a string",
+    ),
+    (
+        "snapshot unknown key",
+        lambda d: set_path(d, ("sources", 0, "snapshot", "depth"), 2),
+        "sources[0].snapshot.depth: unknown key",
+    ),
+    (
         "collector_version not a version",
         lambda d: set_path(d, ("collector_version",), "latest"),
         "collector_version: expected a version such as 1.0.0",
@@ -943,6 +973,7 @@ HASH_CHANGES: list[Change] = [
     (("sources", 0, "environment", "test_timeout"), "30m"),
     (("sources", 0, "cutoff_date"), date(2025, 2, 1)),
     (("sources", 0, "retention", "on_remove"), "retire"),
+    (("sources", 0, "snapshot", "history"), "shallow"),
     (("sources", 0, "acl", "read"), ["payments", "ai-enablement"]),
 ]
 

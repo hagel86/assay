@@ -316,6 +316,55 @@ def test_export_tree_refuses_a_destination_that_already_has_files(
     assert files_under(dest) == {"keep.txt": "mine\n"}
 
 
+# export_history
+
+
+def probe(dest: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """A read-only git command inside an export, answered whatever it fails — the
+    assertions describe the repository through git itself, not through the module."""
+    return subprocess.run(["git", "-C", str(dest), *args], check=False, capture_output=True)
+
+
+def probed(dest: Path, *args: str) -> str:
+    return probe(dest, *args).stdout.decode("utf-8", "replace").strip()
+
+
+def holds(dest: Path, *args: str) -> bool:
+    """Could git answer the command inside ``dest``? A refusal is an answer too."""
+    return probe(dest, *args).returncode == 0
+
+
+def repo_with_future(repo: GitRepo) -> dict[str, str]:
+    """A repository whose main line runs past ``base``: a descendant, a tag at the tip,
+    a tag at ``base``, a second branch forked after ``base``, and a config leak the
+    export must not carry into the snapshot."""
+    base = repo.commit({"a.py": "one\n", "pkg/b.py": "bee\n"}, "base")
+    later = repo.commit({"later.py": "late\n", "a.py": "three\n"}, "later")
+    tip = repo.commit({"tip.py": "tip\n"}, "tip")
+    repo.git("tag", "at-the-tip")
+    repo.git("tag", "at-the-base", base)
+    repo.git("checkout", "-q", "-b", "fork", later)
+    forked = repo.commit({"forked.py": "fork\n"}, "forked")
+    repo.git("checkout", "-q", "main")
+    repo.git("config", "user.name", "Host User")
+    repo.git("config", "assay.leak", "host-config")
+    return {"base": base, "later": later, "tip": tip, "forked": forked}
+
+
+def test_export_history_refuses_a_destination_that_already_has_files(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    base, _ = base_and_later(git_repo)
+    dest = tmp_path / "snapshot"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("mine\n")
+
+    error = raised(lambda: git.export_history(git_repo.path, dest, base), FileExistsError)
+
+    assert str(dest) in str(error)
+    assert files_under(dest) == {"keep.txt": "mine\n"}
+
+
 # clone
 
 
