@@ -130,6 +130,7 @@ def run_collect(
             journal.resumed(
                 config_hash=config_hash(config), sources=[entry.source.id for entry in prepared]
             )
+        _report_removals(catalog, journal, config)
         if (
             prepared
             and not no_wait
@@ -164,6 +165,21 @@ def run_collect(
             # mkdtemp, a config error mid-loop — must not hold the lease until its TTL
             # runs out. Holder-matched and idempotent: a no-op when we hold nothing.
             catalog.release_lease(holder)
+
+
+def _report_removals(catalog: FileCatalog, journal: RunJournal, config: CollectorConfig) -> None:
+    """Report the removals the catalog records for sources this config no longer names.
+
+    A removed source is not in the config, so the run never builds its provider and
+    never contacts its host; the removal record alone is what the run reads to say
+    so, once per recorded removal, and the journal keeps the report (COLLECTOR 11).
+    """
+    named = {source.id for source in config.sources}
+    for removal in catalog.source_removals():
+        if removal.source_id in named:
+            continue
+        print(f"source {removal.source_id}: removed (policy {removal.policy.value}), not contacted")
+        journal.source_removed(removal.source_id, removal.policy.value)
 
 
 def _resume_plan(root: Path, run_id: str, config: CollectorConfig) -> dict[str, datetime | None]:
