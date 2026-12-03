@@ -287,6 +287,32 @@ def test_every_written_line_is_scrubbed_of_the_run_s_secret_values(tmp_path: Pat
     assert "unit-***-value" in text or "***" in text
 
 
+def test_a_secret_that_json_escapes_is_scrubbed_before_the_line_is_encoded(
+    tmp_path: Path,
+) -> None:
+    """Scrubbing happens on the event's strings before JSON encodes them: a secret
+    holding a quote, a backslash, a non-ASCII letter or a newline reaches the file
+    only in json.dumps' escaped form otherwise, where a scrub of the raw value —
+    applied to the encoded line — cannot reach it."""
+    secrets = (
+        'tok"en\\secret-123456',  # a double quote and a backslash
+        "tökén-secret-123456789",  # non-ASCII, which json.dumps escapes to \\uXXXX
+        "new\nline-secret-12345678",  # a newline, which json.dumps escapes to \\n
+    )
+    journal = RunJournal(tmp_path / "catalog", "assay-escaped", secrets=secrets)
+    for secret in secrets:
+        journal.append({"kind": "candidate_started", "detail": f"mentions {secret} inline"})
+
+    text = journal.path.read_text(encoding="utf-8")
+    for secret in secrets:
+        assert secret not in text
+        escaped = json.dumps(secret)[1:-1]  # the form json.dumps writes inside a literal
+        assert escaped not in text, f"{secret!r} leaked as its escaped form {escaped!r}"
+    events = read_events(journal.path)
+    assert len(events) == 3
+    assert events[0]["detail"] == "mentions *** inline"
+
+
 # --- the writer keeps the run alive, and the reader tolerates a torn tail ------------------------
 
 
