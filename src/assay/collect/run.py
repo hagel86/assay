@@ -25,7 +25,15 @@ from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
 from assay.collect.environment import Recipe, linted_dockerfile
 from assay.collect.gate import require_linker
-from assay.collect.journal import RunJournal, counts_line, find_journal, funnel, read_events
+from assay.collect.journal import (
+    JournalError,
+    RunJournal,
+    counts_line,
+    find_journal,
+    funnel,
+    page_cursor,
+    read_events,
+)
 from assay.collect.paths import check_globs
 from assay.collect.pipeline import LEASE_TTL, collect_source
 from assay.collect.validation import RunnerInstallError
@@ -83,7 +91,9 @@ def run_collect(
     ]
     root = _catalog_root(config)
     secrets = tuple(value for entry in prepared for value in entry.secret_values)
-    pages = _resume_pages(root, resume_run_id) if resume_run_id is not None else {}
+    pages: dict[str, datetime | None] = {}
+    if resume_run_id is not None:
+        pages = _resume_plan(root, resume_run_id, config)
     with FileCatalog(root) as catalog:
         holder = resume_run_id if resume_run_id is not None else f"assay-{uuid.uuid4().hex}"
         journal = RunJournal(root, holder, secrets=secrets)
@@ -100,7 +110,16 @@ def run_collect(
                 ),
             )
         else:
-            journal.resumed(config_hash=config_hash(config), sources=[])
+            # A crash left the lease row ours until its TTL runs out: the same holder
+            # re-takes it. A live lease under another holder is refused, not waited out.
+            live = catalog.lease_holder()
+            if live is not None and live != holder:
+                raise JournalError(
+                    f"run {holder}'s lease is held by another run ({live}); resume refuses it"
+                )
+            journal.resumed(
+                config_hash=config_hash(config), sources=[entry.source.id for entry in prepared]
+            )
         if (
             prepared
             and not no_wait
@@ -137,9 +156,53 @@ def run_collect(
             catalog.release_lease(holder)
 
 
-def _resume_pages(root: Path, run_id: str) -> dict[str, datetime | None]:
-    """Each source's listing cursor from the run's journal (a stub for now)."""
-    return {}
+def _resume_plan(root: Path, run_id: str, config: CollectorConfig) -> dict[str, datetime | None]:
+    """Refuse a run that cannot be resumed and return its sources' listing cursors.
+
+    A run that already ended has nothing to resume; a config whose digest no longer
+    matches the run's would decide differently; a journal with no run start is not a
+    resume point. Everything is refused before the lease and before anything is written.
+    """
+    events = read_events(find_journal(root, run_id))
+    start = next((event for event in events if event.get("kind") == "run_start"), None)
+    if start is None:
+        raise JournalError(f"the journal of run {run_id} has no run start; it cannot be resumed")
+    end = next((event for event in events if event.get("kind") == "run_end"), None)
+    if end is not None:
+        raise JournalError(
+            f"run {run_id} already ended ({end.get('state')}); there is nothing to resume"
+        )
+    stored = start.get("config_hash")
+    if stored != config_hash(config):
+        raise JournalError(
+            f"the config no longer matches run {run_id}'s digest ({stored}); resume refuses it"
+        )
+    names = start.get("sources")
+    sources = [str(name) for name in names] if isinstance(names, list) else []
+    return {name: page_cursor(events, name) for name in sources}
+
+
+def run_resume(
+    config: CollectorConfig,
+    *,
+    run_id: str | None = None,
+    env: Mapping[str, str] | None = None,
+    config_dir: Path | None = None,
+) -> int:
+    """Re-enter an interrupted run from its journal (COLLECTOR 10, E4).
+
+    The named run, or the latest one. The resumed run keeps the interrupted run's id —
+    the same journal is appended to, and a lease row the crash left behind is re-taken
+    by the same holder. Its sources list from the journal's last finished page cursor
+    and leave the decided pulls to the catalog's skip set.
+    """
+    target = run_id if run_id is not None else find_journal(_catalog_root(config), None).stem
+    return run_collect(
+        config,
+        env=env,
+        config_dir=config_dir,
+        resume_run_id=Path(target).stem,
+    )
 
 
 def run_status(config: CollectorConfig, *, run_id: str | None = None, as_json: bool = False) -> int:

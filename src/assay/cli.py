@@ -9,7 +9,7 @@ from typing import NoReturn
 from assay import __version__
 from assay.catalog.errors import CatalogError
 from assay.collect.journal import JournalError
-from assay.collect.run import run_collect, run_status
+from assay.collect.run import run_collect, run_resume, run_status
 from assay.config import ConfigError, load_config
 
 
@@ -106,11 +106,11 @@ def main(argv: list[str] | None = None) -> int:
                 return run_status(config, run_id=args.run, as_json=args.as_json)
             if args.collect_command == "resume":
                 config = load_config(args.config)
-                return run_collect(
+                return run_resume(
                     config,
+                    run_id=args.run,
                     env=os.environ,
                     config_dir=Path(args.config).absolute().parent,
-                    resume_run_id=args.run,
                 )
             if args.config is None:
                 collect_parser.error("the following arguments are required: --config")

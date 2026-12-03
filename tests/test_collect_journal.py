@@ -701,9 +701,12 @@ def test_resume_reproduces_the_uninterrupted_run(
     assert len(listings) == 3
     cursor = history.landed[1].pull.merged_at
     assert cursor is not None
-    assert listings[-1] == ("list_merged_pulls", cursor.isoformat())
-    # pull 1 was decided: never fetched again; pull 2 was taken again, pull 3 once
+    assert listings[-1] == ("list_merged_pulls", str(cursor))
+    # pull 1 is never fetched, in any segment; the clean run, the crash and the
+    # resume each fetched exactly pull 2, and the clean run and resume also pull 3
     assert history.calls("get_diff") == [
+        ("get_diff", "2"),
+        ("get_diff", "3"),
         ("get_diff", "2"),
         ("get_diff", "2"),
         ("get_diff", "3"),
@@ -729,8 +732,10 @@ def test_resume_appends_to_the_same_journal(
     assert kinds(events).count("resumed") == 1
     assert kinds(events)[0] == "run_start"
     assert events[-1]["kind"] == "run_end" and events[-1]["state"] == "finished"
-    assert kinds(events).count("candidate_started") == 3  # pull 2 twice, pull 3 once
-    assert kinds(events).count("candidate_finished") == 2
+    # the crash run took pulls 1 (decided) and 2 (interrupted); the resume re-took
+    # pull 2 and took pull 3 — pull 1, now decided, was never started again
+    assert kinds(events).count("candidate_started") == 4
+    assert kinds(events).count("candidate_finished") == 3
     resumed = next(event for event in events if event["kind"] == "resumed")
     assert resumed["run_id"] == files[0].stem
 
