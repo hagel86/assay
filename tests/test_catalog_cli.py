@@ -77,18 +77,19 @@ def store_with_blobs(catalog: FileCatalog, number: int, **overrides: Any) -> Tas
     return record
 
 
-def blob_bodies(record: TaskRecord) -> dict[str, bytes]:
+def blob_keys(record: TaskRecord) -> dict[str, str]:
     """Every blob key of the record, named: statement, patches, binaries, validation."""
-    bodies = {
+    keys: dict[str, str] = {
         "statement": record.problem_statement_ref,
         "test_patch": record.test_patch_ref,
         "gold_patch": record.gold_patch_ref,
-        "validation": record.validation_ref,
     }
+    if record.validation_ref is not None:
+        keys["validation"] = record.validation_ref
     for binary in record.gold_binaries:
         if binary.sha256 is not None:
-            bodies[f"gold_binary:{binary.path}"] = binary.sha256
-    return bodies  # type: ignore[dict-item]
+            keys[f"gold_binary:{binary.path}"] = binary.sha256
+    return keys
 
 
 def stored(catalog: FileCatalog, number: int) -> TaskRecord:
@@ -220,10 +221,12 @@ def test_retire_moves_an_admitted_record_audits_it_and_keeps_every_blob(
         audit = catalog.retirements(record.task_id)[0]
         assert audit == Retirement(record.task_id, RETIRED_BY, STRIPPED, RETIRED_AT)
         # Nothing left the blob store: every key reads back and hashes to its ref.
-        for name, ref in blob_bodies(moved).items():
+        for name, ref in blob_keys(moved).items():
             body = catalog.get_blob(ref)
             assert hashlib.sha256(body).hexdigest() == ref.removeprefix("sha256:"), name
-        assert catalog.get_blob(moved.gold_binaries[0].sha256) == GOLD_BINARY  # type: ignore[index]
+        first_binary = moved.gold_binaries[0]
+        assert first_binary.sha256 is not None
+        assert catalog.get_blob(first_binary.sha256) == GOLD_BINARY
 
 
 def test_retired_records_stay_listed_under_their_status(tmp_path: Path) -> None:

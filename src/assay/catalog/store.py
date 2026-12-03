@@ -461,19 +461,56 @@ class FileCatalog:
     ) -> TaskRecord:
         """Move an admitted record to ``retired`` atomically with its audit row (E9).
 
-        STUB (E9): refuses nothing and writes nothing yet.
+        Retire is not delete: no blob is touched, and the record stays listed under
+        its status. Only an admitted record retires — a missing id raises
+        :class:`UnknownTask`, any other state (a retired one again included)
+        raises :class:`RetireRefused`, and nothing is written; the same refusal
+        answers a reason that survives no strip.
         """
-        record = self.get_record(task_id)
-        if record is None:
-            raise CatalogError(f"no record is stored for {task_id}")
-        return record
+        require_str(retired_by, "retired_by")
+        require_aware(retired_at, "retired_at")
+        # The blank check comes before the type check: a reason that survives no
+        # strip is a refused retire, not a malformed call.
+        stripped = reason.strip() if isinstance(reason, str) else ""
+        if stripped == "":
+            raise RetireRefused(
+                f"cannot retire {task_id}: say why, in a reason that survives a strip"
+            )
+        require_str(reason, "reason")
+        with self._transaction() as conn:
+            current = self._load(conn, task_id)
+            if current is None:
+                raise UnknownTask(f"no record is stored for {task_id}")
+            if current.admission_status is not AdmissionStatus.ADMITTED:
+                raise RetireRefused(
+                    f"cannot retire {task_id}: it is {current.admission_status.value}, not admitted"
+                )
+            moved = replace(
+                current,
+                admission_status=AdmissionStatus.RETIRED,
+                retire_reason=stripped,
+                retired_at=retired_at,
+                updated_at=self.clock(),
+            )
+            self._store(conn, moved)
+            conn.execute(
+                "INSERT INTO retirements (task_id, retired_by, reason, retired_at)"
+                " VALUES (?, ?, ?, ?)",
+                (task_id, retired_by, stripped, retired_at.isoformat()),
+            )
+            return moved
 
     def retirements(self, task_id: str) -> tuple[Retirement, ...]:
-        """The retirements recorded for ``task_id``, oldest first (E9).
-
-        STUB (E9): reports none yet.
-        """
-        return ()
+        """The retirements recorded for ``task_id``, oldest first (E9)."""
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT retired_by, reason, retired_at FROM retirements"
+                " WHERE task_id = ? ORDER BY id",
+                (task_id,),
+            ).fetchall()
+        return tuple(
+            Retirement(task_id, row[0], row[1], datetime.fromisoformat(row[2])) for row in rows
+        )
 
     def get_watermark(self, source_id: str) -> Watermark | None:
         with self._translated():
