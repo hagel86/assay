@@ -1179,3 +1179,40 @@ def test_policy_test_leaves_a_never_passing_varying_test_in_varying_and_prunes_n
     assert result.varying == (THREE,)
     assert result.flake_pruned is False
     assert result.flake_pruned_tests == ()
+
+
+# --- flake_policy: test (E7): an empty fail-to-pass list after pruning rejects as flaky -----
+
+
+def test_policy_test_with_every_fail_to_pass_test_varying_rejects_as_flaky_naming_them() -> None:
+    statuses = ("failed", "passed", "failed")
+    before = [{**TWO_FAIL, ONE: status, TWO: status} for status in statuses]
+
+    outcome, _ = check(varying_script(ALL_PASS, before, [ALL_PASS] * 3), flake_policy="test")
+
+    result = rejected(outcome)
+
+    assert (result.code, result.step) == ("flaky", "compare")
+    assert result.detail == f"{ONE}, {TWO}"
+
+
+def test_policy_test_an_empty_fail_to_pass_list_after_pruning_rejects_as_flaky() -> None:
+    # Nothing failed before the fix, so pruning the one varying pass-to-pass test leaves
+    # no fail-to-pass test at all: the same rejection the instance policy would have made.
+    after = [{**ALL_PASS, THREE: status} for status in ("passed", "failed", "passed")]
+
+    outcome, _ = check(varying_script(ALL_PASS, [ALL_PASS] * 3, after), flake_policy="test")
+
+    result = rejected(outcome)
+
+    assert (result.code, result.step, result.detail) == ("flaky", "compare", THREE)
+
+
+def test_policy_test_an_empty_fail_to_pass_list_without_variance_rejects_as_no_fail_to_pass() -> (
+    None
+):
+    outcome, _ = check(script(ALL_PASS, ALL_PASS, ALL_PASS), flake_policy="test")
+
+    result = rejected(outcome)
+
+    assert (result.code, result.step) == ("no_fail_to_pass", "compare")
