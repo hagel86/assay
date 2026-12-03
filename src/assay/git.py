@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 _SHA = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
@@ -347,3 +348,37 @@ def tree_mismatch(repo: Path, commit: str) -> str:
     return _must(
         ["-C", str(repo), "diff-tree", "-r", "--no-renames", work_tree, f"{commit}^{{tree}}"]
     ).stdout
+
+
+@dataclass(frozen=True)
+class TreeEntry:
+    """One entry of a commit's tree, as ``git ls-tree -l`` reports it.
+
+    ``mode`` is git's octal spelling — ``100644``, ``100755``, ``120000`` for a symlink,
+    ``160000`` for a submodule — ``kind`` the object type (``blob``, ``commit``, ``tree``),
+    and ``size`` the entry's byte count, None where git reports a dash instead (a non-blob).
+    """
+
+    mode: str
+    kind: str
+    sha: str
+    size: int | None
+
+
+def entry_at(repo: Path, commit: str, path: str) -> TreeEntry | None:
+    """The tree entry ``path`` holds at ``commit``, or None when it holds none.
+
+    The entry's ``sha`` names the object: a blob's bytes come back from :func:`blob_bytes`.
+    A submodule entry is ``kind="commit"`` with mode ``160000``; a symlink is a blob with
+    mode ``120000`` whose bytes are the link target.
+    """
+    if not _SHA.fullmatch(commit):
+        raise ValueError(f"{commit!r} is not a commit id: expected 40 or 64 hexadecimal characters")
+    return None  # STUB: the caller reads this as "the path is not there"
+
+
+def blob_bytes(repo: Path, sha: str) -> bytes:
+    """The bytes of the blob object ``sha``, raw: binary content is not decoded as text."""
+    if not _SHA.fullmatch(sha):
+        raise ValueError(f"{sha!r} is not an object id: expected 40 or 64 hexadecimal characters")
+    return b""  # STUB: no bytes come back yet

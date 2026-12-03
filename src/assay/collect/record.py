@@ -28,6 +28,7 @@ from assay.catalog.records import (
     Watermark,
 )
 from assay.catalog.store import FileCatalog
+from assay.collect.binary_gold import Fetched
 from assay.collect.diffsplit import Split
 from assay.collect.validation import Validated
 from assay.config.loader import EffectiveSourceConfig, config_hash
@@ -197,6 +198,7 @@ def assemble(
     image_digest: str,
     resolved: Resolved | None = None,
     dockerfile_ref: str | None = None,
+    gold_binaries: Sequence[Fetched] = (),
 ) -> TaskRecord | Decision:
     """Build and store the task record for a validated, merged pull.
 
@@ -208,7 +210,8 @@ def assemble(
     statement — only ever with ``issue_tracker.allow_pull_statement`` or tracker
     ``none``, which the gate has already checked. ``dockerfile_ref`` is the ``sha256``
     of the recipe's text when the environment was built from a Dockerfile, and None
-    for a prebuilt image.
+    for a prebuilt image. ``gold_binaries`` is the gold side's binary content the pipeline
+    fetched at the pull's head commit; its entries are stored as blobs beside the diff.
     """
     if not pull.is_merged or pull.merged_at is None or pull.merge_commit_sha is None:
         raise ValueError("cannot assemble a task from a pull that is not merged")

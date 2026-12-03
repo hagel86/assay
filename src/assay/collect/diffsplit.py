@@ -23,6 +23,9 @@ from assay.sources.base import PatchFile
 class Split:
     test_patch: str
     gold_patch: str
+    # The gold side's binary files (E5): no text block of their own, fetched at head_sha
+    # instead of rejecting the pull.
+    gold_binaries: tuple[PatchFile, ...] = ()
 
 
 @dataclass(frozen=True)

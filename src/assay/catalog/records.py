@@ -150,6 +150,22 @@ class Watermark:
 
 
 @dataclass(frozen=True)
+class GoldBinary:
+    """One binary file of a record's gold side, stored as a blob beside the diff (E5).
+
+    ``sha256`` names the blob holding the file's bytes at the pull's head commit; it is
+    None exactly when ``status`` is ``deleted`` — the head tree has no content to keep, and
+    ``size`` is 0 and ``mode`` empty with it. Text diff plus these blobs rebuild the gold.
+    """
+
+    path: str
+    mode: str
+    sha256: str | None
+    size: int
+    status: Literal["added", "modified", "deleted"]
+
+
+@dataclass(frozen=True)
 class TaskRecord:
     task_id: str
     content_hash: str
@@ -178,6 +194,7 @@ class TaskRecord:
     updated_at: datetime
     data_classification: str = ""  # read by the runner's hosted-agent check (section 11)
     validation_ref: str | None = None  # the stored validation blob; absent on older records
+    gold_binaries: tuple[GoldBinary, ...] = ()  # the gold side's binary blobs; E5
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
@@ -225,6 +242,7 @@ __all__ = [
     "Difficulty",
     "EnvironmentRef",
     "GateResults",
+    "GoldBinary",
     "SourceInfo",
     "TaskRecord",
     "TrackerInfo",
