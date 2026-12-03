@@ -35,6 +35,7 @@ candidate's directory is removed.
 from __future__ import annotations
 
 import shutil
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -327,7 +328,6 @@ def _take_pull(
         else:
             git.export_tree(repo, base)
         trees = Trees(base, candidate_dir / "with_tests", candidate_dir / "with_fix")
-        shallow = effective.source.snapshot.history == "shallow"
         for patch, tree in (
             (split.test_patch, trees.with_tests),
             (split.gold_patch, trees.with_fix),
@@ -338,14 +338,25 @@ def _take_pull(
                     decide("rejected", "patch_does_not_apply", "split")
                     return None, decisions
                 git.apply(repo, patch)
-            if shallow:
-                # A harness under test that needs git needs it in every tree (E6):
-                # each smoke tree is the same shallow base snapshot as A, and the
-                # patch lives on its working tree alone — in no history, no object.
-                git.export_history(repo, tree, base_commit)
-            shutil.copytree(
-                repo, tree, ignore=shutil.ignore_patterns(".git"), dirs_exist_ok=shallow
-            )
+            shutil.copytree(repo, tree, ignore=shutil.ignore_patterns(".git"))
+        if effective.source.snapshot.history == "shallow":
+            # A harness under test that needs git needs it in every tree (E6): the
+            # base's shallow repository is exported once into a scratch directory and
+            # only its .git is copied into B and C — their working trees are the plain
+            # repo export above, so a file the patch deletes is deleted there too, and
+            # the patch lives on the working tree alone, in no history, no object. A
+            # failure is decided like the base export's just above.
+            with tempfile.TemporaryDirectory() as tmp:
+                scratch = Path(tmp) / "base"
+                try:
+                    git.export_history(repo, scratch, base_commit)
+                except GitError as error:
+                    if _transient(error):
+                        raise
+                    decide("rejected", "git_error", "split")
+                    return None, decisions
+                for tree in (trees.with_tests, trees.with_fix):
+                    shutil.copytree(scratch / ".git", tree / ".git")
         if fetched:  # text patch plus binary blobs rebuild the head tree (E5): in the
             # reproduction's work tree, whose match the check below compares, and in the
             # with_fix tree the post-fix runs grade
