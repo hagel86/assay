@@ -1,18 +1,35 @@
-"""Docker SandboxBackend: argv builder and backend skeleton (EV6b; run in EV6c)."""
+"""Docker SandboxBackend: argv builder and backend skeleton (EV6b; execution in EV6c)."""
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar
 
+from assay.config.redact import looks_like_credential
+from assay.docker import docker_child_env, pinned_ref
 from assay.eval.sandbox.base import (
+    BackendUnsupported,
     EgressDenial,
     ExecResult,
     SandboxHandle,
     SandboxSpec,
 )
+
+_DEFAULT_CONTAINER_ENV: Mapping[str, str] = {
+    "HOME": "/tmp/home",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "LANG": "C.UTF-8",
+}
+
+
+def _check_mount(path: Path, label: str) -> str:
+    text = str(path)
+    if not path.is_absolute() or ":" in text:
+        raise ValueError(f"{label} mount {text!r} must be an absolute path without ':'")
+    return text
 
 
 def agent_argv(
@@ -22,10 +39,77 @@ def agent_argv(
     *,
     cmd: Sequence[str] = (),
     user: str = "host",
-    image_env: Mapping[str, str] = (),
-    env_overrides: Mapping[str, str] = (),
+    image_env: Mapping[str, str] | None = None,
+    env_overrides: Mapping[str, str] | None = None,
+    network: str = "none",
 ) -> tuple[tuple[str, ...], dict[str, str]]:
-    raise NotImplementedError
+    """Build the hardened ``docker run`` argv and scrubbed CLI child environment."""
+    if spec.egress and network == "none":
+        raise BackendUnsupported(
+            "docker backend egress is not yet supported (implemented in EV14b)"
+        )
+    ref, _ = pinned_ref(spec.image)
+    work_src = _check_mount(spec.work_tree, "work_tree")
+    in_src = _check_mount(input_dir, "input_dir")
+    user_flag = f"{os.getuid()}:{os.getgid()}" if user == "host" else user
+    mem = f"{spec.limits.memory_mb}m"
+    fsize = spec.limits.max_tree_mb * 1024 * 1024
+
+    argv: list[str] = [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        name,
+        "--pull",
+        "never",
+        "--network",
+        network,
+        "--user",
+        user_flag,
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--init",
+        "--cpus",
+        str(spec.limits.cpus),
+        "--memory",
+        mem,
+        "--memory-swap",
+        mem,
+        "--pids-limit",
+        str(spec.limits.pids),
+        "--ulimit",
+        "nofile=1024:1024",
+        "--ulimit",
+        f"fsize={fsize}",
+        "--tmpfs",
+        f"/tmp:rw,size={spec.limits.tmp_mb}m,exec",
+        "-v",
+        f"{work_src}:/work:rw",
+        "-v",
+        f"{in_src}:/assay/in:ro",
+    ]
+    if spec.bundle is not None:
+        bundle_src = _check_mount(spec.bundle, "bundle")
+        argv.extend(["-v", f"{bundle_src}:/opt/harness:ro"])
+    argv.extend(["-w", "/work"])
+
+    cred_vars = {c.env_var for c in spec.credentials}
+    container_env: dict[str, str] = dict(_DEFAULT_CONTAINER_ENV)
+    for k, val in (image_env or {}).items():
+        if k in cred_vars or looks_like_credential(val):
+            container_env[k] = ""
+    container_env.update(spec.env)
+    if env_overrides:
+        container_env.update(env_overrides)
+    for k in sorted(container_env):
+        argv.extend(["-e", f"{k}={container_env[k]}"])
+
+    argv.append(ref)
+    argv.extend(cmd)
+    return tuple(argv), docker_child_env()
 
 
 class DockerBackend:

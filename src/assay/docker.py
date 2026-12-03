@@ -252,13 +252,32 @@ class DockerTestRunner:
             "none",
             "--name",
             name,
-            "-v",
-            f"{tree}:/work",
-            "-w",
-            "/work",
-            ref,
-            *test_cmd,
         ]
+        if self._harden:
+            user_flag = f"{os.getuid()}:{os.getgid()}" if self._user == "host" else self._user
+            pids = self._limits.pids if (self._limits and self._limits.pids) else 512
+            argv.extend(
+                [
+                    "--user",
+                    user_flag,
+                    "--cap-drop",
+                    "ALL",
+                    "--security-opt",
+                    "no-new-privileges",
+                    "--pids-limit",
+                    str(pids),
+                    "--init",
+                ]
+            )
+        if self._limits is not None:
+            if self._limits.cpus is not None:
+                argv.extend(["--cpus", str(self._limits.cpus)])
+            if self._limits.memory_mb is not None:
+                mem = f"{self._limits.memory_mb}m"
+                argv.extend(["--memory", mem, "--memory-swap", mem])
+            if self._limits.pids is not None and not self._harden:
+                argv.extend(["--pids-limit", str(self._limits.pids)])
+        argv.extend(["-v", f"{tree}:/work", "-w", "/work", ref, *test_cmd])
         env = _child_env()
         try:
             code, stdout, stderr = self._process(argv, env, timeout.total_seconds())
