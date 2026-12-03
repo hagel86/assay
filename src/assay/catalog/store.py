@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
-from assay._validation import require_sha256, require_str
+from assay._validation import require_aware, require_one_of, require_sha256, require_str
 from assay.catalog import migrations
 from assay.catalog.blobs import BlobStore
 from assay.catalog.errors import (
@@ -32,7 +32,15 @@ from assay.catalog.errors import (
     DuplicateContent,
     InvalidTransition,
 )
-from assay.catalog.records import AdmissionStatus, Decision, ReviewVerdict, TaskRecord, Watermark
+from assay.catalog.records import (
+    REVIEW_VERDICTS,
+    AdmissionStatus,
+    Decision,
+    ReviewVerdict,
+    TaskRecord,
+    Watermark,
+)
+from assay.review.errors import NotPendingReview
 from assay.serde import from_json_dict, to_json_dict
 
 
@@ -314,7 +322,12 @@ class FileCatalog:
 
     def pending_review_items(self) -> tuple[TaskRecord, ...]:
         """Every record waiting in the sign-off queue, ordered by task id (E8)."""
-        return ()  # stub: answers harmlessly wrong until E8's guard lands
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT record_json FROM records WHERE admission_status = ? ORDER BY task_id",
+                (AdmissionStatus.PENDING_REVIEW.value,),
+            ).fetchall()
+        return tuple(from_json_dict(TaskRecord, json.loads(row[0])) for row in rows)
 
     def record_review_verdict(
         self,
@@ -329,14 +342,44 @@ class FileCatalog:
     ) -> TaskRecord:
         """Record one sign-off verdict atomically with the status move it carries (E8).
 
-        Only a record whose status is ``pending_review`` accepts a verdict. ``apply``
-        builds the moved record from the stored one inside the transaction, so the
-        verdict row and the status move are written or refused together.
+        Only a record whose status is ``pending_review`` accepts a verdict: a missing
+        id, a decision row and a decided record are refused with :class:`NotPendingReview`
+        and nothing is written. ``apply`` builds the moved record from the stored one
+        inside the transaction, so the verdict and the move it carries land together.
         """
-        current = self.get_record(task_id)
-        if current is None:
-            raise CatalogError(f"no record is stored for {task_id}")
-        return current  # stub: no guard, no audit, no move yet
+        require_str(reviewer, "reviewer")
+        require_one_of(verdict, REVIEW_VERDICTS, "verdict")
+        require_aware(decided_at, "decided_at")
+        for reason in reasons:
+            require_str(reason, "reasons")
+        with self._transaction() as conn:
+            if (
+                conn.execute("SELECT 1 FROM decisions WHERE task_id = ?", (task_id,)).fetchone()
+                is not None
+            ):
+                raise NotPendingReview(
+                    f"cannot record a verdict for {task_id}: it is a decision row, not an item"
+                )
+            current = self._load(conn, task_id)
+            if current is None:
+                raise NotPendingReview(f"cannot record a verdict for {task_id}: no such item")
+            if current.admission_status is not AdmissionStatus.PENDING_REVIEW:
+                raise NotPendingReview(
+                    f"cannot record a verdict for {task_id}: it is"
+                    f" {current.admission_status.value}, not pending_review"
+                )
+            if apply is None:
+                return current
+            moved = apply(current)
+            if moved == current:
+                return moved
+            if moved.admission_status is not current.admission_status:
+                self._check_transition(task_id, current.admission_status, moved.admission_status)
+            self._store(
+                conn,
+                replace(moved, collected_at=current.collected_at, updated_at=self.clock()),
+            )
+            return moved
 
     def review_verdicts(self, task_id: str) -> tuple[ReviewVerdict, ...]:
         """The verdicts recorded for ``task_id``, oldest first (E8)."""

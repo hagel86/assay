@@ -25,7 +25,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from assay.catalog.errors import CatalogError
 from assay.catalog.records import ReviewVerdict, TaskRecord
 from assay.catalog.store import FileCatalog
 from assay.config.schema import CollectorConfig
@@ -101,14 +100,6 @@ def pending(catalog: FileCatalog) -> tuple[TaskRecord, ...]:
     return catalog.pending_review_items()
 
 
-def _untouched(catalog: FileCatalog, task_id: str) -> TaskRecord:
-    """The stored record as-is: the stubbed verdicts move nothing yet."""
-    record = catalog.get_record(task_id)
-    if record is None:
-        raise CatalogError(f"no record is stored for {task_id}")
-    return record
-
-
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -125,7 +116,12 @@ def approve(
     decided_at: datetime | None = None,
 ) -> TaskRecord:
     """Admit the item, carrying the reviewer's bucket, brief and any pruning (E8)."""
-    return _untouched(catalog, task_id)  # stub: refuses nothing, moves nothing yet
+    return catalog.record_review_verdict(
+        task_id,
+        reviewer=reviewer,
+        verdict="approve",
+        decided_at=decided_at or _now(),
+    )
 
 
 def reject(
@@ -137,7 +133,12 @@ def reject(
     decided_at: datetime | None = None,
 ) -> TaskRecord:
     """Reject the item as ``review_rejected``, with the reviewer's reason (E8)."""
-    return _untouched(catalog, task_id)  # stub: refuses nothing, moves nothing yet
+    return catalog.record_review_verdict(
+        task_id,
+        reviewer=reviewer,
+        verdict="reject",
+        decided_at=decided_at or _now(),
+    )
 
 
 def request_changes(
@@ -149,7 +150,12 @@ def request_changes(
     decided_at: datetime | None = None,
 ) -> TaskRecord:
     """Record the reviewer's note and keep the item pending (E8)."""
-    return _untouched(catalog, task_id)  # stub: refuses nothing, moves nothing yet
+    return catalog.record_review_verdict(
+        task_id,
+        reviewer=reviewer,
+        verdict="request_changes",
+        decided_at=decided_at or _now(),
+    )
 
 
 # --- the `assay review` commands -----------------------------------------------------------------

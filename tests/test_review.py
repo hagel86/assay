@@ -63,13 +63,14 @@ def test_the_queue_lists_pending_records_sorted_and_only_those(tmp_path: Path) -
             config_hash=STAMP[1],
         )
 
-        assert queue.pending(catalog) == (pending_id(1), pending_id(2))
+        assert tuple(record.task_id for record in queue.pending(catalog)) == (
+            pending_id(1),
+            pending_id(2),
+        )
 
 
 @pytest.mark.parametrize("verb", ["approve", "reject"])
-def test_a_verdict_on_a_missing_id_is_refused_and_writes_nothing(
-    tmp_path: Path, verb: str
-) -> None:
+def test_a_verdict_on_a_missing_id_is_refused_and_writes_nothing(tmp_path: Path, verb: str) -> None:
     """An id with no record and no decision is nobody's item: refused, nothing written."""
     with FileCatalog(tmp_path) as catalog:
         with pytest.raises((ReviewError, CatalogError)) as excinfo:
@@ -93,12 +94,14 @@ def test_a_verdict_on_an_already_decided_item_is_refused_and_writes_nothing(
             collected_at=COLLECTED,
             rejection_code=None,
         )
-        catalog.upsert_record(moved)
+        # The move itself stamps updated_at: the stored row is the upsert's return value.
+        decided = catalog.upsert_record(moved)
+        assert decided.admission_status is AdmissionStatus.ADMITTED
 
         with pytest.raises((ReviewError, CatalogError)) as excinfo:
             _decide(catalog, verb, task_id, REASON)
         assert isinstance(excinfo.value, NotPendingReview)
-        assert catalog.get_record(task_id) == moved
+        assert catalog.get_record(task_id) == decided
         assert catalog.review_verdicts(task_id) == ()
 
 
