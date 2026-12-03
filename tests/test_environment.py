@@ -422,6 +422,37 @@ def test_network_fetches_are_warnings_never_errors() -> None:
     assert "git clone" in found[3].message
 
 
+def test_an_onbuild_instruction_is_linted_as_the_instruction_it_carries() -> None:
+    """An ``ONBUILD`` hook runs in the image built FROM this one, so it earns its inner
+    instruction's findings, named on the ``ONBUILD`` line: an unpinned install behind
+    one is refused, a pinned one is clean, and a fetch behind one warns."""
+    pinned = f"FROM python@{PIN}\n"
+    found = findings(pinned + "ONBUILD RUN pip install requests\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_pip", 2, "error")], found
+    assert "requests" in found[0].message, found
+    found = findings(pinned + 'ONBUILD ADD ["https://example.invalid/x.tgz","/opt/x.tgz"]\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("network_fetch", 2, "warning")], found
+    assert findings(pinned + "ONBUILD RUN pip install requests==2.31.0\n") == ()
+
+
+def test_a_json_array_copy_or_add_is_read_as_its_own_argument_list() -> None:
+    """The exec form of ``COPY``/``ADD`` is a JSON array whose last element is the
+    destination: a URL source inside the array is fetched at build time and warns,
+    spelled with or without spaces, and an array of local paths is clean."""
+    pinned = f"FROM python@{PIN}\n"
+    for text in (
+        'ADD ["https://example.invalid/x.tgz","/opt/x.tgz"]\n',
+        'ADD ["https://example.invalid/x.tgz", "/opt/x.tgz"]\n',
+    ):
+        found = findings(pinned + text)
+        assert [(f.rule, f.line, f.severity) for f in found] == [("network_fetch", 2, "warning")], (
+            text,
+            found,
+        )
+        assert "https://example.invalid/x.tgz" in found[0].message, (text, found)
+    assert findings(pinned + 'ADD ["x.tgz","/opt/x.tgz"]\nCOPY ["src","/app"]\n') == ()
+
+
 # --- the staged context: the build never sees a test path --------------------------
 
 
