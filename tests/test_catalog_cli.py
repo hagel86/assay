@@ -11,6 +11,7 @@ from __future__ import annotations
 import getpass
 import hashlib
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -724,6 +725,139 @@ def test_retire_without_a_reason_is_a_usage_error(
     out = capsys.readouterr()
     assert excinfo.value.code == 1
     assert "--reason" in out.err
+
+
+# --- non-UTF-8 argv is refused up front, before any store call (E9-fix) ---------------------------
+
+
+def test_retire_refuses_a_non_utf8_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """argv bytes no UTF-8 decode could read arrive as surrogate escapes, and sqlite
+    cannot bind them: the command refuses one line at exit 2 before the store sees
+    the argument, instead of a traceback, and writes nothing."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            record.task_id,
+            "--config",
+            str(config),
+            "--reason",
+            os.fsdecode(b"bad\xffbytes"),
+        ]
+    )
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(record.task_id) == ()
+
+
+def test_retire_refuses_a_non_utf8_retired_by(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `--retired-by` carrying surrogate escapes is refused at exit 2, one line,
+    before the store call: the audit row it would land in cannot hold the bytes."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            record.task_id,
+            "--config",
+            str(config),
+            "--reason",
+            "license change",
+            "--retired-by",
+            os.fsdecode(b"b\xff"),
+        ]
+    )
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(record.task_id) == ()
+
+
+def test_retire_refuses_a_non_utf8_task_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A TASK_ID carrying surrogate escapes is refused at exit 2, one line, before
+    the store looks the id up — the lookup itself is what cannot bind the bytes."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            os.fsdecode(b"github:acme/payments-core:4821\xff"),
+            "--config",
+            str(config),
+            "--reason",
+            "license change",
+        ]
+    )
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert stored(catalog, 4821).admission_status is AdmissionStatus.ADMITTED
+        assert catalog.retirements(tid(4821)) == ()
+
+
+@pytest.mark.parametrize("flag", ["--source", "--tenant"])
+def test_list_refuses_a_non_utf8_string_filter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """A `--source` or `--tenant` value carrying surrogate escapes is refused with one
+    clean line at exit 2, before the query: no traceback and nothing listed."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+
+    rc = main(["catalog", "list", "--config", str(config), flag, os.fsdecode(b"acme\xff")])
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    assert captured.out == ""
+
+
+def test_show_refuses_a_non_utf8_task_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `show` id carrying surrogate escapes is refused with one clean line at exit
+    2, before the lookup that would bind the bytes."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+
+    rc = main(["catalog", "show", os.fsdecode(b"task\xff"), "--config", str(config)])
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "UTF-8" in captured.err
+    assert captured.out == ""
 
 
 def test_list_records_ands_the_sql_fields_status_and_source(tmp_path: Path) -> None:
