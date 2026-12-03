@@ -166,6 +166,34 @@ def test_an_exactly_pinned_requirement_and_hash_lockfiles_are_allowed() -> None:
         assert findings(text) == (), text
 
 
+def test_the_exec_form_of_run_is_scanned_like_the_shell_form() -> None:
+    """A JSON-array ``RUN`` runs the same commands as its shell spelling: an unpinned
+    requirement in the array is refused and a pinned one is clean — the elements are the
+    arguments docker hands the executable — and a fetch tool the array invokes warns."""
+    pinned = f"FROM python@{PIN}\n"
+    flagged = [
+        ('RUN ["pip","install","requests"]\n', "requests", 2),
+        ('RUN ["pip", "install", "requests>=2.31"]\n', "requests>=2.31", 2),
+        ('RUN ["python3", "-m", "pip", "install", "requests"]\n', "requests", 2),
+    ]
+    for text, token, line in flagged:
+        found = findings(pinned + text)
+        assert [f.rule for f in found] == ["unpinned_pip"], (text, found)
+        assert found[0].line == line, (text, found)
+        assert token in found[0].message, (text, found)
+    found = findings(pinned + 'RUN ["curl", "-fsSL", "https://example.invalid/x.sh"]\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("network_fetch", 2, "warning")], (
+        found
+    )
+    clean = [
+        'RUN ["pip", "install", "requests==2.31.0"]\n',
+        'RUN ["python3", "-m", "pip", "install", "requests==2.31.0"]\n',
+        'RUN ["make", "all"]\n',
+    ]
+    for text in clean:
+        assert findings(pinned + text) == (), text
+
+
 def test_every_offender_is_reported_in_order() -> None:
     recipe = (
         f"FROM python@{PIN}\n"
