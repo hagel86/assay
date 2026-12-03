@@ -111,6 +111,20 @@ def test_a_keyword_reference_wins_over_a_later_cross_repository_one() -> None:
     assert keys_of(cand(body="closes #1, then other/project#2")) == ("1",)
 
 
+def test_a_closing_reference_ends_at_its_number() -> None:
+    # `#5abc` is a mention of something else: the number must end where the reference
+    # ends, same-repository and cross-repository alike.
+    assert keys_of(cand(body="Fixed #5abc")) == ()
+    assert keys_of(cand(body="closes acme/other#5abc")) == ()
+
+
+def test_a_number_with_leading_zeroes_names_the_same_ticket() -> None:
+    # `#005` and `#5` are one ticket on the host: the number is normalised, in the
+    # key the same-repository form yields and in the cross-repository form's.
+    assert keys_of(cand(body="fixes #005")) == ("5",)
+    assert keys_of(cand(body="closes acme/payments-core#007")) == ("7",)
+
+
 # --- html comments are stripped before any reference is read ---------------------
 
 
@@ -199,6 +213,30 @@ def test_a_key_without_a_listed_project_prefix_is_dropped() -> None:
             link_patterns=(r"\b(PAY-\d+)\b",),
         )
         == ()
+    )
+
+
+def test_project_keys_match_the_project_not_any_string_with_the_prefix() -> None:
+    # The prefix names a project: PAY admits PAY-9, never PAYROLL-9, whose project is
+    # PAYROLL — while a configured prefix that already ends in the separator keeps
+    # matching by it.
+    assert (
+        keys_of(
+            cand(body="PAY-9"), project_keys=("PAY",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
+        )
+        == ("PAY-9",)
+    )
+    assert (
+        keys_of(
+            cand(body="PAYROLL-9"), project_keys=("PAY",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
+        )
+        == ()
+    )
+    assert (
+        keys_of(
+            cand(body="PAY-9"), project_keys=("PAY-",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
+        )
+        == ("PAY-9",)
     )
 
 
