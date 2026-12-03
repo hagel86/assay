@@ -397,7 +397,10 @@ def _take_pull(
         decisions.append((task_id, assembled.code))
         return None, decisions
     if journal is not None:
-        journal.candidate_finished(source.id, assembled.task_id, "admitted", None, None)
+        # A flake-pruned record (E7) never auto-admits: it waits for review, and the
+        # funnel counts it there rather than among the admitted.
+        outcome = "review" if validation.flake_pruned else "admitted"
+        journal.candidate_finished(source.id, assembled.task_id, outcome, None, None)
     return assembled.task_id, decisions
 
 

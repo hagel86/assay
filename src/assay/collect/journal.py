@@ -305,6 +305,8 @@ def funnel(
                 entry.skipped[reason] = entry.skipped.get(reason, 0) + 1
             elif outcome == "admitted":
                 entry.admitted += 1
+            elif outcome == "review":
+                entry.review += 1
             elif outcome == "rejected":
                 entry.rejected += 1
             elif outcome == "duplicate":
@@ -338,6 +340,7 @@ class _Counts:
     candidates: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
     admitted: int = 0
+    review: int = 0
     rejected: int = 0
     duplicate: int = 0
     aborted: int = 0
@@ -349,6 +352,7 @@ class _Counts:
         for reason, count in other.skipped.items():
             self.skipped[reason] = self.skipped.get(reason, 0) + count
         self.admitted += other.admitted
+        self.review += other.review
         self.rejected += other.rejected
         self.duplicate += other.duplicate
         self.aborted += other.aborted
@@ -359,6 +363,7 @@ class _Counts:
             "candidates": self.candidates,
             "skipped": dict(sorted(self.skipped.items())),
             "admitted": self.admitted,
+            "review": self.review,
             "rejected": self.rejected,
             "duplicate": self.duplicate,
             "aborted": self.aborted,
@@ -376,7 +381,8 @@ def counts_line(counts: object) -> str:
     )
     line = (
         f"listed {_int_of(entry.get('listed'))}, candidates {_int_of(entry.get('candidates'))},"
-        f" admitted {_int_of(entry.get('admitted'))}, rejected {_int_of(entry.get('rejected'))},"
+        f" admitted {_int_of(entry.get('admitted'))}, review {_int_of(entry.get('review'))},"
+        f" rejected {_int_of(entry.get('rejected'))},"
         f" duplicate {_int_of(entry.get('duplicate'))}, skipped {sum(reasons.values())}"
     )
     if reasons:

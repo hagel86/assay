@@ -610,6 +610,7 @@ def test_a_pruned_candidate_journals_review_and_status_counts_it(
     monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(flaky_module_script(1)))
 
     assert main(["collect", "--config", str(config)]) == 0
+    capsys.readouterr()  # drop the collect run's own summary before the status report
 
     finished = [
         event
@@ -1317,6 +1318,7 @@ def test_the_funnel_sums_repeated_reasons_within_one_source() -> None:
         "candidates": 2,
         "skipped": {"merge_target": 2},
         "admitted": 0,
+        "review": 0,
         "rejected": 0,
         "duplicate": 0,
         "aborted": 0,
