@@ -24,7 +24,8 @@ raises :class:`GitError` carrying the subcommand, the exit code and git's stderr
 remote-helper URLs before git runs, and for a private clone (:func:`clone` with
 ``credential_env``) lends the call the credential helper of
 :mod:`assay.credential_helper`, configured through the same neutral environment; the
-token reaches git only through its environment, never an argument.
+token reaches git only through its environment, never an argument, and only that one
+clone's — the variable's name is remembered and every other git call runs without it.
 """
 
 from __future__ import annotations
@@ -85,6 +86,10 @@ _UNTRUSTED_VARS = (
     "SSH_ASKPASS",
     "GIT_CURL_VERBOSE",
 )
+# Token variables a private clone has lent (``clone``'s ``credential_env``): stripped
+# from the inherited environment of every git call, the clone's included — its own
+# value is handed to that one call explicitly, so only the clone's helper answers.
+_CREDENTIAL_ENVS: set[str] = set()
 
 
 class GitError(Exception):
@@ -113,6 +118,7 @@ def _environment(extra_env: dict[str, str] | None) -> dict[str, str]:
         and name not in _TRANSPORT_VARS
         and name not in _PROXY_VARS
         and name not in _UNTRUSTED_VARS
+        and name not in _CREDENTIAL_ENVS
         and not name.startswith("GIT_TRACE")
         and not name.startswith("GIT_CONFIG_")
     }
@@ -302,13 +308,19 @@ def clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
 
     ``credential_env`` names the environment variable holding the token for a private
     clone: for that one call, git is configured (through the neutral environment) to ask
-    :func:`credential_config`'s helper, which answers from that variable. The clone URL
-    itself never carries the token."""
+    :func:`credential_config`'s helper, which answers from that variable — the variable's
+    value is handed to the clone call itself explicitly, and its name is remembered so
+    :func:`_environment` strips it from every git call's inherited environment, this one
+    included (only the clone's extra_env carries it again). A later checkout, apply or
+    export never inherits the token. The clone URL itself never carries the token."""
     _check_url(url)
-    _must(
-        ["clone", "--quiet", "--", url, str(dest)],
-        extra_env=credential_config(url, credential_env),
-    )
+    extra_env = credential_config(url, credential_env) or {}
+    if credential_env is not None:
+        _CREDENTIAL_ENVS.add(credential_env)
+        value = os.environ.get(credential_env)
+        if value is not None:
+            extra_env[credential_env] = value
+    _must(["clone", "--quiet", "--", url, str(dest)], extra_env=extra_env)
 
 
 def checkout(repo: Path, sha: str) -> None:
