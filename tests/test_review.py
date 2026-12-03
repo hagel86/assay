@@ -1,0 +1,185 @@
+"""The sign-off queue (E8): the pending list, the only-pending guard, and the verdicts.
+
+The store tests build records through ``test_catalog_store.make_record``; the CLI tests
+run ``assay.cli.main`` the way a user does, over a tmp catalog named by a collector YAML.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from conftest import COLLECTED
+from test_catalog_store import make_record, sha256
+
+from assay.catalog.errors import CatalogError
+from assay.catalog.records import AdmissionStatus
+from assay.catalog.store import FileCatalog
+from assay.cli import main
+from assay.review import queue
+from assay.review.errors import NotPendingReview, ReviewError
+
+REVIEWER = "hana"
+REASON = "the fix is not the change the statement asks for"
+STAMP = ("1.0.0", "sha256:" + sha256(b"review config")[len("sha256:") :])
+
+
+def pending_id(number: int) -> str:
+    return f"github:acme/payments-core:{number}"
+
+
+def store_pending(catalog: FileCatalog, number: int, **overrides: object) -> str:
+    """Store one pending_review record under ``github:acme/payments-core:<number>``."""
+    record = make_record(
+        pending_id(number),
+        "payments-core",
+        status=AdmissionStatus.PENDING_REVIEW,
+        collected_at=COLLECTED,
+        rejection_code=None,
+        **overrides,
+    )
+    catalog.upsert_record(record)
+    return record.task_id
+
+
+# --- the queue: the pending list and the only-pending guard --------------------------------------
+
+
+def test_the_queue_lists_pending_records_sorted_and_only_those(tmp_path: Path) -> None:
+    """`review list` sees every pending_review record, in task-id order, and no other."""
+    with FileCatalog(tmp_path) as catalog:
+        store_pending(catalog, 2)
+        store_pending(catalog, 1)
+        catalog.upsert_record(
+            make_record(pending_id(3), "payments-core", collected_at=COLLECTED)
+        )  # admitted: decided, not the queue's
+        catalog.record_decision(
+            pending_id(4),
+            source_id="payments-core",
+            outcome="skipped",
+            code="not_merged",
+            stage="gate",
+            collector_version=STAMP[0],
+            config_hash=STAMP[1],
+        )
+
+        assert queue.pending(catalog) == (pending_id(1), pending_id(2))
+
+
+@pytest.mark.parametrize("verb", ["approve", "reject"])
+def test_a_verdict_on_a_missing_id_is_refused_and_writes_nothing(
+    tmp_path: Path, verb: str
+) -> None:
+    """An id with no record and no decision is nobody's item: refused, nothing written."""
+    with FileCatalog(tmp_path) as catalog:
+        with pytest.raises((ReviewError, CatalogError)) as excinfo:
+            _decide(catalog, verb, pending_id(99), "whatever the reason is")
+        assert isinstance(excinfo.value, NotPendingReview)
+        assert catalog.review_verdicts(pending_id(99)) == ()
+        assert catalog.get_record(pending_id(99)) is None
+
+
+@pytest.mark.parametrize("verb", ["approve", "reject"])
+def test_a_verdict_on_an_already_decided_item_is_refused_and_writes_nothing(
+    tmp_path: Path, verb: str
+) -> None:
+    """A verdict on an admitted record is refused: the item is not the queue's any more."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1)
+        moved = make_record(
+            task_id,
+            "payments-core",
+            status=AdmissionStatus.ADMITTED,
+            collected_at=COLLECTED,
+            rejection_code=None,
+        )
+        catalog.upsert_record(moved)
+
+        with pytest.raises((ReviewError, CatalogError)) as excinfo:
+            _decide(catalog, verb, task_id, REASON)
+        assert isinstance(excinfo.value, NotPendingReview)
+        assert catalog.get_record(task_id) == moved
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def test_a_verdict_on_a_candidate_item_is_refused_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    """A record still being validated takes no verdict: only pending_review does."""
+    with FileCatalog(tmp_path) as catalog:
+        candidate = make_record(
+            pending_id(1),
+            "payments-core",
+            status=AdmissionStatus.CANDIDATE,
+            collected_at=COLLECTED,
+            rejection_code=None,
+        )
+        catalog.upsert_record(candidate)
+
+        with pytest.raises((ReviewError, CatalogError)) as excinfo:
+            queue.reject(catalog, pending_id(1), reviewer=REVIEWER, reason=REASON)
+        assert isinstance(excinfo.value, NotPendingReview)
+        assert catalog.get_record(pending_id(1)) == candidate
+        assert catalog.review_verdicts(pending_id(1)) == ()
+
+
+def test_a_verdict_on_a_decision_row_is_refused_and_writes_nothing(tmp_path: Path) -> None:
+    """A task id is a record or a decision, never both: a decision id takes no verdict."""
+    with FileCatalog(tmp_path) as catalog:
+        task_id = pending_id(5)
+        catalog.record_decision(
+            task_id,
+            source_id="payments-core",
+            outcome="skipped",
+            code="not_merged",
+            stage="gate",
+            collector_version=STAMP[0],
+            config_hash=STAMP[1],
+        )
+
+        with pytest.raises((ReviewError, CatalogError)) as excinfo:
+            queue.approve(catalog, task_id, reviewer=REVIEWER, bucket="1_4_h", brief="a brief")
+        assert isinstance(excinfo.value, NotPendingReview)
+        assert catalog.get_record(task_id) is None
+        assert catalog.get_decision(task_id) is not None
+        assert catalog.review_verdicts(task_id) == ()
+
+
+def _decide(catalog: FileCatalog, verb: str, task_id: str, reason: str) -> object:
+    """Call the one verdict verb by name, with the arguments that verb carries."""
+    if verb == "approve":
+        return queue.approve(
+            catalog, task_id, reviewer=REVIEWER, bucket="1_4_h", brief="a brief", prune_reason=None
+        )
+    return queue.reject(catalog, task_id, reviewer=REVIEWER, reason=reason)
+
+
+# --- the CLI -------------------------------------------------------------------------------------
+
+
+def write_config(tmp_path: Path) -> Path:
+    """A collector YAML whose catalog is the tmp directory (the review commands' --config)."""
+    path = tmp_path / "collector.yaml"
+    path.write_text(
+        "schema_version: 1\n"
+        "collector_version: 0.1.0\n"
+        f"catalog: file://{tmp_path / 'catalog'}\n"
+        "sources: []\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_review_list_reports_the_pending_items(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_pending(catalog, 7)
+
+    rc = main(["review", "list", "--config", str(config)])
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert pending_id(7) in out
+    assert "severity" in out
