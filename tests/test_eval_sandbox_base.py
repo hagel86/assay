@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
@@ -261,8 +260,3 @@ def test_unknown_backend_name_raises_config_error() -> None:
     with pytest.raises(ConfigError) as exc_info:
         backend_for("unknown_sandbox_backend")
     assert any("unknown_sandbox_backend" in p for p in exc_info.value.problems)
-
-
-# Keep Sequence imported and used in type checks via a tiny sanity assertion on ExecResult
-def _unused_seq_check(items: Sequence[str]) -> int:
-    return len(items)

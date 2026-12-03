@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -11,6 +12,7 @@ from typing import ClassVar
 from assay.eval.sandbox.base import (
     EgressDenial,
     ExecResult,
+    SandboxError,
     SandboxHandle,
     SandboxSpec,
 )
@@ -28,7 +30,7 @@ class FakeHandle:
 @dataclass(frozen=True)
 class FakeExecStep:
     result: ExecResult
-    mutate: Callable[[Path], None] | None = None
+    mutate: Callable[[Path], object] | None = None
     denials: tuple[EgressDenial, ...] = ()
     raise_error: Exception | None = None
 
@@ -55,7 +57,17 @@ class FakeBackend:
         return len(self._active)
 
     def create(self, spec: SandboxSpec) -> SandboxHandle:
-        raise NotImplementedError
+        self.calls.append(("create", spec))
+        self.specs.append(spec)
+        if spec.name in self._fail_create_names:
+            raise SandboxError(f"scripted create failure for {spec.name}")
+        self._active.add(spec.name)
+        vars_map: dict[str, str] = {"bundle_dir": "/opt/harness"}
+        if spec.egress:
+            vars_map["base_url"] = f"https://{spec.egress[0].host}"
+        if spec.credentials:
+            vars_map["credential"] = f"fake-placeholder-{spec.name}"
+        return FakeHandle(spec=spec, vars=vars_map, network_enabled=bool(spec.egress))
 
     def exec(
         self,
@@ -66,13 +78,36 @@ class FakeBackend:
         timeout: timedelta,
         max_output_bytes: int,
     ) -> ExecResult:
-        raise NotImplementedError
+        assert isinstance(handle, FakeHandle)
+        if handle.destroyed:
+            raise SandboxError("cannot exec on destroyed sandbox")
+        self.calls.append(("exec", (tuple(argv), stdin, timeout, max_output_bytes)))
+        if self._idx >= len(self._script):
+            raise AssertionError(f"unscripted FakeBackend.exec call #{self._idx + 1}")
+        step = self._script[self._idx]
+        self._idx += 1
+        handle.denial_snapshot = step.denials
+        if step.raise_error is not None:
+            raise step.raise_error
+        if step.mutate is not None:
+            step.mutate(handle.spec.work_tree)
+        return step.result
 
     def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
-        raise NotImplementedError
+        assert isinstance(handle, FakeHandle)
+        if handle.destroyed:
+            raise SandboxError("cannot copy_out from destroyed sandbox")
+        self.calls.append(("copy_out", dest))
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(handle.spec.work_tree, dest, symlinks=True)
 
     def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
-        raise NotImplementedError
+        assert isinstance(handle, FakeHandle)
+        return handle.denial_snapshot
 
     def destroy(self, handle: SandboxHandle) -> None:
-        raise NotImplementedError
+        assert isinstance(handle, FakeHandle)
+        self.calls.append(("destroy", handle.spec.name))
+        handle.destroyed = True
+        self._active.discard(handle.spec.name)
