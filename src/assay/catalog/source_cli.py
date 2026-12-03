@@ -11,17 +11,20 @@ rewrites the config second; ``purge`` is refused.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from assay.catalog.cli import _catalog_root, _default_retired_by
+from assay.catalog.cli import _catalog_root, _default_retired_by, _round_trips_utf8
 from assay.catalog.store import FileCatalog
 from assay.config import add_source, remove_source
 from assay.config.errors import ConfigError
 from assay.config.loader import parse_yaml, read_config_text
+from assay.config.redact import scrub
 from assay.config.schema import CollectorConfig, RemovePolicy
+from assay.review.queue import _secrets
 
 
 def _policy_value(value: str) -> RemovePolicy:
@@ -90,7 +93,11 @@ def run_remove(
     (the catalog step then finds nothing left to do) and a re-run of a completed
     removal — the entry gone — is the same ``no source with id`` exit 1 any unknown
     id gets. ``purge`` is refused at exit 2 before anything is written: it is not
-    supported yet (COLLECTOR 11 keeps it for legal and privacy requests).
+    supported yet (COLLECTOR 11 keeps it for legal and privacy requests). An
+    explicitly given blank ``--removed-by`` is refused at exit 2 as well — only an
+    omitted flag defaults to the OS account — a value that no UTF-8 decode could
+    read refuses too, and the name is scrubbed of the config's resolved credentials
+    before it reaches the removal row, a retirement row or a cancellation verdict.
     """
     entry = remove_source(config, source_id)
     effective = RemovePolicy(policy) if policy is not None else entry.policy
@@ -100,7 +107,30 @@ def run_remove(
             file=sys.stderr,
         )
         return 2
-    by = removed_by if removed_by else _default_retired_by()
+    # The name the audit rows carry answers to E8/E9's rules (E10-fix): an explicitly
+    # given blank refuses — it must not fall back to the OS account the way an omitted
+    # flag does — and a value that no UTF-8 decode could read refuses too, before any
+    # write. Both checks come after the purge refusal and before the catalog opens.
+    if removed_by is not None:
+        if not _round_trips_utf8(removed_by):
+            print(
+                f"assay: source {source_id}: --removed-by {ascii(removed_by)} is not"
+                " UTF-8 text, so nothing is removed",
+                file=sys.stderr,
+            )
+            return 2
+        if removed_by.strip() == "":
+            print(
+                f"assay: source {source_id}: say who removed it, in a --removed-by that"
+                " survives a strip",
+                file=sys.stderr,
+            )
+            return 2
+    # The free text is scrubbed of the config's resolved credentials before the store
+    # sees it — the removal row, the retirement rows and the cancellation verdicts'
+    # reviewer all carry it — the way a retire's reason and --retired-by are (E9).
+    secrets = _secrets(config, os.environ)
+    by = scrub(removed_by if removed_by is not None else _default_retired_by(), secrets)
     with FileCatalog(_catalog_root(config)) as catalog:
         summary = catalog.remove_source(
             source_id, policy=effective, removed_by=by, removed_at=datetime.now(UTC)
