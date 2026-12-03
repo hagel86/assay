@@ -18,13 +18,20 @@ from typing import Any
 
 import pytest
 import yaml
+from test_catalog_store import make_record
 
 import assay.collect.registry as registry
+from assay.catalog.records import AdmissionStatus, Watermark
+from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.config import load_config
 
 IMAGE = "registry.example.net/assay/payments@sha256:" + "ab12" * 16
 REMOVED_AT = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
+
+
+def _watermark() -> Watermark:
+    return Watermark(datetime(2026, 11, 16, 15, 40, tzinfo=UTC), 4821)
 
 
 def source_entry(source_id: str, repo: str, **overrides: Any) -> dict[str, Any]:
@@ -289,3 +296,278 @@ def test_add_builds_no_provider_and_touches_no_transport(
     feed_stdin(monkeypatch, yaml.safe_dump(source_entry("ledger", "acme/ledger")))
 
     assert main(["source", "add", "--config", str(config)]) == 0
+
+
+# --- remove --------------------------------------------------------------------------------------
+
+
+def store_records(tmp_path: Path, source_id: str, *numbers: int, **overrides: Any) -> None:
+    """Store one settled record per named pull under ``source_id`` in the tmp catalog."""
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        for number in numbers:
+            catalog.upsert_record(
+                make_record(
+                    f"github:acme/payments-core:{number}",
+                    source_id,
+                    collected_at=datetime(2026, 11, 17, 6, 0, tzinfo=UTC),
+                    **overrides,
+                )
+            )
+
+
+def records_of(tmp_path: Path, source_id: str) -> list[Any]:
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        return list(catalog.list_records())
+
+
+def removals_of(tmp_path: Path) -> tuple[Any, ...]:
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        return catalog.source_removals()
+
+
+def test_remove_defaults_to_the_entry_s_on_remove_policy_and_drops_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(
+        tmp_path,
+        [
+            source_entry("docs-site", "acme/docs-site", retention={"on_remove": "retire"}),
+            source_entry("payments-core", "acme/payments-core"),
+        ],
+    )
+    store_records(tmp_path, "docs-site", 4821)
+    monkeypatch.setenv("LOGNAME", "remover-bot")
+
+    rc = main(["source", "remove", "docs-site", "--config", str(config)])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    # The entry is gone from the config and the file still loads.
+    assert [source.id for source in load_config(str(config)).sources] == ["payments-core"]
+    # `retire` came from the entry's own retention.on_remove, not from a flag.
+    assert "policy retire" in out
+    stored = records_of(tmp_path, "docs-site")
+    assert [record.admission_status for record in stored] == [AdmissionStatus.RETIRED]
+    assert stored[0].retire_reason == "source_removed"
+    assert stored[0].source_status == "removed"
+    (removal,) = removals_of(tmp_path)
+    assert removal.policy.value == "retire"
+    assert removal.removed_by == "remover-bot"
+    assert removal.retired == ("github:acme/payments-core:4821",)
+    assert removal.cancelled == ()
+    assert removal.marked == 1
+    # The other source is untouched.
+    assert [
+        (record.admission_status, record.source_status)
+        for record in records_of(tmp_path, "payments-core")
+    ] == []
+
+
+def test_remove_without_a_recorded_policy_defaults_to_keep(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    store_records(tmp_path, "payments-core", 4821)
+
+    rc = main(["source", "remove", "payments-core", "--config", str(config)])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    # `keep` is not retire: admitted records stay admitted, only marked as from a
+    # removed source, and the blobs and default evaluation membership are untouched.
+    stored = records_of(tmp_path, "payments-core")
+    assert [record.admission_status for record in stored] == [AdmissionStatus.ADMITTED]
+    assert stored[0].source_status == "removed"
+    assert removals_of(tmp_path)[0].policy.value == "keep"
+    assert "policy keep" in out
+
+
+def test_remove_explicit_policy_overrides_the_entry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(
+        tmp_path,
+        [source_entry("docs-site", "acme/docs-site", retention={"on_remove": "retire"})],
+    )
+    store_records(tmp_path, "docs-site", 4821)
+
+    rc = main(["source", "remove", "docs-site", "--config", str(config), "--policy", "keep"])
+
+    assert rc == 0
+    stored = records_of(tmp_path, "docs-site")
+    assert [record.admission_status for record in stored] == [AdmissionStatus.ADMITTED]
+    assert removals_of(tmp_path)[0].policy.value == "keep"
+
+
+def test_remove_of_an_unknown_id_exits_1_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+
+    rc = main(["source", "remove", "nobody", "--config", str(config)])
+
+    out = capsys.readouterr()
+    assert rc == 1
+    assert "no source with id 'nobody'" in out.err
+    assert config.read_bytes() == original
+    assert removals_of(tmp_path) == ()
+
+
+def test_remove_purge_is_refused_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`purge` is not supported yet: a refusal at exit 2 that touches nothing."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    store_records(tmp_path, "payments-core", 4821)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.set_watermark(
+            "payments-core",
+            _watermark(),
+            collector_version="1.0.0",
+            config_hash="sha256:" + "aa02" * 16,
+        )
+
+    rc = main(["source", "remove", "payments-core", "--config", str(config), "--policy", "purge"])
+
+    out = capsys.readouterr()
+    assert rc == 2
+    assert "purge is not supported yet" in out.err
+    assert config.read_bytes() == original
+    stored = records_of(tmp_path, "payments-core")
+    assert [(r.admission_status, r.source_status) for r in stored] == [
+        (AdmissionStatus.ADMITTED, "active")
+    ]
+    assert removals_of(tmp_path) == ()
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_watermark("payments-core") is not None
+
+    # The entry's own retention.on_remove names purge: refused the same way.
+    configured = write_config(
+        tmp_path,
+        [source_entry("payments-core", "acme/payments-core", retention={"on_remove": "purge"})],
+    )
+    rc = main(["source", "remove", "payments-core", "--config", str(configured)])
+    assert rc == 2
+    assert "purge is not supported yet" in capsys.readouterr().err
+
+
+def test_remove_cancels_the_pending_items_and_reports_the_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.upsert_record(
+            make_record(
+                "github:acme/payments-core:4821",
+                "payments-core",
+                collected_at=datetime(2026, 11, 17, 6, 0, tzinfo=UTC),
+            )
+        )
+        catalog.upsert_record(
+            make_record(
+                "github:acme/payments-core:4822",
+                "payments-core",
+                status=AdmissionStatus.PENDING_REVIEW,
+                collected_at=datetime(2026, 11, 17, 6, 0, tzinfo=UTC),
+            )
+        )
+
+    rc = main(["source", "remove", "payments-core", "--config", str(config)])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "1 review item(s) cancelled" in out
+    stored = {record.task_id: record for record in records_of(tmp_path, "payments-core")}
+    cancelled = stored["github:acme/payments-core:4822"]
+    assert cancelled.admission_status is AdmissionStatus.REJECTED
+    assert cancelled.rejection_code == "source_removed"
+    # The queue no longer offers the cancelled item.
+    rc = main(["review", "list", "--config", str(config)])
+    assert rc == 0
+    assert "4822" not in capsys.readouterr().out
+
+
+def test_remove_records_who_removed_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+
+    rc = main(
+        [
+            "source",
+            "remove",
+            "payments-core",
+            "--config",
+            str(config),
+            "--policy",
+            "keep",
+            "--removed-by",
+            "ops",
+        ]
+    )
+
+    assert rc == 0
+    assert removals_of(tmp_path)[0].removed_by == "ops"
+
+
+def test_remove_keeps_the_catalog_record_when_the_config_rewrite_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catalog first, config second: when the rewrite fails the removal stays recorded,
+    the entry stays in the file, and the command says so at exit 1 — and a re-run
+    finishes the job without writing anything twice."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    store_records(tmp_path, "payments-core", 4821)
+    config.parent.chmod(0o500)
+    try:
+        rc = main(["source", "remove", "payments-core", "--config", str(config)])
+    finally:
+        config.parent.chmod(0o700)
+
+    out = capsys.readouterr()
+    assert rc == 1
+    assert "recorded in the catalog" in out.err
+    assert "could not be rewritten" in out.err
+    assert config.read_bytes() == original
+    assert [removal.policy.value for removal in removals_of(tmp_path)] == ["keep"]
+
+    # The retry is idempotent: the removal row stays one, no verdict is written twice.
+    rc = main(["source", "remove", "payments-core", "--config", str(config)])
+
+    assert rc == 0
+    assert len(removals_of(tmp_path)) == 1
+    assert [source.id for source in load_config(str(config)).sources] == []
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert len(catalog.review_verdicts("github:acme/payments-core:4821")) == 0
+
+
+def test_a_second_remove_of_a_gone_entry_is_an_unknown_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Removing twice in a row: the entry is gone, so the second remove is exit 1 —
+    the removal is already complete and the catalog row stands."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    assert main(["source", "remove", "payments-core", "--config", str(config)]) == 0
+    capsys.readouterr()
+
+    rc = main(["source", "remove", "payments-core", "--config", str(config)])
+
+    out = capsys.readouterr()
+    assert rc == 1
+    assert "no source with id 'payments-core'" in out.err
+    assert len(removals_of(tmp_path)) == 1
+
+
+def test_an_unknown_policy_value_is_a_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+
+    with pytest.raises(SystemExit) as refused:
+        main(["source", "remove", "payments-core", "--config", str(config), "--policy", "nope"])
+
+    out = capsys.readouterr()
+    assert refused.value.code == 1
+    assert "unknown policy 'nope'" in out.err
+    assert "keep, retire, purge" in out.err
