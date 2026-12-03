@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -199,6 +200,48 @@ class History:
 
     def calls(self, name: str) -> list[tuple[str, ...]]:
         return [call for call in self.source.calls if call[0] == name]
+
+
+def land_removal(history: History, number: int, paths: Sequence[str]) -> Landed:
+    """Merge a pull whose diff only deletes text files, the way ``land`` merges additions."""
+    parent = history.repo.git("rev-parse", "HEAD").strip()
+    for name in paths:
+        (history.repo.path / name).unlink()
+    history.repo.git("add", "-A")
+    history.repo.git("commit", "-q", "-m", f"pull {number}")
+    merge = history.repo.git("rev-parse", "HEAD").strip()
+    patch_files = [
+        PatchFile(
+            path=name,
+            status="removed",
+            before_blob="0" * 40,
+            after_blob="1" * 40,
+            is_binary=False,
+            diff=hunks_of(history.repo, parent, merge, name),
+        )
+        for name in paths
+    ]
+    when = T0 + number * HOUR
+    pull = PullRequest(
+        number=number,
+        title=f"Pull {number}",
+        body="",
+        head_ref=f"fix/{number}",
+        base_ref="main",
+        base_sha=parent,
+        head_sha=merge,
+        merge_commit_sha=merge,
+        created_at=when - HOUR,
+        updated_at=when,
+        merged_at=when,
+        is_merged=True,
+    )
+    commit = Commit(merge, (parent,), when - HOUR, when - HOUR, f"pull {number}")
+    merge_base = MergeBase(parent, (merge,), parent, "squash")
+    landed = Landed(pull, patch_files, merge_base)
+    history.source.add_pull(pull, files=patch_files, commits=[commit], merge_base=merge_base)
+    history.landed[number] = landed
+    return landed
 
 
 def report(outcomes: dict[str, str]) -> str:
@@ -536,6 +579,111 @@ def test_a_shallow_snapshot_holds_a_git_repository_whose_history_ends_at_the_bas
             *(name.rsplit("/", 1)[0] for name in patched),  # the dirs the patch creates
             *patched,
         }
+
+
+def scratches_of(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every scratch directory the run makes, the pipeline's and git's alike."""
+    scratches: list[str] = []
+    real_temporary_directory = tempfile.TemporaryDirectory
+
+    def recording(*args: object, **kwargs: object) -> tempfile.TemporaryDirectory[str]:
+        scratch = real_temporary_directory(*args, **kwargs)  # type: ignore[arg-type]
+        scratches.append(scratch.name)
+        return scratch
+
+    monkeypatch.setattr("tempfile.TemporaryDirectory", recording)
+    return scratches
+
+
+def land_gone_files(history: History) -> None:
+    """The base gains two tracked text files, and pull 1 deletes them: ``src/gone.py``
+    with its gold patch, ``tests/test_gone.py`` with its test patch."""
+    history.repo.commit(
+        {"src/gone.py": "GONE = True\n", "tests/test_gone.py": "def test_gone(): ...\n"}
+    )
+    land_removal(history, 1, ("src/gone.py", "tests/test_gone.py"))
+
+
+def status_of(
+    tree_probes: list[dict[str, subprocess.CompletedProcess[bytes]]], index: int
+) -> set[str]:
+    lines = tree_probes[index]["status"].stdout.decode("utf-8", "replace").strip()
+    return set(lines.split("\n")) if lines else set()
+
+
+def test_a_shallow_smoke_tree_carries_the_patch_deletions(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A patch may delete files the base tracks, and the overlay the smoke trees were
+    # built with only adds and overwrites: a deleted file stayed behind in B and C. The
+    # trees must hold the patch's deletions — gone from the working tree, shown by git
+    # as tracked removals against the shallow base — and the scratch their .git was
+    # borrowed from must be gone once the run is done.
+    land_gone_files(history)
+    scratches = scratches_of(monkeypatch)
+    runner = GitInspectRunner(good(1))
+
+    result = run_once(
+        history,
+        catalog,
+        runner,
+        tmp_path,
+        effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+    )
+
+    assert result.records == ("github:acme/payments-core:1",)
+    # A holds the base with both files still tracked; B and C hold the deletions.
+    assert "src/gone.py" in runner.tree_files[0]
+    assert "tests/test_gone.py" in runner.tree_files[0]
+    assert "tests/test_gone.py" not in runner.tree_files[1]  # B: the test patch deleted it
+    assert "src/gone.py" not in runner.tree_files[4]  # C: the gold patch deleted it
+    assert "tests/test_gone.py" not in runner.tree_files[4]
+    # git sees the deletions as tracked removals against the shallow base, not a
+    # clean tree and not untracked leftovers.
+    assert status_of(runner.tree_probes, 1) == {" D tests/test_gone.py"}
+    assert status_of(runner.tree_probes, 4) == {" D src/gone.py", " D tests/test_gone.py"}
+    assert scratches  # the smoke trees' scratch export ran
+    assert all(not Path(name).exists() for name in scratches)
+
+
+def test_a_failed_smoke_tree_copy_leaves_no_scratch_behind(
+    history: History,
+    catalog: FileCatalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The scratch the smoke trees borrow their .git from is removed on every exit: a
+    # failure while copying it into a tree surfaces as the error it is, and the
+    # scratch is still gone.
+    land_gone_files(history)
+    scratches = scratches_of(monkeypatch)
+    real_copytree = shutil.copytree
+
+    def fails_on_a_git_copy(*args: object, **kwargs: object) -> object:
+        if str(args[1]).endswith("/.git"):
+            raise OSError("the copy of .git failed")
+        return real_copytree(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("shutil.copytree", fails_on_a_git_copy)
+
+    raised: OSError | None = None
+    try:
+        run_once(
+            history,
+            catalog,
+            FakeTestRunner(good(1)),
+            tmp_path,
+            effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
+        )
+    except OSError as error:
+        raised = error
+
+    assert isinstance(raised, OSError)
+    assert scratches
+    assert all(not Path(name).exists() for name in scratches)
 
 
 def test_a_run_leaves_only_its_cache_in_the_work_directory(
