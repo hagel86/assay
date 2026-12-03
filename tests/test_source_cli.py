@@ -19,12 +19,15 @@ from typing import Any
 import pytest
 import yaml
 from test_catalog_store import make_record
+from test_transport import ScriptedBackend
 
 import assay.collect.registry as registry
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.config import load_config
+from assay.sources.base import PullRequest
+from assay.testing.fake_source import FakeSource
 
 IMAGE = "registry.example.net/assay/payments@sha256:" + "ab12" * 16
 REMOVED_AT = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
@@ -572,3 +575,76 @@ def test_an_unknown_policy_value_is_a_usage_error(
     assert refused.value.code == 1
     assert "unknown policy 'nope'" in out.err
     assert "keep, retire, purge" in out.err
+
+
+# --- the next run --------------------------------------------------------------------------------
+
+
+def skipped_pull(number: int) -> Any:
+    """A merged pull whose target is not the default branch: the metadata gate skips it."""
+    return PullRequest(
+        number=number,
+        title=f"Pull {number}",
+        body="",
+        head_ref=f"fix/{number}",
+        base_ref="develop",
+        base_sha="a" * 40,
+        head_sha="b" * 40,
+        merge_commit_sha="c" * 40,
+        created_at=REMOVED_AT,
+        updated_at=REMOVED_AT,
+        merged_at=REMOVED_AT,
+        is_merged=True,
+    )
+
+
+def test_the_run_after_a_removal_does_not_contact_the_removed_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After `source remove`, the next collect run makes no request for the removed
+    source and never builds its provider: it reports the removal from the catalog's
+    removal record instead, and the journal keeps that report."""
+    from assay.collect.journal import find_journal, read_events
+
+    config = write_config(tmp_path, [source_entry("a", "acme/a"), source_entry("b", "acme/b")])
+    assert main(["source", "remove", "a", "--config", str(config)]) == 0
+    capsys.readouterr()
+    asked: list[str] = []
+
+    def recording_provider(request: registry.ProviderRequest) -> FakeSource:
+        asked.append(request.source.id)
+        return FakeSource().add_pull(skipped_pull(1))
+
+    monkeypatch.setattr(registry, "_PROVIDERS", {"github": recording_provider})
+    backend = ScriptedBackend()
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = main(["collect", "--config", str(config)])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert asked == ["b"]
+    assert backend.calls == []
+    assert "source a: removed (policy keep)" in out
+    events = read_events(find_journal(tmp_path / "catalog", None))
+    assert any(
+        event.get("kind") == "source_removed"
+        and event.get("source") == "a"
+        and event.get("policy") == "keep"
+        for event in events
+    )
+
+    # `collect status` reads the journal alone: the removed source is not in the run's
+    # source set, and the report's shape is unchanged.
+    assert main(["collect", "status", "--config", str(config), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert set(report) == {
+        "run_id",
+        "state",
+        "started_at",
+        "ended_at",
+        "config_hash",
+        "sources",
+        "total",
+    }
+    assert sorted(report["sources"]) == ["b"]
