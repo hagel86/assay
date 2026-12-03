@@ -309,7 +309,13 @@ def assemble(
 
     owner, _, repo = source.repo.rpartition("/")
     now = catalog.clock()
-    admitted = not effective.review.required and effective.review.mode == "auto"
+    # A flake-pruned candidate (E7) is never auto-admitted: it waits in the review queue
+    # even under review mode auto, whatever the source's own settings would admit.
+    admitted = (
+        not effective.review.required
+        and effective.review.mode == "auto"
+        and not validation.flake_pruned
+    )
     # A config may omit data_classification, tracker host and log_parser; the loader
     # leaves them empty (the golden config hashes pin that), but a record holds strings.
     # An omitted source host is stored as its provider's default — the spelling the
@@ -366,6 +372,8 @@ def assemble(
         canary_id=catalog.canary_id,
         watermark=Watermark(pull.merged_at, pull.number),
         flake_runs=validation.flake_runs,
+        flake_pruned=validation.flake_pruned,
+        flake_pruned_tests=validation.flake_pruned_tests,
         collected_at=now,
         updated_at=now,
     )
