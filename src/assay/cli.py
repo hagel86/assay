@@ -294,9 +294,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         "eval",
         help="run and inspect coding-agent evaluations",
     )
-    eval_commands = eval_cmd.add_subparsers(
-        dest="eval_command", metavar="<command>", required=True
-    )
+    eval_commands = eval_cmd.add_subparsers(dest="eval_command", metavar="<command>", required=True)
     eval_tasks = eval_commands.add_parser("tasks", help="list selected and excluded tasks")
     eval_tasks.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
     eval_tasks.add_argument("--include-held-out", action="store_true")

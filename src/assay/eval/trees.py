@@ -6,6 +6,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -94,6 +95,7 @@ class TreeCache:
         self._provider_for = provider_for
         self._history = history
         self._clone = clone
+        self._lock = threading.Lock()
 
     def _ensure_clone(self, source_id: str) -> tuple[Path, tuple[str, ...]]:
         target = self._provider_for(source_id)
@@ -121,6 +123,12 @@ class TreeCache:
         cached = self.root / "trees" / self._history / _digest_part(task.content_hash)
         if cached.is_dir():
             return cached
+        with self._lock:
+            if cached.is_dir():
+                return cached
+            return self._build_base_tree(task, cached)
+
+    def _build_base_tree(self, task: EvalTask, cached: Path) -> Path:
         clone_dir, secrets = self._ensure_clone(task.source_id)
         cached.parent.mkdir(parents=True, exist_ok=True)
         tmp_dir = Path(tempfile.mkdtemp(prefix="tree-", dir=cached.parent))

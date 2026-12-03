@@ -68,9 +68,15 @@ def _seed_catalog_and_trees(tmp_path: Path, n_tasks: int = 3) -> tuple[Path, Tre
     }
     subprocess.run(["git", "-C", str(repo), "init", "--quiet"], env=env, check=True)
     subprocess.run(["git", "-C", str(repo), "add", "."], env=env, check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "base"], env=env, check=True, capture_output=True
+    )
     base_sha = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True, capture_output=True, text=True
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
     with_tests = tmp_path / "with_tests"
@@ -92,7 +98,19 @@ def _seed_catalog_and_trees(tmp_path: Path, n_tasks: int = 3) -> tuple[Path, Tre
                 TaskRecord(
                     task_id=f"github:org/repo:{i}",
                     content_hash=f"sha256:{i:064x}",
-                    source=SourceInfo("src1", "github", "github.com", "org", "repo", i, base_sha, "2" * 40, now, now, now),
+                    source=SourceInfo(
+                        "src1",
+                        "github",
+                        "github.com",
+                        "org",
+                        "repo",
+                        i,
+                        base_sha,
+                        "2" * 40,
+                        now,
+                        now,
+                        now,
+                    ),
                     tracker=TrackerInfo("none", "", None, None, "pull_request", ()),
                     environment=EnvironmentRef("e1", _HASH, None, ("pytest",), "pytest_json"),
                     problem_statement_ref=stmt_ref,

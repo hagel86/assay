@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import json
 import random
+import sys
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -16,6 +18,7 @@ from assay import __version__
 from assay.catalog.errors import CatalogError
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
+from assay.config.redact import scrub
 from assay.docker import DockerLimits, ProcessRunner, docker_child_env, subprocess_runner
 from assay.eval.adapters.base import HarnessAdapter
 from assay.eval.adapters.registry import adapter_for
@@ -23,10 +26,10 @@ from assay.eval.config import eval_config_hash
 from assay.eval.grader import Grader
 from assay.eval.sandbox.base import SandboxBackend, bundle_digest
 from assay.eval.sandbox.registry import backend_for
-from assay.eval.store import EvalArm, EvalStore
+from assay.eval.store import EvalArm, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
 from assay.eval.trees import TreeCache, provider_for_collector_config
-from assay.eval.trial import execute_trial, record_trial
+from assay.eval.trial import TrialExecution, execute_trial, record_trial
 from assay.eval.types import (
     ArmSpec,
     EvalConfig,
@@ -35,6 +38,7 @@ from assay.eval.types import (
     canonical_json,
     prompt_hash,
 )
+from assay.types import Outcome
 
 _RETRYABLE_OUTCOMES = frozenset({"infra_error", "grader_error"})
 _CLEANUP_TIMEOUT_SECONDS = 10.0
@@ -197,8 +201,8 @@ def run_eval(
     egress_preflight: Callable[[], bool] | None = None,
     secrets: Sequence[str] = (),
 ) -> RunOutcome:
-    """Plan and execute an eval run (serial in EV10a; parallel workers added in EV10b)."""
-    _ = workers
+    """Plan and execute an eval run with bounded worker parallelism (EV10a + EV10b)."""
+    effective_workers = max(1, workers)
     try:
         cat = catalog_factory(config.catalog_path())
     except CatalogError as exc:
@@ -347,8 +351,128 @@ def run_eval(
             planned_total = len(planned.items)
 
         deadline = clock() + config.budget.max_wall_hours * 3600.0
-        while True:
-            if clock() >= deadline:
+        if effective_workers == 1:
+            while True:
+                if clock() >= deadline:
+                    store.set_run_status(run_id, "interrupted")
+                    done, _ = _count_done(store, run_id)
+                    return RunOutcome(
+                        exit_code=2,
+                        run_id=run_id,
+                        status="interrupted",
+                        planned_trials=planned_total,
+                        completed_trials=done,
+                        arms=arm_ids,
+                        backend=config.sandbox.backend,
+                        message="stopped at budget.max_wall_hours",
+                    )
+                trial = store.claim_trial(run_id)
+                if trial is None:
+                    break
+                arm = arm_map[trial.arm_id]
+                task = task_map[trial.task_id]
+                try:
+                    execution = execute_trial(
+                        trial,
+                        task,
+                        arm,
+                        adapters[arm.harness],
+                        active_sandbox,
+                        active_trees,
+                        active_grader,
+                        config,
+                        workdir=Path(config.workdir),
+                        keep_workdirs=keep_workdirs,
+                        secrets=secrets,
+                    )
+                except KeyboardInterrupt:
+                    store.requeue_trial(trial.trial_id)
+                    store.set_run_status(run_id, "interrupted")
+                    done, _ = _count_done(store, run_id)
+                    return RunOutcome(
+                        exit_code=3,
+                        run_id=run_id,
+                        status="interrupted",
+                        planned_trials=planned_total,
+                        completed_trials=done,
+                        arms=arm_ids,
+                        backend=config.sandbox.backend,
+                        message="interrupted by user",
+                    )
+                except Exception as exc:
+                    execution = TrialExecution(
+                        trial_id=trial.trial_id,
+                        outcome=Outcome.INFRA_ERROR,
+                        error_code="worker_error",
+                        agent_log=scrub(str(exc), secrets),
+                    )
+                record_trial(store, cat, execution)
+        else:
+            wall_stopped = False
+            in_flight: dict[concurrent.futures.Future[TrialExecution], EvalTrial] = {}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
+                try:
+                    while True:
+                        while len(in_flight) < effective_workers:
+                            if clock() >= deadline:
+                                wall_stopped = True
+                                break
+                            trial = store.claim_trial(run_id)
+                            if trial is None:
+                                break
+                            arm = arm_map[trial.arm_id]
+                            task = task_map[trial.task_id]
+                            fut = pool.submit(
+                                execute_trial,
+                                trial,
+                                task,
+                                arm,
+                                adapters[arm.harness],
+                                active_sandbox,
+                                active_trees,
+                                active_grader,
+                                config,
+                                workdir=Path(config.workdir),
+                                keep_workdirs=keep_workdirs,
+                                secrets=secrets,
+                            )
+                            in_flight[fut] = trial
+                        if not in_flight:
+                            break
+                        done_futs, _ = concurrent.futures.wait(
+                            in_flight, return_when=concurrent.futures.FIRST_COMPLETED
+                        )
+                        for fut in done_futs:
+                            trial = in_flight.pop(fut)
+                            try:
+                                execution = fut.result()
+                            except Exception as exc:
+                                execution = TrialExecution(
+                                    trial_id=trial.trial_id,
+                                    outcome=Outcome.INFRA_ERROR,
+                                    error_code="worker_error",
+                                    agent_log=scrub(str(exc), secrets),
+                                )
+                            record_trial(store, cat, execution)
+                        if wall_stopped and not in_flight:
+                            break
+                except KeyboardInterrupt:
+                    for fut, trial in list(in_flight.items()):
+                        fut.cancel()
+                        store.requeue_trial(trial.trial_id)
+                    store.set_run_status(run_id, "interrupted")
+                    done, _ = _count_done(store, run_id)
+                    return RunOutcome(
+                        exit_code=3,
+                        run_id=run_id,
+                        status="interrupted",
+                        planned_trials=planned_total,
+                        completed_trials=done,
+                        arms=arm_ids,
+                        backend=config.sandbox.backend,
+                        message="interrupted by user",
+                    )
+            if wall_stopped:
                 store.set_run_status(run_id, "interrupted")
                 done, _ = _count_done(store, run_id)
                 return RunOutcome(
@@ -361,40 +485,6 @@ def run_eval(
                     backend=config.sandbox.backend,
                     message="stopped at budget.max_wall_hours",
                 )
-            trial = store.claim_trial(run_id)
-            if trial is None:
-                break
-            arm = arm_map[trial.arm_id]
-            task = task_map[trial.task_id]
-            try:
-                execution = execute_trial(
-                    trial,
-                    task,
-                    arm,
-                    adapters[arm.harness],
-                    active_sandbox,
-                    active_trees,
-                    active_grader,
-                    config,
-                    workdir=Path(config.workdir),
-                    keep_workdirs=keep_workdirs,
-                    secrets=secrets,
-                )
-            except KeyboardInterrupt:
-                store.requeue_trial(trial.trial_id)
-                store.set_run_status(run_id, "interrupted")
-                done, _ = _count_done(store, run_id)
-                return RunOutcome(
-                    exit_code=3,
-                    run_id=run_id,
-                    status="interrupted",
-                    planned_trials=planned_total,
-                    completed_trials=done,
-                    arms=arm_ids,
-                    backend=config.sandbox.backend,
-                    message="interrupted by user",
-                )
-            record_trial(store, cat, execution)
 
         store.set_run_status(run_id, "finished")
         done, has_platform_err = _count_done(store, run_id)
@@ -409,9 +499,11 @@ def run_eval(
         )
 
 
-_CLI_SANDBOX_FACTORY: Callable[[EvalConfig], SandboxBackend] = lambda cfg: backend_for(
-    cfg.sandbox.backend
-)
+def _default_sandbox(cfg: EvalConfig) -> SandboxBackend:
+    return backend_for(cfg.sandbox.backend)
+
+
+_CLI_SANDBOX_FACTORY: Callable[[EvalConfig], SandboxBackend] = _default_sandbox
 _CLI_TREES_FACTORY: Callable[[EvalConfig], TreeCache] = _default_trees
 _CLI_GRADER_FACTORY: Callable[[EvalConfig], Grader] = _default_grader
 _CLI_ADAPTER_FACTORY: Callable[[HarnessSpec], HarnessAdapter] = adapter_for
@@ -425,7 +517,34 @@ def run_tasks(
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
-    raise NotImplementedError
+    """List selected and excluded tasks without starting Docker."""
+    out = stream if stream is not None else sys.stdout
+    with catalog_factory(config.catalog_path()) as cat:
+        sel = select_tasks(cat, config, include_held_out=include_held_out)
+    if as_json:
+        payload = {
+            "selected": [
+                {
+                    "task_id": t.task_id,
+                    "tier": t.human_bucket,
+                    "visibility": t.visibility,
+                }
+                for t in sel.tasks
+            ],
+            "excluded": [{"task_id": tid, "reason": reason} for tid, reason in sel.excluded],
+        }
+        print(json.dumps(payload, indent=2), file=out)
+    else:
+        print(f"selected: {len(sel.tasks)}", file=out)
+        for t in sel.tasks:
+            print(
+                f"  {t.task_id}  tier={t.human_bucket or 'unlabelled'}  visibility={t.visibility}",
+                file=out,
+            )
+        print(f"excluded: {len(sel.excluded)}", file=out)
+        for tid, reason in sel.excluded:
+            print(f"  {tid}  reason={reason}", file=out)
+    return 0
 
 
 def run_status(
@@ -436,7 +555,38 @@ def run_status(
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
-    raise NotImplementedError
+    """Display trial counts by status/outcome, tokens, wall time, and egress denials."""
+    out = stream if stream is not None else sys.stdout
+    with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
+        try:
+            st = store.run_status(run_id)
+        except EvalStoreError as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+    if as_json:
+        payload = {
+            "run_id": st.run.run_id,
+            "status": st.run.status,
+            "by_status": dict(st.by_status),
+            "by_outcome": dict(st.by_outcome),
+            "total_wall_seconds": st.total_wall_seconds,
+            "total_input_tokens": st.total_input_tokens,
+            "total_output_tokens": st.total_output_tokens,
+            "total_egress_denied": st.total_egress_denied,
+        }
+        print(json.dumps(payload, indent=2), file=out)
+    else:
+        print(f"run_id: {st.run.run_id}  status: {st.run.status}", file=out)
+        for outcome_name, count in sorted(st.by_outcome.items()):
+            print(f"  {outcome_name}: {count}", file=out)
+        print(
+            f"wall_seconds: {st.total_wall_seconds:.2f}  "
+            f"tokens: {st.total_input_tokens} in / {st.total_output_tokens} out  "
+            f"egress_denied: {st.total_egress_denied}",
+            file=out,
+        )
+    return 0
 
 
 def run_cli_eval(
@@ -452,4 +602,51 @@ def run_cli_eval(
     as_json: bool = False,
     stream: TextIO | None = None,
 ) -> int:
-    raise NotImplementedError
+    """CLI entry point for ``assay eval run``."""
+    out = stream if stream is not None else sys.stdout
+    sandbox = None if dry_run else _CLI_SANDBOX_FACTORY(config)
+    trees = None if dry_run else _CLI_TREES_FACTORY(config)
+    grader = None if dry_run else _CLI_GRADER_FACTORY(config)
+    result = run_eval(
+        config,
+        arms=arms,
+        limit=limit,
+        epochs=epochs,
+        resume=resume,
+        dry_run=dry_run,
+        include_held_out=include_held_out,
+        keep_workdirs=keep_workdirs,
+        workers=config.max_parallel,
+        adapter_factory=_CLI_ADAPTER_FACTORY,
+        sandbox=sandbox,
+        trees=trees,
+        grader=grader,
+    )
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "run_id": result.run_id,
+                    "status": result.status,
+                    "exit_code": result.exit_code,
+                    "planned_trials": result.planned_trials,
+                    "completed_trials": result.completed_trials,
+                    "arms": list(result.arms),
+                    "backend": result.backend,
+                    "message": result.message,
+                },
+                indent=2,
+            ),
+            file=out,
+        )
+    else:
+        if result.run_id is not None:
+            print(f"run_id: {result.run_id}", file=out)
+        print(
+            f"status: {result.status}  planned: {result.planned_trials}  "
+            f"completed: {result.completed_trials}  backend: {result.backend}",
+            file=out,
+        )
+        if result.message:
+            print(f"assay: {result.message}", file=sys.stderr)
+    return result.exit_code
