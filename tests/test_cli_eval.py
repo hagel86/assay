@@ -244,9 +244,7 @@ def test_eval_run_cli_prints_run_id_and_bad_config_lists_all_problems(
     assert "catalog" in stderr
 
 
-def test_eval_report_cli_json_and_text(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_eval_report_cli_json_and_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cat_dir, _ = _seed_catalog_and_trees(tmp_path, n_tasks=2)
     cfg_path = _write_eval_yaml(tmp_path, cat_dir, tmp_path / "work")
     with FileCatalog(cat_dir) as cat:

@@ -24,6 +24,7 @@ from assay.eval.adapters.base import HarnessAdapter
 from assay.eval.adapters.registry import adapter_for
 from assay.eval.config import eval_config_hash
 from assay.eval.grader import Grader
+from assay.eval.report import EmptyReportError, build_report, render_json, render_text
 from assay.eval.sandbox.base import SandboxBackend, bundle_digest
 from assay.eval.sandbox.registry import backend_for
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError, EvalTrial
@@ -660,4 +661,15 @@ def run_report(
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
-    raise NotImplementedError
+    """Render per-arm pass-rate report for ``run_id`` (exit 2 unreliable, 1 empty/unknown)."""
+    out = stream if stream is not None else sys.stdout
+    with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
+        try:
+            rep = build_report(store, run_id, catalog=cat, config=config)
+        except (EvalStoreError, EmptyReportError) as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+    rendered = render_json(rep) if as_json else render_text(rep)
+    print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
+    return 2 if rep.unreliable else 0

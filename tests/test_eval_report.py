@@ -74,7 +74,17 @@ def _seed_tasks(cat: FileCatalog, buckets: dict[int, str]) -> None:
                 task_id=f"github:org/repo:{idx}",
                 content_hash=f"sha256:{idx:064x}",
                 source=SourceInfo(
-                    "src1", "github", "github.com", "org", "repo", idx, "1" * 40, "2" * 40, now, now, now
+                    "src1",
+                    "github",
+                    "github.com",
+                    "org",
+                    "repo",
+                    idx,
+                    "1" * 40,
+                    "2" * 40,
+                    now,
+                    now,
+                    now,
                 ),
                 tracker=TrackerInfo("none", "", None, None, "pull_request", ()),
                 environment=EnvironmentRef("e1", _HASH, None, ("pytest",), "pytest_json"),
@@ -136,12 +146,18 @@ def test_report_computes_fixture_metrics_header_tiers_crash_adjusted_and_json(
                 params_json="{}",
             )
         )
-        trials = store.plan_trials("run-1", [("arm-a", f"github:org/repo:{i}", 0) for i in range(1, 5)])
-        # t1 PASS (under_15_min), t2 FAIL (under_15_min), t3 PASS (15_min_1_h), t4 HARNESS_CRASH (15_min_1_h)
-        store.finish_trial(trials[0].trial_id, Outcome.PASSED, agent_wall_seconds=10.0, egress_denied=1)
+        trials = store.plan_trials(
+            "run-1", [("arm-a", f"github:org/repo:{i}", 0) for i in range(1, 5)]
+        )
+        # t1 PASS, t2 FAIL (under_15_min); t3 PASS, t4 HARNESS_CRASH (15_min_1_h)
+        store.finish_trial(
+            trials[0].trial_id, Outcome.PASSED, agent_wall_seconds=10.0, egress_denied=1
+        )
         store.finish_trial(trials[1].trial_id, Outcome.FAILED_TESTS, agent_wall_seconds=20.0)
         store.finish_trial(trials[2].trial_id, Outcome.PASSED, agent_wall_seconds=30.0)
-        store.finish_trial(trials[3].trial_id, Outcome.HARNESS_CRASH, agent_wall_seconds=40.0, egress_denied=2)
+        store.finish_trial(
+            trials[3].trial_id, Outcome.HARNESS_CRASH, agent_wall_seconds=40.0, egress_denied=2
+        )
 
         rep = build_report(store, "run-1", catalog=cat, config=cfg)
         assert rep.incomplete is False
@@ -200,7 +216,9 @@ def test_unreliable_incomplete_and_empty_runs_banners_and_exit_codes(
             budget_json="{}",
             assay_version="0.1.0",
         )
-        store.add_arm(EvalArm("run-empty", "arm-a", _HASH, "claude", "2.1.3", None, None, "m1", "{}"))
+        store.add_arm(
+            EvalArm("run-empty", "arm-a", _HASH, "claude", "2.1.3", None, None, "m1", "{}")
+        )
         store.plan_trials("run-empty", [("arm-a", "t1", 0)])
         with pytest.raises(EmptyReportError):
             build_report(store, "run-empty", catalog=cat, config=cfg)
@@ -218,7 +236,9 @@ def test_unreliable_incomplete_and_empty_runs_banners_and_exit_codes(
             assay_version="0.1.0",
             status="interrupted",
         )
-        store.add_arm(EvalArm("run-bad", "arm-a", _HASH, "claude", "2.1.3", None, "claude-sub", "m1", "{}"))
+        store.add_arm(
+            EvalArm("run-bad", "arm-a", _HASH, "claude", "2.1.3", None, "claude-sub", "m1", "{}")
+        )
         t1, t2, _t3 = store.plan_trials("run-bad", [("arm-a", f"t{i}", 0) for i in range(1, 4)])
         store.finish_trial(t1.trial_id, Outcome.PASSED, agent_wall_seconds=5.0)
         store.finish_trial(t2.trial_id, Outcome.INFRA_ERROR, error_code="boom")
