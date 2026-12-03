@@ -1215,7 +1215,8 @@ def test_a_source_without_auth_hands_no_token_name_to_the_pipeline(
 
 TRACKER_TOKEN = "tracker-token-value-never-printed"
 HOST_TOKEN = "host-token-value-never-printed"
-ISSUE_URL = "https://api.github.com/repos/acme/payments-core/issues/12"
+REPO_URL = "https://api.github.com/repos/acme/payments-core"
+ISSUE_URL = f"{REPO_URL}/issues/12"
 
 
 def tracked_source(**tracker: Any) -> dict[str, Any]:
@@ -1238,6 +1239,7 @@ def a_linked_tracker(monkeypatch: pytest.MonkeyPatch) -> ScriptedBackend:
         "created_at": "2026-11-01T10:00:00Z",
     }
     backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
         Response(200, {}, json.dumps(issue).encode("utf-8")),
         Response(200, {}, json.dumps([]).encode("utf-8")),
     )
@@ -1308,7 +1310,7 @@ def test_a_github_issues_source_records_its_ticket(
         assert record.tracker.link_sources == ("closing_reference",)
         statement = catalog.get_blob(record.problem_statement_ref)
         assert statement is not None and b"Ticket body" in statement
-    issue_url, comments_url = backend.calls[0][1], backend.calls[1][1]
+    issue_url, comments_url = backend.calls[1][1], backend.calls[2][1]
     assert issue_url == ISSUE_URL
     assert comments_url == ISSUE_URL + "/comments?per_page=100"
 
@@ -1357,7 +1359,7 @@ def test_a_tracker_on_an_enterprise_host_talks_to_its_api_v3(
 
     assert rc == 0
     assert [call[1] for call in backend.calls][:1] == [
-        "https://ghe.example.com/api/v3/repos/acme/payments-core/issues/12"
+        "https://ghe.example.com/api/v3/repos/acme/payments-core"  # the probe
     ]
 
 
@@ -1389,8 +1391,8 @@ def test_a_tracker_calls_the_api_root_its_own_host_names(
     rc = run_a_tracked_pull(tmp_path, monkeypatch, git_repo, entry, backend)
 
     assert rc == 0
-    issue_url = f"{expected_root}/repos/acme/payments-core/issues/12"
-    assert [call[1] for call in backend.calls][:1] == [issue_url]
+    probe_url = f"{expected_root}/repos/acme/payments-core"
+    assert [call[1] for call in backend.calls][:1] == [probe_url]
     if tracker_host is not None:  # the source's api base never crosses to the tracker's host
         assert all("ghe-a.example" not in call[1] for call in backend.calls)
     sent = [call[2].get("Authorization") for call in backend.calls]
@@ -1414,14 +1416,14 @@ def test_a_tracker_that_cannot_authenticate_is_that_source_error_exit_2(
     assert HOST_TOKEN not in err and TRACKER_TOKEN not in err
 
 
-@pytest.mark.parametrize("status", [401, 403, 404])
+@pytest.mark.parametrize("status", [401, 403])
 def test_a_refused_tracker_read_aborts_the_source_with_no_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any, status: int
 ) -> None:
-    """A tracker read the host refuses — a bad credential, a forbidden read, a ticket
-    gone — is the source's error, the transient family: nothing at all is written for
-    the pull (no `no_linked_ticket` decision among it), the watermark stays before it,
-    and the run exits 2."""
+    """A tracker read the host refuses — a bad credential, a forbidden read, on the
+    probe or on the issue — is the source's error, the transient family: nothing at
+    all is written for the pull (no `no_linked_ticket` decision among it), the
+    watermark stays before it, and the run exits 2."""
     backend = ScriptedBackend(Response(status, {}, b'{"message": "refused"}'))
     monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
 
@@ -1435,6 +1437,59 @@ def test_a_refused_tracker_read_aborts_the_source_with_no_decision(
         assert catalog.get_decision("github:acme/payments-core:1") is None
         assert catalog.get_record("github:acme/payments-core:1") is None
         assert catalog.get_watermark("a") is None  # retried next run
+
+
+def test_a_refused_tracker_probe_aborts_the_source_with_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: Any
+) -> None:
+    """The run's one probe — a GET on the tracker's repo endpoint, before the first
+    candidate links — is the tracker read whose 404 aborts the source: the refused URL
+    is the repo endpoint, nothing is written, and the run exits 2 like any refused
+    tracker read."""
+    backend = ScriptedBackend(Response(404, {}, b'{"message": "Not Found"}'))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 2
+    assert backend.calls[0][1] == REPO_URL  # the probe, not an issue read
+    assert "source a" in capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_decision("github:acme/payments-core:1") is None
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is None  # retried next run
+
+
+def test_an_issue_404_after_a_good_probe_skips_as_no_linked_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    """Past a good repo probe, a 404 on the pull's own issue is a ticket that is gone,
+    not the source's error: the pull skips as `no_linked_ticket`, the run continues,
+    and the watermark moves past it — no more stall on a deleted issue."""
+    backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
+        Response(404, {}, b'{"message": "Not Found"}'),  # the issue read
+    )
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = run_a_tracked_pull(
+        tmp_path, monkeypatch, git_repo, tracked_source(auth={"use_source_auth": True}), backend
+    )
+
+    assert rc == 0
+    assert [call[1] for call in backend.calls][:2] == [REPO_URL, ISSUE_URL]
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        decision = catalog.get_decision("github:acme/payments-core:1")
+        assert decision is not None
+        assert (decision.outcome, decision.code, decision.stage) == (
+            "skipped",
+            "no_linked_ticket",
+            "gate",
+        )
+        assert catalog.get_record("github:acme/payments-core:1") is None
+        assert catalog.get_watermark("a") is not None  # the run continued past the pull
 
 
 def test_a_closing_reference_in_a_commit_message_links(
@@ -1727,6 +1782,7 @@ def test_the_hint_cutoff_is_the_first_commit_s_author_time(
         "created_at": "2026-11-01T10:00:00Z",
     }
     backend = ScriptedBackend(
+        Response(200, {}, b'{"id": 1, "full_name": "acme/payments-core"}'),  # the probe
         Response(200, {}, json.dumps(issue).encode("utf-8")),
         Response(200, {}, json.dumps([comment]).encode("utf-8")),
     )

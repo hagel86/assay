@@ -247,7 +247,8 @@ def test_no_first_commit_time_means_no_hints() -> None:
 
 TOKEN = "tok-9f3Qx7LmZ2"  # made up: no real credential has this shape
 ROOT = "https://api.github.com"
-ISSUE_URL = f"{ROOT}/repos/{REPO}/issues/12"
+REPO_URL = f"{ROOT}/repos/{REPO}"
+ISSUE_URL = f"{REPO_URL}/issues/12"
 COMMENTS_URL = f"{ISSUE_URL}/comments?per_page=100"
 
 
@@ -347,15 +348,57 @@ def test_hints_are_the_comments_written_before_the_first_commit() -> None:
     assert [comment.id for comment in resolved.hints] == [str(100 + 1)]
 
 
-def test_a_404_is_the_sources_error_not_a_missing_ticket() -> None:
-    # A ticket that is gone is a refused read, the transient family: the source aborts
-    # with nothing written instead of a permanent `no_linked_ticket` decision.
-    backend = ScriptedBackend(Response(404, {}, b"{}"))
+def test_a_404_issue_is_no_ticket_past_a_good_probe() -> None:
+    # A ticket that is gone is no ticket: the run's repo probe has already vouched for
+    # the repo, so the pull skips as `no_linked_ticket` instead of stalling the source.
+    backend = ScriptedBackend(page({"id": 1, "full_name": REPO}), Response(404, {}, b"{}"))
+
+    reader = tracker(backend)
+    reader.probe()
+
+    assert [call[1] for call in backend.calls][:1] == [REPO_URL]
+    assert reader.resolve(candidate()) is None
+
+
+def test_the_probe_reads_the_tracker_repo_endpoint_once() -> None:
+    # The run's one probe: a GET on the repo the issues are read from — the tracker's
+    # own root, the tracker's credential in the Authorization header only.
+    backend = ScriptedBackend(page({"id": 1, "full_name": REPO}))
+
+    tracker(backend).probe()
+
+    assert [(method, url) for method, url, _ in backend.calls] == [("GET", REPO_URL)]
+    headers = backend.calls[0][2]
+    assert headers["Accept"] == "application/vnd.github+json"
+    assert headers["Authorization"] == f"Bearer {TOKEN}"
+    assert TOKEN not in backend.calls[0][1]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_refused_probe_raises(status: int) -> None:
+    # A tracker repo that is gone, forbidden or unauthorized is the source's error —
+    # the same transient family a refused ticket read is — before any candidate links.
+    backend = ScriptedBackend(Response(status, {}, b'{"message": "refused"}'))
 
     with pytest.raises(HttpStatusError) as raised:
-        tracker(backend).resolve(candidate())
+        tracker(backend).probe()
 
-    assert "404" in str(raised.value)
+    assert str(status) in str(raised.value)
+
+
+def test_a_403_on_the_issue_read_still_raises() -> None:
+    # The probe vouches for the repo, not for the credential's reach on a ticket: a
+    # forbidden issue read stays the source's error, only a 404 is no ticket.
+    backend = ScriptedBackend(page({"id": 1, "full_name": REPO}), Response(403, {}, b"{}"))
+
+    reader = tracker(backend)
+    reader.probe()
+
+    assert [call[1] for call in backend.calls][:1] == [REPO_URL]
+    with pytest.raises(HttpStatusError) as raised:
+        reader.resolve(candidate())
+
+    assert "403" in str(raised.value)
 
 
 def test_an_issue_endpoint_answering_a_pull_request_is_no_ticket() -> None:
