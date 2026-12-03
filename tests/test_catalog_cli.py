@@ -8,12 +8,15 @@ exists at this base — the file catalog over SQLite — so the store tests are 
 
 from __future__ import annotations
 
+import getpass
 import hashlib
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from conftest import COLLECTED
 from test_catalog_store import FakeClock, make_record
 
@@ -26,6 +29,7 @@ from assay.catalog.records import (
     TaskRecord,
 )
 from assay.catalog.store import FileCatalog
+from assay.cli import main
 
 RETIRED_AT = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
 RETIRED_BY = "ops"
@@ -303,3 +307,420 @@ def test_retiring_an_unknown_task_id_names_it(tmp_path: Path) -> None:
 
         assert isinstance(excinfo.value, UnknownTask)
         assert "no record is stored" in str(excinfo.value)
+
+
+# --- the CLI: dispatch, views and exit codes ------------------------------------------------------
+
+
+def write_config(tmp_path: Path) -> Path:
+    """A collector YAML whose catalog is the tmp directory (the catalog commands' --config)."""
+    document: dict[str, object] = {
+        "schema_version": 1,
+        "collector_version": "0.1.0",
+        "catalog": f"file://{tmp_path / 'catalog'}",
+        "sources": [],
+    }
+    path = tmp_path / "collector.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return path
+
+
+def test_the_catalog_commands_are_listed_in_the_help(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as top:
+        main(["--help"])
+    assert top.value.code == 0
+    assert "catalog" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as sub:
+        main(["catalog", "--help"])
+    assert sub.value.code == 0
+    out = capsys.readouterr().out
+    for name in ("list", "show", "retire"):
+        assert name in out
+
+
+def test_catalog_without_a_subcommand_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["catalog"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "usage" in out.err.lower()
+
+
+def test_catalog_without_a_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["catalog", "list"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "--config" in out.err
+
+
+def test_an_unknown_status_value_is_a_usage_error_naming_the_valid_ones(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with pytest.raises(SystemExit) as excinfo:
+        main(["catalog", "list", "--config", str(config), "--status", "admitted!", "--status", "x"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    for value in ("candidate", "pending_review", "admitted", "rejected", "retired", "orphaned"):
+        assert value in out.err
+
+
+def test_an_unknown_visibility_value_is_a_usage_error_naming_the_valid_ones(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with pytest.raises(SystemExit) as excinfo:
+        main(["catalog", "list", "--config", str(config), "--visibility", "secret"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    for value in ("public", "private", "held_out"):
+        assert value in out.err
+
+
+def test_a_broken_config_is_a_config_error_for_the_catalog_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A YAML the loader refuses exits 1 for catalog, as it does for collect and review."""
+    config = tmp_path / "collector.yaml"
+    config.write_text(
+        "schema_version: 1\n"
+        "collector_version: 0.1.0\n"
+        f"catalog: file://{tmp_path / 'catalog'}\n"
+        "sources: [{id: a, provider: github, repo: acme/a, visibility: public, tenant: t,"
+        " default_branch: main, issue_tracker: {type: none},"
+        " auth: {method: token, token_env: sk-live-0123456789},"
+        " environment: {image: img:1, test_cmd: [pytest]}}]\n",
+        encoding="utf-8",
+    )
+
+    rc = main(["catalog", "list", "--config", str(config)])
+
+    assert rc == 1
+    assert "token_env" in capsys.readouterr().err
+
+
+def test_list_reports_the_records_and_filters_end_to_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+        store(catalog, 4822, status=AdmissionStatus.PENDING_REVIEW, rejection_code=None)
+        store(catalog, 4823, tenant="platform")
+
+    assert main(["catalog", "list", "--config", str(config), "--tenant", "payments"]) == 0
+    out = capsys.readouterr().out
+    assert f"{tid(4821)}  admitted  payments  private" in out
+    assert f"{tid(4822)}  pending_review  payments  private" in out
+    assert tid(4823) not in out
+
+    assert (
+        main(
+            [
+                "catalog",
+                "list",
+                "--config",
+                str(config),
+                "--status",
+                "admitted",
+                "--status",
+                "pending_review",
+                "--tenant",
+                "payments",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert tid(4821) in out and tid(4822) in out and tid(4823) not in out
+
+
+def test_list_on_an_empty_catalog_says_so_and_exits_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+
+    assert main(["catalog", "list", "--config", str(config)]) == 0
+    assert "no tasks" in capsys.readouterr().out
+
+    assert main(["catalog", "list", "--config", str(config), "--status", "retired"]) == 0
+    assert "no tasks" in capsys.readouterr().out
+
+
+def test_list_json_prints_one_object_per_record_with_stable_keys(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4822, visibility="public")
+        store(catalog, 4821)
+
+    assert main(["catalog", "list", "--config", str(config), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["count"] == 2
+    assert [record["task_id"] for record in report["records"]] == [tid(4821), tid(4822)]
+    first = report["records"][0]
+    assert set(first) == {
+        "task_id",
+        "source_id",
+        "status",
+        "tenant",
+        "visibility",
+        "source_status",
+        "difficulty",
+        "verification_tier",
+        "created_at",
+        "collected_at",
+        "updated_at",
+    }
+    assert first["status"] == "admitted"
+    assert first["difficulty"] == {"size": "s", "human_bucket": "15_min_1_h"}
+    assert first["verification_tier"] is None
+
+
+def test_list_never_prints_a_statement_or_patch_body(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The listing is metadata only: the blobs' bytes stay in the store, off stdout."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_with_blobs(catalog, 4821)
+
+    assert main(["catalog", "list", "--config", str(config), "--json"]) == 0
+    out = capsys.readouterr().out
+    assert STATEMENT.decode() not in out
+    assert TEST_PATCH.decode().strip() not in out
+    assert GOLD_PATCH.decode().strip() not in out
+    assert VALIDATION.decode() not in out
+
+
+def test_show_of_an_unknown_id_exits_1_with_a_clear_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+
+    rc = main(["catalog", "show", tid(9999), "--config", str(config)])
+
+    assert rc == 1
+    assert f"no record is stored for {tid(9999)}" in capsys.readouterr().err
+
+
+def test_show_json_names_the_gates_verdicts_tier_and_blob_references(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(
+            catalog, 4821, status=AdmissionStatus.PENDING_REVIEW, rejection_code=None
+        )
+        catalog.record_review_verdict(
+            record.task_id,
+            reviewer="hana",
+            verdict="request_changes",
+            reasons=("say what changed",),
+            decided_at=RETIRED_AT,
+        )
+
+    assert main(["catalog", "show", record.task_id, "--config", str(config), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["task_id"] == record.task_id
+    assert view["status"] == "pending_review"  # the verdict below needs a pending item
+    assert view["gates"]["g1_oracle"] is True
+    assert view["gates"]["leak_flags"] == []
+    assert view["verification_tier"] is None
+    assert view["retire_reason"] is None
+    assert view["verdicts"] == [
+        {
+            "reviewer": "hana",
+            "verdict": "request_changes",
+            "reasons": ["say what changed"],
+            "pruned_tests": [],
+            "decided_at": RETIRED_AT.isoformat(),
+        }
+    ]
+    blobs = view["blobs"]
+    assert blobs["problem_statement"] == {
+        "ref": record.problem_statement_ref,
+        "size": len(STATEMENT),
+    }
+    assert blobs["test_patch"]["size"] == len(TEST_PATCH)
+    assert blobs["gold_patch"]["size"] == len(GOLD_PATCH)
+    assert blobs["validation"] == {"ref": record.validation_ref, "size": len(VALIDATION)}
+    assert blobs["gold_binaries"] == [
+        {
+            "path": "assets/logo.png",
+            "ref": blob_keys(record)["gold_binary:assets/logo.png"],
+            "size": len(GOLD_BINARY),
+        }
+    ]
+    # references, never bodies
+    assert STATEMENT.decode() not in json.dumps(view)
+    assert TEST_PATCH.decode().strip() not in json.dumps(view)
+    assert GOLD_PATCH.decode().strip() not in json.dumps(view)
+
+
+def test_show_of_a_retired_record_prints_its_retire_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+        catalog.retire(record.task_id, reason=REASON, retired_by=RETIRED_BY, retired_at=RETIRED_AT)
+
+    assert main(["catalog", "show", record.task_id, "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert f"{record.task_id}: retired, tenant payments, visibility private" in out
+    assert f"retire reason: {STRIPPED}" in out
+
+    assert main(["catalog", "show", record.task_id, "--config", str(config), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["retire_reason"] == STRIPPED
+    assert view["retired_at"] == RETIRED_AT.isoformat()
+    assert view["retirements"] == [
+        {"retired_by": RETIRED_BY, "reason": STRIPPED, "retired_at": RETIRED_AT.isoformat()}
+    ]
+    assert view["blobs"]["problem_statement"]["size"] == len(STATEMENT)
+
+
+def test_retire_moves_the_record_and_audits_who_and_why(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+        before = blob_keys(record)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            record.task_id,
+            "--config",
+            str(config),
+            "--reason",
+            "  license change  ",
+            "--retired-by",
+            "ops",
+        ]
+    )
+    assert rc == 0
+    assert f"{record.task_id}: retired" in capsys.readouterr().out
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        moved = catalog.get_record(record.task_id)
+        assert moved is not None
+        assert moved.admission_status is AdmissionStatus.RETIRED
+        assert moved.retire_reason == "license change"
+        assert [
+            (entry.retired_by, entry.reason, entry.retired_at)
+            for entry in catalog.retirements(record.task_id)
+        ] != []
+        audit = catalog.retirements(record.task_id)[0]
+        assert audit.retired_by == "ops"
+        assert audit.reason == "license change"
+        # retire is not delete: the blobs survive the CLI path too
+        for name, ref in before.items():
+            body = catalog.get_blob(ref)
+            assert hashlib.sha256(body).hexdigest() == ref.removeprefix("sha256:"), name
+
+    # a second retire is refused, exit 2
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            record.task_id,
+            "--config",
+            str(config),
+            "--reason",
+            "again",
+            "--retired-by",
+            "ops",
+        ]
+    )
+    assert rc == 2
+    assert "not admitted" in capsys.readouterr().err
+
+
+def test_retire_defaults_to_the_account_running_the_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = write_config(tmp_path)
+    monkeypatch.setattr(getpass, "getuser", lambda: "ops-oncall")
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = store_with_blobs(catalog, 4821)
+
+    assert (
+        main(["catalog", "retire", record.task_id, "--config", str(config), "--reason", "stale"])
+        == 0
+    )
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.retirements(record.task_id)[0].retired_by == "ops-oncall"
+
+
+def test_retire_refuses_a_record_that_is_not_admitted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = store(catalog, 4821, status=AdmissionStatus.PENDING_REVIEW, rejection_code=None)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            task_id,
+            "--config",
+            str(config),
+            "--reason",
+            "license change",
+            "--retired-by",
+            "ops",
+        ]
+    )
+
+    assert rc == 2
+    assert "it is pending_review, not admitted" in capsys.readouterr().err
+
+
+def test_retire_of_an_unknown_id_exits_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+
+    rc = main(
+        [
+            "catalog",
+            "retire",
+            tid(9999),
+            "--config",
+            str(config),
+            "--reason",
+            "license change",
+        ]
+    )
+
+    assert rc == 1
+    assert f"no record is stored for {tid(9999)}" in capsys.readouterr().err
+
+
+def test_retire_without_a_reason_is_a_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = store(catalog, 4821)
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(["catalog", "retire", task_id, "--config", str(config), "--retired-by", "ops"])
+    out = capsys.readouterr()
+    assert excinfo.value.code == 1
+    assert "--reason" in out.err
