@@ -536,10 +536,12 @@ class FileCatalog:
         a cancel — or when it does not yet carry ``source_status: removed``; a retry
         after a failed config rewrite finds every record already marked and
         unchanged, and writes nothing (E10-fix). The row keeps one entry per source
-        id and holds the latest removal that did anything — or any removal naming a
-        different policy: it is replaced with the current policy, remover, instant
-        and this pass's counts. A retry of the same completed removal — same policy,
-        nothing moved — leaves the stored row exactly as it is.
+        id and holds the latest removal that did anything: it is replaced with the
+        current policy, remover, instant and this pass's counts — and a removal that
+        moved nothing leaves it exactly as it is, whatever policy either named, so a
+        no-op pass never retells a retire as its own 0/0/0. A retry of the same
+        completed removal — same policy, nothing moved — leaves the stored row byte
+        for byte.
         """
         require_str(removed_by, "removed_by")
         if removed_by.strip() == "":
@@ -606,15 +608,15 @@ class FileCatalog:
                     moved = replace(moved, source_status="removed", updated_at=self.clock())
                     self._store(conn, moved)
                     marked += 1
-            # The row holds the latest removal that did anything, or any removal with
-            # a different policy (E10-fix): ``source_id`` is the primary key, so the
-            # update is in place and every reader keeps taking the one row. A retry
-            # of the same completed removal — same policy, nothing moved — keeps the
-            # stored row byte for byte.
+            # The row holds the latest removal that did anything (E10-fix): ``source_id``
+            # is the primary key, so the update is in place and every reader keeps taking
+            # the one row. A removal that moved nothing — same policy or not — leaves the
+            # stored row byte for byte: a no-op pass must not retell a completed removal
+            # as its own 0/0/0.
             stored = conn.execute(
                 "SELECT policy FROM source_removals WHERE source_id = ?", (source_id,)
             ).fetchone()
-            if stored is None or retired or cancelled or marked or stored[0] != policy.value:
+            if stored is None or retired or cancelled or marked:
                 conn.execute(
                     "INSERT OR REPLACE INTO source_removals"
                     " (source_id, policy, removed_by, removed_at, retired_json, cancelled_json,"
@@ -637,9 +639,9 @@ class FileCatalog:
     def source_removals(self) -> tuple[SourceRemoval, ...]:
         """Every recorded source removal, oldest first (E10).
 
-        One row per source id, holding the latest removal that did anything or the
-        latest policy a removal named: its counts are the ones that removal wrote.
-        A retry of a completed removal changes no row.
+        One row per source id, holding the latest removal that did anything: its
+        counts are the ones that removal wrote. A retry of a completed removal — or
+        any removal that moves nothing — changes no row.
         """
         with self._translated():
             rows = self._conn.execute(
