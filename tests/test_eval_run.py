@@ -54,7 +54,12 @@ def _pass_log() -> str:
 
 
 def _seed_env(
-    tmp_path: Path, n_tasks: int = 4, *, max_trials: int = 50, max_wall_hours: float = 1.0, seed: int = 11,
+    tmp_path: Path,
+    n_tasks: int = 4,
+    *,
+    max_trials: int = 50,
+    max_wall_hours: float = 1.0,
+    seed: int = 11,
     with_cred: bool = False,
 ) -> tuple[EvalConfig, TreeCache]:
     repo = tmp_path / "repo"
@@ -72,9 +77,15 @@ def _seed_env(
     }
     subprocess.run(["git", "-C", str(repo), "init", "--quiet"], env=env, check=True)
     subprocess.run(["git", "-C", str(repo), "add", "."], env=env, check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "base"], env=env, check=True, capture_output=True
+    )
     base_sha = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, check=True, capture_output=True, text=True
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
     with_tests = tmp_path / "with_tests"
@@ -242,7 +253,7 @@ def test_dry_run_and_max_trials_cap_and_wall_cap(tmp_path: Path) -> None:
     assert dry.arms == ("arm-a", "arm-b")
 
     # Clock jumps past max_wall_hours after 1 trial -> interrupted, exit 2, resumable
-    ticks = iter([0.0, 0.0, 10.0, 4000.0, 4000.0, 4000.0])
+    ticks = iter([0.0, 10.0, 4000.0])
     sb = FakeBackend(
         script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(8)]
     )
@@ -285,9 +296,15 @@ def test_keyboard_interrupt_resume_retries_infra_and_cleans_leftovers(tmp_path: 
     sb1 = FakeBackend(
         script=[
             FakeExecStep(ExecResult(0, False, "", "", False, 0.1)),
-            FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down")),
-            FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down")),
-            FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down")),
+            FakeExecStep(
+                ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down")
+            ),
+            FakeExecStep(
+                ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down")
+            ),
+            FakeExecStep(
+                ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down")
+            ),
             FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=KeyboardInterrupt()),
         ]
     )
