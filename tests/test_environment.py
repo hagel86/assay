@@ -488,6 +488,24 @@ def test_staging_does_not_follow_a_symlink_out_of_the_context(tmp_path: Path) ->
         )
 
 
+def test_staging_drops_a_symlink_that_points_into_the_test_paths(tmp_path: Path) -> None:
+    """A file link and a directory link inside the context that point at the tests are
+    never copied and never followed: the copy holds neither link and none of the tests'
+    contents, so a ``COPY`` of either spelling carries no test path. A link that
+    resolves inside the context is not exempt — a link is a link."""
+    root = a_context(tmp_path)
+    (root / "src" / "link.py").symlink_to("../tests/unit/test_top.py")
+    (root / "linked-tests").symlink_to("tests", target_is_directory=True)
+
+    with staged_context(root) as staged:
+        assert listing(staged) == KEEP, listing(staged)
+        assert not any(
+            "def test_top" in path.read_text(encoding="utf-8")
+            for path in staged.rglob("*")
+            if path.is_file() and not path.is_symlink()
+        )
+
+
 def test_staging_cleans_up_when_the_body_raises(tmp_path: Path) -> None:
     root = a_context(tmp_path)
 
