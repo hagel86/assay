@@ -125,6 +125,15 @@ def test_a_number_with_leading_zeroes_names_the_same_ticket() -> None:
     assert keys_of(cand(body="closes acme/payments-core#007")) == ("7",)
 
 
+def test_a_very_long_closing_number_still_links() -> None:
+    # A number longer than sys.int_max_str_digits (4300) makes int() raise ValueError,
+    # which aborts the source on every run. The key is a digit string, normalised the
+    # same way as #005 → 5, and must still link — same-repository and cross-repository.
+    long = "7" * 5000
+    assert keys_of(cand(body=f"closes #{long}")) == (long,)
+    assert keys_of(cand(body=f"closes acme/payments-core#{long}")) == (long,)
+
+
 # --- html comments are stripped before any reference is read ---------------------
 
 
