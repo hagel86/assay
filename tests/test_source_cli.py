@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +32,7 @@ from assay.testing.fake_source import FakeSource
 
 IMAGE = "registry.example.net/assay/payments@sha256:" + "ab12" * 16
 REMOVED_AT = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
+FAKE_TOKEN = "ghp_CANARYcanaryCANARYcanary0123456789"
 
 
 def _watermark() -> Watermark:
@@ -575,6 +577,162 @@ def test_an_unknown_policy_value_is_a_usage_error(
     assert refused.value.code == 1
     assert "unknown policy 'nope'" in out.err
     assert "keep, retire, purge" in out.err
+
+
+# --- --removed-by is validated and scrubbed before anything is written (E10-fix) ------------------
+
+
+def refusal_rc(argv: list[str]) -> int:
+    """Run ``main`` for a refusal case: a refusal is an exit code, never a raise.
+
+    Before the fix a blank ``--removed-by`` crashed with the store's raw ``ValueError``
+    and a non-UTF-8 one with a ``UnicodeEncodeError``; this turns either crash into a
+    failed assertion, so the red run fails on the behaviour, not on an error."""
+    try:
+        return main(argv)
+    except Exception as error:  # the crash is the failing behaviour under test
+        pytest.fail(f"main raised {error!r} instead of refusing with an exit code")
+
+
+def assert_nothing_written(tmp_path: Path, config: Path, original: bytes) -> None:
+    """A refused removal left the config byte-identical, the catalog without a removal
+    row and the records as they were."""
+    assert config.read_bytes() == original
+    assert removals_of(tmp_path) == ()
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        stored = [
+            record
+            for record in catalog.list_records()
+            if record.source.source_id == "payments-core"
+        ]
+    assert [(record.admission_status, record.source_status) for record in stored] == [
+        (AdmissionStatus.ADMITTED, "active")
+    ]
+
+
+def test_remove_refuses_an_empty_removed_by(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--removed-by ''` is refused at exit 2: an explicitly blank remover falls back
+    to no one — least of all the OS account — and nothing is written."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    store_records(tmp_path, "payments-core", 4821)
+    monkeypatch.setenv("LOGNAME", "remover-bot")
+
+    rc = main(["source", "remove", "payments-core", "--config", str(config), "--removed-by", ""])
+
+    out = capsys.readouterr()
+    assert rc == 2
+    assert len(out.err.strip().splitlines()) == 1
+    assert "removed-by" in out.err
+    assert_nothing_written(tmp_path, config, original)
+
+
+def test_remove_refuses_a_whitespace_removed_by(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--removed-by '   '` survives no strip, so it is refused at exit 2 with one
+    line of stderr — not the store's raw ValueError traceback."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    store_records(tmp_path, "payments-core", 4821)
+
+    rc = refusal_rc(
+        ["source", "remove", "payments-core", "--config", str(config), "--removed-by", "   "]
+    )
+
+    out = capsys.readouterr()
+    assert rc == 2
+    assert len(out.err.strip().splitlines()) == 1
+    assert "removed-by" in out.err
+    assert_nothing_written(tmp_path, config, original)
+
+
+def test_remove_refuses_a_non_utf8_removed_by(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `--removed-by` carrying surrogate escapes is refused at exit 2, one line,
+    before the store call: the audit rows it would land in cannot hold the bytes."""
+    config = write_config(tmp_path, [source_entry("payments-core", "acme/payments-core")])
+    original = config.read_bytes()
+    store_records(tmp_path, "payments-core", 4821)
+
+    rc = refusal_rc(
+        [
+            "source",
+            "remove",
+            "payments-core",
+            "--config",
+            str(config),
+            "--removed-by",
+            os.fsdecode(b"b\xff"),
+        ]
+    )
+
+    out = capsys.readouterr()
+    assert rc == 2
+    assert len(out.err.strip().splitlines()) == 1
+    assert "UTF-8" in out.err
+    assert_nothing_written(tmp_path, config, original)
+
+
+def test_remove_scrubs_a_credential_from_removed_by(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A pasted credential given as `--removed-by` is scrubbed the way the retire
+    command's audit fields are: the removal row and the cancellation verdicts'
+    reviewer carry `***`, and the token reaches no catalog byte or output line."""
+    monkeypatch.setenv("ASSAY_COLLECT_TOKEN", FAKE_TOKEN)
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "payments-core",
+                "acme/payments-core",
+                auth={"method": "token", "token_env": "ASSAY_COLLECT_TOKEN"},
+            )
+        ],
+    )
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.upsert_record(
+            make_record(
+                "github:acme/payments-core:4821",
+                "payments-core",
+                status=AdmissionStatus.PENDING_REVIEW,
+                collected_at=datetime(2026, 11, 17, 6, 0, tzinfo=UTC),
+            )
+        )
+
+    rc = main(
+        [
+            "source",
+            "remove",
+            "payments-core",
+            "--config",
+            str(config),
+            "--policy",
+            "keep",
+            "--removed-by",
+            FAKE_TOKEN,
+        ]
+    )
+
+    out = capsys.readouterr()
+    assert rc == 0
+    assert FAKE_TOKEN not in out.out
+    assert FAKE_TOKEN not in out.err
+    (removal,) = removals_of(tmp_path)
+    assert removal.removed_by == "***"
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        (verdict,) = catalog.review_verdicts("github:acme/payments-core:4821")
+        assert verdict.reviewer == "***"
+    assert FAKE_TOKEN.encode() not in (tmp_path / "catalog" / "catalog.sqlite").read_bytes()
+    assert FAKE_TOKEN.encode() not in config.read_bytes()
 
 
 # --- the next run --------------------------------------------------------------------------------
