@@ -801,6 +801,47 @@ def test_the_review_config_decides_the_status(
     assert record.rejection_code is None
 
 
+# --- flake pruning (E7): a pruned record carries the dropped tests and is never auto-admitted
+
+
+DROPPED = ("tests/test_refund.py::test_success",)
+
+
+def test_a_pruned_record_carries_the_flag_and_the_dropped_tests_and_round_trips(
+    catalog: FileCatalog,
+) -> None:
+    validation = make_validated(flake_pruned=True, flake_pruned_tests=DROPPED)
+
+    record = assembled(run_assemble(catalog, validation=validation))
+
+    assert record.flake_pruned is True
+    assert record.flake_pruned_tests == DROPPED
+    assert catalog.get_record(record.task_id) == record
+
+
+def test_the_validation_blob_names_the_prune_and_the_dropped_tests(catalog: FileCatalog) -> None:
+    validation = make_validated(flake_pruned=True, flake_pruned_tests=DROPPED)
+
+    record = assembled(run_assemble(catalog, validation=validation))
+
+    assert record.validation_ref is not None, "the record names no validation blob"
+    blob = json.loads(catalog.get_blob(record.validation_ref))
+    assert blob["flake_pruned"] is True
+    assert blob["flake_pruned_tests"] == list(DROPPED)
+    assert list(blob) == sorted(blob)  # canonical JSON: sorted keys
+
+
+def test_a_pruned_candidate_is_never_auto_admitted(catalog: FileCatalog) -> None:
+    # review.required false and mode auto admit everything else; a pruned candidate waits.
+    effective = make_effective(ReviewConfig(required=False, mode="auto"))
+    validation = make_validated(flake_pruned=True, flake_pruned_tests=DROPPED)
+
+    record = assembled(run_assemble(catalog, effective=effective, validation=validation))
+
+    assert record.admission_status is AdmissionStatus.PENDING_REVIEW
+    assert record.rejection_code is None
+
+
 def test_assembling_the_same_inputs_again_changes_nothing(tmp_path: Path) -> None:
     clock = Clock()
     with FileCatalog(tmp_path, clock=clock) as catalog:
