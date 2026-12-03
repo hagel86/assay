@@ -1334,6 +1334,90 @@ def test_an_api_base_url_on_the_port_the_host_names_loads(tmp_path: Path) -> Non
     assert config.sources[1].api_base_url == "https://ghe.example.com:8443/api/v3"
 
 
+def test_the_official_api_root_loads_for_a_github_com_source(tmp_path: Path) -> None:
+    # github.com's records are served by api.github.com, not by https://github.com:
+    # exactly that official root — https, api.github.com, no port — binds to a source
+    # whose host is github.com or omitted.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": "https://api.github.com",
+    }
+
+    try:
+        config = load(tmp_path, data)
+    except ConfigError as error:
+        pytest.fail(f"the official API root must load for a github.com source: {error.problems}")
+
+    assert config.sources[1].api_base_url == "https://api.github.com"
+
+
+def test_the_official_api_root_loads_when_the_host_names_github_com(tmp_path: Path) -> None:
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "github.com",
+        "api_base_url": "https://api.github.com/v3",
+    }
+
+    try:
+        config = load(tmp_path, data)
+    except ConfigError as error:
+        pytest.fail(f"the official API root must load for a github.com source: {error.problems}")
+
+    assert config.sources[1].api_base_url == "https://api.github.com/v3"
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "https://api.github.com:443/v3",
+        "https://api.github.com.evil.example/v3",
+        "https://metadata.github.com/v3",
+    ],
+    ids=["a port", "a look-alike host", "another host"],
+)
+def test_an_api_base_url_that_is_not_exactly_the_official_root_is_refused(
+    tmp_path: Path, base: str
+) -> None:
+    # Only the official root itself is exempt from the host bind: a port, a scheme or
+    # a longer host that merely contains api.github.com is refused like any other base.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "api_base_url": base,
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on github.com (the source's host)"
+    ]
+
+
+def test_the_official_api_root_is_refused_for_an_enterprise_host(tmp_path: Path) -> None:
+    # The exemption runs one way only: api.github.com answers for github.com's
+    # records, so a ghe.example.com source must not bind to it.
+    data = all_public_document()
+    data["sources"][1] = public_entry() | {
+        "id": "ghe",
+        "repo": "platform/ghe",
+        "host": "ghe.example.com",
+        "api_base_url": "https://api.github.com/v3",
+    }
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[1].api_base_url: expected an https:// URL on ghe.example.com (the source's host)"
+    ]
+
+
 def test_two_sources_on_one_repository_with_different_api_bases_are_refused(
     tmp_path: Path,
 ) -> None:
