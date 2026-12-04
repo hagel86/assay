@@ -273,6 +273,7 @@ class DockerBackend:
         self._user = user
         self._setup_network = setup_network
         self._upstreams = tuple(upstreams)
+        self.upstreams = self._upstreams
         # Where the gateway reads the real credential: the host environment by default.
         self._environ = environ
         self._gateway_factory = gateway_factory
