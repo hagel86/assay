@@ -516,15 +516,23 @@ class EvalStore:
         redacted: bool = True,
         truncated: bool = False,
     ) -> EvalArtifact:
+        """Store a trial's artifact and return its reference.
+
+        The trial is looked up before the blob is written: the blob store has no garbage
+        collection, so a blob written for a trial that turns out not to exist would never
+        be reclaimed. A replace takes the trial's one slot for the kind; the superseded
+        blob stays, as every blob does.
+        """
         if kind not in _ARTIFACT_KINDS:
             raise EvalStoreError(f"invalid artifact kind: {kind!r}")
-        blob_ref = self._catalog.put_blob(data)
         with self._catalog.transaction() as conn:
             exists = conn.execute(
                 "SELECT 1 FROM eval_trials WHERE trial_id = ?", (trial_id,)
             ).fetchone()
             if exists is None:
                 raise EvalStoreError(f"unknown trial: {trial_id!r}")
+        blob_ref = self._catalog.put_blob(data)
+        with self._catalog.transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO eval_artifacts (trial_id, kind, blob_ref, redacted, "
                 "truncated) VALUES (?, ?, ?, ?, ?)",

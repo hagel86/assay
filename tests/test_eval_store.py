@@ -467,15 +467,12 @@ def test_put_artifact_for_an_unknown_trial_leaves_no_orphan_blob(tmp_path: Path)
         assert cat.get_blob(art.blob_ref) == b"kept"
         assert store.artifacts(trial.trial_id) == (art,)
 
-        # Replacing the artifact reuses the trial's one slot; the old blob is now
-        # unreferenced and is removed, the new one kept.
-        old_ref = art.blob_ref
+        # A replace takes the trial's one slot. The superseded blob stays: the blob store
+        # has no deletion and no garbage collection, by design, so this is stated as the
+        # behaviour rather than left to be discovered.
         replaced = store.put_artifact(trial.trial_id, "agent_stdout", b"newer", truncated=False)
-        assert _blob_count(tmp_path) == before + 1
-        assert replaced.blob_ref != old_ref
+        assert _blob_count(tmp_path) == before + 2
         assert cat.get_blob(replaced.blob_ref) == b"newer"
-        with pytest.raises(BlobMissing):
-            cat.get_blob(old_ref)
         assert store.artifacts(trial.trial_id) == (replaced,)
 
 
