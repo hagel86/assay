@@ -29,7 +29,13 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from assay.eval.sandbox.base import CredentialBinding, EgressRule, SandboxLimits, SandboxSpec
+from assay.eval.sandbox.base import (
+    CredentialBinding,
+    EgressRule,
+    SandboxError,
+    SandboxLimits,
+    SandboxSpec,
+)
 from assay.eval.sandbox.docker_backend import DockerBackend, DockerHandle
 from assay.eval.types import UpstreamSpec
 
@@ -132,25 +138,44 @@ def _trial(image: str, work: Path, name: str) -> Iterator[DockerHandle]:
     """A sandbox exactly as a credentialed trial gets one, torn down afterwards."""
     work.mkdir(parents=True)
     backend = DockerBackend(upstreams=(_UPSTREAM,), gateway_connection_factory=_no_upstream)
-    made = backend.create(
-        SandboxSpec(
-            name=name,
-            image=image,
-            work_tree=work,
-            input_files={},
-            bundle=None,
-            env={},
-            limits=_LIMITS,
-            egress=(EgressRule(host=_HOST, port=443),),
-            credentials=(_BINDING,),
-            allowed_models=("m1",),
+    try:
+        made = backend.create(
+            SandboxSpec(
+                name=name,
+                image=image,
+                work_tree=work,
+                input_files={},
+                bundle=None,
+                env={},
+                limits=_LIMITS,
+                egress=(EgressRule(host=_HOST, port=443),),
+                credentials=(_BINDING,),
+                allowed_models=("m1",),
+            )
         )
-    )
+    except SandboxError as exc:
+        if _cannot_listen(exc):
+            pytest.skip(
+                "this host cannot run the gateway where the design puts it, on the network's "
+                "bridge address. The daemon runs in a virtual machine there "
+                "(docs/DOCKER-EGRESS.md, 2.3): " + str(exc)
+            )
+        raise
     assert isinstance(made, DockerHandle)
     try:
         yield made
     finally:
         backend.destroy(made)
+
+
+def _cannot_listen(exc: SandboxError) -> bool:
+    """Whether the gateway could not be given the bridge address of its network.
+
+    On a host whose daemon runs in a virtual machine the address belongs to the machine, not
+    to the host (docs/DOCKER-EGRESS.md, 2.3). Such a host cannot run the gateway where the
+    design puts it, and that is not something these tests can show anything about.
+    """
+    return "assign requested address" in str(exc)
 
 
 def _bridge_and_port(handle: DockerHandle) -> tuple[str, int]:
