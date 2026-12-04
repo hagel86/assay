@@ -240,6 +240,8 @@ def execute_trial(
                 credentials=credentials,
                 # What the gateway will answer for: the arm's list, or the arm's model.
                 allowed_models=arm.allowed_models or (arm.model,),
+                # Where there is a gateway it enforces the per-trial cap, one 429 past it.
+                token_budget=config.budget.max_tokens_per_trial,
             )
 
             handle: SandboxHandle | None = None
@@ -310,6 +312,18 @@ def execute_trial(
             elif report.usage is not None:
                 in_tok = report.usage.input_tokens
                 out_tok = report.usage.output_tokens
+            # The gateway stops a trial at its cap as the trial runs. A harness whose usage
+            # comes from its adapter alone cannot be stopped, so its count is checked here.
+            cap = config.budget.max_tokens_per_trial
+            over_budget = exec_res.provider_signal == "token_budget_exceeded" or (
+                cap is not None
+                and exec_res.usage is None
+                and in_tok is not None
+                and out_tok is not None
+                and in_tok + out_tok > cap
+            )
+            if over_budget:
+                flags.append("token_budget_exceeded")
 
             run = _AgentRun(
                 exec_res,
@@ -344,6 +358,13 @@ def execute_trial(
                 # can be trusted as the agent's work, patch or no patch, and the run stops.
                 return run.ended(
                     trial.trial_id, Outcome.INFRA_ERROR, "credential_rejected", patch=kept_patch
+                )
+
+            if over_budget and not (isinstance(extracted, Extracted) and extracted.patch.strip()):
+                # The trial spent its cap before it produced anything. Its own doing and
+                # not the platform's: scored, and a resume does not run it again (6.4).
+                return run.ended(
+                    trial.trial_id, Outcome.TIMEOUT, "token_budget_exceeded", patch=kept_patch
                 )
 
             if exec_res.provider_signal == "provider_limit" and not patch.strip():

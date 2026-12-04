@@ -116,12 +116,16 @@ class GatewaySession:
         """What the upstream has said about the credential or its limit, for the trial.
 
         ``credential_rejected`` once any upstream reply was a 401 or 403, and it stays:
-        the run stops at once. ``provider_limit`` only while the last upstream reply was
-        a 429: a later success on the same session clears it, and the trial layer is the
-        one that decides whether there was a patch all the same.
+        the run stops at once. ``token_budget_exceeded`` once the gateway has turned a
+        call away for the trial's budget: every call after that is turned away too, so
+        nothing from the upstream comes later. ``provider_limit`` only while the last
+        upstream reply was a 429: a later success on the same session clears it, and the
+        trial layer is the one that decides whether there was a patch all the same.
         """
         if self._credential_rejected:
             return "credential_rejected"
+        if self.budget_refusals:
+            return "token_budget_exceeded"
         return "provider_limit" if self._last_upstream_status == 429 else None
 
     @property
