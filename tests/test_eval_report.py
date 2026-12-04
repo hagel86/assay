@@ -431,3 +431,41 @@ def test_the_report_judges_a_run_by_the_stats_it_was_run_with(tmp_path: Path) ->
     assert arm.bootstrap_ci == cluster_bootstrap_ci(_THREE_OF_SEVEN, resamples=50, seed=11)
     # The exit code of `assay eval report` follows the report: 0, not 2 for unreliable.
     assert run_report(at_hand, "run-mes") == 0
+
+
+@pytest.mark.parametrize(
+    "blob",
+    [
+        {},
+        {"credentials": [{"name": "claude-sub", "hosts": ["api.anthropic.com"]}]},
+        {"arms": [{"id": "arm-a", "declared_confound": "provider web search on"}]},
+    ],
+    ids=["nothing", "no-arms", "no-credentials"],
+)
+def test_an_arm_the_run_recorded_no_metadata_for_is_described_by_the_config_at_hand(
+    tmp_path: Path, blob: dict[str, Any]
+) -> None:
+    # A run's config blob may not describe its arms: it says nothing about them, or
+    # nothing about the one thing asked of it. The report then describes each arm by the
+    # config at hand, each of its hosts and its confound on its own.
+    cat_dir = tmp_path / "cat"
+    at_hand = _cfg(cat_dir)
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_run(
+            store,
+            "run-bare",
+            cat.put_blob(json.dumps(blob).encode("utf-8")),
+            (Outcome.PASSED, Outcome.FAILED_TESTS),
+        )
+
+        arm = build_report(store, "run-bare", catalog=cat, config=at_hand).arms[0]
+        assert arm.egress_hosts == ("api.anthropic.com",)
+        assert arm.declared_confound == "provider web search on"
+
+        # With no config at hand either, there is nothing to say about the arm.
+        arm = build_report(store, "run-bare", catalog=cat).arms[0]
+        want_hosts = ("api.anthropic.com",) if "credentials" in blob else ()
+        want_confound = "provider web search on" if "arms" in blob else None
+        assert arm.egress_hosts == want_hosts
+        assert arm.declared_confound == want_confound
