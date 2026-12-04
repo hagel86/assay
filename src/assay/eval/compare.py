@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import itertools
+import json
 import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from assay.catalog.store import FileCatalog
 from assay.eval.paired import holm, mcnemar_exact, mde, paired_bootstrap_ci, sign_flip_test
@@ -64,6 +65,9 @@ class Comparison:
     ``mean(s_b - s_a)``, a fraction, as are ``ci`` and ``mde``. ``p_adjusted`` is the
     p-value the verdict was taken on: Holm-adjusted when more than two arms were asked
     for, and then equal to ``p_raw``. An unmatched pair carries no statistics.
+
+    The ``status`` and count fields say how far each arm's run got: ``incomplete`` when
+    a run did not finish or an arm still has planned trials unfinished.
     """
 
     a: ArmRef
@@ -94,6 +98,8 @@ class Comparison:
     planned_a: int
     valid_b: int
     planned_b: int
+    unfinished_a: int
+    unfinished_b: int
     incomplete: bool
 
 
@@ -196,6 +202,8 @@ class _Coverage(TypedDict):
     planned_a: int
     valid_b: int
     planned_b: int
+    unfinished_a: int
+    unfinished_b: int
     incomplete: bool
 
 
@@ -207,6 +215,8 @@ def _coverage(a: _Arm, b: _Arm) -> _Coverage:
         "planned_a": len(a.trials),
         "valid_b": valid_trial_count(b.trials),
         "planned_b": len(b.trials),
+        "unfinished_a": _unfinished(a),
+        "unfinished_b": _unfinished(b),
         "incomplete": _incomplete(a) or _incomplete(b),
     }
 
@@ -315,9 +325,14 @@ def _unmatched_reason(a: EvalRun, b: EvalRun) -> str | None:
     return None
 
 
+def _unfinished(arm: _Arm) -> int:
+    """Planned trials of ``arm`` that have not finished."""
+    return sum(1 for t in arm.trials if not _finished(t))
+
+
 def _incomplete(arm: _Arm) -> bool:
     """An arm of a run that did not finish, or that still has a trial unfinished."""
-    return arm.run.status != "finished" or any(not _finished(t) for t in arm.trials)
+    return arm.run.status != "finished" or _unfinished(arm) > 0
 
 
 def _correlation(pairs: Sequence[tuple[float, float]]) -> float | None:
@@ -360,10 +375,155 @@ def _holm_adjusted(comparisons: Sequence[Comparison], n_arms: int) -> tuple[Comp
 
 
 def render_text(result: ComparisonSet) -> str:
-    """Render the comparisons for the terminal, banners first."""
-    raise NotImplementedError
+    """Render the comparisons for the terminal: banners, then each pair, then the note."""
+    lines: list[str] = [
+        f"BANNER: INCOMPLETE (run {run_id}, {why})" for run_id, why in _incomplete_runs(result)
+    ]
+    # More than one pair means more than two arms, and so adjusted p-values.
+    family = (
+        sum(1 for cmp in result.comparisons if cmp.p_raw is not None)
+        if len(result.comparisons) > 1
+        else None
+    )
+    compared = False
+    for cmp in result.comparisons:
+        if lines:
+            lines.append("")
+        lines.extend(_render_pair(cmp, family=family))
+        compared = compared or cmp.unmatched_reason is None
+    if compared:
+        lines.append("")
+        lines.append(
+            "note: the interval describes these tasks (one to three repositories), not all code."
+        )
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def render_json(result: ComparisonSet) -> str:
-    """Render them as JSON carrying the exact same numbers as the text."""
-    raise NotImplementedError
+    """Render the comparisons as JSON carrying the exact same numbers as the text."""
+    return json.dumps({"comparisons": [_json_pair(cmp) for cmp in result.comparisons]}, indent=2)
+
+
+def _incomplete_runs(result: ComparisonSet) -> list[tuple[str, str]]:
+    """Each run with an arm that did not get through everything, once: its id and why."""
+    out: list[tuple[str, str]] = []
+    for cmp in result.comparisons:
+        for ref, status, unfinished in (
+            (cmp.a, cmp.status_a, cmp.unfinished_a),
+            (cmp.b, cmp.status_b, cmp.unfinished_b),
+        ):
+            if status != "finished":
+                entry = (ref.run_id, f"status {status}")
+            elif unfinished:
+                entry = (ref.run_id, f"status finished, {unfinished} trial(s) unfinished")
+            else:
+                continue
+            if entry not in out:
+                out.append(entry)
+    return out
+
+
+def _render_pair(cmp: Comparison, *, family: int | None) -> list[str]:
+    """One pair's block. An unmatched pair says why it is not ranked, and nothing else."""
+    head = f"compare: {cmp.a} (a) vs {cmp.b} (b)"
+    if cmp.unmatched_reason is not None:
+        return [
+            head,
+            f"  verdict: {UNMATCHED} ({cmp.unmatched_reason})",
+            "  The two arms did not run the same tasks under the same prompts,"
+            " so they are not ranked.",
+        ]
+    assert (
+        cmp.delta is not None
+        and cmp.ci is not None
+        and cmp.mde is not None
+        and cmp.discordance is not None
+        and cmp.pass_at_1_a is not None
+        and cmp.pass_at_1_b is not None
+        and cmp.test is not None
+        and cmp.p_raw is not None
+        and cmp.p_adjusted is not None
+    )
+    correlation = "NA" if cmp.correlation is None else f"{cmp.correlation:.2f}"
+    p_note = (
+        f"; Holm-adjusted over {family} comparisons, raw {cmp.p_raw:.3g}"
+        if family is not None
+        else ""
+    )
+    lines = [
+        head,
+        f"  tasks valid in both: {cmp.n_tasks}",
+        f"  dropped from a ({len(cmp.dropped_a)}): {_names(cmp.dropped_a)}",
+        f"  dropped from b ({len(cmp.dropped_b)}): {_names(cmp.dropped_b)}",
+    ]
+    if cmp.incomplete:
+        lines.append(
+            f"  coverage (valid/planned): a={cmp.valid_a}/{cmp.planned_a}"
+            f"  b={cmp.valid_b}/{cmp.planned_b}"
+        )
+    lines.extend(
+        [
+            f"  pass@1 on the {cmp.n_tasks} tasks valid in both:"
+            f" a={cmp.pass_at_1_a:.1%}  b={cmp.pass_at_1_b:.1%}",
+            f"  b (a passed, b failed)={cmp.a_pass_b_fail}"
+            f"  c (b passed, a failed)={cmp.b_pass_a_fail}"
+            f"  both passed={cmp.both_pass}  both failed={cmp.both_fail}"
+            f"  discordance={cmp.discordance:.1%}",
+            f"  correlation of the per-task scores: {correlation}",
+            f"  delta = mean(s_b - s_a) = {cmp.delta * 100:+.1f} points"
+            f"  paired bootstrap 95% CI"
+            f" [{cmp.ci[0] * 100:+.1f}, {cmp.ci[1] * 100:+.1f}] points",
+            f"  p = {cmp.p_adjusted:.3g} ({cmp.test}{p_note})",
+            f"  MDE {cmp.mde * 100:.1f} points (the gap this run detects with 80% power)",
+        ]
+    )
+    if cmp.better is None:
+        lines.append(f"  verdict: {cmp.verdict}")
+        # The strict test that withholds "better" also makes a tie one of no evidence.
+        if not cmp.mde < abs(cmp.delta):
+            lines.append(
+                "  not detectable at this sample size: a "
+                f"{abs(cmp.delta) * 100:.1f}-point gap is no larger than the MDE"
+                f" ({cmp.mde * 100:.1f} points) at discordance {cmp.discordance:.1%}."
+                " This is absence of evidence, not evidence of no difference."
+            )
+    else:
+        side = "b" if cmp.better == cmp.b else "a"
+        lines.append(f"  verdict: {cmp.verdict} ({side}: {cmp.better})")
+    return lines
+
+
+def _names(tasks: Sequence[str]) -> str:
+    return ", ".join(tasks) or "none"
+
+
+def _json_pair(cmp: Comparison) -> dict[str, Any]:
+    return {
+        "a": str(cmp.a),
+        "b": str(cmp.b),
+        "verdict": cmp.verdict,
+        "better": None if cmp.better is None else str(cmp.better),
+        "unmatched_reason": cmp.unmatched_reason,
+        "n_tasks": cmp.n_tasks,
+        "dropped_a": list(cmp.dropped_a),
+        "dropped_b": list(cmp.dropped_b),
+        "status_a": cmp.status_a,
+        "status_b": cmp.status_b,
+        "coverage_a": [cmp.valid_a, cmp.planned_a],
+        "coverage_b": [cmp.valid_b, cmp.planned_b],
+        "incomplete": cmp.incomplete,
+        "pass_at_1_a": cmp.pass_at_1_a,
+        "pass_at_1_b": cmp.pass_at_1_b,
+        "a_pass_b_fail": cmp.a_pass_b_fail,
+        "b_pass_a_fail": cmp.b_pass_a_fail,
+        "both_pass": cmp.both_pass,
+        "both_fail": cmp.both_fail,
+        "discordance": cmp.discordance,
+        "correlation": cmp.correlation,
+        "delta": cmp.delta,
+        "ci": None if cmp.ci is None else list(cmp.ci),
+        "test": cmp.test,
+        "p_raw": cmp.p_raw,
+        "p_adjusted": cmp.p_adjusted,
+        "mde": cmp.mde,
+    }

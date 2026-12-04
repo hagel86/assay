@@ -22,6 +22,18 @@ from assay.config.redact import scrub
 from assay.docker import DockerLimits, ProcessRunner, docker_child_env, subprocess_runner
 from assay.eval.adapters.base import HarnessAdapter
 from assay.eval.adapters.registry import adapter_for
+from assay.eval.compare import (
+    UNMATCHED,
+    ArmRef,
+    EmptyComparisonError,
+    compare,
+)
+from assay.eval.compare import (
+    render_json as render_compare_json,
+)
+from assay.eval.compare import (
+    render_text as render_compare_text,
+)
 from assay.eval.config import (
     budget_is_no_stricter,
     config_hash_without_budget,
@@ -794,5 +806,27 @@ def run_compare(
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
-    """Compare every pair of ``arms`` (``RUN_ID:ARM_ID``, two or more); exit 1 refused."""
-    raise NotImplementedError
+    """Compare every pair of ``arms`` (``RUN_ID:ARM_ID``, two or more).
+
+    Exit 1 when a pair is unmatched, so that nothing is ranked, and for an arm that
+    cannot be read: too few arms given, a malformed or unknown one, or two that share
+    no task. What could be compared is printed either way.
+    """
+    out = stream if stream is not None else sys.stdout
+    if len(arms) < 2:
+        print("assay: compare needs two arms or more (--a RUN:ARM --b RUN:ARM)", file=sys.stderr)
+        return 1
+    try:
+        refs = [ArmRef.parse(text) for text in arms]
+    except ValueError as exc:
+        print(f"assay: {exc}", file=sys.stderr)
+        return 1
+    with catalog_factory(config.catalog_path()) as cat:
+        try:
+            result = compare(EvalStore(cat), *refs, catalog=cat, config=config)
+        except (EvalStoreError, EmptyComparisonError) as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+    rendered = render_compare_json(result) if as_json else render_compare_text(result)
+    print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
+    return 1 if any(cmp.verdict == UNMATCHED for cmp in result.comparisons) else 0
