@@ -72,13 +72,8 @@ def _cfg(cat_dir: Path, *, max_excluded_share: float = 0.10) -> EvalConfig:
     return parse_eval_config(doc)
 
 
-def _plan_run(
-    store: EvalStore,
-    run_id: str,
-    config_blob: str,
-    outcomes: Sequence[Outcome | None],
-) -> None:
-    """A one-arm run over ``len(outcomes)`` tasks. ``None`` leaves its trial pending."""
+def _create_run(store: EvalStore, run_id: str, config_blob: str) -> None:
+    """A run of one arm, holding whatever trials its caller plans for it."""
     store.create_run(
         run_id=run_id,
         config_hash=_HASH,
@@ -93,10 +88,48 @@ def _plan_run(
     store.add_arm(
         EvalArm(run_id, "arm-a", _HASH, "claude", "2.1.3", None, "claude-sub", "sonnet-4", "{}")
     )
-    trials = store.plan_trials(run_id, [("arm-a", f"t{i}", 0) for i in range(len(outcomes))])
-    for trial, outcome in zip(trials, outcomes, strict=True):
+
+
+def _finish(
+    store: EvalStore,
+    run_id: str,
+    planned: Sequence[tuple[str, int]],
+    outcomes: Sequence[Outcome | None],
+) -> None:
+    """One trial per ``(task, epoch)`` in ``planned``; ``None`` leaves its trial pending."""
+    items = [("arm-a", task, epoch) for task, epoch in planned]
+    for trial, outcome in zip(store.plan_trials(run_id, items), outcomes, strict=True):
         if outcome is not None:
             store.finish_trial(trial.trial_id, outcome, agent_wall_seconds=5.0)
+
+
+def _plan_run(
+    store: EvalStore,
+    run_id: str,
+    config_blob: str,
+    outcomes: Sequence[Outcome | None],
+) -> None:
+    """A one-arm run over ``len(outcomes)`` tasks, one trial each."""
+    _create_run(store, run_id, config_blob)
+    _finish(store, run_id, [(f"t{i}", 0) for i in range(len(outcomes))], outcomes)
+
+
+def _plan_epochs(
+    store: EvalStore,
+    run_id: str,
+    config_blob: str,
+    per_task: Sequence[Sequence[Outcome | None]],
+) -> None:
+    """A one-arm run of one trial per epoch for each task, as ``per_task`` gives them.
+
+    ``per_task[i][e]`` is the outcome of task ``i``'s trial at epoch ``e``, so every task
+    has as many epochs as it has outcomes.
+    """
+    _create_run(store, run_id, config_blob)
+    planned = [
+        (f"t{i}", epoch) for i, trials in enumerate(per_task) for epoch in range(len(trials))
+    ]
+    _finish(store, run_id, planned, [outcome for trials in per_task for outcome in trials])
 
 
 def _seed_tasks(cat: FileCatalog, buckets: dict[int, str]) -> None:
@@ -498,3 +531,31 @@ def test_the_report_describes_an_arm_by_the_config_it_was_run_with(tmp_path: Pat
     assert arm.egress_hosts == ("api.anthropic.com",)
     assert arm.declared_confound == "provider web search on"
     assert "provider web search on" in render_text(rep)
+
+
+def test_a_task_scored_between_zero_and_one_gets_no_wilson_interval(tmp_path: Path) -> None:
+    # Wilson is a binomial interval: passes out of n tasks, each task one yes or one no.
+    # A task that ran three times and split its trials is neither, and with such a task
+    # among them the interval over the task scores is the bootstrap's alone.
+    cat_dir = tmp_path / "cat"
+    stored = replace(_cfg(cat_dir), epochs=3)
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_epochs(
+            store,
+            "run-split",
+            cat.put_blob(canonical_json(stored).encode("utf-8")),
+            [
+                (Outcome.PASSED, Outcome.FAILED_TESTS, Outcome.INFRA_ERROR),
+                (Outcome.PASSED,) * 3,
+            ],
+        )
+        rep = build_report(store, "run-split", catalog=cat, config=stored)
+
+    arm = rep.arms[0]
+    assert arm.k_epochs == 3
+    assert arm.n_tasks == 2
+    assert arm.pass_at_1 == pytest.approx(0.75)
+    assert arm.bootstrap_ci is not None
+    assert arm.wilson_ci is None
+    assert "wilson_95" not in render_text(rep)
