@@ -230,6 +230,72 @@ def test_finish_trial_scores_rejects_unknown_and_blocks_outcome_change(tmp_path:
         assert status.total_wall_seconds == pytest.approx(4.5)
 
 
+def test_requeue_trial_refuses_every_terminal_outcome_and_keeps_its_result(
+    tmp_path: Path,
+) -> None:
+    # A trial with a terminal result is never run again, so requeueing it could only
+    # erase a recorded score. The store enforces that itself: no caller has to remember.
+    terminal = (
+        Outcome.PASSED,
+        Outcome.FAILED_TESTS,
+        Outcome.REGRESSION,
+        Outcome.TIMEOUT,
+        Outcome.BLOCKED,
+        Outcome.FLAGGED_FOR_HUMAN,
+        Outcome.HARNESS_CRASH,
+        Outcome.INVALID,
+    )
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        trials = store.plan_trials("run-1", [("arm-a", f"t{i}", 0) for i in range(len(terminal))])
+        for trial, outcome in zip(trials, terminal, strict=True):
+            done = store.finish_trial(trial.trial_id, outcome, f2p_passed=1, f2p_total=1)
+            assert done.status == "done" and done.outcome == outcome.value
+
+            with pytest.raises(EvalStoreError) as exc_info:
+                store.requeue_trial(trial.trial_id)
+            assert outcome.value in str(exc_info.value)
+
+            # Refused means untouched: the result, its score and its outcome all survive.
+            after = next(r for r in store.trials("run-1") if r.trial_id == trial.trial_id)
+            assert (after.status, after.outcome, after.score) == (
+                done.status,
+                done.outcome,
+                done.score,
+            )
+
+        with pytest.raises(EvalStoreError):
+            store.requeue_trial("no-such-trial")
+
+
+def test_requeue_trial_still_takes_pending_running_and_retryable_trials(tmp_path: Path) -> None:
+    # The positive control: what a resume and an interrupt rely on keeps working.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        spec = [("arm-a", "pending", 0), ("arm-a", "running", 0), ("arm-a", "infra", 0)]
+        spec.append(("arm-a", "grader", 0))
+        pending, running, infra, grader = store.plan_trials("run-1", spec)
+        claimed = store.claim_trial("run-1", trial_id=running.trial_id)
+        assert claimed is not None and claimed.status == "running"
+        store.finish_trial(infra.trial_id, Outcome.INFRA_ERROR, error_code="boom")
+        store.finish_trial(grader.trial_id, Outcome.GRADER_ERROR, error_code="conflict")
+
+        for trial in (pending, running, infra, grader):
+            store.requeue_trial(trial.trial_id)
+
+        rows = {r.trial_id: r for r in store.trials("run-1")}
+        for trial in (pending, running, infra, grader):
+            row = rows[trial.trial_id]
+            assert (row.status, row.outcome, row.error_code) == ("pending", None, None)
+        # The store hands back exactly the four, none twice.
+        handed = [store.claim_trial("run-1") for _ in range(4)]
+        assert all(t is not None for t in handed)
+        assert len({t.trial_id for t in handed if t is not None}) == 4
+        assert store.claim_trial("run-1") is None
+
+
 def test_eval_writes_leave_collector_tables_unchanged_and_store_artifacts(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as cat:
         rec = _sample_record(cat)
