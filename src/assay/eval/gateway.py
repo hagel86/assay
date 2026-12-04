@@ -12,6 +12,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, NoReturn, cast
 from urllib.parse import SplitResult, urlsplit
@@ -41,6 +42,9 @@ _CLIENT_CREDENTIALS = frozenset({"authorization", "x-api-key"})
 _PLACEHOLDER_BYTES = 24
 _DRAIN_LIMIT = 16 * 1024 * 1024
 _STREAM_CHUNK = 65536
+# How much of a client-supplied model name or path a log line will carry.
+_MODEL_LOG_CHARS = 80
+_LOG_PATH_CHARS = 200
 
 
 class GatewayError(RuntimeError):
@@ -84,6 +88,8 @@ class GatewaySession:
         self.token_budget = token_budget
         self.closed = False
         self._token = token
+        self._last_upstream_status: int | None = None
+        self._credential_rejected = False
 
     @property
     def token(self) -> str:
@@ -92,8 +98,22 @@ class GatewaySession:
 
     @property
     def provider_signal(self) -> str | None:
-        """What the upstream has said about the credential or its limit."""
-        return None
+        """What the upstream has said about the credential or its limit, for the trial.
+
+        ``credential_rejected`` once any upstream reply was a 401 or 403, and it stays:
+        the run stops at once. ``provider_limit`` only while the last upstream reply was
+        a 429: a later success on the same session clears it, and the trial layer is the
+        one that decides whether there was a patch all the same.
+        """
+        if self._credential_rejected:
+            return "credential_rejected"
+        return "provider_limit" if self._last_upstream_status == 429 else None
+
+    def note_upstream(self, status: int) -> None:
+        """Remember what the upstream last said, for ``provider_signal``."""
+        self._last_upstream_status = status
+        if status in (401, 403):
+            self._credential_rejected = True
 
 
 class _Refused(Exception):
@@ -129,6 +149,10 @@ class Gateway:
                 f"refusing to bind to {config.host!r}:"
                 " the gateway listens on one address, never on all of them"
             )
+        if config.max_body_bytes < 1 or config.upstream_timeout_seconds <= 0:
+            raise GatewayError(
+                "max_body_bytes must be at least 1 and upstream_timeout_seconds above 0"
+            )
         self._config = config
         self._connection_factory = connection_factory
         self._upstream = (upstream.hostname, upstream.port or 443)
@@ -163,6 +187,10 @@ class Gateway:
     @property
     def paths(self) -> frozenset[str]:
         return frozenset(self._config.upstream.paths)
+
+    @property
+    def max_body_bytes(self) -> int:
+        return self._config.max_body_bytes
 
     @property
     def session(self) -> GatewaySession | None:
@@ -265,6 +293,7 @@ class _Handler(BaseHTTPRequestHandler):
     sys_version = ""
     timeout = 120
     _started = False
+    _model: str | None = None
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -275,11 +304,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle(self) -> None:
         self._started = False
+        self._model = None
         try:
             self._proxy()
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except _Refused as refused:
+            self._log_request(refused.status)
             self._send_error(refused.status, refused.kind, refused.message)
         except Exception as exc:
             self._log(f"error {type(exc).__name__}")
@@ -294,6 +325,7 @@ class _Handler(BaseHTTPRequestHandler):
     do_DELETE = _handle
 
     def do_CONNECT(self) -> None:
+        self._log_request(403)
         self._send_error(403, "permission_error", "the gateway does not tunnel")
 
     def _refuse_early(self, status: int, kind: str, message: str) -> NoReturn:
@@ -317,22 +349,49 @@ class _Handler(BaseHTTPRequestHandler):
         target = urlsplit(self.path)
         if target.scheme or target.netloc or target.path not in self.gateway.paths:
             self._refuse_early(404, "not_found_error", "no such path on this gateway")
-        self._forward(self.command, target, self._read_body())
+        body = self._read_body()
+        payload = _json_object(body)
+        model = payload.get("model")
+        self._model = model if isinstance(model, str) else None
+        # A harness must not silently swap models: only what the arm allows goes on.
+        if self._model is not None and self._model not in session.allowed_models:
+            raise _Refused(403, "permission_error", "model not allowed on this trial")
+        self._forward(self.command, target, body)
 
     def _read_body(self) -> bytes:
+        """The request body, whole. Over the cap it is a 413, once the rest is discarded."""
+        limit = self.gateway.max_body_bytes
         encoding = (self.headers.get("Transfer-Encoding") or "").lower()
+        too_large = _Refused(413, "request_too_large", "request body over the size cap")
         if "chunked" not in encoding:
             length = int(self.headers.get("Content-Length") or 0)
+            if length > limit:
+                self._drain()
+                raise too_large
             return self.rfile.read(length) if length > 0 else b""
         chunks: list[bytes] = []
-        while True:
-            size = int(self.rfile.readline(1024).split(b";")[0].strip() or b"0", 16)
-            if size == 0:
-                while self.rfile.readline(65536) not in (b"\r\n", b"\n", b""):
-                    pass
-                return b"".join(chunks)
+        received = 0
+        while (size := self._chunk_size()) > 0:
+            received += size
+            if received > limit:
+                self._discard_rest(size)
+                raise too_large
             chunks.append(self.rfile.read(size))
             self.rfile.read(2)
+        self._skip_trailers()
+        return b"".join(chunks)
+
+    def _chunk_size(self) -> int:
+        line = self.rfile.readline(1024).split(b";")[0].strip()
+        try:
+            return int(line or b"0", 16)
+        except ValueError:
+            # A body that says chunked and is not: the client's fault, and a 400 says so.
+            raise _Refused(400, "invalid_request_error", "malformed chunked body") from None
+
+    def _skip_trailers(self) -> None:
+        while self.rfile.readline(65536) not in (b"\r\n", b"\n", b""):
+            pass
 
     def _forward(self, method: str, target: SplitResult, body: bytes) -> None:
         path = target.path + (f"?{target.query}" if target.query else "")
@@ -348,6 +407,9 @@ class _Handler(BaseHTTPRequestHandler):
         except (OSError, http.client.HTTPException) as exc:
             self._log(f"upstream {type(exc).__name__}")
             raise _Refused(502, "api_error", "the gateway could not reach the model API") from exc
+        session = self.gateway.session
+        if session is not None:
+            session.note_upstream(response.status)
         try:
             self.send_response(response.status)
             for name, value in response.getheaders():
@@ -367,7 +429,21 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             response.close()
             connection.close()
-        self._log(f"request method={method} path={target.path} status={response.status}")
+        self._log_request(response.status)
+
+    def _discard_rest(self, size: int) -> None:
+        """Throw the rest of a chunked body away, from the chunk of ``size`` bytes on.
+
+        That chunk's own bytes are still unread when the cap is crossed. Without this
+        the client's 413 would be lost to the reset that follows unread data.
+        """
+        thrown = 0
+        while size > 0 and thrown <= _DRAIN_LIMIT:
+            self.rfile.read(size + 2)
+            thrown += size
+            size = self._chunk_size()
+        if size == 0:
+            self._skip_trailers()
 
     def _drain(self) -> None:
         """Read what the client is still sending, so its refusal is not lost to a reset."""
@@ -391,5 +467,27 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
         self.close_connection = True
 
+    def _log_request(self, status: int) -> None:
+        """One line per request: time, method, the path without its query, status, model.
+
+        Never a header and never a body: the client's own fields, and whatever it put
+        in a path, are not the gateway's to repeat.
+        """
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        path = urlsplit(self.path).path[:_LOG_PATH_CHARS]
+        model = (self._model if self._model is not None else "-")[:_MODEL_LOG_CHARS]
+        self._log(f"{now} request method={self.command} path={path} status={status} model={model}")
+
     def _log(self, message: str) -> None:
         _LOG.info(scrub(message, self.gateway.secrets_to_scrub))
+
+
+def _json_object(body: bytes) -> dict[str, Any]:
+    """The request body as a JSON object, or an empty one when it is not one."""
+    if not body:
+        return {}
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}

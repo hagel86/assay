@@ -355,15 +355,13 @@ def _chunked(
     """A request whose body arrives in chunks, as a streaming client would send it."""
     conn = http.client.HTTPConnection(gateway.address[0], gateway.address[1], timeout=10)
     try:
+        # encode_chunked makes http.client frame the parts as chunks of a chunked body.
         conn.request(
             "POST",
             "/v1/messages",
             body=iter(parts),
-            headers={
-                "Authorization": f"Bearer {placeholder}",
-                "Content-Type": "application/json",
-                "Transfer-Encoding": "chunked",
-            },
+            headers={"Authorization": f"Bearer {placeholder}", "Content-Type": "application/json"},
+            encode_chunked=True,
         )
         resp = conn.getresponse()
         return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
@@ -410,6 +408,27 @@ def test_a_body_over_the_size_cap_is_refused_however_it_is_sent(upstream: _Upstr
         assert _call(gateway, placeholder=session.placeholder, body=fits)[0] == 200
         assert _chunked(gateway, session.placeholder, [fits[:10], fits[10:]])[0] == 200
         assert [request["body"] for request in upstream.requests] == [fits, fits]
+
+
+def test_a_body_that_claims_to_be_chunked_and_is_not_is_refused(upstream: _Upstream) -> None:
+    with _running(upstream) as (gateway, session):
+        conn = http.client.HTTPConnection(gateway.address[0], gateway.address[1], timeout=10)
+        try:
+            conn.request(
+                "POST",
+                "/v1/messages",
+                body=iter([b"not a chunk size\n"]),
+                headers={
+                    "Authorization": f"Bearer {session.placeholder}",
+                    "Transfer-Encoding": "chunked",
+                },
+            )
+            resp = conn.getresponse()
+            assert resp.status == 400
+            assert json.loads(resp.read())["error"]["type"] == "invalid_request_error"
+        finally:
+            conn.close()
+        assert upstream.requests == []
 
 
 def test_upstream_errors_pass_through_and_set_the_sessions_signal(upstream: _Upstream) -> None:
