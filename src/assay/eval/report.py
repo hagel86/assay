@@ -94,19 +94,15 @@ def _load_blob_config(catalog: FileCatalog | None, blob_ref: str) -> dict[str, A
 def _arm_meta(
     arm: EvalArm, config: EvalConfig | None, blob_cfg: Mapping[str, Any]
 ) -> tuple[tuple[str, ...], str | None]:
+    """The hosts ``arm``'s credential reaches, and the confound it declares.
+
+    Read from the config the run stored, which is the one the arm was run under. A config
+    edited since changes later runs, not what this arm did. For what the stored config
+    does not say, the config at hand stands in.
+    """
     hosts: tuple[str, ...] = ()
     confound: str | None = None
-    if config is not None:
-        if arm.credential is not None:
-            for c in config.credentials:
-                if c.name == arm.credential:
-                    hosts = c.hosts
-                    break
-        for a in config.arms:
-            if a.id == arm.arm_id:
-                confound = a.declared_confound
-                break
-    if not hosts and arm.credential is not None:
+    if arm.credential is not None:
         creds = blob_cfg.get("credentials")
         if isinstance(creds, list):
             for c in creds:
@@ -115,14 +111,24 @@ def _arm_meta(
                     if isinstance(h, list):
                         hosts = tuple(str(x) for x in h)
                     break
-    if confound is None:
-        arms_cfg = blob_cfg.get("arms")
-        if isinstance(arms_cfg, list):
-            for a in arms_cfg:
-                if isinstance(a, dict) and a.get("id") == arm.arm_id:
-                    dc = a.get("declared_confound")
-                    if isinstance(dc, str):
-                        confound = dc
+    arms_cfg = blob_cfg.get("arms")
+    if isinstance(arms_cfg, list):
+        for a in arms_cfg:
+            if isinstance(a, dict) and a.get("id") == arm.arm_id:
+                dc = a.get("declared_confound")
+                if isinstance(dc, str):
+                    confound = dc
+                break
+    if config is not None:
+        if not hosts and arm.credential is not None:
+            for c in config.credentials:
+                if c.name == arm.credential:
+                    hosts = c.hosts
+                    break
+        if confound is None:
+            for a in config.arms:
+                if a.id == arm.arm_id:
+                    confound = a.declared_confound
                     break
     return hosts, confound
 
