@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import threading
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -591,6 +592,82 @@ def test_resume_dry_run_plans_without_executing_or_mutating_state(tmp_path: Path
     missing_res = run_eval(cfg, resume="no-such-run", dry_run=True, sandbox=sb_never, trees=None)
     assert missing_res.exit_code == 1
     assert missing_res.status == "failed"
+
+
+def _interrupted_run(tmp_path: Path, n_tasks: int) -> tuple[EvalConfig, TreeCache, str]:
+    """A run of n_tasks x 2 arms x 1 epoch stopped by an interrupt, so rows stay pending.
+
+    The first trial passes and the sandbox raises KeyboardInterrupt on the second, before
+    any later trial starts. The adapter has a step for every trial so that it is the
+    sandbox, not an unscripted adapter, that stops the run.
+    """
+    cfg, trees = _seed_env(tmp_path, n_tasks=n_tasks, max_trials=10)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(n_tasks * 2),
+        sandbox=FakeBackend(
+            script=[
+                FakeExecStep(ExecResult(0, False, "", "", False, 0.1)),
+                FakeExecStep(
+                    ExecResult(0, False, "", "", False, 0.0), raise_error=KeyboardInterrupt()
+                ),
+            ]
+        ),
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log())])),
+    )
+    assert out.exit_code == 3 and out.status == "interrupted"
+    assert out.run_id is not None
+    return cfg, trees, out.run_id
+
+
+def test_resume_names_a_retired_task_and_runs_nothing(tmp_path: Path) -> None:
+    # A task the catalog retired since the run started is no longer selected, so the
+    # run's stored rows name a task the resume cannot load. It must say which task and
+    # stop cleanly, not crash on a lookup, and must not run the other trials first.
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=3)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        doomed = next(
+            t.task_id for t in cat.list_records() if t.admission_status is AdmissionStatus.ADMITTED
+        )
+        record = cat.get_record(doomed)
+        assert record is not None
+        cat.upsert_record(
+            replace(
+                record,
+                admission_status=AdmissionStatus.RETIRED,
+                retire_reason="dup",
+                retired_at=datetime(2026, 12, 2, tzinfo=UTC),
+            )
+        )
+
+    sb = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(6)]
+    )
+    try:
+        out = run_eval(
+            cfg,
+            resume=run_id,
+            adapter_factory=_adapter_factory(6),
+            sandbox=sb,
+            trees=trees,
+            grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(6)])),
+            docker_process=lambda a, e, t: (0, "", ""),
+        )
+    except KeyError as error:
+        pytest.fail(f"resume crashed on the retired task instead of refusing: {error!r}")
+
+    assert out.exit_code == 1
+    assert out.status == "failed"
+    assert doomed in out.message
+    assert "retired" in out.message
+    assert len(sb.calls) == 0
+    # Nothing was written: the run stays interrupted, its rows stay as they were.
+    with FileCatalog(cfg.catalog_path()) as cat:
+        store = EvalStore(cat)
+        assert store.get_run(run_id).status == "interrupted"  # type: ignore[union-attr]
+        assert sum(1 for r in store.trials(run_id) if r.status == "done") == 1
 
 
 def test_wall_cap_after_final_trial_completes_finishes_not_interrupted(tmp_path: Path) -> None:
