@@ -1,4 +1,4 @@
-"""Docker SandboxBackend: argv builder and container lifecycle (EV6b + EV6c)."""
+"""Docker SandboxBackend: argv builder and container lifecycle, with egress (EV6b, EV6c, EV14b)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import ClassVar, Protocol
 
 from assay.config.redact import looks_like_credential
 from assay.docker import (
@@ -27,7 +27,7 @@ from assay.docker import (
     streaming_runner,
     subprocess_runner,
 )
-from assay.eval.gateway import GatewayConfig, https_connection
+from assay.eval.gateway import Gateway, GatewayConfig, GatewayError, https_connection
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     EgressDenial,
@@ -36,7 +36,7 @@ from assay.eval.sandbox.base import (
     SandboxHandle,
     SandboxSpec,
 )
-from assay.eval.types import UpstreamSpec
+from assay.eval.types import CredentialSpec, UpstreamSpec
 
 _CLEANUP_TIMEOUT_SECONDS = 10.0
 # `docker image inspect --format` taking the image's Config.Env, as a JSON list of
@@ -108,9 +108,8 @@ def agent_argv(
 ) -> tuple[tuple[str, ...], dict[str, str]]:
     """Build the hardened ``docker run`` argv and scrubbed CLI child environment."""
     if spec.egress and network == "none":
-        raise BackendUnsupported(
-            "docker backend egress is not yet supported (implemented in EV14b)"
-        )
+        # Only a network of the trial's own, with the gateway on it, can carry egress.
+        raise BackendUnsupported("egress asked for on a container given no network")
     ref, _ = pinned_ref(spec.image)
     work_src = _check_mount(spec.work_tree, "work_tree")
     in_src = _check_mount(input_dir, "input_dir")
@@ -176,6 +175,30 @@ def agent_argv(
     return tuple(argv), docker_child_env()
 
 
+class TrialSession(Protocol):
+    """What the backend needs from a trial's gateway session."""
+
+    @property
+    def placeholder(self) -> str: ...
+
+
+class TrialGateway(Protocol):
+    """What the backend needs from the gateway it puts in front of a trial's network."""
+
+    @property
+    def base_url(self) -> str: ...
+
+    def open_session(
+        self,
+        *,
+        allowed_models: Sequence[str],
+        token_budget: int | None = ...,
+        environ: Mapping[str, str] | None = ...,
+    ) -> TrialSession: ...
+
+    def close(self) -> None: ...
+
+
 @dataclass
 class DockerHandle:
     spec: SandboxSpec
@@ -189,10 +212,21 @@ class DockerHandle:
     network_enabled: bool = False
     # What the image bakes in with ENV, read at create so exec can scrub it.
     image_env: Mapping[str, str] = field(default_factory=dict)
+    # The trial's gateway and its session while it has egress. Gone once torn down.
+    gateway: TrialGateway | None = None
+    session: TrialSession | None = None
+    # Set when a failed exec took the container, the network and the session away.
+    torn_down: bool = False
 
 
 class DockerBackend:
-    """Default SandboxBackend using hardened plain Docker containers."""
+    """Default SandboxBackend using hardened plain Docker containers.
+
+    With egress a trial gets its own ``--internal`` network, which has no route out and
+    no DNS, and a gateway bound to that network's bridge address is the only thing on
+    it the container can reach. The gateway holds the real credential; the container
+    gets a placeholder that dies with the trial.
+    """
 
     name: ClassVar[str] = "docker"
 
@@ -206,7 +240,7 @@ class DockerBackend:
         setup_network: Callable[[SandboxSpec], str | None] | None = None,
         upstreams: Sequence[UpstreamSpec] = (),
         environ: Mapping[str, str] | None = None,
-        gateway_factory: Callable[[GatewayConfig], Any] | None = None,
+        gateway_factory: Callable[[GatewayConfig], TrialGateway] | None = None,
         gateway_connection_factory: Callable[[str, int, float], http.client.HTTPConnection] = (
             https_connection
         ),
@@ -217,6 +251,7 @@ class DockerBackend:
         self._user = user
         self._setup_network = setup_network
         self._upstreams = tuple(upstreams)
+        # Where the gateway reads the real credential: the host environment by default.
         self._environ = environ
         self._gateway_factory = gateway_factory
         self._gateway_connection_factory = gateway_connection_factory
@@ -236,6 +271,16 @@ class DockerBackend:
     def _remove_network(self, network_name: str, env: Mapping[str, str]) -> None:
         with contextlib.suppress(BaseException):
             self._process(["docker", "network", "rm", network_name], env, _CLEANUP_TIMEOUT_SECONDS)
+
+    def _release(
+        self, gateway: TrialGateway | None, network_name: str | None, env: Mapping[str, str]
+    ) -> None:
+        """Close a trial's gateway and remove its network, each boxed, whatever else fails."""
+        if gateway is not None:
+            with contextlib.suppress(BaseException):
+                gateway.close()
+        if network_name is not None:
+            self._remove_network(network_name, env)
 
     def _read_image_env(self, ref: str, env: Mapping[str, str]) -> dict[str, str]:
         """The environment the image bakes in, read once per image.
@@ -270,36 +315,168 @@ class DockerBackend:
         self._image_envs[ref] = found
         return found
 
+    def _egress_upstream(self, spec: SandboxSpec) -> UpstreamSpec | None:
+        """The upstream a trial's egress goes to, or None when it has none.
+
+        Refuses, before anything is made, what this backend cannot serve: more than one
+        host, a host the credential is not for, or nothing to send it to.
+        """
+        if not spec.egress:
+            return None
+        hosts = sorted({rule.host for rule in spec.egress})
+        if len(hosts) > 1:
+            raise BackendUnsupported(
+                "the docker backend gives a trial egress to one host; this spec names "
+                f"{len(hosts)}: {', '.join(hosts)}"
+            )
+        (host,) = hosts
+        if len(spec.credentials) != 1:
+            raise BackendUnsupported(
+                f"egress to {host!r} needs exactly one credential, and this spec has "
+                f"{len(spec.credentials)}"
+            )
+        (binding,) = spec.credentials
+        if host not in binding.hosts:
+            raise BackendUnsupported(
+                f"egress host {host!r} is not one credential {binding.name!r} is for"
+            )
+        if not spec.allowed_models:
+            raise BackendUnsupported(
+                "egress needs the models the trial may ask for (SandboxSpec.allowed_models)"
+            )
+        upstream = next((u for u in self._upstreams if u.credential == binding.name), None)
+        if upstream is None:
+            raise BackendUnsupported(
+                f"no gateway upstream is configured for credential {binding.name!r}"
+            )
+        return upstream
+
+    def _create_network(self, env: Mapping[str, str]) -> str:
+        """A fresh internal network: no route out of it and no DNS on it."""
+        network = f"assay-eval-net-{uuid.uuid4()}"
+        code, _, stderr = self._docker(
+            ["docker", "network", "create", "--internal", network],
+            env,
+            "create the trial's network",
+        )
+        if code != 0:
+            raise SandboxError(f"cannot create the trial's network: {stderr.strip()[:200]}")
+        return network
+
+    def _network_gateway(self, network: str, env: Mapping[str, str]) -> str:
+        """The network's gateway address: the bridge IP, where the gateway will listen."""
+        code, stdout, stderr = self._docker(
+            [
+                "docker",
+                "network",
+                "inspect",
+                "--format",
+                "{{(index .IPAM.Config 0).Gateway}}",
+                network,
+            ],
+            env,
+            "inspect the trial's network",
+        )
+        if code != 0:
+            raise SandboxError(f"cannot find the trial's network gateway: {stderr.strip()[:200]}")
+        bridge = stdout.strip()
+        if not bridge:
+            raise SandboxError("docker did not say what address the trial's network's gateway has")
+        return bridge
+
+    def _docker(self, argv: list[str], env: Mapping[str, str], what: str) -> tuple[int, str, str]:
+        """Run one docker CLI call, time-boxed, and make its failure the sandbox's."""
+        try:
+            return self._process(argv, dict(env), _CLEANUP_TIMEOUT_SECONDS)
+        except OSError as exc:
+            raise SandboxError(f"cannot {what}: {exc}") from None
+        except subprocess.TimeoutExpired:
+            raise SandboxError(f"cannot {what}: docker went over its time box") from None
+
+    def _open_gateway(
+        self, spec: SandboxSpec, upstream: UpstreamSpec, bridge: str
+    ) -> tuple[TrialGateway, TrialSession]:
+        """Start the trial's gateway on the bridge address and open its session."""
+        binding = spec.credentials[0]
+        credential = CredentialSpec(
+            name=binding.name,
+            env_var=binding.env_var,
+            hosts=binding.hosts,
+            source_env=binding.source_env,
+            openshell_provider=binding.openshell_provider,
+            shape=binding.shape,
+            placeholder_prefix=binding.placeholder_prefix,
+        )
+        config = GatewayConfig(credential=credential, upstream=upstream, host=bridge)
+        gateway: TrialGateway | None = None
+        try:
+            if self._gateway_factory is not None:
+                gateway = self._gateway_factory(config)
+            else:
+                gateway = Gateway(config, connection_factory=self._gateway_connection_factory)
+            session = gateway.open_session(
+                allowed_models=spec.allowed_models, environ=self._environ
+            )
+        except BaseException as exc:
+            # Started but of no use: close it here, since nothing has been handed back.
+            if gateway is not None:
+                with contextlib.suppress(BaseException):
+                    gateway.close()
+            if not isinstance(exc, GatewayError):
+                raise
+            # The message names the variable the token was to come from, never a value.
+            raise SandboxError(str(exc)) from None
+        return gateway, session
+
     def create(self, spec: SandboxSpec) -> SandboxHandle:
-        if spec.egress:
-            raise NotImplementedError("docker backend egress (EV14b)")
+        upstream = self._egress_upstream(spec)
         container_name = f"assay-eval-{uuid.uuid4()}"
         input_dir = Path(tempfile.mkdtemp(prefix="assay-in-"))
         network_name: str | None = None
+        gateway: TrialGateway | None = None
+        session: TrialSession | None = None
         env = docker_child_env()
         try:
             # Read first: when the image's environment cannot be read the sandbox refuses,
             # and a refusal before anything is created leaves nothing to remove.
             image_env = self._read_image_env(pinned_ref(spec.image)[0], env)
-            if self._setup_network is not None:
+            if upstream is not None:
+                network_name = self._create_network(env)
+                gateway, session = self._open_gateway(
+                    spec, upstream, self._network_gateway(network_name, env)
+                )
+            elif self._setup_network is not None:
                 network_name = self._setup_network(spec)
             _write_input_files(input_dir, spec.input_files)
             self._active.add(container_name)
         except BaseException:
-            if network_name is not None:
-                self._remove_network(network_name, env)
+            self._release(gateway, network_name, env)
             shutil.rmtree(input_dir, ignore_errors=True)
             self._active.discard(container_name)
             raise
+        vars_: dict[str, str] = {"bundle_dir": "/opt/harness"}
+        if gateway is not None and session is not None:
+            vars_ |= {"base_url": gateway.base_url, "credential": session.placeholder}
         return DockerHandle(
             spec=spec,
             container_name=container_name,
             input_dir=input_dir,
             network_name=network_name,
-            vars={"bundle_dir": "/opt/harness"},
+            vars=vars_,
             network_enabled=network_name is not None,
             image_env=image_env,
+            gateway=gateway,
+            session=session,
         )
+
+    def _tear_down(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
+        """Take away a handle's container, network and gateway, and remember that so."""
+        self._remove_container(handle.container_name, env)
+        self._release(handle.gateway, handle.network_name, env)
+        handle.gateway = None
+        handle.session = None
+        handle.network_name = None
+        handle.torn_down = True
 
     def exec(
         self,
@@ -311,9 +488,14 @@ class DockerBackend:
         max_output_bytes: int,
     ) -> ExecResult:
         assert isinstance(handle, DockerHandle)
-        if handle.destroyed:
-            raise SandboxError("cannot exec on destroyed docker sandbox")
-        network = handle.network_name or "none"
+        if handle.destroyed or handle.torn_down:
+            raise SandboxError("cannot exec on a docker sandbox that is gone")
+        session = handle.session
+        # The container gets the placeholder under the credential's own variable, over
+        # anything the image or the spec put there.
+        placeholders = (
+            {c.env_var: session.placeholder for c in handle.spec.credentials} if session else {}
+        )
         docker_argv, child_env = agent_argv(
             handle.spec,
             handle.input_dir,
@@ -321,7 +503,8 @@ class DockerBackend:
             cmd=argv,
             user=self._user,
             image_env=handle.image_env,
-            network=network,
+            env_overrides=placeholders,
+            network=handle.network_name or "none",
         )
         handle.started = True
         start = self._clock()
@@ -330,10 +513,10 @@ class DockerBackend:
                 docker_argv, child_env, timeout.total_seconds(), stdin, max_output_bytes
             )
         except OSError as exc:
-            self._remove_container(handle.container_name, child_env)
+            self._tear_down(handle, child_env)
             raise SandboxError(f"failed to start docker: {exc}") from None
         except BaseException:
-            self._remove_container(handle.container_name, child_env)
+            self._tear_down(handle, child_env)
             raise
         wall = max(0.0, self._clock() - start)
         timed_out = code is None
@@ -369,8 +552,10 @@ class DockerBackend:
         try:
             if handle.started:
                 self._remove_container(handle.container_name, env)
-            if handle.network_name is not None:
-                self._remove_network(handle.network_name, env)
+            self._release(handle.gateway, handle.network_name, env)
+            handle.gateway = None
+            handle.session = None
+            handle.network_name = None
             shutil.rmtree(handle.input_dir, ignore_errors=True)
         finally:
             handle.destroyed = True
