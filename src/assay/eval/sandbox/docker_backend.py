@@ -524,15 +524,15 @@ class DockerBackend:
         env: Mapping[str, str] | None = None,
     ) -> ExecResult:
         assert isinstance(handle, DockerHandle)
-        _ = env
         if handle.destroyed or handle.torn_down:
             raise SandboxError("cannot exec on a docker sandbox that is gone")
         session = handle.session
         # The container gets the placeholder under the credential's own variable, over
-        # anything the image or the spec put there.
+        # anything the image, the spec or the invocation put there.
         placeholders = (
             {c.env_var: session.placeholder for c in handle.spec.credentials} if session else {}
         )
+        given = {**(env or {}), **placeholders}
         docker_argv, child_env = agent_argv(
             handle.spec,
             handle.input_dir,
@@ -540,7 +540,7 @@ class DockerBackend:
             cmd=argv,
             user=self._user,
             image_env=handle.image_env,
-            env_overrides=placeholders,
+            env_overrides=given,
             network=handle.network_name or "none",
         )
         handle.started = True
