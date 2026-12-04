@@ -393,3 +393,48 @@ def test_timeout_crash_rejected_patch_and_infra_retries(tmp_path: Path) -> None:
         )
         assert res5.outcome is Outcome.INFRA_ERROR
         assert res5.score is None
+
+
+def _run_agent_exit(
+    tmp_path: Path, cat: FileCatalog, run_id: str, exit_code: int
+) -> Outcome | None:
+    trees, task = _make_repo_and_task(tmp_path / run_id)
+    cfg = _config(tmp_path / run_id)
+    store, trial = _setup_trial(cat, run_id=run_id)
+    # No stdout: docker's own failure and an agent that died both look like this.
+    res = run_trial(
+        trial,
+        task,
+        cfg.arms[0],
+        FakeAdapter(script=[_step_ok(crashed=True)]),
+        FakeBackend(
+            script=[
+                FakeExecStep(
+                    result=ExecResult(exit_code, False, "", "docker: daemon error", False, 0.1)
+                )
+            ]
+        ),
+        trees,
+        Grader(FakeTestRunner([])),
+        store,
+        cat,
+        cfg,
+        workdir=tmp_path / run_id / "work",
+    )
+    assert res.score is None or res.score == 0
+    return res.outcome
+
+
+def test_docker_exit_125_is_an_infra_error_not_a_harness_crash(tmp_path: Path) -> None:
+    # 125 is docker's own exit code: the daemon failed and the container never ran.
+    # Nothing the harness did, so it is not charged to the harness as a crash; it is
+    # infrastructure, which a resume retries.
+    with FileCatalog(tmp_path / "cat") as cat:
+        assert _run_agent_exit(tmp_path, cat, "r-docker-125", 125) is Outcome.INFRA_ERROR
+
+        # The control: the agent itself dying with a non-zero code is still its crash.
+        assert _run_agent_exit(tmp_path, cat, "r-crash-2", 2) is Outcome.HARNESS_CRASH
+        assert _run_agent_exit(tmp_path, cat, "r-crash-137", 137) is Outcome.HARNESS_CRASH
+
+        rows = {r.run_id: r for r in EvalStore(cat).trials("r-docker-125")}
+        assert rows["r-docker-125"].error_code == "docker_daemon_error"
