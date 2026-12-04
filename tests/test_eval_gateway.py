@@ -9,6 +9,7 @@ import re
 import socket
 import threading
 import time
+from base64 import urlsafe_b64decode
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -635,3 +636,48 @@ def test_over_the_token_budget_the_next_call_gets_the_gateways_own_429(
             assert session.budget_refusals == refused
         assert len(upstream.requests) == 3
         assert session.provider_signal is None
+
+
+def test_a_json_reply_is_accounted_for_before_the_client_can_finish_reading_it(
+    upstream: _Upstream,
+) -> None:
+    # A reply with a Content-Length is over for the client the moment its last byte
+    # lands. Whatever the gateway learned from it must be on the session by then. The
+    # body is large enough that a gateway still writing it has not finished when the
+    # client has its first byte.
+    padded = (
+        b'{"usage":{"input_tokens":25,"output_tokens":150,"cache_creation_input_tokens":3,'
+        b'"cache_read_input_tokens":7},"pad":"' + b"y" * 3_000_000 + b'"}'
+    )
+    upstream.reply(status=200, headers=_JSON, body=padded)
+    with _running(upstream) as (gateway, session):
+        conn = http.client.HTTPConnection(gateway.address[0], gateway.address[1], timeout=10)
+        try:
+            conn.request(
+                "POST",
+                "/v1/messages",
+                body=b'{"model":"m1"}',
+                headers={"Authorization": f"Bearer {session.placeholder}"},
+            )
+            resp = conn.getresponse()
+            assert resp.read(1) == b"{"
+            assert session.usage.tokens == TokenUsage(25, 150, 3, 7)
+            assert resp.read() == padded[1:]
+        finally:
+            conn.close()
+
+
+def test_the_placeholder_is_32_random_bytes_and_never_twice_the_same(
+    upstream: _Upstream,
+) -> None:
+    seen = set()
+    for _ in range(2):
+        gateway = Gateway(_config(), connection_factory=upstream.connection)
+        try:
+            session = gateway.open_session(allowed_models=("m1",), environ={_ENV: _TOKEN})
+            padded = session.placeholder + "=" * (-len(session.placeholder) % 4)
+            assert len(urlsafe_b64decode(padded)) == 32
+            seen.add(session.placeholder)
+        finally:
+            gateway.close()
+    assert len(seen) == 2
