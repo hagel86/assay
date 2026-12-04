@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import fnmatch
-import re
 import shutil
 import subprocess
 import tempfile
@@ -24,8 +23,18 @@ from assay.parsers import pytest_json
 from assay.parsers.pytest_json import TestStatus, UnparseableLog, normalize_test_id
 from assay.types import Outcome
 
-_DIFF_HEADER = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _DOCKER_INSTALL_EXIT = 125
+_C_ESCAPES: dict[str, int] = {
+    "a": 0x07,
+    "b": 0x08,
+    "f": 0x0C,
+    "n": 0x0A,
+    "r": 0x0D,
+    "t": 0x09,
+    "v": 0x0B,
+    '"': 0x22,
+    "\\": 0x5C,
+}
 
 
 @dataclass(frozen=True)
@@ -54,6 +63,91 @@ def _matches_glob(rel_path: str, pattern: str) -> bool:
     return fnmatch.fnmatch(rel_path, pattern)
 
 
+def _unquote_git_path(text: str, start: int = 0) -> tuple[str, int] | None:
+    """Decode one git C-quoted path token starting at ``start`` (pointing at '\"')."""
+    if start >= len(text) or text[start] != '"':
+        return None
+    buf = bytearray()
+    i = start + 1
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            return buf.decode("utf-8", "replace"), i + 1
+        if ch == "\\":
+            i += 1
+            if i >= n:
+                return None
+            esc = text[i]
+            if esc in _C_ESCAPES:
+                buf.append(_C_ESCAPES[esc])
+                i += 1
+            elif "0" <= esc <= "7":
+                end = i + 1
+                while end < n and end < i + 3 and "0" <= text[end] <= "7":
+                    end += 1
+                buf.append(int(text[i:end], 8) & 0xFF)
+                i = end
+            else:
+                buf.extend(esc.encode("utf-8"))
+                i += 1
+        else:
+            buf.extend(ch.encode("utf-8"))
+            i += 1
+    return None
+
+
+def _strip_prefix(path: str, prefix: str) -> str | None:
+    return path[len(prefix) :] if path.startswith(prefix) else None
+
+
+def _parse_diff_header(line: str) -> tuple[str, str] | None:
+    """Parse ``diff --git <a-path> <b-path>``, handling unquoted and C-quoted tokens."""
+    if not line.startswith("diff --git "):
+        return None
+    rest = line[len("diff --git ") :]
+    if rest.startswith('"'):
+        first = _unquote_git_path(rest, 0)
+        if first is None:
+            return None
+        raw1, pos = first
+        p1 = _strip_prefix(raw1, "a/")
+        if p1 is None or pos >= len(rest) or rest[pos] != " ":
+            return None
+        right = rest[pos + 1 :]
+        if right.startswith('"'):
+            second = _unquote_git_path(right, 0)
+            if second is None or second[1] != len(right):
+                return None
+            p2 = _strip_prefix(second[0], "b/")
+        else:
+            p2 = _strip_prefix(right, "b/")
+        return None if p2 is None else (p1, p2)
+
+    if not rest.startswith("a/"):
+        return None
+    if rest.endswith('"'):
+        idx = rest.find(' "b/')
+        while idx != -1:
+            second = _unquote_git_path(rest, idx + 1)
+            if second is not None and second[1] == len(rest):
+                p2 = _strip_prefix(second[0], "b/")
+                if p2 is not None:
+                    return (rest[2:idx], p2)
+            idx = rest.find(' "b/', idx + 1)
+        return None
+
+    if (len(rest) - 1) % 2 == 0:
+        mid = len(rest) // 2
+        if rest[mid] == " " and rest[mid + 1 : mid + 3] == "b/" and rest[2:mid] == rest[mid + 3 :]:
+            same = rest[2:mid]
+            return (same, same)
+    idx = rest.find(" b/")
+    if idx == -1:
+        return None
+    return (rest[2:idx], rest[idx + 3 :])
+
+
 def _split_diff_sections(patch: str) -> list[tuple[tuple[str, ...], str]]:
     if not patch.strip():
         return []
@@ -61,11 +155,11 @@ def _split_diff_sections(patch: str) -> list[tuple[tuple[str, ...], str]]:
     current_paths: tuple[str, ...] = ()
     current_lines: list[str] = []
     for line in patch.splitlines(keepends=True):
-        m = _DIFF_HEADER.match(line.rstrip("\r\n"))
-        if m is not None:
+        parsed = _parse_diff_header(line.rstrip("\r\n"))
+        if parsed is not None:
             if current_lines:
                 sections.append((current_paths, current_lines))
-            p1, p2 = m.group(1), m.group(2)
+            p1, p2 = parsed
             current_paths = (p1,) if p1 == p2 else (p1, p2)
             current_lines = [line]
         else:

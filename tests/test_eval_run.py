@@ -468,3 +468,129 @@ def test_parallel_workers_cap_overlap_single_thread_store_and_record_worker_exce
         assert all(r.status == "done" for r in rows)
         assert sum(1 for r in rows if r.outcome == "infra_error") == 1
         assert sum(1 for r in rows if r.outcome == "passed") == 5
+
+
+def test_resume_dry_run_plans_without_executing_or_mutating_state(tmp_path: Path) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=2, max_trials=10, max_wall_hours=1.0)
+    # 2 tasks * 2 arms * 1 epoch = 4 trials; stop after 1 trial at wall cap.
+    ticks = iter([0.0, 10.0, 4000.0])
+    stopped = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(4),
+        sandbox=FakeBackend(
+            script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(4)]
+        ),
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(4)])),
+        clock=lambda: next(ticks, 4000.0),
+    )
+    assert stopped.exit_code == 2
+    assert stopped.status == "interrupted"
+    assert stopped.completed_trials == 1
+    assert stopped.run_id is not None
+
+    cleanup_called = [False]
+    sb_detect = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(3)]
+    )
+    dry_res = run_eval(
+        cfg,
+        resume=stopped.run_id,
+        dry_run=True,
+        adapter_factory=_adapter_factory(3),
+        sandbox=sb_detect,
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(3)])),
+        docker_process=lambda a, e, t: (0, "", ""),
+        cleanup_hook=lambda: cleanup_called.__setitem__(0, True),
+    )
+    assert dry_res.exit_code == 0
+    assert dry_res.status == "dry_run"
+    assert dry_res.run_id == stopped.run_id
+    assert dry_res.planned_trials == 4
+    assert dry_res.completed_trials == 1
+    assert set(dry_res.arms) == {"arm-a", "arm-b"}
+    assert dry_res.backend == "docker"
+    assert len(sb_detect.calls) == 0
+    assert cleanup_called[0] is False
+
+    # Dry-run resume also works without trees/sandbox/collector_config.
+    sb_never = FakeBackend(script=[])
+    dry_no_trees = run_eval(
+        cfg,
+        resume=stopped.run_id,
+        dry_run=True,
+        sandbox=sb_never,
+        trees=None,
+    )
+    assert dry_no_trees.exit_code == 0
+    assert dry_no_trees.status == "dry_run"
+    assert dry_no_trees.planned_trials == 4
+    assert dry_no_trees.completed_trials == 1
+
+    # DB state must remain untouched by --dry-run.
+    with FileCatalog(cfg.catalog_path()) as cat:
+        store = EvalStore(cat)
+        run_row = store.get_run(stopped.run_id)
+        assert run_row is not None
+        assert run_row.status == "interrupted"
+        rows = store.trials(stopped.run_id)
+        assert sum(1 for r in rows if r.status == "done") == 1
+        assert sum(1 for r in rows if r.status == "pending") == 3
+
+    # Budget check still applies to --resume --dry-run.
+    tight_doc = {
+        "schema_version": 1,
+        "catalog": cfg.catalog,
+        "workdir": str(tmp_path / "work"),
+        "epochs": 1,
+        "stats": {"seed": 11},
+        "budget": {"max_trials": 2, "max_wall_hours": 1.0},
+        "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+        "arms": [
+            {"id": "arm-a", "harness": "fake", "model": "m1"},
+            {"id": "arm-b", "harness": "fake", "model": "m2"},
+        ],
+    }
+    tight_res = run_eval(
+        parse_eval_config(tight_doc),
+        resume=stopped.run_id,
+        dry_run=True,
+        sandbox=sb_never,
+        trees=None,
+    )
+    assert tight_res.exit_code == 1
+    assert tight_res.status == "failed"
+    assert len(sb_never.calls) == 0
+
+    # Unknown run_id under --resume --dry-run fails cleanly without touching trees/sandbox.
+    missing_res = run_eval(cfg, resume="no-such-run", dry_run=True, sandbox=sb_never, trees=None)
+    assert missing_res.exit_code == 1
+    assert missing_res.status == "failed"
+
+
+def test_wall_cap_after_final_trial_completes_finishes_not_interrupted(tmp_path: Path) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, max_trials=10, max_wall_hours=1.0)
+    # 1 task * 2 arms * 1 epoch = 2 trials. Deadline expires after the 2nd trial finishes.
+    ticks = iter([0.0, 10.0, 20.0, 4000.0])
+    out = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(2),
+        sandbox=FakeBackend(
+            script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(2)]
+        ),
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(2)])),
+        clock=lambda: next(ticks, 4000.0),
+    )
+    assert out.exit_code == 0
+    assert out.status == "finished"
+    assert out.completed_trials == 2
+    assert out.planned_trials == 2
+    assert out.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        run_row = EvalStore(cat).get_run(out.run_id)
+        assert run_row is not None
+        assert run_row.status == "finished"
