@@ -328,6 +328,10 @@ def test_drops_git_quoted_test_and_protected_paths_with_quotes_backslashes_and_t
     # The ambiguous header is dropped and reported under its own line: the filter cannot
     # name the old path with certainty, and says so instead of guessing.
     assert f"diff --git a/{sneaky_dir}/conftest.py b/other.py" in grade3.dropped_protected_paths
+    # The drop is real: neither the protected file nor the name it was renamed to reaches
+    # the grading tree.
+    assert "other.py" not in runner3.snapshots[0]
+    assert f"{sneaky_dir}/conftest.py" not in runner3.snapshots[0]
 
 
 _GIT_ENV = {
