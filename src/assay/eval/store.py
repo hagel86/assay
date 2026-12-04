@@ -264,24 +264,31 @@ class EvalStore:
             )
 
     def add_arm(self, arm: EvalArm) -> None:
+        """Record an arm of a run. An arm's identity is its id within the run, so a second
+        one under an id already on record is refused by name and nothing is written."""
         with self._catalog.transaction() as conn:
             self._require_run(conn, arm.run_id)
-            conn.execute(
-                "INSERT OR IGNORE INTO eval_arms (run_id, arm_id, fingerprint, harness, "
-                "harness_version, bundle_digest, credential, model, params_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    arm.run_id,
-                    arm.arm_id,
-                    arm.fingerprint,
-                    arm.harness,
-                    arm.harness_version,
-                    arm.bundle_digest,
-                    arm.credential,
-                    arm.model,
-                    arm.params_json,
-                ),
-            )
+            try:
+                conn.execute(
+                    "INSERT INTO eval_arms (run_id, arm_id, fingerprint, harness, "
+                    "harness_version, bundle_digest, credential, model, params_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        arm.run_id,
+                        arm.arm_id,
+                        arm.fingerprint,
+                        arm.harness,
+                        arm.harness_version,
+                        arm.bundle_digest,
+                        arm.credential,
+                        arm.model,
+                        arm.params_json,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise EvalStoreError(
+                    f"run {arm.run_id!r} already has an arm {arm.arm_id!r}"
+                ) from exc
 
     def arms(self, run_id: str) -> tuple[EvalArm, ...]:
         with self._catalog.transaction() as conn:
