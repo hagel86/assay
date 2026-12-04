@@ -136,6 +136,10 @@ class _AgentRun:
     denials: tuple[EgressDenial, ...]
     agent_log: str
     flags: tuple[str, ...]
+    # For replay: the streams apart, and what the adapter made of them. Scrubbed.
+    stdout: str
+    stderr: str
+    events: tuple[ReplayEvent, ...] = ()
 
     def ended(
         self, trial_id: str, outcome: Outcome, error_code: str, *, patch: str | None = None
@@ -154,6 +158,9 @@ class _AgentRun:
             agent_log=self.agent_log,
             flags=self.flags,
             provider_signal=self.result.provider_signal,
+            agent_stdout=self.stdout,
+            agent_stderr=self.stderr,
+            events=self.events,
         )
 
 
@@ -266,6 +273,10 @@ def execute_trial(
                 exec_res.stdout + ("\n" + exec_res.stderr if exec_res.stderr else ""),
                 secret_list,
             )
+            # Kept for replay, each on its own and scrubbed, as the patch below is: the
+            # agent may have written its placeholder anywhere.
+            kept_out = scrub(exec_res.stdout, secret_list)
+            kept_err = scrub(exec_res.stderr, secret_list)
             report = adapter.report(
                 ctx,
                 AgentProcessResult(
@@ -275,6 +286,11 @@ def execute_trial(
                     stderr=exec_res.stderr,
                     wall_seconds=exec_res.wall_seconds,
                 ),
+            )
+            # The adapter reads what the agent printed, so its transcript may hold it too.
+            events = tuple(
+                ReplayEvent(seq=event.seq, kind=event.kind, text=scrub(event.text, secret_list))
+                for event in report.events
             )
             in_tok: int | None = None
             out_tok: int | None = None
@@ -295,7 +311,17 @@ def execute_trial(
                 in_tok = report.usage.input_tokens
                 out_tok = report.usage.output_tokens
 
-            run = _AgentRun(exec_res, in_tok, out_tok, denials, agent_log, tuple(flags))
+            run = _AgentRun(
+                exec_res,
+                in_tok,
+                out_tok,
+                denials,
+                agent_log,
+                tuple(flags),
+                kept_out,
+                kept_err,
+                events,
+            )
 
             if _tree_size_bytes(out_tree) > config.sandbox.max_tree_mb * 1024 * 1024:
                 return run.ended(trial.trial_id, Outcome.INVALID, "tree_too_large")
@@ -368,6 +394,9 @@ def execute_trial(
                 grade_log=grade.log,
                 flags=tuple(flags),
                 provider_signal=exec_res.provider_signal,
+                agent_stdout=kept_out,
+                agent_stderr=kept_err,
+                events=events,
             )
 
         return TrialExecution(

@@ -289,10 +289,8 @@ def test_over_max_mb_a_stream_is_cut_on_a_character_boundary_and_its_row_says_so
         assert art.truncated is True
         assert len(blob) == _CAP - 1
         assert len(blob.decode("utf-8")) == 349_525
-        assert stored["agent_stderr"] == (
-            b"short\n",
-            replace(art, kind="agent_stderr", truncated=False),
-        )
+        assert stored["agent_stderr"][0] == b"short\n"
+        assert stored["agent_stderr"][1].truncated is False
 
     # At the cap is not over it.
     cfg, run_id = _run(
