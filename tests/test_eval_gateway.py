@@ -599,8 +599,9 @@ def test_an_unrecognized_response_marks_usage_unknown_not_zero(upstream: _Upstre
         for _ in range(3):
             _call(gateway, placeholder=session.placeholder)
             assert session.usage.unknown is True
-        # What was known still counts; the rest is unknown, which is not zero.
-        assert session.usage.tokens == TokenUsage(25, 150)
+        # What was known still counts, cache tokens included; the rest is unknown,
+        # which is not zero.
+        assert session.usage.tokens == TokenUsage(25, 150, 3, 7)
 
 
 def test_over_the_token_budget_the_next_call_gets_the_gateways_own_429(
