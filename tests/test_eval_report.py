@@ -559,3 +559,46 @@ def test_a_task_scored_between_zero_and_one_gets_no_wilson_interval(tmp_path: Pa
     assert arm.bootstrap_ci is not None
     assert arm.wilson_ci is None
     assert "wilson_95" not in render_text(rep)
+
+
+@pytest.mark.parametrize(
+    ("passing", "failing"),
+    [
+        (
+            (Outcome.PASSED, Outcome.INFRA_ERROR, Outcome.INFRA_ERROR),
+            (Outcome.FAILED_TESTS, Outcome.INFRA_ERROR, Outcome.INFRA_ERROR),
+        ),
+        (
+            (Outcome.PASSED, Outcome.PASSED, Outcome.PASSED),
+            (Outcome.FAILED_TESTS, Outcome.FAILED_TESTS, Outcome.FAILED_TESTS),
+        ),
+    ],
+    ids=["one-valid-trial-each", "unanimous-each"],
+)
+def test_a_task_whose_valid_trials_agree_is_one_yes_or_one_no(
+    tmp_path: Path,
+    passing: tuple[Outcome, ...],
+    failing: tuple[Outcome, ...],
+) -> None:
+    # k is 3: three epochs were planned. A task is still one yes or one no when its valid
+    # trials agree, whether that is the one trial left after two were excluded, or all
+    # three. Wilson is the interval for passes out of tasks run so, and is exact for it.
+    # The report held it back for as long as k said 3.
+    cat_dir = tmp_path / "cat"
+    stored = replace(_cfg(cat_dir), epochs=3)
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_epochs(
+            store,
+            "run-agree",
+            cat.put_blob(canonical_json(stored).encode("utf-8")),
+            [passing, failing],
+        )
+        rep = build_report(store, "run-agree", catalog=cat, config=stored)
+
+    arm = rep.arms[0]
+    assert arm.k_epochs == 3
+    assert arm.n_tasks == 2
+    assert arm.pass_at_1 == pytest.approx(0.5)
+    assert arm.wilson_ci == pytest.approx(wilson(1, 2))
+    assert "wilson_95" in render_text(rep)
