@@ -44,6 +44,8 @@ class EvalRun:
     sandbox_backend: str
     budget_json: str
     assay_version: str
+    # The config's hash with its budget left out: None for runs recorded before it was.
+    config_hash_no_budget: str | None = None
 
 
 @dataclass(frozen=True)
@@ -183,7 +185,8 @@ class EvalStore:
     def _require_run(self, conn: sqlite3.Connection, run_id: str) -> EvalRun:
         row = conn.execute(
             "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
-            "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version "
+            "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
+            "config_hash_no_budget "
             "FROM eval_runs WHERE run_id = ?",
             (run_id,),
         ).fetchone()
@@ -204,6 +207,7 @@ class EvalStore:
         budget_json: str,
         assay_version: str,
         status: str = "running",
+        config_hash_no_budget: str | None = None,
     ) -> EvalRun:
         if status not in _RUN_STATUSES:
             raise EvalStoreError(f"invalid run status: {status!r}")
@@ -212,7 +216,8 @@ class EvalStore:
             conn.execute(
                 "INSERT INTO eval_runs (run_id, created_at, finished_at, status, config_hash, "
                 "config_blob, task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, "
-                "assay_version) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "assay_version, config_hash_no_budget) "
+                "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     created_at,
@@ -225,6 +230,7 @@ class EvalStore:
                     sandbox_backend,
                     budget_json,
                     assay_version,
+                    config_hash_no_budget,
                 ),
             )
             return self._require_run(conn, run_id)
@@ -233,7 +239,8 @@ class EvalStore:
         with self._catalog.transaction() as conn:
             row = conn.execute(
                 "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
-                "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version "
+                "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
+                "config_hash_no_budget "
                 "FROM eval_runs WHERE run_id = ?",
                 (run_id,),
             ).fetchone()

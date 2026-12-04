@@ -22,7 +22,11 @@ from assay.config.redact import scrub
 from assay.docker import DockerLimits, ProcessRunner, docker_child_env, subprocess_runner
 from assay.eval.adapters.base import HarnessAdapter
 from assay.eval.adapters.registry import adapter_for
-from assay.eval.config import eval_config_hash
+from assay.eval.config import (
+    budget_is_no_stricter,
+    config_hash_without_budget,
+    eval_config_hash,
+)
 from assay.eval.grader import Grader
 from assay.eval.report import EmptyReportError, build_report, render_json, render_text
 from assay.eval.sandbox.base import SandboxBackend, bundle_digest
@@ -33,6 +37,7 @@ from assay.eval.trees import TreeCache, provider_for_collector_config
 from assay.eval.trial import TrialExecution, execute_trial, record_trial
 from assay.eval.types import (
     ArmSpec,
+    BudgetSpec,
     EvalConfig,
     HarnessSpec,
     arm_fingerprint,
@@ -329,6 +334,38 @@ def run_eval(
         active_grader = grader if grader is not None else _default_grader(config)
 
         if resume is not None:
+            assert existing_run is not None
+            done_now = sum(1 for r in existing_trials if r.status == "done")
+
+            def refuse(message: str) -> RunOutcome:
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=len(existing_trials),
+                    completed_trials=done_now,
+                    arms=arm_ids,
+                    backend=config.sandbox.backend,
+                    message=message,
+                )
+
+            # The resume runs the plan the run stored, so the config must be one that
+            # decides the same plan. Everything but the budget has to hash the same; the
+            # budget only says when to stop, so it may be raised (a run stopped at a cap
+            # is continued with a larger one) but not lowered, and never without saying.
+            # A run recorded before the budget-less hash was stored has nothing to check
+            # the config against, and is resumed as before, on the budget check alone.
+            recorded = existing_run.config_hash_no_budget
+            if recorded is not None and config_hash_without_budget(config) != recorded:
+                return refuse(
+                    "cannot resume: the config no longer matches the one the run started "
+                    "with, so it would decide the run differently"
+                )
+            stored_budget = BudgetSpec(**json.loads(existing_run.budget_json))
+            lowered = budget_is_no_stricter(config.budget, stored_budget)
+            if lowered is not None:
+                return refuse(f"cannot resume: the budget lowers {lowered} below the run's")
+
             # Before anything is cleaned up or written: every trial the resume still owes
             # must name a task the catalog still selects. One retired since the run
             # started cannot be run, and failing on it mid-run would leave the run half
@@ -347,18 +384,9 @@ def run_eval(
             ]
             unloadable = next((row.task_id for row in owed if row.task_id not in task_map), None)
             if unloadable is not None:
-                return RunOutcome(
-                    exit_code=1,
-                    run_id=resume,
-                    status="failed",
-                    planned_trials=len(existing_trials),
-                    completed_trials=sum(1 for r in existing_trials if r.status == "done"),
-                    arms=arm_ids,
-                    backend=config.sandbox.backend,
-                    message=(
-                        f"cannot resume: task {unloadable!r} is no longer selected "
-                        "(retired, removed or excluded); the run's remaining trials name it"
-                    ),
+                return refuse(
+                    f"cannot resume: task {unloadable!r} is no longer selected "
+                    "(retired, removed or excluded); the run's remaining trials name it"
                 )
             if config.sandbox.backend == "docker":
                 cleanup_leftover_docker(docker_process)
@@ -375,6 +403,7 @@ def run_eval(
             store.create_run(
                 run_id=run_id,
                 config_hash=eval_config_hash(config),
+                config_hash_no_budget=config_hash_without_budget(config),
                 config_blob=config_blob,
                 task_set_hash=planned.task_set_hash,
                 prompt_hash=planned.prompt_hash,

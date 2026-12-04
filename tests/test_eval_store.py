@@ -211,6 +211,31 @@ def test_v9_upgrades_to_v10_keeping_every_trial_and_its_result(tmp_path: Path) -
         # The three rows the upgrade found are exactly the three it was given.
         assert len(store.trials("run-old")) == 3
 
+        # The run gained config_hash_no_budget. A run recorded before the column existed
+        # reads None for it, never a made-up value: a resume then has nothing to check the
+        # config against and says so rather than refusing or inventing a match.
+        run = store.get_run("run-old")
+        assert run is not None
+        assert run.config_hash_no_budget is None
+        assert (run.config_hash, run.budget_json) == ("h", "{}")
+
+        # A run created after the upgrade records it.
+        store.create_run(
+            run_id="run-new",
+            config_hash="h2",
+            config_blob="h2",
+            task_set_hash="h2",
+            prompt_hash="h2",
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+            config_hash_no_budget="nb",
+        )
+        fresh = store.get_run("run-new")
+        assert fresh is not None and fresh.config_hash_no_budget == "nb"
+        assert fresh.config_hash == "h2"
+
 
 def test_plan_trials_is_idempotent_and_creates_pending_rows(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as cat:

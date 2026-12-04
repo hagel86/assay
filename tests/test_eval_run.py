@@ -731,6 +731,35 @@ def test_resume_takes_a_larger_budget_and_refuses_a_smaller_one(tmp_path: Path) 
         assert EvalStore(cat).get_run(run_id2).status == "interrupted"  # type: ignore[union-attr]
 
 
+def test_resume_of_a_run_recorded_before_the_budget_less_hash(tmp_path: Path) -> None:
+    # Runs recorded before config_hash_no_budget was stored have None for it. They must
+    # still resume — the config check has nothing to compare against and steps aside —
+    # and the budget check must still protect them.
+    cfg, trees, run_id = _interrupted_run(tmp_path / "plain", n_tasks=2)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        with cat.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET config_hash_no_budget = NULL WHERE run_id = ?", (run_id,)
+            )
+        assert EvalStore(cat).get_run(run_id).config_hash_no_budget is None  # type: ignore[union-attr]
+    out, _ = _resume(cfg, trees, run_id)
+    assert out.exit_code == 0 and out.status == "finished"
+
+    cfg2, trees2, run_id2 = _interrupted_run(tmp_path / "lowered", n_tasks=2)
+    with FileCatalog(cfg2.catalog_path()) as cat:
+        with cat.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET config_hash_no_budget = NULL WHERE run_id = ?", (run_id2,)
+            )
+    lowered = replace(
+        cfg2, budget=replace(cfg2.budget, max_wall_hours=cfg2.budget.max_wall_hours / 2)
+    )
+    out2, sb2 = _resume(lowered, trees2, run_id2)
+    assert out2.exit_code == 1 and out2.status == "failed"
+    assert "budget" in out2.message
+    assert len(sb2.calls) == 0
+
+
 def test_wall_cap_after_final_trial_completes_finishes_not_interrupted(tmp_path: Path) -> None:
     cfg, trees = _seed_env(tmp_path, n_tasks=1, max_trials=10, max_wall_hours=1.0)
     # 1 task * 2 arms * 1 epoch = 2 trials. Deadline expires after the 2nd trial finishes.
