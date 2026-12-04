@@ -215,7 +215,10 @@ def _arm_report(
         else None
     )
     wilson_ci: tuple[float, float] | None = None
-    if n_tasks > 0 and epochs == 1 and all(v in (0.0, 1.0) for v in scores.values()):
+    # Wilson is for passes out of tasks that are each one yes or one no, so the gate is
+    # on the scores: every one 0 or 1. That is what k = 1 means as the run was planned,
+    # and it holds at any k once a task's valid trials are down to one, or all agree.
+    if n_tasks > 0 and all(v in (0.0, 1.0) for v in scores.values()):
         passes = sum(1 for v in scores.values() if v == 1.0)
         wilson_ci = wilson(passes, n_tasks)
 
