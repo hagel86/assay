@@ -181,10 +181,11 @@ Each one skips, saying why, if the host lacks what it needs.
 Run them as root (or with the right to change the firewall) for the middle two; without it
 they skip and say so, and nothing else is affected.
 
-They are written for a Linux host. On OrbStack all three fail in `_trial` at `create`, with
-`cannot listen on <bridge address>:0: [Errno 49] Can't assign requested address` (§2.3), and
-leave nothing behind. That is the host saying it cannot run the gateway, not a finding about
-the isolation.
+They are written for a Linux host. On OrbStack all four skip, saying why (§2.3): the first three
+in `_trial`, because `create` fails there with `cannot listen on <bridge address>:0: [Errno 49]
+Can't assign requested address`; the last because its one trial ends that way too. Before they
+skipped, the first three failed at that call and left nothing behind. That is the host saying it
+cannot run the gateway, not a finding about the isolation.
 
 ### 3.3 The real-harness check
 
@@ -203,7 +204,9 @@ It runs one tiny task (a wrong `add`, and the test that shows it) through the re
 and the real gateway, with grading faked, since what it checks is the path to the provider.
 It needs the host rule in place first, because it will not start unless the probe passes. It
 prints what the gateway saw and fails if there was no request, none was accepted, a model
-other than the arm's was asked for, or a path other than `/v1/messages` was used.
+other than the arm's was asked for, or a path other than `/v1/messages` was used. If the trial
+ends before an agent has run, it fails with the sandbox's reason instead; that is not the
+harness ignoring the gateway.
 
 ## 4. Leftovers
 

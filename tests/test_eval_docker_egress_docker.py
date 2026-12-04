@@ -9,10 +9,9 @@ has what they need:
   ``ASSAY_TEST_HARNESS_ENV``, ``ASSAY_TEST_MODEL`` and ``ASSAY_TEST_MODEL_TOKEN``.
 
 **Written on a machine without Docker.** They were first run against OrbStack, a daemon in a
-virtual machine, where all three fail where they should: the Mac cannot bind the network's
-bridge address, so no gateway can listen there (``docs/DOCKER-EGRESS.md``, 2.3). **They have
-not been run on a Linux host.** The first run there is a test of these tests as much as of the
-isolation.
+virtual machine, where all four skip, saying why: the Mac cannot bind the network's bridge
+address, so no gateway can listen there (``docs/DOCKER-EGRESS.md``, 2.3). **They have not been
+run on a Linux host.** The first run there is a test of these tests as much as of the isolation.
 
 What the tests establish is written up in ``docs/DOCKER-EGRESS.md``.
 """
@@ -32,6 +31,7 @@ import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NoReturn
 from urllib.parse import urlsplit
 
 import pytest
@@ -54,6 +54,7 @@ from assay.eval.trees import SourceTarget, TreeCache
 from assay.eval.trial import execute_trial
 from assay.eval.types import EvalConfig, UpstreamSpec
 from assay.testing.fake_testrunner import FakeTestRunner
+from assay.types import Outcome
 
 pytestmark = pytest.mark.integration
 
@@ -170,12 +171,8 @@ def _trial(image: str, work: Path, name: str) -> Iterator[DockerHandle]:
             )
         )
     except SandboxError as exc:
-        if _cannot_listen(exc):
-            pytest.skip(
-                "this host cannot run the gateway where the design puts it, on the network's "
-                "bridge address. The daemon runs in a virtual machine there "
-                "(docs/DOCKER-EGRESS.md, 2.3): " + str(exc)
-            )
+        if _cannot_listen(str(exc)):
+            _step_aside(str(exc))
         raise
     assert isinstance(made, DockerHandle)
     try:
@@ -184,14 +181,23 @@ def _trial(image: str, work: Path, name: str) -> Iterator[DockerHandle]:
         backend.destroy(made)
 
 
-def _cannot_listen(exc: SandboxError) -> bool:
+def _cannot_listen(message: str) -> bool:
     """Whether the gateway could not be given the bridge address of its network.
 
     On a host whose daemon runs in a virtual machine the address belongs to the machine, not
     to the host (docs/DOCKER-EGRESS.md, 2.3). Such a host cannot run the gateway where the
     design puts it, and that is not something these tests can show anything about.
     """
-    return "assign requested address" in str(exc)
+    return "assign requested address" in message
+
+
+def _step_aside(reason: str) -> NoReturn:
+    """Skip, saying why, on the host ``_cannot_listen`` describes."""
+    pytest.skip(
+        "this host cannot run the gateway where the design puts it, on the network's "
+        "bridge address. The daemon runs in a virtual machine there "
+        "(docs/DOCKER-EGRESS.md, 2.3): " + reason
+    )
 
 
 def _bridge_and_port(handle: DockerHandle) -> tuple[str, int]:
@@ -512,6 +518,14 @@ def test_the_real_harness_through_the_gateway(
             workdir=tmp_path / "work",
             infra_max_attempts=1,
         )
+
+    # The trial ends without an agent having run if the sandbox could not be made. That is not
+    # the harness ignoring the gateway, and it must not be reported as that.
+    if execution.outcome is Outcome.INFRA_ERROR:
+        said = execution.agent_log or ""
+        if _cannot_listen(said):
+            _step_aside(said)
+        pytest.fail(f"the trial never ran: {execution.error_code}: {said}")
 
     requests = [
         record.getMessage()
