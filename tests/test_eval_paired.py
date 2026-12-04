@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
+
 import pytest
 
 from assay.eval.paired import (
@@ -38,6 +41,45 @@ def test_sign_flip_test_exact_and_monte_carlo() -> None:
     mc2 = sign_flip_test(many, draws=2000, seed=7)
     assert mc1 == mc2
     assert 0.0 < mc1 <= 1.0
+
+
+def _enumerated_sign_flip_p(diffs: Sequence[float]) -> float:
+    """The two-sided sign-flip p-value over every one of the 2**n sign assignments."""
+    non_zero = [x for x in diffs if x != 0.0]
+    observed = abs(sum(non_zero))
+    sums = [0.0]
+    for x in non_zero:
+        sums = [s + x for s in sums] + [s - x for s in sums]
+    at_least = sum(1 for s in sums if abs(s) >= observed - 1e-12)
+    return at_least / len(sums)
+
+
+def test_sign_flip_beyond_the_exact_limit_is_drawn_not_enumerated() -> None:
+    # Through 16 non-zero differences the test enumerates every sign assignment, and the
+    # p-value is exact: a multiple of 2**-16, the same whatever the seed or the number of
+    # draws. From 17 on it draws, because the enumeration doubles with every difference.
+    # A draw depends on the seed, and is worth trusting only because it lands near the
+    # enumeration. Both halves of that are checked, on each side of the limit.
+    #
+    # Landing near is not enough on its own to tell a draw from an enumeration: nothing
+    # lands nearer than the enumeration itself, so raising the limit leaves that part of
+    # the test passing. The seed is what tells them apart.
+    diffs = [(-1.0 if i % 2 else 1.0) * (i + 1) * 0.1 for i in range(20)]
+    draws = 20000
+
+    for size in (17, 20):
+        exact = _enumerated_sign_flip_p(diffs[:size])
+        drawn = {sign_flip_test(diffs[:size], draws=draws, seed=seed) for seed in (11, 12, 13)}
+        for p in drawn:
+            standard_errors = 4 * math.sqrt(exact * (1.0 - exact) / draws)
+            assert abs(p - exact) <= standard_errors
+        assert len(drawn) > 1, f"{size} differences: every seed gave the same p-value"
+
+    exact_16 = _enumerated_sign_flip_p(diffs[:16])
+    p_16 = sign_flip_test(diffs[:16])
+    assert (p_16 * 2**16).is_integer()
+    assert p_16 == exact_16
+    assert sign_flip_test(diffs[:16], draws=10, seed=99) == p_16
 
 
 def test_paired_bootstrap_ci_constant_vectors() -> None:
