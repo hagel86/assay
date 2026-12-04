@@ -104,6 +104,7 @@ class GatewaySession:
         self._credential_rejected = False
         self.usage = UsageMeter()
         self.budget_refusals = 0
+        self._denials: list[GatewayDenial] = []
 
     @property
     def token(self) -> str:
@@ -125,8 +126,13 @@ class GatewaySession:
 
     @property
     def denials(self) -> tuple[GatewayDenial, ...]:
-        """What the gateway refused, in order."""
-        return ()
+        """What the gateway refused on its own, in order: a wrong placeholder, a model
+        the trial may not ask for, a path it does not serve."""
+        return tuple(self._denials)
+
+    def note_denial(self, status: int, reason: str) -> None:
+        """Remember a refusal the gateway made itself, for ``denials``."""
+        self._denials.append(GatewayDenial(datetime.now(UTC), status, reason))
 
     def note_upstream(self, status: int) -> None:
         """Remember what the upstream last said, for ``provider_signal``."""
@@ -377,12 +383,20 @@ class _Refused(Exception):
     """A request the gateway answers itself instead of forwarding."""
 
     def __init__(
-        self, status: int, kind: str, message: str, *, gateway_reason: str | None = None
+        self,
+        status: int,
+        kind: str,
+        message: str,
+        *,
+        gateway_reason: str | None = None,
+        denial: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.kind = kind
         self.message = message
+        # Set for the refusals the trial is told about, as the reason it is given.
+        self.denial = denial
         # Set when it is the gateway, not the upstream, that refuses: a client can tell
         # the gateway's own 429 from one passed through.
         self.gateway_reason = gateway_reason
@@ -586,6 +600,9 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except _Refused as refused:
+            session = self.gateway.session
+            if refused.denial is not None and session is not None:
+                session.note_denial(refused.status, refused.denial)
             self._log_request(refused.status)
             self._send_error(refused.status, refused.kind, refused.message, refused.gateway_reason)
         except Exception as exc:
@@ -605,7 +622,13 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_error(403, "permission_error", "the gateway does not tunnel")
 
     def _refuse_early(
-        self, status: int, kind: str, message: str, *, gateway_reason: str | None = None
+        self,
+        status: int,
+        kind: str,
+        message: str,
+        *,
+        gateway_reason: str | None = None,
+        denial: str | None = None,
     ) -> NoReturn:
         """Refuse a request before its body is read, so the reply is not lost to a reset.
 
@@ -613,7 +636,7 @@ class _Handler(BaseHTTPRequestHandler):
         it would be waiting for bytes that never come.
         """
         self._drain()
-        raise _Refused(status, kind, message, gateway_reason=gateway_reason)
+        raise _Refused(status, kind, message, gateway_reason=gateway_reason, denial=denial)
 
     def _proxy(self) -> None:
         session = self.gateway.session
@@ -623,10 +646,14 @@ class _Handler(BaseHTTPRequestHandler):
             or session.closed
             or not hmac.compare_digest(presented.encode(), f"Bearer {session.placeholder}".encode())
         ):
-            self._refuse_early(401, "authentication_error", "invalid credential")
+            self._refuse_early(
+                401, "authentication_error", "invalid credential", denial="bad_credential"
+            )
         target = urlsplit(self.path)
         if target.scheme or target.netloc or target.path not in self.gateway.paths:
-            self._refuse_early(404, "not_found_error", "no such path on this gateway")
+            self._refuse_early(
+                404, "not_found_error", "no such path on this gateway", denial="path"
+            )
         budget = session.token_budget
         if budget is not None and session.usage.tokens.total_tokens > budget:
             # The trial's token budget is spent. Every later call on this session gets
@@ -644,7 +671,12 @@ class _Handler(BaseHTTPRequestHandler):
         self._model = model if isinstance(model, str) else None
         # A harness must not silently swap models: only what the arm allows goes on.
         if self._model is not None and self._model not in session.allowed_models:
-            raise _Refused(403, "permission_error", "model not allowed on this trial")
+            raise _Refused(
+                403,
+                "permission_error",
+                "model not allowed on this trial",
+                denial="model_not_allowed",
+            )
         self._forward(self.command, target, body)
 
     def _read_body(self) -> bytes:

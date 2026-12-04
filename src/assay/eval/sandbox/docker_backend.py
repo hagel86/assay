@@ -27,7 +27,16 @@ from assay.docker import (
     streaming_runner,
     subprocess_runner,
 )
-from assay.eval.gateway import Gateway, GatewayConfig, GatewayError, https_connection
+from assay.eval.gateway import (
+    Gateway,
+    GatewayConfig,
+    GatewayDenial,
+    GatewayError,
+    https_connection,
+)
+from assay.eval.gateway import (
+    UsageMeter as GatewayMeter,
+)
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     EgressDenial,
@@ -35,6 +44,7 @@ from assay.eval.sandbox.base import (
     SandboxError,
     SandboxHandle,
     SandboxSpec,
+    UsageMeter,
 )
 from assay.eval.types import CredentialSpec, UpstreamSpec
 
@@ -181,9 +191,21 @@ class TrialSession(Protocol):
     @property
     def placeholder(self) -> str: ...
 
+    @property
+    def provider_signal(self) -> str | None: ...
+
+    @property
+    def usage(self) -> GatewayMeter: ...
+
+    @property
+    def denials(self) -> tuple[GatewayDenial, ...]: ...
+
 
 class TrialGateway(Protocol):
     """What the backend needs from the gateway it puts in front of a trial's network."""
+
+    @property
+    def address(self) -> tuple[str, int]: ...
 
     @property
     def base_url(self) -> str: ...
@@ -472,11 +494,24 @@ class DockerBackend:
     def _tear_down(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
         """Take away a handle's container, network and gateway, and remember that so."""
         self._remove_container(handle.container_name, env)
+        self._snapshot(handle)
         self._release(handle.gateway, handle.network_name, env)
         handle.gateway = None
         handle.session = None
         handle.network_name = None
         handle.torn_down = True
+
+    def _snapshot(self, handle: DockerHandle) -> None:
+        """Keep the session's refusals on the handle for when the session is gone."""
+        session = handle.session
+        gateway = handle.gateway
+        if session is None or gateway is None:
+            return
+        host, port = gateway.address
+        handle.denial_snapshot = tuple(
+            EgressDenial(time=d.time, host=host, port=port, reason=d.reason)
+            for d in session.denials
+        )
 
     def exec(
         self,
@@ -522,7 +557,17 @@ class DockerBackend:
         timed_out = code is None
         if timed_out:
             self._remove_container(handle.container_name, child_env)
-        handle.denial_snapshot = ()
+        self._snapshot(handle)
+        usage: UsageMeter | None = None
+        if session is not None:
+            tokens = session.usage.tokens
+            usage = UsageMeter(
+                input_tokens=tokens.input_tokens
+                + tokens.cache_creation_tokens
+                + tokens.cache_read_tokens,
+                output_tokens=tokens.output_tokens,
+                known=not session.usage.unknown,
+            )
         return ExecResult(
             exit_code=code,
             timed_out=timed_out,
@@ -530,6 +575,8 @@ class DockerBackend:
             stderr=stderr,
             truncated=truncated,
             wall_seconds=wall,
+            usage=usage,
+            provider_signal=session.provider_signal if session is not None else None,
         )
 
     def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
@@ -541,7 +588,14 @@ class DockerBackend:
         shutil.copytree(handle.spec.work_tree, dest, symlinks=True)
 
     def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
+        """What the gateway refused for this trial: gateway-level rejections only.
+
+        Called after ``exec`` and before ``destroy``, it reads the session, which is
+        still open and may have refused more since the run ended. After the session is
+        gone it is what was last read.
+        """
         assert isinstance(handle, DockerHandle)
+        self._snapshot(handle)
         return handle.denial_snapshot
 
     def destroy(self, handle: SandboxHandle) -> None:
@@ -552,6 +606,7 @@ class DockerBackend:
         try:
             if handle.started:
                 self._remove_container(handle.container_name, env)
+            self._snapshot(handle)
             self._release(handle.gateway, handle.network_name, env)
             handle.gateway = None
             handle.session = None
