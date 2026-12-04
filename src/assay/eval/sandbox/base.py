@@ -61,6 +61,7 @@ class SandboxSpec:
     limits: SandboxLimits
     egress: tuple[EgressRule, ...] = ()
     credentials: tuple[CredentialBinding, ...] = ()
+    allowed_models: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.name.strip():

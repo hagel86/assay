@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import shutil
@@ -14,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from assay.config.redact import looks_like_credential
 from assay.docker import (
@@ -26,6 +27,7 @@ from assay.docker import (
     streaming_runner,
     subprocess_runner,
 )
+from assay.eval.gateway import GatewayConfig, https_connection
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     EgressDenial,
@@ -34,6 +36,7 @@ from assay.eval.sandbox.base import (
     SandboxHandle,
     SandboxSpec,
 )
+from assay.eval.types import UpstreamSpec
 
 _CLEANUP_TIMEOUT_SECONDS = 10.0
 # `docker image inspect --format` taking the image's Config.Env, as a JSON list of
@@ -201,12 +204,22 @@ class DockerBackend:
         clock: Callable[[], float] | None = None,
         user: str = "host",
         setup_network: Callable[[SandboxSpec], str | None] | None = None,
+        upstreams: Sequence[UpstreamSpec] = (),
+        environ: Mapping[str, str] | None = None,
+        gateway_factory: Callable[[GatewayConfig], Any] | None = None,
+        gateway_connection_factory: Callable[[str, int, float], http.client.HTTPConnection] = (
+            https_connection
+        ),
     ) -> None:
         self._stream = stream
         self._process = process
         self._clock = clock or time.monotonic
         self._user = user
         self._setup_network = setup_network
+        self._upstreams = tuple(upstreams)
+        self._environ = environ
+        self._gateway_factory = gateway_factory
+        self._gateway_connection_factory = gateway_connection_factory
         self._active: set[str] = set()
         # The environment of each image read so far, by its pinned reference.
         self._image_envs: dict[str, dict[str, str]] = {}
@@ -258,10 +271,8 @@ class DockerBackend:
         return found
 
     def create(self, spec: SandboxSpec) -> SandboxHandle:
-        if spec.egress and self._setup_network is None:
-            raise BackendUnsupported(
-                "docker backend egress is not yet supported (implemented in EV14b)"
-            )
+        if spec.egress:
+            raise NotImplementedError("docker backend egress (EV14b)")
         container_name = f"assay-eval-{uuid.uuid4()}"
         input_dir = Path(tempfile.mkdtemp(prefix="assay-in-"))
         network_name: str | None = None

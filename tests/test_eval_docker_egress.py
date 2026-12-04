@@ -1,0 +1,380 @@
+"""Acceptance tests for EV14b (1 of 3): the trial's network, gateway and placeholder."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import logging
+import os
+import socket
+from collections.abc import Mapping, Sequence
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import pytest
+
+from assay.eval.gateway import GatewayConfig, GatewayError
+from assay.eval.sandbox.base import (
+    BackendUnsupported,
+    CredentialBinding,
+    EgressRule,
+    SandboxError,
+    SandboxLimits,
+    SandboxSpec,
+    check_backend_contract,
+)
+from assay.eval.sandbox.docker_backend import DockerBackend
+from assay.eval.types import UpstreamSpec
+
+_DIGEST = "sha256:" + "a" * 64
+_LIMITS = SandboxLimits(cpus=1.0, memory_mb=512, pids=128, tmp_mb=64, max_tree_mb=50)
+_HOST = "api.anthropic.com"
+_TOKEN_ENV = "ASSAY_TEST_MODEL_TOKEN"
+_CANARY = "sk-ant-oat01-CANARY-REAL-TOKEN-0123456789abcdef"
+_BINDING = CredentialBinding(
+    name="sub", env_var="CLAUDE_CODE_OAUTH_TOKEN", hosts=(_HOST,), source_env=_TOKEN_ENV
+)
+_UPSTREAM = UpstreamSpec(credential="sub", base_url=f"https://{_HOST}", paths=("/v1/messages",))
+# What the fake docker CLI reports as the network's gateway. A loopback address, so the
+# real gateway can bind to it here just as it binds to a bridge address on the host.
+_BRIDGE = "127.0.0.1"
+
+
+class _Docker:
+    """A docker CLI that records every call, answers inspects, and fails where told."""
+
+    def __init__(self, *, fail: Sequence[str] = (), bridge: str = _BRIDGE) -> None:
+        self.calls: list[list[str]] = []
+        self.fail = tuple(fail)
+        self.bridge = bridge
+
+    def __call__(
+        self, argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        _ = env, timeout
+        argv = list(argv)
+        self.calls.append(argv)
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return (0, "[]", "")
+        if argv[:2] == ["docker", "network"]:
+            if argv[2] in self.fail:
+                return (1, "", f"docker network {argv[2]} failed")
+            if argv[2] == "inspect":
+                return (0, self.bridge + "\n", "")
+        return (0, "", "")
+
+    def starting(self, *prefix: str) -> list[list[str]]:
+        return [call for call in self.calls if call[: len(prefix)] == list(prefix)]
+
+
+def _flag_values(argv: Sequence[str], flag: str) -> list[str]:
+    return [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == flag]
+
+
+def _env_flags(argv: Sequence[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for i in range(len(argv) - 1):
+        if argv[i] == "-e":
+            key, _, value = argv[i + 1].partition("=")
+            out[key] = value
+    return out
+
+
+def _stream(ran: list[list[str]] | None = None) -> Any:
+    def run(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = env, timeout, stdin, max_output_bytes
+        if ran is not None:
+            ran.append(list(argv))
+        return (0, "", "", False)
+
+    return run
+
+
+def _no_upstream(host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+    """The gateway's upstream connection: nothing in these tests may reach a model API."""
+    raise AssertionError(f"the gateway tried to reach {host}:{port}")
+
+
+def _spec(work: Path, **what: Any) -> SandboxSpec:
+    work.mkdir(parents=True, exist_ok=True)
+    base: dict[str, Any] = {
+        "name": "t1",
+        "image": _DIGEST,
+        "work_tree": work,
+        "input_files": {},
+        "bundle": None,
+        "env": {},
+        "limits": _LIMITS,
+        "egress": (EgressRule(host=_HOST, port=443),),
+        "credentials": (_BINDING,),
+        "allowed_models": ("m1",),
+    }
+    return SandboxSpec(**{**base, **what})
+
+
+def _backend(
+    docker: _Docker,
+    *,
+    ran: list[list[str]] | None = None,
+    environ: Mapping[str, str] | None = None,
+    upstreams: Sequence[UpstreamSpec] = (_UPSTREAM,),
+    gateway_factory: Any = None,
+) -> DockerBackend:
+    return DockerBackend(
+        stream=_stream(ran),
+        process=docker,
+        upstreams=tuple(upstreams),
+        environ={_TOKEN_ENV: _CANARY} if environ is None else environ,
+        gateway_factory=gateway_factory,
+        gateway_connection_factory=_no_upstream,
+    )
+
+
+class _FakeSession:
+    def __init__(self) -> None:
+        self.placeholder = "fake-placeholder-0123456789"
+
+
+class _FakeGateway:
+    """Stands in for the gateway where a test needs to see that it was closed."""
+
+    def __init__(self, config: GatewayConfig) -> None:
+        self.config = config
+        self.address: tuple[str, int] = (_BRIDGE, 1)
+        self.base_url = f"http://{_BRIDGE}:1"
+        self.session: _FakeSession | None = None
+        self.closed = False
+
+    def open_session(
+        self,
+        *,
+        allowed_models: Sequence[str],
+        token_budget: int | None = None,
+        environ: Mapping[str, str] | None = None,
+    ) -> _FakeSession:
+        name = self.config.credential.source_env or ""
+        if not (os.environ if environ is None else environ).get(name, "").strip():
+            raise GatewayError(f"environment variable {name} is not set")
+        self.session = _FakeSession()
+        return self.session
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _listening(address: tuple[str, int]) -> bool:
+    try:
+        with socket.create_connection(address, timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def _run(backend: DockerBackend, handle: Any) -> Any:
+    return backend.exec(
+        handle, ["/bin/agent"], stdin=None, timeout=timedelta(seconds=5), max_output_bytes=4096
+    )
+
+
+def test_egress_creates_an_internal_network_and_the_container_joins_it_alone(
+    tmp_path: Path,
+) -> None:
+    docker = _Docker()
+    ran: list[list[str]] = []
+    backend = _backend(docker, ran=ran)
+    handle = backend.create(_spec(tmp_path / "w"))
+    try:
+        (create,) = docker.starting("docker", "network", "create")
+        assert create[3] == "--internal"
+        network = create[4]
+        assert network.startswith("assay-eval-")
+
+        _run(backend, handle)
+        (run,) = ran
+        assert _flag_values(run, "--network") == [network]
+        assert "none" not in _flag_values(run, "--network")
+        assert "bridge" not in _flag_values(run, "--network")
+        assert handle.vars["base_url"].startswith(f"http://{_BRIDGE}:")
+        # The container gets the placeholder under the credential's variable. The real
+        # token is on the host, in the gateway, and nowhere in what Docker is given.
+        env = _env_flags(run)
+        assert env["CLAUDE_CODE_OAUTH_TOKEN"] == handle.vars["credential"]
+        assert _CANARY not in " ".join(run)
+    finally:
+        backend.destroy(handle)
+    assert docker.starting("docker", "network", "rm") == [["docker", "network", "rm", network]]
+    assert backend.active_handles == 0
+
+
+def test_without_egress_the_container_has_no_network_and_no_gateway_is_started(
+    tmp_path: Path,
+) -> None:
+    docker = _Docker()
+    ran: list[list[str]] = []
+    backend = _backend(docker, ran=ran)
+    handle = backend.create(_spec(tmp_path / "w", egress=(), credentials=()))
+    try:
+        _run(backend, handle)
+        assert _flag_values(ran[-1], "--network") == ["none"]
+        assert "base_url" not in handle.vars
+        assert "credential" not in handle.vars
+        assert docker.starting("docker", "network") == []
+    finally:
+        backend.destroy(handle)
+
+
+def test_two_trials_get_different_placeholders_and_the_token_is_in_no_handle(
+    tmp_path: Path,
+) -> None:
+    backend = _backend(_Docker())
+    first = backend.create(_spec(tmp_path / "a", name="t1"))
+    second = backend.create(_spec(tmp_path / "b", name="t2"))
+    try:
+        assert first.vars["credential"] != second.vars["credential"]
+        assert first.vars["base_url"] != second.vars["base_url"]
+        for handle in (first, second):
+            assert _CANARY not in repr(handle)
+            assert _CANARY not in json.dumps(dict(handle.vars))
+    finally:
+        backend.destroy(first)
+        backend.destroy(second)
+
+
+def test_what_the_gateway_cannot_serve_is_refused_before_anything_is_made(tmp_path: Path) -> None:
+    other = EgressRule(host="api.openai.com", port=443)
+    docker = _Docker()
+    one_upstream = _backend(docker)
+    cases: list[tuple[DockerBackend, SandboxSpec]] = [
+        # Two distinct hosts; the second is not one the credential is for either.
+        (one_upstream, _spec(tmp_path / "two", egress=(EgressRule(host=_HOST), other))),
+        (one_upstream, _spec(tmp_path / "nocred", credentials=())),
+        (one_upstream, _spec(tmp_path / "nomodels", allowed_models=())),
+        (_backend(_Docker(), upstreams=()), _spec(tmp_path / "noupstream")),
+    ]
+    for backend, spec in cases:
+        with pytest.raises(BackendUnsupported):
+            backend.create(spec)
+        assert backend.active_handles == 0
+    assert docker.calls == []
+
+
+def test_the_network_and_the_session_are_removed_when_exec_raises(tmp_path: Path) -> None:
+    docker = _Docker()
+
+    def stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = argv, env, timeout, stdin, max_output_bytes
+        raise OSError("docker went away")
+
+    backend = DockerBackend(
+        stream=stream,
+        process=docker,
+        upstreams=(_UPSTREAM,),
+        environ={_TOKEN_ENV: _CANARY},
+        gateway_connection_factory=_no_upstream,
+    )
+    handle = backend.create(_spec(tmp_path / "w"))
+    target = urlsplit(handle.vars["base_url"])
+    address = (target.hostname or "", target.port or 0)
+    assert _listening(address)
+    with pytest.raises(SandboxError):
+        _run(backend, handle)
+    assert len(docker.starting("docker", "network", "rm")) == 1
+    assert not _listening(address)
+    backend.destroy(handle)
+    assert backend.active_handles == 0
+    assert len(docker.starting("docker", "network", "rm")) == 1
+
+
+def test_a_create_that_fails_after_the_network_exists_leaves_nothing_behind(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    made: list[_FakeGateway] = []
+
+    def factory(config: GatewayConfig) -> _FakeGateway:
+        gateway = _FakeGateway(config)
+        made.append(gateway)
+        return gateway
+
+    # The token is missing: the failure names the variable, and never a value.
+    docker = _Docker()
+    backend = _backend(docker, environ={}, gateway_factory=factory)
+    with caplog.at_level(logging.INFO), pytest.raises(SandboxError) as caught:
+        backend.create(_spec(tmp_path / "w"))
+    (gateway,) = made
+    assert gateway.closed is True
+    assert _TOKEN_ENV in str(caught.value)
+    assert "sk-ant" not in str(caught.value)
+    assert len(docker.starting("docker", "network", "rm")) == 1
+    assert backend.active_handles == 0
+
+    # The same when docker cannot say what the network's gateway is. No gateway is
+    # even started then.
+    docker = _Docker(fail=("inspect",))
+    backend = _backend(docker, gateway_factory=factory)
+    with pytest.raises(SandboxError):
+        backend.create(_spec(tmp_path / "w2"))
+    assert len(made) == 1
+    assert len(docker.starting("docker", "network", "rm")) == 1
+    assert backend.active_handles == 0
+    assert _CANARY not in caplog.text
+
+    # The same when it is the gateway itself that will not start. This one is the real
+    # gateway, told to sit on an address it must never take: the failure is its message.
+    docker = _Docker(bridge="0.0.0.0")
+    backend = _backend(docker, environ={_TOKEN_ENV: _CANARY})
+    with pytest.raises(SandboxError, match="refusing to bind to '0.0.0.0'"):
+        backend.create(_spec(tmp_path / "w3"))
+    assert len(docker.starting("docker", "network", "rm")) == 1
+    assert backend.active_handles == 0
+    assert _CANARY not in caplog.text
+
+    # And when the session cannot be opened for a reason that is not the gateway's own:
+    # the gateway that did start is closed, and the failure goes on as it was.
+    docker = _Docker()
+
+    class Unopenable(_FakeGateway):
+        def open_session(
+            self,
+            *,
+            allowed_models: Sequence[str],
+            token_budget: int | None = None,
+            environ: Mapping[str, str] | None = None,
+        ) -> _FakeSession:
+            raise OSError("nothing can listen on the bridge address")
+
+    def unopenable(config: GatewayConfig) -> _FakeGateway:
+        gateway = Unopenable(config)
+        made.append(gateway)
+        return gateway
+
+    backend = _backend(docker, gateway_factory=unopenable)
+    with pytest.raises(OSError, match="bridge address"):
+        backend.create(_spec(tmp_path / "w4"))
+    assert made[-1].closed is True
+    assert len(docker.starting("docker", "network", "rm")) == 1
+    assert backend.active_handles == 0
+
+
+def test_the_backend_still_passes_its_contract_with_egress_configured(tmp_path: Path) -> None:
+    backend = _backend(_Docker(), upstreams=())
+    check_backend_contract(
+        lambda: backend,
+        tmp_path / "contract",
+        active_count=lambda b: getattr(b, "active_handles", 0),
+        failing_spec=lambda work: _spec(work, name="no-upstream-for-it"),
+    )
+    assert backend.active_handles == 0
