@@ -85,6 +85,7 @@ class EvalTrial:
     agent_log_ref: str | None = None
     grade_log_ref: str | None = None
     flags: tuple[str, ...] = ()
+    provider_signal: str | None = None
 
 
 @dataclass(frozen=True)

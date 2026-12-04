@@ -19,7 +19,7 @@ from assay.eval.sandbox.base import ExecResult, SandboxError
 from assay.eval.store import EvalArm, EvalStore, EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import SourceTarget, TreeCache
-from assay.eval.trial import render_prompt, run_trial
+from assay.eval.trial import TrialExecution, record_trial, render_prompt, run_trial
 from assay.eval.types import EvalConfig
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
@@ -438,3 +438,32 @@ def test_docker_exit_125_is_an_infra_error_not_a_harness_crash(tmp_path: Path) -
 
         rows = {r.run_id: r for r in EvalStore(cat).trials("r-docker-125")}
         assert rows["r-docker-125"].error_code == "docker_daemon_error"
+
+
+def test_record_trial_persists_the_provider_signal(tmp_path: Path) -> None:
+    # A sandbox reports why a credential-backed arm could not reach its provider (a 429,
+    # a rejected token). EV14b and EV16 read it back from the run, so recording a trial
+    # must keep it: it was carried on TrialExecution and dropped at the store.
+    with FileCatalog(tmp_path / "cat") as cat:
+        store, trial = _setup_trial(cat, run_id="r-signal")
+        execution = TrialExecution(
+            trial_id=trial.trial_id,
+            outcome=Outcome.INFRA_ERROR,
+            error_code="provider_limit",
+            provider_signal="rate_limit",
+        )
+        recorded = record_trial(store, cat, execution)
+        assert recorded.outcome is Outcome.INFRA_ERROR
+
+        row = next(r for r in store.trials("r-signal") if r.trial_id == trial.trial_id)
+        assert row.provider_signal == "rate_limit"
+
+        # A trial with no signal stores none, rather than a placeholder.
+        _, trial_plain = _setup_trial(cat, run_id="r-plain")
+        record_trial(
+            store,
+            cat,
+            TrialExecution(trial_id=trial_plain.trial_id, outcome=Outcome.PASSED, f2p_passed=1),
+        )
+        plain = next(r for r in store.trials("r-plain") if r.trial_id == trial_plain.trial_id)
+        assert plain.provider_signal is None
