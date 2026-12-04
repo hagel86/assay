@@ -50,8 +50,8 @@ def test_a_test_marked_openshell_runs_only_when_asked_for(tmp_path: Path) -> Non
     )
 
     code, out = _run_pytest(probe)
-    assert code == 0, out
     assert "1 deselected" in out, out
+    assert "ran without being asked for" not in out, out
 
     code, out = _run_pytest(probe, "-m", "openshell")
     assert code == 1, out

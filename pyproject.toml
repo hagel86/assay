@@ -52,8 +52,9 @@ testpaths = ["tests"]
 python_classes = ""
 markers = [
     "integration: needs docker or network; opt-in",
+    "openshell: needs a live OpenShell; opt-in",
 ]
-addopts = '-m "not integration"'
+addopts = '-m "not integration and not openshell"'
 # A test that hangs — a poll loop whose exit is gone, a listener nobody answers —
 # fails at two minutes instead of hanging the whole suite.
 timeout = 120.0
