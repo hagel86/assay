@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import threading
 from dataclasses import replace
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from assay.catalog import migrations
+from assay.catalog.blobs import BlobMissing
 from assay.catalog.errors import CatalogSchemaTooNew
 from assay.catalog.records import (
     AdmissionStatus,
@@ -436,6 +438,45 @@ def test_eval_writes_leave_collector_tables_unchanged_and_store_artifacts(tmp_pa
                 for tbl in ("records", "decisions", "watermarks")
             }
         assert before == after
+
+
+def _blob_count(root: Path) -> int:
+    blobs = root / "blobs"
+    return sum(1 for _ in blobs.rglob("*") if _.is_file()) if blobs.is_dir() else 0
+
+
+def test_put_artifact_for_an_unknown_trial_leaves_no_orphan_blob(tmp_path: Path) -> None:
+    # The blob was written before the trial was looked up, so an unknown trial — or a bad
+    # kind that passes the first check — stranded a blob nothing references. Nothing is
+    # garbage-collected, so it would sit there for good.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        (trial,) = store.plan_trials("run-1", [("arm-a", "t1", 0)])
+        before = _blob_count(tmp_path)
+
+        with pytest.raises(EvalStoreError):
+            store.put_artifact("no-such-trial", "agent_stdout", b"stranded", truncated=False)
+        assert _blob_count(tmp_path) == before
+        with pytest.raises(BlobMissing):
+            cat.get_blob("sha256:" + hashlib.sha256(b"stranded").hexdigest())
+
+        # The positive control: a real trial stores its artifact and exactly one blob.
+        art = store.put_artifact(trial.trial_id, "agent_stdout", b"kept", truncated=False)
+        assert _blob_count(tmp_path) == before + 1
+        assert cat.get_blob(art.blob_ref) == b"kept"
+        assert store.artifacts(trial.trial_id) == (art,)
+
+        # Replacing the artifact reuses the trial's one slot; the old blob is now
+        # unreferenced and is removed, the new one kept.
+        old_ref = art.blob_ref
+        replaced = store.put_artifact(trial.trial_id, "agent_stdout", b"newer", truncated=False)
+        assert _blob_count(tmp_path) == before + 1
+        assert replaced.blob_ref != old_ref
+        assert cat.get_blob(replaced.blob_ref) == b"newer"
+        with pytest.raises(BlobMissing):
+            cat.get_blob(old_ref)
+        assert store.artifacts(trial.trial_id) == (replaced,)
 
 
 def test_older_schema_ceiling_still_raises_catalog_schema_too_new(
