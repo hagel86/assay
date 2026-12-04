@@ -253,6 +253,30 @@ def test_plan_trials_is_idempotent_and_creates_pending_rows(tmp_path: Path) -> N
         assert all(t.status == "pending" for t in store.trials("run-1", "arm-a"))
 
 
+def test_a_negative_epoch_refuses_the_whole_batch_and_writes_nothing(tmp_path: Path) -> None:
+    # Epochs are counted from zero, so there is no trial a negative one could stand for.
+    # The check is made over the whole batch before a row is written, and it names the
+    # epoch. The table refuses a negative epoch as well, but by silently ignoring the
+    # row: without this check plan_trials fails on the row it then cannot read back, with
+    # a TypeError that says nothing about which epoch was wrong.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+
+        with pytest.raises(EvalStoreError, match="epoch must be >= 0"):
+            store.plan_trials("run-1", [("arm-a", "t1", -1)])
+        assert store.trials("run-1") == ()
+
+        with pytest.raises(EvalStoreError, match="epoch must be >= 0"):
+            store.plan_trials("run-1", [("arm-a", "t1", 0), ("arm-a", "t2", -1)])
+        assert store.trials("run-1") == ()
+
+        # The run is none the worse for it: a batch with no bad epoch plans as usual.
+        planned = store.plan_trials("run-1", [("arm-a", "t1", 0)])
+        assert [t.epoch for t in planned] == [0]
+        assert len(store.trials("run-1")) == 1
+
+
 def test_add_arm_refuses_a_second_arm_under_the_same_id_and_keeps_the_first(
     tmp_path: Path,
 ) -> None:
