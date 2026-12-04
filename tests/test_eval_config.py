@@ -147,6 +147,32 @@ def test_fingerprints_differ_by_model_and_ignore_key_order(tmp_path: Path) -> No
     assert eval_config_hash(c1) == eval_config_hash(c2)
 
 
+def test_fingerprints_differ_by_model_when_the_allowed_models_are_the_same(tmp_path: Path) -> None:
+    # An arm's model is in the fingerprint in its own right, not only through the models
+    # it is allowed. Those default to the model alone, so two arms that differ only in
+    # model already differ in them. With the allowed models set, and the same for both,
+    # the model is all that is left to tell the arms apart, and it still does.
+    doc = _minimal_doc(
+        arms=[
+            {
+                "id": "a1",
+                "harness": "fake_cli",
+                "model": "model-1",
+                "allowed_models": ["model-1", "model-2"],
+            },
+            {
+                "id": "a2",
+                "harness": "fake_cli",
+                "model": "model-2",
+                "allowed_models": ["model-1", "model-2"],
+            },
+        ]
+    )
+    cfg = load_eval_config(_write_yaml(tmp_path, "c.yaml", doc))
+    assert cfg.arms[0].allowed_models == cfg.arms[1].allowed_models == ("model-1", "model-2")
+    assert arm_fingerprint(cfg, cfg.arms[0]) != arm_fingerprint(cfg, cfg.arms[1])
+
+
 @pytest.mark.parametrize(
     ("mutator", "expected_path"),
     [
