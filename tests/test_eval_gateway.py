@@ -699,7 +699,33 @@ def test_over_the_token_budget_the_next_call_gets_the_gateways_own_429(
             assert error["assay_gateway"] == {"reason": "token_budget"}
             assert session.budget_refusals == refused
         assert len(upstream.requests) == 3
-        assert session.provider_signal is None
+        # The gateway's own 429 is a thing of its own: neither the provider's limit nor
+        # nothing. It says the trial spent its budget.
+        assert session.provider_signal == "token_budget_exceeded"
+
+
+def test_a_spent_budget_outranks_an_earlier_provider_limit_but_not_a_rejected_credential(
+    upstream: _Upstream,
+) -> None:
+    # The provider's limit first, then a reply of 185 tokens that takes a session with a
+    # budget of 100 over it.
+    upstream.reply(status=429, body=b'{"type":"error"}')
+    upstream.reply(**{"status": 200, "headers": _JSON, "body": _ANTHROPIC_JSON})
+    with _running(upstream, budget=100) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 429
+        assert session.provider_signal == "provider_limit"
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        # From here on the gateway's own refusal is the last thing said on the session.
+        assert _call(gateway, placeholder=session.placeholder)[0] == 429
+        assert session.provider_signal == "token_budget_exceeded"
+
+    upstream.reply(status=401, body=b'{"type":"error"}')
+    upstream.reply(**{"status": 200, "headers": _JSON, "body": _ANTHROPIC_JSON})
+    with _running(upstream, budget=100) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 401
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert _call(gateway, placeholder=session.placeholder)[0] == 429
+        assert session.provider_signal == "credential_rejected"
 
 
 def test_responses_settling_together_are_all_counted() -> None:

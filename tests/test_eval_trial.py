@@ -691,6 +691,93 @@ def test_a_provider_limit_is_infra_without_a_patch_and_only_a_flag_with_one(
     assert "provider_limit_seen" in something.trial.flags
 
 
+def test_a_spent_token_budget_is_a_timeout_without_a_patch_and_only_a_flag_with_one(
+    tmp_path: Path,
+) -> None:
+    # The trial spent its own per-trial cap, and the gateway turned the rest of its calls
+    # away. That is the trial's doing and not the platform's, so it is scored and not
+    # excluded: with nothing produced it is a timeout; with a patch the work is graded.
+    spent = ExecResult(1, False, "", "429", False, 1.0, provider_signal="token_budget_exceeded")
+    with FileCatalog(tmp_path / "cat") as cat:
+        nothing, sandbox, runner_none = _egress_trial(
+            tmp_path, cat, "r-spent-none", FakeExecStep(result=spent)
+        )
+        something, _, runner_some = _egress_trial(
+            tmp_path, cat, "r-spent-some", FakeExecStep(result=spent, mutate=_fix_add)
+        )
+    assert (nothing.outcome, nothing.error_code, nothing.score) == (
+        Outcome.TIMEOUT,
+        "token_budget_exceeded",
+        0,
+    )
+    assert runner_none.calls == []
+    assert "token_budget_exceeded" in nothing.trial.flags
+    assert (something.outcome, something.error_code, something.score) == (Outcome.PASSED, None, 1)
+    assert len(runner_some.calls) == 1
+    assert "token_budget_exceeded" in something.trial.flags
+    # The cap the gateway is to enforce is the run's, handed over with the sandbox's spec.
+    (spec,) = sandbox.specs
+    assert spec.token_budget == 100_000
+
+
+def _plain_trial(
+    tmp_path: Path, cat: FileCatalog, run_id: str, step: FakeExecStep, *, cap: int
+) -> tuple[TrialOutcome, FakeBackend, FakeTestRunner]:
+    """One trial with no credential, so no gateway, on an adapter that reports 150 tokens."""
+    trees, task = _make_repo_and_task(tmp_path / run_id)
+    cfg = _config(tmp_path / run_id)
+    cfg = replace(cfg, budget=replace(cfg.budget, max_tokens_per_trial=cap))
+    store, trial = _setup_trial(cat, run_id=run_id)
+    sandbox = FakeBackend(script=[step])
+    runner = FakeTestRunner([(0, _pass_log())])
+    outcome = run_trial(
+        trial,
+        task,
+        cfg.arms[0],
+        FakeAdapter(script=[_step_ok()]),
+        sandbox,
+        trees,
+        Grader(runner),
+        store,
+        cat,
+        cfg,
+        workdir=tmp_path / run_id / "work",
+    )
+    return outcome, sandbox, runner
+
+
+def test_usage_an_adapter_reports_is_checked_against_the_per_trial_cap_after_the_trial(
+    tmp_path: Path,
+) -> None:
+    # No gateway here, so nothing can stop the trial half way. What the adapter says the
+    # trial spent is checked once it is over, and a trial over the cap is treated as one
+    # the gateway cut off.
+    ran = ExecResult(0, False, "", "", False, 1.0)
+    with FileCatalog(tmp_path / "cat") as cat:
+        over, _, runner_over = _plain_trial(
+            tmp_path, cat, "r-adapter-kept", FakeExecStep(result=ran, mutate=_fix_add), cap=100
+        )
+        at_it, _, _ = _plain_trial(
+            tmp_path, cat, "r-adapter-at", FakeExecStep(result=ran, mutate=_fix_add), cap=150
+        )
+        nothing, sandbox, runner_none = _plain_trial(
+            tmp_path, cat, "r-adapter-none", FakeExecStep(result=ran), cap=100
+        )
+    assert (over.outcome, over.error_code, over.score) == (Outcome.PASSED, None, 1)
+    assert len(runner_over.calls) == 1
+    assert "token_budget_exceeded" in over.trial.flags
+    # At the cap is not over it.
+    assert at_it.outcome is Outcome.PASSED
+    assert "token_budget_exceeded" not in at_it.trial.flags
+    assert (nothing.outcome, nothing.error_code, nothing.score) == (
+        Outcome.TIMEOUT,
+        "token_budget_exceeded",
+        0,
+    )
+    assert runner_none.calls == []
+    assert sandbox.specs[0].token_budget == 100
+
+
 def test_denials_are_counted_and_flagged_on_the_trial_and_change_no_outcome(
     tmp_path: Path,
 ) -> None:

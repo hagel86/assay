@@ -62,6 +62,8 @@ class SandboxSpec:
     egress: tuple[EgressRule, ...] = ()
     credentials: tuple[CredentialBinding, ...] = ()
     allowed_models: tuple[str, ...] = ()
+    # The trial's token cap, for a backend that can enforce one as the trial runs.
+    token_budget: int | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
