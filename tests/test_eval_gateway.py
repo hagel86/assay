@@ -1,0 +1,340 @@
+"""Acceptance tests for EV14a (1 of 3): the credential gateway as a reverse proxy."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import socket
+import threading
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, cast
+
+import pytest
+
+from assay.eval.gateway import Gateway, GatewayConfig, GatewayError, GatewaySession
+from assay.eval.types import CredentialSpec, UpstreamSpec
+
+_TOKEN = "sk-ant-REAL-TOKEN-0123456789abcdef"
+_ENV = "ASSAY_TEST_TOKEN"
+_CREDENTIAL = CredentialSpec(
+    name="tok", env_var="CLAUDE_CODE_OAUTH_TOKEN", hosts=("api.example.com",), source_env=_ENV
+)
+_HOP_BY_HOP = (
+    "connection",
+    "transfer-encoding",
+    "te",
+    "keep-alive",
+    "proxy-authorization",
+    "proxy-connection",
+    "upgrade",
+    "trailer",
+)
+
+
+class _UpstreamServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, upstream: _Upstream) -> None:
+        super().__init__(("127.0.0.1", 0), _UpstreamHandler)
+        self.upstream = upstream
+
+
+class _UpstreamHandler(BaseHTTPRequestHandler):
+    """Answers each request with the next reply its upstream was given."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _answer(self) -> None:
+        upstream = cast("_UpstreamServer", self.server).upstream
+        length = int(self.headers.get("Content-Length") or 0)
+        upstream.requests.append(
+            {
+                "method": self.command,
+                "target": self.path,
+                "headers": {k.lower(): v for k, v in self.headers.items()},
+                "body": self.rfile.read(length) if length else b"",
+            }
+        )
+        reply: dict[str, Any] = (
+            upstream.replies.pop(0) if upstream.replies else {"status": 200, "body": b"{}"}
+        )
+        if "sse" in reply:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for chunk in reply["sse"]:
+                self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                self.wfile.flush()
+                time.sleep(reply.get("pause", 0.0))
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+            upstream.finished_at = time.monotonic()
+            self.close_connection = True
+            return
+        body = reply.get("body", b"")
+        self.send_response(reply["status"])
+        for name, value in reply.get("headers", ()):
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = _answer
+    do_POST = _answer
+    do_DELETE = _answer
+
+
+class _Upstream:
+    """A fake model API on loopback: it records what it is asked and answers from a script."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.replies: list[dict[str, Any]] = []
+        self.finished_at = 0.0
+        self._server = _UpstreamServer(self)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def port(self) -> int:
+        return self._server.server_address[1]
+
+    def connection(self, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+        """Stand-in for the TLS connection the gateway would open to ``host``."""
+        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+
+    def reply(self, **what: Any) -> None:
+        self.replies.append(what)
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+def _config(**what: Any) -> GatewayConfig:
+    base: dict[str, Any] = {
+        "credential": _CREDENTIAL,
+        "upstream": UpstreamSpec(
+            credential="tok", base_url="https://api.example.com", paths=("/v1/messages",)
+        ),
+        "host": "127.0.0.1",
+    }
+    return GatewayConfig(**{**base, **what})
+
+
+@contextmanager
+def _running(fake: _Upstream, **what: Any) -> Iterator[tuple[Gateway, GatewaySession]]:
+    """A gateway in front of ``fake``, one session open, the token in "the environment"."""
+    gateway = Gateway(_config(**what), connection_factory=fake.connection)
+    try:
+        session = gateway.open_session(allowed_models=("m1", "m2"), environ={_ENV: _TOKEN})
+        yield gateway, session
+    finally:
+        gateway.close()
+
+
+def _call(
+    gateway: Gateway,
+    *,
+    placeholder: str | None,
+    method: str = "POST",
+    target: str = "/v1/messages",
+    body: bytes = b'{"model":"m1"}',
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """One request to the gateway as a client would send it; its status, headers and body."""
+    sent = {"Content-Type": "application/json"}
+    if placeholder is not None:
+        sent["Authorization"] = f"Bearer {placeholder}"
+    conn = http.client.HTTPConnection(gateway.address[0], gateway.address[1], timeout=10)
+    try:
+        conn.request(
+            method,
+            target,
+            body=body if method != "CONNECT" else None,
+            headers={**sent, **(headers or {})},
+        )
+        resp = conn.getresponse()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def upstream() -> Iterator[_Upstream]:
+    server = _Upstream()
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+def test_a_request_without_the_sessions_placeholder_gets_401_and_never_reaches_the_upstream(
+    upstream: _Upstream,
+) -> None:
+    with _running(upstream) as (gateway, session):
+        for headers in (
+            {"Authorization": "Bearer not-the-placeholder"},
+            {"Authorization": f"Bearer {session.placeholder}x"},
+            {"Authorization": session.placeholder},
+            {"x-api-key": session.placeholder},
+            {},
+        ):
+            status, _, body = _call(gateway, placeholder=None, headers=headers)
+            assert status == 401
+            assert json.loads(body)["error"]["type"] == "authentication_error"
+        assert upstream.requests == []
+
+
+def test_a_valid_request_reaches_the_upstream_with_the_real_token_and_clean_headers(
+    upstream: _Upstream,
+) -> None:
+    upstream.reply(
+        status=200,
+        headers=(("request-id", "req_1"), ("content-type", "application/json")),
+        body=b'{"ok":true}',
+    )
+    static = UpstreamSpec(
+        credential="tok",
+        base_url="https://api.example.com",
+        paths=("/v1/messages",),
+        extra_headers=(("x-static", "from-config"),),
+    )
+    with _running(upstream, upstream=static) as (gateway, session):
+        body = b'{"model":"m1","messages":[{"role":"user","content":"PROMPT-SENTINEL"}]}'
+        status, headers, data = _call(
+            gateway,
+            placeholder=session.placeholder,
+            target="/v1/messages?beta=true",
+            body=body,
+            headers={
+                "Host": "10.0.0.5:8123",
+                "x-api-key": "a-key-the-client-brings",
+                "Connection": "keep-alive",
+                "TE": "trailers",
+                "Keep-Alive": "timeout=5",
+                "Proxy-Authorization": "Basic dXNlcjpwYXNz",
+                "Upgrade": "h2c",
+                "anthropic-version": "2023-06-01",
+                "anthropic-beta": "prompt-caching-2024-07-31",
+            },
+        )
+    assert (status, data) == (200, b'{"ok":true}')
+    assert headers["request-id"] == "req_1"
+    assert headers["content-type"] == "application/json"
+    (request,) = upstream.requests
+    assert request["method"] == "POST"
+    assert request["target"] == "/v1/messages?beta=true"
+    assert request["body"] == body
+    sent = request["headers"]
+    assert sent["authorization"] == f"Bearer {_TOKEN}"
+    assert sent["host"] == "api.example.com"
+    assert sent["content-type"] == "application/json"
+    assert sent["anthropic-version"] == "2023-06-01"
+    assert sent["anthropic-beta"] == "prompt-caching-2024-07-31"
+    assert sent["x-static"] == "from-config"
+    assert "x-api-key" not in sent
+    for header in _HOP_BY_HOP:
+        assert header not in sent
+    assert session.placeholder not in json.dumps(request)
+
+
+def test_the_upstream_is_taken_from_config_never_from_the_request(upstream: _Upstream) -> None:
+    with _running(upstream) as (gateway, session):
+        status, _, _ = _call(
+            gateway, placeholder=session.placeholder, headers={"Host": "evil.example"}
+        )
+        assert status == 200
+        assert upstream.requests[-1]["headers"]["host"] == "api.example.com"
+
+        # A request line in absolute form names another host; it is still only a path here.
+        status, _, _ = _call(
+            gateway,
+            placeholder=session.placeholder,
+            target="http://evil.example/v1/messages",
+        )
+        assert status == 404
+        status, _, _ = _call(
+            gateway, placeholder=session.placeholder, method="CONNECT", target="evil.example:443"
+        )
+        assert status == 403
+        assert len(upstream.requests) == 1
+
+
+def test_a_streamed_response_reaches_the_client_intact_and_as_it_arrives(
+    upstream: _Upstream,
+) -> None:
+    chunks: Sequence[bytes] = (
+        b"event: message_start\n",
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":12}}}\n\n',
+        b"event: message_stop\n",
+        b'data: {"type":"message_stop"}\n\n',
+    )
+    upstream.reply(sse=chunks, pause=0.1)
+    with _running(upstream) as (gateway, session):
+        conn = http.client.HTTPConnection(gateway.address[0], gateway.address[1], timeout=10)
+        try:
+            conn.request(
+                "POST",
+                "/v1/messages",
+                body=b'{"model":"m1","stream":true}',
+                headers={"Authorization": f"Bearer {session.placeholder}"},
+            )
+            resp = conn.getresponse()
+            assert resp.getheader("Content-Type") == "text/event-stream"
+            received: list[tuple[float, bytes]] = []
+            while chunk := resp.read1(4096):
+                received.append((time.monotonic(), chunk))
+        finally:
+            conn.close()
+    assert [data for _, data in received] == list(chunks)
+    first_arrived = received[0][0]
+    assert upstream.finished_at > first_arrived + 0.05
+
+
+def test_the_gateway_binds_only_to_the_address_it_is_given(upstream: _Upstream) -> None:
+    for host in ("0.0.0.0", "", "::"):
+        with pytest.raises(GatewayError, match="bind"):
+            Gateway(_config(host=host), connection_factory=upstream.connection)
+    plain = UpstreamSpec(credential="tok", base_url="http://api.example.com", paths=("/x",))
+    with pytest.raises(GatewayError, match="https"):
+        Gateway(_config(upstream=plain), connection_factory=upstream.connection)
+
+    gateway = Gateway(_config(host="127.0.0.1"), connection_factory=upstream.connection)
+    try:
+        assert gateway.address[0] == "127.0.0.1"
+        assert gateway.base_url == f"http://127.0.0.1:{gateway.address[1]}"
+        with socket.create_connection(gateway.address, timeout=5):
+            pass
+    finally:
+        gateway.close()
+    with pytest.raises(OSError):
+        socket.create_connection(gateway.address, timeout=1)
+
+
+def test_the_token_comes_from_the_variable_the_credential_names(upstream: _Upstream) -> None:
+    gateway = Gateway(_config(), connection_factory=upstream.connection)
+    try:
+        for environ in ({}, {_ENV: ""}, {_ENV: "   "}):
+            with pytest.raises(GatewayError) as caught:
+                gateway.open_session(allowed_models=("m1",), environ=environ)
+            assert _ENV in str(caught.value)
+            assert "sk-ant" not in str(caught.value)
+        session = gateway.open_session(allowed_models=("m1", "m2"), environ={_ENV: _TOKEN})
+        assert session.allowed_models == ("m1", "m2")
+        assert session.token_budget is None
+        assert session.placeholder
+        assert session.placeholder != _TOKEN
+        assert _TOKEN not in repr(session) + str(session)
+        with pytest.raises(GatewayError, match="one session"):
+            gateway.open_session(allowed_models=("m1",), environ={_ENV: _TOKEN})
+    finally:
+        gateway.close()
