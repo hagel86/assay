@@ -174,6 +174,8 @@ def _write_eval_yaml(
             ]
         }
         doc["arms"][0]["credential"] = "sub"
+        # A second arm with no credential, to be run with no network at all.
+        doc["arms"].append({"id": "arm-b", "harness": "fake", "model": "m2"})
         doc["harnesses"]["fake"]["env"] = {
             "ANTHROPIC_BASE_URL": "{base_url}",
             "CLAUDE_CODE_OAUTH_TOKEN": "{credential}",

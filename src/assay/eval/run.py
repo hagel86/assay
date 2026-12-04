@@ -41,7 +41,8 @@ from assay.eval.config import (
 )
 from assay.eval.grader import Grader
 from assay.eval.report import EmptyReportError, build_report, render_json, render_text
-from assay.eval.sandbox.base import SandboxBackend, bundle_digest
+from assay.eval.sandbox.base import SandboxBackend, SandboxError, bundle_digest
+from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.sandbox.registry import backend_for
 from assay.eval.store import RETRYABLE_OUTCOMES, EvalArm, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
@@ -346,8 +347,18 @@ def run_eval(
         needs_egress = config.sandbox.backend == "docker" and any(
             a.credential is not None for a in planned.arms
         )
+        task_map = {t.task_id: t for t in selection.tasks}
         if needs_egress:
-            refusal = _egress_refusal(egress_preflight, "")
+            # The probe's container runs in an image a credentialed trial will run in.
+            credentialed = {a.id for a in planned.arms if a.credential is not None}
+            probed = next(
+                (item.task_id for item in planned.items if item.arm_id in credentialed), None
+            )
+            refusal = (
+                _egress_refusal(egress_preflight, task_map[probed].image)
+                if probed is not None
+                else None
+            )
             if refusal is not None:
                 return RunOutcome(
                     exit_code=1,
@@ -360,7 +371,6 @@ def run_eval(
                     message=refusal,
                 )
 
-        task_map = {t.task_id: t for t in selection.tasks}
         arm_map = {a.id: a for a in config.arms}
         adapters = {
             h.name: adapter_factory(h)
@@ -640,18 +650,27 @@ def run_eval(
 def _egress_refusal(preflight: Callable[[str], bool] | None, image: str) -> str | None:
     """Why a run with egress may not start, or None when the host is known to hold.
 
-    The probe is what shows the host firewall holds (5.3). No probe is not a passed one,
-    and there is no override.
+    The probe is what shows the host firewall holds (5.3): a throwaway container in
+    ``image`` has to fail to reach a listener on the host. No probe is not a passed one,
+    there is no override, and a probe that could not finish has shown nothing.
     """
     if preflight is None:
         return (
             "egress needs the host firewall checked before any trial starts, "
             "and no preflight probe is set"
         )
-    _ = image
-    if not preflight(""):
+    try:
+        passed = preflight(image)
+    except SandboxError as exc:
+        return f"egress preflight probe could not run: {exc}"
+    if not passed:
         return "egress firewall preflight failed: host listener is reachable"
     return None
+
+
+def _default_egress_preflight(sandbox: SandboxBackend | None) -> Callable[[str], bool] | None:
+    """The probe of the backend the run will use, when it has one."""
+    return sandbox.probe_host_isolation if isinstance(sandbox, DockerBackend) else None
 
 
 def _stops_run(execution: TrialExecution) -> str | None:
@@ -787,6 +806,7 @@ def run_cli_eval(
         sandbox=sandbox,
         trees=trees,
         grader=grader,
+        egress_preflight=_default_egress_preflight(sandbox),
     )
     if as_json:
         print(

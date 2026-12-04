@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -43,6 +44,7 @@ from assay.eval.sandbox.base import (
     ExecResult,
     SandboxError,
     SandboxHandle,
+    SandboxLimits,
     SandboxSpec,
     UsageMeter,
 )
@@ -53,6 +55,24 @@ _CLEANUP_TIMEOUT_SECONDS = 10.0
 # "KEY=VALUE" strings. An image's ENV reaches the container through the image, never
 # through SandboxSpec, so the spec's own check cannot see it; this reads it to scrub it.
 _IMAGE_ENV_FORMAT = "{{json .Config.Env}}"
+# What the preflight probe asks its container to do, in the Python a task image has: try
+# the connection it is given and say which way it went. Nothing else counts as an answer.
+_PROBE_SCRIPT = """\
+import socket, sys
+host, port, timeout = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
+try:
+    socket.create_connection((host, port), timeout=timeout).close()
+except OSError:
+    print("unreachable")
+else:
+    print("reached")
+"""
+# The probe's container gets a trial's limits, small: it does one thing and ends.
+_PROBE_LIMITS = SandboxLimits(cpus=1.0, memory_mb=128, pids=32, tmp_mb=16, max_tree_mb=1)
+# How long the container waits for the connection: a rule that drops instead of refusing
+# makes it wait out the whole time.
+_PROBE_CONNECT_SECONDS = 5.0
+_PROBE_RUN_SECONDS = 60.0
 
 
 def _parse_image_env(stdout: str, ref: str) -> dict[str, str]:
@@ -374,7 +394,7 @@ class DockerBackend:
             )
         return upstream
 
-    def _create_network(self, env: Mapping[str, str]) -> str:
+    def _create_network(self, env: Mapping[str, str], *, whose: str = "the trial's") -> str:
         """A fresh internal network: no route out of it and no DNS on it."""
         network = f"assay-eval-net-{uuid.uuid4()}"
         code, _, stderr = self._docker(
@@ -383,7 +403,7 @@ class DockerBackend:
             "create the trial's network",
         )
         if code != 0:
-            raise SandboxError(f"cannot create the trial's network: {stderr.strip()[:200]}")
+            raise SandboxError(f"cannot create {whose} network: {stderr.strip()[:200]}")
         return network
 
     def _network_gateway(self, network: str, env: Mapping[str, str]) -> str:
@@ -591,9 +611,73 @@ class DockerBackend:
         shutil.copytree(handle.spec.work_tree, dest, symlinks=True)
 
     def probe_host_isolation(self, image: str) -> bool:
-        """The preflight probe (5.3): True when a trial's container cannot reach the host."""
-        _ = image
-        return True
+        """The preflight probe (5.3). True when a trial's container cannot reach this host.
+
+        A throwaway container on a fresh internal network, built as a trial's is, is asked
+        to connect to a listener this holds on every interface of the host. The network's
+        bridge address is the host itself, so without the INPUT rule the connection is
+        made. The probe passes only on a plain answer that it was not. Anything that keeps
+        it from answering raises: that shows nothing either way, and no run may start on it.
+        """
+        try:
+            pinned_ref(image)
+        except ValueError as exc:
+            raise SandboxError(str(exc)) from None
+        env = docker_child_env()
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("0.0.0.0", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        container = f"assay-eval-probe-{uuid.uuid4()}"
+        network: str | None = None
+        try:
+            network = self._create_network(env, whose="the probe's")
+            bridge = self._network_gateway(network, env)
+            with tempfile.TemporaryDirectory(prefix="assay-probe-") as scratch:
+                work, inputs = Path(scratch) / "work", Path(scratch) / "in"
+                for made in (work, inputs):
+                    made.mkdir()
+                spec = SandboxSpec(
+                    name=container,
+                    image=image,
+                    work_tree=work,
+                    input_files={},
+                    bundle=None,
+                    env={},
+                    limits=_PROBE_LIMITS,
+                )
+                argv, child_env = agent_argv(
+                    spec,
+                    inputs,
+                    container,
+                    cmd=[
+                        "python3",
+                        "-c",
+                        _PROBE_SCRIPT,
+                        bridge,
+                        str(port),
+                        str(_PROBE_CONNECT_SECONDS),
+                    ],
+                    user=self._user,
+                    network=network,
+                )
+                try:
+                    code, stdout, stderr, _ = self._stream(
+                        argv, child_env, _PROBE_RUN_SECONDS, None, 4096
+                    )
+                except OSError as exc:
+                    raise SandboxError(f"the preflight probe could not run: {exc}") from None
+                finally:
+                    # `--rm` takes it when it ends. This is for when it did not.
+                    self._remove_container(container, child_env)
+            answer = stdout.strip()
+            if code != 0 or answer not in ("reached", "unreachable"):
+                said = answer or stderr.strip()[:200]
+                raise SandboxError(f"the preflight probe got no answer (exit {code}): {said}")
+            return answer == "unreachable"
+        finally:
+            self._release(None, network, env)
+            listener.close()
 
     def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
         """What the gateway refused for this trial: gateway-level rejections only.
