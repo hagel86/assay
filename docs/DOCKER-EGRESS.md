@@ -114,9 +114,11 @@ runs its daemon in a virtual machine too; it has not been measured.
   belongs to the daemon's virtual machine. So `DockerBackend.create` fails for a credentialed
   trial, with `cannot listen on 192.168.97.1:0`, and leaves no container and no network behind.
 - **A container on an internal network cannot reach the Mac by any address tried.** The bridge
-  address is the virtual machine, where nothing listens (`Connection refused`). On the default
-  bridge `host.docker.internal` resolves, to `0.250.250.254`, and reaches the Mac. On an
-  internal network it does not resolve, and made to resolve there is no route to it.
+  address is the virtual machine, which refused the connection on every one of 31 common ports
+  tried (22, 53, 80, 443, 2375, 2376, 5432, 6379, 8080 and others): nothing was found listening
+  there. That is a sample of ports, not all of them. On the default bridge
+  `host.docker.internal` resolves, to `0.250.250.254`, and reaches the Mac. On an internal
+  network it does not resolve, and made to resolve there is no route to it.
 - The probe, run by hand, answers `True` in half a second and leaves nothing behind. That is
   the right answer here, but it is not evidence about the Mac: the probe tries the bridge
   address, and the Mac is unreachable for a different reason.
@@ -128,8 +130,8 @@ What follows:
   §2.2 the same design works on the Linux host, with the one static rule. That has not been
   measured.
 - **The firewall of a virtual machine is not the operator's to configure.** What there is to
-  protect is the Mac, and no route leads to it from an internal network. What the virtual
-  machine itself answers on its bridge address was not surveyed.
+  protect is the Mac, and no route leads to it from an internal network. On the virtual
+  machine's own bridge address nothing answered on the ports tried above.
 - **The probe is weaker here than on Linux.** On Linux the bridge address is exactly where the
   host's services are. Here it is not.
 
@@ -249,6 +251,7 @@ On OrbStack, 4 December 2026 (§2.3):
 - The probe, run by hand against the daemon: its calls, its cleanup, its answer.
 - Cleanup after a failed `create`, with the failure a real one.
 - What an internal network keeps out: a public address, a public name.
+- On the bridge address, the virtual machine refused all 31 common ports tried.
 
 Not on any real daemon yet: a gateway with a trial's container talking to it; anything about
 `iptables`; a real harness.
