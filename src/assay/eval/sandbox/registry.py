@@ -1,4 +1,4 @@
-"""Registry of SandboxBackend implementations (EV6a, EV6c)."""
+"""Registry of SandboxBackend implementations (EV6a, EV6c, EV14b)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,17 @@ from assay.eval.sandbox.base import SandboxBackend
 from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.types import EvalConfig
 
-BackendFactory = Callable[[], SandboxBackend]
+# A backend is built from the run's config: some of what it serves is said there and
+# nowhere else, such as which upstreams a credential's traffic goes to.
+BackendFactory = Callable[[EvalConfig], SandboxBackend]
 
-_BACKENDS: dict[str, BackendFactory] = {"docker": DockerBackend}
+
+def _docker(config: EvalConfig) -> SandboxBackend:
+    """The Docker backend, serving the upstreams the config names for its gateways."""
+    return DockerBackend(upstreams=config.gateway.upstreams)
+
+
+_BACKENDS: dict[str, BackendFactory] = {"docker": _docker}
 
 
 def register_backend(name: str, factory: BackendFactory) -> None:
@@ -19,10 +27,9 @@ def register_backend(name: str, factory: BackendFactory) -> None:
     _BACKENDS[name] = factory
 
 
-def backend_for(name: str, config: EvalConfig | None = None) -> SandboxBackend:
+def backend_for(name: str, config: EvalConfig) -> SandboxBackend:
     """Instantiate the registered sandbox backend for ``name`` or raise ConfigError."""
-    _ = config
     factory = _BACKENDS.get(name)
     if factory is None:
         raise ConfigError([f"sandbox.backend: unknown backend {name!r}"])
-    return factory()
+    return factory(config)

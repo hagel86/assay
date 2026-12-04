@@ -346,17 +346,19 @@ def run_eval(
         needs_egress = config.sandbox.backend == "docker" and any(
             a.credential is not None for a in planned.arms
         )
-        if needs_egress and egress_preflight is not None and not egress_preflight():
-            return RunOutcome(
-                exit_code=1,
-                run_id=resume,
-                status="failed",
-                planned_trials=len(planned.items),
-                completed_trials=0,
-                arms=arm_ids,
-                backend=planned.backend,
-                message="egress firewall preflight failed: host listener is reachable",
-            )
+        if needs_egress:
+            refusal = _egress_refusal(egress_preflight)
+            if refusal is not None:
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=len(planned.items),
+                    completed_trials=0,
+                    arms=arm_ids,
+                    backend=planned.backend,
+                    message=refusal,
+                )
 
         task_map = {t.task_id: t for t in selection.tasks}
         arm_map = {a.id: a for a in config.arms}
@@ -365,7 +367,9 @@ def run_eval(
             for h in config.harnesses
             if any(a.harness == h.name for a in planned.arms)
         }
-        active_sandbox = sandbox if sandbox is not None else backend_for(config.sandbox.backend)
+        active_sandbox = (
+            sandbox if sandbox is not None else backend_for(config.sandbox.backend, config)
+        )
         active_trees = trees if trees is not None else _default_trees(config)
         active_grader = grader if grader is not None else _default_grader(config)
 
@@ -474,23 +478,33 @@ def run_eval(
             planned_total = len(planned.items)
 
         deadline = clock() + config.budget.max_wall_hours * 3600.0
+
+        def interrupted(message: str) -> RunOutcome:
+            """End the run here. What was not started stays for a resume (6.4)."""
+            store.set_run_status(run_id, "interrupted")
+            done, _ = _count_done(store, run_id)
+            return RunOutcome(
+                exit_code=2,
+                run_id=run_id,
+                status="interrupted",
+                planned_trials=planned_total,
+                completed_trials=done,
+                arms=arm_ids,
+                backend=config.sandbox.backend,
+                message=message,
+            )
+
+        # Set once a trial has said the run must not go on (a credential the provider
+        # rejected). Nothing more is started; what is running finishes.
+        stopped_for: str | None = None
         if effective_workers == 1:
             while True:
+                if stopped_for is not None and _has_pending(store, run_id):
+                    return interrupted(stopped_for)
                 if clock() >= deadline:
                     if not _has_pending(store, run_id):
                         break
-                    store.set_run_status(run_id, "interrupted")
-                    done, _ = _count_done(store, run_id)
-                    return RunOutcome(
-                        exit_code=2,
-                        run_id=run_id,
-                        status="interrupted",
-                        planned_trials=planned_total,
-                        completed_trials=done,
-                        arms=arm_ids,
-                        backend=config.sandbox.backend,
-                        message="stopped at budget.max_wall_hours",
-                    )
+                    return interrupted("stopped at budget.max_wall_hours")
                 trial = store.claim_trial(run_id)
                 if trial is None:
                     break
@@ -532,13 +546,19 @@ def run_eval(
                         agent_log=scrub(str(exc), secrets),
                     )
                 record_trial(store, cat, execution)
+                if stopped_for is None:
+                    stopped_for = _stops_run(execution)
         else:
             wall_stopped = False
             in_flight: dict[concurrent.futures.Future[TrialExecution], EvalTrial] = {}
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 try:
                     while True:
-                        while not wall_stopped and len(in_flight) < effective_workers:
+                        while (
+                            stopped_for is None
+                            and not wall_stopped
+                            and len(in_flight) < effective_workers
+                        ):
                             if clock() >= deadline:
                                 # Interrupted only while trials still wait to start (6.4).
                                 wall_stopped = _has_pending(store, run_id)
@@ -580,6 +600,8 @@ def run_eval(
                                     agent_log=scrub(str(exc), secrets),
                                 )
                             record_trial(store, cat, execution)
+                            if stopped_for is None:
+                                stopped_for = _stops_run(execution)
                 except KeyboardInterrupt:
                     for fut, trial in list(in_flight.items()):
                         fut.cancel()
@@ -596,19 +618,11 @@ def run_eval(
                         backend=config.sandbox.backend,
                         message="interrupted by user",
                     )
+            # A rejected credential says how every trial left would end, so it comes first.
+            if stopped_for is not None and _has_pending(store, run_id):
+                return interrupted(stopped_for)
             if wall_stopped:
-                store.set_run_status(run_id, "interrupted")
-                done, _ = _count_done(store, run_id)
-                return RunOutcome(
-                    exit_code=2,
-                    run_id=run_id,
-                    status="interrupted",
-                    planned_trials=planned_total,
-                    completed_trials=done,
-                    arms=arm_ids,
-                    backend=config.sandbox.backend,
-                    message="stopped at budget.max_wall_hours",
-                )
+                return interrupted("stopped at budget.max_wall_hours")
 
         store.set_run_status(run_id, "finished")
         done, has_platform_err = _count_done(store, run_id)
@@ -623,8 +637,35 @@ def run_eval(
         )
 
 
+def _egress_refusal(preflight: Callable[[], bool] | None) -> str | None:
+    """Why a run with egress may not start, or None when the host is known to hold.
+
+    The probe is what shows the host firewall holds (5.3). No probe is not a passed one,
+    and there is no override.
+    """
+    if preflight is None:
+        return (
+            "egress needs the host firewall checked before any trial starts, "
+            "and no preflight probe is set"
+        )
+    if not preflight():
+        return "egress firewall preflight failed: host listener is reachable"
+    return None
+
+
+def _stops_run(execution: TrialExecution) -> str | None:
+    """Why the run must not go on after this trial, or None when it may.
+
+    A credential the provider rejected (D9) fails every trial of its arm the same way.
+    Nothing is gained by spending the rest of the plan to learn it again.
+    """
+    if execution.outcome is Outcome.INFRA_ERROR and execution.error_code == "credential_rejected":
+        return f"stopped at once: the provider rejected a credential (trial {execution.trial_id})"
+    return None
+
+
 def _default_sandbox(cfg: EvalConfig) -> SandboxBackend:
-    return backend_for(cfg.sandbox.backend)
+    return backend_for(cfg.sandbox.backend, cfg)
 
 
 _CLI_SANDBOX_FACTORY: Callable[[EvalConfig], SandboxBackend] = _default_sandbox
