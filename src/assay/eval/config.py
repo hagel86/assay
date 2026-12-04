@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import string
 from collections.abc import Mapping
@@ -131,8 +132,10 @@ class _V:
         return v
 
     def pos_float(self, v: object, path: str, default: float) -> float:
-        if not _is_num(v) or float(v) <= 0:
-            self.err(path, "expected a positive number")
+        # Finite as well as positive: an infinite value is no cap, and NaN compares false
+        # against everything, so a deadline computed from it can never be reached.
+        if not _is_num(v) or not math.isfinite(v) or v <= 0:
+            self.err(path, "expected a positive finite number")
             return default
         return float(v)
 

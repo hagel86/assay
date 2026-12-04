@@ -94,6 +94,9 @@ def plan(
     else:
         chosen_arms = config.arms
 
+    if limit is not None and limit < 1:
+        # A count of tasks: -1 would slice off the last one and plan the rest, silently.
+        raise ConfigError(["limit: expected an integer >= 1"])
     tasks = selection.tasks[:limit] if limit is not None else selection.tasks
     k = epochs if epochs is not None else config.epochs
     if k < 1:
