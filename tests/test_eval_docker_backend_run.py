@@ -8,6 +8,7 @@ import signal
 import sys
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pytest
 from assay.docker import ProcessRunner, streaming_runner
 from assay.eval.sandbox.base import (
     SandboxError,
+    SandboxHandle,
     SandboxLimits,
     SandboxSpec,
     check_backend_contract,
@@ -138,63 +140,15 @@ def _env_flags(argv: Sequence[str]) -> dict[str, str]:
     }
 
 
-def test_exec_scrubs_a_credential_baked_into_the_image_environment(tmp_path: Path) -> None:
-    # A credential an image bakes in with ENV reaches the container through the image,
-    # never through SandboxSpec, so the spec's own check cannot see it. The scrub for it
-    # existed in agent_argv but nothing ever passed it the image's environment. It must
-    # run on the real path: create inspects the image, exec scrubs what it found.
-    seen: list[list[str]] = []
-    stream_argv: list[list[str]] = []
+def _docker_backend(
+    inspect: Sequence[str] | tuple[int, str, str] | Exception,
+    seen: list[list[str]],
+    ran: list[list[str]],
+) -> DockerBackend:
+    """A backend over a docker CLI whose inspect answers ``inspect``.
 
-    def stream(
-        argv: Sequence[str],
-        env: Mapping[str, str],
-        timeout: float,
-        stdin: str | None,
-        max_output_bytes: int,
-    ) -> tuple[int | None, str, str, bool]:
-        _ = env, timeout, stdin, max_output_bytes
-        stream_argv.append(list(argv))
-        return (0, "", "", False)
-
-    backend = DockerBackend(
-        stream=stream,
-        process=_inspecting_process(
-            [f"ANTHROPIC_API_KEY={_BAKED_IN_SECRET}", "PATH=/usr/bin", "SAFE_SETTING=1"],
-            seen,
-        ),
-    )
-    handle = backend.create(_spec(tmp_path / "w"))
-    try:
-        backend.exec(
-            handle,
-            ["/bin/agent"],
-            stdin=None,
-            timeout=timedelta(seconds=5),
-            max_output_bytes=1024,
-        )
-    finally:
-        backend.destroy(handle)
-
-    assert any(a[:3] == ["docker", "image", "inspect"] for a in seen)
-    flags = _env_flags(stream_argv[0])
-    # The credential-shaped value is emptied, not passed and not dropped: the variable
-    # still exists, so the agent sees it set and empty rather than unset.
-    assert "ANTHROPIC_API_KEY=" in stream_argv[0]
-    assert flags["ANTHROPIC_API_KEY"] == ""
-    assert _BAKED_IN_SECRET not in " ".join(stream_argv[0])
-    # A variable the image bakes in that holds no credential is left to the image.
-    assert "SAFE_SETTING" not in flags
-    # The harness passes its own PATH, so the image's cannot replace it.
-    assert flags["PATH"] == "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-
-
-def test_create_fails_closed_when_the_image_environment_cannot_be_read(tmp_path: Path) -> None:
-    # If the image's environment cannot be read, whether it holds a credential is unknown.
-    # Running anyway would be running unscrubbed, so the sandbox refuses instead, and
-    # names the image and docker's own complaint rather than running on.
-    seen: list[list[str]] = []
-    ran: list[list[str]] = []
+    Every ``docker run`` it is asked for is recorded in ``ran``.
+    """
 
     def stream(
         argv: Sequence[str],
@@ -207,16 +161,110 @@ def test_create_fails_closed_when_the_image_environment_cannot_be_read(tmp_path:
         ran.append(list(argv))
         return (0, "", "", False)
 
-    backend = DockerBackend(
-        stream=stream,
-        process=_inspecting_process(
-            (1, "", "Error: No such image: " + _DIGEST),
-            seen,
-        ),
+    return DockerBackend(stream=stream, process=_inspecting_process(inspect, seen))
+
+
+def _exec_and_destroy(backend: DockerBackend, handle: SandboxHandle) -> None:
+    try:
+        backend.exec(
+            handle,
+            ["/bin/agent"],
+            stdin=None,
+            timeout=timedelta(seconds=5),
+            max_output_bytes=1024,
+        )
+    finally:
+        backend.destroy(handle)
+
+
+def test_exec_scrubs_a_credential_baked_into_the_image_environment(tmp_path: Path) -> None:
+    # A credential an image bakes in with ENV reaches the container through the image,
+    # never through SandboxSpec, so the spec's own check cannot see it. The scrub for it
+    # existed in agent_argv but nothing ever passed it the image's environment. It must
+    # run on the real path: create inspects the image, exec scrubs what it found.
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend(
+        [f"ANTHROPIC_API_KEY={_BAKED_IN_SECRET}", "PATH=/usr/bin", "SAFE_SETTING=1"], seen, ran
     )
+    _exec_and_destroy(backend, backend.create(_spec(tmp_path / "w")))
+
+    assert any(a[:3] == ["docker", "image", "inspect"] for a in seen)
+    flags = _env_flags(ran[0])
+    # The credential-shaped value is emptied, not passed and not dropped: the variable
+    # still exists, so the agent sees it set and empty rather than unset.
+    assert "ANTHROPIC_API_KEY=" in ran[0]
+    assert flags["ANTHROPIC_API_KEY"] == ""
+    assert _BAKED_IN_SECRET not in " ".join(ran[0])
+    # A variable the image bakes in that holds no credential is left to the image.
+    assert "SAFE_SETTING" not in flags
+    # The harness passes its own PATH, so the image's cannot replace it.
+    assert flags["PATH"] == "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def test_an_images_environment_is_read_once_however_many_sandboxes_use_it(
+    tmp_path: Path,
+) -> None:
+    # An image is pinned by digest, so its environment cannot change under a run of it:
+    # reading it once per image, not once per sandbox, loses nothing.
+    other_image = "sha256:" + "b" * 64
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend([f"ANTHROPIC_API_KEY={_BAKED_IN_SECRET}"], seen, ran)
+    handles = [
+        backend.create(_spec(tmp_path / "a")),
+        backend.create(_spec(tmp_path / "b")),
+        backend.create(replace(_spec(tmp_path / "c"), image=other_image)),
+    ]
+    for handle in handles:
+        _exec_and_destroy(backend, handle)
+
+    inspects = [a[-1] for a in seen if a[:3] == ["docker", "image", "inspect"]]
+    assert inspects == [_DIGEST, other_image]
+    assert len(ran) == 3
+    for argv in ran:
+        assert "ANTHROPIC_API_KEY=" in argv
+        assert _BAKED_IN_SECRET not in " ".join(argv)
+
+
+def test_create_refuses_when_docker_cannot_find_the_image(tmp_path: Path) -> None:
+    # The refusal names the image, and carries docker's own complaint about it.
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend((1, "", "Error: No such image: " + _DIGEST), seen, ran)
     with pytest.raises(SandboxError, match="cannot read the environment of image") as refused:
         backend.create(_spec(tmp_path / "w"))
+    assert _DIGEST in str(refused.value)
     assert "No such image" in str(refused.value)
+    assert [a[:3] for a in seen] == [["docker", "image", "inspect"]]
+    assert ran == []
+    assert backend.active_handles == 0
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (0, "", ""),
+        (0, "not json", ""),
+        (0, '{"PATH": "/usr/bin"}', ""),
+        (0, '"PATH=/usr/bin"', ""),
+        (0, '["PATH=/usr/bin", 7]', ""),
+        FileNotFoundError(2, "No such file or directory: 'docker'"),
+    ],
+    ids=["nothing", "not-json", "object", "string", "not-all-strings", "no-docker-cli"],
+)
+def test_create_fails_closed_on_an_environment_it_cannot_read(
+    tmp_path: Path, answer: tuple[int, str, str] | Exception
+) -> None:
+    # However the environment goes unreadable, it is one situation: whether the image
+    # holds a credential is unknown, so the sandbox refuses rather than run unscrubbed.
+    # An exit status of 0 is not proof of anything; what came back still has to be an
+    # environment.
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend(answer, seen, ran)
+    with pytest.raises(SandboxError, match="cannot read the environment of image " + _DIGEST):
+        backend.create(_spec(tmp_path / "w"))
     assert [a[:3] for a in seen] == [["docker", "image", "inspect"]]
     assert ran == []
     assert backend.active_handles == 0
