@@ -207,6 +207,91 @@ def test_drops_agent_test_edits_and_protected_globs_and_respects_narrowed_globs(
     assert "pyproject.toml" not in narrow_grade.dropped_protected_paths
 
 
+def test_drops_git_quoted_test_and_protected_paths_with_quotes_backslashes_and_tabs(
+    tmp_path: Path,
+) -> None:
+    base, task = _base_and_task(tmp_path)
+    final = tmp_path / "agent_quoted"
+    shutil.copytree(base, final)
+    (final / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+    # Quoted test paths with double quote, backslash, and tab
+    quoted_tests = (
+        'tests/test_"evil".py',
+        "tests/test_\\bs.py",
+        "tests/test_\ttab.py",
+    )
+    for rel in quoted_tests:
+        (final / rel).write_text("def test_bypass(): assert True\n", encoding="utf-8")
+
+    # Quoted protected paths with double quote, backslash, and tab
+    quoted_protected = (
+        'a"x/conftest.py',
+        "dir\\bs/conftest.py",
+        "dir\ttab/conftest.py",
+    )
+    for rel in quoted_protected:
+        dest = final / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("def pytest_configure(): pass\n", encoding="utf-8")
+
+    extracted = extract_patch(base, final)
+    assert isinstance(extracted, Extracted)
+
+    ok_log = _report_json(
+        [
+            ("tests/test_app.py::TestAdd::test_F2P", "passed"),
+            ("tests/test_app.py::test_p2p", "passed"),
+        ],
+        exitcode=0,
+    )
+    runner = _InspectingRunner([(0, ok_log)])
+    grade = Grader(runner).grade(task, base, extracted.patch, workdir=tmp_path / "w_quoted")
+    assert grade.outcome is Outcome.PASSED
+    assert "tests_modified" in grade.flags
+    assert "protected_dropped" in grade.flags
+    assert set(grade.dropped_test_paths) == set(quoted_tests)
+    assert set(grade.dropped_protected_paths) == set(quoted_protected)
+
+    snap = runner.snapshots[0]
+    assert "return a + b" in snap["app.py"]
+    for rel in (*quoted_tests, *quoted_protected):
+        assert rel not in snap
+
+    # Also cover control/octal escapes and mixed-quoted rename headers.
+    synthetic_patch = (
+        'diff --git "a/dir\\001/conftest.py" "b/dir\\001/conftest.py"\n'
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        '+++ "b/dir\\001/conftest.py"\n'
+        "@@ -0,0 +1 @@\n"
+        "+x = 1\n"
+        'diff --git "a/caf\\303\\251/conftest.py" "b/caf\\303\\251/conftest.py"\n'
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        '+++ "b/caf\\303\\251/conftest.py"\n'
+        "@@ -0,0 +1 @@\n"
+        "+x = 1\n"
+        'diff --git a/app.py "b/tests/test_\\"evil\\".py"\n'
+        "similarity index 100%\n"
+        "rename from app.py\n"
+        'rename to "tests/test_\\"evil\\".py"\n'
+        'diff --git "a/a\\"x/conftest.py" b/other.py\n'
+        "similarity index 100%\n"
+        'rename from "a\\"x/conftest.py"\n'
+        "rename to other.py\n"
+    )
+    runner2 = _InspectingRunner([(0, ok_log)])
+    grade2 = Grader(runner2).grade(task, base, synthetic_patch, workdir=tmp_path / "w_synth")
+    assert grade2.outcome is Outcome.PASSED
+    assert "tests_modified" in grade2.flags
+    assert "protected_dropped" in grade2.flags
+    assert 'tests/test_"evil".py' in grade2.dropped_test_paths
+    assert "dir\x01/conftest.py" in grade2.dropped_protected_paths
+    assert "café/conftest.py" in grade2.dropped_protected_paths
+    assert 'a"x/conftest.py' in grade2.dropped_protected_paths
+
+
 def test_integrity_checks_and_count_reports(tmp_path: Path) -> None:
     one = _report_json([("a::b", "passed")], exitcode=0)
     two = one + "\n" + one
