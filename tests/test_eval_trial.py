@@ -440,6 +440,39 @@ def test_docker_exit_125_is_an_infra_error_not_a_harness_crash(tmp_path: Path) -
         assert rows["r-docker-125"].error_code == "docker_daemon_error"
 
 
+def test_a_harness_that_ran_out_of_time_timed_out_however_it_reported(tmp_path: Path) -> None:
+    # A harness killed at the time limit does not get to say how the trial ended. Its
+    # report comes out crashed, and an agent that had written nothing leaves an unchanged
+    # tree, which is exactly what a crash with no diff looks like. The clock ended the
+    # trial, so it is a timeout. The difference is not a label: a crash is dropped from
+    # the crash-adjusted pass rate and a timeout counts as a failure, so charging this to
+    # the harness would flatter that rate.
+    with FileCatalog(tmp_path / "cat") as cat:
+        run_id = "r-timeout-crash"
+        trees, task = _make_repo_and_task(tmp_path / run_id)
+        cfg = _config(tmp_path / run_id)
+        store, trial = _setup_trial(cat, run_id=run_id)
+        runner = FakeTestRunner([(0, _pass_log())])
+        res = run_trial(
+            trial,
+            task,
+            cfg.arms[0],
+            FakeAdapter(script=[_step_ok(crashed=True)]),
+            FakeBackend(script=[FakeExecStep(result=ExecResult(None, True, "", "", False, 30.0))]),
+            trees,
+            Grader(runner),
+            store,
+            cat,
+            cfg,
+            workdir=tmp_path / run_id / "work",
+        )
+        assert res.outcome is Outcome.TIMEOUT
+        assert res.error_code == "agent_timeout"
+        assert res.score == 0
+        # Graded like any other timeout, not settled before the grader runs.
+        assert len(runner.calls) == 1
+
+
 def test_record_trial_persists_the_provider_signal(tmp_path: Path) -> None:
     # A sandbox reports why a credential-backed arm could not reach its provider (a 429,
     # a rejected token). EV14b and EV16 read it back from the run, so recording a trial
