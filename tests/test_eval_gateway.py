@@ -12,6 +12,7 @@ import time
 from base64 import urlsafe_b64decode
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 
@@ -795,3 +796,46 @@ def test_a_json_reply_too_large_to_account_for_still_arrives_whole(
         assert body == padded
         assert session.usage.unknown is True
         assert session.usage.tokens == TokenUsage()
+
+
+def test_the_session_records_each_refusal_the_gateway_made_on_its_own(
+    upstream: _Upstream,
+) -> None:
+    before = datetime.now(UTC)
+    with _running(upstream) as (gateway, session):
+        # Each way of being refused by the gateway itself, in the order they happened.
+        assert _call(gateway, placeholder=None)[0] == 401
+        assert _call(gateway, placeholder="not-the-placeholder")[0] == 401
+        assert _call(gateway, placeholder=session.placeholder, target="/admin")[0] == 404
+        refused = _call(gateway, placeholder=session.placeholder, body=b'{"model":"other-model"}')
+        assert refused[0] == 403
+        # A refusal that came from the upstream is its signal, not an attempt to leave.
+        upstream.reply(status=401, body=b'{"from":"the upstream"}')
+        assert _call(gateway, placeholder=session.placeholder)[0] == 401
+        assert session.provider_signal == "credential_rejected"
+        after = datetime.now(UTC)
+        denials = session.denials
+    assert [(d.status, d.reason) for d in denials] == [
+        (401, "bad_credential"),
+        (401, "bad_credential"),
+        (404, "path"),
+        (403, "model_not_allowed"),
+    ]
+    assert all(before <= d.time <= after for d in denials)
+    assert _TOKEN not in repr(denials)
+    assert session.placeholder not in repr(denials)
+
+
+def test_what_is_not_an_attempt_to_go_somewhere_is_not_a_denial(upstream: _Upstream) -> None:
+    big = {"status": 200, "headers": _JSON, "body": _ANTHROPIC_JSON}  # 185 tokens in it
+    upstream.reply(**big)
+    upstream.reply(**big)
+    with _running(upstream, budget=185, max_body_bytes=64) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder, body=b"x" * 65)[0] == 413
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        # Over the budget: the gateway's own 429.
+        refused = _call(gateway, placeholder=session.placeholder)
+        assert refused[0] == 429 and refused[1]["assay-gateway"] == "token-budget"
+        assert session.budget_refusals == 1
+        assert session.denials == ()

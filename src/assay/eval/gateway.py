@@ -71,6 +71,15 @@ class GatewayConfig:
     upstream_timeout_seconds: float = 600.0
 
 
+@dataclass(frozen=True)
+class GatewayDenial:
+    """A request the gateway refused on its own, before any upstream saw it."""
+
+    time: datetime
+    status: int
+    reason: str
+
+
 class GatewaySession:
     """One trial's time on the gateway: what it presents, may ask for, and may spend.
 
@@ -113,6 +122,11 @@ class GatewaySession:
         if self._credential_rejected:
             return "credential_rejected"
         return "provider_limit" if self._last_upstream_status == 429 else None
+
+    @property
+    def denials(self) -> tuple[GatewayDenial, ...]:
+        """What the gateway refused, in order."""
+        return ()
 
     def note_upstream(self, status: int) -> None:
         """Remember what the upstream last said, for ``provider_signal``."""

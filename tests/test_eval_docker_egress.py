@@ -1,4 +1,5 @@
-"""Acceptance tests for EV14b (1 of 3): the trial's network, gateway and placeholder."""
+"""Acceptance tests for EV14b (1 and 2 of 3): a trial's network, gateway and
+placeholder, and what the gateway reports back about the trial."""
 
 from __future__ import annotations
 
@@ -8,21 +9,31 @@ import logging
 import os
 import socket
 from collections.abc import Mapping, Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
 
-from assay.eval.gateway import GatewayConfig, GatewayError
+from assay.eval.gateway import (
+    GatewayConfig,
+    GatewayDenial,
+    GatewayError,
+    TokenUsage,
+)
+from assay.eval.gateway import (
+    UsageMeter as GatewayMeter,
+)
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     CredentialBinding,
+    EgressDenial,
     EgressRule,
     SandboxError,
     SandboxLimits,
     SandboxSpec,
+    UsageMeter,
     check_backend_contract,
 )
 from assay.eval.sandbox.docker_backend import DockerBackend
@@ -141,16 +152,20 @@ def _backend(
 class _FakeSession:
     def __init__(self) -> None:
         self.placeholder = "fake-placeholder-0123456789"
+        self.provider_signal: str | None = None
+        self.usage = GatewayMeter()
+        self.denials: tuple[GatewayDenial, ...] = ()
 
 
 class _FakeGateway:
-    """Stands in for the gateway where a test needs to see that it was closed."""
+    """Stands in for the gateway where a test needs to script what the session reports."""
 
     def __init__(self, config: GatewayConfig) -> None:
         self.config = config
         self.address: tuple[str, int] = (_BRIDGE, 1)
         self.base_url = f"http://{_BRIDGE}:1"
         self.session: _FakeSession | None = None
+        self.opened: tuple[tuple[str, ...], int | None] | None = None
         self.closed = False
 
     def open_session(
@@ -163,11 +178,29 @@ class _FakeGateway:
         name = self.config.credential.source_env or ""
         if not (os.environ if environ is None else environ).get(name, "").strip():
             raise GatewayError(f"environment variable {name} is not set")
+        self.opened = (tuple(allowed_models), token_budget)
         self.session = _FakeSession()
         return self.session
 
     def close(self) -> None:
         self.closed = True
+
+
+def _request(
+    base_url: str, *, path: str, placeholder: str | None, body: bytes = b'{"model":"m1"}'
+) -> int:
+    """One request to a trial's gateway, as the agent's harness would send it."""
+    headers = {"Content-Type": "application/json"}
+    if placeholder is not None:
+        headers["Authorization"] = f"Bearer {placeholder}"
+    target = urlsplit(base_url)
+    assert target.hostname is not None and target.port is not None
+    conn = http.client.HTTPConnection(target.hostname, target.port, timeout=10)
+    try:
+        conn.request("POST", path, body=body, headers=headers)
+        return conn.getresponse().status
+    finally:
+        conn.close()
 
 
 def _listening(address: tuple[str, int]) -> bool:
@@ -264,6 +297,90 @@ def test_what_the_gateway_cannot_serve_is_refused_before_anything_is_made(tmp_pa
             backend.create(spec)
         assert backend.active_handles == 0
     assert docker.calls == []
+
+
+def test_denials_are_the_gateways_refusals_and_nothing_else(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    backend = _backend(_Docker())
+    handle = backend.create(_spec(tmp_path / "w"))
+    try:
+        _run(backend, handle)
+        base_url, placeholder = handle.vars["base_url"], handle.vars["credential"]
+        with caplog.at_level(logging.INFO, logger="assay.eval.gateway"):
+            assert _request(base_url, path="/v1/messages", placeholder=None) == 401
+            assert _request(base_url, path="/admin", placeholder=placeholder) == 404
+            refused = _request(
+                base_url,
+                path="/v1/messages",
+                placeholder=placeholder,
+                body=b'{"model":"another-model"}',
+            )
+            assert refused == 403
+        denials = backend.denials(handle)
+    finally:
+        backend.destroy(handle)
+    target = urlsplit(base_url)
+    address = (target.hostname or "", target.port or 0)
+    assert [(d.host, d.port, d.reason) for d in denials] == [
+        (*address, "bad_credential"),
+        (*address, "path"),
+        (*address, "model_not_allowed"),
+    ]
+    assert all(isinstance(d.time, datetime) for d in denials)
+    # After destroy it is the snapshot still: the session itself is gone by then.
+    assert backend.denials(handle) == denials
+    assert _CANARY not in caplog.text
+    assert placeholder not in caplog.text
+
+
+def test_exec_reports_the_gateways_usage_signal_and_denials(tmp_path: Path) -> None:
+    made: list[_FakeGateway] = []
+
+    def factory(config: GatewayConfig) -> _FakeGateway:
+        gateway = _FakeGateway(config)
+        made.append(gateway)
+        return gateway
+
+    backend = _backend(_Docker(), gateway_factory=factory)
+    handle = backend.create(_spec(tmp_path / "w"))
+    (gateway,) = made
+    session = gateway.session
+    assert session is not None
+    assert gateway.config.credential.name == "sub"
+    assert gateway.config.upstream == _UPSTREAM
+    assert gateway.config.host == _BRIDGE
+    assert gateway.opened == (("m1",), None)
+    try:
+        session.usage.tokens = TokenUsage(25, 150, 3, 7)
+        session.provider_signal = "provider_limit"
+        at = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+        session.denials = (GatewayDenial(at, 401, "bad_credential"),)
+        result = _run(backend, handle)
+        # Input side: input tokens and both cache counts. Output: output tokens.
+        assert result.usage == UsageMeter(input_tokens=35, output_tokens=150, known=True)
+        assert result.provider_signal == "provider_limit"
+        assert backend.denials(handle) == (
+            EgressDenial(time=at, host=_BRIDGE, port=1, reason="bad_credential"),
+        )
+
+        # Usage the gateway could not read all of is reported as not known, not as zero.
+        session.usage.unknown = True
+        session.provider_signal = "credential_rejected"
+        result = _run(backend, handle)
+        assert result.usage == UsageMeter(input_tokens=35, output_tokens=150, known=False)
+        assert result.provider_signal == "credential_rejected"
+    finally:
+        backend.destroy(handle)
+    assert gateway.closed is True
+
+    plain = backend.create(_spec(tmp_path / "plain", egress=(), credentials=()))
+    try:
+        result = _run(backend, plain)
+        assert result.usage is None
+        assert result.provider_signal is None
+    finally:
+        backend.destroy(plain)
 
 
 def test_the_network_and_the_session_are_removed_when_exec_raises(tmp_path: Path) -> None:
