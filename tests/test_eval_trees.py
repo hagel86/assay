@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -19,41 +20,43 @@ from assay.eval.trees import (
     provider_for_collector_config,
 )
 
+_GIT_ENV = {
+    "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_SYSTEM": "/dev/null",
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    """Run git in ``repo`` with a fixed identity and no user or system config."""
+    res = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        env=_GIT_ENV,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return res.stdout.strip()
+
 
 def _init_repo(tmp_path: Path) -> tuple[Path, str, str]:
     repo = tmp_path / "origin"
     repo.mkdir()
-    env = {
-        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_SYSTEM": "/dev/null",
-        "GIT_AUTHOR_NAME": "Test",
-        "GIT_AUTHOR_EMAIL": "t@example.com",
-        "GIT_COMMITTER_NAME": "Test",
-        "GIT_COMMITTER_EMAIL": "t@example.com",
-    }
-
-    def run(*args: str) -> str:
-        res = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        return res.stdout.strip()
-
-    run("init", "--quiet", "--initial-branch=main")
+    _git(repo, "init", "--quiet", "--initial-branch=main")
     (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
-    run("add", "app.py")
-    run("commit", "-m", "base commit")
-    base_sha = run("rev-parse", "HEAD")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-m", "base commit")
+    base_sha = _git(repo, "rev-parse", "HEAD")
 
     (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
     (repo / "future.py").write_text("secret = True\n", encoding="utf-8")
-    run("add", "app.py", "future.py")
-    run("commit", "-m", "future merge commit")
-    merge_sha = run("rev-parse", "HEAD")
+    _git(repo, "add", "app.py", "future.py")
+    _git(repo, "commit", "-m", "future merge commit")
+    merge_sha = _git(repo, "rev-parse", "HEAD")
     return repo, base_sha, merge_sha
 
 
@@ -332,3 +335,37 @@ sources:
     tree = cache.base_tree(_task(base_sha, source_id="enterprise-gh"))
     assert seen == [("https://github.example.com/acme/priv.git", "ASSAY_GH_PRIV_TOKEN")]
     assert (tree / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+
+
+def _commit_a_symlink(repo: Path) -> str:
+    """A commit holding ``target.txt`` and ``link``, a relative link to it."""
+    (repo / "target.txt").write_text("followed\n", encoding="utf-8")
+    os.symlink("target.txt", repo / "link")
+    _git(repo, "add", "target.txt", "link")
+    _git(repo, "commit", "-m", "add a symlink")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("history", ["none", "shallow"])
+def test_a_trials_copy_of_the_base_tree_keeps_its_symlinks(tmp_path: Path, history: str) -> None:
+    # A symlink in a repository is a path, not the contents of whatever it points at. The
+    # base tree is the agent's whole view of the repository, and a trial's copy of it is
+    # where the agent works, so both carry the link as a link. Followed instead, the copy
+    # would hold this machine's contents of the target under the link's name.
+    repo, _, _ = _init_repo(tmp_path)
+    link_sha = _commit_a_symlink(repo)
+    cache = TreeCache(
+        tmp_path / f"cache-{history}",
+        provider_for=lambda _: SourceTarget(str(repo)),
+        history=history,
+    )
+    task = _task(link_sha)
+    tree = cache.base_tree(task)
+    assert (tree / "link").is_symlink()
+    assert os.readlink(tree / "link") == "target.txt"
+
+    dest = tmp_path / f"trial-{history}"
+    cache.copy_for_trial(task, dest)
+    assert (dest / "link").is_symlink()
+    assert os.readlink(dest / "link") == "target.txt"
+    assert (dest / "target.txt").read_text(encoding="utf-8") == "followed\n"
