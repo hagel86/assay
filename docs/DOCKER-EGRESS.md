@@ -4,8 +4,10 @@ How an arm behind a credential reaches its model API, and nothing else, on the D
 backend. This is the document EV14c is named for.
 
 **Status.** The pieces are checked at the unit level, on a fake docker CLI and a real gateway
-on loopback. **Nothing in here has been run on a Docker host yet.** Section 5 lists what the
-first run has to establish, and its result goes there.
+on loopback. They have also been run against one real daemon, OrbStack's, which answers a
+different question than the Linux host they are meant for: §2.3 says what it showed. **Nothing
+in here has been run on a Linux host.** Section 5 lists what the first run there has to
+establish, and its result goes there.
 
 ## 1. What a trial with a credential gets
 
@@ -68,7 +70,8 @@ The preflight probe (§3.1) runs its container on a **fresh subnet nobody has wr
 for**. If the only DROPs are the per-trial ones, the probe's container reaches the host, the
 probe fails, and every run is refused. So the DROP has to cover every Docker bridge, not one
 subnet at a time. There are two coherent ways to get there, and **which one this project uses
-is not decided yet**:
+on the Linux host is not decided yet**. On a daemon in a virtual machine there is no choice:
+see §2.3.
 
 **A. One DROP for all Docker bridges, one ACCEPT per trial.**
 
@@ -100,8 +103,35 @@ Two things both ways assume, and the first run should confirm:
 - These are IPv4 rules. An eval network with IPv6 enabled would need the same in `ip6tables`
   or it has a way round them. Leave IPv6 off the eval networks.
 
-Not covered at all: Docker Desktop. The daemon runs in a virtual machine there, and the
-firewall that matters is the virtual machine's.
+### 2.3 A daemon in a virtual machine: OrbStack
+
+Measured on OrbStack (Docker 29.8.2, linux/arm64, on a Mac), 4 December 2026. Docker Desktop
+runs its daemon in a virtual machine too; it has not been measured.
+
+- An internal network got `192.168.97.0/24`, gateway `192.168.97.1`, IPv6 off. From a container
+  on it, `1.1.1.1:80` is `Network is unreachable` and `api.anthropic.com` does not resolve.
+- **The Mac cannot bind the bridge address**: `[Errno 49] Can't assign requested address`. It
+  belongs to the daemon's virtual machine. So `DockerBackend.create` fails for a credentialed
+  trial, with `cannot listen on 192.168.97.1:0`, and leaves no container and no network behind.
+- **A container on an internal network cannot reach the Mac by any address tried.** The bridge
+  address is the virtual machine, where nothing listens (`Connection refused`). On the default
+  bridge `host.docker.internal` resolves, to `0.250.250.254`, and reaches the Mac. On an
+  internal network it does not resolve, and made to resolve there is no route to it.
+- The probe, run by hand, answers `True` in half a second and leaves nothing behind. That is
+  the right answer here, but it is not evidence about the Mac: the probe tries the bridge
+  address, and the Mac is unreachable for a different reason.
+
+What follows:
+
+- **The gateway cannot run on the host.** For an egress trial to run on such a machine at
+  all, the gateway has to be a container on the trial's network (option B). By the reasoning of
+  §2.2 the same design works on the Linux host, with the one static rule. That has not been
+  measured.
+- **The firewall of a virtual machine is not the operator's to configure.** What there is to
+  protect is the Mac, and no route leads to it from an internal network. What the virtual
+  machine itself answers on its bridge address was not surveyed.
+- **The probe is weaker here than on Linux.** On Linux the bridge address is exactly where the
+  host's services are. Here it is not.
 
 ## 3. The checks
 
@@ -128,6 +158,10 @@ By hand:
 python -c 'from assay.eval.sandbox.docker_backend import DockerBackend; print(DockerBackend().probe_host_isolation("<image digest>"))'
 ```
 
+Run on OrbStack, it makes exactly these calls, in this order, and nothing is left afterwards:
+`network create --internal`, `network inspect`, the container, `kill`, `rm -f`, `network rm`.
+See §2.3 for what its answer does and does not mean there.
+
 ### 3.2 The integration tests
 
 ```sh
@@ -146,6 +180,11 @@ Each one skips, saying why, if the host lacks what it needs.
 
 Run them as root (or with the right to change the firewall) for the middle two; without it
 they skip and say so, and nothing else is affected.
+
+They are written for a Linux host. On OrbStack all three fail in `_trial` at `create`, with
+`cannot listen on <bridge address>:0: [Errno 49] Can't assign requested address` (§2.3), and
+leave nothing behind. That is the host saying it cannot run the gateway, not a finding about
+the isolation.
 
 ### 3.3 The real-harness check
 
@@ -192,14 +231,29 @@ None of these has been observed yet. The real-harness check (§3.3) is what fill
 
 ### 5.2 On fakes only
 
-These hold wherever the unit suite runs, and nowhere real yet: the `docker run` argv and the
-network's; the gateway bound to the address it is given and to nothing else; cleanup after a
-failed `create` or `exec`; the probe's mechanics, with the container's answer scripted; the
-whole path through `assay eval run` on a fake docker CLI (`tests/test_cli_eval.py`).
+These hold wherever the unit suite runs: the `docker run` argv and the network's; the gateway
+bound to the address it is given and to nothing else; cleanup after a failed `exec`; the
+gateway's behaviour, with the provider faked; the whole path through `assay eval run` on a fake
+docker CLI (`tests/test_cli_eval.py`).
 
-### 5.3 Open
+### 5.3 On one real daemon
+
+On OrbStack, 4 December 2026 (§2.3):
+
+- The container a trial without egress gets: everything
+  `tests/test_eval_docker_backend_docker.py` checks, once its script was given its line break
+  back (hagel86/assay#83).
+- The probe, run by hand against the daemon: its calls, its cleanup, its answer.
+- Cleanup after a failed `create`, with the failure a real one.
+- What an internal network keeps out: a public address, a public name.
+
+Not on any real daemon yet: a gateway with a trial's container talking to it; anything about
+`iptables`; a real harness.
+
+### 5.4 Open
 
 - **A or B** (§2.2). The first run's probe result decides nothing by itself: it says whether
   the host is closed, not which rule closed it. Read the host's `INPUT` chain alongside it.
-- Whether a container on an internal network reaches a host listener on this Docker version
-  and host at all, without any rule. The rule test skips if it does not, and says so.
+- Whether a container on an internal network reaches a host listener on the Linux host at
+  all, without any rule. The rule test skips if it does not, and says so.
+- Whether the bridge interfaces on that host are named `br-*`.

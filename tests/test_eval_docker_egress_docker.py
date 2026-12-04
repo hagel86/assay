@@ -8,8 +8,11 @@ has what they need:
 - For the real-harness check: ``ASSAY_TEST_HARNESS_BUNDLE``, ``ASSAY_TEST_HARNESS_COMMAND``,
   ``ASSAY_TEST_HARNESS_ENV``, ``ASSAY_TEST_MODEL`` and ``ASSAY_TEST_MODEL_TOKEN``.
 
-**Written on a machine without Docker. None of this has been run against a daemon.** The
-first run on the Docker host is a test of these tests as much as of the isolation.
+**Written on a machine without Docker.** They were first run against OrbStack, a daemon in a
+virtual machine, where all three fail where they should: the Mac cannot bind the network's
+bridge address, so no gateway can listen there (``docs/DOCKER-EGRESS.md``, 2.3). **They have
+not been run on a Linux host.** The first run there is a test of these tests as much as of the
+isolation.
 
 What the tests establish is written up in ``docs/DOCKER-EGRESS.md``.
 """
