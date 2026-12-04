@@ -101,6 +101,63 @@ def test_exec_passes_stdin_clock_wall_seconds_and_truncation(tmp_path: Path) -> 
     backend.destroy(h)
 
 
+def test_exec_forwards_stdin_with_docker_interactive_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_argv: list[list[str]] = []
+
+    def spy_stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        seen_argv.append(list(argv))
+        return streaming_runner(argv, env, timeout, stdin, max_output_bytes)
+
+    # Mimic real `docker run`: stdin only reaches the container process when -i/--interactive
+    # is passed before the image reference.
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_docker = fake_bin / "docker"
+    fake_docker.write_text(
+        f"#!{sys.executable}\n"
+        "import subprocess, sys\n"
+        "args = sys.argv[1:]\n"
+        "if not args or args[0] != 'run':\n"
+        "    raise SystemExit(0)\n"
+        f"idx = args.index({_DIGEST!r})\n"
+        "run_flags = args[1:idx]\n"
+        "cmd = args[idx + 1:]\n"
+        "interactive = '-i' in run_flags or '--interactive' in run_flags\n"
+        "proc = subprocess.run(cmd, stdin=None if interactive else subprocess.DEVNULL)\n"
+        "raise SystemExit(proc.returncode)\n",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    backend = DockerBackend(stream=spy_stream, process=lambda a, e, t: (0, "", ""))
+    h = backend.create(_spec(tmp_path / "w"))
+    try:
+        res = backend.exec(
+            h,
+            [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
+            stdin="prompt via stdin",
+            timeout=timedelta(seconds=10),
+            max_output_bytes=4096,
+        )
+    finally:
+        backend.destroy(h)
+
+    assert res.exit_code == 0
+    assert res.stdout == "prompt via stdin"
+    assert len(seen_argv) == 1
+    docker_flags = seen_argv[0][: seen_argv[0].index(_DIGEST)]
+    assert "-i" in docker_flags or "--interactive" in docker_flags
+
+
 def test_timeout_kills_and_rm_f_even_when_kill_fails_and_copy_out_works(tmp_path: Path) -> None:
     work = tmp_path / "w"
     work.mkdir()

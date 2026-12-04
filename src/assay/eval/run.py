@@ -179,6 +179,10 @@ def _count_done(store: EvalStore, run_id: str) -> tuple[int, bool]:
     return done, has_platform_err
 
 
+def _has_pending(store: EvalStore, run_id: str) -> bool:
+    return any(r.status == "pending" for r in store.trials(run_id))
+
+
 def run_eval(
     config: EvalConfig,
     *,
@@ -224,6 +228,7 @@ def run_eval(
         planned = plan(config, selection, arms=arms, limit=limit, epochs=epochs)
         arm_ids = tuple(a.id for a in planned.arms)
 
+        existing_trials: tuple[EvalTrial, ...] = ()
         if resume is None:
             if len(planned.items) > config.budget.max_trials:
                 return RunOutcome(
@@ -249,6 +254,49 @@ def run_eval(
                     arms=arm_ids,
                     backend=planned.backend,
                 )
+        else:
+            existing_run = store.get_run(resume)
+            if existing_run is None:
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=0,
+                    completed_trials=0,
+                    arms=arm_ids,
+                    backend=config.sandbox.backend,
+                    message=f"unknown run_id: {resume!r}",
+                )
+            existing_trials = store.trials(resume)
+            total_trials = len(existing_trials)
+            completed_terminal = sum(
+                1
+                for r in existing_trials
+                if r.status == "done" and r.outcome not in _RETRYABLE_OUTCOMES
+            )
+            resume_arms = tuple(a.arm_id for a in store.arms(resume)) or arm_ids
+            if total_trials > config.budget.max_trials:
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=total_trials,
+                    completed_trials=completed_terminal,
+                    arms=resume_arms,
+                    backend=existing_run.sandbox_backend,
+                    message=f"run trials ({total_trials}) exceed budget.max_trials",
+                )
+            if dry_run:
+                return RunOutcome(
+                    exit_code=0,
+                    run_id=resume,
+                    status="dry_run",
+                    planned_trials=total_trials,
+                    completed_trials=completed_terminal,
+                    arms=resume_arms,
+                    backend=existing_run.sandbox_backend,
+                )
+            arm_ids = resume_arms
 
         needs_egress = config.sandbox.backend == "docker" and any(
             a.credential is not None for a in planned.arms
@@ -281,37 +329,12 @@ def run_eval(
                 cleanup_leftover_docker(docker_process)
             if cleanup_hook is not None:
                 cleanup_hook()
-            existing_run = store.get_run(resume)
-            if existing_run is None:
-                return RunOutcome(
-                    exit_code=1,
-                    run_id=resume,
-                    status="failed",
-                    planned_trials=0,
-                    completed_trials=0,
-                    arms=arm_ids,
-                    backend=config.sandbox.backend,
-                    message=f"unknown run_id: {resume!r}",
-                )
-            existing_trials = store.trials(resume)
             for row in existing_trials:
                 if row.status == "running" or row.outcome in _RETRYABLE_OUTCOMES:
                     store.requeue_trial(row.trial_id)
-            total_trials = len(existing_trials)
-            if total_trials > config.budget.max_trials:
-                return RunOutcome(
-                    exit_code=1,
-                    run_id=resume,
-                    status="failed",
-                    planned_trials=total_trials,
-                    completed_trials=sum(1 for r in existing_trials if r.status == "done"),
-                    arms=arm_ids,
-                    backend=config.sandbox.backend,
-                    message=f"run trials ({total_trials}) exceed budget.max_trials",
-                )
             store.set_run_status(resume, "running")
             run_id = resume
-            planned_total = total_trials
+            planned_total = len(existing_trials)
         else:
             run_id = str(uuid.uuid4())
             config_blob = cat.put_blob(canonical_json(config).encode("utf-8"))
@@ -355,6 +378,8 @@ def run_eval(
         if effective_workers == 1:
             while True:
                 if clock() >= deadline:
+                    if not _has_pending(store, run_id):
+                        break
                     store.set_run_status(run_id, "interrupted")
                     done, _ = _count_done(store, run_id)
                     return RunOutcome(
@@ -414,9 +439,10 @@ def run_eval(
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 try:
                     while True:
-                        while len(in_flight) < effective_workers:
+                        while not wall_stopped and len(in_flight) < effective_workers:
                             if clock() >= deadline:
-                                wall_stopped = True
+                                # Interrupted only while trials still wait to start (6.4).
+                                wall_stopped = _has_pending(store, run_id)
                                 break
                             trial = store.claim_trial(run_id)
                             if trial is None:
@@ -455,8 +481,6 @@ def run_eval(
                                     agent_log=scrub(str(exc), secrets),
                                 )
                             record_trial(store, cat, execution)
-                        if wall_stopped and not in_flight:
-                            break
                 except KeyboardInterrupt:
                     for fut, trial in list(in_flight.items()):
                         fut.cancel()
