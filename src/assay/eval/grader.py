@@ -101,72 +101,87 @@ def _strip_prefix(path: str, prefix: str) -> str | None:
     return path[len(prefix) :] if path.startswith(prefix) else None
 
 
-def _parse_diff_header(line: str) -> tuple[str, str] | None:
-    """Parse ``diff --git <a-path> <b-path>``, handling unquoted and C-quoted tokens."""
+def _parse_diff_header(line: str) -> tuple[tuple[str, str] | None, bool]:
+    """The two paths of a ``diff --git`` header, and whether they are ambiguous.
+
+    Returns ``(paths, False)`` for a header it can read exactly, ``(None, True)`` for a
+    header it recognises but cannot split with certainty, and ``(None, False)`` for any
+    line that is not a ``diff --git`` header.
+
+    A quoted path ends at its closing quote, so nothing inside it can be mistaken for the
+    separator: any header holding a quote is exact. An all-plain header has no such marker
+    and is split at its only ``" b/"``; when the line holds more than one, nothing says
+    which is the separator (``a/x b/y.py b/other.py``), so the paths are ambiguous and the
+    caller drops the section rather than guess.
+    """
     if not line.startswith("diff --git "):
-        return None
+        return None, False
     rest = line[len("diff --git ") :]
+
     if rest.startswith('"'):
         first = _unquote_git_path(rest, 0)
         if first is None:
-            return None
-        raw1, pos = first
-        p1 = _strip_prefix(raw1, "a/")
-        if p1 is None or pos >= len(rest) or rest[pos] != " ":
-            return None
-        right = rest[pos + 1 :]
-        if right.startswith('"'):
-            second = _unquote_git_path(right, 0)
-            if second is None or second[1] != len(right):
-                return None
+            return None, False
+        p1, taken = _strip_prefix(first[0], "a/"), first[1]
+        if p1 is None or rest[taken : taken + 1] != " ":
+            return None, False
+        tail = rest[taken + 1 :]
+        if tail.startswith('"'):
+            second = _unquote_git_path(tail, 0)
+            if second is None or second[1] != len(tail):
+                return None, False
             p2 = _strip_prefix(second[0], "b/")
         else:
-            p2 = _strip_prefix(right, "b/")
-        return None if p2 is None else (p1, p2)
+            p2 = _strip_prefix(tail, "b/")
+        return (None, False) if p2 is None else ((p1, p2), False)
 
     if not rest.startswith("a/"):
-        return None
+        return None, False
     if rest.endswith('"'):
-        idx = rest.find(' "b/')
-        while idx != -1:
-            second = _unquote_git_path(rest, idx + 1)
-            if second is not None and second[1] == len(rest):
-                p2 = _strip_prefix(second[0], "b/")
-                if p2 is not None:
-                    return (rest[2:idx], p2)
-            idx = rest.find(' "b/', idx + 1)
-        return None
+        # A plain old path and a quoted new path: the new one ends at the final quote.
+        idx = rest.rfind(' "b/')
+        if idx == -1:
+            return None, False
+        p1 = rest[2:idx]
+        second = _unquote_git_path(rest, idx + 1)
+        if second is None or second[1] != len(rest):
+            return None, False
+        p2 = _strip_prefix(second[0], "b/")
+        return (None, False) if p2 is None else ((p1, p2), False)
 
-    if (len(rest) - 1) % 2 == 0:
-        mid = len(rest) // 2
-        if rest[mid] == " " and rest[mid + 1 : mid + 3] == "b/" and rest[2:mid] == rest[mid + 3 :]:
-            same = rest[2:mid]
-            return (same, same)
     idx = rest.find(" b/")
     if idx == -1:
-        return None
-    return (rest[2:idx], rest[idx + 3 :])
+        return None, False
+    if rest.find(" b/", idx + 1) != -1:
+        # More than one place could be the separator and the line cannot say which.
+        return None, True
+    return (rest[2:idx], rest[idx + 3 :]), False
 
 
-def _split_diff_sections(patch: str) -> list[tuple[tuple[str, ...], str]]:
+def _split_diff_sections(patch: str) -> list[tuple[tuple[str, ...], str, bool]]:
+    """One ``(paths, text, uncertain)`` per file section; ``uncertain`` marks a header
+    whose plain paths could not be split with certainty (see ``_parse_diff_header``)."""
     if not patch.strip():
         return []
-    sections: list[tuple[tuple[str, ...], list[str]]] = []
+    sections: list[tuple[tuple[str, ...], list[str], bool]] = []
     current_paths: tuple[str, ...] = ()
     current_lines: list[str] = []
+    current_uncertain = False
     for line in patch.splitlines(keepends=True):
-        parsed = _parse_diff_header(line.rstrip("\r\n"))
-        if parsed is not None:
+        parsed, ambiguous = _parse_diff_header(line.rstrip("\r\n"))
+        if parsed is not None or ambiguous:
             if current_lines:
-                sections.append((current_paths, current_lines))
-            p1, p2 = parsed
-            current_paths = (p1,) if p1 == p2 else (p1, p2)
+                sections.append((current_paths, current_lines, current_uncertain))
+            current_paths = (
+                () if parsed is None else ((parsed[0],) if parsed[0] == parsed[1] else parsed)
+            )
             current_lines = [line]
+            current_uncertain = ambiguous
         else:
             current_lines.append(line)
     if current_lines:
-        sections.append((current_paths, current_lines))
-    return [(paths, "".join(lines)) for paths, lines in sections]
+        sections.append((current_paths, current_lines, current_uncertain))
+    return [(paths, "".join(lines), uncertain) for paths, lines, uncertain in sections]
 
 
 def _filter_patch(
@@ -178,7 +193,16 @@ def _filter_patch(
     kept: list[str] = []
     dropped_tests: list[str] = []
     dropped_protected: list[str] = []
-    for paths, section in _split_diff_sections(patch):
+    for paths, section, uncertain in _split_diff_sections(patch):
+        if uncertain:
+            # The header's paths cannot be read with certainty, so the section cannot be
+            # checked against the test paths or the protected globs and is not let through.
+            # It is reported as a protected drop under its own header line: the drop stays
+            # visible even though no single path can be named for it.
+            header = section.splitlines()[0] if section else ""
+            if header not in dropped_protected:
+                dropped_protected.append(header)
+            continue
         if any(is_test_path(p, test_paths) for p in paths):
             for p in paths:
                 if p not in dropped_tests:

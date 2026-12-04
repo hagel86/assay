@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from assay.collect.validation import RunnerInstallError, RunnerTimeout
-from assay.eval.grader import Grader
+from assay.eval.grader import Grader, _filter_patch, _parse_diff_header
 from assay.eval.patch import Extracted, extract_patch
 from assay.eval.tasks import EvalTask
 from assay.eval.types import GradingSpec
@@ -325,7 +325,42 @@ def test_drops_git_quoted_test_and_protected_paths_with_quotes_backslashes_and_t
     assert "tests_modified" in grade3.flags
     assert 'tests/test_"evil".py' in grade3.dropped_test_paths
     assert "protected_dropped" in grade3.flags
-    assert f"{sneaky_dir}/conftest.py" in grade3.dropped_protected_paths
+    # The ambiguous header is dropped and reported under its own line: the filter cannot
+    # name the old path with certainty, and says so instead of guessing.
+    assert f"diff --git a/{sneaky_dir}/conftest.py b/other.py" in grade3.dropped_protected_paths
+
+
+def test_header_parser_reports_exact_ambiguous_and_non_header_distinctly() -> None:
+    # The three outcomes must stay distinct: a filter that reads "exact" as "ambiguous"
+    # drops every change, and one that reads "ambiguous" as "exact" lets through what it
+    # should have dropped. Both are silent, so each is pinned here.
+    exact, ambiguous = _parse_diff_header("diff --git a/app.py b/app.py")
+    assert exact == ("app.py", "app.py") and ambiguous is False
+
+    quoted, ambiguous = _parse_diff_header('diff --git a/app.py "b/tests/test_x.py"')
+    assert quoted == ("app.py", "tests/test_x.py") and ambiguous is False
+
+    paths, ambiguous = _parse_diff_header("diff --git a/x b/y.py b/other.py")
+    assert paths is None and ambiguous is True
+
+    paths, ambiguous = _parse_diff_header("--- a/app.py")
+    assert paths is None and ambiguous is False
+
+    # And the splitter honours all three: an exact section is kept when it is harmless,
+    # an ambiguous one is dropped and reported, other lines stay with their section.
+    patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a\n+b\n"
+        "diff --git a/x b/conftest.py b/other.py\n"
+        "similarity index 100%\nrename from x b/conftest.py\nrename to other.py\n"
+    )
+    kept, dropped_tests, dropped_protected = _filter_patch(
+        patch, test_paths=(), protected_globs=("**/conftest.py",)
+    )
+    assert kept.startswith("diff --git a/app.py b/app.py\n")
+    assert "x b/conftest.py" not in kept
+    assert dropped_tests == ()
+    assert dropped_protected == ("diff --git a/x b/conftest.py b/other.py",)
 
 
 def test_integrity_checks_and_count_reports(tmp_path: Path) -> None:
