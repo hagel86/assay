@@ -381,6 +381,7 @@ def record_trial(
         agent_log_ref=agent_log_ref,
         grade_log_ref=grade_log_ref,
         flags=execution.flags,
+        provider_signal=execution.provider_signal,
     )
     return TrialOutcome(
         trial=finished,

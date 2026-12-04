@@ -22,7 +22,7 @@ _TRIAL_COLS = (
     "trial_id, run_id, arm_id, task_id, epoch, status, outcome, score, error_code, "
     "started_at, finished_at, agent_wall_seconds, agent_exit_code, "
     "f2p_passed, f2p_total, p2p_passed, p2p_total, input_tokens, output_tokens, "
-    "egress_denied, patch_ref, agent_log_ref, grade_log_ref, flags_json"
+    "egress_denied, patch_ref, agent_log_ref, grade_log_ref, flags_json, provider_signal"
 )
 
 
@@ -138,32 +138,36 @@ def _row_to_arm(row: tuple[Any, ...]) -> EvalArm:
 
 
 def _row_to_trial(row: tuple[Any, ...]) -> EvalTrial:
-    flags = tuple(str(item) for item in json.loads(row[23]))
+    # Index by column name, read from _TRIAL_COLS, so a column appended to the query
+    # cannot be read as the one before it.
+    col = _TRIAL_COLS.replace(" ", "").split(",").index
+    flags = tuple(str(item) for item in json.loads(row[col("flags_json")]))
     return EvalTrial(
-        trial_id=row[0],
-        run_id=row[1],
-        arm_id=row[2],
-        task_id=row[3],
-        epoch=row[4],
-        status=row[5],
-        outcome=row[6],
-        score=row[7],
-        error_code=row[8],
-        started_at=row[9],
-        finished_at=row[10],
-        agent_wall_seconds=row[11],
-        agent_exit_code=row[12],
-        f2p_passed=row[13],
-        f2p_total=row[14],
-        p2p_passed=row[15],
-        p2p_total=row[16],
-        input_tokens=row[17],
-        output_tokens=row[18],
-        egress_denied=row[19],
-        patch_ref=row[20],
-        agent_log_ref=row[21],
-        grade_log_ref=row[22],
+        trial_id=row[col("trial_id")],
+        run_id=row[col("run_id")],
+        arm_id=row[col("arm_id")],
+        task_id=row[col("task_id")],
+        epoch=row[col("epoch")],
+        status=row[col("status")],
+        outcome=row[col("outcome")],
+        score=row[col("score")],
+        error_code=row[col("error_code")],
+        started_at=row[col("started_at")],
+        finished_at=row[col("finished_at")],
+        agent_wall_seconds=row[col("agent_wall_seconds")],
+        agent_exit_code=row[col("agent_exit_code")],
+        f2p_passed=row[col("f2p_passed")],
+        f2p_total=row[col("f2p_total")],
+        p2p_passed=row[col("p2p_passed")],
+        p2p_total=row[col("p2p_total")],
+        input_tokens=row[col("input_tokens")],
+        output_tokens=row[col("output_tokens")],
+        egress_denied=row[col("egress_denied")],
+        patch_ref=row[col("patch_ref")],
+        agent_log_ref=row[col("agent_log_ref")],
+        grade_log_ref=row[col("grade_log_ref")],
         flags=flags,
+        provider_signal=row[col("provider_signal")],
     )
 
 
@@ -361,7 +365,8 @@ class EvalStore:
                 )
             conn.execute(
                 "UPDATE eval_trials SET status = 'pending', outcome = NULL, score = NULL, "
-                "error_code = NULL, started_at = NULL, finished_at = NULL WHERE trial_id = ?",
+                "error_code = NULL, started_at = NULL, finished_at = NULL, "
+                "provider_signal = NULL WHERE trial_id = ?",
                 (trial_id,),
             )
 
@@ -384,6 +389,7 @@ class EvalStore:
         agent_log_ref: str | None = None,
         grade_log_ref: str | None = None,
         flags: Sequence[str] = (),
+        provider_signal: str | None = None,
     ) -> EvalTrial:
         parsed = _parse_outcome(outcome)
         score = _score_for(parsed)
@@ -407,7 +413,8 @@ class EvalStore:
                 "finished_at = ?, agent_wall_seconds = ?, agent_exit_code = ?, "
                 "f2p_passed = ?, f2p_total = ?, p2p_passed = ?, p2p_total = ?, "
                 "input_tokens = ?, output_tokens = ?, egress_denied = ?, "
-                "patch_ref = ?, agent_log_ref = ?, grade_log_ref = ?, flags_json = ? "
+                "patch_ref = ?, agent_log_ref = ?, grade_log_ref = ?, flags_json = ?, "
+                "provider_signal = ? "
                 "WHERE trial_id = ?",
                 (
                     parsed.value,
@@ -427,6 +434,7 @@ class EvalStore:
                     agent_log_ref,
                     grade_log_ref,
                     json.dumps(list(flags)),
+                    provider_signal,
                     trial_id,
                 ),
             )

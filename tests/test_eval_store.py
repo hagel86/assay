@@ -124,11 +124,11 @@ def _seed_run(store: EvalStore, run_id: str = "run-1") -> None:
     )
 
 
-def test_fresh_catalog_is_v9_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
+def test_fresh_catalog_is_v10_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
     fresh = tmp_path / "fresh"
     with FileCatalog(fresh) as cat:
         with cat.transaction() as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
 
     old_dir = tmp_path / "v7"
     old_dir.mkdir()
@@ -156,8 +156,60 @@ def test_fresh_catalog_is_v9_and_v7_upgrades_preserving_records(tmp_path: Path) 
 
     with FileCatalog(old_dir) as upgraded:
         with upgraded.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 9
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 10
         assert upgraded.get_record("github:org/repo:1") is not None
+
+
+def test_v9_upgrades_to_v10_keeping_every_trial_and_its_result(tmp_path: Path) -> None:
+    # A run recorded before provider_signal existed: the migration must add the column
+    # without touching a single stored result.
+    old_dir = tmp_path / "v9"
+    old_dir.mkdir()
+    conn = sqlite3.connect(old_dir / "catalog.sqlite")
+    for _, script in migrations._migrations()[:9]:
+        for stmt in script.split(";"):
+            if stmt.strip():
+                conn.execute(stmt)
+    conn.execute("PRAGMA user_version = 9")
+    conn.commit()
+    conn.close()
+
+    frozen = sqlite3.connect(old_dir / "catalog.sqlite")
+    columns_before = [row[1] for row in frozen.execute("PRAGMA table_info(eval_trials)").fetchall()]
+    assert "provider_signal" not in columns_before
+    frozen.execute(
+        "INSERT INTO eval_runs (run_id, created_at, finished_at, status, config_hash, "
+        "config_blob, task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, "
+        "assay_version) VALUES ('run-old', '2026-12-01T00:00:00+00:00', NULL, 'running', "
+        "'h', 'h', 'h', 'h', 11, 'docker', '{}', '0.1.0')"
+    )
+    frozen.execute(
+        "INSERT INTO eval_trials (trial_id, run_id, arm_id, task_id, epoch, status, outcome, "
+        "score, error_code, f2p_passed, f2p_total) VALUES "
+        "('t-pass', 'run-old', 'arm-a', 'task-1', 0, 'done', 'passed', 1, NULL, 1, 1), "
+        "('t-infra', 'run-old', 'arm-a', 'task-1', 1, 'done', 'infra_error', NULL, 'boom', 0, 1), "
+        "('t-pending', 'run-old', 'arm-a', 'task-1', 2, 'pending', NULL, NULL, NULL, NULL, NULL)"
+    )
+    frozen.commit()
+    frozen.close()
+
+    with FileCatalog(old_dir) as cat:
+        with cat.transaction() as c:
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 10
+        rows = {r.trial_id: r for r in EvalStore(cat).trials("run-old")}
+        assert rows["t-pass"].outcome == "passed" and rows["t-pass"].score == 1
+        assert rows["t-infra"].outcome == "infra_error" and rows["t-infra"].error_code == "boom"
+        assert rows["t-pending"].status == "pending"
+        # No signal was ever recorded for these, and none is invented.
+        assert all(r.provider_signal is None for r in rows.values())
+
+        # The added column is live: a trial finished after the upgrade can carry a signal.
+        store = EvalStore(cat)
+        store.finish_trial("t-pending", Outcome.INFRA_ERROR, error_code="x", provider_signal="s")
+        stored = next(r for r in store.trials("run-old") if r.trial_id == "t-pending")
+        assert stored.provider_signal == "s"
+        # The three rows the upgrade found are exactly the three it was given.
+        assert len(store.trials("run-old")) == 3
 
 
 def test_plan_trials_is_idempotent_and_creates_pending_rows(tmp_path: Path) -> None:
