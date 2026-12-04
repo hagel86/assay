@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -18,7 +19,7 @@ from assay.eval.stats import (
     wilson,
 )
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError, EvalTrial
-from assay.eval.types import EvalConfig
+from assay.eval.types import EvalConfig, StatsSpec
 from assay.types import Outcome
 
 _EXCLUDED_OUTCOMES = frozenset({Outcome.INFRA_ERROR.value, Outcome.GRADER_ERROR.value})
@@ -135,6 +136,47 @@ def _tier_lookup(catalog: FileCatalog | None) -> dict[str, str]:
     }
 
 
+def _stored_threshold(value: Any) -> float | None:
+    """The exclusion threshold the run stored, if its config holds a number for it."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _stored_resamples(value: Any) -> int | None:
+    """The resample count the run stored, if its config holds a usable one for it."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _stats_to_report_by(
+    stats_blob: Mapping[str, Any], at_hand: EvalConfig | None
+) -> tuple[float, int]:
+    """The exclusion threshold and resample count to report a run by.
+
+    The run's own, from the config it stored, come first: the report is about the run,
+    and those are the numbers it was held to and its interval was taken with. A config
+    edited since changes how later runs are judged, not this one. For a run that stored
+    nothing the report can use, the config at hand stands in, and after that the default.
+
+    A stored setting is read as the config parser would have written it, or not at all.
+    True is an int in Python; read as one it would hold a run to an exclusion share of
+    100%, or to a single resample.
+    """
+    threshold = _stored_threshold(stats_blob.get("max_excluded_share"))
+    resamples = _stored_resamples(stats_blob.get("bootstrap"))
+    if threshold is None:
+        threshold = (
+            at_hand.stats.max_excluded_share
+            if at_hand is not None
+            else StatsSpec().max_excluded_share
+        )
+    if resamples is None:
+        resamples = at_hand.stats.bootstrap if at_hand is not None else StatsSpec().bootstrap
+    return threshold, resamples
+
+
 def _arm_report(
     arm: EvalArm,
     trials: tuple[EvalTrial, ...],
@@ -239,24 +281,10 @@ def build_report(
     blob_cfg = _load_blob_config(catalog, run.config_blob)
     raw_stats = blob_cfg.get("stats")
     stats_blob: dict[str, Any] = raw_stats if isinstance(raw_stats, dict) else {}
-    mes = (
-        max_excluded_share
-        if max_excluded_share is not None
-        else (
-            config.stats.max_excluded_share
-            if config is not None
-            else float(stats_blob.get("max_excluded_share", 0.10))
-        )
-    )
-    boot = (
-        bootstrap_resamples
-        if bootstrap_resamples is not None
-        else (
-            config.stats.bootstrap
-            if config is not None
-            else int(stats_blob.get("bootstrap", 10000))
-        )
-    )
+    # A number given to this call explicitly outranks both configs: it was asked for.
+    stored_mes, stored_boot = _stats_to_report_by(stats_blob, config)
+    mes = stored_mes if max_excluded_share is None else max_excluded_share
+    boot = stored_boot if bootstrap_resamples is None else bootstrap_resamples
     tier_by_task = _tier_lookup(catalog)
     arms = store.arms(run_id)
     arm_reports = tuple(
