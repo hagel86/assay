@@ -16,6 +16,8 @@ from assay.types import Outcome
 _RUN_STATUSES = frozenset({"running", "finished", "interrupted", "failed"})
 _ARTIFACT_KINDS = frozenset({"transcript", "agent_stdout", "agent_stderr"})
 _EXCLUDED_OUTCOMES = frozenset({Outcome.INFRA_ERROR, Outcome.GRADER_ERROR})
+# The same outcomes by their stored spelling: the ones a resume runs again.
+RETRYABLE_OUTCOMES = frozenset(o.value for o in _EXCLUDED_OUTCOMES)
 _TRIAL_COLS = (
     "trial_id, run_id, arm_id, task_id, epoch, status, outcome, score, error_code, "
     "started_at, finished_at, agent_wall_seconds, agent_exit_code, "
@@ -341,12 +343,21 @@ class EvalStore:
             return _row_to_trial(updated)
 
     def requeue_trial(self, trial_id: str) -> None:
+        """Put a trial back to be run again: one not yet finished, or one whose outcome
+        is retried on resume. A trial with any other result refuses — its score is
+        recorded and requeueing could only erase it."""
         with self._catalog.transaction() as conn:
             row = conn.execute(
                 "SELECT status, outcome FROM eval_trials WHERE trial_id = ?", (trial_id,)
             ).fetchone()
             if row is None:
                 raise EvalStoreError(f"unknown trial: {trial_id!r}")
+            status, outcome = row
+            if status == "done" and outcome not in RETRYABLE_OUTCOMES:
+                raise EvalStoreError(
+                    f"trial {trial_id!r} finished as {outcome!r}, which is not retried; "
+                    "it cannot be requeued"
+                )
             conn.execute(
                 "UPDATE eval_trials SET status = 'pending', outcome = NULL, score = NULL, "
                 "error_code = NULL, started_at = NULL, finished_at = NULL WHERE trial_id = ?",

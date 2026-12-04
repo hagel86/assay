@@ -27,7 +27,7 @@ from assay.eval.grader import Grader
 from assay.eval.report import EmptyReportError, build_report, render_json, render_text
 from assay.eval.sandbox.base import SandboxBackend, bundle_digest
 from assay.eval.sandbox.registry import backend_for
-from assay.eval.store import EvalArm, EvalStore, EvalStoreError, EvalTrial
+from assay.eval.store import RETRYABLE_OUTCOMES, EvalArm, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
 from assay.eval.trees import TreeCache, provider_for_collector_config
 from assay.eval.trial import TrialExecution, execute_trial, record_trial
@@ -41,7 +41,8 @@ from assay.eval.types import (
 )
 from assay.types import Outcome
 
-_RETRYABLE_OUTCOMES = frozenset({"infra_error", "grader_error"})
+# The outcomes a resume runs again; defined by the store, which refuses to requeue any other.
+_RETRYABLE_OUTCOMES = RETRYABLE_OUTCOMES
 _CLEANUP_TIMEOUT_SECONDS = 10.0
 
 
