@@ -356,23 +356,35 @@ def test_a_number_given_to_build_report_explicitly_outranks_both_configs(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "stats",
+    ("stats", "want_share", "want_boot"),
     [
-        {"max_excluded_share": "most", "bootstrap": 500},
-        {"max_excluded_share": True, "bootstrap": 500},
-        {"max_excluded_share": 0.4, "bootstrap": "many"},
-        {"max_excluded_share": 0.4, "bootstrap": True},
-        {"max_excluded_share": None, "bootstrap": None},
+        ({"max_excluded_share": "most", "bootstrap": 50}, 0.4, 50),
+        ({"max_excluded_share": True, "bootstrap": 50}, 0.4, 50),
+        ({"max_excluded_share": float("nan"), "bootstrap": 50}, 0.4, 50),
+        ({"max_excluded_share": 0.5, "bootstrap": "many"}, 0.5, 500),
+        ({"max_excluded_share": 0.5, "bootstrap": True}, 0.5, 500),
+        ({"max_excluded_share": 0.5, "bootstrap": 0}, 0.5, 500),
+        ({"max_excluded_share": None, "bootstrap": None}, 0.4, 500),
     ],
-    ids=["share-is-text", "share-is-true", "bootstrap-is-text", "bootstrap-is-true", "both-null"],
+    ids=[
+        "share-is-text",
+        "share-is-true",
+        "share-is-nan",
+        "bootstrap-is-text",
+        "bootstrap-is-true",
+        "bootstrap-is-zero",
+        "both-null",
+    ],
 )
-def test_a_stored_setting_that_is_not_a_number_is_not_used(
-    tmp_path: Path, stats: dict[str, Any]
+def test_a_stored_setting_the_parser_would_not_have_written_is_not_used(
+    tmp_path: Path, stats: dict[str, Any], want_share: float, want_boot: int
 ) -> None:
-    # A stored setting is a number or it is nothing a run can be held to. It is passed
-    # over for the config at hand, which here says the same as the stored number beside
-    # it, rather than read as something it is not: True is an int in Python, and would
-    # hold the run to an exclusion share of 100%, or to a single resample.
+    # The config parser writes a number between 0 and 1 for the exclusion share, and an
+    # integer from 1 to 10000 for the resample count. A stored setting that is not one of
+    # those is passed over for the config at hand, each setting on its own; the number
+    # stored beside it still counts. Read bare it would hold a run to an exclusion share
+    # of 100% (True is an int in Python) or of nothing (NaN compares false), or would
+    # fail the report taking no resamples.
     cat_dir = tmp_path / "cat"
     at_hand = _cfg(cat_dir, max_excluded_share=0.4)
     with FileCatalog(cat_dir) as cat:
@@ -385,10 +397,10 @@ def test_a_stored_setting_that_is_not_a_number_is_not_used(
         )
 
         rep = build_report(store, "run-odd", catalog=cat, config=at_hand)
-        assert rep.max_excluded_share == 0.4
+        assert rep.max_excluded_share == want_share
         assert rep.unreliable is False
         assert rep.arms[0].bootstrap_ci == cluster_bootstrap_ci(
-            _THREE_OF_EIGHT, resamples=500, seed=11
+            _THREE_OF_EIGHT, resamples=want_boot, seed=11
         )
 
 
