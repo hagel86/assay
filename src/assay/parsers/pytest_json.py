@@ -59,6 +59,35 @@ def normalize_test_id(nodeid: str) -> str:
     return nodeid.strip().casefold()
 
 
+def _all_reports(log: str) -> list[dict[str, object]]:
+    """All top-level line-starting JSON objects with a list ``tests`` in ``log``."""
+    decoder = json.JSONDecoder()
+    reports: list[dict[str, object]] = []
+    last_end = 0
+    for match in _LINE_START_BRACE.finditer(log):
+        if match.start() < last_end:
+            continue
+        try:
+            candidate, end = decoder.raw_decode(log, match.start())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(candidate, dict) and isinstance(candidate.get("tests"), list):
+            reports.append(candidate)
+            last_end = end
+    return reports
+
+
+def count_reports(log: str) -> int:
+    """Count line-starting JSON objects with a list ``tests`` in ``log`` (EV8)."""
+    return len(_all_reports(log))
+
+
+def raw_report(log: str) -> dict[str, object] | None:
+    """Return the last line-starting report dict, or None if none exists (EV8)."""
+    reports = _all_reports(log)
+    return reports[-1] if reports else None
+
+
 def _last_report(log: str) -> object:
     """The last line-starting ``{`` that decodes to an object with a list ``tests``."""
     decoder = json.JSONDecoder()

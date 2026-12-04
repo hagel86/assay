@@ -1,0 +1,412 @@
+"""Per-arm pass-rate report with intervals, tiers, coverage, and banners (EV12)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from assay.catalog.errors import CatalogError
+from assay.catalog.records import RecordFilter
+from assay.catalog.store import FileCatalog
+from assay.eval.stats import (
+    cluster_bootstrap_ci,
+    dropped_tasks,
+    pass_at_1,
+    task_scores,
+    wilson,
+)
+from assay.eval.store import EvalArm, EvalStore, EvalStoreError, EvalTrial
+from assay.eval.types import EvalConfig
+from assay.types import Outcome
+
+_EXCLUDED_OUTCOMES = frozenset({Outcome.INFRA_ERROR.value, Outcome.GRADER_ERROR.value})
+
+
+class EmptyReportError(ValueError):
+    """Raised when a run has zero finished trials to report."""
+
+
+@dataclass(frozen=True)
+class TierSummary:
+    tier: str
+    n_tasks: int
+    pass_at_1: float
+
+
+@dataclass(frozen=True)
+class ArmReport:
+    arm_id: str
+    fingerprint: str
+    harness: str
+    harness_version: str
+    bundle_digest: str | None
+    model: str
+    credential: str | None
+    egress_hosts: tuple[str, ...]
+    declared_confound: str | None
+    n_tasks: int
+    k_epochs: int
+    planned_trials: int
+    valid_trials: int
+    finished_trials: int
+    excluded_trials: int
+    excluded_rate: float
+    unreliable: bool
+    pass_at_1: float | None
+    bootstrap_ci: tuple[float, float] | None
+    wilson_ci: tuple[float, float] | None
+    crash_adjusted_pass_at_1: float | None
+    outcome_counts: Mapping[str, int]
+    mean_wall_seconds: float | None
+    egress_denied: int
+    dropped_tasks: tuple[str, ...]
+    tiers: tuple[TierSummary, ...]
+
+
+@dataclass(frozen=True)
+class Report:
+    run_id: str
+    status: str
+    task_set_hash: str
+    prompt_hash: str
+    seed: int
+    sandbox_backend: str
+    max_excluded_share: float
+    incomplete: bool
+    unreliable: bool
+    arms: tuple[ArmReport, ...]
+
+
+def _load_blob_config(catalog: FileCatalog | None, blob_ref: str) -> dict[str, Any]:
+    if catalog is None or not blob_ref:
+        return {}
+    try:
+        raw = catalog.get_blob(blob_ref)
+        parsed = json.loads(raw.decode("utf-8"))
+    except (CatalogError, ValueError, UnicodeDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _arm_meta(
+    arm: EvalArm, config: EvalConfig | None, blob_cfg: Mapping[str, Any]
+) -> tuple[tuple[str, ...], str | None]:
+    hosts: tuple[str, ...] = ()
+    confound: str | None = None
+    if config is not None:
+        if arm.credential is not None:
+            for c in config.credentials:
+                if c.name == arm.credential:
+                    hosts = c.hosts
+                    break
+        for a in config.arms:
+            if a.id == arm.arm_id:
+                confound = a.declared_confound
+                break
+    if not hosts and arm.credential is not None:
+        creds = blob_cfg.get("credentials")
+        if isinstance(creds, list):
+            for c in creds:
+                if isinstance(c, dict) and c.get("name") == arm.credential:
+                    h = c.get("hosts")
+                    if isinstance(h, list):
+                        hosts = tuple(str(x) for x in h)
+                    break
+    if confound is None:
+        arms_cfg = blob_cfg.get("arms")
+        if isinstance(arms_cfg, list):
+            for a in arms_cfg:
+                if isinstance(a, dict) and a.get("id") == arm.arm_id:
+                    dc = a.get("declared_confound")
+                    if isinstance(dc, str):
+                        confound = dc
+                    break
+    return hosts, confound
+
+
+def _tier_lookup(catalog: FileCatalog | None) -> dict[str, str]:
+    if catalog is None:
+        return {}
+    return {
+        rec.task_id: (rec.difficulty.human_bucket or "unlabelled")
+        for rec in catalog.list_records(RecordFilter())
+    }
+
+
+def _arm_report(
+    arm: EvalArm,
+    trials: tuple[EvalTrial, ...],
+    *,
+    tier_by_task: Mapping[str, str],
+    egress_hosts: tuple[str, ...],
+    declared_confound: str | None,
+    max_excluded_share: float,
+    bootstrap_resamples: int,
+    seed: int,
+) -> ArmReport:
+    planned = len(trials)
+    finished = [t for t in trials if t.status == "done" and t.outcome is not None]
+    excluded = [t for t in finished if t.outcome in _EXCLUDED_OUTCOMES]
+    valid = [t for t in finished if t.outcome not in _EXCLUDED_OUTCOMES]
+
+    outcome_counts: dict[str, int] = {}
+    for t in finished:
+        assert t.outcome is not None
+        outcome_counts[t.outcome] = outcome_counts.get(t.outcome, 0) + 1
+
+    epochs = max((t.epoch for t in trials), default=-1) + 1
+    scores = task_scores(trials)
+    dropped = dropped_tasks(trials)
+    n_tasks = len(scores)
+    p1: float | None = pass_at_1(scores) if n_tasks > 0 else None
+    boot_ci: tuple[float, float] | None = (
+        cluster_bootstrap_ci(scores, resamples=bootstrap_resamples, seed=seed)
+        if n_tasks > 0
+        else None
+    )
+    wilson_ci: tuple[float, float] | None = None
+    if n_tasks > 0 and epochs == 1 and all(v in (0.0, 1.0) for v in scores.values()):
+        passes = sum(1 for v in scores.values() if v == 1.0)
+        wilson_ci = wilson(passes, n_tasks)
+
+    crash_scores = task_scores(trials, drop_crashes=True)
+    crash_adj: float | None = pass_at_1(crash_scores) if crash_scores else None
+
+    excluded_rate = len(excluded) / len(finished) if finished else 0.0
+    unreliable = excluded_rate > max_excluded_share
+
+    walls = [t.agent_wall_seconds for t in finished if t.agent_wall_seconds is not None]
+    mean_wall = sum(walls) / len(walls) if walls else None
+    egress_denied = sum(t.egress_denied for t in trials)
+
+    by_tier: dict[str, list[float]] = {}
+    for tid, sc in sorted(scores.items()):
+        tier = tier_by_task.get(tid, "unlabelled")
+        by_tier.setdefault(tier, []).append(sc)
+    tiers = tuple(
+        TierSummary(tier=t, n_tasks=len(vals), pass_at_1=sum(vals) / len(vals))
+        for t, vals in sorted(by_tier.items())
+    )
+    return ArmReport(
+        arm_id=arm.arm_id,
+        fingerprint=arm.fingerprint,
+        harness=arm.harness,
+        harness_version=arm.harness_version,
+        bundle_digest=arm.bundle_digest,
+        model=arm.model,
+        credential=arm.credential,
+        egress_hosts=egress_hosts,
+        declared_confound=declared_confound,
+        n_tasks=n_tasks,
+        k_epochs=max(epochs, 1) if planned else 0,
+        planned_trials=planned,
+        valid_trials=len(valid),
+        finished_trials=len(finished),
+        excluded_trials=len(excluded),
+        excluded_rate=excluded_rate,
+        unreliable=unreliable,
+        pass_at_1=p1,
+        bootstrap_ci=boot_ci,
+        wilson_ci=wilson_ci,
+        crash_adjusted_pass_at_1=crash_adj,
+        outcome_counts=outcome_counts,
+        mean_wall_seconds=mean_wall,
+        egress_denied=egress_denied,
+        dropped_tasks=dropped,
+        tiers=tiers,
+    )
+
+
+def build_report(
+    store: EvalStore,
+    run_id: str,
+    *,
+    catalog: FileCatalog | None = None,
+    config: EvalConfig | None = None,
+    max_excluded_share: float | None = None,
+    bootstrap_resamples: int | None = None,
+) -> Report:
+    """Build a structured per-arm report for ``run_id`` from ``store``."""
+    run = store.get_run(run_id)
+    if run is None:
+        raise EvalStoreError(f"unknown eval run: {run_id!r}")
+    all_trials = store.trials(run_id)
+    if not any(t.status == "done" for t in all_trials):
+        raise EmptyReportError(f"run {run_id!r} has no results (0 finished trials)")
+
+    blob_cfg = _load_blob_config(catalog, run.config_blob)
+    raw_stats = blob_cfg.get("stats")
+    stats_blob: dict[str, Any] = raw_stats if isinstance(raw_stats, dict) else {}
+    mes = (
+        max_excluded_share
+        if max_excluded_share is not None
+        else (
+            config.stats.max_excluded_share
+            if config is not None
+            else float(stats_blob.get("max_excluded_share", 0.10))
+        )
+    )
+    boot = (
+        bootstrap_resamples
+        if bootstrap_resamples is not None
+        else (
+            config.stats.bootstrap
+            if config is not None
+            else int(stats_blob.get("bootstrap", 10000))
+        )
+    )
+    tier_by_task = _tier_lookup(catalog)
+    arms = store.arms(run_id)
+    arm_reports = tuple(
+        _arm_report(
+            arm,
+            tuple(t for t in all_trials if t.arm_id == arm.arm_id),
+            tier_by_task=tier_by_task,
+            egress_hosts=_arm_meta(arm, config, blob_cfg)[0],
+            declared_confound=_arm_meta(arm, config, blob_cfg)[1],
+            max_excluded_share=mes,
+            bootstrap_resamples=boot,
+            seed=run.seed,
+        )
+        for arm in arms
+    )
+    incomplete = run.status != "finished" or any(
+        a.finished_trials < a.planned_trials for a in arm_reports
+    )
+    unreliable = any(a.unreliable for a in arm_reports)
+    return Report(
+        run_id=run.run_id,
+        status=run.status,
+        task_set_hash=run.task_set_hash,
+        prompt_hash=run.prompt_hash,
+        seed=run.seed,
+        sandbox_backend=run.sandbox_backend,
+        max_excluded_share=mes,
+        incomplete=incomplete,
+        unreliable=unreliable,
+        arms=arm_reports,
+    )
+
+
+def _fmt_pct(value: float | None) -> str:
+    return "NA" if value is None else f"{value * 100:.1f}%"
+
+
+def _fmt_ci(ci: tuple[float, float] | None) -> str:
+    return "NA" if ci is None else f"[{ci[0] * 100:.1f}%, {ci[1] * 100:.1f}%]"
+
+
+def render_text(report: Report) -> str:
+    """Render a human-readable CLI report."""
+    lines: list[str] = []
+    if report.unreliable:
+        lines.append(
+            f"BANNER: UNRELIABLE (excluded share exceeds {report.max_excluded_share * 100:.1f}%)"
+        )
+    if report.incomplete:
+        lines.append(f"BANNER: INCOMPLETE (run status: {report.status})")
+    lines.extend(
+        [
+            f"run_id: {report.run_id}  status: {report.status}",
+            f"sandbox_backend: {report.sandbox_backend}  seed: {report.seed}",
+            f"task_set_hash: {report.task_set_hash}",
+            f"prompt_hash: {report.prompt_hash}",
+            "note: intervals describe this task set (1-3 repositories), not all code.",
+            "",
+        ]
+    )
+    if report.incomplete:
+        lines.append("Coverage (valid/planned):")
+        for arm in report.arms:
+            lines.append(f"  {arm.arm_id}: {arm.valid_trials}/{arm.planned_trials}")
+        lines.append("")
+
+    for arm in report.arms:
+        hosts_text = ", ".join(arm.egress_hosts) if arm.egress_hosts else "none"
+        lines.extend(
+            [
+                (
+                    f"Arm: {arm.arm_id} (model={arm.model},"
+                    f" harness={arm.harness} {arm.harness_version})"
+                ),
+                f"  fingerprint: {arm.fingerprint}",
+                f"  bundle_digest: {arm.bundle_digest or 'none'}",
+                (
+                    f"  credential: {arm.credential or 'none'}  egress_hosts: {hosts_text}"
+                    f"  egress_denied: {arm.egress_denied}"
+                ),
+            ]
+        )
+        if arm.declared_confound:
+            lines.append(f"  declared_confound: {arm.declared_confound}")
+        wilson_part = f"  wilson_95={_fmt_ci(arm.wilson_ci)}" if arm.wilson_ci is not None else ""
+        lines.append(
+            f"  pass@1: {_fmt_pct(arm.pass_at_1)}  bootstrap_95={_fmt_ci(arm.bootstrap_ci)}"
+            f"{wilson_part}  (n={arm.n_tasks}, k={arm.k_epochs})"
+        )
+        wall_str = f"{arm.mean_wall_seconds:.2f}s" if arm.mean_wall_seconds is not None else "NA"
+        lines.append(
+            f"  crash_adjusted: {_fmt_pct(arm.crash_adjusted_pass_at_1)}  "
+            f"excluded_rate: {arm.excluded_rate * 100:.1f}%  mean_wall: {wall_str}"
+        )
+        counts_str = ", ".join(f"{k}={v}" for k, v in sorted(arm.outcome_counts.items()))
+        lines.append(f"  outcomes: {counts_str}")
+        if arm.tiers:
+            tier_str = ", ".join(
+                f"{t.tier}={_fmt_pct(t.pass_at_1)} (n={t.n_tasks})" for t in arm.tiers
+            )
+            lines.append(f"  tiers: {tier_str}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_json(report: Report) -> str:
+    """Render the report as stable JSON carrying the exact same numbers as text."""
+    payload = {
+        "run_id": report.run_id,
+        "status": report.status,
+        "task_set_hash": report.task_set_hash,
+        "prompt_hash": report.prompt_hash,
+        "seed": report.seed,
+        "sandbox_backend": report.sandbox_backend,
+        "max_excluded_share": report.max_excluded_share,
+        "incomplete": report.incomplete,
+        "unreliable": report.unreliable,
+        "arms": [
+            {
+                "arm_id": a.arm_id,
+                "fingerprint": a.fingerprint,
+                "harness": a.harness,
+                "harness_version": a.harness_version,
+                "bundle_digest": a.bundle_digest,
+                "model": a.model,
+                "credential": a.credential,
+                "egress_hosts": list(a.egress_hosts),
+                "declared_confound": a.declared_confound,
+                "n_tasks": a.n_tasks,
+                "k_epochs": a.k_epochs,
+                "planned_trials": a.planned_trials,
+                "valid_trials": a.valid_trials,
+                "finished_trials": a.finished_trials,
+                "excluded_trials": a.excluded_trials,
+                "excluded_rate": a.excluded_rate,
+                "unreliable": a.unreliable,
+                "pass_at_1": a.pass_at_1,
+                "bootstrap_ci": list(a.bootstrap_ci) if a.bootstrap_ci is not None else None,
+                "wilson_ci": list(a.wilson_ci) if a.wilson_ci is not None else None,
+                "crash_adjusted_pass_at_1": a.crash_adjusted_pass_at_1,
+                "outcome_counts": dict(a.outcome_counts),
+                "mean_wall_seconds": a.mean_wall_seconds,
+                "egress_denied": a.egress_denied,
+                "dropped_tasks": list(a.dropped_tasks),
+                "tiers": [
+                    {"tier": t.tier, "n_tasks": t.n_tasks, "pass_at_1": t.pass_at_1}
+                    for t in a.tiers
+                ],
+            }
+            for a in report.arms
+        ],
+    }
+    return json.dumps(payload, indent=2)

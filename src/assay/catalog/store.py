@@ -187,6 +187,12 @@ class FileCatalog:
             raise
 
     @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Public write transaction hook for stores sharing the catalog database."""
+        with self._transaction() as conn:
+            yield conn
+
+    @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         """Run a write inside one ``BEGIN IMMEDIATE`` transaction, so writers take turns."""
         with self._translated():

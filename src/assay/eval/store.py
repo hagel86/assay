@@ -1,0 +1,523 @@
+"""SQLite persistence for eval runs, arms, trials, and artifacts over FileCatalog."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from assay.catalog.store import FileCatalog
+from assay.types import Outcome
+
+_RUN_STATUSES = frozenset({"running", "finished", "interrupted", "failed"})
+_ARTIFACT_KINDS = frozenset({"transcript", "agent_stdout", "agent_stderr"})
+_EXCLUDED_OUTCOMES = frozenset({Outcome.INFRA_ERROR, Outcome.GRADER_ERROR})
+_TRIAL_COLS = (
+    "trial_id, run_id, arm_id, task_id, epoch, status, outcome, score, error_code, "
+    "started_at, finished_at, agent_wall_seconds, agent_exit_code, "
+    "f2p_passed, f2p_total, p2p_passed, p2p_total, input_tokens, output_tokens, "
+    "egress_denied, patch_ref, agent_log_ref, grade_log_ref, flags_json"
+)
+
+
+class EvalStoreError(Exception):
+    """Raised on invalid eval-store state or arguments."""
+
+
+@dataclass(frozen=True)
+class EvalRun:
+    run_id: str
+    created_at: str
+    finished_at: str | None
+    status: str
+    config_hash: str
+    config_blob: str
+    task_set_hash: str
+    prompt_hash: str
+    seed: int
+    sandbox_backend: str
+    budget_json: str
+    assay_version: str
+
+
+@dataclass(frozen=True)
+class EvalArm:
+    run_id: str
+    arm_id: str
+    fingerprint: str
+    harness: str
+    harness_version: str
+    bundle_digest: str | None
+    credential: str | None
+    model: str
+    params_json: str
+
+
+@dataclass(frozen=True)
+class EvalTrial:
+    trial_id: str
+    run_id: str
+    arm_id: str
+    task_id: str
+    epoch: int
+    status: str
+    outcome: str | None = None
+    score: int | None = None
+    error_code: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    agent_wall_seconds: float | None = None
+    agent_exit_code: int | None = None
+    f2p_passed: int | None = None
+    f2p_total: int | None = None
+    p2p_passed: int | None = None
+    p2p_total: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    egress_denied: int = 0
+    patch_ref: str | None = None
+    agent_log_ref: str | None = None
+    grade_log_ref: str | None = None
+    flags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class EvalArtifact:
+    trial_id: str
+    kind: str
+    blob_ref: str
+    redacted: bool
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class RunStatus:
+    run: EvalRun
+    by_status: Mapping[str, int]
+    by_outcome: Mapping[str, int]
+    total_wall_seconds: float
+    total_input_tokens: int
+    total_output_tokens: int
+    total_egress_denied: int
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat()
+
+
+def _score_for(outcome: Outcome) -> int | None:
+    if outcome is Outcome.PASSED:
+        return 1
+    if outcome in _EXCLUDED_OUTCOMES:
+        return None
+    return 0
+
+
+def _parse_outcome(value: Outcome | str) -> Outcome:
+    if isinstance(value, Outcome):
+        return value
+    try:
+        return Outcome(value)
+    except ValueError as exc:
+        raise EvalStoreError(f"unknown outcome: {value!r}") from exc
+
+
+def _row_to_run(row: tuple[Any, ...]) -> EvalRun:
+    return EvalRun(*row)
+
+
+def _row_to_arm(row: tuple[Any, ...]) -> EvalArm:
+    return EvalArm(*row)
+
+
+def _row_to_trial(row: tuple[Any, ...]) -> EvalTrial:
+    flags = tuple(str(item) for item in json.loads(row[23]))
+    return EvalTrial(
+        trial_id=row[0],
+        run_id=row[1],
+        arm_id=row[2],
+        task_id=row[3],
+        epoch=row[4],
+        status=row[5],
+        outcome=row[6],
+        score=row[7],
+        error_code=row[8],
+        started_at=row[9],
+        finished_at=row[10],
+        agent_wall_seconds=row[11],
+        agent_exit_code=row[12],
+        f2p_passed=row[13],
+        f2p_total=row[14],
+        p2p_passed=row[15],
+        p2p_total=row[16],
+        input_tokens=row[17],
+        output_tokens=row[18],
+        egress_denied=row[19],
+        patch_ref=row[20],
+        agent_log_ref=row[21],
+        grade_log_ref=row[22],
+        flags=flags,
+    )
+
+
+class EvalStore:
+    """Stores eval runs, arms, trials, and artifact references in the catalog database."""
+
+    def __init__(self, catalog: FileCatalog) -> None:
+        self._catalog = catalog
+
+    def _now(self) -> str:
+        return _iso(self._catalog.clock())
+
+    def _require_run(self, conn: sqlite3.Connection, run_id: str) -> EvalRun:
+        row = conn.execute(
+            "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
+            "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version "
+            "FROM eval_runs WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            raise EvalStoreError(f"unknown eval run: {run_id!r}")
+        return _row_to_run(row)
+
+    def create_run(
+        self,
+        *,
+        run_id: str,
+        config_hash: str,
+        config_blob: str,
+        task_set_hash: str,
+        prompt_hash: str,
+        seed: int,
+        sandbox_backend: str,
+        budget_json: str,
+        assay_version: str,
+        status: str = "running",
+    ) -> EvalRun:
+        if status not in _RUN_STATUSES:
+            raise EvalStoreError(f"invalid run status: {status!r}")
+        created_at = self._now()
+        with self._catalog.transaction() as conn:
+            conn.execute(
+                "INSERT INTO eval_runs (run_id, created_at, finished_at, status, config_hash, "
+                "config_blob, task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, "
+                "assay_version) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    created_at,
+                    status,
+                    config_hash,
+                    config_blob,
+                    task_set_hash,
+                    prompt_hash,
+                    seed,
+                    sandbox_backend,
+                    budget_json,
+                    assay_version,
+                ),
+            )
+            return self._require_run(conn, run_id)
+
+    def get_run(self, run_id: str) -> EvalRun | None:
+        with self._catalog.transaction() as conn:
+            row = conn.execute(
+                "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
+                "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version "
+                "FROM eval_runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            return _row_to_run(row) if row is not None else None
+
+    def set_run_status(
+        self, run_id: str, status: str, *, finished_at: datetime | None = None
+    ) -> None:
+        if status not in _RUN_STATUSES:
+            raise EvalStoreError(f"invalid run status: {status!r}")
+        fin = (
+            _iso(finished_at)
+            if finished_at is not None
+            else (self._now() if status != "running" else None)
+        )
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            conn.execute(
+                "UPDATE eval_runs SET status = ?, finished_at = ? WHERE run_id = ?",
+                (status, fin, run_id),
+            )
+
+    def add_arm(self, arm: EvalArm) -> None:
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, arm.run_id)
+            conn.execute(
+                "INSERT OR IGNORE INTO eval_arms (run_id, arm_id, fingerprint, harness, "
+                "harness_version, bundle_digest, credential, model, params_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    arm.run_id,
+                    arm.arm_id,
+                    arm.fingerprint,
+                    arm.harness,
+                    arm.harness_version,
+                    arm.bundle_digest,
+                    arm.credential,
+                    arm.model,
+                    arm.params_json,
+                ),
+            )
+
+    def arms(self, run_id: str) -> tuple[EvalArm, ...]:
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            rows = conn.execute(
+                "SELECT run_id, arm_id, fingerprint, harness, harness_version, bundle_digest, "
+                "credential, model, params_json FROM eval_arms WHERE run_id = ? ORDER BY arm_id",
+                (run_id,),
+            ).fetchall()
+            return tuple(_row_to_arm(r) for r in rows)
+
+    def plan_trials(
+        self, run_id: str, items: Sequence[tuple[str, str, int]]
+    ) -> tuple[EvalTrial, ...]:
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            known_arms = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT arm_id FROM eval_arms WHERE run_id = ?", (run_id,)
+                ).fetchall()
+            }
+            for arm_id, _, epoch in items:
+                if arm_id not in known_arms:
+                    raise EvalStoreError(f"unknown arm {arm_id!r} for run {run_id!r}")
+                if epoch < 0:
+                    raise EvalStoreError(f"epoch must be >= 0, got {epoch}")
+            out: list[EvalTrial] = []
+            for arm_id, task_id, epoch in items:
+                conn.execute(
+                    "INSERT OR IGNORE INTO eval_trials "
+                    "(trial_id, run_id, arm_id, task_id, epoch, status) "
+                    "VALUES (?, ?, ?, ?, ?, 'pending')",
+                    (str(uuid.uuid4()), run_id, arm_id, task_id, epoch),
+                )
+                row = conn.execute(
+                    f"SELECT {_TRIAL_COLS} FROM eval_trials "
+                    "WHERE run_id = ? AND arm_id = ? AND task_id = ? AND epoch = ?",
+                    (run_id, arm_id, task_id, epoch),
+                ).fetchone()
+                out.append(_row_to_trial(row))
+            return tuple(out)
+
+    def claim_trial(self, run_id: str, *, trial_id: str | None = None) -> EvalTrial | None:
+        now = self._now()
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            if trial_id is not None:
+                row = conn.execute(
+                    f"SELECT {_TRIAL_COLS} FROM eval_trials "
+                    "WHERE run_id = ? AND trial_id = ? AND status = 'pending'",
+                    (run_id, trial_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    f"SELECT {_TRIAL_COLS} FROM eval_trials "
+                    "WHERE run_id = ? AND status = 'pending' ORDER BY rowid LIMIT 1",
+                    (run_id,),
+                ).fetchone()
+            if row is None:
+                return None
+            claimed_id = row[0]
+            conn.execute(
+                "UPDATE eval_trials SET status = 'running', started_at = ? "
+                "WHERE trial_id = ? AND status = 'pending'",
+                (now, claimed_id),
+            )
+            updated = conn.execute(
+                f"SELECT {_TRIAL_COLS} FROM eval_trials WHERE trial_id = ?", (claimed_id,)
+            ).fetchone()
+            return _row_to_trial(updated)
+
+    def requeue_trial(self, trial_id: str) -> None:
+        with self._catalog.transaction() as conn:
+            row = conn.execute(
+                "SELECT status, outcome FROM eval_trials WHERE trial_id = ?", (trial_id,)
+            ).fetchone()
+            if row is None:
+                raise EvalStoreError(f"unknown trial: {trial_id!r}")
+            conn.execute(
+                "UPDATE eval_trials SET status = 'pending', outcome = NULL, score = NULL, "
+                "error_code = NULL, started_at = NULL, finished_at = NULL WHERE trial_id = ?",
+                (trial_id,),
+            )
+
+    def finish_trial(
+        self,
+        trial_id: str,
+        outcome: Outcome | str,
+        *,
+        error_code: str | None = None,
+        agent_wall_seconds: float | None = None,
+        agent_exit_code: int | None = None,
+        f2p_passed: int | None = None,
+        f2p_total: int | None = None,
+        p2p_passed: int | None = None,
+        p2p_total: int | None = None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        egress_denied: int = 0,
+        patch_ref: str | None = None,
+        agent_log_ref: str | None = None,
+        grade_log_ref: str | None = None,
+        flags: Sequence[str] = (),
+    ) -> EvalTrial:
+        parsed = _parse_outcome(outcome)
+        score = _score_for(parsed)
+        now = self._now()
+        with self._catalog.transaction() as conn:
+            row = conn.execute(
+                f"SELECT {_TRIAL_COLS} FROM eval_trials WHERE trial_id = ?", (trial_id,)
+            ).fetchone()
+            if row is None:
+                raise EvalStoreError(f"unknown trial: {trial_id!r}")
+            existing = _row_to_trial(row)
+            if existing.status == "done":
+                if existing.outcome != parsed.value:
+                    raise EvalStoreError(
+                        f"trial {trial_id!r} already finished as {existing.outcome!r}; "
+                        f"cannot change to {parsed.value!r}"
+                    )
+                return existing
+            conn.execute(
+                "UPDATE eval_trials SET status = 'done', outcome = ?, score = ?, error_code = ?, "
+                "finished_at = ?, agent_wall_seconds = ?, agent_exit_code = ?, "
+                "f2p_passed = ?, f2p_total = ?, p2p_passed = ?, p2p_total = ?, "
+                "input_tokens = ?, output_tokens = ?, egress_denied = ?, "
+                "patch_ref = ?, agent_log_ref = ?, grade_log_ref = ?, flags_json = ? "
+                "WHERE trial_id = ?",
+                (
+                    parsed.value,
+                    score,
+                    error_code,
+                    now,
+                    agent_wall_seconds,
+                    agent_exit_code,
+                    f2p_passed,
+                    f2p_total,
+                    p2p_passed,
+                    p2p_total,
+                    input_tokens,
+                    output_tokens,
+                    egress_denied,
+                    patch_ref,
+                    agent_log_ref,
+                    grade_log_ref,
+                    json.dumps(list(flags)),
+                    trial_id,
+                ),
+            )
+            updated = conn.execute(
+                f"SELECT {_TRIAL_COLS} FROM eval_trials WHERE trial_id = ?", (trial_id,)
+            ).fetchone()
+            return _row_to_trial(updated)
+
+    def trials(self, run_id: str, arm_id: str | None = None) -> tuple[EvalTrial, ...]:
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            if arm_id is None:
+                rows = conn.execute(
+                    f"SELECT {_TRIAL_COLS} FROM eval_trials WHERE run_id = ? ORDER BY rowid",
+                    (run_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"SELECT {_TRIAL_COLS} FROM eval_trials "
+                    "WHERE run_id = ? AND arm_id = ? ORDER BY rowid",
+                    (run_id, arm_id),
+                ).fetchall()
+            return tuple(_row_to_trial(r) for r in rows)
+
+    def run_status(self, run_id: str) -> RunStatus:
+        with self._catalog.transaction() as conn:
+            run = self._require_run(conn, run_id)
+            by_status: dict[str, int] = {}
+            by_outcome: dict[str, int] = {}
+            wall = 0.0
+            in_tok = 0
+            out_tok = 0
+            denied = 0
+            for status, outcome, w, it, ot, ed in conn.execute(
+                "SELECT status, outcome, agent_wall_seconds, input_tokens, output_tokens, "
+                "egress_denied FROM eval_trials WHERE run_id = ?",
+                (run_id,),
+            ).fetchall():
+                by_status[status] = by_status.get(status, 0) + 1
+                if outcome is not None:
+                    by_outcome[outcome] = by_outcome.get(outcome, 0) + 1
+                if w is not None:
+                    wall += float(w)
+                if it is not None:
+                    in_tok += int(it)
+                if ot is not None:
+                    out_tok += int(ot)
+                denied += int(ed)
+            return RunStatus(
+                run=run,
+                by_status=by_status,
+                by_outcome=by_outcome,
+                total_wall_seconds=wall,
+                total_input_tokens=in_tok,
+                total_output_tokens=out_tok,
+                total_egress_denied=denied,
+            )
+
+    def put_artifact(
+        self,
+        trial_id: str,
+        kind: str,
+        data: bytes,
+        *,
+        redacted: bool = True,
+        truncated: bool = False,
+    ) -> EvalArtifact:
+        if kind not in _ARTIFACT_KINDS:
+            raise EvalStoreError(f"invalid artifact kind: {kind!r}")
+        blob_ref = self._catalog.put_blob(data)
+        with self._catalog.transaction() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM eval_trials WHERE trial_id = ?", (trial_id,)
+            ).fetchone()
+            if exists is None:
+                raise EvalStoreError(f"unknown trial: {trial_id!r}")
+            conn.execute(
+                "INSERT OR REPLACE INTO eval_artifacts (trial_id, kind, blob_ref, redacted, "
+                "truncated) VALUES (?, ?, ?, ?, ?)",
+                (trial_id, kind, blob_ref, int(redacted), int(truncated)),
+            )
+        return EvalArtifact(
+            trial_id=trial_id,
+            kind=kind,
+            blob_ref=blob_ref,
+            redacted=redacted,
+            truncated=truncated,
+        )
+
+    def artifacts(self, trial_id: str) -> tuple[EvalArtifact, ...]:
+        with self._catalog.transaction() as conn:
+            rows = conn.execute(
+                "SELECT trial_id, kind, blob_ref, redacted, truncated "
+                "FROM eval_artifacts WHERE trial_id = ? ORDER BY kind",
+                (trial_id,),
+            ).fetchall()
+            return tuple(
+                EvalArtifact(
+                    trial_id=r[0],
+                    kind=r[1],
+                    blob_ref=r[2],
+                    redacted=bool(r[3]),
+                    truncated=bool(r[4]),
+                )
+                for r in rows
+            )

@@ -1,0 +1,301 @@
+"""Acceptance tests for EV6c: DockerBackend execution, timeout, cleanup, and streaming_runner."""
+
+from __future__ import annotations
+
+import os
+import signal
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from assay.docker import streaming_runner
+from assay.eval.sandbox.base import (
+    SandboxError,
+    SandboxLimits,
+    SandboxSpec,
+    check_backend_contract,
+)
+from assay.eval.sandbox.docker_backend import DockerBackend
+
+_DIGEST = "sha256:" + "a" * 64
+_LIMITS = SandboxLimits(cpus=1.0, memory_mb=512, pids=128, tmp_mb=64, max_tree_mb=50)
+
+
+def _spec(work: Path, name: str = "t1") -> SandboxSpec:
+    work.mkdir(parents=True, exist_ok=True)
+    return SandboxSpec(
+        name=name,
+        image=_DIGEST,
+        work_tree=work,
+        input_files={"prompt.txt": b"solve it"},
+        bundle=None,
+        env={},
+        limits=_LIMITS,
+    )
+
+
+def test_docker_backend_passes_contract_with_fake_streaming_runner(tmp_path: Path) -> None:
+    def fake_stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = env, timeout, stdin, max_output_bytes
+        # Locate /work mount and write a per-handle file to verify isolation.
+        for i, tok in enumerate(argv):
+            if tok == "-v" and argv[i + 1].endswith(":/work:rw"):
+                work = Path(argv[i + 1].split(":/work:rw", 1)[0])
+                (work / f"{work.name}.txt").write_text("ok", encoding="utf-8")
+        return (0, "out", "", False)
+
+    def fake_proc(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        _ = argv, env, timeout
+        return (0, "", "")
+
+    check_backend_contract(
+        lambda: DockerBackend(stream=fake_stream, process=fake_proc),
+        tmp_path / "contract",
+        active_count=lambda b: getattr(b, "active_handles", 0),
+    )
+
+
+def test_exec_passes_stdin_clock_wall_seconds_and_truncation(tmp_path: Path) -> None:
+    seen: list[tuple[str | None, int]] = []
+    ticks = iter([100.0, 103.25])
+
+    def fake_stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = argv, env, timeout
+        seen.append((stdin, max_output_bytes))
+        return (0, "hello", "warn", True)
+
+    backend = DockerBackend(
+        stream=fake_stream,
+        process=lambda a, e, t: (0, "", ""),
+        clock=lambda: next(ticks),
+    )
+    h = backend.create(_spec(tmp_path / "w"))
+    res = backend.exec(
+        h, ["/bin/agent"], stdin="prompt body", timeout=timedelta(seconds=30), max_output_bytes=2048
+    )
+    assert seen == [("prompt body", 2048)]
+    assert res.exit_code == 0
+    assert res.timed_out is False
+    assert res.stdout == "hello"
+    assert res.stderr == "warn"
+    assert res.truncated is True
+    assert res.wall_seconds == pytest.approx(3.25)
+    backend.destroy(h)
+
+
+def test_exec_forwards_stdin_with_docker_interactive_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_argv: list[list[str]] = []
+
+    def spy_stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        seen_argv.append(list(argv))
+        return streaming_runner(argv, env, timeout, stdin, max_output_bytes)
+
+    # Mimic real `docker run`: stdin only reaches the container process when -i/--interactive
+    # is passed before the image reference.
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_docker = fake_bin / "docker"
+    fake_docker.write_text(
+        f"#!{sys.executable}\n"
+        "import subprocess, sys\n"
+        "args = sys.argv[1:]\n"
+        "if not args or args[0] != 'run':\n"
+        "    raise SystemExit(0)\n"
+        f"idx = args.index({_DIGEST!r})\n"
+        "run_flags = args[1:idx]\n"
+        "cmd = args[idx + 1:]\n"
+        "interactive = '-i' in run_flags or '--interactive' in run_flags\n"
+        "proc = subprocess.run(cmd, stdin=None if interactive else subprocess.DEVNULL)\n"
+        "raise SystemExit(proc.returncode)\n",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    backend = DockerBackend(stream=spy_stream, process=lambda a, e, t: (0, "", ""))
+    h = backend.create(_spec(tmp_path / "w"))
+    try:
+        res = backend.exec(
+            h,
+            [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
+            stdin="prompt via stdin",
+            timeout=timedelta(seconds=10),
+            max_output_bytes=4096,
+        )
+    finally:
+        backend.destroy(h)
+
+    assert res.exit_code == 0
+    assert res.stdout == "prompt via stdin"
+    assert len(seen_argv) == 1
+    docker_flags = seen_argv[0][: seen_argv[0].index(_DIGEST)]
+    assert "-i" in docker_flags or "--interactive" in docker_flags
+
+
+def test_timeout_kills_and_rm_f_even_when_kill_fails_and_copy_out_works(tmp_path: Path) -> None:
+    work = tmp_path / "w"
+    work.mkdir()
+    proc_calls: list[tuple[list[str], float]] = []
+
+    def fake_stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = argv, env, timeout, stdin, max_output_bytes
+        (work / "partial.py").write_text("partial = 1\n", encoding="utf-8")
+        return (None, "partial out", "", False)
+
+    def fake_proc(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        _ = env
+        proc_calls.append((list(argv), timeout))
+        if argv[:2] == ["docker", "kill"]:
+            raise RuntimeError("kill failed")
+        return (0, "", "")
+
+    backend = DockerBackend(stream=fake_stream, process=fake_proc)
+    h = backend.create(_spec(work))
+    res = backend.exec(
+        h, ["/bin/sleep"], stdin=None, timeout=timedelta(seconds=1), max_output_bytes=1024
+    )
+    assert res.timed_out is True
+    assert res.exit_code is None
+
+    verbs = [(a[:2], t) for a, t in proc_calls]
+    assert (["docker", "kill"], 10.0) in verbs
+    assert (["docker", "rm"], 10.0) in verbs
+    assert any("-f" in a for a, _ in proc_calls if a[:2] == ["docker", "rm"])
+
+    out = tmp_path / "out"
+    backend.copy_out(h, out)
+    assert (out / "partial.py").read_text(encoding="utf-8") == "partial = 1\n"
+
+    backend.destroy(h)
+    backend.destroy(h)
+    with pytest.raises(SandboxError):
+        backend.copy_out(h, tmp_path / "out2")
+
+
+def test_failed_create_after_network_create_removes_network(tmp_path: Path) -> None:
+    proc_calls: list[list[str]] = []
+
+    def fake_proc(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        _ = env, timeout
+        proc_calls.append(list(argv))
+        return (0, "", "")
+
+    def alloc_then_fail(spec: SandboxSpec) -> str | None:
+        net = f"assay-eval-net-{spec.name}"
+        fake_proc(["docker", "network", "create", "--internal", net], {}, 10.0)
+        return net
+
+    # Trigger failure after network allocation via an invalid input filename ("../escape")
+    spec = SandboxSpec(
+        name="failnet",
+        image=_DIGEST,
+        work_tree=tmp_path / "w",
+        input_files={"../escape": b"bad"},
+        bundle=None,
+        env={},
+        limits=_LIMITS,
+    )
+    (tmp_path / "w").mkdir()
+    backend = DockerBackend(
+        stream=lambda a, e, t, s, m: (0, "", "", False),
+        process=fake_proc,
+        setup_network=alloc_then_fail,
+    )
+    with pytest.raises(SandboxError):
+        backend.create(spec)
+    assert ["docker", "network", "rm", "assay-eval-net-failnet"] in proc_calls
+    assert backend.active_handles == 0
+
+
+def test_streaming_runner_caps_output_echoes_stdin_and_kills_process_group(tmp_path: Path) -> None:
+    # 1. Echo stdin
+    code, out, err, trunc = streaming_runner(
+        [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
+        {"PATH": os.environ.get("PATH", "")},
+        5.0,
+        "hello-stdin-42",
+        4096,
+    )
+    assert code == 0
+    assert out == "hello-stdin-42"
+    assert err == ""
+    assert trunc is False
+
+    # 2. Cap 10 MB stdout
+    code, out, _, trunc = streaming_runner(
+        [sys.executable, "-c", "import sys; sys.stdout.write('A' * (10 * 1024 * 1024))"],
+        {"PATH": os.environ.get("PATH", "")},
+        15.0,
+        None,
+        65536,
+    )
+    assert code == 0
+    assert trunc is True
+    assert len(out.encode("utf-8")) <= 65536
+
+    # 3. Sleeping child + grandchild killed together at timeout
+    pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys, time; "
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid)); "
+        "time.sleep(30)"
+    )
+    code, _, _, _ = streaming_runner(
+        [sys.executable, "-c", script],
+        {"PATH": os.environ.get("PATH", "")},
+        0.5,
+        None,
+        4096,
+    )
+    assert code is None
+    if pid_file.exists():
+        gpid = int(pid_file.read_text(encoding="utf-8").strip())
+        deadline = time.monotonic() + 2.0
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(gpid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        if alive:
+            os.kill(gpid, signal.SIGKILL)
+        assert not alive, f"grandchild {gpid} survived timeout kill"

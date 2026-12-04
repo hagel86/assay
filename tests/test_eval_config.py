@@ -1,0 +1,246 @@
+"""Acceptance tests for EV1: eval types and assay-eval.yaml config loader."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from assay.config.errors import ConfigError
+from assay.eval.config import eval_config_hash, load_eval_config, parse_eval_config
+from assay.eval.types import Fingerprint, arm_fingerprint
+
+
+def _minimal_doc(**overrides: Any) -> dict[str, Any]:
+    doc: dict[str, Any] = {
+        "schema_version": 1,
+        "catalog": "file:///srv/assay/catalog",
+        "workdir": "/srv/assay/eval-work",
+        "budget": {"max_trials": 50, "max_wall_hours": 12},
+        "harnesses": {
+            "fake_cli": {
+                "adapter": "cli",
+                "command": ["/opt/harness/bin/agent", "--model", "{model}", "{prompt_file}"],
+                "stdin": "prompt",
+                "env": {"MODE": "eval", "TOKEN": "{credential}", "API": "{base_url}"},
+                "usage": "none",
+            }
+        },
+        "arms": [{"id": "arm-a", "harness": "fake_cli", "model": "model-1"}],
+    }
+    doc.update(overrides)
+    return doc
+
+
+def _write_yaml(tmp_path: Path, name: str, data: dict[str, Any]) -> Path:
+    path = tmp_path / name
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def test_valid_config_loads_and_preserves_model(tmp_path: Path) -> None:
+    doc = _minimal_doc(
+        sandbox={"backend": "docker", "default_timeout": "30m", "memory": "4g"},
+        grading={"runs": 2, "timeout": "15m"},
+        arms=[
+            {
+                "id": "cc-sonnet",
+                "harness": "fake_cli",
+                "model": "claude-sonnet-4-5",
+                "timeout": "20m",
+            }
+        ],
+    )
+    cfg = load_eval_config(_write_yaml(tmp_path, "eval.yaml", doc))
+    assert cfg.arms[0].model == "claude-sonnet-4-5"
+    assert cfg.arms[0].allowed_models == ("claude-sonnet-4-5",)
+    assert cfg.arms[0].timeout == timedelta(minutes=20)
+    assert cfg.sandbox.default_timeout == timedelta(minutes=30)
+    assert cfg.sandbox.memory_mb == 4096
+    assert cfg.grading.timeout == timedelta(minutes=15)
+    assert cfg.trees.history == "none"
+    assert cfg.trees.cache == "/srv/assay/eval-work/trees"
+
+
+def test_reports_multiple_errors_with_dotted_paths() -> None:
+    doc = _minimal_doc(
+        mystery_key=True,
+        arms=[{"id": "arm-a", "harness": "missing_harness", "model": "m1"}],
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(doc)
+    problems = exc_info.value.problems
+    assert len(problems) >= 2
+    assert any("mystery_key" in p for p in problems)
+    assert any("arms[0].harness" in p for p in problems)
+
+
+def test_rejects_credential_looking_literals_and_bad_reference_names() -> None:
+    secret = "sk-ant-api03-AbCdEf1234567890SecretVal"
+    doc = _minimal_doc(
+        harnesses={
+            "fake_cli": {
+                "adapter": "cli",
+                "command": ["/bin/agent", "{model}"],
+                "env": {"API_KEY": secret},
+            }
+        },
+        credentials={
+            "c1": {
+                "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                "hosts": ["api.anthropic.com"],
+                "source_env": secret,
+                "openshell_provider": secret,
+            }
+        },
+        arms=[{"id": "a1", "harness": "fake_cli", "model": "m", "params": {"tok": secret}}],
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(doc)
+    joined = "\n".join(exc_info.value.problems)
+    assert "harnesses.fake_cli.env.API_KEY" in joined
+    assert "arms[0].params.tok" in joined
+    assert "credentials.c1.source_env" in joined
+    assert "credentials.c1.openshell_provider" in joined
+    assert secret not in joined
+
+
+def test_rejects_unknown_placeholder_in_command() -> None:
+    doc = _minimal_doc(
+        harnesses={
+            "fake_cli": {
+                "adapter": "cli",
+                "command": ["/bin/agent", "{model}", "{unknown_var}"],
+            }
+        }
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(doc)
+    assert any("harnesses.fake_cli.command" in p for p in exc_info.value.problems)
+
+
+def test_fingerprints_differ_by_model_and_ignore_key_order(tmp_path: Path) -> None:
+    doc1 = _minimal_doc(
+        arms=[
+            {"id": "a1", "harness": "fake_cli", "model": "model-1", "params": {"b": "2", "a": "1"}},
+            {"id": "a2", "harness": "fake_cli", "model": "model-2", "params": {"b": "2", "a": "1"}},
+        ]
+    )
+    doc2 = {
+        "arms": [
+            {"params": {"a": "1", "b": "2"}, "model": "model-1", "harness": "fake_cli", "id": "a1"},
+            {"params": {"a": "1", "b": "2"}, "model": "model-2", "harness": "fake_cli", "id": "a2"},
+        ],
+        "harnesses": doc1["harnesses"],
+        "budget": {"max_wall_hours": 12, "max_trials": 50},
+        "workdir": "/srv/assay/eval-work",
+        "catalog": "file:///srv/assay/catalog",
+        "schema_version": 1,
+    }
+    c1 = load_eval_config(_write_yaml(tmp_path, "c1.yaml", doc1))
+    c2 = load_eval_config(_write_yaml(tmp_path, "c2.yaml", doc2))
+    assert arm_fingerprint(c1, c1.arms[0]) != arm_fingerprint(c1, c1.arms[1])
+    assert Fingerprint.for_arm(c1, c1.arms[0]) == Fingerprint.for_arm(c2, c2.arms[0])
+    assert eval_config_hash(c1) == eval_config_hash(c2)
+
+
+@pytest.mark.parametrize(
+    ("mutator", "expected_path"),
+    [
+        (lambda d: d.update(epochs=0), "epochs"),
+        (lambda d: d.update(max_parallel=0), "max_parallel"),
+        (lambda d: d.update(grading={"runs": 0}), "grading.runs"),
+        (lambda d: d["budget"].pop("max_trials"), "budget.max_trials"),
+        (lambda d: d["budget"].pop("max_wall_hours"), "budget.max_wall_hours"),
+        (lambda d: d.update(sandbox={"backend": "podman"}), "sandbox.backend"),
+        (lambda d: d.update(trees={"history": "full"}), "trees.history"),
+        (
+            lambda d: d.update(sandbox={"openshell": {"max_parallel": 0}}),
+            "sandbox.openshell.max_parallel",
+        ),
+        (lambda d: d.update(cost={"per_token": 1}), "cost"),
+        (lambda d: d.update(pricing={"m": 1}), "pricing"),
+        (lambda d: d["budget"].update(max_cost=10), "budget.max_cost"),
+        (lambda d: d["arms"][0].update(credential="no_such_cred"), "arms[0].credential"),
+    ],
+)
+def test_validation_rules(mutator: Any, expected_path: str) -> None:
+    doc = _minimal_doc()
+    mutator(doc)
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(doc)
+    assert any(expected_path in p for p in exc_info.value.problems), exc_info.value.problems
+
+
+def test_gateway_backed_arm_requires_token_caps_and_nonempty_hosts() -> None:
+    doc = _minimal_doc(
+        credentials={
+            "sub": {
+                "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                "hosts": [],
+                "source_env": "ASSAY_CLAUDE_TOKEN",
+            }
+        },
+        arms=[{"id": "a1", "harness": "fake_cli", "model": "m1", "credential": "sub"}],
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(doc)
+    joined = "\n".join(exc_info.value.problems)
+    assert "credentials.sub.hosts" in joined
+    assert "budget.max_tokens" in joined
+    assert "budget.max_tokens_per_trial" in joined
+
+
+def test_openshell_backend_requires_openshell_provider_on_credential() -> None:
+    doc = _minimal_doc(
+        sandbox={"backend": "openshell"},
+        credentials={
+            "sub": {
+                "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                "hosts": ["api.anthropic.com"],
+                "source_env": "ASSAY_CLAUDE_TOKEN",
+            }
+        },
+        arms=[{"id": "a1", "harness": "fake_cli", "model": "m1", "credential": "sub"}],
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(doc)
+    assert any("credentials.sub.openshell_provider" in p for p in exc_info.value.problems)
+
+
+def test_valid_gateway_and_openshell_configs_load() -> None:
+    cred = {
+        "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+        "hosts": ["api.anthropic.com"],
+        "source_env": "ASSAY_CLAUDE_TOKEN",
+        "openshell_provider": "claude-subscription",
+        "shape": "anthropic",
+    }
+    doc = _minimal_doc(
+        budget={
+            "max_trials": 100,
+            "max_wall_hours": 10,
+            "max_tokens": 5_000_000,
+            "max_tokens_per_trial": 500_000,
+        },
+        credentials={"claude-sub": cred},
+        gateway={
+            "upstreams": [
+                {
+                    "credential": "claude-sub",
+                    "base_url": "https://api.anthropic.com",
+                    "paths": ["/v1/messages"],
+                }
+            ]
+        },
+        arms=[
+            {"id": "cc-1", "harness": "fake_cli", "model": "sonnet-4", "credential": "claude-sub"}
+        ],
+    )
+    cfg = parse_eval_config(doc)
+    assert cfg.credentials[0].hosts == ("api.anthropic.com",)
+    assert cfg.budget.max_tokens == 5_000_000
+    assert cfg.gateway.upstreams[0].credential == "claude-sub"

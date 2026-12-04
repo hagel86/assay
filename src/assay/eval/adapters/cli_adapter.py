@@ -1,0 +1,106 @@
+"""Generic CLI harness adapter driven by HarnessSpec templates (EV5)."""
+
+from __future__ import annotations
+
+import json
+import string
+from typing import Any, ClassVar
+
+from assay.config.errors import ConfigError
+from assay.eval.adapters.base import (
+    AgentProcessResult,
+    AgentReport,
+    HarnessAdapter,
+    Invocation,
+    TrialContext,
+    Usage,
+)
+
+
+def _render_template(text: str, values: dict[str, str], params: dict[str, str]) -> str:
+    parts: list[str] = []
+    for literal, field_name, _, _ in string.Formatter().parse(text):
+        parts.append(literal)
+        if field_name is None:
+            continue
+        if field_name.startswith("param."):
+            pname = field_name[len("param.") :]
+            if pname not in params:
+                raise ConfigError([f"params.{pname}: missing parameter referenced by template"])
+            parts.append(params[pname])
+        elif field_name in values:
+            parts.append(values[field_name])
+        else:
+            raise ConfigError([f"template: unknown placeholder {{{field_name}}}"])
+    return "".join(parts)
+
+
+def _extract_usage(stdout: str, mode: str) -> tuple[Usage | None, bool]:
+    """Return ``(usage, parse_ok)`` without raising on malformed output."""
+    if mode == "none":
+        return None, True
+    if not stdout.strip():
+        return None, False
+    try:
+        data: Any = json.loads(stdout)
+    except ValueError:
+        return None, False
+    if not isinstance(data, dict):
+        return None, False
+    usage_obj = data.get("usage", data)
+    if not isinstance(usage_obj, dict):
+        return None, False
+    if mode == "anthropic_json":
+        inp, out = usage_obj.get("input_tokens"), usage_obj.get("output_tokens")
+    elif mode == "openai_json":
+        inp = usage_obj.get("prompt_tokens", usage_obj.get("input_tokens"))
+        out = usage_obj.get("completion_tokens", usage_obj.get("output_tokens"))
+    else:
+        return None, False
+    if (
+        isinstance(inp, bool)
+        or isinstance(out, bool)
+        or not isinstance(inp, int)
+        or not isinstance(out, int)
+    ):
+        return None, False
+    if inp < 0 or out < 0:
+        return None, False
+    return Usage(input_tokens=inp, output_tokens=out), True
+
+
+class CliAdapter(HarnessAdapter):
+    """Generic command-line harness adapter configured by HarnessSpec."""
+
+    kind: ClassVar[str] = "cli"
+
+    def invocation(self, ctx: TrialContext) -> Invocation:
+        prompt_file = f"{ctx.input_dir.rstrip('/')}/prompt.txt"
+        values = {
+            "prompt": ctx.prompt,
+            "prompt_file": prompt_file,
+            "model": ctx.model,
+            "workdir": ctx.workdir,
+            "base_url": ctx.vars.get("base_url", ""),
+            "credential": ctx.vars.get("credential", ""),
+            "bundle_dir": ctx.vars.get("bundle_dir", "/opt/harness"),
+        }
+        params = dict(ctx.params)
+        argv = tuple(_render_template(arg, values, params) for arg in self.spec.command)
+        env = {k: _render_template(v, values, params) for k, v in self.spec.env}
+        stdin = ctx.prompt if self.spec.stdin == "prompt" else None
+        return Invocation(
+            argv=argv,
+            env=env,
+            stdin=stdin,
+            files={"prompt.txt": ctx.prompt.encode("utf-8")},
+        )
+
+    def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
+        _ = ctx
+        usage, ok = _extract_usage(result.stdout, self.spec.usage)
+        failed_exit = (
+            result.exit_code is not None and result.exit_code != 0 and not result.timed_out
+        )
+        crashed = failed_exit or (self.spec.usage != "none" and not ok)
+        return AgentReport(usage=usage, events=(), crashed=crashed)

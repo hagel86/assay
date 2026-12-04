@@ -63,20 +63,27 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import ClassVar, Protocol
+from typing import IO, ClassVar, Protocol
 
 from assay.collect.validation import RunnerInstallError, RunnerTimeout
 from assay.config.redact import scrub
 
 __all__ = [
+    "DockerLimits",
     "DockerTestRunner",
     "ProcessRunner",
+    "StreamingRunner",
     "build_image",
+    "docker_child_env",
+    "pinned_ref",
     "resolve_image_digest",
+    "streaming_runner",
     "subprocess_runner",
 ]
 
@@ -91,11 +98,14 @@ _LOG_TAIL_LINES = 40  # how much of a failed build's log the error carries
 _LOG_TAIL_CHARACTERS = 4096
 
 
-def _child_env() -> dict[str, str]:
+def docker_child_env() -> dict[str, str]:
     """The environment for a docker CLI call: ``PATH``, ``HOME``, ``DOCKER_HOST`` and
     ``DOCKER_CONFIG`` of the caller's environment, when set, and nothing else — no
     ``ASSAY_*`` variable, no token, no secret reaches the docker CLI."""
     return {name: value for name in _CHILD_ENV_KEYS if (value := os.environ.get(name)) is not None}
+
+
+_child_env = docker_child_env
 
 
 def subprocess_runner(
@@ -140,7 +150,110 @@ class ProcessRunner(Protocol):
     ) -> tuple[int, str, str]: ...
 
 
-def _pinned(image: str) -> tuple[str, str]:
+class StreamingRunner(Protocol):
+    """Streamed subprocess call for agent execution (EV6c)."""
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]: ...
+
+
+def streaming_runner(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    timeout: float,
+    stdin: str | None,
+    max_output_bytes: int,
+) -> tuple[int | None, str, str, bool]:
+    """Run ``argv`` with optional stdin, bounded stdout/stderr capture, and process-group kill."""
+    cap = max(0, max_output_bytes)
+    lock = threading.Lock()
+    remaining = [cap]
+    truncated = [False]
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+
+    def _drain(stream: IO[bytes] | None, target: list[bytes]) -> None:
+        if stream is None:
+            return
+        while True:
+            chunk = stream.read(8192)
+            if not chunk:
+                break
+            with lock:
+                avail = remaining[0]
+                if avail > 0:
+                    take = chunk[:avail]
+                    target.append(take)
+                    remaining[0] -= len(take)
+                    if len(take) < len(chunk):
+                        truncated[0] = True
+                else:
+                    truncated[0] = True
+
+    def _feed(pipe: IO[bytes] | None, payload: bytes) -> None:
+        if pipe is None:
+            return
+        try:
+            pipe.write(payload)
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                pipe.close()
+
+    with subprocess.Popen(
+        list(argv),
+        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=dict(env),
+        start_new_session=True,
+    ) as proc:
+        t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+        t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+        t_out.start()
+        t_err.start()
+        t_in: threading.Thread | None = None
+        if stdin is not None and proc.stdin is not None:
+            t_in = threading.Thread(
+                target=_feed, args=(proc.stdin, stdin.encode("utf-8")), daemon=True
+            )
+            t_in.start()
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_KILL_WAIT_SECONDS)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_KILL_WAIT_SECONDS)
+            raise
+        t_out.join(timeout=_KILL_WAIT_SECONDS)
+        t_err.join(timeout=_KILL_WAIT_SECONDS)
+        if t_in is not None:
+            t_in.join(timeout=1.0)
+        code: int | None = None if timed_out else proc.returncode
+    return (
+        code,
+        b"".join(out_chunks).decode("utf-8", "replace"),
+        b"".join(err_chunks).decode("utf-8", "replace"),
+        truncated[0],
+    )
+
+
+def pinned_ref(image: str) -> tuple[str, str]:
     """The digest-pinned reference ``image`` and its ``sha256:`` digest.
 
     ``name@sha256:<64 hex digits>`` and the bare ``sha256:<64 hex digits>`` are pinned;
@@ -157,6 +270,18 @@ def _pinned(image: str) -> tuple[str, str]:
             f" 'sha256:<64 hex digits>' — got {image!r}"
         )
     return image, match.group(1)
+
+
+_pinned = pinned_ref
+
+
+@dataclass(frozen=True)
+class DockerLimits:
+    """Optional container resource limits for DockerTestRunner (EV6b)."""
+
+    cpus: float | None = None
+    memory_mb: int | None = None
+    pids: int | None = None
 
 
 def _report_lines(log: str) -> str:
@@ -204,8 +329,18 @@ class DockerTestRunner:
 
     __test__: ClassVar[bool] = False  # the protocol's marker: never a pytest collection target
 
-    def __init__(self, *, process: ProcessRunner = subprocess_runner) -> None:
+    def __init__(
+        self,
+        *,
+        process: ProcessRunner = subprocess_runner,
+        harden: bool = False,
+        limits: DockerLimits | None = None,
+        user: str = "host",
+    ) -> None:
         self._process = process
+        self._harden = harden
+        self._limits = limits
+        self._user = user
 
     def run(
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
@@ -223,13 +358,32 @@ class DockerTestRunner:
             "none",
             "--name",
             name,
-            "-v",
-            f"{tree}:/work",
-            "-w",
-            "/work",
-            ref,
-            *test_cmd,
         ]
+        if self._harden:
+            user_flag = f"{os.getuid()}:{os.getgid()}" if self._user == "host" else self._user
+            pids = self._limits.pids if (self._limits and self._limits.pids) else 512
+            argv.extend(
+                [
+                    "--user",
+                    user_flag,
+                    "--cap-drop",
+                    "ALL",
+                    "--security-opt",
+                    "no-new-privileges",
+                    "--pids-limit",
+                    str(pids),
+                    "--init",
+                ]
+            )
+        if self._limits is not None:
+            if self._limits.cpus is not None:
+                argv.extend(["--cpus", str(self._limits.cpus)])
+            if self._limits.memory_mb is not None:
+                mem = f"{self._limits.memory_mb}m"
+                argv.extend(["--memory", mem, "--memory-swap", mem])
+            if self._limits.pids is not None and not self._harden:
+                argv.extend(["--pids-limit", str(self._limits.pids)])
+        argv.extend(["-v", f"{tree}:/work", "-w", "/work", ref, *test_cmd])
         env = _child_env()
         try:
             code, stdout, stderr = self._process(argv, env, timeout.total_seconds())
