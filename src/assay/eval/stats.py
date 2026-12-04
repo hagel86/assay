@@ -61,6 +61,15 @@ def dropped_tasks(trials: Sequence[TrialLike]) -> tuple[str, ...]:
     return dropped
 
 
+def valid_trial_count(trials: Sequence[TrialLike]) -> int:
+    """Trials that are finished and count toward a score (6.3): done, and not excluded."""
+    return sum(
+        1
+        for t in trials
+        if t.status == "done" and t.outcome is not None and t.outcome not in _EXCLUDED_OUTCOMES
+    )
+
+
 def _ordered_values(scores: Mapping[str, float] | Sequence[float]) -> list[float]:
     if isinstance(scores, Mapping):
         vals = [float(scores[k]) for k in sorted(scores)]

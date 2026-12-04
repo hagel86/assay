@@ -235,9 +235,11 @@ def test_a_gap_that_is_not_significant_is_a_tie(tmp_path: Path) -> None:
 
 
 def test_a_tie_the_run_could_not_have_detected_has_an_mde_above_the_gap(tmp_path: Path) -> None:
+    # two against six: a 6.7-point gap, significant in no test, under a 13.1-point MDE.
     cat_dir = _seed(tmp_path, {"run-1": _SIXTY})
-    (cmp,) = _compare(cat_dir, "run-1:zero", "run-1:six")
+    (cmp,) = _compare(cat_dir, "run-1:two", "run-1:six")
     assert cmp.discordance == pytest.approx(8 / 60)
+    assert cmp.delta == pytest.approx(4 / 60)
     assert cmp.delta is not None and cmp.mde is not None
     assert cmp.mde == pytest.approx(0.131, abs=0.001)
     assert cmp.mde > abs(cmp.delta)
