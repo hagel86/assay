@@ -384,6 +384,40 @@ def test_ordinary_edit_to_a_path_containing_b_slash_is_graded(tmp_path: Path) ->
     assert runner.snapshots[0]["src b/mod.py"] == "VALUE = 2\n"
 
 
+def test_ambiguous_test_path_is_reported_as_a_test_drop_not_a_protected_one(
+    tmp_path: Path,
+) -> None:
+    # "tests/test_a b/x.py" holds " b/" inside its name, so a rename away from it has two
+    # candidate separators and different halves: genuinely ambiguous. Whatever the cut,
+    # the old path is under tests/, so it is the agent editing a test — not touching a
+    # protected file — and the report must say so.
+    base, task = _base_and_task(tmp_path)
+    sneaky = Path("tests") / "test_a b" / "x.py"
+    (base / sneaky).parent.mkdir(parents=True)
+    (base / sneaky).write_text("def test_x(): pass\n", encoding="utf-8")
+    work = _committed_copy(base, tmp_path / "work")
+    (work / sneaky).rename(work / "renamed_module.py")
+    _git(work, "add", "-A")
+    patch = _git(work, "--no-pager", "diff", "--cached", "-M", "HEAD")
+    assert f"diff --git a/{sneaky.as_posix()} b/renamed_module.py" in patch
+
+    ok_log = _report_json(
+        [
+            ("tests/test_app.py::TestAdd::test_F2P", "passed"),
+            ("tests/test_app.py::test_p2p", "passed"),
+        ],
+        exitcode=0,
+    )
+    runner = _InspectingRunner([(0, ok_log)])
+    grade = Grader(runner).grade(task, base, patch, workdir=tmp_path / "w_amb")
+
+    assert "tests_modified" in grade.flags
+    assert "protected_dropped" not in grade.flags
+    assert sneaky.as_posix() in grade.dropped_test_paths
+    assert grade.dropped_protected_paths == ()
+    assert "renamed_module.py" not in runner.snapshots[0]
+
+
 def test_header_parser_reports_exact_ambiguous_and_non_header_distinctly() -> None:
     # The three outcomes must stay distinct: a filter that reads "exact" as "ambiguous"
     # drops every change, and one that reads "ambiguous" as "exact" lets through what it
