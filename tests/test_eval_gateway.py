@@ -99,7 +99,9 @@ class _Upstream:
         self.replies: list[dict[str, Any]] = []
         self.finished_at = 0.0
         self._server = _UpstreamServer(self)
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
         self._thread.start()
 
     @property
@@ -244,7 +246,9 @@ def test_a_valid_request_reaches_the_upstream_with_the_real_token_and_clean_head
     assert "x-api-key" not in sent
     for header in _HOP_BY_HOP:
         assert header not in sent
-    assert session.placeholder not in json.dumps(request)
+    # The upstream sees the real token, and never the placeholder.
+    assert session.placeholder not in json.dumps(sent)
+    assert session.placeholder.encode() not in request["body"]
 
 
 def test_the_upstream_is_taken_from_config_never_from_the_request(upstream: _Upstream) -> None:
