@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import sys
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from assay.docker import streaming_runner
+from assay.docker import ProcessRunner, streaming_runner
 from assay.eval.sandbox.base import (
     SandboxError,
     SandboxLimits,
@@ -99,6 +100,118 @@ def test_exec_passes_stdin_clock_wall_seconds_and_truncation(tmp_path: Path) -> 
     assert res.truncated is True
     assert res.wall_seconds == pytest.approx(3.25)
     backend.destroy(h)
+
+
+_BAKED_IN_SECRET = "sk-ant-api03-BakedIntoTheImage987654321"
+
+
+def _inspecting_process(
+    image_env: list[str] | Exception,
+    seen: list[list[str]] | None = None,
+) -> ProcessRunner:
+    """A docker CLI whose `image inspect` reports the given Config.Env, as json does."""
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        _ = env, timeout
+        if seen is not None:
+            seen.append(list(argv))
+        if argv[:3] == ["docker", "image", "inspect"]:
+            if isinstance(image_env, Exception):
+                raise image_env
+            return (0, json.dumps(image_env), "")
+        return (0, "", "")
+
+    return process
+
+
+def _env_flags(argv: Sequence[str]) -> dict[str, str]:
+    return {
+        argv[i + 1].split("=", 1)[0]: argv[i + 1].split("=", 1)[1]
+        for i in range(len(argv) - 1)
+        if argv[i] == "-e"
+    }
+
+
+def test_exec_scrubs_a_credential_baked_into_the_image_environment(tmp_path: Path) -> None:
+    # A credential an image bakes in with ENV reaches the container through the image,
+    # never through SandboxSpec, so the spec's own check cannot see it. The scrub for it
+    # existed in agent_argv but nothing ever passed it the image's environment. It must
+    # run on the real path: create inspects the image, exec scrubs what it found.
+    seen: list[list[str]] = []
+    stream_argv: list[list[str]] = []
+
+    def stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = env, timeout, stdin, max_output_bytes
+        stream_argv.append(list(argv))
+        return (0, "", "", False)
+
+    backend = DockerBackend(
+        stream=stream,
+        process=_inspecting_process(
+            [
+                f"ANTHROPIC_API_KEY={_BAKED_IN_SECRET}",
+                "PATH=/usr/bin",
+                "SAFE_SETTING=1",
+                "OWNED_VAR=anything",
+            ],
+            seen,
+        ),
+    )
+    handle = backend.create(_spec(tmp_path / "w"))
+    try:
+        backend.exec(
+            handle,
+            ["/bin/agent"],
+            stdin=None,
+            timeout=timedelta(seconds=5),
+            max_output_bytes=1024,
+        )
+    finally:
+        backend.destroy(handle)
+
+    assert any(a[:3] == ["docker", "image", "inspect"] for a in seen)
+    flags = _env_flags(stream_argv[0])
+    # The credential-shaped value is emptied, not passed and not dropped: the variable
+    # still exists, so the agent sees it set and empty rather than unset.
+    assert flags["ANTHROPIC_API_KEY"] == ""
+    assert _BAKED_IN_SECRET not in " ".join(stream_argv[0])
+    assert flags["SAFE_SETTING"] == "1"
+    # An ordinary image variable is carried through, and cannot shadow the allowlist.
+    assert flags["PATH"] != "/usr/bin"
+
+
+def test_exec_fails_closed_when_the_image_environment_cannot_be_read(tmp_path: Path) -> None:
+    # If the image's environment cannot be read, whether it holds a credential is unknown.
+    # Running anyway would be running unscrubbed, so the sandbox refuses instead.
+    ran: list[list[str]] = []
+
+    def stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = env, timeout, stdin, max_output_bytes
+        ran.append(list(argv))
+        return (0, "", "", False)
+
+    backend = DockerBackend(
+        stream=stream,
+        process=_inspecting_process(SandboxError("docker: image not found")),
+    )
+    with pytest.raises(SandboxError):
+        backend.create(_spec(tmp_path / "w"))
+    assert ran == []
+    assert backend.active_handles == 0
 
 
 def test_exec_forwards_stdin_with_docker_interactive_flag(
