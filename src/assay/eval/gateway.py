@@ -39,7 +39,7 @@ _HOP_BY_HOP = frozenset(
 )
 # A client's own credentials are dropped: the gateway speaks for the trial, with its own.
 _CLIENT_CREDENTIALS = frozenset({"authorization", "x-api-key"})
-_PLACEHOLDER_BYTES = 24
+_PLACEHOLDER_BYTES = 32
 _DRAIN_LIMIT = 16 * 1024 * 1024
 _STREAM_CHUNK = 65536
 # How much of a client-supplied model name or path a log line will carry.
@@ -298,6 +298,15 @@ class _JsonUsage:
             return
         self._body.extend(chunk)
 
+    @property
+    def overflowed(self) -> bool:
+        return self._overflowed
+
+    @property
+    def body(self) -> bytes:
+        """What was collected: the whole reply, unless it overflowed."""
+        return bytes(self._body)
+
     def finish(self) -> TokenUsage | None:
         if self._overflowed:
             return None
@@ -526,6 +535,7 @@ class _Handler(BaseHTTPRequestHandler):
     _started = False
     _model: str | None = None
     _tokens = "-"
+    _settled = False
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -538,6 +548,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._started = False
         self._model = None
         self._tokens = "-"
+        self._settled = False
         try:
             self._proxy()
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -670,6 +681,25 @@ class _Handler(BaseHTTPRequestHandler):
             self._started = True
             self.close_connection = True
             try:
+                if isinstance(tap, _JsonUsage):
+                    # A JSON reply is of no use until it is whole, and a client with its
+                    # Content-Length is done the moment the last byte lands. So it is
+                    # read whole and accounted for before any of it is written.
+                    too_much = b""
+                    while not tap.overflowed:
+                        chunk = response.read1(_STREAM_CHUNK)
+                        if not chunk:
+                            break
+                        tap.feed(chunk)
+                        if tap.overflowed:
+                            # Too large to account for: the tap kept what came before
+                            # this chunk, so this one goes on with it and the rest streams.
+                            too_much = chunk
+                    self._settle(tap, session, spends)
+                    self.wfile.write(tap.body + too_much)
+                    self.wfile.flush()
+                # An event stream is written as it arrives. So is what is left of a JSON
+                # reply too large to account for.
                 while chunk := response.read1(_STREAM_CHUNK):
                     tap.feed(chunk)
                     self.wfile.write(chunk)
@@ -678,16 +708,22 @@ class _Handler(BaseHTTPRequestHandler):
                 # The reply is half sent: nothing more can be said on this connection.
                 self._log(f"stream {type(exc).__name__}")
         finally:
-            # Read before the connection closes: a reply cut short is one whose usage
-            # was not all seen.
-            usage = tap.finish() if spends else None
-            if spends:
-                if session is not None:
-                    session.usage.record(usage)
-                self._tokens = str(usage.total_tokens) if usage is not None else "unknown"
+            # For a stream, the end is told by the connection closing, so it can be
+            # accounted for first; cut short, it is one whose usage was not all seen.
+            if not self._settled:
+                self._settle(tap, session, spends)
             response.close()
             connection.close()
         self._log_request(response.status)
+
+    def _settle(self, tap: _Tap, session: GatewaySession | None, spends: bool) -> None:
+        """Account for one upstream response: its usage on the session, its count for the log."""
+        self._settled = True
+        usage = tap.finish() if spends else None
+        if spends:
+            if session is not None:
+                session.usage.record(usage)
+            self._tokens = str(usage.total_tokens) if usage is not None else "unknown"
 
     def _discard_rest(self, size: int) -> None:
         """Throw the rest of a chunked body away, from the chunk of ``size`` bytes on.

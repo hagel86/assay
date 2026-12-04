@@ -681,3 +681,22 @@ def test_the_placeholder_is_32_random_bytes_and_never_twice_the_same(
         finally:
             gateway.close()
     assert len(seen) == 2
+
+
+def test_a_json_reply_too_large_to_account_for_still_arrives_whole(
+    upstream: _Upstream,
+) -> None:
+    # Past the 4 MiB the gateway will hold to read usage from. The reply is marked
+    # unknown, not zero, and nothing of it is held back or lost.
+    padded = (
+        b'{"usage":{"input_tokens":25,"output_tokens":150},"pad":"'
+        + b"y" * (4 * 1024 * 1024 + 100_000)
+        + b'"}'
+    )
+    upstream.reply(status=200, headers=_JSON, body=padded)
+    with _running(upstream) as (gateway, session):
+        status, _, body = _call(gateway, placeholder=session.placeholder)
+        assert status == 200
+        assert body == padded
+        assert session.usage.unknown is True
+        assert session.usage.tokens == TokenUsage()
