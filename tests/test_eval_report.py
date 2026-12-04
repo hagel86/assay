@@ -469,3 +469,32 @@ def test_an_arm_the_run_recorded_no_metadata_for_is_described_by_the_config_at_h
         want_confound = "provider web search on" if "arms" in blob else None
         assert arm.egress_hosts == want_hosts
         assert arm.declared_confound == want_confound
+
+
+def test_the_report_describes_an_arm_by_the_config_it_was_run_with(tmp_path: Path) -> None:
+    # The run was planned with its credential reaching api.anthropic.com, under an arm
+    # declared to have provider web search on. The config at hand has since changed both:
+    # the credential reaches another host, and the confound is no longer declared. The
+    # report describes the arm as it was run.
+    cat_dir = tmp_path / "cat"
+    stored = _cfg(cat_dir)
+    at_hand = replace(
+        stored,
+        credentials=tuple(replace(c, hosts=("api.openai.com",)) for c in stored.credentials),
+        arms=tuple(replace(a, declared_confound=None) for a in stored.arms),
+    )
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_run(
+            store,
+            "run-arm",
+            cat.put_blob(canonical_json(stored).encode("utf-8")),
+            (Outcome.PASSED, Outcome.FAILED_TESTS),
+        )
+        rep = build_report(store, "run-arm", catalog=cat, config=at_hand)
+
+    arm = rep.arms[0]
+    assert arm.credential == "claude-sub"
+    assert arm.egress_hosts == ("api.anthropic.com",)
+    assert arm.declared_confound == "provider web search on"
+    assert "provider web search on" in render_text(rep)
