@@ -633,3 +633,26 @@ def test_a_run_is_unreliable_only_once_its_excluded_share_exceeds_the_threshold(
     assert ("BANNER: UNRELIABLE" in render_text(rep)) is unreliable
     # `assay eval report` exits 2 for an unreliable run and 0 otherwise.
     assert run_report(stored, "run-share") == (2 if unreliable else 0)
+
+
+def test_a_run_interrupted_with_every_trial_terminal_is_still_incomplete(tmp_path: Path) -> None:
+    # A run can be interrupted after its last trial finished and before the run itself was
+    # marked finished. Every trial is then terminal and none is owed, but the run did not
+    # run to its end, and the report says so. Counting trials alone would call it complete.
+    cat_dir = tmp_path / "cat"
+    stored = _cfg(cat_dir)
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_run(
+            store,
+            "run-cut",
+            cat.put_blob(canonical_json(stored).encode("utf-8")),
+            (Outcome.PASSED, Outcome.FAILED_TESTS, Outcome.PASSED),
+        )
+        store.set_run_status("run-cut", "interrupted")
+        rep = build_report(store, "run-cut", catalog=cat, config=stored)
+
+    assert rep.status == "interrupted"
+    assert all(a.finished_trials == a.planned_trials for a in rep.arms)
+    assert rep.incomplete is True
+    assert "BANNER: INCOMPLETE" in render_text(rep)
