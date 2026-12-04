@@ -90,6 +90,8 @@ class GatewaySession:
         self._token = token
         self._last_upstream_status: int | None = None
         self._credential_rejected = False
+        self.usage = UsageMeter()
+        self.budget_refusals = 0
 
     @property
     def token(self) -> str:
@@ -114,6 +116,55 @@ class GatewaySession:
         self._last_upstream_status = status
         if status in (401, 403):
             self._credential_rejected = True
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    """What a response, or a trial, spent, as the upstream counted it."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.cache_creation_tokens
+            + self.cache_read_tokens
+        )
+
+
+class UsageMeter:
+    """A session's token use: what was measured, and whether anything went unmeasured."""
+
+    def __init__(self) -> None:
+        self.tokens = TokenUsage()
+        self.unknown = False
+
+    def record(self, usage: TokenUsage | None) -> None:
+        """Count one upstream response: its usage, or that there was none to read."""
+        return
+
+
+def usage_in_json(shape: str, body: bytes) -> TokenUsage | None:
+    """The usage in a JSON response of the credential's ``shape``, or None."""
+    return None
+
+
+class SseUsageReader:
+    """Reads the usage out of an SSE stream as it passes through."""
+
+    def __init__(self, shape: str) -> None:
+        self._shape = shape
+
+    def feed(self, chunk: bytes) -> None:
+        return
+
+    def finish(self) -> TokenUsage | None:
+        return None
 
 
 class _Refused(Exception):

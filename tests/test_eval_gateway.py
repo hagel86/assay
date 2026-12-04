@@ -1,4 +1,4 @@
-"""Acceptance tests for EV14a: the credential gateway (proxy in 1 of 3, policy in 2 of 3)."""
+"""Acceptance tests for EV14a: the credential gateway (proxy, policy, usage: 1 to 3 of 3)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,13 @@ from typing import Any, cast
 
 import pytest
 
-from assay.eval.gateway import Gateway, GatewayConfig, GatewayError, GatewaySession
+from assay.eval.gateway import (
+    Gateway,
+    GatewayConfig,
+    GatewayError,
+    GatewaySession,
+    TokenUsage,
+)
 from assay.eval.types import CredentialSpec, UpstreamSpec
 
 _TOKEN = "sk-ant-REAL-TOKEN-0123456789abcdef"
@@ -138,11 +144,15 @@ def _config(**what: Any) -> GatewayConfig:
 
 
 @contextmanager
-def _running(fake: _Upstream, **what: Any) -> Iterator[tuple[Gateway, GatewaySession]]:
+def _running(
+    fake: _Upstream, *, budget: int | None = None, **what: Any
+) -> Iterator[tuple[Gateway, GatewaySession]]:
     """A gateway in front of ``fake``, one session open, the token in "the environment"."""
     gateway = Gateway(_config(**what), connection_factory=fake.connection)
     try:
-        session = gateway.open_session(allowed_models=("m1", "m2"), environ={_ENV: _TOKEN})
+        session = gateway.open_session(
+            allowed_models=("m1", "m2"), token_budget=budget, environ={_ENV: _TOKEN}
+        )
         yield gateway, session
     finally:
         gateway.close()
@@ -316,6 +326,12 @@ def test_the_gateway_binds_only_to_the_address_it_is_given(upstream: _Upstream) 
     plain = UpstreamSpec(credential="tok", base_url="http://api.example.com", paths=("/x",))
     with pytest.raises(GatewayError, match="https"):
         Gateway(_config(upstream=plain), connection_factory=upstream.connection)
+    # The token of one credential must never be sent to another credential's upstream.
+    other = UpstreamSpec(
+        credential="someone-else", base_url="https://api.example.com", paths=("/x",)
+    )
+    with pytest.raises(GatewayError, match="credential"):
+        Gateway(_config(upstream=other), connection_factory=upstream.connection)
 
     gateway = Gateway(_config(host="127.0.0.1"), connection_factory=upstream.connection)
     try:
@@ -483,12 +499,138 @@ def test_the_real_token_is_in_no_log_line_and_a_request_line_holds_only_its_numb
     assert _TOKEN not in caplog.text
     assert session.placeholder not in caplog.text
     # One line per request: the time, then the method, the path without its query, the
-    # status and the model, and nothing from any header or body.
+    # status, the model and the token count, and nothing from any header or body. The
+    # upstream's first reply carries no usage the gateway can read, and it drops the
+    # second request outright, so those counts are unknown and none.
     stamped = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z "
     (ok,) = [message for message in messages if "status=200" in message]
-    assert re.fullmatch(stamped + r"request method=POST path=/v1/messages status=200 model=m1", ok)
+    assert re.fullmatch(
+        stamped + r"request method=POST path=/v1/messages status=200 model=m1 tokens=unknown", ok
+    )
     (failed,) = [message for message in messages if "status=502" in message]
     assert re.fullmatch(
-        stamped + r"request method=POST path=/v1/messages status=502 model=m1", failed
+        stamped + r"request method=POST path=/v1/messages status=502 model=m1 tokens=-", failed
     )
     assert any(message.startswith("upstream ") for message in messages)
+
+
+_ANTHROPIC_JSON = (
+    b'{"id":"msg_1","usage":{"input_tokens":25,"output_tokens":150,'
+    b'"cache_creation_input_tokens":3,"cache_read_input_tokens":7}}'
+)
+# The start event carries the input side and an output_tokens of 1; the delta event
+# carries the output total. A stream is sent in pieces, cut anywhere, including inside
+# an event.
+_ANTHROPIC_SSE: Sequence[bytes] = (
+    b"event: message_start\n",
+    b'data: {"type":"message_start","message":{"usage":{"input_tokens":25,',
+    b'"output_tokens":1,"cache_creation_input_tokens":3,"cache_read_input_tokens":7}}}\n\n',
+    b"event: content_block_delta\n",
+    b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n',
+    b"event: message_delta\n",
+    b'data: {"type":"message_delta","usage":{"output_tokens":150}}\n\n',
+    b"event: message_stop\n",
+    b'data: {"type":"message_stop"}\n\n',
+)
+_OPENAI = CredentialSpec(
+    name="tok",
+    env_var="OPENAI_API_KEY",
+    hosts=("api.openai.com",),
+    source_env=_ENV,
+    shape="openai",
+)
+_OPENAI_JSON = (
+    b'{"id":"chatcmpl-1","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}'
+)
+_OPENAI_SSE: Sequence[bytes] = (
+    b'data: {"id":"chatcmpl-1","choices":[{"delta":{"content":"he"}}],"usage":null}\n\n',
+    b'data: {"id":"chatcmpl-1","choices":[{"delta":{"content":"llo"}}],"usage":null}\n\n',
+    b'data: {"id":"chatcmpl-1","choices":[],"usage":{"prompt_tokens":10,',
+    b'"completion_tokens":5,"total_tokens":15}}\n\n',
+    b"data: [DONE]\n\n",
+)
+_JSON = (("content-type", "application/json"),)
+
+
+def test_usage_from_a_json_response_is_attributed_to_the_session_exactly(
+    upstream: _Upstream,
+) -> None:
+    upstream.reply(status=200, headers=_JSON, body=_ANTHROPIC_JSON)
+    with _running(upstream) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.usage.tokens == TokenUsage(25, 150, 3, 7)
+        assert session.usage.tokens.total_tokens == 185
+        assert session.usage.unknown is False
+        upstream.reply(status=200, headers=_JSON, body=_ANTHROPIC_JSON)
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.usage.tokens == TokenUsage(50, 300, 6, 14)
+
+    upstream.reply(status=200, headers=_JSON, body=_OPENAI_JSON)
+    with _running(upstream, credential=_OPENAI) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.usage.tokens == TokenUsage(10, 5)
+        assert session.usage.unknown is False
+
+
+def test_usage_from_an_sse_stream_is_attributed_exactly(upstream: _Upstream) -> None:
+    upstream.reply(sse=_ANTHROPIC_SSE)
+    with _running(upstream) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.usage.tokens == TokenUsage(25, 150, 3, 7)
+        assert session.usage.unknown is False
+
+    upstream.reply(sse=_OPENAI_SSE)
+    with _running(upstream, credential=_OPENAI) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.usage.tokens == TokenUsage(10, 5)
+        assert session.usage.unknown is False
+
+
+def test_an_unrecognized_response_marks_usage_unknown_not_zero(upstream: _Upstream) -> None:
+    upstream.reply(status=200, headers=_JSON, body=_ANTHROPIC_JSON)
+    upstream.reply(status=200, headers=_JSON, body=b'{"ok":true}')
+    upstream.reply(status=200, headers=(("content-type", "text/html"),), body=b"<html></html>")
+    upstream.reply(
+        sse=[b'event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n']
+    )
+    with _running(upstream) as (gateway, session):
+        _call(gateway, placeholder=session.placeholder)
+        assert session.usage.unknown is False
+        for _ in range(3):
+            _call(gateway, placeholder=session.placeholder)
+            assert session.usage.unknown is True
+        # What was known still counts; the rest is unknown, which is not zero.
+        assert session.usage.tokens == TokenUsage(25, 150)
+
+
+def test_over_the_token_budget_the_next_call_gets_the_gateways_own_429(
+    upstream: _Upstream,
+) -> None:
+    big = {"status": 200, "headers": _JSON, "body": _ANTHROPIC_JSON}  # 185 tokens in it
+    upstream.reply(status=429, body=b'{"from":"the upstream"}')
+    upstream.reply(**big)
+    with _running(upstream, budget=185) as (gateway, session):
+        assert session.token_budget == 185
+        status, headers, body = _call(gateway, placeholder=session.placeholder)
+        assert (status, body) == (429, b'{"from":"the upstream"}')
+        assert "assay-gateway" not in headers
+        assert session.provider_signal == "provider_limit"
+
+        # At the budget exactly the session is not over it.
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.provider_signal is None
+        upstream.reply(**big)
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.usage.tokens.total_tokens == 370
+
+        # Over it, every later call is the gateway's own 429, and none reaches the upstream.
+        for refused in (1, 2):
+            status, headers, body = _call(gateway, placeholder=session.placeholder)
+            assert status == 429
+            assert headers["assay-gateway"] == "token-budget"
+            error = json.loads(body)
+            assert error["type"] == "error"
+            assert error["assay_gateway"] == {"reason": "token_budget"}
+            assert session.budget_refusals == refused
+        assert len(upstream.requests) == 3
+        assert session.provider_signal is None
