@@ -11,9 +11,15 @@ from pathlib import Path
 from assay.catalog.store import FileCatalog
 from assay.config.redact import scrub
 from assay.docker import DOCKER_EXIT
-from assay.eval.adapters.base import AgentProcessResult, HarnessAdapter, TrialContext
+from assay.eval.adapters.base import (
+    AgentProcessResult,
+    HarnessAdapter,
+    ReplayEvent,
+    TrialContext,
+)
 from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, Rejected, extract_patch
+from assay.eval.replay import store_transcript
 from assay.eval.sandbox.base import (
     CredentialBinding,
     EgressDenial,
@@ -28,7 +34,7 @@ from assay.eval.sandbox.base import (
 from assay.eval.store import EvalStore, EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeBuildError, TreeCache
-from assay.eval.types import ArmSpec, EvalConfig, PromptSpec
+from assay.eval.types import ArmSpec, EvalConfig, PromptSpec, ReplaySpec
 from assay.types import Outcome
 
 
@@ -58,6 +64,11 @@ class TrialExecution:
     grade_log: str | None = None
     flags: tuple[str, ...] = ()
     provider_signal: str | None = None
+    # What the agent printed and did, scrubbed, to be kept for replay (EV15). The streams
+    # are None when no agent ran.
+    agent_stdout: str | None = None
+    agent_stderr: str | None = None
+    events: tuple[ReplayEvent, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -374,8 +385,11 @@ def record_trial(
     store: EvalStore,
     catalog: FileCatalog,
     execution: TrialExecution,
+    *,
+    replay: ReplaySpec | None = None,
 ) -> TrialOutcome:
     """Persist blobs and finish a trial row (must run on the orchestrator thread)."""
+    policy = replay if replay is not None else ReplaySpec()
     patch_ref = (
         catalog.put_blob(execution.patch_text.encode("utf-8"))
         if execution.patch_text is not None
@@ -391,6 +405,17 @@ def record_trial(
         if execution.grade_log is not None
         else None
     )
+    if execution.agent_stdout is not None:
+        # Before the row is finished, so that a finished trial has everything kept for it.
+        store_transcript(
+            store,
+            execution.trial_id,
+            outcome=execution.outcome,
+            stdout=execution.agent_stdout,
+            stderr=execution.agent_stderr or "",
+            events=execution.events,
+            replay=policy,
+        )
     finished = store.finish_trial(
         execution.trial_id,
         execution.outcome,
@@ -434,6 +459,7 @@ def run_trial(
     keep_workdirs: bool = False,
     secrets: Sequence[str] = (),
     infra_max_attempts: int = 3,
+    replay: ReplaySpec | None = None,
 ) -> TrialOutcome:
     """Execute and persist one trial, skipping idempotently if already ``done``."""
     if trial.status == "done" and trial.outcome is not None:
@@ -457,4 +483,4 @@ def run_trial(
         secrets=secrets,
         infra_max_attempts=infra_max_attempts,
     )
-    return record_trial(store, catalog, execution)
+    return record_trial(store, catalog, execution, replay=replay)

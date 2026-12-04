@@ -555,7 +555,7 @@ def run_eval(
                         error_code="worker_error",
                         agent_log=scrub(str(exc), secrets),
                     )
-                record_trial(store, cat, execution)
+                record_trial(store, cat, execution, replay=config.replay)
                 if stopped_for is None:
                     stopped_for = _stops_run(execution)
         else:
@@ -609,7 +609,7 @@ def run_eval(
                                     error_code="worker_error",
                                     agent_log=scrub(str(exc), secrets),
                                 )
-                            record_trial(store, cat, execution)
+                            record_trial(store, cat, execution, replay=config.replay)
                             if stopped_for is None:
                                 stopped_for = _stops_run(execution)
                 except KeyboardInterrupt:
