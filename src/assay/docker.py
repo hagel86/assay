@@ -96,6 +96,10 @@ _INSPECT_TIMEOUT_SECONDS = 60.0
 _BUILD_TIMEOUT_SECONDS = 60.0 * 30  # a build pulls and compiles; its own time box
 _LOG_TAIL_LINES = 40  # how much of a failed build's log the error carries
 _LOG_TAIL_CHARACTERS = 4096
+# ``docker run``'s own exit code when the daemon fails and the container never runs: an
+# install or daemon fault, not the command's. Not a valid process exit status (wait(2)
+# caps at 255, and 126 and 127 mean "found but not executable" and "not found").
+DOCKER_EXIT = 125
 
 
 def docker_child_env() -> dict[str, str]:

@@ -16,14 +16,19 @@ from assay import git
 from assay.collect.paths import is_test_path
 from assay.collect.validation import RunnerInstallError, RunnerTimeout
 from assay.config.redact import scrub
-from assay.docker import DockerLimits, DockerTestRunner, ProcessRunner, subprocess_runner
+from assay.docker import (
+    DOCKER_EXIT,
+    DockerLimits,
+    DockerTestRunner,
+    ProcessRunner,
+    subprocess_runner,
+)
 from assay.eval.tasks import EvalTask
 from assay.eval.types import GradingSpec
 from assay.parsers import pytest_json
 from assay.parsers.pytest_json import TestStatus, UnparseableLog, normalize_test_id
 from assay.types import Outcome
 
-_DOCKER_INSTALL_EXIT = 125
 _C_ESCAPES: dict[str, int] = {
     "a": 0x07,
     "b": 0x08,
@@ -438,7 +443,7 @@ class Grader:
                 last_err = f"grade_install: {scrub(str(exc), secrets)}"
                 continue
             cleaned = scrub(raw_log, secrets)
-            if code == _DOCKER_INSTALL_EXIT:
+            if code == DOCKER_EXIT:
                 last_err = "docker_exit_125"
                 continue
             return (code, cleaned, None)
