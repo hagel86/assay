@@ -329,13 +329,43 @@ def run_eval(
         active_grader = grader if grader is not None else _default_grader(config)
 
         if resume is not None:
+            # Before anything is cleaned up or written: every trial the resume still owes
+            # must name a task the catalog still selects. One retired since the run
+            # started cannot be run, and failing on it mid-run would leave the run half
+            # resumed, so the whole resume is refused and names the task. Owed means what
+            # claim_trial will hand out once the requeue below has run: pending rows,
+            # running rows and the retryable outcomes. A terminal row is never claimed.
+            to_requeue = [
+                row
+                for row in existing_trials
+                if row.status == "running" or row.outcome in _RETRYABLE_OUTCOMES
+            ]
+            owed = [
+                row
+                for row in existing_trials
+                if row.status != "done" or row.outcome in _RETRYABLE_OUTCOMES
+            ]
+            unloadable = next((row.task_id for row in owed if row.task_id not in task_map), None)
+            if unloadable is not None:
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=len(existing_trials),
+                    completed_trials=sum(1 for r in existing_trials if r.status == "done"),
+                    arms=arm_ids,
+                    backend=config.sandbox.backend,
+                    message=(
+                        f"cannot resume: task {unloadable!r} is no longer selected "
+                        "(retired, removed or excluded); the run's remaining trials name it"
+                    ),
+                )
             if config.sandbox.backend == "docker":
                 cleanup_leftover_docker(docker_process)
             if cleanup_hook is not None:
                 cleanup_hook()
-            for row in existing_trials:
-                if row.status == "running" or row.outcome in _RETRYABLE_OUTCOMES:
-                    store.requeue_trial(row.trial_id)
+            for row in to_requeue:
+                store.requeue_trial(row.trial_id)
             store.set_run_status(resume, "running")
             run_id = resume
             planned_total = len(existing_trials)
