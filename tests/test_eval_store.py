@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -248,6 +249,36 @@ def test_plan_trials_is_idempotent_and_creates_pending_rows(tmp_path: Path) -> N
         assert len(second) == 3
         assert {t.trial_id for t in first} == {t.trial_id for t in second}
         assert all(t.status == "pending" for t in store.trials("run-1", "arm-a"))
+
+
+def test_add_arm_refuses_a_second_arm_under_the_same_id_and_keeps_the_first(
+    tmp_path: Path,
+) -> None:
+    # INSERT OR IGNORE hid a conflict: a second arm under an id already used was dropped
+    # without a word, leaving the run measuring whatever the first one was. An arm's
+    # identity is its id within the run, so a second one under it is refused.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        first = store.arms("run-1")
+        assert len(first) == 1 and first[0].model == "m1"
+
+        clash = replace(first[0], fingerprint="sha256:" + "e" * 64, model="a-different-model")
+        with pytest.raises(EvalStoreError) as exc_info:
+            store.add_arm(clash)
+        assert "arm-a" in str(exc_info.value)
+
+        # Refused means unchanged: the first arm is still the one on record.
+        after = store.arms("run-1")
+        assert after == first
+
+        # A different id under the same run is a different arm and is added.
+        store.add_arm(replace(first[0], arm_id="arm-b", model="m2"))
+        assert [a.arm_id for a in store.arms("run-1")] == ["arm-a", "arm-b"]
+
+        # An arm of a run that does not exist is refused too.
+        with pytest.raises(EvalStoreError):
+            store.add_arm(replace(first[0], run_id="no-such-run", arm_id="arm-z"))
 
 
 def test_claim_trial_hands_each_pending_row_to_one_concurrent_caller(tmp_path: Path) -> None:
