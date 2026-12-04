@@ -521,8 +521,10 @@ class DockerBackend:
         stdin: str | None,
         timeout: timedelta,
         max_output_bytes: int,
+        env: Mapping[str, str] | None = None,
     ) -> ExecResult:
         assert isinstance(handle, DockerHandle)
+        _ = env
         if handle.destroyed or handle.torn_down:
             raise SandboxError("cannot exec on a docker sandbox that is gone")
         session = handle.session

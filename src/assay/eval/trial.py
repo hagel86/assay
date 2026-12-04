@@ -30,6 +30,10 @@ from assay.eval.types import ArmSpec, EvalConfig, PromptSpec
 from assay.types import Outcome
 
 
+class TrialError(Exception):
+    """A trial that could not be run to an outcome. Its message holds no credential."""
+
+
 @dataclass(frozen=True)
 class TrialExecution:
     """Thread-safe result returned by ``execute_trial`` for orchestrator-thread persistence."""

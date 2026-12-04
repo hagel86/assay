@@ -50,6 +50,8 @@ class FakeBackend:
         self._idx = 0
         self.calls: list[tuple[str, object]] = []
         self.specs: list[SandboxSpec] = []
+        # What each `exec` was given as the agent's environment, in order.
+        self.exec_envs: list[dict[str, str]] = []
         self._active: set[str] = set()
 
     @property
@@ -77,11 +79,13 @@ class FakeBackend:
         stdin: str | None,
         timeout: timedelta,
         max_output_bytes: int,
+        env: Mapping[str, str] | None = None,
     ) -> ExecResult:
         assert isinstance(handle, FakeHandle)
         if handle.destroyed:
             raise SandboxError("cannot exec on destroyed sandbox")
         self.calls.append(("exec", (tuple(argv), stdin, timeout, max_output_bytes)))
+        self.exec_envs.append(dict(env) if env is not None else {})
         if self._idx >= len(self._script):
             raise AssertionError(f"unscripted FakeBackend.exec call #{self._idx + 1}")
         step = self._script[self._idx]

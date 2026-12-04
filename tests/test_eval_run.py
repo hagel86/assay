@@ -443,7 +443,9 @@ def test_parallel_workers_cap_overlap_single_thread_store_and_record_worker_exce
             stdin: str | None,
             timeout: Any,
             max_output_bytes: int,
+            env: Mapping[str, str] | None = None,
         ) -> ExecResult:
+            _ = env
             with lock:
                 state["active"] += 1
                 state["calls"] += 1

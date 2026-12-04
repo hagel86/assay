@@ -495,3 +495,36 @@ def test_the_backend_still_passes_its_contract_with_egress_configured(tmp_path: 
         failing_spec=lambda work: _spec(work, name="no-upstream-for-it"),
     )
     assert backend.active_handles == 0
+
+
+def test_the_environment_given_to_exec_is_the_agents_except_under_the_credentials_name(
+    tmp_path: Path,
+) -> None:
+    # Rendered once the sandbox exists, the invocation's environment reaches `exec`, the
+    # only place it can: two of its values did not exist at `create`.
+    docker = _Docker()
+    ran: list[list[str]] = []
+    backend = _backend(docker, ran=ran)
+    handle = backend.create(_spec(tmp_path / "w"))
+    try:
+        backend.exec(
+            handle,
+            ["/bin/agent"],
+            stdin=None,
+            timeout=timedelta(seconds=5),
+            max_output_bytes=4096,
+            env={
+                "ANTHROPIC_BASE_URL": handle.vars["base_url"],
+                "CLAUDE_CODE_OAUTH_TOKEN": "what-the-harness-said",
+                "DISABLE_TELEMETRY": "1",
+            },
+        )
+    finally:
+        backend.destroy(handle)
+    (run,) = ran
+    env = _env_flags(run)
+    assert env.get("ANTHROPIC_BASE_URL") == handle.vars["base_url"]
+    assert env.get("DISABLE_TELEMETRY") == "1"
+    # Under the credential's name it is the session's placeholder, whatever was passed.
+    assert env.get("CLAUDE_CODE_OAUTH_TOKEN") == handle.vars["credential"]
+    assert "what-the-harness-said" not in run
