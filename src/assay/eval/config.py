@@ -95,8 +95,8 @@ def config_hash_without_budget(config: EvalConfig) -> str:
 
 def budget_is_no_stricter(new: BudgetSpec, old: BudgetSpec) -> str | None:
     """None when every cap in ``new`` is at least as permissive as in ``old``, else the
-    first cap that is lower. A cap absent from ``old`` was never enforced, so any value
-    for it in ``new`` is allowed."""
+    caps that are lower, by name and comma-joined. A cap absent from ``old`` was never
+    enforced, so any value for it in ``new`` is allowed."""
     lowered = []
     if new.max_trials < old.max_trials:
         lowered.append("max_trials")

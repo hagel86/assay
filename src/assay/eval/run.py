@@ -46,8 +46,6 @@ from assay.eval.types import (
 )
 from assay.types import Outcome
 
-# The outcomes a resume runs again; defined by the store, which refuses to requeue any other.
-_RETRYABLE_OUTCOMES = RETRYABLE_OUTCOMES
 _CLEANUP_TIMEOUT_SECONDS = 10.0
 
 
@@ -184,7 +182,7 @@ def _default_grader(config: EvalConfig) -> Grader:
 def _count_done(store: EvalStore, run_id: str) -> tuple[int, bool]:
     rows = store.trials(run_id)
     done = sum(1 for r in rows if r.status == "done")
-    has_platform_err = any(r.outcome in _RETRYABLE_OUTCOMES for r in rows)
+    has_platform_err = any(r.outcome in RETRYABLE_OUTCOMES for r in rows)
     return done, has_platform_err
 
 
@@ -307,7 +305,7 @@ def run_eval(
             completed_terminal = sum(
                 1
                 for r in existing_trials
-                if r.status == "done" and r.outcome not in _RETRYABLE_OUTCOMES
+                if r.status == "done" and r.outcome not in RETRYABLE_OUTCOMES
             )
             resume_arms = tuple(a.arm_id for a in store.arms(resume)) or arm_ids
             if total_trials > config.budget.max_trials:
@@ -401,12 +399,12 @@ def run_eval(
             to_requeue = [
                 row
                 for row in existing_trials
-                if row.status == "running" or row.outcome in _RETRYABLE_OUTCOMES
+                if row.status == "running" or row.outcome in RETRYABLE_OUTCOMES
             ]
             owed = [
                 row
                 for row in existing_trials
-                if row.status != "done" or row.outcome in _RETRYABLE_OUTCOMES
+                if row.status != "done" or row.outcome in RETRYABLE_OUTCOMES
             ]
             unloadable = next((row.task_id for row in owed if row.task_id not in task_map), None)
             if unloadable is not None:
