@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,12 +25,17 @@ from assay.catalog.store import FileCatalog
 from assay.eval.config import parse_eval_config
 from assay.eval.report import EmptyReportError, build_report, render_json, render_text
 from assay.eval.run import run_report
-from assay.eval.stats import wilson
+from assay.eval.stats import cluster_bootstrap_ci, wilson
 from assay.eval.store import EvalArm, EvalStore
 from assay.eval.types import EvalConfig, canonical_json
 from assay.types import Outcome
 
 _HASH = "sha256:" + "a" * 64
+# The scores of eight tasks, three passed. With one of the eight an INFRA_ERROR the
+# interval is taken over the seven that remain, and that is what tells 50 resamples
+# from 500: with fewer tasks both give the same interval.
+_THREE_OF_EIGHT = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+_THREE_OF_SEVEN = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
 
 
 def _cfg(cat_dir: Path, *, max_excluded_share: float = 0.10) -> EvalConfig:
@@ -63,6 +70,33 @@ def _cfg(cat_dir: Path, *, max_excluded_share: float = 0.10) -> EvalConfig:
         ],
     }
     return parse_eval_config(doc)
+
+
+def _plan_run(
+    store: EvalStore,
+    run_id: str,
+    config_blob: str,
+    outcomes: Sequence[Outcome | None],
+) -> None:
+    """A one-arm run over ``len(outcomes)`` tasks. ``None`` leaves its trial pending."""
+    store.create_run(
+        run_id=run_id,
+        config_hash=_HASH,
+        config_blob=config_blob,
+        task_set_hash=_HASH,
+        prompt_hash=_HASH,
+        seed=11,
+        sandbox_backend="docker",
+        budget_json="{}",
+        assay_version="0.1.0",
+    )
+    store.add_arm(
+        EvalArm(run_id, "arm-a", _HASH, "claude", "2.1.3", None, "claude-sub", "sonnet-4", "{}")
+    )
+    trials = store.plan_trials(run_id, [("arm-a", f"t{i}", 0) for i in range(len(outcomes))])
+    for trial, outcome in zip(trials, outcomes, strict=True):
+        if outcome is not None:
+            store.finish_trial(trial.trial_id, outcome, agent_wall_seconds=5.0)
 
 
 def _seed_tasks(cat: FileCatalog, buckets: dict[int, str]) -> None:
@@ -251,3 +285,108 @@ def test_unreliable_incomplete_and_empty_runs_banners_and_exit_codes(
     assert "UNRELIABLE" in out
     assert "INCOMPLETE" in out
     assert "1/3" in out  # valid vs planned coverage
+
+
+@pytest.mark.parametrize(
+    "blob",
+    [b"{}", b"not json", b'{"stats": 5}', b'{"stats": []}'],
+    ids=["no-stats", "not-json", "stats-not-a-mapping", "stats-empty"],
+)
+def test_a_run_that_recorded_no_usable_stats_is_reported_by_the_config_at_hand(
+    tmp_path: Path, blob: bytes
+) -> None:
+    # A run's config blob may hold no stats the report can read: it recorded none, or it
+    # is not what it should be. The report then goes by the config at hand and, with no
+    # config, by the default. Either way it is a report, not a failure.
+    cat_dir = tmp_path / "cat"
+    at_hand = _cfg(cat_dir, max_excluded_share=0.4)
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_run(
+            store,
+            "run-bare",
+            cat.put_blob(blob),
+            (Outcome.PASSED,) * 3 + (Outcome.FAILED_TESTS,) * 5,
+        )
+
+        rep = build_report(store, "run-bare", catalog=cat, config=at_hand)
+        assert rep.max_excluded_share == 0.4
+        assert rep.arms[0].bootstrap_ci == cluster_bootstrap_ci(
+            _THREE_OF_EIGHT, resamples=500, seed=11
+        )
+
+        rep = build_report(store, "run-bare", catalog=cat)
+        assert rep.max_excluded_share == 0.10
+        assert rep.arms[0].bootstrap_ci == cluster_bootstrap_ci(
+            _THREE_OF_EIGHT, resamples=10000, seed=11
+        )
+
+        # With no catalog to read the blob from, it is as if there were none.
+        rep = build_report(store, "run-bare", config=at_hand)
+        assert rep.max_excluded_share == 0.4
+
+
+def test_a_number_given_to_build_report_explicitly_outranks_both_configs(tmp_path: Path) -> None:
+    # Whatever the run recorded and whatever the config at hand says, a threshold or a
+    # resample count passed to build_report itself is the one used. It was asked for.
+    cat_dir = tmp_path / "cat"
+    stored = _cfg(cat_dir, max_excluded_share=0.5)
+    at_hand = replace(stored, stats=replace(stored.stats, max_excluded_share=0.01, bootstrap=50))
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_run(
+            store,
+            "run-mes",
+            cat.put_blob(canonical_json(stored).encode("utf-8")),
+            (Outcome.PASSED,) * 3 + (Outcome.FAILED_TESTS,) * 5,
+        )
+
+        rep = build_report(
+            store,
+            "run-mes",
+            catalog=cat,
+            config=at_hand,
+            max_excluded_share=0.9,
+            bootstrap_resamples=7,
+        )
+        assert rep.max_excluded_share == 0.9
+        assert rep.arms[0].bootstrap_ci == cluster_bootstrap_ci(
+            _THREE_OF_EIGHT, resamples=7, seed=11
+        )
+
+
+@pytest.mark.parametrize(
+    "stats",
+    [
+        {"max_excluded_share": "most", "bootstrap": 500},
+        {"max_excluded_share": True, "bootstrap": 500},
+        {"max_excluded_share": 0.4, "bootstrap": "many"},
+        {"max_excluded_share": 0.4, "bootstrap": True},
+        {"max_excluded_share": None, "bootstrap": None},
+    ],
+    ids=["share-is-text", "share-is-true", "bootstrap-is-text", "bootstrap-is-true", "both-null"],
+)
+def test_a_stored_setting_that_is_not_a_number_is_not_used(
+    tmp_path: Path, stats: dict[str, Any]
+) -> None:
+    # A stored setting is a number or it is nothing a run can be held to. It is passed
+    # over for the config at hand, which here says the same as the stored number beside
+    # it, rather than read as something it is not: True is an int in Python, and would
+    # hold the run to an exclusion share of 100%, or to a single resample.
+    cat_dir = tmp_path / "cat"
+    at_hand = _cfg(cat_dir, max_excluded_share=0.4)
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_run(
+            store,
+            "run-odd",
+            cat.put_blob(json.dumps({"stats": stats}).encode("utf-8")),
+            (Outcome.PASSED,) * 3 + (Outcome.FAILED_TESTS,) * 5,
+        )
+
+        rep = build_report(store, "run-odd", catalog=cat, config=at_hand)
+        assert rep.max_excluded_share == 0.4
+        assert rep.unreliable is False
+        assert rep.arms[0].bootstrap_ci == cluster_bootstrap_ci(
+            _THREE_OF_EIGHT, resamples=500, seed=11
+        )
