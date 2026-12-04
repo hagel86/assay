@@ -97,7 +97,8 @@ def _run(
     )
     return run_eval(
         cfg,
-        arms=["arm-a"] if one_arm else None,
+        # A resume runs the plan the run stored: it takes neither the arms nor the epochs.
+        arms=None if resume is not None else (["arm-a"] if one_arm else None),
         epochs=None if resume is not None else 1,
         workers=workers,
         resume=resume,
