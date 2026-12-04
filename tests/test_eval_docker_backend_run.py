@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -250,8 +251,17 @@ def test_create_refuses_when_docker_cannot_find_the_image(tmp_path: Path) -> Non
         (0, '"PATH=/usr/bin"', ""),
         (0, '["PATH=/usr/bin", 7]', ""),
         FileNotFoundError(2, "No such file or directory: 'docker'"),
+        subprocess.TimeoutExpired(["docker", "image", "inspect"], 60.0),
     ],
-    ids=["nothing", "not-json", "object", "string", "not-all-strings", "no-docker-cli"],
+    ids=[
+        "nothing",
+        "not-json",
+        "object",
+        "string",
+        "not-all-strings",
+        "no-docker-cli",
+        "over-its-time-box",
+    ],
 )
 def test_create_fails_closed_on_an_environment_it_cannot_read(
     tmp_path: Path, answer: tuple[int, str, str] | Exception
@@ -268,6 +278,26 @@ def test_create_fails_closed_on_an_environment_it_cannot_read(
     assert [a[:3] for a in seen] == [["docker", "image", "inspect"]]
     assert ran == []
     assert backend.active_handles == 0
+
+
+@pytest.mark.parametrize("answer", ["null", "[]"], ids=["no-env-in-the-config", "empty-env"])
+def test_an_image_that_declares_no_environment_is_not_an_unreadable_one(
+    tmp_path: Path, answer: str
+) -> None:
+    # `{{json .Config.Env}}` prints null for an image whose config has no Env at all, and
+    # [] for one whose Env is empty. Neither is an environment that failed to be read:
+    # each was read, and holds nothing, so there is nothing to scrub and the sandbox runs.
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend((0, answer, ""), seen, ran)
+    _exec_and_destroy(backend, backend.create(_spec(tmp_path / "w")))
+    assert [a[-1] for a in seen if a[:3] == ["docker", "image", "inspect"]] == [_DIGEST]
+    assert len(ran) == 1
+    assert _env_flags(ran[0]) == {
+        "HOME": "/tmp/home",
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "LANG": "C.UTF-8",
+    }
 
 
 def test_exec_forwards_stdin_with_docker_interactive_flag(
