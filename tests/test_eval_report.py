@@ -602,3 +602,34 @@ def test_a_task_whose_valid_trials_agree_is_one_yes_or_one_no(
     assert arm.pass_at_1 == pytest.approx(0.5)
     assert arm.wilson_ci == pytest.approx(wilson(1, 2))
     assert "wilson_95" in render_text(rep)
+
+
+@pytest.mark.parametrize(
+    ("excluded", "unreliable"), [(1, False), (2, True)], ids=["one-in-ten", "two-in-ten"]
+)
+def test_a_run_is_unreliable_only_once_its_excluded_share_exceeds_the_threshold(
+    tmp_path: Path, excluded: int, unreliable: bool
+) -> None:
+    # The threshold is a share the run may not exceed. One excluded trial in ten under a
+    # threshold of a tenth is at that threshold and not over it, so the run is held to be
+    # as reliable as the threshold asked it to be. One more is over it.
+    cat_dir = tmp_path / "cat"
+    stored = _cfg(cat_dir, max_excluded_share=0.1)
+    outcomes = (Outcome.PASSED,) * (10 - excluded) + (Outcome.INFRA_ERROR,) * excluded
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_run(
+            store, "run-share", cat.put_blob(canonical_json(stored).encode("utf-8")), outcomes
+        )
+        rep = build_report(store, "run-share", catalog=cat, config=stored)
+
+    arm = rep.arms[0]
+    assert arm.finished_trials == 10
+    assert arm.excluded_trials == excluded
+    assert arm.excluded_rate == pytest.approx(0.1 * excluded)
+    assert rep.max_excluded_share == 0.1
+    assert arm.unreliable is unreliable
+    assert rep.unreliable is unreliable
+    assert ("BANNER: UNRELIABLE" in render_text(rep)) is unreliable
+    # `assay eval report` exits 2 for an unreliable run and 0 otherwise.
+    assert run_report(stored, "run-share") == (2 if unreliable else 0)
