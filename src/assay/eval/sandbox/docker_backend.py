@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import uuid
@@ -44,13 +45,17 @@ _IMAGE_ENV_FORMAT = "{{json .Config.Env}}"
 def _parse_image_env(stdout: str, ref: str) -> dict[str, str]:
     """The image's environment from ``docker image inspect``'s JSON list of ``KEY=VALUE``.
 
-    Anything but a JSON list of strings is refused: an environment that cannot be read
-    cannot be scrubbed, and an unreadable one is treated as one that may hold anything.
+    A list of strings is the environment. Null is an empty one: it is how the format
+    reports an image whose config has no ``Env`` at all. Anything else is refused, since
+    an environment that cannot be read cannot be scrubbed, and an unreadable one is
+    treated as one that may hold anything.
     """
     try:
         entries = json.loads(stdout)
     except ValueError as exc:
         raise SandboxError(f"cannot read the environment of image {ref}: {exc}") from None
+    if entries is None:
+        return {}
     if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
         raise SandboxError(f"cannot read the environment of image {ref}: not a list of strings")
     env: dict[str, str] = {}
@@ -237,6 +242,11 @@ class DockerBackend:
             )
         except OSError as exc:
             raise SandboxError(f"cannot read the environment of image {ref}: {exc}") from None
+        except subprocess.TimeoutExpired:
+            raise SandboxError(
+                f"cannot read the environment of image {ref}: docker image inspect went over"
+                " its time box"
+            ) from None
         if code != 0:
             # stderr is docker's own complaint about an image reference; the child env
             # it ran under is the allowlisted one, so nothing secret can be in it.
