@@ -1,9 +1,11 @@
-"""Acceptance tests for EV14a (1 of 3): the credential gateway as a reverse proxy."""
+"""Acceptance tests for EV14a: the credential gateway (proxy in 1 of 3, policy in 2 of 3)."""
 
 from __future__ import annotations
 
 import http.client
 import json
+import logging
+import re
 import socket
 import threading
 import time
@@ -64,6 +66,9 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
         reply: dict[str, Any] = (
             upstream.replies.pop(0) if upstream.replies else {"status": 200, "body": b"{}"}
         )
+        if reply.get("close"):
+            self.close_connection = True
+            return
         if "sse" in reply:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -342,3 +347,129 @@ def test_the_token_comes_from_the_variable_the_credential_names(upstream: _Upstr
             gateway.open_session(allowed_models=("m1",), environ={_ENV: _TOKEN})
     finally:
         gateway.close()
+
+
+def _chunked(
+    gateway: Gateway, placeholder: str, parts: Sequence[bytes]
+) -> tuple[int, dict[str, str], bytes]:
+    """A request whose body arrives in chunks, as a streaming client would send it."""
+    conn = http.client.HTTPConnection(gateway.address[0], gateway.address[1], timeout=10)
+    try:
+        conn.request(
+            "POST",
+            "/v1/messages",
+            body=iter(parts),
+            headers={
+                "Authorization": f"Bearer {placeholder}",
+                "Content-Type": "application/json",
+                "Transfer-Encoding": "chunked",
+            },
+        )
+        resp = conn.getresponse()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
+    finally:
+        conn.close()
+
+
+def test_a_model_outside_the_allowed_list_is_refused_and_never_forwarded(
+    upstream: _Upstream,
+) -> None:
+    with _running(upstream) as (gateway, session):
+        status, _, body = _call(
+            gateway, placeholder=session.placeholder, body=b'{"model":"other-model"}'
+        )
+        assert status == 403
+        assert json.loads(body)["error"]["type"] == "permission_error"
+        assert upstream.requests == []
+        status, _, _ = _call(gateway, placeholder=session.placeholder, body=b'{"model":"m2"}')
+        assert status == 200
+        assert len(upstream.requests) == 1
+
+
+def test_a_path_outside_the_configured_ones_is_refused(upstream: _Upstream) -> None:
+    with _running(upstream) as (gateway, session):
+        for target in ("/v1/messages/count_tokens", "/v1/messages/", "/", "/admin"):
+            status, _, body = _call(gateway, placeholder=session.placeholder, target=target)
+            assert status == 404
+            assert json.loads(body)["error"]["type"] == "not_found_error"
+        assert upstream.requests == []
+
+
+def test_a_body_over_the_size_cap_is_refused_however_it_is_sent(upstream: _Upstream) -> None:
+    fits = b'{"model":"m1","pad":"' + b"y" * 41 + b'"}'
+    assert len(fits) == 64
+    with _running(upstream, max_body_bytes=64) as (gateway, session):
+        for body in (b"x" * 65, b'{"model":"' + b"m" * 60 + b'"}'):
+            status, _, reply = _call(gateway, placeholder=session.placeholder, body=body)
+            assert status == 413
+            assert json.loads(reply)["error"]["type"] == "request_too_large"
+        status, _, _ = _chunked(gateway, session.placeholder, [b"x" * 40, b"x" * 40])
+        assert status == 413
+        assert upstream.requests == []
+        # At the cap exactly, a body goes through, chunked or not.
+        assert _call(gateway, placeholder=session.placeholder, body=fits)[0] == 200
+        assert _chunked(gateway, session.placeholder, [fits[:10], fits[10:]])[0] == 200
+        assert [request["body"] for request in upstream.requests] == [fits, fits]
+
+
+def test_upstream_errors_pass_through_and_set_the_sessions_signal(upstream: _Upstream) -> None:
+    limited = {
+        "status": 429,
+        "headers": (("retry-after", "7"), ("request-id", "req_r")),
+        "body": b'{"type":"error","error":{"type":"rate_limit_error"}}',
+    }
+    with _running(upstream) as (gateway, session):
+        assert session.provider_signal is None
+        upstream.reply(**limited)
+        status, headers, body = _call(gateway, placeholder=session.placeholder)
+        assert (status, body) == (429, limited["body"])
+        assert headers["retry-after"] == "7"
+        assert headers["request-id"] == "req_r"
+        assert session.provider_signal == "provider_limit"
+
+        # A later success on the same session clears it.
+        upstream.reply(status=200, body=b"{}")
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.provider_signal is None
+
+        upstream.reply(status=500, body=b"boom")
+        assert _call(gateway, placeholder=session.placeholder)[:1] == (500,)
+        assert session.provider_signal is None
+
+        upstream.reply(status=403, body=b"denied")
+        assert _call(gateway, placeholder=session.placeholder)[0] == 403
+        assert session.provider_signal == "credential_rejected"
+        upstream.reply(status=200, body=b"{}")
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.provider_signal == "credential_rejected"
+
+
+def test_the_real_token_is_in_no_log_line_and_a_request_line_holds_only_its_numbers(
+    upstream: _Upstream, caplog: pytest.LogCaptureFixture
+) -> None:
+    upstream.reply(status=200, body=b'{"ok":true}')
+    upstream.reply(close=True)
+    with _running(upstream) as (gateway, session):
+        with caplog.at_level(logging.INFO, logger="assay.eval.gateway"):
+            status, _, _ = _call(
+                gateway,
+                placeholder=session.placeholder,
+                body=b'{"model":"m1","messages":"PROMPT-SENTINEL"}',
+                headers={"x-api-key": "CLIENT-KEY-SENTINEL"},
+            )
+            assert status == 200
+            status, _, _ = _call(gateway, placeholder=session.placeholder)
+            assert status == 502
+    messages = [record.message for record in caplog.records]
+    assert _TOKEN not in caplog.text
+    assert session.placeholder not in caplog.text
+    # One line per request: the time, then the method, the path without its query, the
+    # status and the model, and nothing from any header or body.
+    stamped = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z "
+    (ok,) = [message for message in messages if "status=200" in message]
+    assert re.fullmatch(stamped + r"request method=POST path=/v1/messages status=200 model=m1", ok)
+    (failed,) = [message for message in messages if "status=502" in message]
+    assert re.fullmatch(
+        stamped + r"request method=POST path=/v1/messages status=502 model=m1", failed
+    )
+    assert any(message.startswith("upstream ") for message in messages)

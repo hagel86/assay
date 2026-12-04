@@ -90,6 +90,11 @@ class GatewaySession:
         """The real credential, for the upstream request and for nothing else."""
         return self._token
 
+    @property
+    def provider_signal(self) -> str | None:
+        """What the upstream has said about the credential or its limit."""
+        return None
+
 
 class _Refused(Exception):
     """A request the gateway answers itself instead of forwarding."""
