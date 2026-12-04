@@ -760,6 +760,45 @@ def test_resume_of_a_run_recorded_before_the_budget_less_hash(tmp_path: Path) ->
     assert len(sb2.calls) == 0
 
 
+@pytest.mark.parametrize(
+    ("replanning", "flag"),
+    [
+        ({"arms": ["arm-a"]}, "--arm"),
+        ({"limit": 1}, "--limit"),
+        ({"epochs": 1}, "--epochs"),
+    ],
+)
+def test_resume_refuses_the_flags_that_replan_a_run(
+    tmp_path: Path, replanning: dict[str, Any], flag: str
+) -> None:
+    # A resume runs the plan the run already stored. --arm, --limit and --epochs each
+    # describe a different plan, so with --resume they can only be ignored or mislead;
+    # the resume refuses and names the flag rather than quietly running something else.
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=2)
+    sb = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(8)]
+    )
+    out = run_eval(
+        cfg,
+        resume=run_id,
+        adapter_factory=_adapter_factory(8),
+        sandbox=sb,
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(8)])),
+        docker_process=lambda a, e, t: (0, "", ""),
+        **replanning,
+    )
+    assert out.exit_code == 1
+    assert out.status == "failed"
+    assert flag in out.message
+    assert len(sb.calls) == 0
+    with FileCatalog(cfg.catalog_path()) as cat:
+        # Nothing ran and nothing was requeued: the run is exactly as it was interrupted.
+        store = EvalStore(cat)
+        assert store.get_run(run_id).status == "interrupted"  # type: ignore[union-attr]
+        assert sum(1 for r in store.trials(run_id) if r.status == "done") == 1
+
+
 def test_wall_cap_after_final_trial_completes_finishes_not_interrupted(tmp_path: Path) -> None:
     cfg, trees = _seed_env(tmp_path, n_tasks=1, max_trials=10, max_wall_hours=1.0)
     # 1 task * 2 arms * 1 epoch = 2 trials. Deadline expires after the 2nd trial finishes.
