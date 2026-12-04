@@ -728,15 +728,15 @@ def test_the_report_shows_wall_time_and_tokens_per_arm_per_trial_and_per_passing
     by_id = {arm.arm_id: arm for arm in rep.arms}
 
     measured = by_id["measured"]
-    assert (measured.tokens, measured.total_tokens) == ("measured", 2050)
-    assert (measured.mean_tokens, measured.mean_tokens_passing) == (512.5, 275.0)
+    assert (measured.tokens, measured.total_tokens) == ("measured", 2150)
+    assert (measured.mean_tokens, measured.mean_tokens_passing) == (537.5, 275.0)
     walls = (measured.total_wall_seconds, measured.mean_wall_seconds)
     assert walls == (100.0, 25.0) and measured.mean_wall_seconds_passing == 20.0
     assert (measured.max_tokens, measured.token_cap) == (1_000_000, "enforced")
 
     # A trial that reported no count is missing from the total, and never a zero in it.
     partial = by_id["partial"]
-    assert (partial.tokens, partial.total_tokens, partial.mean_tokens) == ("partial", 450, 225.0)
+    assert (partial.tokens, partial.total_tokens, partial.mean_tokens) == ("partial", 550, 275.0)
     assert partial.usage_unknown_trials == 1
     assert partial.token_cap == "not fully enforced"
 
@@ -747,11 +747,11 @@ def test_the_report_shows_wall_time_and_tokens_per_arm_per_trial_and_per_passing
 
     text = render_text(rep)
     for line in (
-        "  wall: 100.0s total  per trial 25.0s  per passing trial 20.0s",
-        "  tokens: 2050 total  per trial 512.5  per passing trial 275.0  (measured)"
+        "  wall: 100.00s total  per trial 25.00s  per passing trial 20.00s",
+        "  tokens: 2150 total  per trial 537.5  per passing trial 275.0  (measured)"
         "  token_cap: 1000000 enforced",
-        "  tokens: partial  450 measured over 2 of 3 trials  per trial 225.0"
-        "  per passing trial 225.0  token_cap: 1000000 not fully enforced",
+        "  tokens: partial  550 measured over 2 of 3 trials  per trial 275.0"
+        "  per passing trial 275.0  token_cap: 1000000 not fully enforced",
         "  tokens: unmeasured  token_cap: 1000000 not fully enforced",
     ):
         assert line in text, line
@@ -759,7 +759,7 @@ def test_the_report_shows_wall_time_and_tokens_per_arm_per_trial_and_per_passing
     shown = json.loads(render_json(rep))
     arms = {arm["arm_id"]: arm for arm in shown["arms"]}
     assert arms["measured"]["tokens"] == "measured"
-    assert arms["measured"]["total_tokens"] == 2050
+    assert arms["measured"]["total_tokens"] == 2150
     assert arms["measured"]["mean_tokens_passing"] == 275.0
     assert arms["measured"]["total_wall_seconds"] == 100.0
     assert arms["partial"]["unknown_token_trials"] == 1
