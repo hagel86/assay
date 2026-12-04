@@ -390,3 +390,32 @@ def test_a_stored_setting_that_is_not_a_number_is_not_used(
         assert rep.arms[0].bootstrap_ci == cluster_bootstrap_ci(
             _THREE_OF_EIGHT, resamples=500, seed=11
         )
+
+
+def test_the_report_judges_a_run_by_the_stats_it_was_run_with(tmp_path: Path) -> None:
+    # The run was planned to tolerate half its finished trials excluded, and to take 50
+    # bootstrap resamples. It is reported under a config that has since been tightened to
+    # one in a hundred and widened to 500. The report is about the run: the numbers the
+    # run was held to are the ones that say whether it is unreliable, and the ones its
+    # interval was taken with.
+    cat_dir = tmp_path / "cat"
+    stored = _cfg(cat_dir, max_excluded_share=0.5)
+    stored = replace(stored, stats=replace(stored.stats, bootstrap=50))
+    at_hand = replace(stored, stats=replace(stored.stats, max_excluded_share=0.01, bootstrap=500))
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _plan_run(
+            store,
+            "run-mes",
+            cat.put_blob(canonical_json(stored).encode("utf-8")),
+            (Outcome.PASSED,) * 3 + (Outcome.INFRA_ERROR,) + (Outcome.FAILED_TESTS,) * 4,
+        )
+        rep = build_report(store, "run-mes", catalog=cat, config=at_hand)
+
+    arm = rep.arms[0]
+    assert arm.excluded_rate == pytest.approx(1 / 8)
+    assert rep.max_excluded_share == 0.5
+    assert rep.unreliable is False
+    assert arm.bootstrap_ci == cluster_bootstrap_ci(_THREE_OF_SEVEN, resamples=50, seed=11)
+    # The exit code of `assay eval report` follows the report: 0, not 2 for unreliable.
+    assert run_report(at_hand, "run-mes") == 0
