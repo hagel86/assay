@@ -41,7 +41,7 @@ def test_docker_backend_isolation_no_network_no_host_home_no_root_write(tmp_path
         script = (
             "import socket, pathlib, sys; "
             "assert sys.stdin.read() == 'hello-stdin'; "
-            f"assert not pathlib.Path({str(sentinel)!r}).exists(); "
+            f"assert not pathlib.Path({str(sentinel)!r}).exists();\n"
             "try:\n"
             "  socket.create_connection(('1.1.1.1', 80), timeout=1)\n"
             "  raise SystemExit(2)\n"
