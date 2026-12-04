@@ -64,6 +64,15 @@ class ArmReport:
     egress_denied: int
     dropped_tasks: tuple[str, ...]
     tiers: tuple[TierSummary, ...]
+    total_wall_seconds: float | None = None
+    mean_wall_seconds_passing: float | None = None
+    tokens: str = "unmeasured"
+    total_tokens: int | None = None
+    mean_tokens: float | None = None
+    mean_tokens_passing: float | None = None
+    usage_unknown_trials: int = 0
+    max_tokens: int | None = None
+    token_cap: str = "none"
 
 
 @dataclass(frozen=True)
