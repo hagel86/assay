@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from assay.catalog.errors import CatalogUnwritable
 from assay.catalog.records import (
     AdmissionStatus,
@@ -23,6 +25,7 @@ from assay.catalog.records import (
     Watermark,
 )
 from assay.catalog.store import FileCatalog
+from assay.config.errors import ConfigError
 from assay.eval.adapters.base import AgentReport, HarnessAdapter, Invocation
 from assay.eval.config import parse_eval_config
 from assay.eval.grader import Grader
@@ -236,6 +239,26 @@ def test_run_eval_limit_writes_rows_shuffles_interleaves_and_uses_single_thread(
         rows = EvalStore(cat).trials(out.run_id)
         assert len(rows) == n
         assert all(r.status == "done" for r in rows)
+
+
+def test_plan_refuses_a_limit_below_one(tmp_path: Path) -> None:
+    # `tasks[:limit]` with -1 drops the LAST task and plans the rest: a different run
+    # from the one asked for, with no error. A limit is a count of tasks, so it is at
+    # least 1; None keeps every task.
+    cfg, _ = _seed_env(tmp_path, n_tasks=4)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        sel = select_tasks(cat, cfg)
+    assert len(sel.tasks) == 4
+
+    for bad in (-1, -3, 0):
+        with pytest.raises(ConfigError) as exc_info:
+            plan(cfg, sel, limit=bad)
+        assert "limit" in " ".join(exc_info.value.problems)
+
+    # The positive control: a real limit plans exactly that many tasks, and no limit
+    # plans all of them, so the refusal above is not a blanket one.
+    assert len({item.task_id for item in plan(cfg, sel, limit=3).items}) == 3
+    assert len({item.task_id for item in plan(cfg, sel).items}) == 4
 
 
 def test_dry_run_and_max_trials_cap_and_wall_cap(tmp_path: Path) -> None:

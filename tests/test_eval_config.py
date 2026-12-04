@@ -165,6 +165,11 @@ def test_fingerprints_differ_by_model_and_ignore_key_order(tmp_path: Path) -> No
         (lambda d: d.update(pricing={"m": 1}), "pricing"),
         (lambda d: d["budget"].update(max_cost=10), "budget.max_cost"),
         (lambda d: d["arms"][0].update(credential="no_such_cred"), "arms[0].credential"),
+        # A wall cap of infinity or NaN is not a cap: `nan` makes every deadline
+        # comparison false and `inf` one that never fires.
+        (lambda d: d["budget"].update(max_wall_hours=float("inf")), "budget.max_wall_hours"),
+        (lambda d: d["budget"].update(max_wall_hours=float("nan")), "budget.max_wall_hours"),
+        (lambda d: d["budget"].update(max_wall_hours=float("-inf")), "budget.max_wall_hours"),
     ],
 )
 def test_validation_rules(mutator: Any, expected_path: str) -> None:
