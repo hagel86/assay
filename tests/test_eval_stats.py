@@ -38,6 +38,16 @@ def test_wilson_matches_reference_values() -> None:
         wilson(5, 3)
 
 
+def test_wilson_is_centered_off_the_observed_share() -> None:
+    # The Wilson interval is not the observed share plus and minus a margin. Its center
+    # is pulled toward one half, by z^2 / (2n), which is what keeps it from collapsing to
+    # a point at 0 or at 1: with 0 passes in 10 tasks it still runs up to 0.28, and with
+    # 10 in 10 it starts at 0.72. The margin is the same either way, so a center of the
+    # observed share alone would give 0.14 and 0.86, half the interval.
+    assert wilson(0, 10) == pytest.approx((0.0, 0.27753), abs=1e-4)
+    assert wilson(10, 10) == pytest.approx((0.72247, 1.0), abs=1e-4)
+
+
 def test_task_scores_excludes_platform_errors_counts_invalid_zero_and_reports_dropped() -> None:
     trials = [
         _Row("t1", "passed"),
