@@ -135,7 +135,7 @@ def _run(
         adapter_factory=adapter if callable(adapter) else (lambda _spec: adapter),
         sandbox=sandbox,
         trees=trees,
-        grader=Grader(FakeTestRunner([(0, _pass_log()), (1, _fail_log())])),
+        grader=Grader(FakeTestRunner([(0, _pass_log()), (1, _fail_log())] * epochs)),
         secrets=secrets,
         # A credentialed run refuses to start without a probe that passes.
         egress_preflight=(lambda _image: True) if credentialed else None,
@@ -415,7 +415,7 @@ def test_replay_prints_the_events_in_order_then_the_outcome_and_the_patch_stats(
 def test_replay_says_when_the_transcript_was_cut(tmp_path: Path) -> None:
     events = (
         ReplayEvent(1, "message", "a" * 600_000),
-        ReplayEvent(2, "tool_call", "edit"),
+        ReplayEvent(2, "tool_call", "b" * 600_000),
         ReplayEvent(3, "note", "done"),
     )
     cfg, run_id = _kept_run(tmp_path, replay={"max_mb": 1}, events=events)
@@ -507,7 +507,8 @@ def test_the_cli_run_registers_the_real_credential_as_a_secret(
 ) -> None:
     # The gateway reads the real token from this variable, and nothing else knew it: the run
     # scrubbed with the placeholder alone.
-    monkeypatch.setenv("ASSAY_CLAUDE_TOKEN", "the-real-token-value")
+    # Taken as the gateway takes it, without the whitespace at either end.
+    monkeypatch.setenv("ASSAY_CLAUDE_TOKEN", "  the-real-token-value\n")
     cfg, _ = _seed_env(tmp_path, n_tasks=1, with_cred=True, with_upstream=True)
     seen: dict[str, Any] = {}
 

@@ -5,11 +5,12 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import json
+import os
 import random
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -40,6 +41,15 @@ from assay.eval.config import (
     eval_config_hash,
 )
 from assay.eval.grader import Grader
+from assay.eval.replay import (
+    STDERR,
+    STDOUT,
+    TRANSCRIPT,
+    BadTranscript,
+    decode_events,
+    load_transcript,
+    render_timeline,
+)
 from assay.eval.report import EmptyReportError, build_report, render_json, render_text
 from assay.eval.sandbox.base import SandboxBackend, SandboxError, bundle_digest
 from assay.eval.sandbox.docker_backend import DockerBackend
@@ -807,6 +817,7 @@ def run_cli_eval(
         trees=trees,
         grader=grader,
         egress_preflight=_default_egress_preflight(sandbox),
+        secrets=known_secrets(config),
     )
     if as_json:
         print(
@@ -894,6 +905,21 @@ def run_compare(
     return 1 if any(cmp.verdict == UNMATCHED for cmp in result.comparisons) else 0
 
 
+def known_secrets(config: EvalConfig, env: Mapping[str, str] = os.environ) -> tuple[str, ...]:
+    """The real value of each credential the config names a source variable for.
+
+    The gateway reads the token from that variable, and nothing else knew it: a run from
+    the CLI scrubbed what it kept with the placeholder alone. Sections 10 and 11 of the
+    spec say the real token too. It is taken as the gateway takes it, without the
+    whitespace at either end, since that is the value that reaches the provider.
+    """
+    return tuple(
+        token
+        for credential in config.credentials
+        if credential.source_env and (token := env.get(credential.source_env, "").strip())
+    )
+
+
 def run_replay(
     config: EvalConfig,
     run_id: str,
@@ -905,6 +931,61 @@ def run_replay(
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
-    """Print what was kept for one trial, for ``assay eval replay``."""
-    _ = config, run_id, task_id, arm, epoch, as_json, stream, catalog_factory
-    return 1
+    """Print what was kept for one trial, for ``assay eval replay``.
+
+    Exit 1, saying what is missing, for an unknown run, a trial the run does not have,
+    a trial with no transcript kept, or one that cannot be read. It reads blobs only: no
+    Docker, no network, no process.
+    """
+    out = stream if stream is not None else sys.stdout
+    with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
+        try:
+            rows = [row for row in store.trials(run_id, arm_id=arm) if row.task_id == task_id]
+        except EvalStoreError as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+        if not rows:
+            print(
+                f"assay: run {run_id} has no trial of arm {arm} for task {task_id}",
+                file=sys.stderr,
+            )
+            return 1
+        trial = next((row for row in rows if row.epoch == epoch), None)
+        if trial is None:
+            epochs = ", ".join(str(row.epoch) for row in rows)
+            print(
+                f"assay: run {run_id} has no trial of arm {arm} for task {task_id} at "
+                f"epoch {epoch}. Its epochs are: {epochs}",
+                file=sys.stderr,
+            )
+            return 1
+        kept = store.artifacts(trial.trial_id)
+        transcript = next((art for art in kept if art.kind == TRANSCRIPT), None)
+        if transcript is None:
+            streams = ", ".join(
+                kind for kind in (STDOUT, STDERR) if any(art.kind == kind for art in kept)
+            )
+            print(
+                f"assay: no transcript is stored for trial {trial.trial_id} of arm {arm}, "
+                f"task {task_id}, epoch {epoch}. Its harness reported no events, or the run "
+                f"kept none for it (replay.store). Stored for it: {streams or 'nothing'}.",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            text = load_transcript(cat, transcript)
+            events = () if as_json else decode_events(text)
+        except (BadTranscript, UnicodeDecodeError) as exc:
+            print(
+                f"assay: the transcript stored for trial {trial.trial_id} cannot be read: {exc}",
+                file=sys.stderr,
+            )
+            return 1
+        if as_json:
+            print(text, end="" if text.endswith("\n") else "\n", file=out)
+            return 0
+        patch = cat.get_blob(trial.patch_ref).decode("utf-8") if trial.patch_ref else ""
+    timeline = render_timeline(trial, events, truncated=transcript.truncated, patch=patch)
+    print(timeline, end="", file=out)
+    return 0
