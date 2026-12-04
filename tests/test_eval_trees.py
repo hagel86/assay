@@ -8,9 +8,16 @@ from typing import Any
 
 import pytest
 
-from assay import git
+from assay import __version__, git
+from assay.config.errors import ConfigError
 from assay.eval.tasks import EvalTask
-from assay.eval.trees import MissingCommitError, SourceTarget, TreeBuildError, TreeCache
+from assay.eval.trees import (
+    MissingCommitError,
+    SourceTarget,
+    TreeBuildError,
+    TreeCache,
+    provider_for_collector_config,
+)
 
 
 def _init_repo(tmp_path: Path) -> tuple[Path, str, str]:
@@ -50,11 +57,11 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str, str]:
     return repo, base_sha, merge_sha
 
 
-def _task(base_commit: str, content_seed: str = "a") -> EvalTask:
+def _task(base_commit: str, content_seed: str = "a", *, source_id: str = "src1") -> EvalTask:
     return EvalTask(
         task_id="github:org/repo:1",
         content_hash="sha256:" + (content_seed * 64)[:64],
-        source_id="src1",
+        source_id=source_id,
         base_commit=base_commit,
         image="sha256:" + "b" * 64,
         test_cmd=("pytest",),
@@ -217,3 +224,111 @@ def test_missing_base_commit_raises_typed_error(tmp_path: Path) -> None:
     )
     with pytest.raises(MissingCommitError):
         cache.base_tree(_task("f" * 40))
+
+
+def test_same_source_different_content_hash_reuses_single_clone(tmp_path: Path) -> None:
+    repo, base_sha, merge_sha = _init_repo(tmp_path)
+    clone_calls: list[tuple[str, Path, str | None]] = []
+
+    def counting_clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
+        clone_calls.append((url, dest, credential_env))
+        git.clone(url, dest, credential_env=credential_env)
+
+    cache = TreeCache(
+        tmp_path / "cache",
+        provider_for=lambda _: SourceTarget(str(repo)),
+        history="none",
+        clone=counting_clone,
+    )
+    tree_a = cache.base_tree(_task(base_sha, content_seed="a"))
+    tree_b = cache.base_tree(_task(merge_sha, content_seed="b"))
+
+    assert tree_a != tree_b
+    assert len(clone_calls) == 1
+    assert (tree_a / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert not (tree_a / "future.py").exists()
+    assert (tree_b / "app.py").read_text(encoding="utf-8") == "x = 2\n"
+    assert (tree_b / "future.py").read_text(encoding="utf-8") == "secret = True\n"
+
+
+def test_provider_for_collector_config_resolves_targets_and_errors(tmp_path: Path) -> None:
+    repo, base_sha, _ = _init_repo(tmp_path)
+    digest = "sha256:" + "a" * 64
+    cfg_path = tmp_path / "collector.yaml"
+    cfg_path.write_text(
+        f"""\
+schema_version: 1
+collector_version: "{__version__}"
+catalog: "file://{tmp_path / "catalog"}"
+sources:
+  - id: public-gh
+    provider: github
+    repo: acme/pub
+    visibility: public
+    tenant: eng
+    default_branch: main
+    auth: {{method: none}}
+    issue_tracker: {{type: none}}
+    environment:
+      image: "registry.example/pub@{digest}"
+      test_cmd: [pytest]
+      log_parser: pytest_json
+  - id: enterprise-gh
+    provider: github
+    host: github.example.com
+    repo: acme/priv
+    visibility: private
+    tenant: eng
+    default_branch: main
+    auth: {{method: token, token_env: ASSAY_GH_PRIV_TOKEN}}
+    issue_tracker: {{type: none}}
+    environment:
+      image: "registry.example/priv@{digest}"
+      test_cmd: [pytest]
+      log_parser: pytest_json
+  - id: unsupported-gl
+    provider: gitlab
+    host: https://gitlab.example.net
+    repo: acme/gl
+    visibility: public
+    tenant: eng
+    default_branch: main
+    auth: {{method: none}}
+    issue_tracker: {{type: none}}
+    environment:
+      image: "registry.example/gl@{digest}"
+      test_cmd: [pytest]
+      log_parser: pytest_json
+""",
+        encoding="utf-8",
+    )
+
+    resolve = provider_for_collector_config(cfg_path)
+    assert resolve("public-gh") == SourceTarget(
+        clone_url="https://github.com/acme/pub.git",
+        credential_env=None,
+    )
+    assert resolve("enterprise-gh") == SourceTarget(
+        clone_url="https://github.example.com/acme/priv.git",
+        credential_env="ASSAY_GH_PRIV_TOKEN",
+    )
+    with pytest.raises(ConfigError):
+        resolve("no-such-source")
+    with pytest.raises(ConfigError):
+        resolve("unsupported-gl")
+
+    seen: list[tuple[str, str | None]] = []
+
+    def local_clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
+        seen.append((url, credential_env))
+        git.clone(str(repo), dest)
+
+    cache = TreeCache(
+        tmp_path / "cache",
+        provider_for=resolve,
+        history="none",
+        clone=local_clone,
+    )
+    tree = cache.base_tree(_task(base_sha, source_id="enterprise-gh"))
+    assert seen == [("https://github.example.com/acme/priv.git", "ASSAY_GH_PRIV_TOKEN")]
+    assert (tree / "app.py").read_text(encoding="utf-8") == "x = 1\n"

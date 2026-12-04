@@ -87,6 +87,7 @@ def agent_argv(
         "docker",
         "run",
         "--rm",
+        "-i",
         "--name",
         name,
         "--pull",

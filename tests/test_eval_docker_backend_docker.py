@@ -39,7 +39,8 @@ def test_docker_backend_isolation_no_network_no_host_home_no_root_write(tmp_path
     )
     try:
         script = (
-            "import socket, pathlib; "
+            "import socket, pathlib, sys; "
+            "assert sys.stdin.read() == 'hello-stdin'; "
             f"assert not pathlib.Path({str(sentinel)!r}).exists(); "
             "try:\n"
             "  socket.create_connection(('1.1.1.1', 80), timeout=1)\n"
@@ -56,7 +57,7 @@ def test_docker_backend_isolation_no_network_no_host_home_no_root_write(tmp_path
         res = backend.exec(
             handle,
             ["python3", "-c", script],
-            stdin=None,
+            stdin="hello-stdin",
             timeout=timedelta(seconds=30),
             max_output_bytes=65536,
         )
