@@ -357,3 +357,13 @@ def _holm_adjusted(comparisons: Sequence[Comparison], n_arms: int) -> tuple[Comp
     for (i, _), adjusted in zip(tested, holm([p for _, p in tested]), strict=True):
         out[i] = _decided(out[i], adjusted)
     return tuple(out)
+
+
+def render_text(result: ComparisonSet) -> str:
+    """Render the comparisons for the terminal, banners first."""
+    raise NotImplementedError
+
+
+def render_json(result: ComparisonSet) -> str:
+    """Render them as JSON carrying the exact same numbers as the text."""
+    raise NotImplementedError

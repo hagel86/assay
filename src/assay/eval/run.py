@@ -784,3 +784,15 @@ def run_report(
     rendered = render_json(rep) if as_json else render_text(rep)
     print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
     return 2 if rep.unreliable else 0
+
+
+def run_compare(
+    config: EvalConfig,
+    arms: Sequence[str],
+    *,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    """Compare every pair of ``arms`` (``RUN_ID:ARM_ID``, two or more); exit 1 refused."""
+    raise NotImplementedError
