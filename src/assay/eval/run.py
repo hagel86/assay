@@ -264,6 +264,32 @@ def run_eval(
                     backend=planned.backend,
                 )
         else:
+            replanning = [
+                f"--{name}"
+                for name, given in (
+                    ("arm", arms is not None and len(arms) > 0),
+                    ("limit", limit is not None),
+                    ("epochs", epochs is not None),
+                )
+                if given
+            ]
+            if replanning:
+                # A resume runs the plan the run already stored. These describe a
+                # different one, so they could only be ignored or mislead.
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=0,
+                    completed_trials=0,
+                    arms=arm_ids,
+                    backend=config.sandbox.backend,
+                    message=(
+                        "cannot resume with "
+                        + ", ".join(replanning)
+                        + ": a resume runs the plan the run already stored"
+                    ),
+                )
             existing_run = store.get_run(resume)
             if existing_run is None:
                 return RunOutcome(
