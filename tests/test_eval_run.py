@@ -430,7 +430,7 @@ def test_infra_error_exits_2_unopenable_catalog_exits_4_and_failed_preflight_exi
         epochs=1,
         sandbox=sb_never,
         trees=trees_e,
-        egress_preflight=lambda: False,
+        egress_preflight=lambda image: False,
     )
     assert out_pre.exit_code == 1
     assert len(sb_never.calls) == 0
@@ -946,7 +946,7 @@ def test_an_egress_run_is_refused_without_a_preflight_probe_and_runs_with_one_th
         trees=trees,
         adapter_factory=_adapter_factory(2),
         grader=Grader(FakeTestRunner([])),
-        egress_preflight=lambda: True,
+        egress_preflight=lambda image: True,
     )
     assert len(checked.specs) == 2
     assert ran.status == "finished"
@@ -971,7 +971,7 @@ def test_a_rejected_credential_stops_the_run_at_once(tmp_path: Path) -> None:
             sandbox=sandbox,
             trees=trees,
             grader=Grader(FakeTestRunner([])),
-            egress_preflight=lambda: True,
+            egress_preflight=lambda image: True,
         )
         assert out.exit_code == 2
         assert out.status == "interrupted"
@@ -1000,3 +1000,49 @@ def test_the_docker_backend_a_run_builds_serves_the_configured_upstreams(tmp_pat
     bare_backend = backend_for("docker", bare)
     assert isinstance(bare_backend, DockerBackend)
     assert bare_backend.upstreams == ()
+
+
+def test_the_preflight_probe_is_asked_about_the_image_an_egress_trial_runs_in(
+    tmp_path: Path,
+) -> None:
+    # The probe is a throwaway container. It runs in an image a trial will run in: the
+    # only one the run knows is there, and pinned.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, with_cred=True)
+    asked: list[str] = []
+
+    def passes(image: str) -> bool:
+        asked.append(image)
+        return True
+
+    ran = FakeBackend(script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.0))] * 2)
+    run_eval(
+        cfg,
+        epochs=1,
+        sandbox=ran,
+        trees=trees,
+        adapter_factory=_adapter_factory(2),
+        grader=Grader(FakeTestRunner([])),
+        egress_preflight=passes,
+    )
+    with FileCatalog(cfg.catalog_path()) as cat:
+        image = select_tasks(cat, cfg).tasks[0].image
+    assert asked == [image]
+    assert len(ran.specs) == 2
+
+
+def test_a_preflight_probe_that_cannot_run_refuses_the_run_and_says_why(tmp_path: Path) -> None:
+    # A probe that did not finish has shown nothing. The run is refused, as for a probe
+    # that failed, and the message tells the two apart.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, with_cred=True)
+    never = FakeBackend(script=[])
+
+    def cannot(image: str) -> bool:
+        raise SandboxError(f"the probe cannot start in {image}")
+
+    refused = run_eval(cfg, epochs=1, sandbox=never, trees=trees, egress_preflight=cannot)
+    assert refused.exit_code == 1
+    assert refused.status == "failed"
+    assert refused.message is not None
+    assert "could not run" in refused.message
+    assert "the probe cannot start" in refused.message
+    assert never.calls == []

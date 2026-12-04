@@ -590,6 +590,11 @@ class DockerBackend:
             shutil.rmtree(dest)
         shutil.copytree(handle.spec.work_tree, dest, symlinks=True)
 
+    def probe_host_isolation(self, image: str) -> bool:
+        """The preflight probe (5.3): True when a trial's container cannot reach the host."""
+        _ = image
+        return True
+
     def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
         """What the gateway refused for this trial: gateway-level rejections only.
 

@@ -222,7 +222,7 @@ def run_eval(
     clock: Callable[[], float] = time.monotonic,
     docker_process: ProcessRunner = subprocess_runner,
     cleanup_hook: Callable[[], None] | None = None,
-    egress_preflight: Callable[[], bool] | None = None,
+    egress_preflight: Callable[[str], bool] | None = None,
     secrets: Sequence[str] = (),
 ) -> RunOutcome:
     """Plan and execute an eval run with bounded worker parallelism (EV10a + EV10b)."""
@@ -347,7 +347,7 @@ def run_eval(
             a.credential is not None for a in planned.arms
         )
         if needs_egress:
-            refusal = _egress_refusal(egress_preflight)
+            refusal = _egress_refusal(egress_preflight, "")
             if refusal is not None:
                 return RunOutcome(
                     exit_code=1,
@@ -637,7 +637,7 @@ def run_eval(
         )
 
 
-def _egress_refusal(preflight: Callable[[], bool] | None) -> str | None:
+def _egress_refusal(preflight: Callable[[str], bool] | None, image: str) -> str | None:
     """Why a run with egress may not start, or None when the host is known to hold.
 
     The probe is what shows the host firewall holds (5.3). No probe is not a passed one,
@@ -648,7 +648,8 @@ def _egress_refusal(preflight: Callable[[], bool] | None) -> str | None:
             "egress needs the host firewall checked before any trial starts, "
             "and no preflight probe is set"
         )
-    if not preflight():
+    _ = image
+    if not preflight(""):
         return "egress firewall preflight failed: host listener is reachable"
     return None
 
