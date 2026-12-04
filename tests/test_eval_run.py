@@ -594,3 +594,84 @@ def test_wall_cap_after_final_trial_completes_finishes_not_interrupted(tmp_path:
         run_row = EvalStore(cat).get_run(out.run_id)
         assert run_row is not None
         assert run_row.status == "finished"
+
+
+class _ParallelFakeAdapter(FakeAdapter):
+    """FakeAdapter with no script: every trial gets the same invocation and report."""
+
+    def invocation(self, ctx: Any) -> Invocation:
+        _ = ctx
+        return Invocation(argv=("/bin/ok",), env={}, stdin=None, files={})
+
+    def report(self, ctx: Any, result: Any) -> AgentReport:
+        _ = ctx, result
+        return AgentReport(usage=None, events=(), crashed=False)
+
+
+def test_parallel_wall_cap_after_final_trial_completes_finishes_not_interrupted(
+    tmp_path: Path,
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, max_trials=10, max_wall_hours=1.0)
+    # 1 task * 2 arms * 1 epoch = 2 trials, 2 workers. The wall cap expires with both
+    # trials finished and nothing left to start.
+    ticks = iter([0.0, 10.0, 10.0])
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=2,
+        adapter_factory=lambda spec: _ParallelFakeAdapter(spec),
+        sandbox=FakeBackend(
+            script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(2)]
+        ),
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(2)])),
+        clock=lambda: next(ticks, 4000.0),
+    )
+    assert out.exit_code == 0
+    assert out.status == "finished"
+    assert out.completed_trials == 2
+    assert out.planned_trials == 2
+    assert out.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        run_row = EvalStore(cat).get_run(out.run_id)
+        assert run_row is not None
+        assert run_row.status == "finished"
+        rows = EvalStore(cat).trials(out.run_id)
+        assert sum(1 for r in rows if r.status == "done") == 2
+
+
+def test_parallel_wall_cap_with_pending_trials_interrupts_after_in_flight_finish(
+    tmp_path: Path,
+) -> None:
+    # 2 tasks * 2 arms * 1 epoch = 4 trials, 2 workers: the cap expires with 2 running and
+    # 2 still pending. Those 2 finish and are recorded; nothing new starts; exit 2.
+    cfg, trees = _seed_env(tmp_path, n_tasks=2, max_trials=10, max_wall_hours=1.0)
+    ticks = iter([0.0, 10.0, 10.0])
+    sb = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(4)]
+    )
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=2,
+        adapter_factory=lambda spec: _ParallelFakeAdapter(spec),
+        sandbox=sb,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(4)])),
+        trees=trees,
+        clock=lambda: next(ticks, 4000.0),
+    )
+    assert out.exit_code == 2
+    assert out.status == "interrupted"
+    assert out.completed_trials == 2
+    assert out.planned_trials == 4
+    assert out.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        run_row = EvalStore(cat).get_run(out.run_id)
+        assert run_row is not None
+        assert run_row.status == "interrupted"
+        rows = EvalStore(cat).trials(out.run_id)
+        assert sum(1 for r in rows if r.status == "done") == 2
+        assert sum(1 for r in rows if r.status == "pending") == 2
+        assert sum(1 for r in rows if r.status == "running") == 0
+    # Only the 2 claimed trials reached the backend; nothing new started after the cap.
+    assert len([c for c in sb.calls if c[0] == "create"]) == 2
