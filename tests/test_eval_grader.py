@@ -361,11 +361,10 @@ def test_ordinary_edit_to_a_path_containing_b_slash_is_graded(tmp_path: Path) ->
     # An ordinary edit to it is the most common thing an agent does; it must reach the
     # grading tree, and must not be reported as a dropped protected file.
     base, task = _base_and_task(tmp_path)
+    # The module is part of the base tree, so the edit applies to what the grader has.
+    (base / "src b").mkdir()
+    (base / "src b" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
     work = _committed_copy(base, tmp_path / "work")
-    (work / "src b").mkdir()
-    (work / "src b" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
-    _git(work, "add", "-A")
-    _git(work, "commit", "-m", "add module")
     (work / "src b" / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
     patch = _git(work, "--no-pager", "diff", "HEAD")
     assert patch.count(" b/") >= 2, "expected the header to hold more than one ' b/'"

@@ -110,9 +110,12 @@ def _parse_diff_header(line: str) -> tuple[tuple[str, str] | None, bool]:
 
     A quoted path ends at its closing quote, so nothing inside it can be mistaken for the
     separator: any header holding a quote is exact. An all-plain header has no such marker
-    and is split at its only ``" b/"``; when the line holds more than one, nothing says
-    which is the separator (``a/x b/y.py b/other.py``), so the paths are ambiguous and the
-    caller drops the section rather than guess.
+    and is cut at a ``" b/"``. The unchanged-path form every ordinary edit takes —
+    ``a/<path> b/<path>`` — is settled by trying each candidate: a cut inside the path
+    leaves a shorter left half and a longer right one, so the only cut whose halves are
+    equal is the separator. When no cut gives equal halves and the line holds more than one,
+    nothing says which is the separator (``a/x b/y.py b/other.py``), so the paths are
+    ambiguous and the caller drops the section rather than guess.
     """
     if not line.startswith("diff --git "):
         return None, False
@@ -152,10 +155,18 @@ def _parse_diff_header(line: str) -> tuple[tuple[str, str] | None, bool]:
     idx = rest.find(" b/")
     if idx == -1:
         return None, False
-    if rest.find(" b/", idx + 1) != -1:
-        # More than one place could be the separator and the line cannot say which.
-        return None, True
-    return (rest[2:idx], rest[idx + 3 :]), False
+    if rest.find(" b/", idx + 1) == -1:
+        # Only one place can be the separator: a rename, or a path without " b/".
+        return (rest[2:idx], rest[idx + 3 :]), False
+    while idx != -1:
+        old, new = rest[2:idx], rest[idx + 3 :]
+        if old == new:
+            # Same path on both sides: only the true separator cuts the line so.
+            return (old, new), False
+        idx = rest.find(" b/", idx + 1)
+    # Several places could be the separator and no cut gives the same path on both
+    # sides; the line cannot say which.
+    return None, True
 
 
 def _split_diff_sections(patch: str) -> list[tuple[tuple[str, ...], str, bool]]:
