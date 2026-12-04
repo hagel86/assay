@@ -438,9 +438,10 @@ def run_eval(
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 try:
                     while True:
-                        while len(in_flight) < effective_workers:
+                        while not wall_stopped and len(in_flight) < effective_workers:
                             if clock() >= deadline:
-                                wall_stopped = True
+                                # Interrupted only while trials still wait to start (6.4).
+                                wall_stopped = _has_pending(store, run_id)
                                 break
                             trial = store.claim_trial(run_id)
                             if trial is None:
@@ -479,8 +480,6 @@ def run_eval(
                                     agent_log=scrub(str(exc), secrets),
                                 )
                             record_trial(store, cat, execution)
-                        if wall_stopped and not in_flight:
-                            break
                 except KeyboardInterrupt:
                     for fut, trial in list(in_flight.items()):
                         fut.cancel()
