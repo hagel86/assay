@@ -330,6 +330,61 @@ def test_drops_git_quoted_test_and_protected_paths_with_quotes_backslashes_and_t
     assert f"diff --git a/{sneaky_dir}/conftest.py b/other.py" in grade3.dropped_protected_paths
 
 
+_GIT_ENV = {
+    "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_SYSTEM": "/dev/null",
+    "GIT_AUTHOR_NAME": "T",
+    "GIT_AUTHOR_EMAIL": "t@e",
+    "GIT_COMMITTER_NAME": "T",
+    "GIT_COMMITTER_EMAIL": "t@e",
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], env=_GIT_ENV, check=True, capture_output=True
+    ).stdout.decode("utf-8")
+
+
+def _committed_copy(src: Path, dest: Path) -> Path:
+    """A copy of ``src`` as a git repository with everything committed."""
+    shutil.copytree(src, dest)
+    _git(dest, "init", "--quiet", "--initial-branch=main")
+    _git(dest, "add", ".")
+    _git(dest, "commit", "-m", "base")
+    return dest
+
+
+def test_ordinary_edit_to_a_path_containing_b_slash_is_graded(tmp_path: Path) -> None:
+    # "src b/mod.py" holds " b/" inside its own name, so its header has two of them.
+    # An ordinary edit to it is the most common thing an agent does; it must reach the
+    # grading tree, and must not be reported as a dropped protected file.
+    base, task = _base_and_task(tmp_path)
+    work = _committed_copy(base, tmp_path / "work")
+    (work / "src b").mkdir()
+    (work / "src b" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "add module")
+    (work / "src b" / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
+    patch = _git(work, "--no-pager", "diff", "HEAD")
+    assert patch.count(" b/") >= 2, "expected the header to hold more than one ' b/'"
+
+    ok_log = _report_json(
+        [
+            ("tests/test_app.py::TestAdd::test_F2P", "passed"),
+            ("tests/test_app.py::test_p2p", "passed"),
+        ],
+        exitcode=0,
+    )
+    runner = _InspectingRunner([(0, ok_log)])
+    grade = Grader(runner).grade(task, base, patch, workdir=tmp_path / "w_bslash")
+
+    assert grade.dropped_protected_paths == ()
+    assert "protected_dropped" not in grade.flags
+    assert runner.snapshots[0]["src b/mod.py"] == "VALUE = 2\n"
+
+
 def test_header_parser_reports_exact_ambiguous_and_non_header_distinctly() -> None:
     # The three outcomes must stay distinct: a filter that reads "exact" as "ambiguous"
     # drops every change, and one that reads "ambiguous" as "exact" lets through what it
