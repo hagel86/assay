@@ -113,7 +113,9 @@ def test_cli_adapter_report_handles_malformed_and_extracts_anthropic_usage() -> 
                 exit_code=0, timed_out=False, stdout=bad, stderr="", wall_seconds=1.0
             ),
         )
-        assert rep.crashed is True or rep.events == ()
+        # The harness promised usage and printed none that could be read. That is a
+        # crash, even though the process exited 0.
+        assert rep.crashed is True
         assert rep.usage is None
 
     good = json.dumps({"result": "ok", "usage": {"input_tokens": 1200, "output_tokens": 345}})
