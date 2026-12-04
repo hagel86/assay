@@ -892,3 +892,19 @@ def run_compare(
     rendered = render_compare_json(result) if as_json else render_compare_text(result)
     print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
     return 1 if any(cmp.verdict == UNMATCHED for cmp in result.comparisons) else 0
+
+
+def run_replay(
+    config: EvalConfig,
+    run_id: str,
+    task_id: str,
+    arm: str,
+    *,
+    epoch: int = 0,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    """Print what was kept for one trial, for ``assay eval replay``."""
+    _ = config, run_id, task_id, arm, epoch, as_json, stream, catalog_factory
+    return 1

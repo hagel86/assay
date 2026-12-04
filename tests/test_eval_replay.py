@@ -1,22 +1,28 @@
-"""What a trial keeps for replay, and what never reaches it (EV15, 1 of 2).
+"""What a trial keeps for replay, what never reaches it, and reading it back (EV15).
 
-Through ``run_eval`` on the scripted sandbox and adapter, with a real catalog: the policy of
-``replay.store``, the scrub, and the cap of ``replay.max_mb``. Reading it back and printing
-it is the second part.
+The first part goes through ``run_eval`` on the scripted sandbox and adapter, with a real
+catalog: the policy of ``replay.store``, the scrub, and the cap of ``replay.max_mb``. The
+second reads it back: ``assay eval replay``.
 """
 
 from __future__ import annotations
 
+import io
 import json
+import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import pytest
+from test_cli_eval import _write_eval_yaml
 from test_eval_run import _pass_log, _seed_env
 
+from assay import cli
 from assay.catalog.store import FileCatalog
+from assay.eval import run as eval_run
 from assay.eval.adapters.base import (
     AgentProcessResult,
     AgentReport,
@@ -26,7 +32,8 @@ from assay.eval.adapters.base import (
     TrialContext,
 )
 from assay.eval.grader import Grader
-from assay.eval.run import run_eval
+from assay.eval.replay import render_timeline
+from assay.eval.run import RunOutcome, run_eval, run_replay
 from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxHandle
 from assay.eval.store import EvalArtifact, EvalStore, EvalTrial
 from assay.eval.types import EvalConfig, HarnessSpec, ReplaySpec
@@ -60,10 +67,12 @@ def _fix(work: Path) -> None:
     (work / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
 
 
-def _says(stdout: str, stderr: str = "", fix: Callable[[Path], None] = _fix) -> list[FakeExecStep]:
-    """Steps for two trials whose agent prints ``stdout`` and ``stderr``, and fixes ``add``."""
+def _says(
+    stdout: str, stderr: str = "", fix: Callable[[Path], None] = _fix, n: int = 2
+) -> list[FakeExecStep]:
+    """Steps for ``n`` trials whose agent prints ``stdout`` and ``stderr``, and fixes ``add``."""
     said = ExecResult(0, False, stdout, stderr, False, 0.1)
-    return [FakeExecStep(said, mutate=fix) for _ in range(2)]
+    return [FakeExecStep(said, mutate=fix) for _ in range(n)]
 
 
 def _step(events: Sequence[ReplayEvent]) -> FakeAdapterStep:
@@ -73,10 +82,9 @@ def _step(events: Sequence[ReplayEvent]) -> FakeAdapterStep:
     )
 
 
-def _scripted(events: Sequence[ReplayEvent]) -> FakeAdapter:
-    """An adapter that reports the same ``events`` for each trial."""
-    step = _step(events)
-    return FakeAdapter(script=[step, step])
+def _scripted(events: Sequence[ReplayEvent], n: int = 2) -> FakeAdapter:
+    """An adapter that reports the same ``events`` for each of ``n`` trials."""
+    return FakeAdapter(script=[_step(events) for _ in range(n)])
 
 
 class _Transcribes(FakeAdapter):
@@ -114,15 +122,16 @@ def _run(
     replay: dict[str, Any] | None = None,
     secrets: Sequence[str] = (),
     credentialed: bool = False,
+    epochs: int = 1,
 ) -> tuple[EvalConfig, str]:
-    """One arm, one epoch, two tasks: the first trial passes and the second fails its tests."""
+    """One arm, two tasks an epoch: the first trial passes and the second fails its tests."""
     cfg, trees = _seed_env(tmp_path, n_tasks=2, with_cred=credentialed, with_upstream=credentialed)
     if replay is not None:
         cfg = replace(cfg, replay=ReplaySpec(**replay))
     out = run_eval(
         cfg,
         arms=["arm-a"],
-        epochs=1,
+        epochs=epochs,
         adapter_factory=adapter if callable(adapter) else (lambda _spec: adapter),
         sandbox=sandbox,
         trees=trees,
@@ -325,3 +334,197 @@ def test_a_transcript_is_cut_between_events_and_its_row_says_so(tmp_path: Path) 
         assert art.truncated is True
         lines = blob.decode("utf-8").splitlines()
         assert [json.loads(line)["seq"] for line in lines] == [1]
+
+
+# Reading it back: ``assay eval replay`` (EV15, 2 of 2).
+
+_TASK = "github:org/repo:1"
+
+
+def _kept_run(
+    tmp_path: Path,
+    *,
+    epochs: int = 1,
+    replay: dict[str, Any] | None = None,
+    events: Sequence[ReplayEvent] = _EVENTS,
+) -> tuple[EvalConfig, str]:
+    """A run that kept a transcript for each of its trials."""
+    n = 2 * epochs
+    return _run(
+        tmp_path,
+        sandbox=FakeBackend(script=_says("hello\n", n=n)),
+        adapter=_scripted(events, n=n),
+        replay=replay,
+        epochs=epochs,
+    )
+
+
+def _trial_of(cfg: EvalConfig, run_id: str, task_id: str, epoch: int = 0) -> EvalTrial:
+    with FileCatalog(cfg.catalog_path()) as cat:
+        return next(
+            row
+            for row in EvalStore(cat).trials(run_id, "arm-a")
+            if row.task_id == task_id and row.epoch == epoch
+        )
+
+
+def _transcript_of(cfg: EvalConfig, trial: EvalTrial) -> str:
+    with FileCatalog(cfg.catalog_path()) as cat:
+        store = EvalStore(cat)
+        (kept,) = [art for art in store.artifacts(trial.trial_id) if art.kind == "transcript"]
+        return cat.get_blob(kept.blob_ref).decode("utf-8")
+
+
+def test_the_timeline_shows_each_event_then_how_the_trial_ended() -> None:
+    # An event that runs over several lines stays one event. A trial with no patch says so.
+    trial = EvalTrial(
+        trial_id="t",
+        run_id="r",
+        arm_id="a",
+        task_id="task",
+        epoch=2,
+        status="done",
+        outcome="timeout",
+        error_code="agent_timeout",
+    )
+    text = render_timeline(trial, (ReplayEvent(7, "tool_result", "first\nsecond"),), truncated=True)
+    assert text == (
+        "run r  arm a  task task  epoch 2\n"
+        "[7] tool_result: first\n"
+        "                 second\n"
+        "(transcript truncated: later events were not kept)\n"
+        "\n"
+        "outcome: timeout  (agent_timeout)\n"
+        "patch: none\n"
+    )
+
+
+def test_replay_prints_the_events_in_order_then_the_outcome_and_the_patch_stats(
+    tmp_path: Path,
+) -> None:
+    cfg, run_id = _kept_run(tmp_path)
+    out = io.StringIO()
+    assert run_replay(cfg, run_id, _TASK, "arm-a", stream=out) == 0
+    lines = out.getvalue().splitlines()
+    assert lines[0] == f"run {run_id}  arm arm-a  task {_TASK}  epoch 0"
+    assert lines[1:3] == ["[1] message: looking at add()", "[2] tool_call: edit app.py"]
+    outcome = _trial_of(cfg, run_id, _TASK).outcome
+    assert lines[-2:] == [f"outcome: {outcome}", "patch: 1 file, +2 -1"]
+
+
+def test_replay_says_when_the_transcript_was_cut(tmp_path: Path) -> None:
+    events = (
+        ReplayEvent(1, "message", "a" * 600_000),
+        ReplayEvent(2, "tool_call", "edit"),
+        ReplayEvent(3, "note", "done"),
+    )
+    cfg, run_id = _kept_run(tmp_path, replay={"max_mb": 1}, events=events)
+    out = io.StringIO()
+    assert run_replay(cfg, run_id, _TASK, "arm-a", stream=out) == 0
+    lines = out.getvalue().splitlines()
+    assert lines[1].startswith("[1] message: aaaa")
+    assert lines[2] == "(transcript truncated: later events were not kept)"
+    assert "[2]" not in out.getvalue()
+
+
+def test_replay_json_prints_the_stored_lines_as_they_were_stored(tmp_path: Path) -> None:
+    cfg, run_id = _kept_run(tmp_path)
+    out = io.StringIO()
+    assert run_replay(cfg, run_id, _TASK, "arm-a", as_json=True, stream=out) == 0
+    printed = out.getvalue()
+    assert printed == _transcript_of(cfg, _trial_of(cfg, run_id, _TASK))
+    assert [json.loads(line)["seq"] for line in printed.splitlines()] == [1, 2]
+
+
+def test_replay_prints_the_epoch_asked_for(tmp_path: Path) -> None:
+    cfg, run_id = _kept_run(tmp_path, epochs=2)
+    out = io.StringIO()
+    assert run_replay(cfg, run_id, _TASK, "arm-a", epoch=1, stream=out) == 0
+    assert out.getvalue().splitlines()[0] == f"run {run_id}  arm arm-a  task {_TASK}  epoch 1"
+
+
+def test_replay_names_what_is_missing_and_exits_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, run_id = _run(
+        tmp_path, sandbox=FakeBackend(script=_says("hello\n")), adapter=_scripted(())
+    )
+
+    def refused(task: str, arm: str, run: str | None = None, *, epoch: int = 0) -> str:
+        """What the command said on stderr. Nothing may reach stdout."""
+        assert run_replay(cfg, run or run_id, task, arm, epoch=epoch) == 1
+        caught = capsys.readouterr()
+        assert caught.out == ""
+        return caught.err
+
+    # The trial is there, with its two streams. Its adapter reported no events.
+    said = refused(_TASK, "arm-a")
+    assert "no transcript is stored" in said
+    assert "agent_stdout, agent_stderr" in said
+    said = refused(_TASK, "arm-a", epoch=5)
+    assert "epoch 5" in said and "epochs are: 0" in said
+    said = refused("github:org/repo:9", "arm-a")
+    assert "no trial of arm arm-a for task github:org/repo:9" in said
+    assert "arm arm-b" in refused(_TASK, "arm-b")
+    assert "unknown eval run" in refused(_TASK, "arm-a", run="no-such-run")
+
+
+def test_replay_refuses_a_transcript_that_cannot_be_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, run_id = _kept_run(tmp_path)
+    trial = _trial_of(cfg, run_id, _TASK)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        EvalStore(cat).put_artifact(trial.trial_id, "transcript", b"not an event\n")
+    assert run_replay(cfg, run_id, _TASK, "arm-a") == 1
+    assert "cannot be read" in capsys.readouterr().err
+
+
+def test_the_cli_prints_the_timeline_or_the_json_and_needs_no_docker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg, run_id = _kept_run(tmp_path)
+    cfg_path = _write_eval_yaml(tmp_path, cfg.catalog_path(), tmp_path / "work")
+
+    def _no_process(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("replay started a process")
+
+    for name in ("run", "Popen", "call", "check_call", "check_output"):
+        monkeypatch.setattr(subprocess, name, _no_process)
+    base = ["eval", "replay", run_id, _TASK, "--arm", "arm-a", "--config", str(cfg_path)]
+    assert cli.main(base) == 0
+    assert "[1] message: looking at add()" in capsys.readouterr().out
+    assert cli.main([*base, "--json"]) == 0
+    assert capsys.readouterr().out == _transcript_of(cfg, _trial_of(cfg, run_id, _TASK))
+    assert cli.main([*base, "--epoch", "9"]) == 1
+    assert "epoch 9" in capsys.readouterr().err
+
+
+def test_the_cli_run_registers_the_real_credential_as_a_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The gateway reads the real token from this variable, and nothing else knew it: the run
+    # scrubbed with the placeholder alone.
+    monkeypatch.setenv("ASSAY_CLAUDE_TOKEN", "the-real-token-value")
+    cfg, _ = _seed_env(tmp_path, n_tasks=1, with_cred=True, with_upstream=True)
+    seen: dict[str, Any] = {}
+
+    def _spy(_config: EvalConfig, **kwargs: Any) -> RunOutcome:
+        seen.update(kwargs)
+        return RunOutcome(
+            exit_code=0,
+            run_id="r",
+            status="finished",
+            planned_trials=0,
+            completed_trials=0,
+            arms=(),
+            backend="fake",
+        )
+
+    monkeypatch.setattr(eval_run, "run_eval", _spy)
+    for factory in ("SANDBOX", "TREES", "GRADER"):
+        monkeypatch.setattr(eval_run, f"_CLI_{factory}_FACTORY", lambda _config: None)
+    assert eval_run.run_cli_eval(cfg) == 0
+    assert seen.get("secrets") == ("the-real-token-value",)

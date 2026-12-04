@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 
+from assay.catalog.store import FileCatalog
 from assay.eval.adapters.base import ReplayEvent
-from assay.eval.store import EvalArtifact, EvalStore
+from assay.eval.store import EvalArtifact, EvalStore, EvalTrial
 from assay.eval.types import ReplaySpec
 from assay.types import Outcome
 
@@ -83,3 +84,27 @@ def store_transcript(
             kept += line
         stored.append(store.put_artifact(trial_id, TRANSCRIPT, bytes(kept), truncated=truncated))
     return tuple(stored)
+
+
+def load_transcript(catalog: FileCatalog, artifact: EvalArtifact) -> str:
+    """The stored transcript, as it was stored."""
+    _ = catalog, artifact
+    return ""
+
+
+def decode_events(text: str) -> tuple[ReplayEvent, ...]:
+    """The events of a stored transcript, in stored order."""
+    _ = text
+    return ()
+
+
+def render_timeline(
+    trial: EvalTrial,
+    events: Sequence[ReplayEvent],
+    *,
+    truncated: bool = False,
+    patch: str = "",
+) -> str:
+    """The trial and its transcript as something to read."""
+    _ = trial, events, truncated, patch
+    return ""
