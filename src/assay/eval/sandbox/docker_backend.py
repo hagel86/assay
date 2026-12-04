@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import uuid
@@ -16,6 +18,7 @@ from typing import ClassVar
 
 from assay.config.redact import looks_like_credential
 from assay.docker import (
+    INSPECT_TIMEOUT_SECONDS,
     ProcessRunner,
     StreamingRunner,
     docker_child_env,
@@ -33,6 +36,35 @@ from assay.eval.sandbox.base import (
 )
 
 _CLEANUP_TIMEOUT_SECONDS = 10.0
+# `docker image inspect --format` taking the image's Config.Env, as a JSON list of
+# "KEY=VALUE" strings. An image's ENV reaches the container through the image, never
+# through SandboxSpec, so the spec's own check cannot see it; this reads it to scrub it.
+_IMAGE_ENV_FORMAT = "{{json .Config.Env}}"
+
+
+def _parse_image_env(stdout: str, ref: str) -> dict[str, str]:
+    """The image's environment from ``docker image inspect``'s JSON list of ``KEY=VALUE``.
+
+    A list of strings is the environment. Null is an empty one: it is how the format
+    reports an image whose config has no ``Env`` at all. Anything else is refused, since
+    an environment that cannot be read cannot be scrubbed, and an unreadable one is
+    treated as one that may hold anything.
+    """
+    try:
+        entries = json.loads(stdout)
+    except ValueError as exc:
+        raise SandboxError(f"cannot read the environment of image {ref}: {exc}") from None
+    if entries is None:
+        return {}
+    if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
+        raise SandboxError(f"cannot read the environment of image {ref}: not a list of strings")
+    env: dict[str, str] = {}
+    for entry in entries:
+        key, sep, value = entry.partition("=")
+        if sep and key:
+            env[key] = value
+    return env
+
 
 _DEFAULT_CONTAINER_ENV: Mapping[str, str] = {
     "HOME": "/tmp/home",
@@ -152,6 +184,8 @@ class DockerHandle:
     started: bool = False
     denial_snapshot: tuple[EgressDenial, ...] = ()
     network_enabled: bool = False
+    # What the image bakes in with ENV, read at create so exec can scrub it.
+    image_env: Mapping[str, str] = field(default_factory=dict)
 
 
 class DockerBackend:
@@ -174,6 +208,8 @@ class DockerBackend:
         self._user = user
         self._setup_network = setup_network
         self._active: set[str] = set()
+        # The environment of each image read so far, by its pinned reference.
+        self._image_envs: dict[str, dict[str, str]] = {}
 
     @property
     def active_handles(self) -> int:
@@ -188,6 +224,39 @@ class DockerBackend:
         with contextlib.suppress(BaseException):
             self._process(["docker", "network", "rm", network_name], env, _CLEANUP_TIMEOUT_SECONDS)
 
+    def _read_image_env(self, ref: str, env: Mapping[str, str]) -> dict[str, str]:
+        """The environment the image bakes in, read once per image.
+
+        Fails closed. An environment that cannot be read cannot be scrubbed, and whether
+        it holds a credential is then unknown, so the read refusing is the sandbox
+        refusing: running on would be running unscrubbed.
+        """
+        cached = self._image_envs.get(ref)
+        if cached is not None:
+            return cached
+        try:
+            code, stdout, stderr = self._process(
+                ["docker", "image", "inspect", "--format", _IMAGE_ENV_FORMAT, ref],
+                dict(env),
+                INSPECT_TIMEOUT_SECONDS,
+            )
+        except OSError as exc:
+            raise SandboxError(f"cannot read the environment of image {ref}: {exc}") from None
+        except subprocess.TimeoutExpired:
+            raise SandboxError(
+                f"cannot read the environment of image {ref}: docker image inspect went over"
+                " its time box"
+            ) from None
+        if code != 0:
+            # stderr is docker's own complaint about an image reference; the child env
+            # it ran under is the allowlisted one, so nothing secret can be in it.
+            raise SandboxError(
+                f"cannot read the environment of image {ref}: {stderr.strip()[:200]}"
+            )
+        found = _parse_image_env(stdout, ref)
+        self._image_envs[ref] = found
+        return found
+
     def create(self, spec: SandboxSpec) -> SandboxHandle:
         if spec.egress and self._setup_network is None:
             raise BackendUnsupported(
@@ -198,6 +267,9 @@ class DockerBackend:
         network_name: str | None = None
         env = docker_child_env()
         try:
+            # Read first: when the image's environment cannot be read the sandbox refuses,
+            # and a refusal before anything is created leaves nothing to remove.
+            image_env = self._read_image_env(pinned_ref(spec.image)[0], env)
             if self._setup_network is not None:
                 network_name = self._setup_network(spec)
             _write_input_files(input_dir, spec.input_files)
@@ -215,6 +287,7 @@ class DockerBackend:
             network_name=network_name,
             vars={"bundle_dir": "/opt/harness"},
             network_enabled=network_name is not None,
+            image_env=image_env,
         )
 
     def exec(
@@ -236,6 +309,7 @@ class DockerBackend:
             handle.container_name,
             cmd=argv,
             user=self._user,
+            image_env=handle.image_env,
             network=network,
         )
         handle.started = True

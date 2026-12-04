@@ -7,9 +7,12 @@ import shutil
 import subprocess
 import threading
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from assay.catalog.errors import CatalogUnwritable
 from assay.catalog.records import (
@@ -23,11 +26,12 @@ from assay.catalog.records import (
     Watermark,
 )
 from assay.catalog.store import FileCatalog
+from assay.config.errors import ConfigError
 from assay.eval.adapters.base import AgentReport, HarnessAdapter, Invocation
-from assay.eval.config import parse_eval_config
+from assay.eval.config import eval_config_hash, parse_eval_config
 from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, extract_patch
-from assay.eval.run import plan, run_eval
+from assay.eval.run import RunOutcome, plan, run_eval
 from assay.eval.sandbox.base import ExecResult, SandboxError
 from assay.eval.store import EvalStore
 from assay.eval.tasks import select_tasks
@@ -236,6 +240,26 @@ def test_run_eval_limit_writes_rows_shuffles_interleaves_and_uses_single_thread(
         rows = EvalStore(cat).trials(out.run_id)
         assert len(rows) == n
         assert all(r.status == "done" for r in rows)
+
+
+def test_plan_refuses_a_limit_below_one(tmp_path: Path) -> None:
+    # `tasks[:limit]` with -1 drops the LAST task and plans the rest: a different run
+    # from the one asked for, with no error. A limit is a count of tasks, so it is at
+    # least 1; None keeps every task.
+    cfg, _ = _seed_env(tmp_path, n_tasks=4)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        sel = select_tasks(cat, cfg)
+    assert len(sel.tasks) == 4
+
+    for bad in (-1, -3, 0):
+        with pytest.raises(ConfigError) as exc_info:
+            plan(cfg, sel, limit=bad)
+        assert "limit" in " ".join(exc_info.value.problems)
+
+    # The positive control: a real limit plans exactly that many tasks, and no limit
+    # plans all of them, so the refusal above is not a blanket one.
+    assert len({item.task_id for item in plan(cfg, sel, limit=3).items}) == 3
+    assert len({item.task_id for item in plan(cfg, sel).items}) == 4
 
 
 def test_dry_run_and_max_trials_cap_and_wall_cap(tmp_path: Path) -> None:
@@ -568,6 +592,211 @@ def test_resume_dry_run_plans_without_executing_or_mutating_state(tmp_path: Path
     missing_res = run_eval(cfg, resume="no-such-run", dry_run=True, sandbox=sb_never, trees=None)
     assert missing_res.exit_code == 1
     assert missing_res.status == "failed"
+
+
+def _interrupted_run(tmp_path: Path, n_tasks: int) -> tuple[EvalConfig, TreeCache, str]:
+    """A run of n_tasks x 2 arms x 1 epoch stopped by an interrupt, so rows stay pending.
+
+    The first trial passes and the sandbox raises KeyboardInterrupt on the second, before
+    any later trial starts. The adapter has a step for every trial so that it is the
+    sandbox, not an unscripted adapter, that stops the run.
+    """
+    cfg, trees = _seed_env(tmp_path, n_tasks=n_tasks, max_trials=10)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(n_tasks * 2),
+        sandbox=FakeBackend(
+            script=[
+                FakeExecStep(ExecResult(0, False, "", "", False, 0.1)),
+                FakeExecStep(
+                    ExecResult(0, False, "", "", False, 0.0), raise_error=KeyboardInterrupt()
+                ),
+            ]
+        ),
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log())])),
+    )
+    assert out.exit_code == 3 and out.status == "interrupted"
+    assert out.run_id is not None
+    return cfg, trees, out.run_id
+
+
+def test_resume_names_a_retired_task_and_runs_nothing(tmp_path: Path) -> None:
+    # A task the catalog retired since the run started is no longer selected, so the
+    # run's stored rows name a task the resume cannot load. It must say which task and
+    # stop cleanly, not crash on a lookup, and must not run the other trials first.
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=3)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        doomed = next(
+            t.task_id for t in cat.list_records() if t.admission_status is AdmissionStatus.ADMITTED
+        )
+        record = cat.get_record(doomed)
+        assert record is not None
+        cat.upsert_record(
+            replace(
+                record,
+                admission_status=AdmissionStatus.RETIRED,
+                retire_reason="dup",
+                retired_at=datetime(2026, 12, 2, tzinfo=UTC),
+            )
+        )
+
+    sb = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(6)]
+    )
+    try:
+        out = run_eval(
+            cfg,
+            resume=run_id,
+            adapter_factory=_adapter_factory(6),
+            sandbox=sb,
+            trees=trees,
+            grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(6)])),
+            docker_process=lambda a, e, t: (0, "", ""),
+        )
+    except KeyError as error:
+        pytest.fail(f"resume crashed on the retired task instead of refusing: {error!r}")
+
+    assert out.exit_code == 1
+    assert out.status == "failed"
+    assert doomed in out.message
+    assert "retired" in out.message
+    assert len(sb.calls) == 0
+    # Nothing was written: the run stays interrupted, its rows stay as they were.
+    with FileCatalog(cfg.catalog_path()) as cat:
+        store = EvalStore(cat)
+        assert store.get_run(run_id).status == "interrupted"  # type: ignore[union-attr]
+        assert sum(1 for r in store.trials(run_id) if r.status == "done") == 1
+
+
+def _resume(cfg: EvalConfig, trees: TreeCache, run_id: str) -> tuple[RunOutcome, FakeBackend]:
+    """Resume run_id with a sandbox that can serve every remaining trial."""
+    sb = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(8)]
+    )
+    out = run_eval(
+        cfg,
+        resume=run_id,
+        adapter_factory=_adapter_factory(8),
+        sandbox=sb,
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(8)])),
+        docker_process=lambda a, e, t: (0, "", ""),
+    )
+    return out, sb
+
+
+def test_resume_refuses_a_config_that_would_decide_differently(tmp_path: Path) -> None:
+    # A resume runs the plan the run already stored. A config that changes what that plan
+    # is — here epochs, which decides how many trials each task has — is refused, since
+    # the stored rows and the config would disagree about what the run is.
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=2)
+    changed = replace(cfg, epochs=cfg.epochs + 1)
+    assert eval_config_hash(changed) != eval_config_hash(cfg)
+
+    out, sb = _resume(changed, trees, run_id)
+    assert out.exit_code == 1
+    assert out.status == "failed"
+    assert "config" in out.message
+    assert len(sb.calls) == 0
+    with FileCatalog(cfg.catalog_path()) as cat:
+        assert EvalStore(cat).get_run(run_id).status == "interrupted"  # type: ignore[union-attr]
+
+
+def test_resume_takes_a_larger_budget_and_refuses_a_smaller_one(tmp_path: Path) -> None:
+    # The budget decides only when a run stops, never what it runs, so a resume may
+    # raise a cap — a run stopped at max_wall_hours is continued with a larger one — but
+    # a lowered cap would stop it earlier than the stored plan intends.
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=2)
+
+    larger = replace(cfg, budget=replace(cfg.budget, max_wall_hours=cfg.budget.max_wall_hours + 1))
+    out_larger, sb_larger = _resume(larger, trees, run_id)
+    assert out_larger.exit_code == 0
+    assert out_larger.status == "finished"
+    assert out_larger.completed_trials == 4
+    assert len([c for c in sb_larger.calls if c[0] == "exec"]) == 3
+
+    # A fresh interrupted run, then a resume with a smaller wall cap.
+    cfg2, trees2, run_id2 = _interrupted_run(tmp_path / "smaller", n_tasks=2)
+    smaller = replace(
+        cfg2, budget=replace(cfg2.budget, max_wall_hours=cfg2.budget.max_wall_hours / 2)
+    )
+    out_smaller, sb_smaller = _resume(smaller, trees2, run_id2)
+    assert out_smaller.exit_code == 1
+    assert out_smaller.status == "failed"
+    assert "budget" in out_smaller.message
+    assert len(sb_smaller.calls) == 0
+    with FileCatalog(cfg2.catalog_path()) as cat:
+        assert EvalStore(cat).get_run(run_id2).status == "interrupted"  # type: ignore[union-attr]
+
+
+def test_resume_of_a_run_recorded_before_the_budget_less_hash(tmp_path: Path) -> None:
+    # Runs recorded before config_hash_no_budget was stored have None for it. They must
+    # still resume — the config check has nothing to compare against and steps aside —
+    # and the budget check must still protect them.
+    cfg, trees, run_id = _interrupted_run(tmp_path / "plain", n_tasks=2)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        with cat.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET config_hash_no_budget = NULL WHERE run_id = ?", (run_id,)
+            )
+        assert EvalStore(cat).get_run(run_id).config_hash_no_budget is None  # type: ignore[union-attr]
+    out, _ = _resume(cfg, trees, run_id)
+    assert out.exit_code == 0 and out.status == "finished"
+
+    cfg2, trees2, run_id2 = _interrupted_run(tmp_path / "lowered", n_tasks=2)
+    with FileCatalog(cfg2.catalog_path()) as cat:
+        with cat.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET config_hash_no_budget = NULL WHERE run_id = ?", (run_id2,)
+            )
+    lowered = replace(
+        cfg2, budget=replace(cfg2.budget, max_wall_hours=cfg2.budget.max_wall_hours / 2)
+    )
+    out2, sb2 = _resume(lowered, trees2, run_id2)
+    assert out2.exit_code == 1 and out2.status == "failed"
+    assert "budget" in out2.message
+    assert len(sb2.calls) == 0
+
+
+@pytest.mark.parametrize(
+    ("replanning", "flag"),
+    [
+        ({"arms": ["arm-a"]}, "--arm"),
+        ({"limit": 1}, "--limit"),
+        ({"epochs": 1}, "--epochs"),
+    ],
+)
+def test_resume_refuses_the_flags_that_replan_a_run(
+    tmp_path: Path, replanning: dict[str, Any], flag: str
+) -> None:
+    # A resume runs the plan the run already stored. --arm, --limit and --epochs each
+    # describe a different plan, so with --resume they can only be ignored or mislead;
+    # the resume refuses and names the flag rather than quietly running something else.
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=2)
+    sb = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1)) for _ in range(8)]
+    )
+    out = run_eval(
+        cfg,
+        resume=run_id,
+        adapter_factory=_adapter_factory(8),
+        sandbox=sb,
+        trees=trees,
+        grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(8)])),
+        docker_process=lambda a, e, t: (0, "", ""),
+        **replanning,
+    )
+    assert out.exit_code == 1
+    assert out.status == "failed"
+    assert flag in out.message
+    assert len(sb.calls) == 0
+    with FileCatalog(cfg.catalog_path()) as cat:
+        # Nothing ran and nothing was requeued: the run is exactly as it was interrupted.
+        store = EvalStore(cat)
+        assert store.get_run(run_id).status == "interrupted"  # type: ignore[union-attr]
+        assert sum(1 for r in store.trials(run_id) if r.status == "done") == 1
 
 
 def test_wall_cap_after_final_trial_completes_finishes_not_interrupted(tmp_path: Path) -> None:

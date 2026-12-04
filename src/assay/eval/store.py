@@ -16,11 +16,13 @@ from assay.types import Outcome
 _RUN_STATUSES = frozenset({"running", "finished", "interrupted", "failed"})
 _ARTIFACT_KINDS = frozenset({"transcript", "agent_stdout", "agent_stderr"})
 _EXCLUDED_OUTCOMES = frozenset({Outcome.INFRA_ERROR, Outcome.GRADER_ERROR})
+# The same outcomes by their stored spelling: the ones a resume runs again.
+RETRYABLE_OUTCOMES = frozenset(o.value for o in _EXCLUDED_OUTCOMES)
 _TRIAL_COLS = (
     "trial_id, run_id, arm_id, task_id, epoch, status, outcome, score, error_code, "
     "started_at, finished_at, agent_wall_seconds, agent_exit_code, "
     "f2p_passed, f2p_total, p2p_passed, p2p_total, input_tokens, output_tokens, "
-    "egress_denied, patch_ref, agent_log_ref, grade_log_ref, flags_json"
+    "egress_denied, patch_ref, agent_log_ref, grade_log_ref, flags_json, provider_signal"
 )
 
 
@@ -42,6 +44,8 @@ class EvalRun:
     sandbox_backend: str
     budget_json: str
     assay_version: str
+    # The config's hash with its budget left out: None for runs recorded before it was.
+    config_hash_no_budget: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,7 @@ class EvalTrial:
     agent_log_ref: str | None = None
     grade_log_ref: str | None = None
     flags: tuple[str, ...] = ()
+    provider_signal: str | None = None
 
 
 @dataclass(frozen=True)
@@ -135,32 +140,36 @@ def _row_to_arm(row: tuple[Any, ...]) -> EvalArm:
 
 
 def _row_to_trial(row: tuple[Any, ...]) -> EvalTrial:
-    flags = tuple(str(item) for item in json.loads(row[23]))
+    # Index by column name, read from _TRIAL_COLS, so a column appended to the query
+    # cannot be read as the one before it.
+    col = _TRIAL_COLS.replace(" ", "").split(",").index
+    flags = tuple(str(item) for item in json.loads(row[col("flags_json")]))
     return EvalTrial(
-        trial_id=row[0],
-        run_id=row[1],
-        arm_id=row[2],
-        task_id=row[3],
-        epoch=row[4],
-        status=row[5],
-        outcome=row[6],
-        score=row[7],
-        error_code=row[8],
-        started_at=row[9],
-        finished_at=row[10],
-        agent_wall_seconds=row[11],
-        agent_exit_code=row[12],
-        f2p_passed=row[13],
-        f2p_total=row[14],
-        p2p_passed=row[15],
-        p2p_total=row[16],
-        input_tokens=row[17],
-        output_tokens=row[18],
-        egress_denied=row[19],
-        patch_ref=row[20],
-        agent_log_ref=row[21],
-        grade_log_ref=row[22],
+        trial_id=row[col("trial_id")],
+        run_id=row[col("run_id")],
+        arm_id=row[col("arm_id")],
+        task_id=row[col("task_id")],
+        epoch=row[col("epoch")],
+        status=row[col("status")],
+        outcome=row[col("outcome")],
+        score=row[col("score")],
+        error_code=row[col("error_code")],
+        started_at=row[col("started_at")],
+        finished_at=row[col("finished_at")],
+        agent_wall_seconds=row[col("agent_wall_seconds")],
+        agent_exit_code=row[col("agent_exit_code")],
+        f2p_passed=row[col("f2p_passed")],
+        f2p_total=row[col("f2p_total")],
+        p2p_passed=row[col("p2p_passed")],
+        p2p_total=row[col("p2p_total")],
+        input_tokens=row[col("input_tokens")],
+        output_tokens=row[col("output_tokens")],
+        egress_denied=row[col("egress_denied")],
+        patch_ref=row[col("patch_ref")],
+        agent_log_ref=row[col("agent_log_ref")],
+        grade_log_ref=row[col("grade_log_ref")],
         flags=flags,
+        provider_signal=row[col("provider_signal")],
     )
 
 
@@ -176,7 +185,8 @@ class EvalStore:
     def _require_run(self, conn: sqlite3.Connection, run_id: str) -> EvalRun:
         row = conn.execute(
             "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
-            "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version "
+            "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
+            "config_hash_no_budget "
             "FROM eval_runs WHERE run_id = ?",
             (run_id,),
         ).fetchone()
@@ -197,6 +207,7 @@ class EvalStore:
         budget_json: str,
         assay_version: str,
         status: str = "running",
+        config_hash_no_budget: str | None = None,
     ) -> EvalRun:
         if status not in _RUN_STATUSES:
             raise EvalStoreError(f"invalid run status: {status!r}")
@@ -205,7 +216,8 @@ class EvalStore:
             conn.execute(
                 "INSERT INTO eval_runs (run_id, created_at, finished_at, status, config_hash, "
                 "config_blob, task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, "
-                "assay_version) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "assay_version, config_hash_no_budget) "
+                "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     created_at,
@@ -218,6 +230,7 @@ class EvalStore:
                     sandbox_backend,
                     budget_json,
                     assay_version,
+                    config_hash_no_budget,
                 ),
             )
             return self._require_run(conn, run_id)
@@ -226,7 +239,8 @@ class EvalStore:
         with self._catalog.transaction() as conn:
             row = conn.execute(
                 "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
-                "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version "
+                "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
+                "config_hash_no_budget "
                 "FROM eval_runs WHERE run_id = ?",
                 (run_id,),
             ).fetchone()
@@ -250,24 +264,31 @@ class EvalStore:
             )
 
     def add_arm(self, arm: EvalArm) -> None:
+        """Record an arm of a run. An arm's identity is its id within the run, so a second
+        one under an id already on record is refused by name and nothing is written."""
         with self._catalog.transaction() as conn:
             self._require_run(conn, arm.run_id)
-            conn.execute(
-                "INSERT OR IGNORE INTO eval_arms (run_id, arm_id, fingerprint, harness, "
-                "harness_version, bundle_digest, credential, model, params_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    arm.run_id,
-                    arm.arm_id,
-                    arm.fingerprint,
-                    arm.harness,
-                    arm.harness_version,
-                    arm.bundle_digest,
-                    arm.credential,
-                    arm.model,
-                    arm.params_json,
-                ),
-            )
+            try:
+                conn.execute(
+                    "INSERT INTO eval_arms (run_id, arm_id, fingerprint, harness, "
+                    "harness_version, bundle_digest, credential, model, params_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        arm.run_id,
+                        arm.arm_id,
+                        arm.fingerprint,
+                        arm.harness,
+                        arm.harness_version,
+                        arm.bundle_digest,
+                        arm.credential,
+                        arm.model,
+                        arm.params_json,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise EvalStoreError(
+                    f"run {arm.run_id!r} already has an arm {arm.arm_id!r}"
+                ) from exc
 
     def arms(self, run_id: str) -> tuple[EvalArm, ...]:
         with self._catalog.transaction() as conn:
@@ -341,15 +362,25 @@ class EvalStore:
             return _row_to_trial(updated)
 
     def requeue_trial(self, trial_id: str) -> None:
+        """Put a trial back to be run again: one not yet finished, or one whose outcome
+        is retried on resume. A trial with any other result refuses — its score is
+        recorded and requeueing could only erase it."""
         with self._catalog.transaction() as conn:
             row = conn.execute(
                 "SELECT status, outcome FROM eval_trials WHERE trial_id = ?", (trial_id,)
             ).fetchone()
             if row is None:
                 raise EvalStoreError(f"unknown trial: {trial_id!r}")
+            status, outcome = row
+            if status == "done" and outcome not in RETRYABLE_OUTCOMES:
+                raise EvalStoreError(
+                    f"trial {trial_id!r} finished as {outcome!r}, which is not retried; "
+                    "it cannot be requeued"
+                )
             conn.execute(
                 "UPDATE eval_trials SET status = 'pending', outcome = NULL, score = NULL, "
-                "error_code = NULL, started_at = NULL, finished_at = NULL WHERE trial_id = ?",
+                "error_code = NULL, started_at = NULL, finished_at = NULL, "
+                "provider_signal = NULL WHERE trial_id = ?",
                 (trial_id,),
             )
 
@@ -372,6 +403,7 @@ class EvalStore:
         agent_log_ref: str | None = None,
         grade_log_ref: str | None = None,
         flags: Sequence[str] = (),
+        provider_signal: str | None = None,
     ) -> EvalTrial:
         parsed = _parse_outcome(outcome)
         score = _score_for(parsed)
@@ -395,7 +427,8 @@ class EvalStore:
                 "finished_at = ?, agent_wall_seconds = ?, agent_exit_code = ?, "
                 "f2p_passed = ?, f2p_total = ?, p2p_passed = ?, p2p_total = ?, "
                 "input_tokens = ?, output_tokens = ?, egress_denied = ?, "
-                "patch_ref = ?, agent_log_ref = ?, grade_log_ref = ?, flags_json = ? "
+                "patch_ref = ?, agent_log_ref = ?, grade_log_ref = ?, flags_json = ?, "
+                "provider_signal = ? "
                 "WHERE trial_id = ?",
                 (
                     parsed.value,
@@ -415,6 +448,7 @@ class EvalStore:
                     agent_log_ref,
                     grade_log_ref,
                     json.dumps(list(flags)),
+                    provider_signal,
                     trial_id,
                 ),
             )
@@ -482,15 +516,23 @@ class EvalStore:
         redacted: bool = True,
         truncated: bool = False,
     ) -> EvalArtifact:
+        """Store a trial's artifact and return its reference.
+
+        The trial is looked up before the blob is written: the blob store has no garbage
+        collection, so a blob written for a trial that turns out not to exist would never
+        be reclaimed. A replace takes the trial's one slot for the kind; the superseded
+        blob stays, as every blob does.
+        """
         if kind not in _ARTIFACT_KINDS:
             raise EvalStoreError(f"invalid artifact kind: {kind!r}")
-        blob_ref = self._catalog.put_blob(data)
         with self._catalog.transaction() as conn:
             exists = conn.execute(
                 "SELECT 1 FROM eval_trials WHERE trial_id = ?", (trial_id,)
             ).fetchone()
             if exists is None:
                 raise EvalStoreError(f"unknown trial: {trial_id!r}")
+        blob_ref = self._catalog.put_blob(data)
+        with self._catalog.transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO eval_artifacts (trial_id, kind, blob_ref, redacted, "
                 "truncated) VALUES (?, ?, ?, ?, ?)",

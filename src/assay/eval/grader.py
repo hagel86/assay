@@ -16,14 +16,19 @@ from assay import git
 from assay.collect.paths import is_test_path
 from assay.collect.validation import RunnerInstallError, RunnerTimeout
 from assay.config.redact import scrub
-from assay.docker import DockerLimits, DockerTestRunner, ProcessRunner, subprocess_runner
+from assay.docker import (
+    DOCKER_EXIT,
+    DockerLimits,
+    DockerTestRunner,
+    ProcessRunner,
+    subprocess_runner,
+)
 from assay.eval.tasks import EvalTask
 from assay.eval.types import GradingSpec
 from assay.parsers import pytest_json
 from assay.parsers.pytest_json import TestStatus, UnparseableLog, normalize_test_id
 from assay.types import Outcome
 
-_DOCKER_INSTALL_EXIT = 125
 _C_ESCAPES: dict[str, int] = {
     "a": 0x07,
     "b": 0x08,
@@ -110,9 +115,12 @@ def _parse_diff_header(line: str) -> tuple[tuple[str, str] | None, bool]:
 
     A quoted path ends at its closing quote, so nothing inside it can be mistaken for the
     separator: any header holding a quote is exact. An all-plain header has no such marker
-    and is split at its only ``" b/"``; when the line holds more than one, nothing says
-    which is the separator (``a/x b/y.py b/other.py``), so the paths are ambiguous and the
-    caller drops the section rather than guess.
+    and is cut at a ``" b/"``. The unchanged-path form every ordinary edit takes —
+    ``a/<path> b/<path>`` — is settled by trying each candidate: a cut inside the path
+    leaves a shorter left half and a longer right one, so the only cut whose halves are
+    equal is the separator. When no cut gives equal halves and the line holds more than one,
+    nothing says which is the separator (``a/x b/y.py b/other.py``), so the paths are
+    ambiguous and the caller drops the section rather than guess.
     """
     if not line.startswith("diff --git "):
         return None, False
@@ -152,15 +160,46 @@ def _parse_diff_header(line: str) -> tuple[tuple[str, str] | None, bool]:
     idx = rest.find(" b/")
     if idx == -1:
         return None, False
-    if rest.find(" b/", idx + 1) != -1:
-        # More than one place could be the separator and the line cannot say which.
-        return None, True
-    return (rest[2:idx], rest[idx + 3 :]), False
+    if rest.find(" b/", idx + 1) == -1:
+        # Only one place can be the separator: a rename, or a path without " b/".
+        return (rest[2:idx], rest[idx + 3 :]), False
+    while idx != -1:
+        old, new = rest[2:idx], rest[idx + 3 :]
+        if old == new:
+            # Same path on both sides: only the true separator cuts the line so.
+            return (old, new), False
+        idx = rest.find(" b/", idx + 1)
+    # Several places could be the separator and no cut gives the same path on both
+    # sides; the line cannot say which.
+    return None, True
 
 
-def _split_diff_sections(patch: str) -> list[tuple[tuple[str, ...], str, bool]]:
-    """One ``(paths, text, uncertain)`` per file section; ``uncertain`` marks a header
-    whose plain paths could not be split with certainty (see ``_parse_diff_header``)."""
+def _plain_header_candidates(line: str) -> tuple[str, ...]:
+    """Every path an ambiguous all-plain header could name: both halves of every cut.
+
+    The filter reads these to label the section — a header any reading of which names a
+    test path is a test change, whatever the true separator is.
+    """
+    rest = line[len("diff --git ") :]
+    names: list[str] = []
+    idx = rest.find(" b/")
+    while idx != -1:
+        for path in (rest[2:idx], rest[idx + 3 :]):
+            if path and path not in names:
+                names.append(path)
+        idx = rest.find(" b/", idx + 1)
+    return tuple(names)
+
+
+def _split_diff_sections(
+    patch: str,
+) -> list[tuple[tuple[str, ...], str, bool]]:
+    """One ``(paths, text, uncertain)`` per file section.
+
+    ``uncertain`` marks a header whose plain paths could not be split with certainty (see
+    ``_parse_diff_header``); its ``paths`` are then every path the header could name,
+    not the two it does.
+    """
     if not patch.strip():
         return []
     sections: list[tuple[tuple[str, ...], list[str], bool]] = []
@@ -168,13 +207,15 @@ def _split_diff_sections(patch: str) -> list[tuple[tuple[str, ...], str, bool]]:
     current_lines: list[str] = []
     current_uncertain = False
     for line in patch.splitlines(keepends=True):
-        parsed, ambiguous = _parse_diff_header(line.rstrip("\r\n"))
+        header = line.rstrip("\r\n")
+        parsed, ambiguous = _parse_diff_header(header)
         if parsed is not None or ambiguous:
             if current_lines:
                 sections.append((current_paths, current_lines, current_uncertain))
-            current_paths = (
-                () if parsed is None else ((parsed[0],) if parsed[0] == parsed[1] else parsed)
-            )
+            if parsed is not None:
+                current_paths = (parsed[0],) if parsed[0] == parsed[1] else parsed
+            else:
+                current_paths = _plain_header_candidates(header)
             current_lines = [line]
             current_uncertain = ambiguous
         else:
@@ -195,11 +236,14 @@ def _filter_patch(
     dropped_protected: list[str] = []
     for paths, section, uncertain in _split_diff_sections(patch):
         if uncertain:
-            # The header's paths cannot be read with certainty, so the section cannot be
-            # checked against the test paths or the protected globs and is not let through.
-            # It is reported as a protected drop under its own header line: the drop stays
-            # visible even though no single path can be named for it.
+            # The header's paths cannot be read with certainty, so the section is not let
+            # through. It is labelled by what any reading of it names — a test change
+            # before a protected one — and reported under its own header line, since no
+            # single path can be named for it.
             header = section.splitlines()[0] if section else ""
+            if any(is_test_path(p, test_paths) for p in paths):
+                dropped_tests.append(header)
+                continue
             if header not in dropped_protected:
                 dropped_protected.append(header)
             continue
@@ -399,7 +443,7 @@ class Grader:
                 last_err = f"grade_install: {scrub(str(exc), secrets)}"
                 continue
             cleaned = scrub(raw_log, secrets)
-            if code == _DOCKER_INSTALL_EXIT:
+            if code == DOCKER_EXIT:
                 last_err = "docker_exit_125"
                 continue
             return (code, cleaned, None)

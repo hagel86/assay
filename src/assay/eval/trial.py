@@ -10,6 +10,7 @@ from pathlib import Path
 
 from assay.catalog.store import FileCatalog
 from assay.config.redact import scrub
+from assay.docker import DOCKER_EXIT
 from assay.eval.adapters.base import AgentProcessResult, HarnessAdapter, TrialContext
 from assay.eval.grader import Grader
 from assay.eval.patch import Rejected, extract_patch
@@ -267,6 +268,24 @@ def execute_trial(
                     provider_signal=exec_res.provider_signal,
                 )
 
+            if exec_res.exit_code == DOCKER_EXIT and not exec_res.timed_out:
+                # Docker's own failure: the container never ran, so nothing the harness
+                # did. Infrastructure, which a resume retries, not a harness crash.
+                return TrialExecution(
+                    trial_id=trial.trial_id,
+                    outcome=Outcome.INFRA_ERROR,
+                    error_code="docker_daemon_error",
+                    agent_wall_seconds=exec_res.wall_seconds,
+                    agent_exit_code=exec_res.exit_code,
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    egress_denied=len(denials),
+                    patch_text=extracted.patch,
+                    agent_log=agent_log,
+                    flags=tuple(flags),
+                    provider_signal=exec_res.provider_signal,
+                )
+
             if report.crashed and not extracted.patch.strip() and not exec_res.timed_out:
                 return TrialExecution(
                     trial_id=trial.trial_id,
@@ -362,6 +381,7 @@ def record_trial(
         agent_log_ref=agent_log_ref,
         grade_log_ref=grade_log_ref,
         flags=execution.flags,
+        provider_signal=execution.provider_signal,
     )
     return TrialOutcome(
         trial=finished,

@@ -290,44 +290,130 @@ def test_drops_git_quoted_test_and_protected_paths_with_quotes_backslashes_and_t
     (rename_src / sneaky_dir / "conftest.py").write_text("h = 1\n", encoding="utf-8")
     rename_base = tmp_path / "rename_base"
     shutil.copytree(rename_src, rename_base)
-    env = {
-        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_SYSTEM": "/dev/null",
-        "GIT_AUTHOR_NAME": "T",
-        "GIT_AUTHOR_EMAIL": "t@e",
-        "GIT_COMMITTER_NAME": "T",
-        "GIT_COMMITTER_EMAIL": "t@e",
-    }
-    for args in (
-        ["init", "--quiet", "--initial-branch=main"],
-        ["add", "."],
-        ["commit", "-m", "base"],
-    ):
-        subprocess.run(
-            ["git", "-C", str(rename_base), *args], env=env, check=True, capture_output=True
-        )
+    _git(rename_base, "init", "--quiet", "--initial-branch=main")
+    _git(rename_base, "add", ".")
+    _git(rename_base, "commit", "-m", "base")
     (rename_base / "tests").mkdir(exist_ok=True)
+    # A protected file whose own name needs quoting, renamed to a plain one: the header
+    # quotes the old path and not the new. Added in its own commit first, so that all
+    # three renames below land in one staged diff.
+    (rename_base / 'a"x').mkdir()
+    (rename_base / 'a"x' / "conftest.py").write_text("g = 1\n", encoding="utf-8")
+    _git(rename_base, "add", "-A")
+    _git(rename_base, "commit", "-m", "add quoted conftest")
     (rename_base / "app.py").rename(rename_base / "tests" / 'test_"evil".py')
     (rename_base / sneaky_dir / "conftest.py").rename(rename_base / "other.py")
-    subprocess.run(
-        ["git", "-C", str(rename_base), "add", "-A"], env=env, check=True, capture_output=True
-    )
-    real_renames = subprocess.run(
-        ["git", "-C", str(rename_base), "--no-pager", "diff", "--cached", "-M", "HEAD"],
-        env=env,
-        check=True,
-        capture_output=True,
-    ).stdout.decode("utf-8")
+    (rename_base / 'a"x' / "conftest.py").rename(rename_base / "renamed_conf.py")
+    _git(rename_base, "add", "-A")
+    real_renames = _git(rename_base, "--no-pager", "diff", "--cached", "-M", "HEAD")
     assert "rename from" in real_renames
+    # Each path is quoted on its own, so git writes the two mixed forms.
+    assert 'diff --git a/app.py "b/tests/test_\\"evil\\".py"' in real_renames
+    assert 'diff --git "a/a\\"x/conftest.py" b/renamed_conf.py' in real_renames
     runner3 = _InspectingRunner([(0, ok_log)])
     grade3 = Grader(runner3).grade(task, base, real_renames, workdir=tmp_path / "w_ren")
     assert "tests_modified" in grade3.flags
     assert 'tests/test_"evil".py' in grade3.dropped_test_paths
     assert "protected_dropped" in grade3.flags
+    # The quoted old path is read exactly, so this one is named, not left as a header line.
+    assert 'a"x/conftest.py' in grade3.dropped_protected_paths
     # The ambiguous header is dropped and reported under its own line: the filter cannot
     # name the old path with certainty, and says so instead of guessing.
     assert f"diff --git a/{sneaky_dir}/conftest.py b/other.py" in grade3.dropped_protected_paths
+    # The drop is real: neither the protected files nor the names they were renamed to
+    # reach the grading tree.
+    assert "other.py" not in runner3.snapshots[0]
+    assert "renamed_conf.py" not in runner3.snapshots[0]
+    assert f"{sneaky_dir}/conftest.py" not in runner3.snapshots[0]
+
+
+_GIT_ENV = {
+    "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_SYSTEM": "/dev/null",
+    "GIT_AUTHOR_NAME": "T",
+    "GIT_AUTHOR_EMAIL": "t@e",
+    "GIT_COMMITTER_NAME": "T",
+    "GIT_COMMITTER_EMAIL": "t@e",
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], env=_GIT_ENV, check=True, capture_output=True
+    ).stdout.decode("utf-8")
+
+
+def _committed_copy(src: Path, dest: Path) -> Path:
+    """A copy of ``src`` as a git repository with everything committed."""
+    shutil.copytree(src, dest)
+    _git(dest, "init", "--quiet", "--initial-branch=main")
+    _git(dest, "add", ".")
+    _git(dest, "commit", "-m", "base")
+    return dest
+
+
+def test_ordinary_edit_to_a_path_containing_b_slash_is_graded(tmp_path: Path) -> None:
+    # "src b/mod.py" holds " b/" inside its own name, so its header has two of them.
+    # An ordinary edit to it is the most common thing an agent does; it must reach the
+    # grading tree, and must not be reported as a dropped protected file.
+    base, task = _base_and_task(tmp_path)
+    # The module is part of the base tree, so the edit applies to what the grader has.
+    (base / "src b").mkdir()
+    (base / "src b" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    work = _committed_copy(base, tmp_path / "work")
+    (work / "src b" / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
+    patch = _git(work, "--no-pager", "diff", "HEAD")
+    assert patch.count(" b/") >= 2, "expected the header to hold more than one ' b/'"
+
+    ok_log = _report_json(
+        [
+            ("tests/test_app.py::TestAdd::test_F2P", "passed"),
+            ("tests/test_app.py::test_p2p", "passed"),
+        ],
+        exitcode=0,
+    )
+    runner = _InspectingRunner([(0, ok_log)])
+    grade = Grader(runner).grade(task, base, patch, workdir=tmp_path / "w_bslash")
+
+    assert grade.dropped_protected_paths == ()
+    assert "protected_dropped" not in grade.flags
+    assert runner.snapshots[0]["src b/mod.py"] == "VALUE = 2\n"
+
+
+def test_ambiguous_test_path_is_reported_as_a_test_drop_not_a_protected_one(
+    tmp_path: Path,
+) -> None:
+    # "tests/test_a b/x.py" holds " b/" inside its name, so a rename away from it has two
+    # candidate separators and different halves: genuinely ambiguous. Whatever the cut,
+    # the old path is under tests/, so it is the agent editing a test — not touching a
+    # protected file — and the report must say so.
+    base, task = _base_and_task(tmp_path)
+    sneaky = Path("tests") / "test_a b" / "x.py"
+    (base / sneaky).parent.mkdir(parents=True)
+    (base / sneaky).write_text("def test_x(): pass\n", encoding="utf-8")
+    work = _committed_copy(base, tmp_path / "work")
+    (work / sneaky).rename(work / "renamed_module.py")
+    _git(work, "add", "-A")
+    patch = _git(work, "--no-pager", "diff", "--cached", "-M", "HEAD")
+    assert f"diff --git a/{sneaky.as_posix()} b/renamed_module.py" in patch
+
+    ok_log = _report_json(
+        [
+            ("tests/test_app.py::TestAdd::test_F2P", "passed"),
+            ("tests/test_app.py::test_p2p", "passed"),
+        ],
+        exitcode=0,
+    )
+    runner = _InspectingRunner([(0, ok_log)])
+    grade = Grader(runner).grade(task, base, patch, workdir=tmp_path / "w_amb")
+
+    assert "tests_modified" in grade.flags
+    assert "protected_dropped" not in grade.flags
+    # Reported under its own header line: an ambiguous header cannot name one true path.
+    assert grade.dropped_test_paths == (f"diff --git a/{sneaky.as_posix()} b/renamed_module.py",)
+    assert grade.dropped_protected_paths == ()
+    assert "renamed_module.py" not in runner.snapshots[0]
 
 
 def test_header_parser_reports_exact_ambiguous_and_non_header_distinctly() -> None:

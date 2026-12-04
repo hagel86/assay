@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from assay.catalog import migrations
+from assay.catalog.blobs import BlobMissing
 from assay.catalog.errors import CatalogSchemaTooNew
 from assay.catalog.records import (
     AdmissionStatus,
@@ -124,11 +127,11 @@ def _seed_run(store: EvalStore, run_id: str = "run-1") -> None:
     )
 
 
-def test_fresh_catalog_is_v9_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
+def test_fresh_catalog_is_v10_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
     fresh = tmp_path / "fresh"
     with FileCatalog(fresh) as cat:
         with cat.transaction() as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
 
     old_dir = tmp_path / "v7"
     old_dir.mkdir()
@@ -156,8 +159,85 @@ def test_fresh_catalog_is_v9_and_v7_upgrades_preserving_records(tmp_path: Path) 
 
     with FileCatalog(old_dir) as upgraded:
         with upgraded.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 9
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 10
         assert upgraded.get_record("github:org/repo:1") is not None
+
+
+def test_v9_upgrades_to_v10_keeping_every_trial_and_its_result(tmp_path: Path) -> None:
+    # A run recorded before provider_signal existed: the migration must add the column
+    # without touching a single stored result.
+    old_dir = tmp_path / "v9"
+    old_dir.mkdir()
+    conn = sqlite3.connect(old_dir / "catalog.sqlite")
+    for _, script in migrations._migrations()[:9]:
+        for stmt in script.split(";"):
+            if stmt.strip():
+                conn.execute(stmt)
+    conn.execute("PRAGMA user_version = 9")
+    conn.commit()
+    conn.close()
+
+    frozen = sqlite3.connect(old_dir / "catalog.sqlite")
+    columns_before = [row[1] for row in frozen.execute("PRAGMA table_info(eval_trials)").fetchall()]
+    assert "provider_signal" not in columns_before
+    frozen.execute(
+        "INSERT INTO eval_runs (run_id, created_at, finished_at, status, config_hash, "
+        "config_blob, task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, "
+        "assay_version) VALUES ('run-old', '2026-12-01T00:00:00+00:00', NULL, 'running', "
+        "'h', 'h', 'h', 'h', 11, 'docker', '{}', '0.1.0')"
+    )
+    frozen.execute(
+        "INSERT INTO eval_trials (trial_id, run_id, arm_id, task_id, epoch, status, outcome, "
+        "score, error_code, f2p_passed, f2p_total) VALUES "
+        "('t-pass', 'run-old', 'arm-a', 'task-1', 0, 'done', 'passed', 1, NULL, 1, 1), "
+        "('t-infra', 'run-old', 'arm-a', 'task-1', 1, 'done', 'infra_error', NULL, 'boom', 0, 1), "
+        "('t-pending', 'run-old', 'arm-a', 'task-1', 2, 'pending', NULL, NULL, NULL, NULL, NULL)"
+    )
+    frozen.commit()
+    frozen.close()
+
+    with FileCatalog(old_dir) as cat:
+        with cat.transaction() as c:
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 10
+        rows = {r.trial_id: r for r in EvalStore(cat).trials("run-old")}
+        assert rows["t-pass"].outcome == "passed" and rows["t-pass"].score == 1
+        assert rows["t-infra"].outcome == "infra_error" and rows["t-infra"].error_code == "boom"
+        assert rows["t-pending"].status == "pending"
+        # No signal was ever recorded for these, and none is invented.
+        assert all(r.provider_signal is None for r in rows.values())
+
+        # The added column is live: a trial finished after the upgrade can carry a signal.
+        store = EvalStore(cat)
+        store.finish_trial("t-pending", Outcome.INFRA_ERROR, error_code="x", provider_signal="s")
+        stored = next(r for r in store.trials("run-old") if r.trial_id == "t-pending")
+        assert stored.provider_signal == "s"
+        # The three rows the upgrade found are exactly the three it was given.
+        assert len(store.trials("run-old")) == 3
+
+        # The run gained config_hash_no_budget. A run recorded before the column existed
+        # reads None for it, never a made-up value: a resume then has nothing to check the
+        # config against and says so rather than refusing or inventing a match.
+        run = store.get_run("run-old")
+        assert run is not None
+        assert run.config_hash_no_budget is None
+        assert (run.config_hash, run.budget_json) == ("h", "{}")
+
+        # A run created after the upgrade records it.
+        store.create_run(
+            run_id="run-new",
+            config_hash="h2",
+            config_blob="h2",
+            task_set_hash="h2",
+            prompt_hash="h2",
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+            config_hash_no_budget="nb",
+        )
+        fresh = store.get_run("run-new")
+        assert fresh is not None and fresh.config_hash_no_budget == "nb"
+        assert fresh.config_hash == "h2"
 
 
 def test_plan_trials_is_idempotent_and_creates_pending_rows(tmp_path: Path) -> None:
@@ -171,6 +251,60 @@ def test_plan_trials_is_idempotent_and_creates_pending_rows(tmp_path: Path) -> N
         assert len(second) == 3
         assert {t.trial_id for t in first} == {t.trial_id for t in second}
         assert all(t.status == "pending" for t in store.trials("run-1", "arm-a"))
+
+
+def test_a_negative_epoch_refuses_the_whole_batch_and_writes_nothing(tmp_path: Path) -> None:
+    # Epochs are counted from zero, so there is no trial a negative one could stand for.
+    # The check is made over the whole batch before a row is written, and it names the
+    # epoch. The table refuses a negative epoch as well, but by silently ignoring the
+    # row: without this check plan_trials fails on the row it then cannot read back, with
+    # a TypeError that says nothing about which epoch was wrong.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+
+        with pytest.raises(EvalStoreError, match="epoch must be >= 0"):
+            store.plan_trials("run-1", [("arm-a", "t1", -1)])
+        assert store.trials("run-1") == ()
+
+        with pytest.raises(EvalStoreError, match="epoch must be >= 0"):
+            store.plan_trials("run-1", [("arm-a", "t1", 0), ("arm-a", "t2", -1)])
+        assert store.trials("run-1") == ()
+
+        # The run is none the worse for it: a batch with no bad epoch plans as usual.
+        planned = store.plan_trials("run-1", [("arm-a", "t1", 0)])
+        assert [t.epoch for t in planned] == [0]
+        assert len(store.trials("run-1")) == 1
+
+
+def test_add_arm_refuses_a_second_arm_under_the_same_id_and_keeps_the_first(
+    tmp_path: Path,
+) -> None:
+    # INSERT OR IGNORE hid a conflict: a second arm under an id already used was dropped
+    # without a word, leaving the run measuring whatever the first one was. An arm's
+    # identity is its id within the run, so a second one under it is refused.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        first = store.arms("run-1")
+        assert len(first) == 1 and first[0].model == "m1"
+
+        clash = replace(first[0], fingerprint="sha256:" + "e" * 64, model="a-different-model")
+        with pytest.raises(EvalStoreError) as exc_info:
+            store.add_arm(clash)
+        assert "arm-a" in str(exc_info.value)
+
+        # Refused means unchanged: the first arm is still the one on record.
+        after = store.arms("run-1")
+        assert after == first
+
+        # A different id under the same run is a different arm and is added.
+        store.add_arm(replace(first[0], arm_id="arm-b", model="m2"))
+        assert [a.arm_id for a in store.arms("run-1")] == ["arm-a", "arm-b"]
+
+        # An arm of a run that does not exist is refused too.
+        with pytest.raises(EvalStoreError):
+            store.add_arm(replace(first[0], run_id="no-such-run", arm_id="arm-z"))
 
 
 def test_claim_trial_hands_each_pending_row_to_one_concurrent_caller(tmp_path: Path) -> None:
@@ -230,6 +364,72 @@ def test_finish_trial_scores_rejects_unknown_and_blocks_outcome_change(tmp_path:
         assert status.total_wall_seconds == pytest.approx(4.5)
 
 
+def test_requeue_trial_refuses_every_terminal_outcome_and_keeps_its_result(
+    tmp_path: Path,
+) -> None:
+    # A trial with a terminal result is never run again, so requeueing it could only
+    # erase a recorded score. The store enforces that itself: no caller has to remember.
+    terminal = (
+        Outcome.PASSED,
+        Outcome.FAILED_TESTS,
+        Outcome.REGRESSION,
+        Outcome.TIMEOUT,
+        Outcome.BLOCKED,
+        Outcome.FLAGGED_FOR_HUMAN,
+        Outcome.HARNESS_CRASH,
+        Outcome.INVALID,
+    )
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        trials = store.plan_trials("run-1", [("arm-a", f"t{i}", 0) for i in range(len(terminal))])
+        for trial, outcome in zip(trials, terminal, strict=True):
+            done = store.finish_trial(trial.trial_id, outcome, f2p_passed=1, f2p_total=1)
+            assert done.status == "done" and done.outcome == outcome.value
+
+            with pytest.raises(EvalStoreError) as exc_info:
+                store.requeue_trial(trial.trial_id)
+            assert outcome.value in str(exc_info.value)
+
+            # Refused means untouched: the result, its score and its outcome all survive.
+            after = next(r for r in store.trials("run-1") if r.trial_id == trial.trial_id)
+            assert (after.status, after.outcome, after.score) == (
+                done.status,
+                done.outcome,
+                done.score,
+            )
+
+        with pytest.raises(EvalStoreError):
+            store.requeue_trial("no-such-trial")
+
+
+def test_requeue_trial_still_takes_pending_running_and_retryable_trials(tmp_path: Path) -> None:
+    # The positive control: what a resume and an interrupt rely on keeps working.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        spec = [("arm-a", "pending", 0), ("arm-a", "running", 0), ("arm-a", "infra", 0)]
+        spec.append(("arm-a", "grader", 0))
+        pending, running, infra, grader = store.plan_trials("run-1", spec)
+        claimed = store.claim_trial("run-1", trial_id=running.trial_id)
+        assert claimed is not None and claimed.status == "running"
+        store.finish_trial(infra.trial_id, Outcome.INFRA_ERROR, error_code="boom")
+        store.finish_trial(grader.trial_id, Outcome.GRADER_ERROR, error_code="conflict")
+
+        for trial in (pending, running, infra, grader):
+            store.requeue_trial(trial.trial_id)
+
+        rows = {r.trial_id: r for r in store.trials("run-1")}
+        for trial in (pending, running, infra, grader):
+            row = rows[trial.trial_id]
+            assert (row.status, row.outcome, row.error_code) == ("pending", None, None)
+        # The store hands back exactly the four, none twice.
+        handed = [store.claim_trial("run-1") for _ in range(4)]
+        assert all(t is not None for t in handed)
+        assert len({t.trial_id for t in handed if t is not None}) == 4
+        assert store.claim_trial("run-1") is None
+
+
 def test_eval_writes_leave_collector_tables_unchanged_and_store_artifacts(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as cat:
         rec = _sample_record(cat)
@@ -262,6 +462,42 @@ def test_eval_writes_leave_collector_tables_unchanged_and_store_artifacts(tmp_pa
                 for tbl in ("records", "decisions", "watermarks")
             }
         assert before == after
+
+
+def _blob_count(root: Path) -> int:
+    blobs = root / "blobs"
+    return sum(1 for _ in blobs.rglob("*") if _.is_file()) if blobs.is_dir() else 0
+
+
+def test_put_artifact_for_an_unknown_trial_leaves_no_orphan_blob(tmp_path: Path) -> None:
+    # The blob was written before the trial was looked up, so an unknown trial — or a bad
+    # kind that passes the first check — stranded a blob nothing references. Nothing is
+    # garbage-collected, so it would sit there for good.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _seed_run(store)
+        (trial,) = store.plan_trials("run-1", [("arm-a", "t1", 0)])
+        before = _blob_count(tmp_path)
+
+        with pytest.raises(EvalStoreError):
+            store.put_artifact("no-such-trial", "agent_stdout", b"stranded", truncated=False)
+        assert _blob_count(tmp_path) == before
+        with pytest.raises(BlobMissing):
+            cat.get_blob("sha256:" + hashlib.sha256(b"stranded").hexdigest())
+
+        # The positive control: a real trial stores its artifact and exactly one blob.
+        art = store.put_artifact(trial.trial_id, "agent_stdout", b"kept", truncated=False)
+        assert _blob_count(tmp_path) == before + 1
+        assert cat.get_blob(art.blob_ref) == b"kept"
+        assert store.artifacts(trial.trial_id) == (art,)
+
+        # A replace takes the trial's one slot. The superseded blob stays: the blob store
+        # has no deletion and no garbage collection, by design, so this is stated as the
+        # behaviour rather than left to be discovered.
+        replaced = store.put_artifact(trial.trial_id, "agent_stdout", b"newer", truncated=False)
+        assert _blob_count(tmp_path) == before + 2
+        assert cat.get_blob(replaced.blob_ref) == b"newer"
+        assert store.artifacts(trial.trial_id) == (replaced,)
 
 
 def test_older_schema_ceiling_still_raises_catalog_schema_too_new(

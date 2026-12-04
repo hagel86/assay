@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from assay.docker import streaming_runner
+from assay.docker import ProcessRunner, streaming_runner
 from assay.eval.sandbox.base import (
     SandboxError,
+    SandboxHandle,
     SandboxLimits,
     SandboxSpec,
     check_backend_contract,
@@ -54,14 +58,8 @@ def test_docker_backend_passes_contract_with_fake_streaming_runner(tmp_path: Pat
                 (work / f"{work.name}.txt").write_text("ok", encoding="utf-8")
         return (0, "out", "", False)
 
-    def fake_proc(
-        argv: Sequence[str], env: Mapping[str, str], timeout: float
-    ) -> tuple[int, str, str]:
-        _ = argv, env, timeout
-        return (0, "", "")
-
     check_backend_contract(
-        lambda: DockerBackend(stream=fake_stream, process=fake_proc),
+        lambda: DockerBackend(stream=fake_stream, process=_no_env_docker),
         tmp_path / "contract",
         active_count=lambda b: getattr(b, "active_handles", 0),
     )
@@ -84,7 +82,7 @@ def test_exec_passes_stdin_clock_wall_seconds_and_truncation(tmp_path: Path) -> 
 
     backend = DockerBackend(
         stream=fake_stream,
-        process=lambda a, e, t: (0, "", ""),
+        process=_no_env_docker,
         clock=lambda: next(ticks),
     )
     h = backend.create(_spec(tmp_path / "w"))
@@ -99,6 +97,207 @@ def test_exec_passes_stdin_clock_wall_seconds_and_truncation(tmp_path: Path) -> 
     assert res.truncated is True
     assert res.wall_seconds == pytest.approx(3.25)
     backend.destroy(h)
+
+
+_BAKED_IN_SECRET = "sk-ant-api03-BakedIntoTheImage987654321"
+
+
+def _inspecting_process(
+    inspect: Sequence[str] | tuple[int, str, str] | Exception,
+    seen: list[list[str]] | None = None,
+) -> ProcessRunner:
+    """A docker CLI that fails at nothing but its `image inspect`, which answers `inspect`.
+
+    A list is the image's Config.Env, reported the way `--format '{{json .Config.Env}}'`
+    does; a tuple is the inspect's (exit code, stdout, stderr); an exception is raised.
+    """
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        _ = env, timeout
+        if seen is not None:
+            seen.append(list(argv))
+        if argv[:3] == ["docker", "image", "inspect"]:
+            if isinstance(inspect, Exception):
+                raise inspect
+            if isinstance(inspect, tuple):
+                return inspect
+            return (0, json.dumps(list(inspect)), "")
+        return (0, "", "")
+
+    return process
+
+
+# A docker CLI whose image declares no environment at all.
+_no_env_docker: ProcessRunner = _inspecting_process([])
+
+
+def _env_flags(argv: Sequence[str]) -> dict[str, str]:
+    return {
+        argv[i + 1].split("=", 1)[0]: argv[i + 1].split("=", 1)[1]
+        for i in range(len(argv) - 1)
+        if argv[i] == "-e"
+    }
+
+
+def _docker_backend(
+    inspect: Sequence[str] | tuple[int, str, str] | Exception,
+    seen: list[list[str]],
+    ran: list[list[str]],
+) -> DockerBackend:
+    """A backend over a docker CLI whose inspect answers ``inspect``.
+
+    Every ``docker run`` it is asked for is recorded in ``ran``.
+    """
+
+    def stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = env, timeout, stdin, max_output_bytes
+        ran.append(list(argv))
+        return (0, "", "", False)
+
+    return DockerBackend(stream=stream, process=_inspecting_process(inspect, seen))
+
+
+def _exec_and_destroy(backend: DockerBackend, handle: SandboxHandle) -> None:
+    try:
+        backend.exec(
+            handle,
+            ["/bin/agent"],
+            stdin=None,
+            timeout=timedelta(seconds=5),
+            max_output_bytes=1024,
+        )
+    finally:
+        backend.destroy(handle)
+
+
+def test_exec_scrubs_a_credential_baked_into_the_image_environment(tmp_path: Path) -> None:
+    # A credential an image bakes in with ENV reaches the container through the image,
+    # never through SandboxSpec, so the spec's own check cannot see it. The scrub for it
+    # existed in agent_argv but nothing ever passed it the image's environment. It must
+    # run on the real path: create inspects the image, exec scrubs what it found.
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend(
+        [f"ANTHROPIC_API_KEY={_BAKED_IN_SECRET}", "PATH=/usr/bin", "SAFE_SETTING=1"], seen, ran
+    )
+    _exec_and_destroy(backend, backend.create(_spec(tmp_path / "w")))
+
+    assert any(a[:3] == ["docker", "image", "inspect"] for a in seen)
+    flags = _env_flags(ran[0])
+    # The credential-shaped value is emptied, not passed and not dropped: the variable
+    # still exists, so the agent sees it set and empty rather than unset.
+    assert "ANTHROPIC_API_KEY=" in ran[0]
+    assert flags["ANTHROPIC_API_KEY"] == ""
+    assert _BAKED_IN_SECRET not in " ".join(ran[0])
+    # A variable the image bakes in that holds no credential is left to the image.
+    assert "SAFE_SETTING" not in flags
+    # The harness passes its own PATH, so the image's cannot replace it.
+    assert flags["PATH"] == "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def test_an_images_environment_is_read_once_however_many_sandboxes_use_it(
+    tmp_path: Path,
+) -> None:
+    # An image is pinned by digest, so its environment cannot change under a run of it:
+    # reading it once per image, not once per sandbox, loses nothing.
+    other_image = "sha256:" + "b" * 64
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend([f"ANTHROPIC_API_KEY={_BAKED_IN_SECRET}"], seen, ran)
+    handles = [
+        backend.create(_spec(tmp_path / "a")),
+        backend.create(_spec(tmp_path / "b")),
+        backend.create(replace(_spec(tmp_path / "c"), image=other_image)),
+    ]
+    for handle in handles:
+        _exec_and_destroy(backend, handle)
+
+    inspects = [a[-1] for a in seen if a[:3] == ["docker", "image", "inspect"]]
+    assert inspects == [_DIGEST, other_image]
+    assert len(ran) == 3
+    for argv in ran:
+        assert "ANTHROPIC_API_KEY=" in argv
+        assert _BAKED_IN_SECRET not in " ".join(argv)
+
+
+def test_create_refuses_when_docker_cannot_find_the_image(tmp_path: Path) -> None:
+    # The refusal names the image, and carries docker's own complaint about it.
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend((1, "", "Error: No such image: " + _DIGEST), seen, ran)
+    with pytest.raises(SandboxError, match="cannot read the environment of image") as refused:
+        backend.create(_spec(tmp_path / "w"))
+    assert _DIGEST in str(refused.value)
+    assert "No such image" in str(refused.value)
+    assert [a[:3] for a in seen] == [["docker", "image", "inspect"]]
+    assert ran == []
+    assert backend.active_handles == 0
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (0, "", ""),
+        (0, "not json", ""),
+        (0, '{"PATH": "/usr/bin"}', ""),
+        (0, '"PATH=/usr/bin"', ""),
+        (0, '["PATH=/usr/bin", 7]', ""),
+        FileNotFoundError(2, "No such file or directory: 'docker'"),
+        subprocess.TimeoutExpired(["docker", "image", "inspect"], 60.0),
+    ],
+    ids=[
+        "nothing",
+        "not-json",
+        "object",
+        "string",
+        "not-all-strings",
+        "no-docker-cli",
+        "over-its-time-box",
+    ],
+)
+def test_create_fails_closed_on_an_environment_it_cannot_read(
+    tmp_path: Path, answer: tuple[int, str, str] | Exception
+) -> None:
+    # However the environment goes unreadable, it is one situation: whether the image
+    # holds a credential is unknown, so the sandbox refuses rather than run unscrubbed.
+    # An exit status of 0 is not proof of anything; what came back still has to be an
+    # environment.
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend(answer, seen, ran)
+    with pytest.raises(SandboxError, match="cannot read the environment of image " + _DIGEST):
+        backend.create(_spec(tmp_path / "w"))
+    assert [a[:3] for a in seen] == [["docker", "image", "inspect"]]
+    assert ran == []
+    assert backend.active_handles == 0
+
+
+@pytest.mark.parametrize("answer", ["null", "[]"], ids=["no-env-in-the-config", "empty-env"])
+def test_an_image_that_declares_no_environment_is_not_an_unreadable_one(
+    tmp_path: Path, answer: str
+) -> None:
+    # `{{json .Config.Env}}` prints null for an image whose config has no Env at all, and
+    # [] for one whose Env is empty. Neither is an environment that failed to be read:
+    # each was read, and holds nothing, so there is nothing to scrub and the sandbox runs.
+    seen: list[list[str]] = []
+    ran: list[list[str]] = []
+    backend = _docker_backend((0, answer, ""), seen, ran)
+    _exec_and_destroy(backend, backend.create(_spec(tmp_path / "w")))
+    assert [a[-1] for a in seen if a[:3] == ["docker", "image", "inspect"]] == [_DIGEST]
+    assert len(ran) == 1
+    assert _env_flags(ran[0]) == {
+        "HOME": "/tmp/home",
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "LANG": "C.UTF-8",
+    }
 
 
 def test_exec_forwards_stdin_with_docker_interactive_flag(
@@ -138,7 +337,7 @@ def test_exec_forwards_stdin_with_docker_interactive_flag(
     fake_docker.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
 
-    backend = DockerBackend(stream=spy_stream, process=lambda a, e, t: (0, "", ""))
+    backend = DockerBackend(stream=spy_stream, process=_no_env_docker)
     h = backend.create(_spec(tmp_path / "w"))
     try:
         res = backend.exec(
@@ -179,6 +378,8 @@ def test_timeout_kills_and_rm_f_even_when_kill_fails_and_copy_out_works(tmp_path
     ) -> tuple[int, str, str]:
         _ = env
         proc_calls.append((list(argv), timeout))
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return (0, "[]", "")  # this image declares no environment
         if argv[:2] == ["docker", "kill"]:
             raise RuntimeError("kill failed")
         return (0, "", "")
@@ -214,6 +415,8 @@ def test_failed_create_after_network_create_removes_network(tmp_path: Path) -> N
     ) -> tuple[int, str, str]:
         _ = env, timeout
         proc_calls.append(list(argv))
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return (0, "[]", "")  # this image declares no environment
         return (0, "", "")
 
     def alloc_then_fail(spec: SandboxSpec) -> str | None:

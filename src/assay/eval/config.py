@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import string
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -80,6 +82,33 @@ def eval_config_hash(config: EvalConfig) -> str:
     return "sha256:" + hashlib.sha256(canonical_json(config).encode("utf-8")).hexdigest()
 
 
+def config_hash_without_budget(config: EvalConfig) -> str:
+    """The config's hash with its budget left out: what the run *is*, not when it stops.
+
+    Two configs with the same hash here decide the same trials the same way, so one can
+    resume the other's run whatever either's budget; the budget only says when to stop.
+    The budget is compared separately, since a resume may raise a cap but not lower one.
+    """
+    unbudgeted = replace(config, budget=BudgetSpec(max_trials=0, max_wall_hours=0.0))
+    return eval_config_hash(unbudgeted)
+
+
+def budget_is_no_stricter(new: BudgetSpec, old: BudgetSpec) -> str | None:
+    """None when every cap in ``new`` is at least as permissive as in ``old``, else the
+    caps that are lower, by name and comma-joined. A cap absent from ``old`` was never
+    enforced, so any value for it in ``new`` is allowed."""
+    lowered = []
+    if new.max_trials < old.max_trials:
+        lowered.append("max_trials")
+    if new.max_wall_hours < old.max_wall_hours:
+        lowered.append("max_wall_hours")
+    for name in ("max_tokens", "max_tokens_per_trial"):
+        before, after = getattr(old, name), getattr(new, name)
+        if before is not None and (after is None or after < before):
+            lowered.append(name)
+    return ", ".join(lowered) or None
+
+
 def _is_int(v: object) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -131,8 +160,10 @@ class _V:
         return v
 
     def pos_float(self, v: object, path: str, default: float) -> float:
-        if not _is_num(v) or float(v) <= 0:
-            self.err(path, "expected a positive number")
+        # Finite as well as positive: an infinite value is no cap, and NaN compares false
+        # against everything, so a deadline computed from it can never be reached.
+        if not _is_num(v) or not math.isfinite(v) or v <= 0:
+            self.err(path, "expected a positive finite number")
             return default
         return float(v)
 

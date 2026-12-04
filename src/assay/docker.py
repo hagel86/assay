@@ -92,10 +92,14 @@ _PINNED = re.compile(r"(?:.+@)?(sha256:[0-9a-f]{64})")
 _CHILD_ENV_KEYS = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG")
 _KILL_WAIT_SECONDS = 5.0
 _KILL_TIMEOUT_SECONDS = 10.0
-_INSPECT_TIMEOUT_SECONDS = 60.0
+INSPECT_TIMEOUT_SECONDS = 60.0
 _BUILD_TIMEOUT_SECONDS = 60.0 * 30  # a build pulls and compiles; its own time box
 _LOG_TAIL_LINES = 40  # how much of a failed build's log the error carries
 _LOG_TAIL_CHARACTERS = 4096
+# ``docker run``'s own exit code when the daemon fails and the container never runs: an
+# install or daemon fault, not the command's. Not a valid process exit status (wait(2)
+# caps at 255, and 126 and 127 mean "found but not executable" and "not found").
+DOCKER_EXIT = 125
 
 
 def docker_child_env() -> dict[str, str]:
@@ -446,7 +450,7 @@ def resolve_image_digest(image: str, *, process: ProcessRunner = subprocess_runn
     ref, digest = _pinned(image)
     try:
         code, stdout, stderr = process(
-            ["docker", "image", "inspect", ref], _child_env(), _INSPECT_TIMEOUT_SECONDS
+            ["docker", "image", "inspect", ref], _child_env(), INSPECT_TIMEOUT_SECONDS
         )
     except OSError as error:
         raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
@@ -503,7 +507,7 @@ def build_image(
         raise RunnerInstallError(f"docker build {tag} failed (exit {code}); log tail:\n{tail}")
     try:
         code, stdout, stderr = process(
-            ["docker", "image", "inspect", tag], _child_env(), _INSPECT_TIMEOUT_SECONDS
+            ["docker", "image", "inspect", tag], _child_env(), INSPECT_TIMEOUT_SECONDS
         )
     except subprocess.TimeoutExpired:
         raise RunnerInstallError(f"docker image inspect {tag} went over its time box") from None

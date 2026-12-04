@@ -22,17 +22,22 @@ from assay.config.redact import scrub
 from assay.docker import DockerLimits, ProcessRunner, docker_child_env, subprocess_runner
 from assay.eval.adapters.base import HarnessAdapter
 from assay.eval.adapters.registry import adapter_for
-from assay.eval.config import eval_config_hash
+from assay.eval.config import (
+    budget_is_no_stricter,
+    config_hash_without_budget,
+    eval_config_hash,
+)
 from assay.eval.grader import Grader
 from assay.eval.report import EmptyReportError, build_report, render_json, render_text
 from assay.eval.sandbox.base import SandboxBackend, bundle_digest
 from assay.eval.sandbox.registry import backend_for
-from assay.eval.store import EvalArm, EvalStore, EvalStoreError, EvalTrial
+from assay.eval.store import RETRYABLE_OUTCOMES, EvalArm, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
 from assay.eval.trees import TreeCache, provider_for_collector_config
 from assay.eval.trial import TrialExecution, execute_trial, record_trial
 from assay.eval.types import (
     ArmSpec,
+    BudgetSpec,
     EvalConfig,
     HarnessSpec,
     arm_fingerprint,
@@ -41,7 +46,6 @@ from assay.eval.types import (
 )
 from assay.types import Outcome
 
-_RETRYABLE_OUTCOMES = frozenset({"infra_error", "grader_error"})
 _CLEANUP_TIMEOUT_SECONDS = 10.0
 
 
@@ -94,6 +98,9 @@ def plan(
     else:
         chosen_arms = config.arms
 
+    if limit is not None and limit < 1:
+        # A count of tasks: -1 would slice off the last one and plan the rest, silently.
+        raise ConfigError(["limit: expected an integer >= 1"])
     tasks = selection.tasks[:limit] if limit is not None else selection.tasks
     k = epochs if epochs is not None else config.epochs
     if k < 1:
@@ -175,7 +182,7 @@ def _default_grader(config: EvalConfig) -> Grader:
 def _count_done(store: EvalStore, run_id: str) -> tuple[int, bool]:
     rows = store.trials(run_id)
     done = sum(1 for r in rows if r.status == "done")
-    has_platform_err = any(r.outcome in _RETRYABLE_OUTCOMES for r in rows)
+    has_platform_err = any(r.outcome in RETRYABLE_OUTCOMES for r in rows)
     return done, has_platform_err
 
 
@@ -255,6 +262,32 @@ def run_eval(
                     backend=planned.backend,
                 )
         else:
+            replanning = [
+                f"--{name}"
+                for name, given in (
+                    ("arm", arms is not None and len(arms) > 0),
+                    ("limit", limit is not None),
+                    ("epochs", epochs is not None),
+                )
+                if given
+            ]
+            if replanning:
+                # A resume runs the plan the run already stored. These describe a
+                # different one, so they could only be ignored or mislead.
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=0,
+                    completed_trials=0,
+                    arms=arm_ids,
+                    backend=config.sandbox.backend,
+                    message=(
+                        "cannot resume with "
+                        + ", ".join(replanning)
+                        + ": a resume runs the plan the run already stored"
+                    ),
+                )
             existing_run = store.get_run(resume)
             if existing_run is None:
                 return RunOutcome(
@@ -272,7 +305,7 @@ def run_eval(
             completed_terminal = sum(
                 1
                 for r in existing_trials
-                if r.status == "done" and r.outcome not in _RETRYABLE_OUTCOMES
+                if r.status == "done" and r.outcome not in RETRYABLE_OUTCOMES
             )
             resume_arms = tuple(a.arm_id for a in store.arms(resume)) or arm_ids
             if total_trials > config.budget.max_trials:
@@ -325,13 +358,66 @@ def run_eval(
         active_grader = grader if grader is not None else _default_grader(config)
 
         if resume is not None:
+            assert existing_run is not None
+            done_now = sum(1 for r in existing_trials if r.status == "done")
+
+            def refuse(message: str) -> RunOutcome:
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=len(existing_trials),
+                    completed_trials=done_now,
+                    arms=arm_ids,
+                    backend=config.sandbox.backend,
+                    message=message,
+                )
+
+            # The resume runs the plan the run stored, so the config must be one that
+            # decides the same plan. Everything but the budget has to hash the same; the
+            # budget only says when to stop, so it may be raised (a run stopped at a cap
+            # is continued with a larger one) but not lowered, and never without saying.
+            # A run recorded before the budget-less hash was stored has nothing to check
+            # the config against, and is resumed as before, on the budget check alone.
+            recorded = existing_run.config_hash_no_budget
+            if recorded is not None and config_hash_without_budget(config) != recorded:
+                return refuse(
+                    "cannot resume: the config no longer matches the one the run started "
+                    "with, so it would decide the run differently"
+                )
+            stored_budget = BudgetSpec(**json.loads(existing_run.budget_json))
+            lowered = budget_is_no_stricter(config.budget, stored_budget)
+            if lowered is not None:
+                return refuse(f"cannot resume: the budget lowers {lowered} below the run's")
+
+            # Before anything is cleaned up or written: every trial the resume still owes
+            # must name a task the catalog still selects. One retired since the run
+            # started cannot be run, and failing on it mid-run would leave the run half
+            # resumed, so the whole resume is refused and names the task. Owed means what
+            # claim_trial will hand out once the requeue below has run: pending rows,
+            # running rows and the retryable outcomes. A terminal row is never claimed.
+            to_requeue = [
+                row
+                for row in existing_trials
+                if row.status == "running" or row.outcome in RETRYABLE_OUTCOMES
+            ]
+            owed = [
+                row
+                for row in existing_trials
+                if row.status != "done" or row.outcome in RETRYABLE_OUTCOMES
+            ]
+            unloadable = next((row.task_id for row in owed if row.task_id not in task_map), None)
+            if unloadable is not None:
+                return refuse(
+                    f"cannot resume: task {unloadable!r} is no longer selected "
+                    "(retired, removed or excluded); the run's remaining trials name it"
+                )
             if config.sandbox.backend == "docker":
                 cleanup_leftover_docker(docker_process)
             if cleanup_hook is not None:
                 cleanup_hook()
-            for row in existing_trials:
-                if row.status == "running" or row.outcome in _RETRYABLE_OUTCOMES:
-                    store.requeue_trial(row.trial_id)
+            for row in to_requeue:
+                store.requeue_trial(row.trial_id)
             store.set_run_status(resume, "running")
             run_id = resume
             planned_total = len(existing_trials)
@@ -341,6 +427,7 @@ def run_eval(
             store.create_run(
                 run_id=run_id,
                 config_hash=eval_config_hash(config),
+                config_hash_no_budget=config_hash_without_budget(config),
                 config_blob=config_blob,
                 task_set_hash=planned.task_set_hash,
                 prompt_hash=planned.prompt_hash,
