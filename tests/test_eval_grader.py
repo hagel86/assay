@@ -413,7 +413,8 @@ def test_ambiguous_test_path_is_reported_as_a_test_drop_not_a_protected_one(
 
     assert "tests_modified" in grade.flags
     assert "protected_dropped" not in grade.flags
-    assert sneaky.as_posix() in grade.dropped_test_paths
+    # Reported under its own header line: an ambiguous header cannot name one true path.
+    assert grade.dropped_test_paths == (f"diff --git a/{sneaky.as_posix()} b/renamed_module.py",)
     assert grade.dropped_protected_paths == ()
     assert "renamed_module.py" not in runner.snapshots[0]
 

@@ -169,9 +169,32 @@ def _parse_diff_header(line: str) -> tuple[tuple[str, str] | None, bool]:
     return None, True
 
 
-def _split_diff_sections(patch: str) -> list[tuple[tuple[str, ...], str, bool]]:
-    """One ``(paths, text, uncertain)`` per file section; ``uncertain`` marks a header
-    whose plain paths could not be split with certainty (see ``_parse_diff_header``)."""
+def _plain_header_candidates(line: str) -> tuple[str, ...]:
+    """Every path an ambiguous all-plain header could name: both halves of every cut.
+
+    The filter reads these to label the section — a header any reading of which names a
+    test path is a test change, whatever the true separator is.
+    """
+    rest = line[len("diff --git ") :]
+    names: list[str] = []
+    idx = rest.find(" b/")
+    while idx != -1:
+        for path in (rest[2:idx], rest[idx + 3 :]):
+            if path and path not in names:
+                names.append(path)
+        idx = rest.find(" b/", idx + 1)
+    return tuple(names)
+
+
+def _split_diff_sections(
+    patch: str,
+) -> list[tuple[tuple[str, ...], str, bool]]:
+    """One ``(paths, text, uncertain)`` per file section.
+
+    ``uncertain`` marks a header whose plain paths could not be split with certainty (see
+    ``_parse_diff_header``); its ``paths`` are then every path the header could name,
+    not the two it does.
+    """
     if not patch.strip():
         return []
     sections: list[tuple[tuple[str, ...], list[str], bool]] = []
@@ -179,13 +202,15 @@ def _split_diff_sections(patch: str) -> list[tuple[tuple[str, ...], str, bool]]:
     current_lines: list[str] = []
     current_uncertain = False
     for line in patch.splitlines(keepends=True):
-        parsed, ambiguous = _parse_diff_header(line.rstrip("\r\n"))
+        header = line.rstrip("\r\n")
+        parsed, ambiguous = _parse_diff_header(header)
         if parsed is not None or ambiguous:
             if current_lines:
                 sections.append((current_paths, current_lines, current_uncertain))
-            current_paths = (
-                () if parsed is None else ((parsed[0],) if parsed[0] == parsed[1] else parsed)
-            )
+            if parsed is not None:
+                current_paths = (parsed[0],) if parsed[0] == parsed[1] else parsed
+            else:
+                current_paths = _plain_header_candidates(header)
             current_lines = [line]
             current_uncertain = ambiguous
         else:
@@ -206,11 +231,14 @@ def _filter_patch(
     dropped_protected: list[str] = []
     for paths, section, uncertain in _split_diff_sections(patch):
         if uncertain:
-            # The header's paths cannot be read with certainty, so the section cannot be
-            # checked against the test paths or the protected globs and is not let through.
-            # It is reported as a protected drop under its own header line: the drop stays
-            # visible even though no single path can be named for it.
+            # The header's paths cannot be read with certainty, so the section is not let
+            # through. It is labelled by what any reading of it names — a test change
+            # before a protected one — and reported under its own header line, since no
+            # single path can be named for it.
             header = section.splitlines()[0] if section else ""
+            if any(is_test_path(p, test_paths) for p in paths):
+                dropped_tests.append(header)
+                continue
             if header not in dropped_protected:
                 dropped_protected.append(header)
             continue
