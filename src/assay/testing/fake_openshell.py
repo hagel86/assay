@@ -156,10 +156,12 @@ class FakeOpenShell:
         )
         if asked_auto:
             self._never(["sandbox", "create", *args])
+        # The CLI makes no sandbox without a policy file to make it under.
         given = _given(args, "--name", "--from", "--env", "--provider", "--policy")
+        if len(given["--policy"]) != 1 or not Path(given["--policy"][0]).is_file():
+            return CliResult(1, b"", b"Error: --policy names no file", False)
         (name,) = given["--name"]
-        (policy,) = given["--policy"]
-        self.policies[name] = Path(policy).read_text(encoding="utf-8")
+        self.policies[name] = Path(given["--policy"][0]).read_text(encoding="utf-8")
         if len(name) > _MAX_NAME or name in self.sandboxes:
             return CliResult(1, b"", f"Error: the name {name!r} cannot be taken".encode(), False)
         self.sandboxes[name] = FakeSandbox(

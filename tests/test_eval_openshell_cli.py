@@ -161,6 +161,8 @@ def _helper(cli: FakeOpenShell, what: str, *after: str) -> CliResult:
 def test_the_fake_answers_what_the_backend_will_ask_and_keeps_all_of_it(tmp_path: Path) -> None:
     # OpenShell replaces a placeholder passed in with --env by one of its own (EV18).
     cli = FakeOpenShell(log=_DENIED, placeholder_variables=("TOKEN",))
+    policy = tmp_path / "strict.yaml"
+    policy.write_text("version: 1\n", encoding="utf-8")
     made = _call(
         cli,
         "sandbox",
@@ -171,7 +173,7 @@ def test_the_fake_answers_what_the_backend_will_ask_and_keeps_all_of_it(tmp_path
         _NAME,
         "--detach",
         "--policy",
-        "/p/strict.yaml",
+        str(policy),
         "--provider",
         "sub",
         "--provider",
@@ -191,6 +193,8 @@ def test_the_fake_answers_what_the_backend_will_ask_and_keeps_all_of_it(tmp_path
         ["sub", "sub2"],
         {"TOKEN": "mine", "A": "1"},
     )
+    # What it was made under is kept, read while the call was made.
+    assert cli.policies == {_NAME: "version: 1\n"}
 
     archive = tmp_path / "tree.tar"
     _write_tar(archive, {"work/seed.txt": b"seed", "assay/in/prompt.txt": b"hi"})
@@ -266,12 +270,27 @@ def test_the_fake_refuses_what_the_gateway_would_and_what_the_backend_must_never
     tmp_path: Path,
 ) -> None:
     cli = FakeOpenShell()
-    assert _call(cli, "sandbox", "create", "--from", _IMAGE, "--name", _NAME).code == 0
+    # The CLI's own refusals: no policy file, or one that is not there.
+    policy = tmp_path / "strict.yaml"
+    policy.write_text("version: 1\n", encoding="utf-8")
+    made = ["sandbox", "create", "--from", _IMAGE, "--name", _NAME, "--policy", str(policy)]
+    assert _call(cli, *made[:-2]).code == 1 and _call(cli, *made[:-1]).code == 1
+    assert _call(cli, *made).code == 0
     # The gateway's refusals: a name it has already, one over 19 characters, a sandbox that
     # is not there, and an upload that would let a work tree's ignore rules drop files.
-    assert _call(cli, "sandbox", "create", "--from", _IMAGE, "--name", _NAME).code == 1
+    assert _call(cli, *made).code == 1
     assert (
-        _call(cli, "sandbox", "create", "--from", _IMAGE, "--name", "assay-0123456789abcdef01").code
+        _call(
+            cli,
+            "sandbox",
+            "create",
+            "--from",
+            _IMAGE,
+            "--name",
+            "assay-0123456789abcdef01",
+            "--policy",
+            str(policy),
+        ).code
         == 1
     )
     assert _call(cli, "sandbox", "exec", "-n", "assay-none", "--", "true").code == 1
