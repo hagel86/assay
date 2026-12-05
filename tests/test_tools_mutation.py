@@ -193,9 +193,14 @@ def test_a_stale_bytecode_file_masks_what_the_source_says_now_until_the_cache_is
     source.write_text("def answer():\n    return 2\n")  # the same size
     os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))  # and the same mtime
     assert what_python_says() == "1"  # not what the source says
+    # What the interpreter is installed with is nobody's source, and is left alone.
+    installed = tmp_path / ".venv" / "lib" / "__pycache__" / "x.pyc"
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(b"")
 
     assert mutation.clear_pycache(tmp_path) == 1
 
+    assert installed.exists()
     assert what_python_says() == "2"
 
 

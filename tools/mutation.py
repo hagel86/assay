@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -84,9 +85,22 @@ def with_something_to_mutate(root: Path, files: list[str]) -> list[str]:
 
 
 def clear_pycache(root: Path) -> int:
-    """The stub: nothing is cleared."""
-    _ = root
-    return 0
+    """Delete every ``__pycache__`` directory under ``root``, however deep, and say how many
+    went. Not ``.git``, ``.venv`` or mutmut's own directory: nothing in those is the source's.
+
+    A .pyc is matched to its source by mtime and size alone. One left by a source that
+    changed and changed back, or was put back with its mtime kept, as a mutation run does
+    when it restores what it mutated, is taken for the source's own. Cleared before every
+    run, none is."""
+    left_alone = {".git", ".venv", MUTANTS}
+    cleared = 0
+    for directory, subdirectories, _ in os.walk(root):
+        subdirectories[:] = [name for name in subdirectories if name not in left_alone]
+        if "__pycache__" in subdirectories:
+            shutil.rmtree(Path(directory) / "__pycache__")
+            subdirectories.remove("__pycache__")
+            cleared += 1
+    return cleared
 
 
 def write_config(root: Path, files: list[str] | None) -> Path:
@@ -187,6 +201,7 @@ def run(root: Path, files: list[str], *, everything: bool) -> int:
     print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
     shutil.rmtree(root / MUTANTS, ignore_errors=True)
+    print(f"mutation: cleared {clear_pycache(root)} __pycache__ directories")
     config = write_config(root, None if everything else files)
     try:
         done = _mutmut_in(root, "run", stream=True)
