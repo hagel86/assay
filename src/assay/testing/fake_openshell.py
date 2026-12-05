@@ -21,12 +21,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from assay.eval.sandbox.openshell_backend import (
+from assay.eval.sandbox.openshell_backend import CliResult
+from assay.eval.sandbox.openshell_inside import (
     GROUPS_LINE,
     HELPER_MARK,
     KILLED_LINE,
     PLACEHOLDER_LINE,
-    CliResult,
 )
 
 # The most a gateway takes (0.1.11 says so).

@@ -145,6 +145,12 @@ class EgressDenials(tuple[EgressDenial, ...]):
         return sum(count for _, count in self.counted) if self.counted else len(self)
 
 
+def check_input_path(name: str) -> None:
+    """Refuse an input file's path that would not stay in the trial's input directory."""
+    if not name or name.startswith("/") or ".." in Path(name).parts:
+        raise SandboxError(f"unsafe input file path: {name!r}")
+
+
 def docker_call(
     process: ProcessRunner, argv: list[str], env: Mapping[str, str], what: str, seconds: float
 ) -> tuple[int, str, str]:
