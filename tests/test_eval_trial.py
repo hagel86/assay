@@ -23,7 +23,12 @@ from assay.eval.adapters.cli_adapter import CliAdapter
 from assay.eval.config import parse_eval_config
 from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, extract_patch
-from assay.eval.sandbox.base import EgressDenial, ExecResult, SandboxError
+from assay.eval.sandbox.base import (
+    EgressDenial,
+    EgressDenials,
+    ExecResult,
+    SandboxError,
+)
 from assay.eval.store import EvalArm, EvalStore, EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import SourceTarget, TreeCache
@@ -799,6 +804,24 @@ def test_denials_are_counted_and_flagged_on_the_trial_and_change_no_outcome(
     assert clean.outcome is Outcome.PASSED
     assert clean.trial.egress_denied == 0
     assert "egress_denied" not in clean.trial.flags
+
+
+def test_refusals_the_gateway_counted_and_did_not_keep_are_counted_on_the_trial(
+    tmp_path: Path,
+) -> None:
+    # The gateway keeps the first of a trial's refusals one by one and counts the rest,
+    # since its state is read back through a call with a cap on its answer. The count on
+    # the trial is of every one of them.
+    at = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    kept = (EgressDenial(time=at, host="172.18.0.1", port=40001, reason="bad_credential"),)
+    refused = EgressDenials(kept, (("bad_credential", 800),))
+    ran = FakeExecStep(result=ExecResult(0, False, "", "", False, 1.0), mutate=_fix_add)
+    with FileCatalog(tmp_path / "cat") as cat:
+        denied, _, _ = _egress_trial(tmp_path, cat, "r-counted", replace(ran, denials=refused))
+    assert denied.outcome is Outcome.PASSED
+    assert denied.trial.egress_denied == 800
+    assert "egress_denied" in denied.trial.flags
+    assert denied.denials == kept
 
 
 def test_neither_the_token_nor_the_placeholder_is_in_anything_a_trial_stores(
