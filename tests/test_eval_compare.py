@@ -20,7 +20,7 @@ from assay.eval.compare import (
     decide_verdict,
 )
 from assay.eval.config import parse_eval_config
-from assay.eval.paired import sign_flip_test
+from assay.eval.paired import mde, sign_flip_test
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
@@ -195,6 +195,33 @@ def test_verdict_needs_a_clear_significant_gap_the_run_could_have_detected(
     verdict, better = decide_verdict(delta, ci, p_adjusted, mde)
     assert verdict == expected
     assert better == (None if expected == "tie" else "b" if delta > 0 else "a")
+
+
+def test_a_gap_of_three_points_is_a_gap_and_one_just_under_it_is_not() -> None:
+    # 7.3 says at least three percentage points: the line itself counts.
+    assert decide_verdict(0.03, (0.01, 0.05), 0.01, 0.001) == ("better", "b")
+    assert decide_verdict(-0.03, (-0.05, -0.01), 0.01, 0.001) == ("better", "a")
+    assert decide_verdict(0.0299, (0.01, 0.05), 0.01, 0.001) == ("tie", None)
+
+
+def test_a_p_value_of_0_05_is_not_under_0_05() -> None:
+    # 7.3 says a p-value under 0.05: 0.05 itself is a tie, and just under it is not.
+    assert decide_verdict(0.10, (0.03, 0.18), 0.05, 0.03) == ("tie", None)
+    assert decide_verdict(0.10, (0.03, 0.18), 0.0499, 0.03) == ("better", "b")
+
+
+def test_two_arms_that_agree_on_every_task_are_a_tie_with_a_number_for_the_mde(
+    tmp_path: Path,
+) -> None:
+    # No task is discordant. There is nothing to detect with, and still an MDE to
+    # report: the one a single discordant task would have given.
+    cat_dir = _seed(tmp_path, {"run-1": {"a": [_P, _P, _F, _F], "b": [_P, _P, _F, _F]}})
+    (cmp,) = _compare(cat_dir, "run-1:a", "run-1:b")
+    assert cmp.discordance == 0.0
+    assert cmp.delta == 0.0
+    assert cmp.mde is not None and math.isfinite(cmp.mde)
+    assert cmp.mde == pytest.approx(mde(4, 1.0 / 4))
+    assert (cmp.verdict, cmp.better) == ("tie", None)
 
 
 def test_a_significant_gap_is_better_only_when_the_run_could_have_detected_it(
