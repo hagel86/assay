@@ -129,14 +129,17 @@ def pack(archive: Path, spec: SandboxSpec) -> None:
     for name in spec.input_files:
         check_input_path(name)
     with tarfile.open(archive, "w") as tar:
-        for path in sorted(spec.work_tree.rglob("*")):
-            name = path.relative_to(spec.work_tree).as_posix()
-            tar.add(path, arcname=f"{WORK}/{name}", recursive=False)
+        _add_tree(tar, spec.work_tree, WORK)
         for name, data in sorted(spec.input_files.items()):
             info = tarfile.TarInfo(f"{INPUTS}/{name}")
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
         if spec.bundle is not None:
-            for path in sorted(spec.bundle.rglob("*")):
-                name = path.relative_to(spec.bundle).as_posix()
-                tar.add(path, arcname=f"{HARNESS}/{name}", recursive=False)
+            _add_tree(tar, spec.bundle, HARNESS)
+
+
+def _add_tree(tar: tarfile.TarFile, root: Path, under: str) -> None:
+    """A directory's own tree, each path under ``under``, with its mode and its links as they
+    are. The root itself is not a member."""
+    for path in sorted(root.rglob("*")):
+        tar.add(path, arcname=f"{under}/{path.relative_to(root).as_posix()}", recursive=False)
