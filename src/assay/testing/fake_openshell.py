@@ -92,6 +92,9 @@ class FakeOpenShell:
         self.stdins: list[bytes | None] = []
         self.agent_commands: list[list[str]] = []
         self.sandboxes: dict[str, FakeSandbox] = {}
+        # What each sandbox was made under: the text of the policy file it was given, read
+        # while the call was made, since the file may be gone after it.
+        self.policies: dict[str, str] = {}
         self.log = log
         self.placeholder = placeholder
         self.groups = groups
@@ -153,8 +156,10 @@ class FakeOpenShell:
         )
         if asked_auto:
             self._never(["sandbox", "create", *args])
-        given = _given(args, "--name", "--from", "--env", "--provider")
+        given = _given(args, "--name", "--from", "--env", "--provider", "--policy")
         (name,) = given["--name"]
+        (policy,) = given["--policy"]
+        self.policies[name] = Path(policy).read_text(encoding="utf-8")
         if len(name) > _MAX_NAME or name in self.sandboxes:
             return CliResult(1, b"", f"Error: the name {name!r} cannot be taken".encode(), False)
         self.sandboxes[name] = FakeSandbox(
