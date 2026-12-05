@@ -6,6 +6,7 @@ reads what came out, and fails the run on a mutant no test could tell from the o
 
 from __future__ import annotations
 
+import configparser
 import os
 import subprocess
 import sys
@@ -221,6 +222,37 @@ def test_the_run_clears_every_bytecode_cache_before_it_copies_the_tree(git_repo:
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert not [path.parent for path in stale if path.parent.exists()]
+
+
+def test_whatever_else_is_at_the_root_goes_along_for_the_tests_to_read(tmp_path: Path) -> None:
+    # The tests read README.md, docs/, policies/ and .github/ from the repository's root.
+    # mutmut runs them from its own copy of the tree, so each has to be in it: everything at
+    # the root goes, but for the checkout, the environment and mutmut's own directories.
+    for name in (
+        "README.md",
+        "docs",
+        ".github",
+        "policies",
+        "tools",
+        ".venv",
+        ".git",
+        "src",
+        "mutants",
+    ):
+        (tmp_path / name).mkdir()
+    (tmp_path / ".venv" / "lib").mkdir()
+
+    config = mutation.write_config(tmp_path, None)
+
+    read = configparser.ConfigParser()
+    read.read(config)
+    assert [name for name in read.get("mutmut", "also_copy").split("\n") if name] == [
+        ".github/",
+        "README.md",
+        "docs/",
+        "policies/",
+        "tools/",
+    ]
 
 
 def test_a_shard_is_its_share_of_the_files_and_no_more(tmp_path: Path) -> None:
