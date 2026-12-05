@@ -23,6 +23,7 @@ from assay.config.redact import scrub
 from assay.docker import DockerLimits, ProcessRunner, docker_child_env, subprocess_runner
 from assay.eval.adapters.base import HarnessAdapter
 from assay.eval.adapters.registry import adapter_for
+from assay.eval.budget import BudgetGuard
 from assay.eval.compare import (
     UNMATCHED,
     ArmRef,
@@ -516,7 +517,14 @@ def run_eval(
 
         # Set once a trial has said the run must not go on (a credential the provider
         # rejected). Nothing more is started; what is running finishes.
-        stopped_for: str | None = None
+        # Tokens cannot be unspent, so a resume counts what the run has used so far: every
+        # row that holds a count. A trial about to be run again keeps what its first
+        # attempt spent, and that was spent as much as any other's.
+        guard = BudgetGuard(config.budget)
+        for row in store.trials(run_id):
+            if row.input_tokens is not None or row.output_tokens is not None:
+                guard.count(row.input_tokens, row.output_tokens)
+        stopped_for: str | None = guard.may_start()
         if effective_workers == 1:
             while True:
                 if stopped_for is not None and _has_pending(store, run_id):
@@ -566,11 +574,15 @@ def run_eval(
                         agent_log=scrub(str(exc), secrets),
                     )
                 record_trial(store, cat, execution, replay=config.replay)
+                guard.record(execution)
                 if stopped_for is None:
-                    stopped_for = _stops_run(execution)
+                    stopped_for = _stops_run(execution) or guard.may_start()
         else:
             wall_stopped = False
             in_flight: dict[concurrent.futures.Future[TrialExecution], EvalTrial] = {}
+            # The futures in the order they completed. A batch of them is a set, and which
+            # of its trials was cut off first is what the count of limits in a row asks.
+            finished: list[concurrent.futures.Future[TrialExecution]] = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 try:
                     while True:
@@ -602,13 +614,15 @@ def run_eval(
                                 keep_workdirs=keep_workdirs,
                                 secrets=secrets,
                             )
+                            fut.add_done_callback(finished.append)
                             in_flight[fut] = trial
                         if not in_flight:
                             break
                         done_futs, _ = concurrent.futures.wait(
                             in_flight, return_when=concurrent.futures.FIRST_COMPLETED
                         )
-                        for fut in done_futs:
+                        for fut in [fut for fut in finished if fut in done_futs]:
+                            finished.remove(fut)
                             trial = in_flight.pop(fut)
                             try:
                                 execution = fut.result()
@@ -620,8 +634,9 @@ def run_eval(
                                     agent_log=scrub(str(exc), secrets),
                                 )
                             record_trial(store, cat, execution, replay=config.replay)
+                            guard.record(execution)
                             if stopped_for is None:
-                                stopped_for = _stops_run(execution)
+                                stopped_for = _stops_run(execution) or guard.may_start()
                 except KeyboardInterrupt:
                     for fut, trial in list(in_flight.items()):
                         fut.cancel()
