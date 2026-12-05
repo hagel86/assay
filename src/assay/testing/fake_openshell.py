@@ -70,8 +70,8 @@ class FakeOpenShell:
     (``create``, ``upload``, ``exec``, ``logs``, ``delete``) it gives the exit code and the
     stderr it answers with. ``agent`` is what the agent's command comes back with, a
     ``CliResult`` or a function of the command. ``tree`` is what the command that hands the
-    work tree back answers, in place of the files it holds. Every other command succeeds
-    quietly.
+    work tree back answers, in place of the files it holds. ``page_size`` is how many
+    sandboxes one ``sandbox list`` says. Every other command succeeds quietly.
     """
 
     __test__ = False
@@ -86,6 +86,7 @@ class FakeOpenShell:
         agent: CliResult | Callable[[Sequence[str]], CliResult] = _OK,
         placeholder_variables: Sequence[str] = (),
         tree: bytes | None = None,
+        page_size: int = 1000,
     ) -> None:
         self.calls: list[list[str]] = []
         self.stdins: list[bytes | None] = []
@@ -99,6 +100,8 @@ class FakeOpenShell:
         self.placeholder_variables = tuple(placeholder_variables)
         # What the command that hands the tree back answers, in place of the files it holds.
         self.tree = tree
+        # How many sandboxes one ``sandbox list`` says, at most.
+        self.page_size = page_size
 
     def __call__(
         self, argv: Sequence[str], *, stdin: bytes | None, timeout: float, max_output_bytes: int
@@ -109,9 +112,14 @@ class FakeOpenShell:
         self.stdins.append(stdin)
         head, *rest = argv
         if head == "sandbox" and rest[:1] == ["list"]:
+            # A page at a time, as the gateway gives it: the token names where the next starts.
+            names = list(self.sandboxes)
+            after = _given(rest, "--page-token")["--page-token"]
+            start = names.index(after[0]) if after else 0
+            page, more = names[start : start + self.page_size], names[start + self.page_size :]
             listed = {
-                "next_page_token": "",
-                "sandboxes": [{"name": name} for name in self.sandboxes],
+                "next_page_token": more[0] if more else "",
+                "sandboxes": [{"name": name} for name in page],
             }
             return CliResult(0, json.dumps(listed).encode(), b"", False)
         if head == "sandbox" and rest and rest[0] in _KINDS:
