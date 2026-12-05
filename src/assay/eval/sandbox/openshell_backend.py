@@ -43,6 +43,7 @@ from typing import ClassVar, Protocol
 from assay.docker import ProcessRunner, streaming_runner_bytes, subprocess_runner
 from assay.eval.sandbox.base import (
     BackendUnsupported,
+    EgressDenial,
     ExecResult,
     SandboxError,
     SandboxHandle,
@@ -459,6 +460,14 @@ class OpenShellBackend:
                 raise self._refusal(ran, "make sure nothing is left running")
         except SandboxError as error:
             _LOG.warning("sandbox %s: %s", box.name, error)
+
+    # -- What comes back --------------------------------------------------------------------
+
+    def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
+        raise NotImplementedError
+
+    def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
+        raise NotImplementedError
 
     # -- Ending a sandbox -------------------------------------------------------------------
 
