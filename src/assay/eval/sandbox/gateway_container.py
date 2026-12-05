@@ -134,6 +134,11 @@ def create_argv(name: str, image: str, network: str, config: str) -> list[str]:
 _Call = Callable[[str, object | None], tuple[int, Any]]
 
 
+def said_in(text: str) -> list[tuple[str, int, str]]:
+    """What a gateway container's log says: a ``(logger, level, message)`` for each record."""
+    raise NotImplementedError
+
+
 class ContainerSession:
     """The trial's session as the harness sees it: what the control endpoint last said of it."""
 
@@ -344,11 +349,19 @@ class ContainerGateway:
         return session
 
     def close(self) -> None:
-        """Take the container and its network away. Twice, nothing happens the second time."""
+        """Say what the container said, then take it and its network away.
+
+        Twice, nothing happens the second time.
+        """
         if not self._container_made and not self._network_made:
             return
+        self._relay()
         self._take_away()
         self._session = None
+
+    def _relay(self) -> None:
+        """Say what the container said in the harness's log, while it can still be read."""
+        raise NotImplementedError
 
     def _docker(self, argv: list[str], what: str) -> tuple[int, str, str]:
         """Run one docker CLI call, time-boxed, and make its failure the sandbox's."""
