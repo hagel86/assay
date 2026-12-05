@@ -122,6 +122,21 @@ def test_rejects_unknown_placeholder_in_command() -> None:
     assert any("harnesses.fake_cli.command" in p for p in exc_info.value.problems)
 
 
+def test_rejects_an_unknown_placeholder_in_the_prompt_template() -> None:
+    # The template is filled for each trial with the workdir and the problem statement.
+    # One that named anything else would fail every trial it rendered, and the run could
+    # not be resumed with the template corrected, since the config would then differ.
+    doc = _minimal_doc(prompt={"template": "Resolve {task} in {workdir}"})
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(doc)
+    assert any("prompt.template" in p and "{task}" in p for p in exc_info.value.problems)
+
+
+def test_the_prompt_template_may_name_the_workdir_and_the_problem_statement() -> None:
+    doc = _minimal_doc(prompt={"template": "Fix {problem_statement} (work in {workdir!r})"})
+    assert parse_eval_config(doc).prompt.template.startswith("Fix {problem_statement}")
+
+
 def test_fingerprints_differ_by_model_and_ignore_key_order(tmp_path: Path) -> None:
     doc1 = _minimal_doc(
         arms=[
