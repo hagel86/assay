@@ -399,6 +399,26 @@ class OpenShellBackend:
             wall_seconds=wall,
         )
 
+    def _kill_left(self, box: OpenShellHandle) -> None:
+        """Kill what the agent's command left running. Only that command can leave anything.
+
+        The groups read at the settle are the sandbox's own. Among them is the settle command's,
+        gone by now, whose number nothing takes again in a trial: a sandbox's process ids run
+        to 4194304 before they come round. A sandbox refuses a kill by group, so the script
+        kills one pid at a time. Its failure is a warning: the command's result stands.
+        """
+        try:
+            ran = self._helper(
+                box.name,
+                KILL_LEFT,
+                tuple(str(group) for group in box.groups),
+                seconds=_KILL_SECONDS,
+            )
+            if ran.code != 0:
+                raise self._refusal(ran, "make sure nothing is left running")
+        except SandboxError as error:
+            _LOG.warning("sandbox %s: %s", box.name, error)
+
     # -- Ending a sandbox -------------------------------------------------------------------
 
     def destroy(self, handle: SandboxHandle) -> None:
@@ -426,27 +446,6 @@ class OpenShellBackend:
             _LOG.warning("sandbox %s could not be deleted: %s", name, error)
 
     # -- One command ------------------------------------------------------------------------
-
-    def _kill_left(self, box: OpenShellHandle) -> None:
-        """Kill what the agent's command left running. Only that command can leave anything.
-
-        The groups read at the settle are the sandbox's own. Among them is the settle command's,
-        gone by now, whose number nothing takes again in a trial: a sandbox's process ids run
-        to 4194304 before they come round. A sandbox refuses a kill by group, so the script
-        kills one pid at a time. Its failure is a warning: the command's result stands.
-        """
-        try:
-            ran = self._helper(
-                box.name,
-                KILL_LEFT,
-                tuple(str(group) for group in box.groups),
-                seconds=_KILL_SECONDS,
-                cap=4096,
-            )
-            if ran.code != 0:
-                raise self._refusal(ran, "make sure nothing is left running")
-        except SandboxError as error:
-            _LOG.warning("sandbox %s: %s", box.name, error)
 
     def _helper(
         self, name: str, script: str, args: Sequence[str] = (), *, seconds: float, cap: int = 4096
