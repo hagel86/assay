@@ -320,6 +320,26 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     eval_report.add_argument("run_id", metavar="RUN_ID")
     eval_report.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
     eval_report.add_argument("--json", dest="as_json", action="store_true")
+
+    eval_compare = eval_commands.add_parser(
+        "compare", help="paired same-task comparison of two or more arms"
+    )
+    eval_compare.add_argument(
+        "--config", required=True, metavar="FILE", help="assay-eval.yaml path"
+    )
+    eval_compare.add_argument("--a", action="append", default=[], metavar="RUN:ARM")
+    eval_compare.add_argument("--b", action="append", default=[], metavar="RUN:ARM")
+    eval_compare.add_argument("--json", dest="as_json", action="store_true")
+
+    eval_replay = eval_commands.add_parser(
+        "replay", help="print what a trial's agent printed and did"
+    )
+    eval_replay.add_argument("run_id", metavar="RUN_ID")
+    eval_replay.add_argument("task_id", metavar="TASK_ID")
+    eval_replay.add_argument("--arm", required=True, metavar="ID")
+    eval_replay.add_argument("--epoch", type=int, default=0, metavar="N")
+    eval_replay.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
+    eval_replay.add_argument("--json", dest="as_json", action="store_true")
     return parser, collect
 
 
@@ -496,6 +516,21 @@ def main(argv: list[str] | None = None) -> int:
                 return eval_run.run_status(eval_config, args.run_id, as_json=args.as_json)
             if args.eval_command == "report":
                 return eval_run.run_report(eval_config, args.run_id, as_json=args.as_json)
+            if args.eval_command == "compare":
+                return eval_run.run_compare(
+                    eval_config,
+                    [*args.a, *args.b],
+                    as_json=args.as_json,
+                )
+            if args.eval_command == "replay":
+                return eval_run.run_replay(
+                    eval_config,
+                    args.run_id,
+                    args.task_id,
+                    args.arm,
+                    epoch=args.epoch,
+                    as_json=args.as_json,
+                )
             return eval_run.run_cli_eval(
                 eval_config,
                 arms=args.arm,

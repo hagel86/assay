@@ -103,7 +103,9 @@ def test_agent_argv_strips_host_secrets_and_scrubs_image_credential_env(
     assert "CUSTOM_VAR=hello" in env_flags
 
 
-def test_non_empty_egress_raises_backend_unsupported_until_ev14b(tmp_path: Path) -> None:
+def test_egress_is_refused_on_a_container_that_is_given_no_network(tmp_path: Path) -> None:
+    # Only a network of the trial's own, with the gateway on it, can carry egress
+    # (EV14b); a `docker run` on `--network none` with an egress spec is a mistake.
     spec = _spec(
         tmp_path,
         egress=(EgressRule(host="api.anthropic.com", port=443),),

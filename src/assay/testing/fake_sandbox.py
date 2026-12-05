@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -11,6 +12,7 @@ from typing import ClassVar
 
 from assay.eval.sandbox.base import (
     EgressDenial,
+    EgressDenials,
     ExecResult,
     SandboxError,
     SandboxHandle,
@@ -23,7 +25,7 @@ class FakeHandle:
     spec: SandboxSpec
     vars: Mapping[str, str] = field(default_factory=dict)
     destroyed: bool = False
-    denial_snapshot: tuple[EgressDenial, ...] = ()
+    denial_snapshot: EgressDenials = EgressDenials()
     network_enabled: bool = False
 
 
@@ -48,8 +50,12 @@ class FakeBackend:
         self._script = list(script)
         self._fail_create_names = fail_create_names
         self._idx = 0
+        # Each exec takes its step under this: a run with workers calls exec from several.
+        self._lock = threading.Lock()
         self.calls: list[tuple[str, object]] = []
         self.specs: list[SandboxSpec] = []
+        # What each `exec` was given as the agent's environment, in order.
+        self.exec_envs: list[dict[str, str]] = []
         self._active: set[str] = set()
 
     @property
@@ -77,16 +83,22 @@ class FakeBackend:
         stdin: str | None,
         timeout: timedelta,
         max_output_bytes: int,
+        env: Mapping[str, str] | None = None,
     ) -> ExecResult:
         assert isinstance(handle, FakeHandle)
         if handle.destroyed:
             raise SandboxError("cannot exec on destroyed sandbox")
         self.calls.append(("exec", (tuple(argv), stdin, timeout, max_output_bytes)))
-        if self._idx >= len(self._script):
-            raise AssertionError(f"unscripted FakeBackend.exec call #{self._idx + 1}")
-        step = self._script[self._idx]
-        self._idx += 1
-        handle.denial_snapshot = step.denials
+        self.exec_envs.append(dict(env) if env is not None else {})
+        with self._lock:
+            if self._idx >= len(self._script):
+                raise AssertionError(f"unscripted FakeBackend.exec call #{self._idx + 1}")
+            step = self._script[self._idx]
+            self._idx += 1
+        # As the step gave them: with the count of all, where it gave an EgressDenials.
+        handle.denial_snapshot = (
+            step.denials if isinstance(step.denials, EgressDenials) else EgressDenials(step.denials)
+        )
         if step.raise_error is not None:
             raise step.raise_error
         if step.mutate is not None:
@@ -102,7 +114,7 @@ class FakeBackend:
             shutil.rmtree(dest)
         shutil.copytree(handle.spec.work_tree, dest, symlinks=True)
 
-    def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
+    def denials(self, handle: SandboxHandle) -> EgressDenials:
         assert isinstance(handle, FakeHandle)
         return handle.denial_snapshot
 

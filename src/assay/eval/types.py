@@ -79,6 +79,9 @@ class SandboxConfig:
     default_timeout: timedelta = timedelta(minutes=30)
     max_log_mb: int = 20
     max_tree_mb: int = 500
+    # The stock Python image the Docker backend's gateway runs in, pinned by digest. Required
+    # there when an arm has a credential; nothing to the OpenShell backend.
+    gateway_image: str = ""
     openshell: OpenShellSpec = OpenShellSpec()
 
 

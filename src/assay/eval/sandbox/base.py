@@ -5,13 +5,15 @@ from __future__ import annotations
 import hashlib
 import re
 import stat
-from collections.abc import Callable, Mapping, Sequence
+import subprocess
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import ClassVar, Protocol
 
 from assay.config.redact import looks_like_credential
+from assay.docker import ProcessRunner
 
 _PINNED = re.compile(r"(?:.+@)?(sha256:[0-9a-f]{64})")
 
@@ -61,6 +63,9 @@ class SandboxSpec:
     limits: SandboxLimits
     egress: tuple[EgressRule, ...] = ()
     credentials: tuple[CredentialBinding, ...] = ()
+    allowed_models: tuple[str, ...] = ()
+    # The trial's token cap, for a backend that can enforce one as the trial runs.
+    token_budget: int | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
@@ -112,6 +117,55 @@ class EgressDenial:
     reason: str
 
 
+class EgressDenials(tuple[EgressDenial, ...]):
+    """What a trial's gateway refused for it: the first of it, one refusal at a time.
+
+    A session's state is read back through a call with a cap on its answer, so a trial
+    refused a thousand times has its first refusals kept one by one and the rest only
+    counted. Iterating, and ``len()``, are of the ones kept. ``counted`` is every refusal
+    under its reason, the kept ones included, where the gateway counts; ``total`` is how
+    many were refused in all.
+    """
+
+    counted: tuple[tuple[str, int], ...]
+
+    def __new__(
+        cls,
+        kept: Iterable[EgressDenial] = (),
+        counted: tuple[tuple[str, int], ...] = (),
+    ) -> EgressDenials:
+        self = super().__new__(cls, kept)
+        self.counted = counted
+        return self
+
+    @property
+    def total(self) -> int:
+        """A backend that counts says so in ``counted``; one that keeps every refusal and
+        counts none has the kept ones for its count."""
+        return sum(count for _, count in self.counted) if self.counted else len(self)
+
+
+def check_input_path(name: str) -> None:
+    """Refuse an input file's path that would not stay in the trial's input directory."""
+    if not name or name.startswith("/") or ".." in Path(name).parts:
+        raise SandboxError(f"unsafe input file path: {name!r}")
+
+
+def docker_call(
+    process: ProcessRunner, argv: list[str], env: Mapping[str, str], what: str, seconds: float
+) -> tuple[int, str, str]:
+    """Run one docker CLI call, time-boxed, and make its failure the sandbox's.
+
+    ``what`` completes "cannot …" in the message, as ``"create the trial's network"`` does.
+    """
+    try:
+        return process(argv, dict(env), seconds)
+    except OSError as error:
+        raise SandboxError(f"cannot {what}: {error}") from None
+    except subprocess.TimeoutExpired:
+        raise SandboxError(f"cannot {what}: docker went over its time box") from None
+
+
 class SandboxHandle(Protocol):
     vars: Mapping[str, str]
 
@@ -128,9 +182,10 @@ class SandboxBackend(Protocol):
         stdin: str | None,
         timeout: timedelta,
         max_output_bytes: int,
+        env: Mapping[str, str] | None = None,
     ) -> ExecResult: ...
     def copy_out(self, handle: SandboxHandle, dest: Path) -> None: ...
-    def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]: ...
+    def denials(self, handle: SandboxHandle) -> EgressDenials: ...
     def destroy(self, handle: SandboxHandle) -> None: ...
 
 

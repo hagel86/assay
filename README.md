@@ -4,9 +4,11 @@ A task collector for coding-agent evaluation: it mines real, fresh tasks from co
 repositories into a reviewable catalog, so an eval harness always measures on work that
 recently mattered — not a frozen benchmark set.
 
-The collector is the part that works today. The eval harness itself (paired measurements,
-harness comparisons, scorecards) is specified in [docs/SPEC.md](docs/SPEC.md) and not yet
-implemented. The collector design lives in [docs/COLLECTOR.md](docs/COLLECTOR.md).
+The collector and the eval harness both work today: `assay eval` runs agents on the
+catalog's tasks and compares them, on Docker (see [Evaluating agents](#evaluating-agents)).
+The harness's second backend, OpenShell, is specified in [docs/SPEC.md](docs/SPEC.md) and
+not yet implemented. The collector design lives in
+[docs/COLLECTOR.md](docs/COLLECTOR.md).
 
 ## What works today
 
@@ -29,13 +31,16 @@ implemented. The collector design lives in [docs/COLLECTOR.md](docs/COLLECTOR.md
 - **Catalog:** list, show, retire — a local `file://` SQLite catalog.
 - **Source management:** `assay source add` and `assay source remove` (keep / retire;
   `purge` is refused).
+- **The eval harness** (`assay eval`): `tasks`, `run`, `status`, `report`, `compare` and
+  `replay` on the Docker backend, with a gateway that holds a model subscription's token
+  and lets an agent reach its model API and nothing else.
 
 ## Planned
 
 Specified but not implemented yet — none of this runs today:
 
-- The eval harness and its metrics (correctness, effort, honesty, UX, statistics, replay,
-  pass@k, the Overthinking Index).
+- The eval harness beyond correctness on Docker: the OpenShell backend, and the metrics
+  of effort, honesty, UX, pass@k and the Overthinking Index.
 - The phased rollout (MVP / v2 / v3 task counts, scorecards, human baseline, drift alerts).
 - The unregistered providers and trackers above, `postgres://` catalogs, `s3://` blob
   stores, `assay catalog revalidate`, other log parsers (mocha_json and other JS
@@ -186,6 +191,70 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `assay catalog retire TASK_ID --config FILE --reason TEXT [--retired-by ID]` | Retire a record; `--retired-by` defaults to the account running the command. |
 | `assay source add --config FILE [--entry-file F] [--id ID] [--provider NAME] [--repo REPO] [--host HOST] [--visibility V] [--tenant T] [--default_branch BRANCH]` | Validate and append one source entry. |
 | `assay source remove ID --config FILE [--policy keep\|retire\|purge] [--removed-by ID]` | Remove a source; defaults to `retention.on_remove`, else `keep`; `purge` is refused. |
+
+## Evaluating agents
+
+`assay eval` runs coding agents on the catalog's admitted tasks and compares them. It needs
+Docker, and a config that says which agents to run:
+
+```yaml
+# assay-eval.yaml
+schema_version: 1
+catalog: file:///srv/assay/catalog
+workdir: /srv/assay/work
+budget:
+  max_trials: 200                  # a run with more trials than this refuses to start
+  max_wall_hours: 4
+  max_tokens: 20000000             # required when an arm has a credential
+  max_tokens_per_trial: 1500000
+harnesses:
+  claude_code:
+    adapter: cli
+    bundle: /srv/assay/bundles/claude-code-2.1.3     # mounted read-only at /opt/harness
+    command: ["/opt/harness/bin/claude", "-p", "--model", "{model}",
+              "--dangerously-skip-permissions", "--output-format", "json"]
+    stdin: prompt
+    env: {ANTHROPIC_BASE_URL: "{base_url}", CLAUDE_CODE_OAUTH_TOKEN: "{credential}",
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1"}
+    usage: anthropic_json
+arms:
+  - {id: cc-sonnet, harness: claude_code, model: sonnet-x, credential: claude-subscription}
+  - {id: cc-opus,   harness: claude_code, model: opus-y,   credential: claude-subscription}
+credentials:
+  claude-subscription:
+    env_var: CLAUDE_CODE_OAUTH_TOKEN   # the name the agent reads. It holds a placeholder.
+    hosts: [api.anthropic.com]
+    source_env: ASSAY_CLAUDE_TOKEN     # the variable on this machine that holds the token
+gateway:
+  upstreams:
+    - credential: claude-subscription
+      base_url: https://api.anthropic.com
+      paths: [/v1/messages]
+sandbox:
+  # The gateway runs in a container of its own, from a stock Python image pinned by digest.
+  gateway_image: python@sha256:0000000000000000000000000000000000000000000000000000000000000000
+```
+
+```bash
+assay eval tasks   --config assay-eval.yaml             # what a run would select, and what it leaves out
+assay eval run     --config assay-eval.yaml             # every arm on every task; prints the run id
+assay eval status  --config assay-eval.yaml RUN_ID
+assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals, wall time, tokens
+assay eval compare --config assay-eval.yaml --a RUN_ID:cc-sonnet --b RUN_ID:cc-opus
+assay eval replay  --config assay-eval.yaml RUN_ID TASK_ID --arm cc-sonnet
+```
+
+Each trial runs in a container of its own. An arm with no credential gets no network at
+all. An arm with one reaches its model API through a gateway that holds the real token and
+lets nothing else through; the agent itself only ever sees a placeholder
+([docs/DOCKER-EGRESS.md](docs/DOCKER-EGRESS.md)). Everything a run stores is scrubbed of the
+token. Work is counted in trials, wall time and tokens, never in money.
+
+**What a comparison can tell you.** Tasks come from one to three repositories, and a tie is
+not evidence that two agents are equal. With 60 tasks a run can tell correctness gaps of
+about 15 to 26 points apart, depending on how alike the two arms' results are, and nothing
+smaller. The table of what each sample size can detect is in
+[docs/SPEC.md](docs/SPEC.md), section 8.2.
 
 ## Security
 

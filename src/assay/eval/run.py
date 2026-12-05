@@ -5,11 +5,12 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import json
+import os
 import random
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -22,14 +23,37 @@ from assay.config.redact import scrub
 from assay.docker import DockerLimits, ProcessRunner, docker_child_env, subprocess_runner
 from assay.eval.adapters.base import HarnessAdapter
 from assay.eval.adapters.registry import adapter_for
+from assay.eval.budget import BudgetGuard
+from assay.eval.compare import (
+    UNMATCHED,
+    ArmRef,
+    EmptyComparisonError,
+    compare,
+)
+from assay.eval.compare import (
+    render_json as render_compare_json,
+)
+from assay.eval.compare import (
+    render_text as render_compare_text,
+)
 from assay.eval.config import (
     budget_is_no_stricter,
     config_hash_without_budget,
     eval_config_hash,
 )
 from assay.eval.grader import Grader
+from assay.eval.replay import (
+    STDERR,
+    STDOUT,
+    TRANSCRIPT,
+    BadTranscript,
+    decode_events,
+    load_transcript,
+    render_timeline,
+)
 from assay.eval.report import EmptyReportError, build_report, render_json, render_text
-from assay.eval.sandbox.base import SandboxBackend, bundle_digest
+from assay.eval.sandbox.base import SandboxBackend, SandboxError, bundle_digest
+from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.sandbox.registry import backend_for
 from assay.eval.store import RETRYABLE_OUTCOMES, EvalArm, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
@@ -210,7 +234,7 @@ def run_eval(
     clock: Callable[[], float] = time.monotonic,
     docker_process: ProcessRunner = subprocess_runner,
     cleanup_hook: Callable[[], None] | None = None,
-    egress_preflight: Callable[[], bool] | None = None,
+    egress_preflight: Callable[[str], bool] | None = None,
     secrets: Sequence[str] = (),
 ) -> RunOutcome:
     """Plan and execute an eval run with bounded worker parallelism (EV10a + EV10b)."""
@@ -334,26 +358,39 @@ def run_eval(
         needs_egress = config.sandbox.backend == "docker" and any(
             a.credential is not None for a in planned.arms
         )
-        if needs_egress and egress_preflight is not None and not egress_preflight():
-            return RunOutcome(
-                exit_code=1,
-                run_id=resume,
-                status="failed",
-                planned_trials=len(planned.items),
-                completed_trials=0,
-                arms=arm_ids,
-                backend=planned.backend,
-                message="egress firewall preflight failed: host listener is reachable",
-            )
-
         task_map = {t.task_id: t for t in selection.tasks}
+        if needs_egress:
+            # The probe's container runs in an image a credentialed trial will run in.
+            credentialed = {a.id for a in planned.arms if a.credential is not None}
+            probed = next(
+                (item.task_id for item in planned.items if item.arm_id in credentialed), None
+            )
+            refusal = (
+                _egress_refusal(egress_preflight, task_map[probed].image)
+                if probed is not None
+                else None
+            )
+            if refusal is not None:
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=len(planned.items),
+                    completed_trials=0,
+                    arms=arm_ids,
+                    backend=planned.backend,
+                    message=refusal,
+                )
+
         arm_map = {a.id: a for a in config.arms}
         adapters = {
             h.name: adapter_factory(h)
             for h in config.harnesses
             if any(a.harness == h.name for a in planned.arms)
         }
-        active_sandbox = sandbox if sandbox is not None else backend_for(config.sandbox.backend)
+        active_sandbox = (
+            sandbox if sandbox is not None else backend_for(config.sandbox.backend, config)
+        )
         active_trees = trees if trees is not None else _default_trees(config)
         active_grader = grader if grader is not None else _default_grader(config)
 
@@ -462,23 +499,40 @@ def run_eval(
             planned_total = len(planned.items)
 
         deadline = clock() + config.budget.max_wall_hours * 3600.0
+
+        def interrupted(message: str) -> RunOutcome:
+            """End the run here. What was not started stays for a resume (6.4)."""
+            store.set_run_status(run_id, "interrupted")
+            done, _ = _count_done(store, run_id)
+            return RunOutcome(
+                exit_code=2,
+                run_id=run_id,
+                status="interrupted",
+                planned_trials=planned_total,
+                completed_trials=done,
+                arms=arm_ids,
+                backend=config.sandbox.backend,
+                message=message,
+            )
+
+        # Set once a trial has said the run must not go on (a credential the provider
+        # rejected). Nothing more is started; what is running finishes.
+        # Tokens cannot be unspent, so a resume counts what the run has used so far: every
+        # row that holds a count. A trial about to be run again keeps what its first
+        # attempt spent, and that was spent as much as any other's.
+        guard = BudgetGuard(config.budget)
+        for row in store.trials(run_id):
+            if row.input_tokens is not None or row.output_tokens is not None:
+                guard.count(row.input_tokens, row.output_tokens)
+        stopped_for: str | None = guard.may_start()
         if effective_workers == 1:
             while True:
+                if stopped_for is not None and _has_pending(store, run_id):
+                    return interrupted(stopped_for)
                 if clock() >= deadline:
                     if not _has_pending(store, run_id):
                         break
-                    store.set_run_status(run_id, "interrupted")
-                    done, _ = _count_done(store, run_id)
-                    return RunOutcome(
-                        exit_code=2,
-                        run_id=run_id,
-                        status="interrupted",
-                        planned_trials=planned_total,
-                        completed_trials=done,
-                        arms=arm_ids,
-                        backend=config.sandbox.backend,
-                        message="stopped at budget.max_wall_hours",
-                    )
+                    return interrupted("stopped at budget.max_wall_hours")
                 trial = store.claim_trial(run_id)
                 if trial is None:
                     break
@@ -519,14 +573,24 @@ def run_eval(
                         error_code="worker_error",
                         agent_log=scrub(str(exc), secrets),
                     )
-                record_trial(store, cat, execution)
+                record_trial(store, cat, execution, replay=config.replay)
+                guard.record(execution)
+                if stopped_for is None:
+                    stopped_for = _stops_run(execution) or guard.may_start()
         else:
             wall_stopped = False
             in_flight: dict[concurrent.futures.Future[TrialExecution], EvalTrial] = {}
+            # The futures in the order they completed. A batch of them is a set, and which
+            # of its trials was cut off first is what the count of limits in a row asks.
+            finished: list[concurrent.futures.Future[TrialExecution]] = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 try:
                     while True:
-                        while not wall_stopped and len(in_flight) < effective_workers:
+                        while (
+                            stopped_for is None
+                            and not wall_stopped
+                            and len(in_flight) < effective_workers
+                        ):
                             if clock() >= deadline:
                                 # Interrupted only while trials still wait to start (6.4).
                                 wall_stopped = _has_pending(store, run_id)
@@ -550,13 +614,15 @@ def run_eval(
                                 keep_workdirs=keep_workdirs,
                                 secrets=secrets,
                             )
+                            fut.add_done_callback(finished.append)
                             in_flight[fut] = trial
                         if not in_flight:
                             break
                         done_futs, _ = concurrent.futures.wait(
                             in_flight, return_when=concurrent.futures.FIRST_COMPLETED
                         )
-                        for fut in done_futs:
+                        for fut in [fut for fut in finished if fut in done_futs]:
+                            finished.remove(fut)
                             trial = in_flight.pop(fut)
                             try:
                                 execution = fut.result()
@@ -567,7 +633,10 @@ def run_eval(
                                     error_code="worker_error",
                                     agent_log=scrub(str(exc), secrets),
                                 )
-                            record_trial(store, cat, execution)
+                            record_trial(store, cat, execution, replay=config.replay)
+                            guard.record(execution)
+                            if stopped_for is None:
+                                stopped_for = _stops_run(execution) or guard.may_start()
                 except KeyboardInterrupt:
                     for fut, trial in list(in_flight.items()):
                         fut.cancel()
@@ -584,19 +653,11 @@ def run_eval(
                         backend=config.sandbox.backend,
                         message="interrupted by user",
                     )
+            # A rejected credential says how every trial left would end, so it comes first.
+            if stopped_for is not None and _has_pending(store, run_id):
+                return interrupted(stopped_for)
             if wall_stopped:
-                store.set_run_status(run_id, "interrupted")
-                done, _ = _count_done(store, run_id)
-                return RunOutcome(
-                    exit_code=2,
-                    run_id=run_id,
-                    status="interrupted",
-                    planned_trials=planned_total,
-                    completed_trials=done,
-                    arms=arm_ids,
-                    backend=config.sandbox.backend,
-                    message="stopped at budget.max_wall_hours",
-                )
+                return interrupted("stopped at budget.max_wall_hours")
 
         store.set_run_status(run_id, "finished")
         done, has_platform_err = _count_done(store, run_id)
@@ -611,8 +672,45 @@ def run_eval(
         )
 
 
+def _egress_refusal(preflight: Callable[[str], bool] | None, image: str) -> str | None:
+    """Why a run with egress may not start, or None when the host is known to hold.
+
+    The probe is what shows the host firewall holds (5.3): a throwaway container in
+    ``image`` has to fail to reach a listener on the host. No probe is not a passed one,
+    there is no override, and a probe that could not finish has shown nothing.
+    """
+    if preflight is None:
+        return (
+            "egress needs the host firewall checked before any trial starts, "
+            "and no preflight probe is set"
+        )
+    try:
+        passed = preflight(image)
+    except SandboxError as exc:
+        return f"egress preflight probe could not run: {exc}"
+    if not passed:
+        return "egress firewall preflight failed: host listener is reachable"
+    return None
+
+
+def _default_egress_preflight(sandbox: SandboxBackend | None) -> Callable[[str], bool] | None:
+    """The probe of the backend the run will use, when it has one."""
+    return sandbox.probe_host_isolation if isinstance(sandbox, DockerBackend) else None
+
+
+def _stops_run(execution: TrialExecution) -> str | None:
+    """Why the run must not go on after this trial, or None when it may.
+
+    A credential the provider rejected (D9) fails every trial of its arm the same way.
+    Nothing is gained by spending the rest of the plan to learn it again.
+    """
+    if execution.outcome is Outcome.INFRA_ERROR and execution.error_code == "credential_rejected":
+        return f"stopped at once: the provider rejected a credential (trial {execution.trial_id})"
+    return None
+
+
 def _default_sandbox(cfg: EvalConfig) -> SandboxBackend:
-    return backend_for(cfg.sandbox.backend)
+    return backend_for(cfg.sandbox.backend, cfg)
 
 
 _CLI_SANDBOX_FACTORY: Callable[[EvalConfig], SandboxBackend] = _default_sandbox
@@ -733,6 +831,8 @@ def run_cli_eval(
         sandbox=sandbox,
         trees=trees,
         grader=grader,
+        egress_preflight=_default_egress_preflight(sandbox),
+        secrets=known_secrets(config),
     )
     if as_json:
         print(
@@ -784,3 +884,123 @@ def run_report(
     rendered = render_json(rep) if as_json else render_text(rep)
     print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
     return 2 if rep.unreliable else 0
+
+
+def run_compare(
+    config: EvalConfig,
+    arms: Sequence[str],
+    *,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    """Compare every pair of ``arms`` (``RUN_ID:ARM_ID``, two or more).
+
+    Exit 1 when a pair is unmatched, so that nothing is ranked, and for an arm that
+    cannot be read: too few arms given, a malformed or unknown one, or two that share
+    no task. What could be compared is printed either way.
+    """
+    out = stream if stream is not None else sys.stdout
+    if len(arms) < 2:
+        print("assay: compare needs two arms or more (--a RUN:ARM --b RUN:ARM)", file=sys.stderr)
+        return 1
+    try:
+        refs = [ArmRef.parse(text) for text in arms]
+    except ValueError as exc:
+        print(f"assay: {exc}", file=sys.stderr)
+        return 1
+    with catalog_factory(config.catalog_path()) as cat:
+        try:
+            result = compare(EvalStore(cat), *refs, catalog=cat, config=config)
+        except (EvalStoreError, EmptyComparisonError) as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+    rendered = render_compare_json(result) if as_json else render_compare_text(result)
+    print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
+    return 1 if any(cmp.verdict == UNMATCHED for cmp in result.comparisons) else 0
+
+
+def known_secrets(config: EvalConfig, env: Mapping[str, str] = os.environ) -> tuple[str, ...]:
+    """The real value of each credential the config names a source variable for.
+
+    The gateway reads the token from that variable, and nothing else knew it: a run from
+    the CLI scrubbed what it kept with the placeholder alone. Sections 10 and 11 of the
+    spec say the real token too. It is taken as the gateway takes it, without the
+    whitespace at either end, since that is the value that reaches the provider.
+    """
+    return tuple(
+        token
+        for credential in config.credentials
+        if credential.source_env and (token := env.get(credential.source_env, "").strip())
+    )
+
+
+def run_replay(
+    config: EvalConfig,
+    run_id: str,
+    task_id: str,
+    arm: str,
+    *,
+    epoch: int = 0,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    """Print what was kept for one trial, for ``assay eval replay``.
+
+    Exit 1, saying what is missing, for an unknown run, a trial the run does not have,
+    a trial with no transcript kept, or one that cannot be read. It reads blobs only: no
+    Docker, no network, no process.
+    """
+    out = stream if stream is not None else sys.stdout
+    with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
+        try:
+            rows = [row for row in store.trials(run_id, arm_id=arm) if row.task_id == task_id]
+        except EvalStoreError as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+        if not rows:
+            print(
+                f"assay: run {run_id} has no trial of arm {arm} for task {task_id}",
+                file=sys.stderr,
+            )
+            return 1
+        trial = next((row for row in rows if row.epoch == epoch), None)
+        if trial is None:
+            epochs = ", ".join(str(row.epoch) for row in rows)
+            print(
+                f"assay: run {run_id} has no trial of arm {arm} for task {task_id} at "
+                f"epoch {epoch}. Its epochs are: {epochs}",
+                file=sys.stderr,
+            )
+            return 1
+        kept = store.artifacts(trial.trial_id)
+        transcript = next((art for art in kept if art.kind == TRANSCRIPT), None)
+        if transcript is None:
+            streams = ", ".join(
+                kind for kind in (STDOUT, STDERR) if any(art.kind == kind for art in kept)
+            )
+            print(
+                f"assay: no transcript is stored for trial {trial.trial_id} of arm {arm}, "
+                f"task {task_id}, epoch {epoch}. Its harness reported no events, or the run "
+                f"kept none for it (replay.store). Stored for it: {streams or 'nothing'}.",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            text = load_transcript(cat, transcript)
+            events = () if as_json else decode_events(text)
+        except (BadTranscript, UnicodeDecodeError) as exc:
+            print(
+                f"assay: the transcript stored for trial {trial.trial_id} cannot be read: {exc}",
+                file=sys.stderr,
+            )
+            return 1
+        if as_json:
+            print(text, end="" if text.endswith("\n") else "\n", file=out)
+            return 0
+        patch = cat.get_blob(trial.patch_ref).decode("utf-8") if trial.patch_ref else ""
+    timeline = render_timeline(trial, events, truncated=transcript.truncated, patch=patch)
+    print(timeline, end="", file=out)
+    return 0

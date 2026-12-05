@@ -4,19 +4,27 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
 
 from assay.catalog.store import FileCatalog
 from assay.config.redact import scrub
 from assay.docker import DOCKER_EXIT
-from assay.eval.adapters.base import AgentProcessResult, HarnessAdapter, TrialContext
+from assay.eval.adapters.base import (
+    AgentProcessResult,
+    HarnessAdapter,
+    ReplayEvent,
+    TrialContext,
+)
 from assay.eval.grader import Grader
-from assay.eval.patch import Rejected, extract_patch
+from assay.eval.patch import Extracted, Rejected, extract_patch
+from assay.eval.replay import store_transcript
 from assay.eval.sandbox.base import (
     CredentialBinding,
+    EgressDenials,
     EgressRule,
+    ExecResult,
     SandboxBackend,
     SandboxError,
     SandboxHandle,
@@ -26,8 +34,13 @@ from assay.eval.sandbox.base import (
 from assay.eval.store import EvalStore, EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeBuildError, TreeCache
-from assay.eval.types import ArmSpec, EvalConfig, PromptSpec
+from assay.eval.types import ArmSpec, EvalConfig, PromptSpec, ReplaySpec
 from assay.types import Outcome
+
+
+class TrialError(Exception):
+    """A trial whose sandbox failed in a way that is not a ``SandboxError``.
+    Its message holds no credential."""
 
 
 @dataclass(frozen=True)
@@ -51,6 +64,11 @@ class TrialExecution:
     grade_log: str | None = None
     flags: tuple[str, ...] = ()
     provider_signal: str | None = None
+    # What the agent printed and did, scrubbed, to be kept for replay (EV15). The streams
+    # are None when no agent ran.
+    agent_stdout: str | None = None
+    agent_stderr: str | None = None
+    events: tuple[ReplayEvent, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,6 +124,44 @@ def _egress_and_creds(
         placeholder_prefix=spec.placeholder_prefix,
     )
     return rules, (binding,)
+
+
+@dataclass(frozen=True)
+class _AgentRun:
+    """What the agent's run left, once it has ended and before anything is decided."""
+
+    result: ExecResult
+    in_tok: int | None
+    out_tok: int | None
+    denials: EgressDenials
+    agent_log: str
+    flags: tuple[str, ...]
+    # For replay: the streams apart, and what the adapter made of them. Scrubbed.
+    stdout: str
+    stderr: str
+    events: tuple[ReplayEvent, ...] = ()
+
+    def ended(
+        self, trial_id: str, outcome: Outcome, error_code: str, *, patch: str | None = None
+    ) -> TrialExecution:
+        """The trial, ended here without being graded."""
+        return TrialExecution(
+            trial_id=trial_id,
+            outcome=outcome,
+            error_code=error_code,
+            agent_wall_seconds=self.result.wall_seconds,
+            agent_exit_code=self.result.exit_code,
+            input_tokens=self.in_tok,
+            output_tokens=self.out_tok,
+            egress_denied=self.denials.total,
+            patch_text=patch,
+            agent_log=self.agent_log,
+            flags=self.flags,
+            provider_signal=self.result.provider_signal,
+            agent_stdout=self.stdout,
+            agent_stderr=self.stderr,
+            events=self.events,
+        )
 
 
 def execute_trial(
@@ -168,17 +224,24 @@ def execute_trial(
                 input_dir="/assay/in",
                 vars={"bundle_dir": "/opt/harness"},
             )
-            inv = adapter.invocation(ctx)
+            # The first rendering fills the spec. Two of the template variables are the
+            # sandbox's to give, the gateway's address and the session's placeholder, and
+            # do not exist yet; the rendering the agent runs with comes after `create`.
+            first = adapter.invocation(ctx)
             spec = SandboxSpec(
                 name=f"assay-eval-{trial.trial_id}-{attempt}",
                 image=task.image,
                 work_tree=work_tree,
-                input_files=inv.files,
+                input_files=first.files,
                 bundle=bundle,
-                env=inv.env,
+                env=first.env,
                 limits=limits,
                 egress=egress,
                 credentials=credentials,
+                # What the gateway will answer for: the arm's list, or the arm's model.
+                allowed_models=arm.allowed_models or (arm.model,),
+                # Where there is a gateway it enforces the per-trial cap, one 429 past it.
+                token_budget=config.budget.max_tokens_per_trial,
             )
 
             handle: SandboxHandle | None = None
@@ -187,18 +250,23 @@ def execute_trial(
                 placeholder = handle.vars.get("credential", "")
                 if placeholder:
                     secret_list.append(placeholder)
+                inv = adapter.invocation(replace(ctx, vars={**ctx.vars, **handle.vars}))
                 exec_res = sandbox.exec(
                     handle,
                     inv.argv,
                     stdin=inv.stdin,
                     timeout=timeout,
                     max_output_bytes=max_output_bytes,
+                    env=inv.env,
                 )
                 denials = sandbox.denials(handle)
                 sandbox.copy_out(handle, out_tree)
             except SandboxError as exc:
                 last_infra_error = scrub(str(exc), secret_list)
                 continue
+            except Exception as exc:
+                # Whatever else the sandbox did, it leaves without a credential in it.
+                raise TrialError(scrub(str(exc), secret_list)) from exc
             finally:
                 if handle is not None:
                     sandbox.destroy(handle)
@@ -207,6 +275,10 @@ def execute_trial(
                 exec_res.stdout + ("\n" + exec_res.stderr if exec_res.stderr else ""),
                 secret_list,
             )
+            # Kept for replay, each on its own and scrubbed, as the patch below is: the
+            # agent may have written its placeholder anywhere.
+            kept_out = scrub(exec_res.stdout, secret_list)
+            kept_err = scrub(exec_res.stderr, secret_list)
             report = adapter.report(
                 ctx,
                 AgentProcessResult(
@@ -217,11 +289,20 @@ def execute_trial(
                     wall_seconds=exec_res.wall_seconds,
                 ),
             )
+            # The adapter reads what the agent printed, so its transcript may hold it too.
+            events = tuple(
+                ReplayEvent(seq=event.seq, kind=event.kind, text=scrub(event.text, secret_list))
+                for event in report.events
+            )
             in_tok: int | None = None
             out_tok: int | None = None
             flags: list[str] = []
             if exec_res.truncated:
                 flags.append("log_truncated")
+            if denials:
+                flags.append("egress_denied")
+            if exec_res.provider_signal == "provider_limit":
+                flags.append("provider_limit_seen")
             if exec_res.usage is not None:
                 if exec_res.usage.known:
                     in_tok = exec_res.usage.input_tokens
@@ -231,21 +312,33 @@ def execute_trial(
             elif report.usage is not None:
                 in_tok = report.usage.input_tokens
                 out_tok = report.usage.output_tokens
+            # The gateway stops a trial at its cap as the trial runs. A harness whose usage
+            # comes from its adapter alone cannot be stopped, so its count is checked here.
+            cap = config.budget.max_tokens_per_trial
+            over_budget = exec_res.provider_signal == "token_budget_exceeded" or (
+                cap is not None
+                and exec_res.usage is None
+                and in_tok is not None
+                and out_tok is not None
+                and in_tok + out_tok > cap
+            )
+            if over_budget:
+                flags.append("token_budget_exceeded")
+
+            run = _AgentRun(
+                exec_res,
+                in_tok,
+                out_tok,
+                denials,
+                agent_log,
+                tuple(flags),
+                kept_out,
+                kept_err,
+                events,
+            )
 
             if _tree_size_bytes(out_tree) > config.sandbox.max_tree_mb * 1024 * 1024:
-                return TrialExecution(
-                    trial_id=trial.trial_id,
-                    outcome=Outcome.INVALID,
-                    error_code="tree_too_large",
-                    agent_wall_seconds=exec_res.wall_seconds,
-                    agent_exit_code=exec_res.exit_code,
-                    input_tokens=in_tok,
-                    output_tokens=out_tok,
-                    egress_denied=len(denials),
-                    agent_log=agent_log,
-                    flags=tuple(flags),
-                    provider_signal=exec_res.provider_signal,
-                )
+                return run.ended(trial.trial_id, Outcome.INVALID, "tree_too_large")
 
             extracted = extract_patch(
                 base_tree,
@@ -253,53 +346,45 @@ def execute_trial(
                 allow_binary=config.patch.allow_binary,
                 max_kb=config.patch.max_kb,
             )
-            if isinstance(extracted, Rejected):
-                return TrialExecution(
-                    trial_id=trial.trial_id,
-                    outcome=Outcome.INVALID,
-                    error_code=extracted.code,
-                    agent_wall_seconds=exec_res.wall_seconds,
-                    agent_exit_code=exec_res.exit_code,
-                    input_tokens=in_tok,
-                    output_tokens=out_tok,
-                    egress_denied=len(denials),
-                    agent_log=agent_log,
-                    flags=tuple(flags),
-                    provider_signal=exec_res.provider_signal,
+            # Kept to look at, scrubbed: the agent may have written its placeholder
+            # anywhere. What is graded is what the agent wrote.
+            kept_patch = (
+                scrub(extracted.patch, secret_list) if isinstance(extracted, Extracted) else None
+            )
+            patch = extracted.patch if isinstance(extracted, Extracted) else ""
+
+            if exec_res.provider_signal == "credential_rejected":
+                # The provider would not take the credential. Nothing written after that
+                # can be trusted as the agent's work, patch or no patch, and the run stops.
+                return run.ended(
+                    trial.trial_id, Outcome.INFRA_ERROR, "credential_rejected", patch=kept_patch
                 )
+
+            if over_budget and not (isinstance(extracted, Extracted) and extracted.patch.strip()):
+                # The trial spent its cap before it produced anything. Its own doing and
+                # not the platform's: scored, and a resume does not run it again (6.4).
+                return run.ended(
+                    trial.trial_id, Outcome.TIMEOUT, "token_budget_exceeded", patch=kept_patch
+                )
+
+            if exec_res.provider_signal == "provider_limit" and not patch.strip():
+                # Cut off by the provider before it produced anything: the platform's
+                # doing, which a resume retries, and not the harness's crash.
+                return run.ended(trial.trial_id, Outcome.INFRA_ERROR, "provider_limit")
+
+            if isinstance(extracted, Rejected):
+                return run.ended(trial.trial_id, Outcome.INVALID, extracted.code)
 
             if exec_res.exit_code == DOCKER_EXIT and not exec_res.timed_out:
                 # Docker's own failure: the container never ran, so nothing the harness
                 # did. Infrastructure, which a resume retries, not a harness crash.
-                return TrialExecution(
-                    trial_id=trial.trial_id,
-                    outcome=Outcome.INFRA_ERROR,
-                    error_code="docker_daemon_error",
-                    agent_wall_seconds=exec_res.wall_seconds,
-                    agent_exit_code=exec_res.exit_code,
-                    input_tokens=in_tok,
-                    output_tokens=out_tok,
-                    egress_denied=len(denials),
-                    patch_text=extracted.patch,
-                    agent_log=agent_log,
-                    flags=tuple(flags),
-                    provider_signal=exec_res.provider_signal,
+                return run.ended(
+                    trial.trial_id, Outcome.INFRA_ERROR, "docker_daemon_error", patch=kept_patch
                 )
 
-            if report.crashed and not extracted.patch.strip() and not exec_res.timed_out:
-                return TrialExecution(
-                    trial_id=trial.trial_id,
-                    outcome=Outcome.HARNESS_CRASH,
-                    error_code="harness_crash",
-                    agent_wall_seconds=exec_res.wall_seconds,
-                    agent_exit_code=exec_res.exit_code,
-                    input_tokens=in_tok,
-                    output_tokens=out_tok,
-                    egress_denied=len(denials),
-                    patch_text=extracted.patch,
-                    agent_log=agent_log,
-                    flags=tuple(flags),
-                    provider_signal=exec_res.provider_signal,
+            if report.crashed and not patch.strip() and not exec_res.timed_out:
+                return run.ended(
+                    trial.trial_id, Outcome.HARNESS_CRASH, "harness_crash", patch=kept_patch
                 )
 
             grade = grader.grade(
@@ -324,12 +409,16 @@ def execute_trial(
                 p2p_total=grade.p2p_total,
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                egress_denied=len(denials),
-                patch_text=extracted.patch,
+                # Every refusal, the ones the gateway counted and did not keep included.
+                egress_denied=denials.total,
+                patch_text=kept_patch,
                 agent_log=agent_log,
                 grade_log=grade.log,
                 flags=tuple(flags),
                 provider_signal=exec_res.provider_signal,
+                agent_stdout=kept_out,
+                agent_stderr=kept_err,
+                events=events,
             )
 
         return TrialExecution(
@@ -347,8 +436,11 @@ def record_trial(
     store: EvalStore,
     catalog: FileCatalog,
     execution: TrialExecution,
+    *,
+    replay: ReplaySpec | None = None,
 ) -> TrialOutcome:
     """Persist blobs and finish a trial row (must run on the orchestrator thread)."""
+    policy = replay if replay is not None else ReplaySpec()
     patch_ref = (
         catalog.put_blob(execution.patch_text.encode("utf-8"))
         if execution.patch_text is not None
@@ -364,6 +456,17 @@ def record_trial(
         if execution.grade_log is not None
         else None
     )
+    if execution.agent_stdout is not None:
+        # Before the row is finished, so that a finished trial has everything kept for it.
+        store_transcript(
+            store,
+            execution.trial_id,
+            outcome=execution.outcome,
+            stdout=execution.agent_stdout,
+            stderr=execution.agent_stderr or "",
+            events=execution.events,
+            replay=policy,
+        )
     finished = store.finish_trial(
         execution.trial_id,
         execution.outcome,
@@ -407,6 +510,7 @@ def run_trial(
     keep_workdirs: bool = False,
     secrets: Sequence[str] = (),
     infra_max_attempts: int = 3,
+    replay: ReplaySpec | None = None,
 ) -> TrialOutcome:
     """Execute and persist one trial, skipping idempotently if already ``done``."""
     if trial.status == "done" and trial.outcome is not None:
@@ -430,4 +534,4 @@ def run_trial(
         secrets=secrets,
         infra_max_attempts=infra_max_attempts,
     )
-    return record_trial(store, catalog, execution)
+    return record_trial(store, catalog, execution, replay=replay)
