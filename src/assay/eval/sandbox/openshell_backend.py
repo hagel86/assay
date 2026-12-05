@@ -1,9 +1,34 @@
-"""The OpenShell SandboxBackend: one sandbox per trial, through the ``openshell`` CLI (EV19)."""
+"""The OpenShell SandboxBackend: one sandbox per trial, through the ``openshell`` CLI (EV19).
+
+Not registered for config selection here; EV21 does that.
+
+What differs from the Docker backend, each for something the EV18 spike found on a real
+gateway:
+
+- The image carries ``/work``, ``/assay/in`` and ``/opt/harness``, because a sandbox has no
+  mounts and its root is read-only. ``openshell_image`` gives the task image that layer.
+- The tree, the inputs and the bundle go in as one archive through ``sandbox upload``, since
+  a sandbox has nothing mounted.
+- The credential is a provider's. The backend never reads the token: it passes a placeholder
+  of its own minting in with ``--env`` and reads the variable back, since OpenShell puts its
+  own there.
+
+The backend asks the CLI for ``sandbox create``, ``upload``, ``exec`` and ``delete``. It never
+changes a policy, never approves a proposal, and never lets the CLI make a provider out of
+what the host has.
+"""
 
 from __future__ import annotations
 
+import hashlib
+import logging
+import math
 import os
+import re
+import secrets
+import tempfile
 import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -12,14 +37,27 @@ from typing import ClassVar, Protocol
 
 from assay.docker import ProcessRunner, streaming_runner_bytes, subprocess_runner
 from assay.eval.sandbox.base import (
-    EgressDenial,
+    BackendUnsupported,
     ExecResult,
+    SandboxError,
     SandboxHandle,
     SandboxSpec,
 )
+from assay.eval.sandbox.openshell_image import TaskImages
+from assay.eval.sandbox.openshell_inside import (
+    GROUPS_LINE,
+    HARNESS,
+    PLACEHOLDER_LINE,
+    SETTLE,
+    VARIABLE_NAME,
+    WORK,
+    pack,
+)
 
-# The CLI's limit on what it passes a command on stdin.
-STDIN_LIMIT = 4 * 1024 * 1024
+_LOG = logging.getLogger(__name__)
+
+# A host a policy can be written for: a name, or an address in brackets.
+_EXPRESSIBLE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]")
 
 
 @dataclass(frozen=True)
@@ -91,6 +129,23 @@ def cli_runner(binary: str = "openshell") -> CliRunner:
     return run
 
 
+# A gateway takes no more (0.1.11 says so).
+NAME_LIMIT = 19
+# The CLI's limits: what it passes a command on stdin, and one --env value.
+STDIN_LIMIT = 4 * 1024 * 1024
+ENV_VALUE_LIMIT = 8 * 1024
+# Where the archive is put in the sandbox before the settle command unpacks it.
+ARCHIVE = "/tmp/assay-tree.tar"
+# Read for when a trial has no credential, so that the settle command is the same.
+NO_VARIABLE = "ASSAY_WITHOUT_CREDENTIAL"
+
+_CLI_TIMEOUT = 300.0
+_SETTLE_SECONDS = 300.0
+_CALL_MARGIN_SECONDS = 30.0
+
+_WORK_DIR = "/" + WORK
+
+
 @dataclass
 class OpenShellHandle:
     """A trial's sandbox while it stands, and what was last read from it after it is gone."""
@@ -99,13 +154,39 @@ class OpenShellHandle:
     name: str
     vars: Mapping[str, str]
     network_enabled: bool
+    # The process groups that were the sandbox's own before anything of the trial ran.
     groups: tuple[int, ...] = ()
-    denials: tuple[EgressDenial, ...] = ()
     destroyed: bool = False
 
 
+def _settled(said: bytes) -> tuple[str, tuple[int, ...]]:
+    """What the settle command said: the credential's variable inside, and the sandbox's own
+    process groups."""
+    lines = said.decode("utf-8", "replace").splitlines()
+    placeholder = next(
+        (line[len(PLACEHOLDER_LINE) :] for line in lines if line.startswith(PLACEHOLDER_LINE)),
+        None,
+    )
+    groups = next(
+        (line[len(GROUPS_LINE) :].split() for line in lines if line.startswith(GROUPS_LINE)),
+        None,
+    )
+    if placeholder is None or not groups:
+        raise SandboxError(
+            "the sandbox did not say what the credential's variable holds and which process"
+            " groups are its own"
+        )
+    return placeholder, tuple(int(group) for group in groups)
+
+
 class OpenShellBackend:
-    """``SandboxBackend`` on OpenShell. See the module."""
+    """``SandboxBackend`` on OpenShell: a sandbox per trial, made and driven through the CLI.
+
+    ``cli`` runs one ``openshell`` command. ``policy`` is the file the sandboxes are made
+    under. ``docker`` is the Docker the gateway uses, where the task image gets its layer.
+    ``run`` names the run: every sandbox's name begins with it, so that what a crashed run
+    left can be found and swept on a resume.
+    """
 
     name: ClassVar[str] = "openshell"
 
@@ -122,9 +203,16 @@ class OpenShellBackend:
     ) -> None:
         self._cli = cli
         self._policy = Path(policy)
+        self._images = TaskImages(docker)
+        tag = hashlib.sha256(run.encode()).hexdigest()[:8] if run else uuid.uuid4().hex[:8]
+        self._prefix = f"assay-{tag}-"
+        self._clock = clock
+        self._sleep = sleep
         self._stdin_limit = stdin_limit
-        self._prefix = "assay-00000000-"
+        # The sandboxes this backend made and has not deleted.
         self._live: set[str] = set()
+        # When the last command in a sandbox ended, if one did since the log was last read.
+        self._last_command_end: float | None = None
 
     @property
     def prefix(self) -> str:
@@ -135,8 +223,120 @@ class OpenShellBackend:
     def active_handles(self) -> int:
         return len(self._live)
 
+    # -- Making a sandbox ------------------------------------------------------------------
+
     def create(self, spec: SandboxSpec) -> SandboxHandle:
-        raise NotImplementedError
+        self._check(spec)
+        image = self._images.with_layer(spec.image)
+        name = f"{self._prefix}{uuid.uuid4().hex[:4]}"
+        handle = OpenShellHandle(
+            spec=spec,
+            name=name,
+            vars={"bundle_dir": "/" + HARNESS},
+            network_enabled=bool(spec.egress),
+        )
+        # OpenShell puts its own placeholder in place of one passed in. Ours is there for the
+        # case it ever does not, and is never the token.
+        env = {
+            **spec.env,
+            **{c.env_var: f"assay-placeholder-{secrets.token_hex(16)}" for c in spec.credentials},
+        }
+        self._check_env(env)
+        # Said before the call: a create that fails after it provisioned leaves its sandbox.
+        self._live.add(name)
+        try:
+            made = self._call(
+                [
+                    "sandbox",
+                    "create",
+                    "--from",
+                    image,
+                    "--name",
+                    name,
+                    "--detach",
+                    "--output",
+                    "json",
+                    "--policy",
+                    str(self._policy),
+                    "--cpu",
+                    f"{spec.limits.cpus:g}",
+                    "--memory",
+                    f"{spec.limits.memory_mb}Mi",
+                    "--no-auto-providers",
+                    "--approval-mode",
+                    "manual",
+                    *(
+                        part
+                        for credential in spec.credentials
+                        for part in ("--provider", credential.openshell_provider or "")
+                    ),
+                    *(part for key, value in env.items() for part in ("--env", f"{key}={value}")),
+                ]
+            )
+            if made.code != 0:
+                raise self._refusal(made, "make the sandbox")
+            with tempfile.TemporaryDirectory(prefix="assay-tree-") as scratch:
+                archive = Path(scratch) / "tree.tar"
+                pack(archive, spec)
+                sent = self._call(
+                    ["sandbox", "upload", "--no-git-ignore", name, str(archive), ARCHIVE]
+                )
+            if sent.code != 0:
+                raise self._refusal(sent, "put the trial's files into the sandbox")
+            variable = spec.credentials[0].env_var if spec.credentials else NO_VARIABLE
+            settled = self._helper(name, SETTLE, (ARCHIVE, variable), seconds=_SETTLE_SECONDS)
+            if settled.code != 0:
+                raise self._refusal(settled, "settle the sandbox")
+            placeholder, handle.groups = _settled(settled.stdout)
+            if spec.credentials and not placeholder:
+                raise SandboxError(
+                    "nothing in the sandbox holds the place of the credential: its variable"
+                    f" {variable} is empty inside"
+                )
+        except BaseException:
+            self._live.discard(name)
+            self._delete(name)
+            raise
+        if spec.credentials:
+            handle.vars = {
+                **handle.vars,
+                "base_url": f"https://{spec.credentials[0].hosts[0]}",
+                "credential": placeholder,
+            }
+        return handle
+
+    @staticmethod
+    def _check(spec: SandboxSpec) -> None:
+        """Refuse, before anything is made, what this backend cannot serve."""
+        if spec.egress and not spec.credentials:
+            raise BackendUnsupported(
+                "egress needs a credential, and on this backend a provider carries it: the spec"
+                " names none"
+            )
+        for rule in spec.egress:
+            if _EXPRESSIBLE.fullmatch(rule.host) is None:
+                raise BackendUnsupported(
+                    f"no policy can be written for the egress host {rule.host!r}"
+                )
+        for binding in spec.credentials:
+            if not binding.openshell_provider:
+                raise BackendUnsupported(
+                    f"credential {binding.name!r} names no openshell_provider, and on this backend"
+                    " a provider carries the credential"
+                )
+            if VARIABLE_NAME.fullmatch(binding.env_var) is None:
+                raise BackendUnsupported(
+                    f"credential {binding.name!r} names a variable that is not one"
+                )
+
+    @staticmethod
+    def _check_env(env: Mapping[str, str]) -> None:
+        for key, value in env.items():
+            if "\n" in value or len(value.encode("utf-8")) > ENV_VALUE_LIMIT:
+                raise BackendUnsupported(
+                    f"environment variable {key} holds a newline or more than {ENV_VALUE_LIMIT}"
+                    " bytes, and the openshell CLI passes neither"
+                )
 
     def exec(
         self,
@@ -150,11 +350,98 @@ class OpenShellBackend:
     ) -> ExecResult:
         raise NotImplementedError
 
+    # -- Ending a sandbox -------------------------------------------------------------------
+
     def destroy(self, handle: SandboxHandle) -> None:
-        raise NotImplementedError
+        assert isinstance(handle, OpenShellHandle)
+        if handle.destroyed:
+            return
+        handle.destroyed = True
+        self._live.discard(handle.name)
+        self._delete(handle.name)
 
     def delete(self, name: str) -> None:
         raise NotImplementedError
 
     def sweep(self) -> list[str]:
         raise NotImplementedError
+
+    def _delete(self, name: str) -> None:
+        """Delete a sandbox whatever else is going on. A failure is a warning: the run goes on,
+        and the sandbox stays until a sweep."""
+        try:
+            gone = self._call(["sandbox", "delete", name])
+            if gone.code != 0:
+                raise self._refusal(gone, "delete it")
+        except SandboxError as error:
+            _LOG.warning("sandbox %s could not be deleted: %s", name, error)
+
+    # -- One command ------------------------------------------------------------------------
+
+    def _helper(
+        self, name: str, script: str, args: Sequence[str] = (), *, seconds: float, cap: int = 4096
+    ) -> CliResult:
+        """One of the backend's own commands in a sandbox: a script given to ``sh``."""
+        return self._command(name, ["sh", "-c", script, "sh", *args], seconds=seconds, cap=cap)
+
+    def _command(
+        self,
+        name: str,
+        command: Sequence[str],
+        *,
+        env: Mapping[str, str] = {},
+        stdin: bytes | None = None,
+        seconds: float,
+        cap: int,
+    ) -> CliResult:
+        """One command in a sandbox, as the CLI runs it, with OpenShell's wait set to ``seconds``.
+
+        The CLI is given longer than that to come back by itself."""
+        argv = [
+            "sandbox",
+            "exec",
+            "-n",
+            name,
+            "--no-login-shell",
+            "--workdir",
+            _WORK_DIR,
+            "--timeout",
+            str(math.ceil(seconds)),
+            *(part for key, value in env.items() for part in ("--env", f"{key}={value}")),
+            "--",
+            *command,
+        ]
+        try:
+            return self._call(
+                argv, stdin=stdin, timeout=seconds + _CALL_MARGIN_SECONDS, max_output_bytes=cap
+            )
+        finally:
+            self._last_command_end = self._clock()
+
+    def _call(
+        self,
+        argv: Sequence[str],
+        *,
+        stdin: bytes | None = None,
+        timeout: float = _CLI_TIMEOUT,
+        max_output_bytes: int = 1 << 20,
+    ) -> CliResult:
+        try:
+            return self._cli(argv, stdin=stdin, timeout=timeout, max_output_bytes=max_output_bytes)
+        except OSError as error:
+            raise SandboxError(f"cannot run the openshell CLI: {error}") from None
+
+    @staticmethod
+    def _refusal(ran: CliResult, what: str) -> SandboxError:
+        said = (
+            ran.stderr.decode("utf-8", "replace").strip()
+            or ran.stdout.decode("utf-8", "replace").strip()
+        )
+        return SandboxError(f"cannot {what}: {said[-300:] or f'exit {ran.code}'}")
+
+    @staticmethod
+    def _standing(handle: SandboxHandle) -> OpenShellHandle:
+        assert isinstance(handle, OpenShellHandle)
+        if handle.destroyed:
+            raise SandboxError("cannot use an OpenShell sandbox that is gone")
+        return handle
