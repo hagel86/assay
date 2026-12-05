@@ -1,0 +1,63 @@
+# Mutation testing with mutmut, through tools/mutation.py. A pull request, and a push to
+# main, mutate the files under src/ that the change touched, and fail on a mutant that
+# survives. The nightly run mutates every file under src/, in parts, so that each fits a job.
+name: mutation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * *" # 05:17 UTC, after the day's merges
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changed:
+    name: mutants of the files a change touched
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # A mutant runs the tests that cover its function, and one function has hundreds of
+    # mutants: a change to cli.py or eval/run.py is an hour or two.
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the whole history: the base is diffed against
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - name: Mutate the files under src/ that changed
+        # A pull request is diffed against its base branch, a push against the commit before.
+        run: uv run python -m tools.mutation ${{ github.event_name == 'pull_request' && format('--base origin/{0}', github.event.pull_request.base.ref) || format('--base {0}', github.event.before) }}
+
+  nightly:
+    name: mutants of everything (${{ matrix.part }} of 6)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - name: Mutate one part of the files under src/
+        run: uv run python -m tools.mutation --all --shard ${{ matrix.part }}/6

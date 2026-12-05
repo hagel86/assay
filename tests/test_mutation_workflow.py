@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 _WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "mutation.yml"
+
+
+def _workflow() -> dict[str, Any]:
+    """The workflow, with its ``on`` back under that name: a YAML 1.1 parser reads the bare
+    word as True."""
+    loaded = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict)
+    return {"on" if key is True else key: value for key, value in loaded.items()}
 
 
 def _ran(job: dict[str, object]) -> list[str]:
@@ -17,7 +26,7 @@ def _ran(job: dict[str, object]) -> list[str]:
 
 
 def test_a_pull_request_and_a_push_mutate_what_changed_since_the_base() -> None:
-    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    workflow = _workflow()
     assert set(workflow or {}) == {"name", "on", "permissions", "jobs"}
     on = workflow["on"]
     assert set(on) == {"pull_request", "push", "schedule", "workflow_dispatch"}
@@ -36,15 +45,16 @@ def test_a_pull_request_and_a_push_mutate_what_changed_since_the_base() -> None:
     assert checkout["with"]["fetch-depth"] == 0
     ran = _ran(job)
     assert ran[0] == "uv sync --all-groups --locked"
-    assert ran[1].startswith("uv run python -m tools.mutation --base ")
-    # A pull request: its base branch. A push: the commit before it.
-    assert "origin/{0}" in ran[1] and "github.event.pull_request.base.ref" in ran[1]
-    assert "github.event.before" in ran[1]
-    assert ran[1].index("pull_request") < ran[1].index("event.before")
+    # The driver, told what to diff against: a pull request's base branch for a pull request,
+    # and only otherwise the commit a push started from.
+    (command,) = [text for text in ran if text.startswith("uv run python -m tools.mutation ")]
+    assert "format('--base origin/{0}', github.event.pull_request.base.ref)" in command
+    assert "format('--base {0}', github.event.before)" in command
+    assert command.index("pull_request") < command.index("event.before")
 
 
 def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs() -> None:
-    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    workflow = _workflow()
     assert set(workflow or {}) == {"name", "on", "permissions", "jobs"}
     assert isinstance(workflow["on"]["schedule"], list) and workflow["on"]["schedule"]
     assert len(str(workflow["on"]["schedule"][0]["cron"]).split()) == 5
