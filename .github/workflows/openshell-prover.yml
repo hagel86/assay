@@ -42,7 +42,7 @@ jobs:
         run: tar -xzf "$RUNNER_TEMP/openshell-prover.tar.gz" -C "$RUNNER_TEMP"
 
       - name: Say which prover this is
-        run: "$RUNNER_TEMP/openshell-prover" --version
+        run: '"$RUNNER_TEMP/openshell-prover" --version'
 
       - name: Hold each generated policy against the boundary
         run: uv run python -m assay.eval.sandbox.openshell_policy --prover "$RUNNER_TEMP/openshell-prover"
