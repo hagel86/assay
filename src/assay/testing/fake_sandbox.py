@@ -95,7 +95,10 @@ class FakeBackend:
                 raise AssertionError(f"unscripted FakeBackend.exec call #{self._idx + 1}")
             step = self._script[self._idx]
             self._idx += 1
-        handle.denial_snapshot = EgressDenials(step.denials)
+        # As the step gave them: with the count of all, where it gave an EgressDenials.
+        handle.denial_snapshot = (
+            step.denials if isinstance(step.denials, EgressDenials) else EgressDenials(step.denials)
+        )
         if step.raise_error is not None:
             raise step.raise_error
         if step.mutate is not None:
