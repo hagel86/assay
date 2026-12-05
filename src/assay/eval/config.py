@@ -387,6 +387,7 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
             "default_timeout",
             "max_log_mb",
             "max_tree_mb",
+            "gateway_image",
             "openshell",
         }
     )
@@ -438,8 +439,14 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
         ),
         max_log_mb=v.int_min(m.get("max_log_mb", 20), "sandbox.max_log_mb", 1, 20),
         max_tree_mb=v.int_min(m.get("max_tree_mb", 500), "sandbox.max_tree_mb", 1, 500),
+        gateway_image=_gateway_image(v, m.get("gateway_image", "")),
         openshell=os_spec,
     )
+
+
+def _gateway_image(v: _V, raw: object) -> str:
+    """The gateway's image, when one is named."""
+    return (v.text(raw, "sandbox.gateway_image") or "") if raw else ""
 
 
 def _parse_trees(v: _V, raw: object, workdir: str) -> TreesSpec:

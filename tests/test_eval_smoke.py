@@ -50,6 +50,7 @@ from assay.eval.sandbox.base import ExecResult, SandboxHandle, UsageMeter
 from assay.eval.store import EvalStore
 from assay.eval.trees import SourceTarget, TreeCache
 from assay.eval.types import EvalConfig, HarnessSpec
+from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 from assay.testing.fake_sandbox import FakeBackend, FakeHandle
 
 _IMAGE = "sha256:" + "a" * 64
@@ -209,6 +210,8 @@ def _config(cat_dir: Path, work: Path) -> EvalConfig:
                     "source_env": _SECRET_ENV,
                 }
             },
+            # An arm behind a credential on the docker backend needs the gateway's image.
+            "sandbox": {"gateway_image": GATEWAY_IMAGE},
         }
     )
 

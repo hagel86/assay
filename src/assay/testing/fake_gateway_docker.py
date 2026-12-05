@@ -35,6 +35,9 @@ from typing import Any
 
 from assay.eval.gateway_service import CONFIG_ENV
 
+# The stock Python image the gateway runs in, as the tests name it. Nothing is pulled for
+# it: the double starts nothing from an image.
+GATEWAY_IMAGE = "python@sha256:" + "5b5f" * 16
 _ENTRY = ("-P", "-s", "-S", "-B", "-u", "-m", "assay.eval.gateway_serve")
 _STATE_FORMAT = "{{.State.Status}} {{.State.ExitCode}}"
 _SCRIPTED_PLACEHOLDER = "fake-placeholder-0123456789abcdefghijklmnop"

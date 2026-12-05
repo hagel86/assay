@@ -40,6 +40,7 @@ from assay.eval.tasks import select_tasks
 from assay.eval.trees import SourceTarget, TreeCache
 from assay.eval.types import EvalConfig, HarnessSpec
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
+from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_testrunner import FakeTestRunner
 
@@ -176,6 +177,8 @@ def _seed_env(
             }
         }
         doc["arms"][0]["credential"] = "sub"
+        # The gateway runs in a container, and only the config can say in which image.
+        doc["sandbox"] = {"gateway_image": GATEWAY_IMAGE}
     if with_upstream:
         doc["gateway"] = {
             "upstreams": [
@@ -996,6 +999,7 @@ def test_the_docker_backend_a_run_builds_serves_the_configured_upstreams(tmp_pat
     backend = backend_for("docker", wired)
     assert isinstance(backend, DockerBackend)
     assert backend.upstreams == wired.gateway.upstreams
+    assert backend.gateway_image == wired.sandbox.gateway_image
     bare, _ = _seed_env(tmp_path / "bare", n_tasks=1)
     bare_backend = backend_for("docker", bare)
     assert isinstance(bare_backend, DockerBackend)

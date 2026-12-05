@@ -12,6 +12,7 @@ import yaml
 from assay.config.errors import ConfigError
 from assay.eval.config import eval_config_hash, load_eval_config, parse_eval_config
 from assay.eval.types import Fingerprint, arm_fingerprint
+from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 
 
 def _minimal_doc(**overrides: Any) -> dict[str, Any]:
@@ -270,8 +271,60 @@ def test_valid_gateway_and_openshell_configs_load() -> None:
         arms=[
             {"id": "cc-1", "harness": "fake_cli", "model": "sonnet-4", "credential": "claude-sub"}
         ],
+        # An arm behind a credential on the docker backend needs the gateway's image.
+        sandbox={"gateway_image": GATEWAY_IMAGE},
     )
     cfg = parse_eval_config(doc)
     assert cfg.credentials[0].hosts == ("api.anthropic.com",)
     assert cfg.budget.max_tokens == 5_000_000
     assert cfg.gateway.upstreams[0].credential == "claude-sub"
+
+
+def _credentialed(**overrides: Any) -> dict[str, Any]:
+    """A config of one arm behind a credential, which the docker backend serves with a gateway."""
+    doc = _minimal_doc(
+        credentials={
+            "sub": {
+                "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                "hosts": ["api.anthropic.com"],
+                "source_env": "ASSAY_CLAUDE_TOKEN",
+            }
+        },
+        gateway={
+            "upstreams": [
+                {
+                    "credential": "sub",
+                    "base_url": "https://api.anthropic.com",
+                    "paths": ["/v1/messages"],
+                }
+            ]
+        },
+        arms=[{"id": "a1", "harness": "fake_cli", "model": "m1", "credential": "sub"}],
+    )
+    doc.update(overrides)
+    return doc
+
+
+def test_an_arm_with_a_credential_on_docker_needs_the_gateway_image() -> None:
+    # The gateway runs in a container there, and only the config can say in which image.
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(_credentialed())
+    assert any("sandbox.gateway_image" in p for p in exc_info.value.problems)
+    cfg = parse_eval_config(_credentialed(sandbox={"gateway_image": GATEWAY_IMAGE}))
+    assert cfg.sandbox.gateway_image == GATEWAY_IMAGE
+    # No credential behind an arm, no gateway, no image asked for.
+    assert parse_eval_config(_minimal_doc()).sandbox.gateway_image == ""
+    # Nor on the OpenShell backend, where the credential is not a gateway's to carry.
+    on_openshell = _credentialed(sandbox={"backend": "openshell"})
+    on_openshell["credentials"]["sub"]["openshell_provider"] = "claude-subscription"
+    assert parse_eval_config(on_openshell).sandbox.gateway_image == ""
+
+
+def test_the_gateway_image_is_pinned_like_a_task_s_image() -> None:
+    for image in ("python:3.12-slim", "python", "sha256:abc", "-x"):
+        with pytest.raises(ConfigError) as exc_info:
+            parse_eval_config(_credentialed(sandbox={"gateway_image": image}))
+        problems = exc_info.value.problems
+        assert any("sandbox.gateway_image" in p for p in problems), (image, problems)
+        if not image.startswith("-"):
+            assert any("pinned by digest" in p for p in problems), (image, problems)
