@@ -516,7 +516,20 @@ def run_eval(
 
         if isinstance(active_sandbox, OpenShellBackend):
             # Named for the run from here on; what a crashed start of it left is swept.
-            active_sandbox.start_run(run_id)
+            try:
+                active_sandbox.start_run(run_id)
+            except SandboxError as exc:
+                store.set_run_status(run_id, "failed")
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=run_id,
+                    status="failed",
+                    planned_trials=planned_total,
+                    completed_trials=0,
+                    arms=arm_ids,
+                    backend=config.sandbox.backend,
+                    message=f"cannot take away what the run left behind: {exc}",
+                )
 
         deadline = clock() + config.budget.max_wall_hours * 3600.0
 
