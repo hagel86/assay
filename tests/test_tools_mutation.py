@@ -219,10 +219,9 @@ def test_an_entry_that_names_no_mutant_made_in_the_run_is_refused() -> None:
     entry = mutation.Entry("calc.calc.x_add__mutmut_9", "1a2b3c4d", "why", 3)
     made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "survived")]
 
-    assert mutation.allowlist_problems([entry], made, {}) == [
-        "mutmut-allowlist.txt:3: calc.calc.x_add__mutmut_9: no mutant of that name was made; "
-        "the entry is stale"
-    ]
+    assert mutation.allowlist_problems([entry], made, {}) == {
+        "calc.calc.x_add__mutmut_9": "no mutant of that name was made; the entry is stale"
+    }
 
 
 def test_an_entry_whose_mutant_changed_since_it_was_written_is_refused() -> None:
@@ -232,12 +231,12 @@ def test_an_entry_whose_mutant_changed_since_it_was_written_is_refused() -> None
     made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "survived")]
     changes = {"calc.calc.x_add__mutmut_1": _ADD_DIFF}
 
-    assert mutation.allowlist_problems([entry], made, changes) == [
-        f"mutmut-allowlist.txt:1: calc.calc.x_add__mutmut_1: it changes other lines now "
-        f"(00000000, not {_add_fingerprint()})"
-    ]
+    stale = f"it changes other lines now (00000000, not {_add_fingerprint()})"
+    assert mutation.allowlist_problems([entry], made, changes) == {
+        "calc.calc.x_add__mutmut_1": stale
+    }
     right = mutation.Entry("calc.calc.x_add__mutmut_1", _add_fingerprint(), "why", 1)
-    assert mutation.allowlist_problems([right], made, changes) == []
+    assert mutation.allowlist_problems([right], made, changes) == {}
 
 
 def test_an_entry_for_a_mutant_that_is_killed_now_is_refused() -> None:
@@ -245,10 +244,9 @@ def test_an_entry_for_a_mutant_that_is_killed_now_is_refused() -> None:
     entry = mutation.Entry("calc.calc.x_add__mutmut_1", _add_fingerprint(), "why", 1)
     made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "killed")]
 
-    assert mutation.allowlist_problems([entry], made, {"calc.calc.x_add__mutmut_1": _ADD_DIFF}) == [
-        "mutmut-allowlist.txt:1: calc.calc.x_add__mutmut_1: it is killed now, "
-        "so the entry is not needed"
-    ]
+    assert mutation.allowlist_problems([entry], made, {"calc.calc.x_add__mutmut_1": _ADD_DIFF}) == {
+        "calc.calc.x_add__mutmut_1": "it is killed now, so the entry is not needed"
+    }
 
 
 def test_an_entry_for_a_file_this_run_did_not_mutate_is_another_run_s_to_judge() -> None:
@@ -258,7 +256,7 @@ def test_an_entry_for_a_file_this_run_did_not_mutate_is_another_run_s_to_judge()
     entry = mutation.Entry("calc.other.x_twice__mutmut_1", "deadbeef", "why", 1)
     made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "survived")]
 
-    assert mutation.allowlist_problems([entry], made, {}) == []
+    assert mutation.allowlist_problems([entry], made, {}) == {}
 
 
 def test_an_equivalent_mutant_on_the_allowlist_passes_the_run_only_as_it_was_entered(
@@ -275,7 +273,38 @@ def test_an_equivalent_mutant_on_the_allowlist_passes_the_run_only_as_it_was_ent
 
     assert passed.returncode == 0, passed.stdout + passed.stderr
     assert "1 survived, 1 on the allowlist" in passed.stdout, passed.stdout
+    # Not any line with the name in it will do. One whose fingerprint is not eight hex digits
+    # is no entry; one with another fingerprint is an entry for another change.
     git_repo.commit({_ALLOWLIST: line.replace("@", "@0", 1) + "the reason\n"})
+    malformed = _run(git_repo.path, "--all")
+    assert malformed.returncode == 1 and "expected" in malformed.stderr, malformed.stderr
+    git_repo.commit({_ALLOWLIST: line.replace(_add_fingerprint(), "00000000") + "the reason\n"})
     changed = _run(git_repo.path, "--all")
     assert changed.returncode == 1, changed.stdout + changed.stderr
     assert "it changes other lines now" in changed.stdout, changed.stdout
+
+
+def test_an_entry_does_not_carry_over_to_another_mutant_of_the_same_name(
+    git_repo: GitRepo,
+) -> None:
+    # The function is edited (`b - a` is now the first mutant made of it, where `a - b` was),
+    # and the name an entry was written for is another mutant's: one that survives. Without
+    # the fingerprint the entry would let it through.
+    _project(git_repo, test=_WEAK_TEST, other=None)
+    failing = _run(git_repo.path, "--all")
+    (line,) = [text for text in failing.stdout.splitlines() if text.startswith("calc.calc.x_add")]
+    git_repo.commit({_ALLOWLIST: line + "0 - 0 is 0 too\n"})
+    git_repo.commit({"src/calc/calc.py": "def add(a, b):\n    return b + a\n"})
+
+    renumbered = _run(git_repo.path, "--all")
+
+    assert renumbered.returncode == 1, renumbered.stdout + renumbered.stderr
+    assert "calc.calc.x_add__mutmut_1: it changes other lines now" in renumbered.stdout
+    assert "survived  calc.calc.x_add__mutmut_1" in renumbered.stdout, renumbered.stdout
+
+
+def test_the_fingerprint_is_of_the_lines_a_mutant_changes() -> None:
+    other = mutation.fingerprint(mutation.read_change("-    return a + b\n+    return a * b"))
+
+    assert _add_fingerprint() != other
+    assert _add_fingerprint() == mutation.fingerprint(mutation.read_change(_ADD_DIFF))
