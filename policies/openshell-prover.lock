@@ -1,0 +1,11 @@
+# The standalone openshell-prover that .github/workflows/openshell-prover.yml runs, pinned by
+# version and by the SHA-256 of each release asset it may download (the hashes are the ones
+# the release publishes, in openshell-prover-checksums-sha256.txt).
+version: "0.1.11"
+release: https://github.com/ai-openshell/openshell/releases/download/v0.1.11
+sha256:
+  openshell-prover-x86_64-unknown-linux-musl.tar.gz: 2cb8603c1a59802a6cf5a03ba9605cb2f784a5c3461b31549d90c9ba090bd54c
+  openshell-prover-aarch64-unknown-linux-musl.tar.gz: 1ba506b216ff72fd8e7e35384ae5f0ffd2a866cbaf2a778d71be6b414ff36f8d
+# What the prover says its model does not cover, by the reason code it gives, that a generated
+# policy may use all the same. Empty: a policy the prover cannot rule on fails the job.
+outside_model_allowlist: []
