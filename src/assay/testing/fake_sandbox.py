@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -48,6 +49,8 @@ class FakeBackend:
         self._script = list(script)
         self._fail_create_names = fail_create_names
         self._idx = 0
+        # Each exec takes its step under this: a run with workers calls exec from several.
+        self._lock = threading.Lock()
         self.calls: list[tuple[str, object]] = []
         self.specs: list[SandboxSpec] = []
         # What each `exec` was given as the agent's environment, in order.
@@ -86,10 +89,11 @@ class FakeBackend:
             raise SandboxError("cannot exec on destroyed sandbox")
         self.calls.append(("exec", (tuple(argv), stdin, timeout, max_output_bytes)))
         self.exec_envs.append(dict(env) if env is not None else {})
-        if self._idx >= len(self._script):
-            raise AssertionError(f"unscripted FakeBackend.exec call #{self._idx + 1}")
-        step = self._script[self._idx]
-        self._idx += 1
+        with self._lock:
+            if self._idx >= len(self._script):
+                raise AssertionError(f"unscripted FakeBackend.exec call #{self._idx + 1}")
+            step = self._script[self._idx]
+            self._idx += 1
         handle.denial_snapshot = step.denials
         if step.raise_error is not None:
             raise step.raise_error

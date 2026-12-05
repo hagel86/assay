@@ -5,12 +5,14 @@ This is EV16, 2 of 3. The per-trial cap is the first part; the report is the thi
 
 from __future__ import annotations
 
+import concurrent.futures
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import pytest
 from test_eval_run import _pass_log, _seed_env
 
 from assay.catalog.store import FileCatalog
@@ -26,13 +28,14 @@ from assay.eval.run import RunOutcome, run_eval
 from assay.eval.sandbox.base import ExecResult, UsageMeter
 from assay.eval.store import EvalStore
 from assay.eval.trees import TreeCache
-from assay.eval.trial import TrialExecution
-from assay.eval.types import BudgetSpec, EvalConfig
+from assay.eval.trial import TrialExecution, TrialOutcome, record_trial
+from assay.eval.types import BudgetSpec, EvalConfig, ReplaySpec
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.types import Outcome
 
+_X, _P = Outcome.INFRA_ERROR, Outcome.PASSED
 _AT_CAP = "stopped at budget.max_tokens"
 _LIMITED = "stopped after 3 consecutive provider_limit trials"
 
@@ -49,13 +52,23 @@ def _limited() -> FakeExecStep:
     return FakeExecStep(ExecResult(1, False, "", "", False, 0.1, provider_signal="provider_limit"))
 
 
+def _fix(work: Path) -> None:
+    (work / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+
 def _fixed() -> FakeExecStep:
     """A trial that produced a patch, so is graded."""
-
-    def _fix(work: Path) -> None:
-        (work / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
-
     return FakeExecStep(ExecResult(0, False, "", "", False, 0.1), mutate=_fix)
+
+
+def _graded_once(a_trial_is_over: threading.Event) -> FakeExecStep:
+    """A trial graded, once another trial's future is done: that one completed first."""
+
+    def _then(work: Path) -> None:
+        a_trial_is_over.wait(timeout=30)
+        _fix(work)
+
+    return FakeExecStep(ExecResult(0, False, "", "", False, 0.1), mutate=_then)
 
 
 def _finished(input_tokens: int | None, output_tokens: int | None, **what: Any) -> TrialExecution:
@@ -111,6 +124,36 @@ def _run(
 
 def _capped(cfg: EvalConfig, max_tokens: int | None) -> EvalConfig:
     return replace(cfg, budget=replace(cfg.budget, max_tokens=max_tokens))
+
+
+_Fut = concurrent.futures.Future[TrialExecution]
+
+
+def _in_one_batch(
+    a_trial_is_over: threading.Event,
+) -> Callable[..., tuple[list[_Fut], set[_Fut]]]:
+    """``concurrent.futures.wait`` for a run that looks only once every trial is over.
+
+    It hands the whole batch over at once, as the real one does when trials finish while
+    the run is writing another down. A batch there is a set, in an order of its own: this
+    one comes in the order opposite to the order the trials completed in. Each future's
+    end is told to ``a_trial_is_over``.
+    """
+    real_wait = concurrent.futures.wait
+
+    def wait(futures: Iterable[_Fut], **_: Any) -> tuple[list[_Fut], set[_Fut]]:
+        order: list[_Fut] = []
+
+        def note(fut: _Fut) -> None:
+            order.append(fut)
+            a_trial_is_over.set()
+
+        for fut in futures:
+            fut.add_done_callback(note)
+        real_wait(list(futures))
+        return order[::-1], set()
+
+    return wait
 
 
 def test_the_guard_stops_a_run_once_its_measured_tokens_reach_the_cap() -> None:
@@ -240,3 +283,38 @@ def test_trials_on_parallel_workers_are_counted_as_they_complete(tmp_path: Path)
     assert (out.exit_code, out.status, out.message) == (2, "interrupted", _LIMITED)
     # What was running when the third limit was recorded is allowed to finish.
     assert 3 <= out.completed_trials <= 4
+
+
+def test_trials_finishing_together_are_counted_as_they_completed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two workers. Trial A is graded and waits for trial B, which the provider cut off,
+    # to be over, so B completed first. The run gets both at once, as it does when they
+    # finish while it is writing another down. In the order they completed that is a
+    # limit, a graded trial, then two limits: two in a row, and the run goes on to the
+    # fifth trial. Taken the other way round it is three limits in a row, and it stops.
+    a_trial_is_over = threading.Event()
+    steps = [_limited(), _graded_once(a_trial_is_over), _limited(), _limited(), _fixed()]
+    recorded: list[Outcome] = []
+
+    def noting(
+        store: EvalStore,
+        catalog: FileCatalog,
+        execution: TrialExecution,
+        *,
+        replay: ReplaySpec | None = None,
+    ) -> TrialOutcome:
+        recorded.append(execution.outcome)
+        return record_trial(store, catalog, execution, replay=replay)
+
+    monkeypatch.setattr("assay.eval.run.record_trial", noting)
+    monkeypatch.setattr(concurrent.futures, "wait", _in_one_batch(a_trial_is_over))
+    cfg, trees = _seed_env(tmp_path, n_tasks=5)
+    out = _run(cfg, trees, steps, workers=2)
+    assert recorded == [_X, _P, _X, _X, _P]
+    assert (out.exit_code, out.status, out.completed_trials, out.message) == (
+        2,
+        "finished",
+        5,
+        "",
+    )
