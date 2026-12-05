@@ -317,6 +317,24 @@ def run_eval(
                     arms=arm_ids,
                     backend=planned.backend,
                 )
+            if not planned.items:
+                # Not a run that finished: nothing was measured. Easy to arrive at without
+                # noticing, so it is said here rather than at `eval report`.
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=None,
+                    status="failed",
+                    planned_trials=0,
+                    completed_trials=0,
+                    arms=arm_ids,
+                    backend=planned.backend,
+                    message=(
+                        f"nothing to run: 0 trials planned, {len(selection.tasks)} tasks"
+                        f" selected and {len(selection.excluded)} excluded"
+                        f" (budget.max_trials {config.budget.max_trials});"
+                        " `assay eval tasks` lists what was excluded, and why"
+                    ),
+                )
         else:
             replanning = [
                 f"--{name}"
