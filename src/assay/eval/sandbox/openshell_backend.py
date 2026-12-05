@@ -406,13 +406,7 @@ class OpenShellBackend:
         # The CLI answers 124 for a wait that ran out and for a command that exits 124. The
         # first cannot come back before the limit; the second rarely takes that long.
         timed_out = ran.code is None or (ran.code == TIMED_OUT and wall >= seconds - 1.0)
-        said, cut = (ran.stdout, ran.stderr), ran.truncated
-        if timed_out:
-            # The run prints nothing for a wait that ran out. What the command wrote first is
-            # in its files, to be read once nothing of it is left to write on.
-            out, out_cut = self._said(box, OUT_FILE, max_output_bytes)
-            err, err_cut = self._said(box, ERR_FILE, max_output_bytes)
-            said, cut = (out, err), out_cut or err_cut
+        said, cut = self._what_was_said(box, ran, cut_off=timed_out, cap=max_output_bytes)
         return ExecResult(
             exit_code=None if timed_out else ran.code,
             timed_out=timed_out,
@@ -421,6 +415,18 @@ class OpenShellBackend:
             truncated=cut,
             wall_seconds=wall,
         )
+
+    def _what_was_said(
+        self, box: OpenShellHandle, ran: CliResult, *, cut_off: bool, cap: int
+    ) -> tuple[tuple[bytes, bytes], bool]:
+        """What the command said, and whether the cap cut any of it. The run prints it once the
+        command has ended. For a command whose wait ran out the run printed nothing: what the
+        command wrote first is in its files, read now that nothing of it is left to write on."""
+        if not cut_off:
+            return (ran.stdout, ran.stderr), ran.truncated
+        out, out_cut = self._said(box, OUT_FILE, cap)
+        err, err_cut = self._said(box, ERR_FILE, cap)
+        return (out, err), out_cut or err_cut
 
     def _said(self, box: OpenShellHandle, where: str, cap: int) -> tuple[bytes, bool]:
         """What the command wrote to ``where`` before its wait ran out: the bytes, and whether
