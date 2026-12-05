@@ -39,7 +39,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import NoReturn
 from urllib.parse import urlsplit
 
 import pytest
@@ -57,7 +56,6 @@ from assay.eval.patch import Extracted, extract_patch
 from assay.eval.sandbox.base import (
     CredentialBinding,
     EgressRule,
-    SandboxError,
     SandboxLimits,
     SandboxSpec,
 )
@@ -174,25 +172,20 @@ def _trial(image: str, work: Path, name: str) -> Iterator[DockerHandle]:
     """A sandbox exactly as a credentialed trial gets one, torn down afterwards."""
     work.mkdir(parents=True)
     backend = DockerBackend(upstreams=(_UPSTREAM,), gateway_image=_gateway_image())
-    try:
-        made = backend.create(
-            SandboxSpec(
-                name=name,
-                image=image,
-                work_tree=work,
-                input_files={},
-                bundle=None,
-                env={},
-                limits=_LIMITS,
-                egress=(EgressRule(host=_HOST, port=443),),
-                credentials=(_BINDING,),
-                allowed_models=("m1",),
-            )
+    made = backend.create(
+        SandboxSpec(
+            name=name,
+            image=image,
+            work_tree=work,
+            input_files={},
+            bundle=None,
+            env={},
+            limits=_LIMITS,
+            egress=(EgressRule(host=_HOST, port=443),),
+            credentials=(_BINDING,),
+            allowed_models=("m1",),
         )
-    except SandboxError as exc:
-        if _cannot_listen(str(exc)):
-            _step_aside(str(exc))
-        raise
+    )
     assert isinstance(made, DockerHandle)
     try:
         yield made
@@ -200,27 +193,8 @@ def _trial(image: str, work: Path, name: str) -> Iterator[DockerHandle]:
         backend.destroy(made)
 
 
-def _cannot_listen(message: str) -> bool:
-    """Whether the gateway could not be given the bridge address of its network.
-
-    On a host whose daemon runs in a virtual machine the address belongs to the machine, not
-    to the host (docs/DOCKER-EGRESS.md, 2.3). Such a host cannot run the gateway where the
-    design puts it, and that is not something these tests can show anything about.
-    """
-    return "assign requested address" in message
-
-
-def _step_aside(reason: str) -> NoReturn:
-    """Skip, saying why, on the host ``_cannot_listen`` describes."""
-    pytest.skip(
-        "this host cannot run the gateway where the design puts it, on the network's "
-        "bridge address. The daemon runs in a virtual machine there "
-        "(docs/DOCKER-EGRESS.md, 2.3): " + reason
-    )
-
-
 def _bridge_and_port(handle: DockerHandle) -> tuple[str, int]:
-    """Where the trial's gateway listens: the network's bridge address, which is the host."""
+    """Where the trial's gateway listens: its container's address on the trial's network."""
     target = urlsplit(handle.vars["base_url"])
     assert target.hostname is not None and target.port is not None
     return target.hostname, target.port
@@ -283,16 +257,19 @@ def _host_listener() -> Iterator[int]:
 
 
 @contextmanager
-def _host_rule(subnet: str, bridge: str, port: int) -> Iterator[None]:
+def _host_rule(subnet: str, address: str, port: int) -> Iterator[None]:
     """The INPUT rule of docs/DOCKER-EGRESS.md, for one trial.
 
-    Its subnet may reach its own gateway's port on its own bridge address, and nothing else
-    on the host. It is taken away afterwards whatever happens.
+    Its subnet may reach its own gateway's port and nothing else on the host. The gateway is
+    a container now, which the subnet reaches without crossing the host's INPUT chain, so what
+    the rule does is its DROP: everything else the subnet sends to the host. The ACCEPT line
+    is as it was written for a gateway on the host, at the bridge address. It is taken away
+    afterwards whatever happens.
     """
     chain = f"ASSAY-EVAL-TEST-{uuid.uuid4().hex[:8]}"
     _iptables(["-N", chain])
     try:
-        _iptables(["-A", chain, "-d", bridge, "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"])
+        _iptables(["-A", chain, "-d", address, "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"])
         _iptables(["-A", chain, "-j", "DROP"])
         _iptables(["-I", "INPUT", "1", "-s", subnet, "-j", chain])
         yield
@@ -360,8 +337,12 @@ def test_one_trials_container_cannot_reach_another_trials_gateway(
 
         without = from_the_second()
         if without["other_gateway"] == "reached":
-            # Nothing stops it on this host as it is. The second trial's rule does: that
-            # subnet may reach its own gateway and nothing else of the host.
+            # Nothing stops it on this host as it is, and no rule for the second trial's
+            # subnet can: another trial's gateway is a container, reached the way containers
+            # on two networks reach each other, not through the host's INPUT chain. (When the
+            # gateway was an address of the host, the second trial's rule did stop it, and it
+            # is tried here still.) So this fails, as it should: it is the daemon that lets
+            # one trial into another's network.
             with _host_rule(_subnet(_network(second)), *_bridge_and_port(second)):
                 with_rule = from_the_second()
             assert with_rule["other_gateway"].startswith("unreachable"), with_rule
@@ -541,10 +522,7 @@ def test_the_real_harness_through_the_gateway(
     # The trial ends without an agent having run if the sandbox could not be made. That is not
     # the harness ignoring the gateway, and it must not be reported as that.
     if execution.outcome is Outcome.INFRA_ERROR:
-        said = execution.agent_log or ""
-        if _cannot_listen(said):
-            _step_aside(said)
-        pytest.fail(f"the trial never ran: {execution.error_code}: {said}")
+        pytest.fail(f"the trial never ran: {execution.error_code}: {execution.agent_log or ''}")
 
     requests = [
         record.getMessage()
@@ -740,11 +718,8 @@ def _asked(
 
 
 def _ran(execution: TrialExecution) -> str:
-    """What the agent said, unless the trial never ran."""
-    said = (execution.agent_stdout or "") + (execution.agent_stderr or "")
-    if execution.outcome is Outcome.INFRA_ERROR and _cannot_listen(said):
-        _step_aside(said)
-    return said
+    """What the agent said. If the trial never ran, the assertions that read it fail on it."""
+    return (execution.agent_stdout or "") + (execution.agent_stderr or "")
 
 
 def test_the_agent_s_requests_reach_the_gateway_in_its_container_and_are_answered(
