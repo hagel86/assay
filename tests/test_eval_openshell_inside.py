@@ -24,6 +24,7 @@ from assay.eval.sandbox.openshell_inside import (
     PLACEHOLDER_LINE,
     SETTLE,
     TREE,
+    VARIABLE_NAME,
     denials_in,
     pack,
 )
@@ -67,16 +68,24 @@ def _archive(members: list[tarfile.TarInfo]) -> bytes:
 # --- The scripts -----------------------------------------------------------------------------
 
 
+def test_nothing_but_a_variable_s_name_goes_into_a_script() -> None:
+    for name in ("CLAUDE_CODE_OAUTH_TOKEN", "_a1"):
+        assert VARIABLE_NAME.fullmatch(name)
+    for name in ("A; rm -rf /", "A B", "$(id)", ""):
+        assert not VARIABLE_NAME.fullmatch(name)
+
+
 def test_each_script_of_the_backend_s_names_itself_and_says_what_it_has_to_say() -> None:
     # A double tells the backend's commands from the agent's by their first line.
     for script, what in ((SETTLE, "settle"), (TREE, "tree"), (KILL_LEFT, "kill-left")):
         assert script.splitlines()[0] == f"{HELPER_MARK}{what}"
     # The archive is unpacked where its members say they go, and the credential's variable is
-    # the second argument.
-    assert (
-        'tar -xf "$1" -C /' in SETTLE and f"printf '{PLACEHOLDER_LINE}%s\\n' \"${{!2}}\"" in SETTLE
-    )
-    assert f'echo "{GROUPS_LINE}$groups"' in SETTLE
+    # the second argument. No bashism, since `sh` in a task image is dash.
+    assert 'tar -xf "$1" -C / || exit' in SETTLE
+    assert 'eval "held=\\${$2}"' in SETTLE
+    assert f"printf '{PLACEHOLDER_LINE}%s\\n' \"$held\"" in SETTLE
+    # Every process group in the sandbox, one to a line, then on one line of its own.
+    assert "for d in /proc/[0-9]*; do" in SETTLE and f'echo "{GROUPS_LINE}$(' in SETTLE
     # The tree comes back on stdout, as the command `tar` writes it.
     assert "tar -cf - -C /work ." in TREE
     # Every process outside the groups it is given and its own is killed, one pid at a time.
