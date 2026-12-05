@@ -16,9 +16,16 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import pytest
+
 from assay.eval.gateway_serve import CONTROL_HOST
 from assay.eval.gateway_service import CONFIG_ENV
-from assay.eval.sandbox.gateway_control import control_argv, control_stdin, read_control
+from assay.eval.sandbox.gateway_control import (
+    ControlError,
+    control_argv,
+    control_stdin,
+    read_control,
+)
 from assay.eval.sandbox.gateway_payload import stage_gateway_payload
 from assay.testing.fake_gateway_docker import FakeGatewayDocker
 
@@ -292,5 +299,37 @@ def test_scripted_it_answers_the_control_endpoint_without_starting_anything() ->
         )
         assert docker.opened == [_OPEN]
         assert docker.containers[_NAME].process is None
+    finally:
+        docker.shutdown()
+
+
+def test_it_keeps_to_the_output_cap_the_streamed_runner_keeps_to() -> None:
+    # The harness reads a control call's answer under a cap. A double that printed all of
+    # it whatever the cap would have a reply too large for that cap look readable.
+    docker = FakeGatewayDocker(live=False)
+    try:
+        docker(["docker", "network", "create", _TRIAL], _ENV, 10.0)
+        _create(docker, json.dumps({**_CONFIG, "proxy_port": 8080}))
+        with tempfile.TemporaryDirectory() as scratch:
+            assert docker(["docker", "cp", scratch, f"{_NAME}:/"], _ENV, 30.0) == (0, "", "")
+        assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
+        docker.state_reply = {"open": False, "padding": "x" * 100_000}
+        code, out, err, truncated = docker.stream(
+            control_argv(_NAME, 8090, "GET"), _ENV, 10.0, None, 4096
+        )
+        assert truncated is True
+        assert err == ""
+        with pytest.raises(ControlError, match="not JSON"):
+            read_control(code, out, err)
+        assert len(out.encode()) <= 4096
+
+        # Within the cap: all of it, and not said to be cut.
+        docker.state_reply = {"open": False}
+        assert docker.stream(control_argv(_NAME, 8090, "GET"), _ENV, 10.0, None, 4096) == (
+            0,
+            '200\n{"open": false}',
+            "",
+            False,
+        )
     finally:
         docker.shutdown()
