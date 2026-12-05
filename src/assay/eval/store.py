@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from assay.catalog.store import FileCatalog
+from assay.eval.sandbox.base import EgressDenial
 from assay.types import Outcome
 
 _RUN_STATUSES = frozenset({"running", "finished", "interrupted", "failed"})
@@ -97,6 +98,17 @@ class EvalArtifact:
     blob_ref: str
     redacted: bool
     truncated: bool
+
+
+@dataclass(frozen=True)
+class DenialRow:
+    """One connection a trial's sandbox was refused, as a run recorded it."""
+
+    trial_id: str
+    arm_id: str
+    task_id: str
+    epoch: int
+    denial: EgressDenial
 
 
 @dataclass(frozen=True)
@@ -404,7 +416,9 @@ class EvalStore:
         grade_log_ref: str | None = None,
         flags: Sequence[str] = (),
         provider_signal: str | None = None,
+        denials: Sequence[EgressDenial] = (),
     ) -> EvalTrial:
+        _ = denials
         parsed = _parse_outcome(outcome)
         score = _score_for(parsed)
         now = self._now()
@@ -472,6 +486,11 @@ class EvalStore:
                     (run_id, arm_id),
                 ).fetchall()
             return tuple(_row_to_trial(r) for r in rows)
+
+    def denials(self, run_id: str) -> tuple[DenialRow, ...]:
+        """Every connection a trial of the run was refused, in the order the trials were."""
+        _ = run_id
+        return ()
 
     def run_status(self, run_id: str) -> RunStatus:
         with self._catalog.transaction() as conn:

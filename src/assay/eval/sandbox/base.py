@@ -118,6 +118,8 @@ class EgressDenial:
     host: str
     port: int
     reason: str
+    # The executable the sandbox's log names for the connection, when it names one.
+    binary: str = ""
 
 
 class EgressDenials(tuple[EgressDenial, ...]):
