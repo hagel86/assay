@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 
+from assay.catalog.store import FileCatalog
 from assay.eval.adapters.base import ReplayEvent
-from assay.eval.store import EvalArtifact, EvalStore
+from assay.eval.store import EvalArtifact, EvalStore, EvalTrial
 from assay.eval.types import ReplaySpec
 from assay.types import Outcome
 
@@ -83,3 +85,80 @@ def store_transcript(
             kept += line
         stored.append(store.put_artifact(trial_id, TRANSCRIPT, bytes(kept), truncated=truncated))
     return tuple(stored)
+
+
+class BadTranscript(ValueError):
+    """A stored transcript that does not read as events."""
+
+
+def load_transcript(catalog: FileCatalog, artifact: EvalArtifact) -> str:
+    """The stored transcript, exactly as it was stored: JSON Lines."""
+    return catalog.get_blob(artifact.blob_ref).decode("utf-8")
+
+
+def decode_events(text: str) -> tuple[ReplayEvent, ...]:
+    """The events of a stored transcript, in stored order."""
+    events: list[ReplayEvent] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            fields = json.loads(line)
+            events.append(ReplayEvent(seq=fields["seq"], kind=fields["kind"], text=fields["text"]))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise BadTranscript(f"line {number} is not an event") from exc
+    return tuple(events)
+
+
+@dataclass(frozen=True)
+class PatchStats:
+    files: int
+    insertions: int
+    deletions: int
+
+
+def patch_stats(patch: str) -> PatchStats:
+    """Files touched, lines added and lines removed, read off a unified diff."""
+    files = insertions = deletions = 0
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            files += 1
+        elif line.startswith("+") and not line.startswith("+++"):
+            insertions += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            deletions += 1
+    return PatchStats(files, insertions, deletions)
+
+
+def render_timeline(
+    trial: EvalTrial,
+    events: Sequence[ReplayEvent],
+    *,
+    truncated: bool = False,
+    patch: str = "",
+) -> str:
+    """The trial's transcript as something to read: the events, then how the trial ended.
+
+    An event that runs over several lines is one event, its later lines kept under its
+    first.
+    """
+    lines = [f"run {trial.run_id}  arm {trial.arm_id}  task {trial.task_id}  epoch {trial.epoch}"]
+    for event in events:
+        first, *rest = event.text.split("\n")
+        lead = f"[{event.seq}] {event.kind}: "
+        lines.append(lead + first)
+        lines.extend(" " * len(lead) + more for more in rest)
+    if truncated:
+        lines.append("(transcript truncated: later events were not kept)")
+    lines.append("")
+    ended = trial.outcome or trial.status
+    if trial.error_code:
+        ended += f"  ({trial.error_code})"
+    lines.append(f"outcome: {ended}")
+    stats = patch_stats(patch) if patch else None
+    if stats is None:
+        lines.append("patch: none")
+    else:
+        files = "file" if stats.files == 1 else "files"
+        lines.append(f"patch: {stats.files} {files}, +{stats.insertions} -{stats.deletions}")
+    return "\n".join(lines) + "\n"
