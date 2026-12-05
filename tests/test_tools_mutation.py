@@ -227,18 +227,9 @@ def test_whatever_else_is_at_the_root_goes_along_for_the_tests_to_read(tmp_path:
     # The tests read README.md, docs/, policies/ and .github/ from the repository's root.
     # mutmut runs them from its own copy of the tree, so each has to be in it: everything at
     # the root goes, but for the checkout, the environment and mutmut's own directories.
-    for name in (
-        "README.md",
-        "docs",
-        ".github",
-        "policies",
-        "tools",
-        ".venv",
-        ".git",
-        "src",
-        "mutants",
-    ):
+    for name in ("docs", ".github", "policies", "tools", ".venv", ".git", "src", "mutants"):
         (tmp_path / name).mkdir()
+    (tmp_path / "README.md").write_text("# a repository\n", encoding="utf-8")
     (tmp_path / ".venv" / "lib").mkdir()
 
     config = mutation.write_config(tmp_path, None)
