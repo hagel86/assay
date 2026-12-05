@@ -313,6 +313,29 @@ def test_dry_run_and_max_trials_cap_and_wall_cap(tmp_path: Path) -> None:
     assert resumed.completed_trials == 8
 
 
+def test_a_run_with_nothing_planned_is_refused_and_starts_nothing(tmp_path: Path) -> None:
+    # A selection that comes out empty (an id that names no task, a tenant that is not the
+    # catalog's, a catalog path that made a new, empty catalog) is not a run that finished.
+    # It used to be reported as exactly that, with exit 0, and the truth came out only at
+    # `eval report`.
+    cfg, trees = _seed_env(tmp_path, n_tasks=4)
+    cfg = replace(cfg, tasks=replace(cfg.tasks, ids=("github:org/repo:none",)))
+    sandbox = FakeBackend()
+    out = run_eval(
+        cfg,
+        trees=trees,
+        adapter_factory=_adapter_factory(0),
+        sandbox=sandbox,
+        grader=Grader(FakeTestRunner([])),
+    )
+    assert (out.exit_code, out.status, out.run_id) == (1, "failed", None)
+    assert "0 trials" in out.message and "4 excluded" in out.message, out.message
+    assert sandbox.calls == []
+
+    # A dry run of the same plan is still answered: it is how the selection is looked at.
+    assert run_eval(cfg, dry_run=True, trees=trees).planned_trials == 0
+
+
 def test_keyboard_interrupt_resume_retries_infra_and_cleans_leftovers(tmp_path: Path) -> None:
     cfg, trees = _seed_env(tmp_path, n_tasks=2, max_trials=10)
     # 2 tasks * 2 arms * 1 epoch = 4 trials:
