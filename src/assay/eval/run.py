@@ -51,13 +51,29 @@ from assay.eval.replay import (
     load_transcript,
     render_timeline,
 )
-from assay.eval.report import EmptyReportError, build_report, render_json, render_text
-from assay.eval.sandbox.base import SandboxBackend, SandboxError, bundle_digest
+from assay.eval.report import (
+    DenialCount,
+    EmptyReportError,
+    build_report,
+    count_denials,
+    denial_json,
+    denial_line,
+    render_json,
+    render_text,
+)
+from assay.eval.sandbox.base import EgressDenial, SandboxBackend, SandboxError, bundle_digest
 from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.sandbox.openshell_backend import OpenShellBackend
 from assay.eval.sandbox.openshell_gate import FINDINGS, gate_refusal
 from assay.eval.sandbox.registry import backend_for
-from assay.eval.store import RETRYABLE_OUTCOMES, EvalArm, EvalStore, EvalStoreError, EvalTrial
+from assay.eval.store import (
+    RETRYABLE_OUTCOMES,
+    EvalArm,
+    EvalStore,
+    EvalStoreError,
+    EvalTrial,
+    RunStatus,
+)
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
 from assay.eval.trees import TreeCache, provider_for_collector_config
 from assay.eval.trial import TrialExecution, execute_trial, record_trial
@@ -840,6 +856,11 @@ def run_status(
             "total_input_tokens": st.total_input_tokens,
             "total_output_tokens": st.total_output_tokens,
             "total_egress_denied": st.total_egress_denied,
+            "egress_denials": [
+                {"arm": arm_id, **denial_json(denial)}
+                for arm_id, denials in _denials_by_arm(st)
+                for denial in denials
+            ],
         }
         print(json.dumps(payload, indent=2), file=out)
     else:
@@ -852,7 +873,19 @@ def run_status(
             f"egress_denied: {st.total_egress_denied}",
             file=out,
         )
+        if st.denials:
+            print("egress denials:", file=out)
+            for arm_id, denials in _denials_by_arm(st):
+                print(f"  {arm_id}: " + "; ".join(denial_line(d) for d in denials), file=out)
     return 0
+
+
+def _denials_by_arm(st: RunStatus) -> list[tuple[str, tuple[DenialCount, ...]]]:
+    """Each arm's refusals counted, the arms in the order their trials were planned."""
+    kept: dict[str, list[EgressDenial]] = {}
+    for row in st.denials:
+        kept.setdefault(row.arm_id, []).append(row.denial)
+    return [(arm_id, count_denials(denials)) for arm_id, denials in kept.items()]
 
 
 def run_cli_eval(

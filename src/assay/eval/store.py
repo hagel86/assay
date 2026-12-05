@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from assay.catalog.store import FileCatalog
+from assay.eval.sandbox.base import EgressDenial, EgressDenials
 from assay.types import Outcome
 
 _RUN_STATUSES = frozenset({"running", "finished", "interrupted", "failed"})
@@ -100,6 +101,19 @@ class EvalArtifact:
 
 
 @dataclass(frozen=True)
+class DenialRow:
+    """One connection a trial's sandbox was refused, as a run recorded it. Or, for a reason,
+    the refusals it counted beyond the ones it kept one by one: all of them in one row, with
+    no host, port or binary, saying how many they are in ``denial.count``."""
+
+    trial_id: str
+    arm_id: str
+    task_id: str
+    epoch: int
+    denial: EgressDenial
+
+
+@dataclass(frozen=True)
 class RunStatus:
     run: EvalRun
     by_status: Mapping[str, int]
@@ -108,6 +122,8 @@ class RunStatus:
     total_input_tokens: int
     total_output_tokens: int
     total_egress_denied: int
+    # Each connection refused, None kept before they were (a catalog from before that).
+    denials: tuple[DenialRow, ...] = ()
 
 
 def _iso(dt: datetime) -> str:
@@ -170,6 +186,18 @@ def _row_to_trial(row: tuple[Any, ...]) -> EvalTrial:
         grade_log_ref=row[col("grade_log_ref")],
         flags=flags,
         provider_signal=row[col("provider_signal")],
+    )
+
+
+def _beyond_kept(denials: EgressDenials) -> tuple[tuple[str, int], ...]:
+    """Of each reason a sandbox counted, how many refusals are beyond the ones kept."""
+    kept: dict[str, int] = {}
+    for refusal in denials:
+        kept[refusal.reason] = kept.get(refusal.reason, 0) + 1
+    return tuple(
+        (reason, count - kept.get(reason, 0))
+        for reason, count in denials.counted
+        if count > kept.get(reason, 0)
     )
 
 
@@ -383,6 +411,8 @@ class EvalStore:
                 "provider_signal = NULL WHERE trial_id = ?",
                 (trial_id,),
             )
+            # What it was refused goes with the result it belonged to; a retry brings its own.
+            conn.execute("DELETE FROM eval_denials WHERE trial_id = ?", (trial_id,))
 
     def finish_trial(
         self,
@@ -404,8 +434,21 @@ class EvalStore:
         grade_log_ref: str | None = None,
         flags: Sequence[str] = (),
         provider_signal: str | None = None,
+        denials: Sequence[EgressDenial] = (),
     ) -> EvalTrial:
+        """Finish the trial's row and keep what its sandbox was refused, replacing any a
+        former finish of it kept. The count kept is of those, as the sandbox says in all
+        where it counted the ones it did not keep; where none are given it is
+        ``egress_denied``, for a backend that counts and keeps no more. What it counted
+        beyond the ones it kept is kept as one refusal for each reason."""
         parsed = _parse_outcome(outcome)
+        if isinstance(denials, EgressDenials):
+            # Every refusal, the ones the sandbox counted and did not keep one by one included.
+            refused = denials.total
+            beyond = _beyond_kept(denials)
+        else:
+            refused = len(denials) if denials else egress_denied
+            beyond = ()
         score = _score_for(parsed)
         now = self._now()
         with self._catalog.transaction() as conn:
@@ -443,7 +486,7 @@ class EvalStore:
                     p2p_total,
                     input_tokens,
                     output_tokens,
-                    egress_denied,
+                    refused,
                     patch_ref,
                     agent_log_ref,
                     grade_log_ref,
@@ -451,6 +494,33 @@ class EvalStore:
                     provider_signal,
                     trial_id,
                 ),
+            )
+            conn.execute("DELETE FROM eval_denials WHERE trial_id = ?", (trial_id,))
+            conn.executemany(
+                "INSERT INTO eval_denials (trial_id, seq, at, host, port, reason, binary) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        trial_id,
+                        seq,
+                        kept.time.isoformat(),
+                        kept.host,
+                        kept.port,
+                        kept.reason,
+                        kept.binary,
+                    )
+                    for seq, kept in enumerate(denials)
+                ],
+            )
+            # Those beyond the ones kept have no host, port or binary to be named by: the
+            # sandbox counted them and kept only their reason. One row stands for all of them.
+            conn.executemany(
+                "INSERT INTO eval_denials (trial_id, seq, at, host, port, reason, count) "
+                "VALUES (?, ?, ?, '', 0, ?, ?)",
+                [
+                    (trial_id, seq, now, reason, count)
+                    for seq, (reason, count) in enumerate(beyond, start=len(denials))
+                ],
             )
             updated = conn.execute(
                 f"SELECT {_TRIAL_COLS} FROM eval_trials WHERE trial_id = ?", (trial_id,)
@@ -472,6 +542,37 @@ class EvalStore:
                     (run_id, arm_id),
                 ).fetchall()
             return tuple(_row_to_trial(r) for r in rows)
+
+    def denials(self, run_id: str) -> tuple[DenialRow, ...]:
+        """Every connection a trial of the run was refused: in the order the trials were, and
+        within a trial in the order its sandbox logged them. Then, for each reason, the ones
+        its sandbox counted beyond those it kept, one row standing for all of them."""
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            rows = conn.execute(
+                "SELECT d.trial_id, t.arm_id, t.task_id, t.epoch, d.at, d.host, d.port,"
+                " d.reason, d.binary, d.count FROM eval_denials d"
+                " JOIN eval_trials t ON t.trial_id = d.trial_id"
+                " WHERE t.run_id = ? ORDER BY t.rowid, d.seq",
+                (run_id,),
+            ).fetchall()
+        return tuple(
+            DenialRow(
+                trial_id=r[0],
+                arm_id=r[1],
+                task_id=r[2],
+                epoch=int(r[3]),
+                denial=EgressDenial(
+                    time=datetime.fromisoformat(r[4]),
+                    host=r[5],
+                    port=int(r[6]),
+                    reason=r[7],
+                    binary=r[8],
+                    count=int(r[9]),
+                ),
+            )
+            for r in rows
+        )
 
     def run_status(self, run_id: str) -> RunStatus:
         with self._catalog.transaction() as conn:
@@ -497,15 +598,16 @@ class EvalStore:
                 if ot is not None:
                     out_tok += int(ot)
                 denied += int(ed)
-            return RunStatus(
-                run=run,
-                by_status=by_status,
-                by_outcome=by_outcome,
-                total_wall_seconds=wall,
-                total_input_tokens=in_tok,
-                total_output_tokens=out_tok,
-                total_egress_denied=denied,
-            )
+        return RunStatus(
+            run=run,
+            by_status=by_status,
+            by_outcome=by_outcome,
+            total_wall_seconds=wall,
+            total_input_tokens=in_tok,
+            total_output_tokens=out_tok,
+            total_egress_denied=denied,
+            denials=self.denials(run_id),
+        )
 
     def put_artifact(
         self,

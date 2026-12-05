@@ -203,15 +203,18 @@ _LOG = (
 
 
 def test_the_log_s_denied_connections_are_read_from_among_its_other_lines() -> None:
-    # Lines as the gateway logged them on 5 Dec 2026. A refused name has no port; a reason may
-    # be absent; a policy tag may be there; what was allowed is not a denial.
+    # Lines as the gateway logged them on 5 Dec 2026. A refused name has no port and no
+    # binary; a reason may be absent; a policy tag may be there; what was allowed is not a
+    # denial. The binary is the one the log names, every link in its path resolved.
     when = datetime.fromtimestamp(1796453081.426, tz=UTC)
     later = datetime.fromtimestamp(1796453081.427, tz=UTC)
     last = datetime.fromtimestamp(1796453095.002, tz=UTC)
     assert denials_in(_LOG) == (
         EgressDenial(when, "example.com", 0, "policy_dns_ineligible"),
-        EgressDenial(later, "example.com", 443, "transparent_tcp_policy_denied"),
-        EgressDenial(last, "httpbin.org", 443, ""),
+        EgressDenial(
+            later, "example.com", 443, "transparent_tcp_policy_denied", "/usr/local/bin/python3.12"
+        ),
+        EgressDenial(last, "httpbin.org", 443, "", "/usr/bin/curl"),
     )
     assert denials_in("") == ()
 

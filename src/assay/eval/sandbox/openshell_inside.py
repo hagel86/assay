@@ -129,11 +129,12 @@ cat "$1"
 
 
 # A denial as the sandbox logs it: the line's time in seconds, then what was refused. A
-# refused name has no port; a policy tag may be there; the reason is there from 0.1.11 on.
+# connection has the executable that opened it before it, with its pid; a refused name has
+# neither that nor a port; a policy tag may be there; the reason is there from 0.1.11 on.
 _DENIED = re.compile(
     r"^\[(?P<when>\d+(?:\.\d+)?)\] \[sandbox\] \[OCSF \] \[ocsf\] NET:(?:OPEN|REFUSE) \[\w+\]"
-    r" DENIED (?:\S+?\(\d+\) -> )?(?P<host>\S+?)(?::(?P<port>\d+))?(?: \[policy:[^\]]*\])?"
-    r"(?: \[reason:(?P<reason>[^\]]*)\])?\s*$"
+    r" DENIED (?:(?P<binary>\S+?)\(\d+\) -> )?(?P<host>\S+?)(?::(?P<port>\d+))?"
+    r"(?: \[policy:[^\]]*\])?(?: \[reason:(?P<reason>[^\]]*)\])?\s*$"
 )
 
 
@@ -149,6 +150,7 @@ def denials_in(log: str) -> tuple[EgressDenial, ...]:
                     host=said["host"],
                     port=int(said["port"] or 0),
                     reason=said["reason"] or "",
+                    binary=said["binary"] or "",
                 )
             )
     return tuple(found)

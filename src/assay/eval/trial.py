@@ -22,6 +22,7 @@ from assay.eval.patch import Extracted, Rejected, extract_patch
 from assay.eval.replay import store_transcript
 from assay.eval.sandbox.base import (
     CredentialBinding,
+    EgressDenial,
     EgressDenials,
     EgressRule,
     ExecResult,
@@ -58,7 +59,9 @@ class TrialExecution:
     p2p_total: int | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
-    egress_denied: int = 0
+    # What the sandbox was refused, scrubbed: kept with the trial. The first of them one
+    # by one, and every refusal counted where the sandbox counts the rest.
+    denials: EgressDenials = EgressDenials()
     patch_text: str | None = None
     agent_log: str | None = None
     grade_log: str | None = None
@@ -69,6 +72,30 @@ class TrialExecution:
     agent_stdout: str | None = None
     agent_stderr: str | None = None
     events: tuple[ReplayEvent, ...] = ()
+
+    @property
+    def egress_denied(self) -> int:
+        """How many connections the sandbox was refused, the ones it only counted included."""
+        return self.denials.total
+
+
+def _kept(denials: EgressDenials, secrets: Sequence[str]) -> EgressDenials:
+    """The denials as they are kept, with what the sandbox counted of the rest. The agent
+    chose each host it asked for, so their text is scrubbed like all that is kept of what
+    the sandbox said."""
+    return EgressDenials(
+        (
+            EgressDenial(
+                time=refusal.time,
+                host=scrub(refusal.host, secrets),
+                port=refusal.port,
+                reason=scrub(refusal.reason, secrets),
+                binary=scrub(refusal.binary, secrets),
+            )
+            for refusal in denials
+        ),
+        tuple((scrub(reason, secrets), count) for reason, count in denials.counted),
+    )
 
 
 @dataclass(frozen=True)
@@ -153,7 +180,7 @@ class _AgentRun:
             agent_exit_code=self.result.exit_code,
             input_tokens=self.in_tok,
             output_tokens=self.out_tok,
-            egress_denied=self.denials.total,
+            denials=self.denials,
             patch_text=patch,
             agent_log=self.agent_log,
             flags=self.flags,
@@ -262,7 +289,7 @@ def execute_trial(
                     max_output_bytes=max_output_bytes,
                     env=inv.env,
                 )
-                denials = sandbox.denials(handle)
+                denials = _kept(sandbox.denials(handle), secret_list)
                 sandbox.copy_out(handle, out_tree)
             except SandboxError as exc:
                 last_infra_error = scrub(str(exc), secret_list)
@@ -412,8 +439,7 @@ def execute_trial(
                 p2p_total=grade.p2p_total,
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                # Every refusal, the ones the gateway counted and did not keep included.
-                egress_denied=denials.total,
+                denials=denials,
                 patch_text=kept_patch,
                 agent_log=agent_log,
                 grade_log=grade.log,
@@ -482,7 +508,7 @@ def record_trial(
         p2p_total=execution.p2p_total,
         input_tokens=execution.input_tokens,
         output_tokens=execution.output_tokens,
-        egress_denied=execution.egress_denied,
+        denials=execution.denials,
         patch_ref=patch_ref,
         agent_log_ref=agent_log_ref,
         grade_log_ref=grade_log_ref,

@@ -823,6 +823,17 @@ def test_refusals_the_gateway_counted_and_did_not_keep_are_counted_on_the_trial(
     assert "egress_denied" in denied.trial.flags
 
 
+def test_a_trial_s_count_of_what_it_was_refused_is_of_every_one_before_anything_is_kept() -> None:
+    # Read off the trial as it ends, before the store has it: as the Docker egress harness
+    # reads it. The first refusals one by one, and every refusal under its reason.
+    at = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    kept = (EgressDenial(time=at, host="172.18.0.1", port=40001, reason="bad_credential"),)
+    refused = EgressDenials(kept, (("bad_credential", 800), ("path", 2)))
+    execution = TrialExecution(trial_id="t-1", outcome=Outcome.PASSED, denials=refused)
+    assert execution.egress_denied == 802
+    assert tuple(execution.denials) == kept
+
+
 def test_neither_the_token_nor_the_placeholder_is_in_anything_a_trial_stores(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
