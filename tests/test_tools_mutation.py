@@ -165,6 +165,59 @@ def test_what_an_earlier_run_left_behind_does_not_stand_in_a_later_one(git_repo:
     assert "survived  calc.other.x_twice__mutmut_1" in every.stdout, every.stdout
 
 
+def test_a_stale_bytecode_file_masks_what_the_source_says_now_until_the_cache_is_cleared(
+    tmp_path: Path,
+) -> None:
+    # A mutation run puts a mutated line into a source file and the original back afterwards.
+    # Where the two are the same size and the file keeps its mtime, a .pyc compiled from one
+    # is taken for the other's: Python checks nothing else.
+    package = tmp_path / "pkg"
+    package.mkdir()
+    source = package / "mod.py"
+    source.write_text("def answer():\n    return 1\n")
+    env = {**os.environ, "PYTHONPATH": str(package)}
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+
+    def what_python_says() -> str:
+        done = subprocess.run(
+            [sys.executable, "-c", "import mod; print(mod.answer())"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.strip()
+
+    assert what_python_says() == "1"  # which compiles the source and leaves its .pyc behind
+    assert list((package / "__pycache__").glob("mod.*.pyc"))
+    before = source.stat()
+    source.write_text("def answer():\n    return 2\n")  # the same size
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))  # and the same mtime
+    assert what_python_says() == "1"  # not what the source says
+
+    assert mutation.clear_pycache(tmp_path) == 1
+
+    assert what_python_says() == "2"
+
+
+def test_the_run_clears_every_bytecode_cache_before_it_copies_the_tree(git_repo: GitRepo) -> None:
+    # mutmut copies src/ and tests/ into its own directory; what is compiled in either is
+    # copied with it.
+    _project(git_repo, test=_STRONG_TEST, other=None)
+    stale = [
+        git_repo.path / "src" / "calc" / "__pycache__" / "calc.cpython-312.pyc",
+        git_repo.path / "tests" / "__pycache__" / "test_calc.cpython-312.pyc",
+    ]
+    for path in stale:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"stale")
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not [path.parent for path in stale if path.parent.exists()]
+
+
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
     _project(git_repo)
 
