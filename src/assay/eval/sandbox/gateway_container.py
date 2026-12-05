@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -156,3 +156,61 @@ class ContainerSession:
         self.usage.tokens = tokens
         self.usage.unknown = unknown
         self.denials = denials
+
+
+class ContainerGateway:
+    """The trial's gateway: the gateway module in a container on the trial's network (stub)."""
+
+    def __init__(
+        self,
+        *,
+        image: str,
+        credential: CredentialSpec,
+        upstream: UpstreamSpec,
+        network: str,
+        proxy_port: int = PROXY_PORT,
+        control_port: int = CONTROL_PORT,
+        process: Any = None,
+        stream: Any = None,
+        environ: Mapping[str, str] | None = None,
+        child_env: Mapping[str, str] | None = None,
+        clock: Any = None,
+        sleep: Any = None,
+        stage: Any = None,
+        ready_seconds: float = 30.0,
+    ) -> None:
+        self.image = image
+        self.credential = credential
+        self.upstream = upstream
+        self.network = network
+        self.proxy_port = proxy_port
+        self.control_port = control_port
+        self.name = "assay-eval-gw-stub"
+        self.outbound = "assay-eval-out-stub"
+
+    @property
+    def address(self) -> tuple[str, int]:
+        raise NotImplementedError
+
+    @property
+    def base_url(self) -> str:
+        raise NotImplementedError
+
+    @property
+    def session(self) -> ContainerSession | None:
+        raise NotImplementedError
+
+    def start(self) -> None:
+        raise NotImplementedError
+
+    def open_session(
+        self,
+        *,
+        allowed_models: Sequence[str],
+        token_budget: int | None = None,
+        environ: Mapping[str, str] | None = None,
+    ) -> ContainerSession:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        raise NotImplementedError
