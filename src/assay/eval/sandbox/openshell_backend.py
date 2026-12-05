@@ -134,7 +134,7 @@ def openshell_child_env() -> dict[str, str]:
     return {name: value for name in _CHILD_ENV_KEYS if (value := os.environ.get(name)) is not None}
 
 
-def cli_runner(binary: str = "openshell") -> CliRunner:
+def cli_runner(binary: str = "openshell", workspace: str | None = None) -> CliRunner:
     """Run ``binary``, with the allowlisted environment. Its output comes back as bytes.
 
     A missing binary is the system's error (``OSError``); the caller makes it the sandbox's.
@@ -257,6 +257,14 @@ class OpenShellBackend:
     @property
     def active_handles(self) -> int:
         return len(self._live)
+
+    def check_gateway(self) -> None:
+        """Ask the gateway for its sandboxes, to be told that it is there."""
+        raise NotImplementedError
+
+    def start_run(self, run_id: str) -> list[str]:
+        """The run ``run_id`` is starting, or being resumed."""
+        raise NotImplementedError
 
     # -- Making a sandbox ------------------------------------------------------------------
 

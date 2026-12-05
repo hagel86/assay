@@ -54,6 +54,7 @@ from assay.eval.replay import (
 from assay.eval.report import EmptyReportError, build_report, render_json, render_text
 from assay.eval.sandbox.base import SandboxBackend, SandboxError, bundle_digest
 from assay.eval.sandbox.docker_backend import DockerBackend
+from assay.eval.sandbox.openshell_gate import FINDINGS
 from assay.eval.sandbox.registry import backend_for
 from assay.eval.store import RETRYABLE_OUTCOMES, EvalArm, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
@@ -236,8 +237,10 @@ def run_eval(
     cleanup_hook: Callable[[], None] | None = None,
     egress_preflight: Callable[[str], bool] | None = None,
     secrets: Sequence[str] = (),
+    findings: Path = FINDINGS,
 ) -> RunOutcome:
     """Plan and execute an eval run with bounded worker parallelism (EV10a + EV10b)."""
+    _ = findings
     effective_workers = max(1, workers)
     try:
         cat = catalog_factory(config.catalog_path())
