@@ -216,6 +216,26 @@ def _version(prover: Sequence[str]) -> str:
     ).stdout.strip()
 
 
+def _judged(verdict: Verdict, *, control: bool, allow: Sequence[str]) -> tuple[bool, str]:
+    """Whether one verdict is as the check needs it, and what else to say of it.
+
+    ``control`` says the verdict is of the widened one, which has to be found beyond the
+    boundary: were it passed, nothing here would prove anything.
+    """
+    if control:
+        ok = verdict.result == "exceeds_boundary"
+        return ok, "" if ok else f" (exit {verdict.exit_code}): the control was not refused"
+    if verdict.result == "within_boundary":
+        return verdict.exit_code == 0, ""
+    if verdict.result == "unsupported":
+        ok = verdict.reason_code in allow
+        return ok, (
+            f": outside the prover's model: {verdict.reason} [{verdict.reason_code}]: "
+            + ("allowed by the lock" if ok else "not allowed")
+        )
+    return False, f" (exit {verdict.exit_code}): {verdict.reason}"
+
+
 def check(
     prover: Sequence[str],
     *,
@@ -238,20 +258,7 @@ def check(
         candidate = out / f"{name}.yaml"
         candidate.write_text(build_policy(spec), encoding="utf-8")
         verdict = _prove(prover, candidate, boundary)
-        if name == WIDENED:
-            # The control: were the widened one passed, nothing here would prove anything.
-            ok = verdict.result == "exceeds_boundary"
-            said = "" if ok else f" (exit {verdict.exit_code}): the control was not refused"
-        elif verdict.result == "within_boundary":
-            ok, said = verdict.exit_code == 0, ""
-        elif verdict.result == "unsupported":
-            ok = verdict.reason_code in allow
-            said = f": outside the prover's model: {verdict.reason} [{verdict.reason_code}]: " + (
-                "allowed by the lock" if ok else "not allowed"
-            )
-        else:
-            ok = False
-            said = f" (exit {verdict.exit_code}): {verdict.reason}"
+        ok, said = _judged(verdict, control=name == WIDENED, allow=allow)
         good = good and ok
         print(f"{name}: {verdict.result}{said}", flush=True)
     return 0 if good else 1
