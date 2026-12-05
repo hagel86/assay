@@ -281,12 +281,15 @@ class SseUsageReader:
                     cache_read_tokens=_count(usage.get("cache_read_input_tokens", 0)),
                 )
         elif kind == "message_delta":
+            # Only on top of a start that was read: the input side comes there, and an
+            # output count alone would say the input was zero.
             usage = event.get("usage")
-            if isinstance(usage, dict):
-                so_far = self._usage or TokenUsage()
+            if isinstance(usage, dict) and self._usage is not None:
                 self._usage = replace(
-                    so_far,
-                    output_tokens=max(so_far.output_tokens, _count(usage.get("output_tokens"))),
+                    self._usage,
+                    output_tokens=max(
+                        self._usage.output_tokens, _count(usage.get("output_tokens"))
+                    ),
                 )
 
 
