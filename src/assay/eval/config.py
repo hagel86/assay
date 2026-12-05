@@ -225,18 +225,25 @@ class _V:
 
         A harness text, the default, may also name a run parameter (``{param.<name>}``).
         The prompt template is filled with the workdir and the problem statement alone.
+        A format spec may hold placeholders of its own, filled from the same names.
         """
         try:
-            parsed = list(string.Formatter().parse(text))
+            self._read_placeholders(text, path, known, parameters)
         except ValueError:
             self.err(path, "invalid placeholder syntax")
             return
-        for _, field, _, _ in parsed:
-            if field is None:
-                continue
-            if field in known or (parameters and _PARAM_FIELD.fullmatch(field)):
-                continue
-            self.err(path, f"unknown placeholder {shown('{' + field + '}')}")
+
+    def _read_placeholders(
+        self, text: str, path: str, known: frozenset[str], parameters: bool
+    ) -> None:
+        # Each item is the literal text, the field, its format spec and its conversion.
+        for _, field, spec, _ in string.Formatter().parse(text):
+            if field is not None and not (
+                field in known or (parameters and _PARAM_FIELD.fullmatch(field))
+            ):
+                self.err(path, f"unknown placeholder {shown('{' + field + '}')}")
+            if spec:
+                self._read_placeholders(spec, path, known, parameters)
 
     def ref_name(self, v: object, path: str, pattern: re.Pattern[str], label: str) -> str | None:
         s = self.text(v, path)
