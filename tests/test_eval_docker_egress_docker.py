@@ -3,20 +3,23 @@
 Deselected unless ``-m integration``, and skipped one by one, saying why, unless the host
 has what they need:
 
-- Docker, and ``ASSAY_TEST_BASE_IMAGE``: a digest-pinned image with ``python3`` in it.
+- Docker, ``ASSAY_TEST_BASE_IMAGE``: a digest-pinned image with ``python3`` in it.
+- For every test that runs a trial, ``ASSAY_TEST_GATEWAY_IMAGE``: a digest-pinned stock Python
+  image, which the gateway runs in its own container from.
 - For the two tests that set the host rule: ``iptables``, and the right to change it.
 - For the real-harness check: ``ASSAY_TEST_HARNESS_BUNDLE``, ``ASSAY_TEST_HARNESS_COMMAND``,
   ``ASSAY_TEST_HARNESS_ENV``, ``ASSAY_TEST_MODEL`` and ``ASSAY_TEST_MODEL_TOKEN``.
 - For the one request that leaves the host, with a token that is good for nothing:
   ``ASSAY_TEST_UPSTREAM_BASE_URL``. Without it that test skips and none leaves the host.
 
-**Run on OrbStack (5 Dec 2026), with the gateway in its container** (option B): a trial
-reaches its gateway and nothing else; one trial's container cannot reach another trial's
-gateway; the agent's requests are answered as the gateway answers them, and the CLI's run goes
-through a real sandbox and its gateway end to end. The host rule has nothing to close there (the
-daemon runs in a virtual machine, which already drops a container's packets to the host's own
-services), and the real-harness check needs a harness. **They have not been run on a Linux
-host.** The first run there is a test of these tests as much as of the isolation.
+**Run on OrbStack (5 Dec 2026), with the gateway in its container and the upstream named**
+(option B): five pass and two skip. A trial reaches its gateway and nothing else; one trial's
+container cannot reach another trial's gateway; the agent's requests are answered as the gateway
+answers them, and the CLI's run goes through a real sandbox and its gateway end to end. The host
+rule has nothing to close there (the daemon runs in a virtual machine, which already drops a
+container's packets to the host's own services), and the real-harness check needs a harness:
+those two skip, and say why. **They have not been run on a Linux host.** The first run there is a
+test of these tests as much as of the isolation.
 
 What the tests establish is written up in ``docs/DOCKER-EGRESS.md``.
 """
