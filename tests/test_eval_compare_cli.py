@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -269,6 +270,35 @@ def test_eval_compare_cli_prints_text_or_json_and_exits_1_when_refused(
 
     assert cli.main([*base, "--a", "run-1zero", "--b", "run-1:clear"]) == 1
     assert "RUN:ARM" in capsys.readouterr().err
+
+
+def test_eval_compare_cli_compares_two_arms_that_agree_on_every_task(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Nothing is discordant between them: still a comparison, with its MDE, and exit 0.
+    cat_dir = _seed(tmp_path, {"run-1": {"a": [_P, _P, _F], "b": [_P, _P, _F]}})
+    cfg_path = tmp_path / "assay-eval.yaml"
+    cfg_path.write_text(yaml.safe_dump(_doc(cat_dir)), encoding="utf-8")
+    assert (
+        cli.main(
+            [
+                "eval",
+                "compare",
+                "--config",
+                str(cfg_path),
+                "--a",
+                "run-1:a",
+                "--b",
+                "run-1:b",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "verdict: tie" in out
+    assert "discordance=0.0%" in out
+    mde = re.search(r"^  MDE (\d+\.\d) points", out, re.MULTILINE)
+    assert mde is not None, out
 
 
 def test_run_compare_writes_to_the_given_stream(tmp_path: Path) -> None:
