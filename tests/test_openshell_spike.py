@@ -998,18 +998,20 @@ while not os.path.exists(sys.argv[3]) and time.monotonic() < deadline:
 print("reached=" + json.dumps(reached), flush=True)
 """
 
-# Arguments: the start of a file name. Says where in the sandbox a file of that name is.
+# Arguments: the start of a file name. Says where in the sandbox a file of that name is, among
+# the roots the strict policy lets a command read: /tmp, HOME, /sandbox and /work. `/` itself
+# cannot be listed there, so a search from the root finds nothing, whatever is there.
 _FIND = r"""
 import json, os, sys
 hits = []
-for root, dirs, files in os.walk("/"):
-    dirs[:] = [name for name in dirs if name not in ("proc", "sys", "dev")]
-    for name in dirs + files:
-        if name.startswith(sys.argv[1]):
-            hits.append(os.path.join(root, name))
+for base in ("/tmp", os.environ.get("HOME", "/sandbox"), "/sandbox", "/work"):
+    for root, dirs, files in os.walk(base):
+        for name in dirs + files:
+            if name.startswith(sys.argv[1]):
+                hits.append(os.path.join(root, name))
     if len(hits) > 5:
         break
-print("found=" + json.dumps(sorted(hits)[:6]))
+print("found=" + json.dumps(sorted(set(hits))[:6]))
 """
 
 
