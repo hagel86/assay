@@ -24,9 +24,11 @@ from pathlib import Path
 
 from assay.eval.sandbox.openshell_backend import CliResult
 from assay.eval.sandbox.openshell_inside import (
+    ERR_FILE,
     GROUPS_LINE,
     HELPER_MARK,
     KILLED_LINE,
+    OUT_FILE,
     PLACEHOLDER_LINE,
 )
 
@@ -221,6 +223,22 @@ class FakeOpenShell:
             return CliResult(0, out.getvalue(), b"", False)
         if what == "kill-left":
             return CliResult(0, f"{KILLED_LINE}\n".encode(), b"", False)
+        if what == "run":
+            # The agent's command, as the run gives it: after the bound on files.
+            asked = args[2:]
+            self.agent_commands.append(list(asked))
+            answer = self.agent(asked) if callable(self.agent) else self.agent
+            # A command the wait ran out on prints nothing; its files keep what they hold.
+            if answer.code == 124:
+                return answer
+            sandbox.files[OUT_FILE] = answer.stdout
+            sandbox.files[ERR_FILE] = answer.stderr
+            return answer
+        if what == "said":
+            kept = sandbox.files.get(args[1])
+            if kept is None:
+                return CliResult(1, b"", f"cat: {args[1]}: No such file".encode(), False)
+            return CliResult(0, kept, b"", False)
         raise AssertionError(f"the backend ran a command of its own named {what!r}, unknown here")
 
     def _inside(self, sandbox: FakeSandbox, variable: str) -> str:

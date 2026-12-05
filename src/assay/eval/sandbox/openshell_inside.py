@@ -22,6 +22,9 @@ HELPER_MARK = "# assay:"
 PLACEHOLDER_LINE = "assay:placeholder="
 GROUPS_LINE = "assay:groups="
 KILLED_LINE = "assay:killed="
+# Where the run keeps what the agent's command wrote.
+OUT_FILE = "/tmp/assay-out"
+ERR_FILE = "/tmp/assay-err"
 
 # Where each of the three goes in the archive, which is where the Docker backend mounts it,
 # without the leading slash: unpacked at the root, each lands there.
@@ -40,6 +43,8 @@ def _script(text: str) -> str:
         .replace("@PLACEHOLDER@", PLACEHOLDER_LINE)
         .replace("@GROUPS@", GROUPS_LINE)
         .replace("@KILLED@", KILLED_LINE)
+        .replace("@OUT@", OUT_FILE)
+        .replace("@ERR@", ERR_FILE)
     )
 
 
@@ -88,6 +93,15 @@ done
 echo "@KILLED@"
 """
 )
+
+
+# STUB
+RUN = _script("""@MARK@run
+""")
+
+# STUB
+SAID = _script("""@MARK@said
+""")
 
 
 # A denial as the sandbox logs it: the line's time in seconds, then what was refused. A

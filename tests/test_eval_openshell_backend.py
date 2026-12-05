@@ -1,5 +1,8 @@
 """The OpenShell backend: a sandbox made, run in and ended, on the CLI's double (EV19).
 
+Nothing here talks to a gateway but the one test marked for it. What the real system does is
+what the double was told, each fact from the EV18 spike or from the gateway on 5 Dec 2026.
+
 Nothing here talks to a gateway. What the real system does is what the double was told, each
 fact from the EV18 spike or from the gateway on 5 Dec 2026.
 """
@@ -7,6 +10,7 @@ fact from the EV18 spike or from the gateway on 5 Dec 2026.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -31,8 +35,9 @@ from assay.eval.sandbox.openshell_backend import (
     CliRunner,
     OpenShellBackend,
     OpenShellHandle,
+    cli_runner,
 )
-from assay.eval.sandbox.openshell_inside import HELPER_MARK
+from assay.eval.sandbox.openshell_inside import ERR_FILE, HELPER_MARK, OUT_FILE
 from assay.testing.fake_openshell import FakeOpenShell
 
 _TOKEN_ENV = "ASSAY_TEST_MODEL_TOKEN"
@@ -51,6 +56,37 @@ _BINDING = CredentialBinding(
     openshell_provider="claude-subscription",
 )
 _AGENT = ["/opt/harness/bin/agent", "-p"]
+# A policy with nothing in it but the filesystem: no network is named, so none is allowed. It
+# is this test's own; the generator's is EV20's.
+_STRICT = """\
+version: 1
+filesystem_policy:
+  include_workdir: false
+  read_only:
+    - /usr
+    - /bin
+    - /sbin
+    - /lib
+    - /lib64
+    - /etc
+    - /opt
+    - /app
+    - /var
+    - /home
+    - /root
+    - /proc
+    - /sys
+    - /dev/urandom
+  read_write:
+    - /work
+    - /assay/in
+    - /opt/harness
+    - /tmp
+    - /dev/null
+    - /sandbox
+landlock:
+  compatibility: hard_requirement
+"""
 
 
 class _Docker:
@@ -274,6 +310,25 @@ def _command_of(call: Sequence[str]) -> list[str]:
     return list(call[call.index("--") + 1 :])
 
 
+def _asked_for(call: Sequence[str]) -> list[str]:
+    """The agent's command an exec call asked for. The backend runs it through its own script,
+    so what the call asked to have run is that script and the command after it."""
+    command = _command_of(call)
+    if command[:2] == ["sh", "-c"] and command[2].startswith(f"{HELPER_MARK}run"):
+        return command[5:]
+    return command
+
+
+def _marks(cli: FakeOpenShell) -> list[str]:
+    """The backend's own commands among the exec calls, by name, in order."""
+    return [
+        arg.splitlines()[0][len(HELPER_MARK) :]
+        for call in _execs(cli)
+        for arg in call
+        if arg.startswith(HELPER_MARK)
+    ]
+
+
 def test_the_agent_s_command_is_run_as_asked_and_comes_back_as_it_answered(tmp_path: Path) -> None:
     cli = FakeOpenShell(agent=_answer(137, b"out\n", b"killed", truncated=True))
     backend = _backend(cli, clock=lambda: 0.0)
@@ -292,7 +347,7 @@ def test_the_agent_s_command_is_run_as_asked_and_comes_back_as_it_answered(tmp_p
     assert asked[:4] == ["sandbox", "exec", "-n", handle.name]
     assert asked[asked.index("--workdir") + 1] == "/work" and "--no-login-shell" in asked
     assert asked[asked.index("--timeout") + 1] == "20"
-    assert _command_of(asked) == _AGENT and _values(asked, "--env") == []
+    assert _asked_for(asked) == _AGENT and _values(asked, "--env") == []
     assert cli.stdins[cli.calls.index(asked)] == b"say this\n"
 
 
@@ -324,7 +379,7 @@ def test_a_timed_out_command_is_told_from_a_124_of_the_agent_s_own(tmp_path: Pat
     cli.agent = _answer(0)
     assert _run(backend, handle, timeout=timedelta(milliseconds=500)).exit_code == 0
     assert _run(backend, handle, timeout=timedelta(seconds=20.2)).exit_code == 0
-    agents = [call for call in _execs(cli) if _command_of(call) == _AGENT]
+    agents = [call for call in _execs(cli) if _asked_for(call) == _AGENT]
     assert [call[call.index("--timeout") + 1] for call in agents] == ["20", "20", "20", "1", "21"]
 
 
@@ -419,3 +474,119 @@ def test_what_an_invocation_is_given_goes_in_at_exec_never_under_the_credential_
     with pytest.raises(BackendUnsupported, match="newline"):
         _run(backend, handle, env={"SAYS": "two\nlines"})
     assert len(cli.calls) == calls
+
+
+# -- What the agent's command said -------------------------------------------------------------
+
+
+def test_the_agent_s_command_is_run_through_the_backend_s_own_script_with_its_files_bounded(
+    tmp_path: Path,
+) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    handle = _made(backend, _spec(tmp_path / "w"))
+    _run(backend, handle)
+    (run,) = [call for call in _execs(cli) if _asked_for(call) == _AGENT]
+    # The command, after the most one of its files may hold: max_tree_mb, as Docker bounds it,
+    # in the blocks of 512 bytes that dash counts. Nothing else about the call changes.
+    command = _command_of(run)
+    assert command[:2] == ["sh", "-c"] and command[2].startswith(f"{HELPER_MARK}run")
+    assert command[3:5] == ["sh", str(_LIMITS.max_tree_mb * 1024 * 1024 // 512)]
+    assert _marks(cli) == ["settle", "run", "kill-left"]
+
+
+def test_what_a_command_wrote_before_its_wait_ran_out_comes_back_from_its_files(
+    tmp_path: Path,
+) -> None:
+    now: list[float] = [0.0]
+    cli = FakeOpenShell()
+    backend = _backend(cli, clock=lambda: now[0])
+    handle = _made(backend, _spec(tmp_path / "w"))
+
+    def outlasted(command: Sequence[str]) -> CliResult:
+        # The CLI's wait ran out (EV18): nothing is printed, and the command may be writing still.
+        now[0] += 20.3
+        return _answer(124)
+
+    cli.agent = outlasted
+    cli.sandboxes[handle.name].files.update({OUT_FILE: b"late\n", ERR_FILE: b"woes\n"})
+    ran = _run(backend, handle)
+    assert (ran.exit_code, ran.timed_out) == (None, True)
+    # What it wrote first is kept, as it is on Docker.
+    assert (ran.stdout, ran.stderr, ran.truncated) == ("late\n", "woes\n", False)
+    # Only once what it left is killed, so that nothing writes on: each file, in its turn.
+    assert _marks(cli) == ["settle", "run", "kill-left", "said", "said"]
+    said = [_command_of(call)[-1] for call in _execs(cli) if _command_of(call)[2].endswith("said")]
+    assert said == [OUT_FILE, ERR_FILE]
+    # A 124 of the agent's own, at once, is an exit code: no file is read for it.
+    cli.agent = _answer(124)
+    assert _run(backend, handle).exit_code == 124
+    assert _marks(cli)[-2:] == ["run", "kill-left"]
+
+
+@pytest.mark.openshell
+def test_on_a_real_gateway_a_command_is_run_as_the_backend_means_it(tmp_path: Path) -> None:
+    """Make a sandbox with a tree in it, run in it, time out, take what was written back. With
+    ASSAY_TEST_OPENSHELL_IMAGE, a task image pinned by digest."""
+    image = os.environ.get("ASSAY_TEST_OPENSHELL_IMAGE", "")
+    if not image or shutil.which("openshell") is None:
+        pytest.skip("needs ASSAY_TEST_OPENSHELL_IMAGE and the openshell CLI")
+    policy = tmp_path / "strict.yaml"
+    policy.write_text(_STRICT, encoding="utf-8")
+    backend = OpenShellBackend(cli=cli_runner(), policy=policy, run="ev19r")
+    work = tmp_path / "tree"
+    (work / "pkg").mkdir(parents=True)
+    (work / "pkg" / "mod.py").write_text("x = 1\n")
+    handle = _made(backend, _spec(work, image=image, input_files={"prompt.txt": b"do it\n"}))
+    # Every process's group and name, one to a line.
+    table = [
+        "sh",
+        "-c",
+        "for d in /proc/[0-9]*; do s=$(cat $d/stat) || continue; set -- ${s##*) };"
+        ' echo "$2 $(cat $d/comm)"; done',
+    ]
+
+    def run(argv: Sequence[str], seconds: float = 120, **what: Any) -> ExecResult:
+        asked = {"stdin": None, "timeout": timedelta(seconds=seconds), "max_output_bytes": 1 << 20}
+        return backend.exec(handle, argv, **{**asked, **what})
+
+    def running() -> str:
+        return run(table).stdout
+
+    try:
+        # The groups the settle read are the sandbox's own: each has a member still, now that
+        # the settle's own command is gone.
+        rows = [line.split(" ", 1) for line in running().splitlines()]
+        own = next(group for group, comm in rows if comm == "sh")
+        assert set(handle.groups) <= {int(group) for group, _ in rows} - {int(own)}
+        ran = run(["sh", "-c", "cat /assay/in/prompt.txt; cat /work/pkg/mod.py; echo hello"])
+        assert (ran.exit_code, ran.stdout) == (0, "do it\nx = 1\nhello\n"), ran.stderr
+        ran = run(["sh", "-c", 'echo "[$ASSAY_TRIAL]"'], env={"ASSAY_TRIAL": "t-1"})
+        assert ran.stdout == "[t-1]\n"
+        assert run(["cat"], stdin="piped\n").stdout == "piped\n"
+        # A command that ends and leaves a child holding its output: at once, with its own code.
+        ran = run(["sh", "-c", "sleep 300 & echo started"])
+        assert (ran.exit_code, ran.stdout) == (0, "started\n"), ran.stderr
+        assert ran.wall_seconds < 10 and "sleep 300" not in running()
+        # A command that outlasts its wait: it is None and timed out, what it wrote first comes
+        # back, and nothing of it is left.
+        ran = run(["sh", "-c", "echo early; sleep 300"], seconds=5)
+        assert ran.timed_out and ran.exit_code is None
+        assert (ran.stdout, 4.0 <= ran.wall_seconds <= 30) == ("early\n", True)
+        assert "sleep 300" not in running()
+        # No file of the command's holds more than max_tree_mb: the writer is stopped, as a
+        # writer is on Docker.
+        bound = _LIMITS.max_tree_mb * 1024 * 1024
+        ran = run(
+            [
+                "sh",
+                "-c",
+                f"head -c {bound + 2097152} /dev/urandom | base64 > /tmp/toobig; "
+                "echo writer=$?; wc -c < /tmp/toobig",
+            ]
+        )
+        assert ran.exit_code == 0 and ran.stdout == f"writer=153\n{bound}\n", (
+            ran.stdout + ran.stderr
+        )
+    finally:
+        backend.destroy(handle)
