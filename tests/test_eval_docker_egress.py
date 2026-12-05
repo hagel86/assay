@@ -236,8 +236,6 @@ def test_egress_creates_an_internal_network_and_the_container_joins_it_alone(
         _run(backend, handle)
         (run,) = ran
         assert _flag_values(run, "--network") == [network]
-        assert "none" not in _flag_values(run, "--network")
-        assert "bridge" not in _flag_values(run, "--network")
         assert handle.vars["base_url"].startswith(f"http://{_ADDRESS}:")
         # The container gets the placeholder under the credential's variable. The real
         # token is on the host, in the gateway, and nowhere in what Docker is given: not in

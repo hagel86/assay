@@ -41,7 +41,7 @@ from assay.docker import (
 from assay.eval.gateway import GatewayDenial, TokenUsage
 from assay.eval.gateway import UsageMeter as GatewayMeter
 from assay.eval.gateway_service import CONFIG_ENV
-from assay.eval.sandbox.base import SandboxError
+from assay.eval.sandbox.base import SandboxError, docker_call
 from assay.eval.sandbox.gateway_control import (
     ControlError,
     control_argv,
@@ -414,12 +414,7 @@ class ContainerGateway:
 
     def _docker(self, argv: list[str], what: str) -> tuple[int, str, str]:
         """Run one docker CLI call, time-boxed, and make its failure the sandbox's."""
-        try:
-            return self._process(argv, dict(self._child_env), _CALL_SECONDS)
-        except OSError as error:
-            raise SandboxError(f"cannot {what}: {error}") from None
-        except subprocess.TimeoutExpired:
-            raise SandboxError(f"cannot {what}: docker went over its time box") from None
+        return docker_call(self._process, argv, self._child_env, what, _CALL_SECONDS)
 
     def _must(self, argv: list[str], what: str) -> str:
         """One docker CLI call that has to succeed: its stdout, or the sandbox's refusal."""

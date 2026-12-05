@@ -42,6 +42,7 @@ from assay.eval.sandbox.base import (
     SandboxLimits,
     SandboxSpec,
     UsageMeter,
+    docker_call,
 )
 from assay.eval.sandbox.gateway_container import (
     CONTROL_PORT,
@@ -424,7 +425,8 @@ class DockerBackend:
         return network
 
     def _network_gateway(self, network: str, env: Mapping[str, str]) -> str:
-        """The network's gateway address: the bridge IP, where the gateway will listen."""
+        """The network's gateway address: the bridge IP, which is this host as the container
+        sees it."""
         code, stdout, stderr = self._docker(
             [
                 "docker",
@@ -446,12 +448,7 @@ class DockerBackend:
 
     def _docker(self, argv: list[str], env: Mapping[str, str], what: str) -> tuple[int, str, str]:
         """Run one docker CLI call, time-boxed, and make its failure the sandbox's."""
-        try:
-            return self._process(argv, dict(env), _CLEANUP_TIMEOUT_SECONDS)
-        except OSError as exc:
-            raise SandboxError(f"cannot {what}: {exc}") from None
-        except subprocess.TimeoutExpired:
-            raise SandboxError(f"cannot {what}: docker went over its time box") from None
+        return docker_call(self._process, argv, env, what, _CLEANUP_TIMEOUT_SECONDS)
 
     def _open_gateway(
         self, spec: SandboxSpec, upstream: UpstreamSpec, network: str
@@ -540,12 +537,16 @@ class DockerBackend:
     def _tear_down(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
         """Take away a handle's container, network and gateway, and remember that so."""
         self._remove_container(handle.container_name, env)
+        self._let_go(handle, env)
+        handle.torn_down = True
+
+    def _let_go(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
+        """Read the session a last time, close the gateway and remove the network."""
         self._snapshot(handle)
         self._release(handle.gateway, handle.network_name, env)
         handle.gateway = None
         handle.session = None
         handle.network_name = None
-        handle.torn_down = True
 
     def _snapshot(self, handle: DockerHandle, *, required: bool = False) -> None:
         """Read the session again and keep its refusals on the handle for when it is gone.
@@ -738,11 +739,7 @@ class DockerBackend:
         try:
             if handle.started:
                 self._remove_container(handle.container_name, env)
-            self._snapshot(handle)
-            self._release(handle.gateway, handle.network_name, env)
-            handle.gateway = None
-            handle.session = None
-            handle.network_name = None
+            self._let_go(handle, env)
             shutil.rmtree(handle.input_dir, ignore_errors=True)
         finally:
             handle.destroyed = True

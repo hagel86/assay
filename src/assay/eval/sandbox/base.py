@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import stat
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import ClassVar, Protocol
 
 from assay.config.redact import looks_like_credential
+from assay.docker import ProcessRunner
 
 _PINNED = re.compile(r"(?:.+@)?(sha256:[0-9a-f]{64})")
 
@@ -113,6 +115,21 @@ class EgressDenial:
     host: str
     port: int
     reason: str
+
+
+def docker_call(
+    process: ProcessRunner, argv: list[str], env: Mapping[str, str], what: str, seconds: float
+) -> tuple[int, str, str]:
+    """Run one docker CLI call, time-boxed, and make its failure the sandbox's.
+
+    ``what`` completes "cannot …" in the message, as ``"create the trial's network"`` does.
+    """
+    try:
+        return process(argv, dict(env), seconds)
+    except OSError as error:
+        raise SandboxError(f"cannot {what}: {error}") from None
+    except subprocess.TimeoutExpired:
+        raise SandboxError(f"cannot {what}: docker went over its time box") from None
 
 
 class SandboxHandle(Protocol):
