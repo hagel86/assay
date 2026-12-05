@@ -21,10 +21,16 @@ _LAYER = "RUN mkdir -p /work /assay/in /opt/harness && chmod 0777 /work /assay/i
 
 
 class _Docker:
-    """The docker the gateway uses: it tags, it builds, and it says what an image's ID is."""
+    """The docker the gateway uses: it tags, it builds, and it says what an image's ID is.
+
+    What a build was given is taken at the call, as a build takes it: the Dockerfile's text
+    and what the context held. Both are gone from the host when the call returns.
+    """
 
     def __init__(self, *, known: bool = False, built: str = _MADE, fail: str = "") -> None:
         self.calls: list[list[str]] = []
+        self.dockerfiles: list[str] = []
+        self.contexts: list[list[str]] = []
         self.known = known
         self.built = built
         self.fail = fail
@@ -36,15 +42,13 @@ class _Docker:
         said = "Error response from daemon: No such image"
         if argv[1] == self.fail:
             return (1, "", said)
-        if argv[1] == "inspect":
+        if argv[1] == "image":
             return (0, _MADE + "\n", "") if self.known else (1, "", said)
         if argv[1] == "build":
             Path(argv[argv.index("--iidfile") + 1]).write_text(self.built + "\n", encoding="utf-8")
+            self.dockerfiles.append(Path(argv[argv.index("-f") + 1]).read_text(encoding="utf-8"))
+            self.contexts.append(sorted(path.name for path in Path(argv[-1]).iterdir()))
         return (0, "", "")
-
-
-def _dockerfile_of(built: list[str]) -> str:
-    return Path(built[built.index("-f") + 1]).read_text(encoding="utf-8")
 
 
 def test_a_task_image_is_given_the_layer_and_the_sandbox_s_image_is_what_that_came_to() -> None:
@@ -62,10 +66,10 @@ def test_a_task_image_is_given_the_layer_and_the_sandbox_s_image_is_what_that_ca
     assert docker.calls[0][-1] == _TASK_TAG
     assert docker.calls[1] == ["docker", "tag", _DIGEST, _BASE_TAG]
     built = docker.calls[2]
-    assert _dockerfile_of(built) == f"FROM {_BASE_TAG}\n{_LAYER}\n"
+    assert docker.dockerfiles == [f"FROM {_BASE_TAG}\n{_LAYER}\n"]
     assert built[built.index("-t") + 1] == _TASK_TAG
     # The context is empty: nothing of the host's but the Dockerfile goes into the build.
-    assert list(Path(built[-1]).iterdir()) == []
+    assert docker.contexts == [[]]
     # Asked for the same task image again, what was made is what it gets, with no call.
     docker.calls.clear()
     assert images.with_layer(_DIGEST) == _MADE
