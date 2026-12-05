@@ -114,8 +114,8 @@ class FakeOpenShell:
         if head == "sandbox" and rest[:1] == ["list"]:
             # A page at a time, as the gateway gives it: the token names where the next starts.
             names = list(self.sandboxes)
-            (after,) = _given(rest, "--page-token")["--page-token"]
-            start = names.index(after) if after else 0
+            after = _given(rest, "--page-token")["--page-token"]
+            start = names.index(after[0]) if after else 0
             page, more = names[start : start + self.page_size], names[start + self.page_size :]
             listed = {
                 "next_page_token": more[0] if more else "",

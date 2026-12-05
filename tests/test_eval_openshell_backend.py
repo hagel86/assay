@@ -657,9 +657,10 @@ def test_the_backend_keeps_the_contract_every_backend_must(tmp_path: Path) -> No
         lambda: backend, tmp_path / "contract", active_count=live, failing_spec=inexpressible
     )
     assert backend.active_handles == 0
-    # In the whole of it, failure paths too, the backend asks for these four and nothing else:
+    # In the whole of it, failure paths too, the backend asks for these five and nothing else:
     # no policy is changed, no proposal approved, no provider made out of what the host has.
     assert sorted(set(_kinds(cli.calls))) == [
+        "logs",
         "sandbox create",
         "sandbox delete",
         "sandbox exec",
@@ -682,11 +683,14 @@ def test_denials_are_read_from_the_sandbox_s_log_once_it_has_settled(tmp_path: P
     assert [call for call in cli.calls if call[0] == "logs"] == [
         ["logs", handle.name, "--source", "sandbox", "-n", "100000"]
     ]
-    # Read once, they stay: asked again, and after the sandbox is gone.
+    # Asked again while the sandbox stands, the log is read again, with nothing to wait for:
+    # it may have refused more. What was read is kept, each denial once. After the sandbox is
+    # gone it is what was last read.
     assert backend.denials(handle) == _READ and slept == [1.0]
-    assert len([call for call in cli.calls if call[0] == "logs"]) == 1
+    assert len([call for call in cli.calls if call[0] == "logs"]) == 2
     backend.destroy(handle)
     assert backend.denials(handle) == _READ
+    assert len([call for call in cli.calls if call[0] == "logs"]) == 2
     # A log the gateway will not give is the sandbox's error.
     cli.fail["logs"] = (1, "the gateway would not say")
     later = _made(backend, _spec(tmp_path / "x"))
@@ -791,7 +795,8 @@ def test_what_a_crashed_run_left_is_swept_by_its_name_and_nothing_else_is(tmp_pa
     # Page after page: the token says where the next one starts.
     assert [call[2:] for call in listed] == [
         ["--output", "json"],
-        ["--output", "json", "--page-token", sorted(cli.sandboxes)[3]],
+        ["--output", "json", "--page-token", left[3].name],
+        ["--output", "json", "--page-token", mine.name],
     ]
     assert _kinds(cli.calls[calls:]).count("sandbox delete") == 4
     assert sorted(cli.sandboxes) == sorted([kept.name, mine.name, "someone-elses"])
