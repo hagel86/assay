@@ -12,6 +12,8 @@ gateway:
 - The credential is a provider's. The backend never reads the token: it passes a placeholder
   of its own minting in with ``--env`` and reads the variable back, since OpenShell puts its
   own there.
+- A sandbox outlives its commands: what one leaves running goes on. After the agent's command
+  the backend kills everything outside the sandbox's own process groups.
 
 The backend asks the CLI for ``sandbox create``, ``upload``, ``exec`` and ``delete``. It never
 changes a policy, never approves a proposal, and never lets the CLI make a provider out of
@@ -47,6 +49,8 @@ from assay.eval.sandbox.openshell_image import TaskImages
 from assay.eval.sandbox.openshell_inside import (
     GROUPS_LINE,
     HARNESS,
+    INPUTS,
+    KILL_LEFT,
     PLACEHOLDER_LINE,
     SETTLE,
     VARIABLE_NAME,
@@ -134,6 +138,8 @@ NAME_LIMIT = 19
 # The CLI's limits: what it passes a command on stdin, and one --env value.
 STDIN_LIMIT = 4 * 1024 * 1024
 ENV_VALUE_LIMIT = 8 * 1024
+# What the CLI answers when its wait ran out, and what a command that exits 124 answers.
+TIMED_OUT = 124
 # Where the archive is put in the sandbox before the settle command unpacks it.
 ARCHIVE = "/tmp/assay-tree.tar"
 # Read for when a trial has no credential, so that the settle command is the same.
@@ -141,9 +147,11 @@ NO_VARIABLE = "ASSAY_WITHOUT_CREDENTIAL"
 
 _CLI_TIMEOUT = 300.0
 _SETTLE_SECONDS = 300.0
+_KILL_SECONDS = 60.0
 _CALL_MARGIN_SECONDS = 30.0
 
 _WORK_DIR = "/" + WORK
+_INPUTS_DIR = "/" + INPUTS
 
 
 @dataclass
@@ -344,6 +352,8 @@ class OpenShellBackend:
                     " bytes, and the openshell CLI passes neither"
                 )
 
+    # -- Running in a sandbox ---------------------------------------------------------------
+
     def exec(
         self,
         handle: SandboxHandle,
@@ -354,7 +364,60 @@ class OpenShellBackend:
         max_output_bytes: int,
         env: Mapping[str, str] | None = None,
     ) -> ExecResult:
-        raise NotImplementedError
+        box = self._standing(handle)
+        data = None if stdin is None else stdin.encode("utf-8")
+        if data is not None and len(data) > self._stdin_limit:
+            raise SandboxError(
+                f"a command's stdin is over {self._stdin_limit} bytes, the most OpenShell passes:"
+                f" what it has to say goes in a file under {_INPUTS_DIR}"
+            )
+        # The credential's variable is the sandbox's own, read back at the settle. It is passed
+        # to no command again, whatever the caller puts under its name.
+        credentials = {credential.env_var for credential in box.spec.credentials}
+        given = {key: value for key, value in (env or {}).items() if key not in credentials}
+        self._check_env(given)
+        seconds = max(1, math.ceil(timeout.total_seconds()))
+        start = self._clock()
+        try:
+            ran = self._command(
+                box.name, argv, env=given, stdin=data, seconds=seconds, cap=max_output_bytes
+            )
+        except BaseException:
+            self.destroy(handle)
+            raise
+        wall = max(0.0, self._clock() - start)
+        self._kill_left(box)
+        # The CLI answers 124 for a wait that ran out and for a command that exits 124. The
+        # first cannot come back before the limit; the second rarely takes that long.
+        timed_out = ran.code is None or (ran.code == TIMED_OUT and wall >= seconds - 1.0)
+        return ExecResult(
+            exit_code=None if timed_out else ran.code,
+            timed_out=timed_out,
+            stdout=ran.stdout.decode("utf-8", "replace"),
+            stderr=ran.stderr.decode("utf-8", "replace"),
+            truncated=ran.truncated,
+            wall_seconds=wall,
+        )
+
+    def _kill_left(self, box: OpenShellHandle) -> None:
+        """Kill what the agent's command left running. Only that command can leave anything.
+
+        The groups read at the settle are the sandbox's own. Among them is the settle command's,
+        gone by now, whose number nothing takes again in a trial: a sandbox's process ids run
+        to 4194304 before they come round. A sandbox refuses a kill by group, so the script
+        kills one pid at a time. Its failure is a warning: the command's result stands.
+        """
+        try:
+            ran = self._helper(
+                box.name,
+                KILL_LEFT,
+                tuple(str(group) for group in box.groups),
+                seconds=_KILL_SECONDS,
+            )
+            if ran.code != 0:
+                raise self._refusal(ran, "make sure nothing is left running")
+        except SandboxError as error:
+            _LOG.warning("sandbox %s: %s", box.name, error)
 
     # -- Ending a sandbox -------------------------------------------------------------------
 
