@@ -365,3 +365,7 @@ def pytest_configure(config: pytest.Config) -> None:
     _ = config
     if str(_ROOT) not in sys.path:
         sys.path.insert(0, str(_ROOT))
+
+
+def serve_the_unmutated_package() -> None:
+    """The stub: the package is left where it is."""
