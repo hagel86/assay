@@ -30,6 +30,7 @@ import re
 import secrets
 import shutil
 import ssl
+import stat
 import subprocess
 import tarfile
 import threading
@@ -134,6 +135,26 @@ def test_the_filter_refuses_what_a_sandbox_must_not_hand_back(tmp_path: Path) ->
         "sub",
         "sub/b.bin",
     ]
+
+
+def test_the_filter_takes_the_set_uid_and_set_gid_bits_off_what_it_writes(
+    tmp_path: Path,
+) -> None:
+    # A file a sandbox hands back marked setuid or setgid would run, once unpacked, as
+    # whoever unpacked it. The ordinary permission bits are kept; those two are not.
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name, mode in (("set-uid", 0o4755), ("set-gid", 0o2755), ("plain", 0o755)):
+            info = tarfile.TarInfo(name)
+            info.mode = mode
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+    dest = tmp_path / "out"
+    assert unpack(out.getvalue(), dest) == 3
+    for name in ("set-uid", "set-gid", "plain"):
+        written = stat.S_IMODE((dest / name).stat().st_mode)
+        assert written & 0o6000 == 0, name
+        assert written == 0o755, name
 
 
 # --- The OpenShell CLI. ----------------------------------------------------------------------
