@@ -104,13 +104,14 @@ def test_the_cli_is_given_an_allowlisted_environment_and_no_token_of_ours(
     assert env["PATH"] == os.environ["PATH"] and env["HOME"] == os.environ["HOME"]
     assert _CANARY not in repr(env)
     assert "ASSAY_CLAUDE_TOKEN" not in env and "OPENAI_API_KEY" not in env
-    # It is what the CLI process gets, and nothing more.
+    # It is what the CLI process gets, and nothing more. The workspace is the one the runner
+    # was told (the config's), in place of whatever the host says.
     printed = "sys.stdout.buffer.write(json.dumps(dict(os.environ)).encode())"
     ran = _run("import json, os, sys", printed)
     given = json.loads(ran.stdout)
     # macOS puts this in every process it starts, whoever asks for the process.
     given.pop("__CF_USER_TEXT_ENCODING", None)
-    assert given == env
+    assert given == {**env, "OPENSHELL_WORKSPACE": "default"}
 
 
 # --- The double ------------------------------------------------------------------------------

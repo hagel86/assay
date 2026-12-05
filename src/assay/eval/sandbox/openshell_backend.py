@@ -134,8 +134,9 @@ def openshell_child_env() -> dict[str, str]:
     return {name: value for name in _CHILD_ENV_KEYS if (value := os.environ.get(name)) is not None}
 
 
-def cli_runner(binary: str = "openshell", workspace: str | None = None) -> CliRunner:
-    """Run ``binary``, with the allowlisted environment. Its output comes back as bytes.
+def cli_runner(binary: str = "openshell", workspace: str = "default") -> CliRunner:
+    """Run ``binary``, with the allowlisted environment, in OpenShell's workspace ``workspace``.
+    Its output comes back as bytes.
 
     A missing binary is the system's error (``OSError``); the caller makes it the sandbox's.
     """
@@ -144,7 +145,11 @@ def cli_runner(binary: str = "openshell", workspace: str | None = None) -> CliRu
         argv: Sequence[str], *, stdin: bytes | None, timeout: float, max_output_bytes: int
     ) -> CliResult:
         code, out, err, truncated = streaming_runner_bytes(
-            [binary, *argv], openshell_child_env(), timeout, stdin, max_output_bytes
+            [binary, *argv],
+            {**openshell_child_env(), "OPENSHELL_WORKSPACE": workspace},
+            timeout,
+            stdin,
+            max_output_bytes,
         )
         return CliResult(code=code, stdout=out, stderr=err, truncated=truncated)
 
@@ -160,6 +165,15 @@ ENV_VALUE_LIMIT = 8 * 1024
 TIMED_OUT = 124
 # Where the archive is put in the sandbox before the settle command unpacks it.
 ARCHIVE = "/tmp/assay-tree.tar"
+
+
+def _prefix_of(run_id: str) -> str:
+    """What the name of every sandbox made for ``run_id`` begins with. A run's name is kept
+    to eight hex characters and a frame, as a gateway takes no more than 19 in all."""
+    tag = hashlib.sha256(run_id.encode()).hexdigest()[:8] if run_id else uuid.uuid4().hex[:8]
+    return f"assay-{tag}-"
+
+
 # Read for when a trial has no credential, so that the settle command is the same.
 NO_VARIABLE = "ASSAY_WITHOUT_CREDENTIAL"
 
@@ -239,8 +253,7 @@ class OpenShellBackend:
     ) -> None:
         self._cli = cli
         self._images = TaskImages(docker)
-        tag = hashlib.sha256(run.encode()).hexdigest()[:8] if run else uuid.uuid4().hex[:8]
-        self._prefix = f"assay-{tag}-"
+        self._prefix = _prefix_of(run)
         self._clock = clock
         self._sleep = sleep
         self._stdin_limit = stdin_limit
@@ -259,12 +272,18 @@ class OpenShellBackend:
         return len(self._live)
 
     def check_gateway(self) -> None:
-        """Ask the gateway for its sandboxes, to be told that it is there."""
-        raise NotImplementedError
+        """Ask the gateway for its sandboxes, to be told that it is there. Nothing is made.
+
+        The gateway's own error is the sandbox's: a gateway that is down says ``connect error``
+        and exits 1 at once, and one that is not there at all is the system's error.
+        """
+        self._listed()
 
     def start_run(self, run_id: str) -> list[str]:
-        """The run ``run_id`` is starting, or being resumed."""
-        raise NotImplementedError
+        """The run ``run_id`` is starting, or being resumed: every sandbox from here on is
+        named for it, and what an earlier start of it left behind is swept. Says what was."""
+        self._prefix = _prefix_of(run_id)
+        return self.sweep()
 
     # -- Making a sandbox ------------------------------------------------------------------
 
