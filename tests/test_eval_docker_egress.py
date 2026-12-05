@@ -139,6 +139,7 @@ class _FakeSession:
         self.provider_signal: str | None = None
         self.usage = GatewayMeter()
         self.denials: tuple[GatewayDenial, ...] = ()
+        self.denials_counted: tuple[tuple[int, str, int], ...] = ()
 
     def refresh(self) -> bool:
         return True

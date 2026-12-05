@@ -174,6 +174,7 @@ class ContainerSession:
         self.provider_signal: str | None = None
         self.usage = GatewayMeter()
         self.denials: tuple[GatewayDenial, ...] = ()
+        self.denials_counted: tuple[tuple[int, str, int], ...] = ()
         self._call = call
 
     def refresh(self) -> bool:
@@ -212,6 +213,7 @@ class ContainerSession:
             GatewayDenial(datetime.fromisoformat(d["time"]), d["status"], d["reason"])
             for d in state["denials"]
         )
+        counted = tuple((d["status"], d["reason"], d["count"]) for d in state["denials_counted"])
         # All of it is read before any of it is taken: a state that cannot be read whole
         # changes nothing.
         self.provider_signal = signal
@@ -219,6 +221,7 @@ class ContainerSession:
         self.usage.tokens = tokens
         self.usage.unknown = unknown
         self.denials = denials
+        self.denials_counted = counted
 
 
 class ContainerGateway:

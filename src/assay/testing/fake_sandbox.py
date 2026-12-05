@@ -12,6 +12,7 @@ from typing import ClassVar
 
 from assay.eval.sandbox.base import (
     EgressDenial,
+    EgressDenials,
     ExecResult,
     SandboxError,
     SandboxHandle,
@@ -24,7 +25,7 @@ class FakeHandle:
     spec: SandboxSpec
     vars: Mapping[str, str] = field(default_factory=dict)
     destroyed: bool = False
-    denial_snapshot: tuple[EgressDenial, ...] = ()
+    denial_snapshot: EgressDenials = EgressDenials()
     network_enabled: bool = False
 
 
@@ -94,7 +95,7 @@ class FakeBackend:
                 raise AssertionError(f"unscripted FakeBackend.exec call #{self._idx + 1}")
             step = self._script[self._idx]
             self._idx += 1
-        handle.denial_snapshot = step.denials
+        handle.denial_snapshot = EgressDenials(step.denials)
         if step.raise_error is not None:
             raise step.raise_error
         if step.mutate is not None:
@@ -110,7 +111,7 @@ class FakeBackend:
             shutil.rmtree(dest)
         shutil.copytree(handle.spec.work_tree, dest, symlinks=True)
 
-    def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
+    def denials(self, handle: SandboxHandle) -> EgressDenials:
         assert isinstance(handle, FakeHandle)
         return handle.denial_snapshot
 

@@ -6,7 +6,7 @@ import hashlib
 import re
 import stat
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -117,6 +117,34 @@ class EgressDenial:
     reason: str
 
 
+class EgressDenials(tuple[EgressDenial, ...]):
+    """What a trial's gateway refused for it: the first of it, one refusal at a time.
+
+    A session's state is read back through a call with a cap on its answer, so a trial
+    refused a thousand times has its first refusals kept one by one and the rest only
+    counted. Iterating, and ``len()``, are of the ones kept. ``counted`` is every refusal
+    under its reason, the kept ones included, where the gateway counts; ``total`` is how
+    many were refused in all.
+    """
+
+    counted: tuple[tuple[str, int], ...]
+
+    def __new__(
+        cls,
+        kept: Iterable[EgressDenial] = (),
+        counted: tuple[tuple[str, int], ...] = (),
+    ) -> EgressDenials:
+        self = super().__new__(cls, kept)
+        self.counted = counted
+        return self
+
+    @property
+    def total(self) -> int:
+        """A backend that counts says so in ``counted``; one that keeps every refusal and
+        counts none has the kept ones for its count."""
+        return sum(count for _, count in self.counted) if self.counted else len(self)
+
+
 def docker_call(
     process: ProcessRunner, argv: list[str], env: Mapping[str, str], what: str, seconds: float
 ) -> tuple[int, str, str]:
@@ -151,7 +179,7 @@ class SandboxBackend(Protocol):
         env: Mapping[str, str] | None = None,
     ) -> ExecResult: ...
     def copy_out(self, handle: SandboxHandle, dest: Path) -> None: ...
-    def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]: ...
+    def denials(self, handle: SandboxHandle) -> EgressDenials: ...
     def destroy(self, handle: SandboxHandle) -> None: ...
 
 

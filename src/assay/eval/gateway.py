@@ -80,6 +80,12 @@ class GatewayDenial:
     reason: str
 
 
+# How many refusals a session keeps one by one. The rest are only counted. A session's
+# state is read back through a call with a cap on its answer, of some sixty kilobytes,
+# and each refusal said one by one is about a hundred bytes of it.
+DENIALS_KEPT = 200
+
+
 class GatewaySession:
     """One trial's time on the gateway: what it presents, may ask for, and may spend.
 
@@ -105,6 +111,10 @@ class GatewaySession:
         self.usage = UsageMeter()
         self.budget_refusals = 0
         self._denials: list[GatewayDenial] = []
+        # Every refusal by what it was, the ones kept one by one included.
+        self._denial_counts: dict[tuple[int, str], int] = {}
+        # Each request is handled in a thread of its own, and refusals are noted there.
+        self._denials_lock = threading.Lock()
 
     @property
     def token(self) -> str:
@@ -130,13 +140,23 @@ class GatewaySession:
 
     @property
     def denials(self) -> tuple[GatewayDenial, ...]:
-        """What the gateway refused on its own, in order: a wrong placeholder, a model
-        the trial may not ask for, a path it does not serve."""
+        """The first ``DENIALS_KEPT`` the gateway refused on its own, in order: a wrong
+        placeholder, a model the trial may not ask for, a path it does not serve."""
         return tuple(self._denials)
 
+    @property
+    def denials_counted(self) -> tuple[tuple[int, str, int], ...]:
+        """Every refusal counted under its status and reason: ``(status, reason, count)``,
+        in the order they were first refused. None is left out, kept or not."""
+        return tuple((status, reason, n) for (status, reason), n in self._denial_counts.items())
+
     def note_denial(self, status: int, reason: str) -> None:
-        """Remember a refusal the gateway made itself, for ``denials``."""
-        self._denials.append(GatewayDenial(datetime.now(UTC), status, reason))
+        """Remember a refusal the gateway made itself: always counted, kept to ``DENIALS_KEPT``."""
+        with self._denials_lock:
+            kind = (status, reason)
+            self._denial_counts[kind] = self._denial_counts.get(kind, 0) + 1
+            if len(self._denials) < DENIALS_KEPT:
+                self._denials.append(GatewayDenial(datetime.now(UTC), status, reason))
 
     def note_upstream(self, status: int) -> None:
         """Remember what the upstream last said, for ``provider_signal``."""

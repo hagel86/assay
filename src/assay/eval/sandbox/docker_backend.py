@@ -36,6 +36,7 @@ from assay.eval.gateway import (
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     EgressDenial,
+    EgressDenials,
     ExecResult,
     SandboxError,
     SandboxHandle,
@@ -221,6 +222,9 @@ class TrialSession(Protocol):
     @property
     def denials(self) -> tuple[GatewayDenial, ...]: ...
 
+    @property
+    def denials_counted(self) -> tuple[tuple[int, str, int], ...]: ...
+
     def refresh(self) -> bool: ...
 
 
@@ -260,7 +264,7 @@ class DockerHandle:
     vars: Mapping[str, str] = field(default_factory=dict)
     destroyed: bool = False
     started: bool = False
-    denial_snapshot: tuple[EgressDenial, ...] = ()
+    denial_snapshot: EgressDenials = EgressDenials()
     network_enabled: bool = False
     # What the image bakes in with ENV, read at create so exec can scrub it.
     image_env: Mapping[str, str] = field(default_factory=dict)
@@ -566,9 +570,12 @@ class DockerBackend:
             with contextlib.suppress(BaseException):
                 session.refresh()
         host, port = gateway.address
-        handle.denial_snapshot = tuple(
-            EgressDenial(time=d.time, host=host, port=port, reason=d.reason)
-            for d in session.denials
+        handle.denial_snapshot = EgressDenials(
+            (
+                EgressDenial(time=d.time, host=host, port=port, reason=d.reason)
+                for d in session.denials
+            ),
+            tuple((reason, count) for _, reason, count in session.denials_counted),
         )
 
     def exec(
@@ -720,7 +727,7 @@ class DockerBackend:
             self._release(None, network, env)
             listener.close()
 
-    def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
+    def denials(self, handle: SandboxHandle) -> EgressDenials:
         """What the gateway refused for this trial: gateway-level rejections only.
 
         Called after ``exec`` and before ``destroy``, it reads the session, which is
