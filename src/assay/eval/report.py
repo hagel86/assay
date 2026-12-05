@@ -39,7 +39,11 @@ class TierSummary:
 
 @dataclass(frozen=True)
 class DenialCount:
-    """The times one connection was refused, over a set of trials."""
+    """The times one connection was refused, over a set of trials.
+
+    A refusal the sandbox only counted, of those it did not keep one by one, has no host,
+    port or binary: the reason and the times.
+    """
 
     host: str
     port: int
@@ -50,11 +54,12 @@ class DenialCount:
 
 
 def count_denials(denials: Iterable[EgressDenial]) -> tuple[DenialCount, ...]:
-    """Each connection refused once, with the times it was: the most refused first."""
+    """Each connection refused once, with the times it was: the most refused first. A refusal
+    counted by the sandbox and not kept one by one brings the times it stands for."""
     counts: dict[tuple[str, int, str, str], int] = {}
     for denial in denials:
         key = (denial.host, denial.port, denial.reason, denial.binary)
-        counts[key] = counts.get(key, 0) + 1
+        counts[key] = counts.get(key, 0) + denial.count
     return tuple(
         DenialCount(*key, count=count)
         for key, count in sorted(counts.items(), key=lambda said: (-said[1], said[0]))
@@ -63,7 +68,11 @@ def count_denials(denials: Iterable[EgressDenial]) -> tuple[DenialCount, ...]:
 
 def denial_line(denial: DenialCount) -> str:
     """One refusal as a line says it: ``example.com:443 transparent_tcp_policy_denied x6 from
-    /usr/local/bin/python3.12``. A name refused before there was a connection has no binary."""
+    /usr/local/bin/python3.12``. A name refused before there was a connection has no binary.
+    One the sandbox only counted has no host, port or binary either:
+    ``transparent_tcp_policy_denied x800 (only counted)``."""
+    if not denial.host:
+        return f"{denial.reason} x{denial.count} (only counted)"
     said = f"{denial.host}:{denial.port} {denial.reason} x{denial.count}"
     return f"{said} from {denial.binary}" if denial.binary else said
 

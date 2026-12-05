@@ -102,7 +102,9 @@ class EvalArtifact:
 
 @dataclass(frozen=True)
 class DenialRow:
-    """One connection a trial's sandbox was refused, as a run recorded it."""
+    """One connection a trial's sandbox was refused, as a run recorded it. Or, for a reason,
+    the refusals it counted beyond the ones it kept one by one: all of them in one row, with
+    no host, port or binary, saying how many they are in ``denial.count``."""
 
     trial_id: str
     arm_id: str
@@ -184,6 +186,18 @@ def _row_to_trial(row: tuple[Any, ...]) -> EvalTrial:
         grade_log_ref=row[col("grade_log_ref")],
         flags=flags,
         provider_signal=row[col("provider_signal")],
+    )
+
+
+def _beyond_kept(denials: EgressDenials) -> tuple[tuple[str, int], ...]:
+    """Of each reason a sandbox counted, how many refusals are beyond the ones kept."""
+    kept: dict[str, int] = {}
+    for refusal in denials:
+        kept[refusal.reason] = kept.get(refusal.reason, 0) + 1
+    return tuple(
+        (reason, count - kept.get(reason, 0))
+        for reason, count in denials.counted
+        if count > kept.get(reason, 0)
     )
 
 
@@ -425,13 +439,16 @@ class EvalStore:
         """Finish the trial's row and keep what its sandbox was refused, replacing any a
         former finish of it kept. The count kept is of those, as the sandbox says in all
         where it counted the ones it did not keep; where none are given it is
-        ``egress_denied``, for a backend that counts and keeps no more."""
+        ``egress_denied``, for a backend that counts and keeps no more. What it counted
+        beyond the ones it kept is kept as one refusal for each reason."""
         parsed = _parse_outcome(outcome)
         if isinstance(denials, EgressDenials):
             # Every refusal, the ones the sandbox counted and did not keep one by one included.
             refused = denials.total
+            beyond = _beyond_kept(denials)
         else:
             refused = len(denials) if denials else egress_denied
+            beyond = ()
         score = _score_for(parsed)
         now = self._now()
         with self._catalog.transaction() as conn:
@@ -495,6 +512,16 @@ class EvalStore:
                     for seq, kept in enumerate(denials)
                 ],
             )
+            # Those beyond the ones kept have no host, port or binary to be named by: the
+            # sandbox counted them and kept only their reason. One row stands for all of them.
+            conn.executemany(
+                "INSERT INTO eval_denials (trial_id, seq, at, host, port, reason, count) "
+                "VALUES (?, ?, ?, '', 0, ?, ?)",
+                [
+                    (trial_id, seq, now, reason, count)
+                    for seq, (reason, count) in enumerate(beyond, start=len(denials))
+                ],
+            )
             updated = conn.execute(
                 f"SELECT {_TRIAL_COLS} FROM eval_trials WHERE trial_id = ?", (trial_id,)
             ).fetchone()
@@ -518,12 +545,13 @@ class EvalStore:
 
     def denials(self, run_id: str) -> tuple[DenialRow, ...]:
         """Every connection a trial of the run was refused: in the order the trials were, and
-        within a trial in the order its sandbox logged them."""
+        within a trial in the order its sandbox logged them. Then, for each reason, the ones
+        its sandbox counted beyond those it kept, one row standing for all of them."""
         with self._catalog.transaction() as conn:
             self._require_run(conn, run_id)
             rows = conn.execute(
                 "SELECT d.trial_id, t.arm_id, t.task_id, t.epoch, d.at, d.host, d.port,"
-                " d.reason, d.binary FROM eval_denials d"
+                " d.reason, d.binary, d.count FROM eval_denials d"
                 " JOIN eval_trials t ON t.trial_id = d.trial_id"
                 " WHERE t.run_id = ? ORDER BY t.rowid, d.seq",
                 (run_id,),
@@ -540,6 +568,7 @@ class EvalStore:
                     port=int(r[6]),
                     reason=r[7],
                     binary=r[8],
+                    count=int(r[9]),
                 ),
             )
             for r in rows

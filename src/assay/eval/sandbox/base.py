@@ -120,6 +120,9 @@ class EgressDenial:
     reason: str
     # The executable the sandbox's log names for the connection, when it names one.
     binary: str = ""
+    # How many refusals this one stands for. One, where the sandbox kept every refusal; more
+    # where it counted the ones like it together and kept but the first of them.
+    count: int = 1
 
 
 class EgressDenials(tuple[EgressDenial, ...]):

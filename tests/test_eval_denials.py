@@ -3,6 +3,9 @@
 The count was kept from the start (``egress_denied``). The host, the port and the reason are
 kept with it now, per trial, and ``eval status`` and ``eval report`` list them per arm. The text
 comes from a sandbox's log, which the agent has a hand in: it is scrubbed before it is kept.
+
+A gateway keeps but the first of a trial's refusals one by one and counts the rest. Every one
+is counted, and the rest are listed under their reason, as many as they are.
 """
 
 from __future__ import annotations

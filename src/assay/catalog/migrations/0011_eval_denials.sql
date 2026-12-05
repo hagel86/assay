@@ -6,5 +6,6 @@ CREATE TABLE eval_denials (
   port INTEGER NOT NULL,
   reason TEXT NOT NULL,
   binary TEXT NOT NULL DEFAULT '',
+  count INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (trial_id, seq)
 );
