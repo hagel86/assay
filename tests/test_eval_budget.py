@@ -182,6 +182,37 @@ def test_a_run_stops_at_its_token_cap_and_a_resume_with_a_larger_cap_goes_on(
     assert (out.exit_code, out.status, out.completed_trials) == (0, "finished", 4)
 
 
+def test_a_resume_counts_what_the_trials_it_runs_again_had_already_spent(tmp_path: Path) -> None:
+    # A trial the provider cut off is run again on a resume. What its first attempt had
+    # spent was spent all the same. It is not left out because its row is no longer done:
+    # tokens cannot be unspent, and a resume at the same cap starts nothing.
+    cfg, trees = _seed_env(tmp_path, n_tasks=4)
+    cut_off_after_spending = FakeExecStep(
+        ExecResult(
+            1,
+            False,
+            "",
+            "",
+            False,
+            0.1,
+            usage=UsageMeter(150, 50, True),
+            provider_signal="provider_limit",
+        )
+    )
+    out = _run(_capped(cfg, 400), trees, [cut_off_after_spending] * 4)
+    assert (out.exit_code, out.status, out.message) == (2, "interrupted", _AT_CAP), out.message
+    assert out.completed_trials == 2
+    assert out.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        rows = EvalStore(cat).trials(out.run_id, "arm-a")
+    assert [(row.outcome, row.input_tokens, row.output_tokens) for row in rows[:2]] == [
+        (Outcome.INFRA_ERROR, 150, 50)
+    ] * 2
+
+    out = _run(_capped(cfg, 400), trees, [_spent(1)] * 4, resume=out.run_id)
+    assert (out.exit_code, out.completed_trials, out.message) == (2, 2, _AT_CAP)
+
+
 def test_a_run_stops_after_three_provider_limits_in_a_row_whatever_their_arms(
     tmp_path: Path,
 ) -> None:
