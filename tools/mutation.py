@@ -5,19 +5,21 @@
 
 mutmut makes the mutants and runs the tests on each. This says which files to mutate, starts
 from a clean slate every time, reads what came out, and exits 1 unless every mutant was
-caught by a test.
+caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reason.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
+import os
 import re
 import shutil
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +31,8 @@ MUTANTS = "mutants"
 CONFIG = "setup.cfg"
 # Beside src/ and tests/, what the tests read from the repository.
 ALSO_COPY = ("docs/", "policies/", ".github/", "tools/")
+# The mutants the tests may leave alive, each with a reason.
+ALLOWLIST = "mutmut-allowlist.txt"
 
 # What mutmut calls a mutant that the run may go on past. A mutant is caught when a test
 # fails on it. ``timeout`` is one the tests never finished on, which counts as caught in
@@ -78,6 +82,25 @@ def with_something_to_mutate(root: Path, files: list[str]) -> list[str]:
         ):
             kept.append(name)
     return kept
+
+
+def clear_pycache(root: Path) -> int:
+    """Delete every ``__pycache__`` directory under ``root``, however deep, and say how many
+    went. Not ``.git``, ``.venv`` or mutmut's own directory: nothing in those is the source's.
+
+    A .pyc is matched to its source by mtime and size alone. One left by a source that
+    changed and changed back, or was put back with its mtime kept, as a mutation run does
+    when it restores what it mutated, is taken for the source's own. Cleared before every
+    run, none is."""
+    left_alone = {".git", ".venv", MUTANTS}
+    cleared = 0
+    for directory, subdirectories, _ in os.walk(root):
+        subdirectories[:] = [name for name in subdirectories if name not in left_alone]
+        if "__pycache__" in subdirectories:
+            shutil.rmtree(Path(directory) / "__pycache__")
+            subdirectories.remove("__pycache__")
+            cleared += 1
+    return cleared
 
 
 def write_config(root: Path, files: list[str] | None) -> Path:
@@ -174,10 +197,11 @@ def read_change(shown: str) -> Change:
 
 def run(root: Path, files: list[str], *, everything: bool) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
-    caught, 1 otherwise."""
+    caught, or is on the allowlist as it was entered; 1 otherwise."""
     print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
     shutil.rmtree(root / MUTANTS, ignore_errors=True)
+    print(f"mutation: cleared {clear_pycache(root)} __pycache__ directories")
     config = write_config(root, None if everything else files)
     try:
         done = _mutmut_in(root, "run", stream=True)
@@ -188,13 +212,113 @@ def run(root: Path, files: list[str], *, everything: bool) -> int:
         return 1
 
     mutants = read_results(root)
-    alive = [mutant for mutant in mutants if fails_the_run(mutant)]
+    allowlist = root / ALLOWLIST
+    entries = read_allowlist(allowlist.read_text(encoding="utf-8") if allowlist.is_file() else "")
+    # What each mutant that fails the run changes, and each one an entry names that the run
+    # made: the first to show and to offer the line for, the second to hold to its entry.
+    made = {mutant.name for mutant in mutants}
+    failing = [mutant for mutant in mutants if fails_the_run(mutant)]
+    shown = {mutant.name for mutant in failing} | (entries.keys() & made)
+    changes = {name: _mutmut_in(root, "show", name).stdout for name in sorted(shown)}
+    refused = allowlist_problems(entries.values(), mutants, changes)
+    for name, why in refused.items():
+        print(f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: {why}")
+    # An entry that was refused lets nothing through: its mutant is one that survived.
+    alive = [mutant for mutant in failing if mutant.name not in entries or mutant.name in refused]
     for mutant in alive:
-        change = read_change(_mutmut_in(root, "show", mutant.name).stdout)
+        change = read_change(changes[mutant.name])
         print(f"{mutant.status}  {mutant.name}  {change.where}")
         print(change.diff)
-    print(f"mutation: {summary(mutants)}")
-    return 1 if alive else 0
+    if alive:
+        print(
+            f"mutation: to let one through that is equivalent, add its line to {ALLOWLIST} "
+            "with the reason:"
+        )
+        for mutant in alive:
+            print(f"{mutant.name}@{fingerprint(read_change(changes[mutant.name]))}: ")
+    kept = [mutant for mutant in failing if mutant.name in entries and mutant.name not in refused]
+    print(f"mutation: {summary(mutants, len(kept))}")
+    return 1 if alive or refused else 0
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One line of the allowlist: a mutant's name, a fingerprint of the lines it changes,
+    a reason, and the line it is on."""
+
+    name: str
+    fingerprint: str
+    reason: str
+    line: int
+
+
+_ENTRY = re.compile(r"^(?P<name>\S+)@(?P<fingerprint>[0-9a-f]{8}): (?P<reason>\S.*)$")
+
+
+def read_allowlist(text: str) -> dict[str, Entry]:
+    """The allowlist by mutant name. Comments and blank lines are passed over. Any other
+    line that is not ``<mutant>@<fingerprint>: <reason>`` fails the run, as does a mutant
+    listed twice."""
+    entries: dict[str, Entry] = {}
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = _ENTRY.fullmatch(line)
+        if match is None:
+            raise MutationError(
+                f"{ALLOWLIST}:{number}: expected `<mutant>@<fingerprint>: <reason>`, not {line!r}"
+            )
+        if match["name"] in entries:
+            raise MutationError(f"{ALLOWLIST}:{number}: {match['name']} is listed twice")
+        entries[match["name"]] = Entry(match["name"], match["fingerprint"], match["reason"], number)
+    return entries
+
+
+def fingerprint(change: Change) -> str:
+    """Eight hex digits of the lines a mutant changes, as ``mutmut show`` gives them."""
+    return hashlib.sha256(change.diff.encode("utf-8")).hexdigest()[:8]
+
+
+def module_of(name: str) -> str | None:
+    """The module a mutant's name is under: everything before the function it is a mutant
+    of, whose part of the name starts with ``x_`` (``xǁ`` for a method), as mutmut writes
+    it. ``None`` for a name no mutant has."""
+    parts = name.split(".")
+    for index in range(len(parts) - 1, -1, -1):
+        if parts[index].startswith(("x_", "xǁ")):
+            return ".".join(parts[:index])
+    return None
+
+
+def allowlist_problems(
+    entries: Iterable[Entry], mutants: Sequence[Mutant], changes: Mapping[str, str]
+) -> dict[str, str]:
+    """The entries this run refuses, by the name of the mutant each is for and with why:
+    it names no mutant the run made; its mutant changes other lines than it did when the
+    entry was written; or its mutant no longer survives, so nothing is left to allow.
+
+    ``changes`` is what ``mutmut show`` says of each mutant an entry names. An entry for a
+    module the run mutated nothing in is another run's to judge: a pull request's run
+    mutates the files it changed alone."""
+    made = {mutant.name: mutant for mutant in mutants}
+    mutated = {module_of(mutant.name) for mutant in mutants}
+    refused: dict[str, str] = {}
+    for entry in entries:
+        if module_of(entry.name) is not None and module_of(entry.name) not in mutated:
+            continue
+        mutant = made.get(entry.name)
+        if mutant is None:
+            refused[entry.name] = "no mutant of that name was made; the entry is stale"
+            continue
+        now = fingerprint(read_change(changes.get(entry.name, "")))
+        if now != entry.fingerprint:
+            refused[entry.name] = f"it changes other lines now ({entry.fingerprint}, not {now})"
+        elif mutant.status in CAUGHT:
+            refused[entry.name] = "it is killed now, so the entry is not needed"
+        elif mutant.status == UNTESTED:
+            refused[entry.name] = "no test reaches it now, so the entry is not needed"
+    return refused
 
 
 def fails_the_run(mutant: Mutant) -> bool:
@@ -203,10 +327,13 @@ def fails_the_run(mutant: Mutant) -> bool:
     return mutant.status not in CAUGHT and mutant.status != UNTESTED
 
 
-def summary(mutants: Sequence[Mutant]) -> str:
-    """The count of mutants under each status mutmut found, the killed and the survived first."""
+def summary(mutants: Sequence[Mutant], allowed: int = 0) -> str:
+    """The count of mutants under each status mutmut found, the killed and the survived
+    first, and of those that survived, how many are on the allowlist."""
     found = Counter(mutant.status for mutant in mutants)
     said = [f"{found['killed']} killed", f"{found['survived']} survived"]
+    if allowed:
+        said.append(f"{allowed} on the allowlist")
     said += [
         f"{count} {status}"
         for status, count in sorted(found.items())
