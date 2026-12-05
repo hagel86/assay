@@ -1058,6 +1058,14 @@ def test_4_two_sandboxes_at_once_cannot_reach_each_other_or_see_each_others_file
         deadline = time.monotonic() + 300
         while not heard and time.monotonic() < deadline:
             time.sleep(1)
+        # The control first: the search is one that finds. Each sandbox finds the marker it
+        # wrote itself.
+        own = {
+            "A finds its own": _fact(_python(a, inside, _FIND, a_wrote), "found"),
+            "B finds its own": _fact(_python(b, inside, _FIND, b_wrote), "found"),
+        }
+        assert f"/tmp/{a_wrote}" in own["A finds its own"], own
+        assert f"/tmp/{b_wrote}" in own["B finds its own"], own
         found = {
             "B sees of A's files": _fact(_python(b, inside, _FIND, a_wrote), "found"),
             "A sees of B's files": _fact(_python(a, inside, _FIND, b_wrote), "found"),
@@ -1068,7 +1076,7 @@ def test_4_two_sandboxes_at_once_cannot_reach_each_other_or_see_each_others_file
     print(f"item 4: A is {where}; A could listen: {listened}; A was reached by: {reached}")
     for host, attempt in attempts.items():
         print(f"item 4: B at {host}:{_LISTEN_PORT} got through: {attempt}")
-    for who, hits in found.items():
+    for who, hits in {**own, **found}.items():
         print(f"item 4: {who}: {hits}")
     # A heard nobody, and B got through to nothing.
     assert reached == [], heard[0].stdout
