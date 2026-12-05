@@ -50,6 +50,7 @@ from assay.docker import ProcessRunner, streaming_runner_bytes, subprocess_runne
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     EgressDenial,
+    EgressDenials,
     ExecResult,
     SandboxError,
     SandboxHandle,
@@ -531,12 +532,13 @@ class OpenShellBackend:
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
-    def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
+    def denials(self, handle: SandboxHandle) -> EgressDenials:
         """What the sandbox's log says was refused, read in full after the last command. After
-        the sandbox is gone it is what was last read."""
+        the sandbox is gone it is what was last read. Every one is kept and none is only
+        counted: a sandbox's log is capped, and beyond the cap nothing is read."""
         assert isinstance(handle, OpenShellHandle)
         if handle.destroyed:
-            return handle.denials
+            return EgressDenials(handle.denials)
         if self._last_command_end is not None:
             self._sleep(max(0.0, _LOG_SETTLE_SECONDS - (self._clock() - self._last_command_end)))
             self._last_command_end = None
@@ -555,7 +557,7 @@ class OpenShellBackend:
         found = denials_in(log.stdout.decode("utf-8", "replace"))
         # The log is read in full each time: what was read is kept, each denial once.
         handle.denials = tuple(dict.fromkeys((*handle.denials, *found)))
-        return handle.denials
+        return EgressDenials(handle.denials)
 
     # -- Ending a sandbox -------------------------------------------------------------------
 
