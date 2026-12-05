@@ -137,6 +137,22 @@ def test_the_prompt_template_may_name_the_workdir_and_the_problem_statement() ->
     assert parse_eval_config(doc).prompt.template.startswith("Fix {problem_statement}")
 
 
+def test_rejects_an_unknown_placeholder_nested_in_a_format_spec() -> None:
+    # A placeholder inside a format spec is filled from the same names, so this one
+    # loads only to raise KeyError on the first prompt it renders.
+    doc = _minimal_doc(prompt={"template": "cd {workdir:{w}}"})
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(doc)
+    assert any("prompt.template" in p and "{w}" in p for p in exc_info.value.problems)
+
+
+def test_the_prompt_template_may_lay_out_what_it_names() -> None:
+    # A format spec that names nothing is the template's to use.
+    template = "cd {workdir:>10}, then {problem_statement!s:>5}"
+    doc = _minimal_doc(prompt={"template": template})
+    assert parse_eval_config(doc).prompt.template == template
+
+
 def test_fingerprints_differ_by_model_and_ignore_key_order(tmp_path: Path) -> None:
     doc1 = _minimal_doc(
         arms=[
