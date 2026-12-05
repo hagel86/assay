@@ -17,10 +17,13 @@ gateway:
 - The agent's command writes what it has to say into two files, printed once it has ended. A
   child of the command's that went on holding its output would keep the CLI waiting half a
   minute, and what a command that outlasted its wait wrote first is only in its files.
+- The work tree comes back as one archive over ``exec``, unpacked through the safe filter, and
+  the denials are read from the sandbox's log, which lags what it logs.
+- Every sandbox is named for its run, so that what a crashed run left is found and swept.
 
-The backend asks the CLI for ``sandbox create``, ``upload``, ``exec`` and ``delete``. It never
-changes a policy, never approves a proposal, and never lets the CLI make a provider out of
-what the host has.
+The backend asks the CLI for ``sandbox create``, ``upload``, ``exec``, ``delete`` and ``list``,
+and for ``logs``. It never changes a policy, never approves a proposal, and never lets the CLI
+make a provider out of what the host has.
 """
 
 from __future__ import annotations
@@ -489,7 +492,12 @@ class OpenShellBackend:
     # -- What comes back --------------------------------------------------------------------
 
     def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
-        box = self._standing(handle)
+        self._land(self._tree_of(self._standing(handle)), dest)
+
+    def _tree_of(self, box: OpenShellHandle) -> bytes:
+        """The work tree as one archive, as the sandbox writes it. The CLI is let to capture
+        four times the tree's bound and more, for the headers of many small files. An archive
+        cut off before it was all taken is refused, not unpacked."""
         cap = _TREE_SLACK + 4 * box.spec.limits.max_tree_mb * 1024 * 1024
         ran = self._helper(box.name, TREE, seconds=_TREE_SECONDS, cap=cap)
         if ran.code != 0:
@@ -499,12 +507,17 @@ class OpenShellBackend:
                 f"the trial's tree came back as more than {cap} bytes of archive: too much to"
                 " take back"
             )
-        # Unpacked beside the destination and moved into place, so that a tree the safe filter
-        # refuses leaves the destination as it was.
+        return ran.stdout
+
+    @staticmethod
+    def _land(archive: bytes, dest: Path) -> None:
+        """Put an archive of a tree where the trial's tree goes, through the safe filter. It is
+        unpacked beside the destination and moved into place, so that a tree the filter refuses
+        leaves the destination as it was."""
         staging = dest.parent / f".{dest.name}.assay-incoming"
         shutil.rmtree(staging, ignore_errors=True)
         try:
-            unpack(ran.stdout, staging)
+            unpack(archive, staging)
             staging.mkdir(parents=True, exist_ok=True)
             if dest.exists():
                 shutil.rmtree(dest)
