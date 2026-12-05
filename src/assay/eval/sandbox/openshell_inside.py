@@ -46,10 +46,12 @@ def _script(text: str) -> str:
 # Arguments: the archive's path and the credential's variable, which is a name (VARIABLE_NAME).
 # Unpacks the archive under the root, where each member's name says where it goes, and says
 # what the variable holds inside and which process groups are the sandbox's own. ``sh`` in a
-# task image is dash: no bashism, so the variable is read through ``eval``.
+# task image is dash: no bashism, so the variable is read through ``eval``. The shell changes
+# directory and not ``tar``: given ``-C``, ``tar`` opens the directory it is named, and a
+# sandbox's root cannot be opened under the strict policy (the gateway, 5 Dec 2026).
 SETTLE = _script(
     """@MARK@settle
-tar -xf "$1" -C / || exit
+cd / && tar -xf "$1" || exit
 eval "held=\\${$2}"
 printf '@PLACEHOLDER@%s\\n' "$held"
 groups_of() {
