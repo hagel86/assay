@@ -4,22 +4,37 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
+
+import pytest
 
 from assay.catalog.store import FileCatalog
 from assay.collect.validation import RunnerTimeout
 from assay.eval.adapters.base import AgentReport, Invocation, Usage
+from assay.eval.adapters.cli_adapter import CliAdapter
 from assay.eval.config import parse_eval_config
 from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, extract_patch
-from assay.eval.sandbox.base import ExecResult, SandboxError
+from assay.eval.sandbox.base import EgressDenial, ExecResult, SandboxError
 from assay.eval.store import EvalArm, EvalStore, EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import SourceTarget, TreeCache
-from assay.eval.trial import TrialExecution, record_trial, render_prompt, run_trial
+from assay.eval.trial import (
+    TrialError,
+    TrialExecution,
+    TrialOutcome,
+    record_trial,
+    render_prompt,
+    run_trial,
+)
 from assay.eval.types import EvalConfig
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
@@ -500,3 +515,251 @@ def test_record_trial_persists_the_provider_signal(tmp_path: Path) -> None:
         )
         plain = next(r for r in store.trials("r-plain") if r.trial_id == trial_plain.trial_id)
         assert plain.provider_signal is None
+
+
+# ---- EV14b: a trial with a credential goes through its sandbox's gateway --------------
+
+_TOKEN_ENV = "ASSAY_TEST_MODEL_TOKEN"
+_CANARY = "sk-ant-oat01-CANARY-REAL-TOKEN-0123456789abcdef"
+_FIXED_ADD = "def add(a, b):\n    return a + b\n"
+# What a step says it would return when it raises instead.
+_NEVER_RETURNED = ExecResult(0, False, "", "", False, 0.0)
+
+
+def _fix_add(work: Path) -> None:
+    (work / "app.py").write_text(_FIXED_ADD, encoding="utf-8")
+
+
+def _egress_config(tmp_path: Path, **arm: Any) -> EvalConfig:
+    """One arm behind a credential, on a harness that takes the gateway URL and placeholder."""
+    return parse_eval_config(
+        {
+            "schema_version": 1,
+            "catalog": f"file://{tmp_path / 'cat'}",
+            "workdir": str(tmp_path / "work"),
+            # Token caps are mandatory for an arm behind a gateway (6.4).
+            "budget": {
+                "max_trials": 20,
+                "max_wall_hours": 1,
+                "max_tokens": 1_000_000,
+                "max_tokens_per_trial": 100_000,
+            },
+            "harnesses": {
+                "cc": {
+                    "adapter": "cli",
+                    "command": ["/bin/agent", "--base-url", "{base_url}"],
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "{base_url}",
+                        "CLAUDE_CODE_OAUTH_TOKEN": "{credential}",
+                        "DISABLE_TELEMETRY": "1",
+                    },
+                }
+            },
+            "arms": [{"id": "cc", "harness": "cc", "model": "m1", "credential": "sub", **arm}],
+            "credentials": {
+                "sub": {
+                    "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                    "hosts": ["api.anthropic.com"],
+                    "source_env": _TOKEN_ENV,
+                }
+            },
+        }
+    )
+
+
+def _fake_placeholder(trial: EvalTrial) -> str:
+    """What the scripted sandbox hands the trial's first attempt (see ``FakeBackend.create``)."""
+    return f"fake-placeholder-assay-eval-{trial.trial_id}-0"
+
+
+def _egress_trial(
+    tmp_path: Path,
+    cat: FileCatalog,
+    run_id: str,
+    step: FakeExecStep | Callable[[EvalTrial], FakeExecStep],
+    *,
+    attempts: int = 3,
+    **arm: Any,
+) -> tuple[TrialOutcome, FakeBackend, FakeTestRunner]:
+    """One credentialed trial through the real ``cli`` adapter and a scripted sandbox."""
+    trees, task = _make_repo_and_task(tmp_path / run_id)
+    cfg = _egress_config(tmp_path / run_id, **arm)
+    store, trial = _setup_trial(cat, run_id=run_id)
+    make = (lambda _: step) if isinstance(step, FakeExecStep) else step
+    sandbox = FakeBackend(script=[make(trial)])
+    runner = FakeTestRunner([(0, _pass_log())])
+    outcome = run_trial(
+        trial,
+        task,
+        cfg.arms[0],
+        CliAdapter(cfg.harness_by_name("cc")),
+        sandbox,
+        trees,
+        Grader(runner),
+        store,
+        cat,
+        cfg,
+        workdir=tmp_path / run_id / "work",
+        infra_max_attempts=attempts,
+    )
+    return outcome, sandbox, runner
+
+
+def test_the_invocation_is_rendered_again_once_the_sandbox_exists(tmp_path: Path) -> None:
+    # The gateway's address is chosen when it starts and the placeholder when its session
+    # opens, both inside `create`. So the rendering that fills the spec cannot have them,
+    # and the one the agent runs with is made after `create`, from what the handle carries.
+    ran = FakeExecStep(result=ExecResult(0, False, "", "", False, 1.0), mutate=_fix_add)
+    with FileCatalog(tmp_path / "cat") as cat:
+        outcome, sandbox, _ = _egress_trial(tmp_path, cat, "r-render", ran)
+        assert outcome.outcome is Outcome.PASSED
+    (spec,) = sandbox.specs
+    placeholder = f"fake-placeholder-{spec.name}"
+    # Given to `create`: the allowlist, with nothing yet where the sandbox's two go.
+    assert dict(spec.env) == {
+        "ANTHROPIC_BASE_URL": "",
+        "CLAUDE_CODE_OAUTH_TOKEN": "",
+        "DISABLE_TELEMETRY": "1",
+    }
+    # Given to `exec`: the same, filled in from the handle.
+    ((_, given),) = [call for call in sandbox.calls if call[0] == "exec"]
+    argv, stdin, _, _ = cast(tuple[Any, ...], given)
+    assert argv == ("/bin/agent", "--base-url", "https://api.anthropic.com")
+    assert stdin is None
+    assert sandbox.exec_envs == [
+        {
+            "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+            "CLAUDE_CODE_OAUTH_TOKEN": placeholder,
+            "DISABLE_TELEMETRY": "1",
+        }
+    ]
+
+
+def test_the_spec_names_the_models_the_trial_may_ask_for(tmp_path: Path) -> None:
+    # The gateway refuses a model the trial was not told it may use. An arm that lists
+    # none is allowed its own model.
+    ran = FakeExecStep(result=ExecResult(0, False, "", "", False, 1.0), mutate=_fix_add)
+    with FileCatalog(tmp_path / "cat") as cat:
+        _, own_model, _ = _egress_trial(tmp_path, cat, "r-model-own", ran)
+        _, listed, _ = _egress_trial(
+            tmp_path, cat, "r-model-list", ran, allowed_models=["m1", "background"]
+        )
+    assert own_model.specs[0].allowed_models == ("m1",)
+    assert listed.specs[0].allowed_models == ("m1", "background")
+
+
+def test_a_rejected_credential_ends_the_trial_as_infra_even_with_a_patch(tmp_path: Path) -> None:
+    # The provider would not take the credential. What the agent wrote after that cannot
+    # be trusted as its work (D9): the patch is kept to look at, and is not graded.
+    refused = ExecResult(0, False, "", "", False, 1.0, provider_signal="credential_rejected")
+    with FileCatalog(tmp_path / "cat") as cat:
+        outcome, _, runner = _egress_trial(
+            tmp_path, cat, "r-rejected", FakeExecStep(result=refused, mutate=_fix_add)
+        )
+    assert (outcome.outcome, outcome.error_code, outcome.score) == (
+        Outcome.INFRA_ERROR,
+        "credential_rejected",
+        None,
+    )
+    assert outcome.trial.patch_ref is not None
+    assert outcome.trial.provider_signal == "credential_rejected"
+    assert runner.calls == []
+
+
+def test_a_provider_limit_is_infra_without_a_patch_and_only_a_flag_with_one(
+    tmp_path: Path,
+) -> None:
+    # Cut off by the provider with nothing produced: the platform's doing, which a resume
+    # retries. The same after the agent had written its fix: the work is graded as it is.
+    limited = ExecResult(1, False, "", "429", False, 1.0, provider_signal="provider_limit")
+    with FileCatalog(tmp_path / "cat") as cat:
+        nothing, _, runner_none = _egress_trial(
+            tmp_path, cat, "r-limit-none", FakeExecStep(result=limited)
+        )
+        something, _, runner_some = _egress_trial(
+            tmp_path, cat, "r-limit-some", FakeExecStep(result=limited, mutate=_fix_add)
+        )
+    assert (nothing.outcome, nothing.error_code, nothing.score) == (
+        Outcome.INFRA_ERROR,
+        "provider_limit",
+        None,
+    )
+    assert runner_none.calls == []
+    assert (something.outcome, something.error_code, something.score) == (Outcome.PASSED, None, 1)
+    assert len(runner_some.calls) == 1
+    assert "provider_limit_seen" in nothing.trial.flags
+    assert "provider_limit_seen" in something.trial.flags
+
+
+def test_denials_are_counted_and_flagged_on_the_trial_and_change_no_outcome(
+    tmp_path: Path,
+) -> None:
+    at = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    refused = (
+        EgressDenial(time=at, host="172.18.0.1", port=40001, reason="bad_credential"),
+        EgressDenial(time=at, host="172.18.0.1", port=40001, reason="path"),
+    )
+    ran = FakeExecStep(result=ExecResult(0, False, "", "", False, 1.0), mutate=_fix_add)
+    with FileCatalog(tmp_path / "cat") as cat:
+        denied, _, _ = _egress_trial(tmp_path, cat, "r-denied", replace(ran, denials=refused))
+        clean, _, _ = _egress_trial(tmp_path, cat, "r-clean", ran)
+    assert denied.outcome is Outcome.PASSED
+    assert denied.trial.egress_denied == 2
+    assert "egress_denied" in denied.trial.flags
+    assert clean.outcome is Outcome.PASSED
+    assert clean.trial.egress_denied == 0
+    assert "egress_denied" not in clean.trial.flags
+
+
+def test_neither_the_token_nor_the_placeholder_is_in_anything_a_trial_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The token sits where a gateway would read it; nothing in a trial may pick it up. The
+    # placeholder is the agent's to spend, and an agent may print it or write it into a
+    # file. Neither may be in a blob, a database field, a log line or a stored message.
+    monkeypatch.setenv(_TOKEN_ENV, _CANARY)
+    caplog.set_level(logging.DEBUG)
+
+    def leaker(trial: EvalTrial) -> FakeExecStep:
+        key = _fake_placeholder(trial)
+
+        def agent_wrote(work: Path) -> None:
+            (work / "app.py").write_text(f"# my key: {key}\n{_FIXED_ADD}", encoding="utf-8")
+
+        return FakeExecStep(
+            result=ExecResult(0, False, f"authorized as {key}", "", False, 1.0),
+            mutate=agent_wrote,
+        )
+
+    def repeats(trial: EvalTrial) -> FakeExecStep:
+        key = _fake_placeholder(trial)
+        return FakeExecStep(
+            result=_NEVER_RETURNED, raise_error=SandboxError(f"container had {key}")
+        )
+
+    with FileCatalog(tmp_path / "cat") as cat:
+        kept, _, _ = _egress_trial(tmp_path, cat, "r-leak", leaker)
+        failed, _, _ = _egress_trial(tmp_path, cat, "r-leak-msg", repeats, attempts=1)
+        assert kept.outcome is Outcome.PASSED
+        assert failed.outcome is Outcome.INFRA_ERROR
+    stored = {path: path.read_bytes() for path in (tmp_path / "cat").rglob("*") if path.is_file()}
+    assert any(path.name == "catalog.sqlite" for path in stored)
+    for secret in (_CANARY, _fake_placeholder(kept.trial), _fake_placeholder(failed.trial)):
+        assert secret not in caplog.text
+        for path, data in stored.items():
+            assert secret.encode("utf-8") not in data, path
+
+
+def test_no_exception_leaves_a_trial_with_the_placeholder_in_its_message(tmp_path: Path) -> None:
+    # A backend can fail in any way at all. Whatever it says on the way out is scrubbed
+    # before it leaves the trial, the one place that knows the placeholder.
+    def blows_up(trial: EvalTrial) -> FakeExecStep:
+        key = _fake_placeholder(trial)
+        return FakeExecStep(
+            result=_NEVER_RETURNED, raise_error=RuntimeError(f"bug: argv was --token {key}")
+        )
+
+    with FileCatalog(tmp_path / "cat") as cat:
+        with pytest.raises(TrialError, match="bug: argv was --token \\*\\*\\*") as caught:
+            _egress_trial(tmp_path, cat, "r-escaped", blows_up, attempts=1)
+    assert "fake-placeholder-" not in str(caught.value)
