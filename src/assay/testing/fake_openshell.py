@@ -31,6 +31,9 @@ from assay.eval.sandbox.openshell_backend import (
 
 # The most a gateway takes (0.1.11 says so).
 _MAX_NAME = 19
+_KINDS = ("create", "upload", "exec", "delete")
+# A command that did what was asked and had nothing to say.
+_OK = CliResult(0, b"", b"", False)
 
 
 @dataclass
@@ -63,8 +66,7 @@ class FakeOpenShell:
     ``fail`` makes a command fail: for its kind
     (``create``, ``upload``, ``exec``, ``logs``, ``delete``) it gives the exit code and the
     stderr it answers with. ``agent`` is what the agent's command comes back with, a
-    ``CliResult`` or a function of the command; unset, the command succeeds and says
-    nothing.
+    ``CliResult`` or a function of the command. Every other command succeeds quietly.
     """
 
     __test__ = False
@@ -76,7 +78,7 @@ class FakeOpenShell:
         placeholder: str = "openshell:resolve:env:fake-placeholder-0123456789",
         groups: tuple[int, ...] = (1, 72),
         fail: dict[str, tuple[int, str]] | None = None,
-        agent: CliResult | Callable[[Sequence[str]], CliResult] | None = None,
+        agent: CliResult | Callable[[Sequence[str]], CliResult] = _OK,
         placeholder_variables: Sequence[str] = (),
     ) -> None:
         self.calls: list[list[str]] = []
@@ -98,9 +100,9 @@ class FakeOpenShell:
         self.calls.append(argv)
         self.stdins.append(stdin)
         head, *rest = argv
-        if head == "sandbox" and rest and rest[0] in ("create", "upload", "exec", "delete"):
-            answer: CliResult | None = getattr(self, f"_{rest[0]}")(rest[1:])
-            return answer if answer is not None else CliResult(0, b"", b"", False)
+        if head == "sandbox" and rest and rest[0] in _KINDS:
+            answer: CliResult = getattr(self, f"_{rest[0]}")(rest[1:])
+            return answer
         if head == "logs":
             return self._logs(rest)
         return self._never(argv)
@@ -120,7 +122,7 @@ class FakeOpenShell:
     def _no_sandbox(name: str) -> CliResult:
         return CliResult(1, b"", f"Error: no sandbox named {name!r}".encode(), False)
 
-    def _create(self, args: list[str]) -> CliResult | None:
+    def _create(self, args: list[str]) -> CliResult:
         if (failed := self._failing("create")) is not None:
             return failed
         asked_auto = (
@@ -139,9 +141,9 @@ class FakeOpenShell:
             env=dict(value.split("=", 1) for value in given["--env"]),
             providers=given["--provider"],
         )
-        return None
+        return _OK
 
-    def _upload(self, args: list[str]) -> CliResult | None:
+    def _upload(self, args: list[str]) -> CliResult:
         if (failed := self._failing("upload")) is not None:
             return failed
         if "--no-git-ignore" not in args:
@@ -155,9 +157,9 @@ class FakeOpenShell:
             return self._no_sandbox(name)
         where = dest[0] if dest else f"/sandbox/{Path(local).name}"
         sandbox.files[where] = Path(local).read_bytes()
-        return None
+        return _OK
 
-    def _exec(self, args: list[str]) -> CliResult | None:
+    def _exec(self, args: list[str]) -> CliResult:
         if (failed := self._failing("exec")) is not None:
             return failed
         given = _given(args, "-n", "--name")
@@ -224,10 +226,10 @@ class FakeOpenShell:
             return self._no_sandbox(name)
         return CliResult(0, self.log.encode(), b"", False)
 
-    def _delete(self, args: list[str]) -> CliResult | None:
+    def _delete(self, args: list[str]) -> CliResult:
         if (failed := self._failing("delete")) is not None:
             return failed
         # What is not there is "already deleted", as the CLI says, and no error.
         for name in args:
             self.sandboxes.pop(name, None)
-        return None
+        return _OK
