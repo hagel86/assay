@@ -1212,10 +1212,16 @@ def _kill_left(name: str, keep: Sequence[int]) -> list[int]:
     return [int(pid) for pid in _answered(killed)["killed"]]
 
 
+def _marked(name: str, inside: _Inside, marker: str) -> list[tuple[int, str]]:
+    """The processes in the sandbox ``name`` whose command line names ``marker``: each its
+    pid and its command line, cut."""
+    procs = _fact(_python(name, inside, _PROCS), "procs")
+    return [(pid, line[:200]) for pid, line in procs if marker in line]
+
+
 def _running(name: str, inside: _Inside, marker: str) -> list[str]:
     """The command lines, cut, of the processes in the sandbox ``name`` that name ``marker``."""
-    procs = _fact(_python(name, inside, _PROCS), "procs")
-    return [line[:200] for _, line in procs if marker in line]
+    return [line for _, line in _marked(name, inside, marker)]
 
 
 # Arguments: a directory. Writes a few files under it.
@@ -1391,11 +1397,14 @@ def test_5_an_upload_at_create_appears_and_what_exec_writes_comes_back_byte_for_
             timeout=3,
         )
         assert timed.returncode != 0, timed
-        still = _running(sandbox, inside, "growing.txt")
-        print(
-            f"item 5: after the timeout (exit {timed.returncode}) the command is"
-            f" {'still running' if still else 'gone'}; killed: {_kill_left(sandbox, keep)}"
-        )
+        # --timeout ends the wait, not the command (0.1.11): it is still writing. What is
+        # left is killed, each process by its pid, and then it is not.
+        left = [pid for pid, _ in _marked(sandbox, inside, "growing.txt")]
+        assert left, "after the timeout the command is gone: nothing is left for the kill"
+        killed = _kill_left(sandbox, keep)
+        print(f"item 5: after the timeout (exit {timed.returncode}) still running: {left}")
+        print(f"item 5: the kill of everything outside {keep} took: {killed}")
+        assert set(left) <= set(killed), (left, killed)
         assert _running(sandbox, inside, "growing.txt") == [], "it goes on writing after the kill"
         _, first = taken()
         _, again = taken()
@@ -1470,12 +1479,14 @@ def test_6_exec_honours_stdin_a_timeout_a_working_directory_the_environment_and_
             f"{_said(been_up)[:300]}"
         )
         marker = note.rsplit("/", 1)[-1]
-        left = _running(name, inside, marker)
-        print(
-            f"item 6: after the timeout, of the timed-out command's, still running: {len(left)}:"
-            f" {left}"
-        )
-        print(f"item 6: what the kill of everything outside {keep} took: {_kill_left(name, keep)}")
+        # Both the command and its child: --timeout ends the wait, not the command, and
+        # nothing reaps them (0.1.11). Each is killed by its pid, and then neither is left.
+        left = _marked(name, inside, marker)
+        assert len(left) == 2, left
+        killed = _kill_left(name, keep)
+        print(f"item 6: after the timeout, still running: {left}")
+        print(f"item 6: the kill of everything outside {keep} took: {killed}")
+        assert {pid for pid, _ in left} <= set(killed), (left, killed)
         assert _running(name, inside, marker) == [], (
             "the timed-out command, or its child, is left running"
         )
