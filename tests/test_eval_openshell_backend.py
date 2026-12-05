@@ -1,4 +1,4 @@
-"""The OpenShell backend: a sandbox made and ended, on the CLI's double (EV19).
+"""The OpenShell backend: a sandbox made, run in and ended, on the CLI's double (EV19).
 
 Nothing here talks to a gateway. What the real system does is what the double was told, each
 fact from the EV18 spike or from the gateway on 5 Dec 2026.
@@ -9,6 +9,7 @@ from __future__ import annotations
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,14 +19,19 @@ from assay.eval.sandbox.base import (
     BackendUnsupported,
     CredentialBinding,
     EgressRule,
+    ExecResult,
     SandboxError,
     SandboxLimits,
     SandboxSpec,
 )
 from assay.eval.sandbox.openshell_backend import (
+    STDIN_LIMIT,
+    CliResult,
+    CliRunner,
     OpenShellBackend,
     OpenShellHandle,
 )
+from assay.eval.sandbox.openshell_inside import HELPER_MARK
 from assay.testing.fake_openshell import FakeOpenShell
 
 _TOKEN_ENV = "ASSAY_TEST_MODEL_TOKEN"
@@ -64,7 +70,7 @@ class _Docker:
         return (0, "", "")
 
 
-def _backend(cli: FakeOpenShell, docker: _Docker | None = None, **what: Any) -> OpenShellBackend:
+def _backend(cli: CliRunner, docker: _Docker | None = None, **what: Any) -> OpenShellBackend:
     return OpenShellBackend(cli=cli, policy=Path(_POLICY), docker=docker or _Docker(), **what)
 
 
@@ -91,6 +97,24 @@ def _made(backend: OpenShellBackend, spec: SandboxSpec) -> OpenShellHandle:
     handle = backend.create(spec)
     assert isinstance(handle, OpenShellHandle)
     return handle
+
+
+def _run(
+    backend: OpenShellBackend,
+    handle: OpenShellHandle,
+    argv: Sequence[str] = _AGENT,
+    **what: Any,
+) -> ExecResult:
+    """The agent's command in the sandbox, as a trial runs it."""
+    asked = {"stdin": None, "timeout": timedelta(seconds=20), "max_output_bytes": 1 << 20}
+    return backend.exec(handle, argv, **{**asked, **what})
+
+
+def _answer(
+    code: int | None, out: bytes = b"", err: bytes = b"", truncated: bool = False
+) -> CliResult:
+    """What the CLI comes back with for the agent's command."""
+    return CliResult(code, out, err, truncated)
 
 
 def _values(argv: Sequence[str], flag: str) -> list[str]:
@@ -234,3 +258,161 @@ def test_what_this_backend_cannot_serve_is_refused_before_anything_is_made(tmp_p
         backend.create(missing)
     assert _kinds(cli.calls) == ["sandbox create", "sandbox delete"]
     assert backend.active_handles == 0
+
+
+# -- Running in a sandbox ---------------------------------------------------------------------
+
+
+def _execs(cli: FakeOpenShell) -> list[list[str]]:
+    """Every ``sandbox exec`` call, in order: the backend's own and the agent's."""
+    return [call for call in cli.calls if call[:2] == ["sandbox", "exec"]]
+
+
+def _command_of(call: Sequence[str]) -> list[str]:
+    """What an exec call asked to have run."""
+    return list(call[call.index("--") + 1 :])
+
+
+def test_the_agent_s_command_is_run_as_asked_and_comes_back_as_it_answered(tmp_path: Path) -> None:
+    cli = FakeOpenShell(agent=_answer(137, b"out\n", b"killed", truncated=True))
+    backend = _backend(cli)
+    handle = _made(backend, _spec(tmp_path / "w"))
+    ran = _run(backend, handle, stdin="say this\n")
+    assert (ran.exit_code, ran.timed_out) == (137, False)
+    assert (ran.stdout, ran.stderr, ran.truncated, ran.wall_seconds) == (
+        "out\n",
+        "killed",
+        True,
+        0.0,
+    )
+    # By the sandbox's name, in /work, with no login shell and nothing on its environment:
+    # what the spec gave went in at the create and is the sandbox's.
+    asked = _execs(cli)[1]
+    assert asked[:4] == ["sandbox", "exec", "-n", handle.name]
+    assert asked[asked.index("--workdir") + 1] == "/work" and "--no-login-shell" in asked
+    assert asked[asked.index("--timeout") + 1] == "20"
+    assert _command_of(asked) == _AGENT and _values(asked, "--env") == []
+    assert cli.stdins[cli.calls.index(asked)] == b"say this\n"
+
+
+def test_a_timed_out_command_is_told_from_a_124_of_the_agent_s_own(tmp_path: Path) -> None:
+    now: list[float] = [0.0]
+    cli = FakeOpenShell()
+    backend = _backend(cli, clock=lambda: now[0])
+    handle = _made(backend, _spec(tmp_path / "w"))
+    # A 124 of the agent's own, at once: an exit code, not a timeout.
+    cli.agent = _answer(124)
+    ran = _run(backend, handle)
+    assert (ran.exit_code, ran.timed_out, ran.wall_seconds) == (124, False, 0.0)
+
+    # OpenShell's 124: the CLI's wait ran out after the limit (EV18). The command may be
+    # running still.
+    def outlasted(command: Sequence[str]) -> CliResult:
+        now[0] += 20.3
+        return _answer(124)
+
+    cli.agent = outlasted
+    ran = _run(backend, handle)
+    assert (ran.exit_code, ran.timed_out, ran.wall_seconds) == (None, True, 20.3)
+    # A CLI that did not come back at all is a timeout too, whatever the clock says.
+    now[0] = 0.0
+    cli.agent = _answer(None)
+    ran = _run(backend, handle)
+    assert (ran.exit_code, ran.timed_out) == (None, True)
+    # The wait is the timeout rounded up, and a second at least.
+    cli.agent = _answer(0)
+    assert _run(backend, handle, timeout=timedelta(milliseconds=500)).exit_code == 0
+    assert _run(backend, handle, timeout=timedelta(seconds=20.2)).exit_code == 0
+    agents = [call for call in _execs(cli) if _command_of(call) == _AGENT]
+    assert [call[call.index("--timeout") + 1] for call in agents] == ["20", "20", "20", "1", "21"]
+
+
+def test_after_the_agent_s_command_what_it_may_have_left_is_killed(tmp_path: Path) -> None:
+    cli = FakeOpenShell(groups=(1, 55, 74))
+    backend = _backend(cli)
+    handle = _made(backend, _spec(tmp_path / "w"))
+    assert handle.groups == (1, 55, 74)
+    _run(backend, handle)
+    _run(backend, handle)
+    # A sandbox outlives its commands: what one leaves is reparented to its init (measured on
+    # the gateway, 5 Dec 2026). After each of the agent's commands, everything outside the
+    # sandbox's own groups and the killer's own is killed, one pid at a time since a sandbox
+    # refuses a kill by group.
+    own = [call for call in _execs(cli) if _command_of(call)[0] == "sh"]
+    assert len(own) == 5
+    for command in map(_command_of, own[1:]):
+        assert command[2].startswith(f"{HELPER_MARK}kill-left")
+        assert command[3:] == ["sh", "1", "55", "74"]
+    assert _kinds(cli.calls) == ["sandbox create", "sandbox upload"] + ["sandbox exec"] * 5
+
+
+def test_a_kill_the_sandbox_refuses_is_a_warning_and_the_command_s_result_stands(
+    tmp_path: Path,
+) -> None:
+    said: FakeOpenShell = FakeOpenShell(agent=_answer(0, b"done"))
+
+    def refusing(argv: Sequence[str], **what: Any) -> CliResult:
+        if f"{HELPER_MARK}kill-left" in argv:
+            return _answer(1, err=b"kill: Operation not permitted")
+        return said(argv, **what)
+
+    backend = _backend(refusing)
+    handle = _made(backend, _spec(tmp_path / "w"))
+    ran = _run(backend, handle)
+    assert (ran.exit_code, ran.stdout) == (0, "done") and handle.destroyed is False
+
+
+def test_a_stdin_over_what_openshell_passes_is_refused_before_any_call(tmp_path: Path) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli, stdin_limit=16)
+    assert STDIN_LIMIT == 4 * 1024 * 1024
+    handle = _made(backend, _spec(tmp_path / "w"))
+    calls = len(cli.calls)
+    # The limit is on what is sent, in bytes.
+    for said in ("x" * 17, "é" * 9):
+        with pytest.raises(SandboxError, match="goes in a file under /assay/in"):
+            _run(backend, handle, stdin=said)
+    assert len(cli.calls) == calls and backend.active_handles == 1
+    _run(backend, handle, stdin="é" * 8)
+    assert cli.stdins[-2] == bytes([0xC3, 0xA9]) * 8
+
+
+def test_when_the_cli_cannot_run_a_command_the_sandbox_is_destroyed_once(tmp_path: Path) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    handle = _made(backend, _spec(tmp_path / "w"))
+
+    # What raises is the CLI failing to run the command at all. A command's own exit code,
+    # however it exited, is its result.
+    def blew_up(command: Sequence[str]) -> CliResult:
+        raise OSError("the openshell CLI went away")
+
+    cli.agent = blew_up
+    with pytest.raises(SandboxError, match="cannot run the openshell CLI: .*went away"):
+        _run(backend, handle)
+    assert handle.destroyed is True and backend.active_handles == 0
+    assert cli.sandboxes == {} and _kinds(cli.calls)[-1] == "sandbox delete"
+    backend.destroy(handle)
+    assert _kinds(cli.calls).count("sandbox delete") == 1
+    with pytest.raises(SandboxError, match="gone"):
+        _run(backend, handle)
+
+
+def test_what_an_invocation_is_given_goes_in_at_exec_never_under_the_credential_s_variable(
+    tmp_path: Path,
+) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    handle = _made(backend, _credentialed(tmp_path / "w"))
+    _run(
+        backend,
+        handle,
+        env={"ASSAY_TRIAL": "t-1", _BINDING.env_var: "the caller's own", "EMPTY": ""},
+    )
+    # The sandbox's variable is the provider's placeholder, read back at the settle. What the
+    # caller passes under that name is dropped, not passed in again.
+    assert _values(cli.calls[-2], "--env") == ["ASSAY_TRIAL=t-1", "EMPTY="]
+    calls = len(cli.calls)
+    with pytest.raises(BackendUnsupported, match="newline"):
+        _run(backend, handle, env={"SAYS": "two\nlines"})
+    assert len(cli.calls) == calls
