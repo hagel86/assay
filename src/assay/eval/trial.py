@@ -59,6 +59,8 @@ class TrialExecution:
     input_tokens: int | None = None
     output_tokens: int | None = None
     egress_denied: int = 0
+    # What the sandbox was refused, scrubbed: kept with the trial.
+    denials: tuple[EgressDenial, ...] = ()
     patch_text: str | None = None
     agent_log: str | None = None
     grade_log: str | None = None
@@ -154,6 +156,7 @@ class _AgentRun:
             input_tokens=self.in_tok,
             output_tokens=self.out_tok,
             egress_denied=self.denials.total,
+            denials=self.denials,
             patch_text=patch,
             agent_log=self.agent_log,
             flags=self.flags,
@@ -262,7 +265,18 @@ def execute_trial(
                     max_output_bytes=max_output_bytes,
                     env=inv.env,
                 )
-                denials = sandbox.denials(handle)
+                # The agent chose each host it asked for, so the text is scrubbed like all
+                # that is kept of what the sandbox said.
+                denials = tuple(
+                    EgressDenial(
+                        time=refusal.time,
+                        host=scrub(refusal.host, secret_list),
+                        port=refusal.port,
+                        reason=scrub(refusal.reason, secret_list),
+                        binary=scrub(refusal.binary, secret_list),
+                    )
+                    for refusal in sandbox.denials(handle)
+                )
                 sandbox.copy_out(handle, out_tree)
             except SandboxError as exc:
                 last_infra_error = scrub(str(exc), secret_list)
@@ -414,6 +428,7 @@ def execute_trial(
                 output_tokens=out_tok,
                 # Every refusal, the ones the gateway counted and did not keep included.
                 egress_denied=denials.total,
+                denials=denials,
                 patch_text=kept_patch,
                 agent_log=agent_log,
                 grade_log=grade.log,
@@ -482,7 +497,7 @@ def record_trial(
         p2p_total=execution.p2p_total,
         input_tokens=execution.input_tokens,
         output_tokens=execution.output_tokens,
-        egress_denied=execution.egress_denied,
+        denials=execution.denials,
         patch_ref=patch_ref,
         agent_log_ref=agent_log_ref,
         grade_log_ref=grade_log_ref,

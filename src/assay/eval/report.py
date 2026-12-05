@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from assay.catalog.errors import CatalogError
 from assay.catalog.records import RecordFilter
 from assay.catalog.store import FileCatalog
+from assay.eval.sandbox.base import EgressDenial
 from assay.eval.stats import (
     cluster_bootstrap_ci,
     dropped_tasks,
@@ -34,6 +35,47 @@ class TierSummary:
     tier: str
     n_tasks: int
     pass_at_1: float
+
+
+@dataclass(frozen=True)
+class DenialCount:
+    """The times one connection was refused, over a set of trials."""
+
+    host: str
+    port: int
+    reason: str
+    # The executable the sandbox's log named for it, when it named one.
+    binary: str
+    count: int
+
+
+def count_denials(denials: Iterable[EgressDenial]) -> tuple[DenialCount, ...]:
+    """Each connection refused once, with the times it was: the most refused first."""
+    counts: dict[tuple[str, int, str, str], int] = {}
+    for denial in denials:
+        key = (denial.host, denial.port, denial.reason, denial.binary)
+        counts[key] = counts.get(key, 0) + 1
+    return tuple(
+        DenialCount(*key, count=count)
+        for key, count in sorted(counts.items(), key=lambda said: (-said[1], said[0]))
+    )
+
+
+def denial_line(denial: DenialCount) -> str:
+    """One refusal as a line says it: ``example.com:443 transparent_tcp_policy_denied x6 from
+    /usr/local/bin/python3.12``. A name refused before there was a connection has no binary."""
+    said = f"{denial.host}:{denial.port} {denial.reason} x{denial.count}"
+    return f"{said} from {denial.binary}" if denial.binary else said
+
+
+def denial_json(denial: DenialCount) -> dict[str, Any]:
+    return {
+        "host": denial.host,
+        "port": denial.port,
+        "reason": denial.reason,
+        "binary": denial.binary,
+        "count": denial.count,
+    }
 
 
 @dataclass(frozen=True)
@@ -62,6 +104,8 @@ class ArmReport:
     outcome_counts: Mapping[str, int]
     mean_wall_seconds: float | None
     egress_denied: int
+    # Each connection refused, once, with the times it was; the most refused first.
+    egress_denials: tuple[DenialCount, ...]
     dropped_tasks: tuple[str, ...]
     tiers: tuple[TierSummary, ...]
     total_wall_seconds: float | None
@@ -232,6 +276,7 @@ def _arm_report(
     bootstrap_resamples: int,
     seed: int,
     max_tokens: int | None,
+    denials: tuple[EgressDenial, ...] = (),
 ) -> ArmReport:
     planned = len(trials)
     finished = [t for t in trials if t.status == "done" and t.outcome is not None]
@@ -321,6 +366,7 @@ def _arm_report(
         outcome_counts=outcome_counts,
         mean_wall_seconds=mean_wall,
         egress_denied=egress_denied,
+        egress_denials=count_denials(denials),
         dropped_tasks=dropped,
         tiers=tiers,
         total_wall_seconds=sum(walls) if walls else None,
@@ -362,6 +408,7 @@ def build_report(
     boot = stored.bootstrap if bootstrap_resamples is None else bootstrap_resamples
     tier_by_task = _tier_lookup(catalog)
     arms = store.arms(run_id)
+    all_denials = store.denials(run_id)
     arm_reports = tuple(
         _arm_report(
             arm,
@@ -373,6 +420,7 @@ def build_report(
             bootstrap_resamples=boot,
             seed=run.seed,
             max_tokens=_stored_max_tokens(run.budget_json),
+            denials=tuple(kept.denial for kept in all_denials if kept.arm_id == arm.arm_id),
         )
         for arm in arms
     )
@@ -475,6 +523,9 @@ def render_text(report: Report) -> str:
                 ),
             ]
         )
+        if arm.egress_denials:
+            lines.append("  egress denials:")
+            lines.extend(f"    {denial_line(denial)}" for denial in arm.egress_denials)
         if arm.declared_confound:
             lines.append(f"  declared_confound: {arm.declared_confound}")
         wilson_part = f"  wilson_95={_fmt_ci(arm.wilson_ci)}" if arm.wilson_ci is not None else ""
@@ -548,6 +599,7 @@ def render_json(report: Report) -> str:
                 "max_tokens": a.max_tokens,
                 "token_cap": a.token_cap,
                 "egress_denied": a.egress_denied,
+                "egress_denials": [denial_json(d) for d in a.egress_denials],
                 "dropped_tasks": list(a.dropped_tasks),
                 "tiers": [
                     {"tier": t.tier, "n_tasks": t.n_tasks, "pass_at_1": t.pass_at_1}

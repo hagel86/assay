@@ -120,6 +120,8 @@ class RunStatus:
     total_input_tokens: int
     total_output_tokens: int
     total_egress_denied: int
+    # Each connection refused, None kept before they were (a catalog from before that).
+    denials: tuple[DenialRow, ...] = ()
 
 
 def _iso(dt: datetime) -> str:
@@ -395,6 +397,8 @@ class EvalStore:
                 "provider_signal = NULL WHERE trial_id = ?",
                 (trial_id,),
             )
+            # What it was refused goes with the result it belonged to; a retry brings its own.
+            conn.execute("DELETE FROM eval_denials WHERE trial_id = ?", (trial_id,))
 
     def finish_trial(
         self,
@@ -418,8 +422,11 @@ class EvalStore:
         provider_signal: str | None = None,
         denials: Sequence[EgressDenial] = (),
     ) -> EvalTrial:
-        _ = denials
+        """Finish the trial's row and keep what its sandbox was refused, replacing any a
+        former finish of it kept. The count kept is of those; where none are given it is
+        ``egress_denied``, for a backend that counts and keeps no more."""
         parsed = _parse_outcome(outcome)
+        refused = len(denials) if denials else egress_denied
         score = _score_for(parsed)
         now = self._now()
         with self._catalog.transaction() as conn:
@@ -457,7 +464,7 @@ class EvalStore:
                     p2p_total,
                     input_tokens,
                     output_tokens,
-                    egress_denied,
+                    refused,
                     patch_ref,
                     agent_log_ref,
                     grade_log_ref,
@@ -465,6 +472,23 @@ class EvalStore:
                     provider_signal,
                     trial_id,
                 ),
+            )
+            conn.execute("DELETE FROM eval_denials WHERE trial_id = ?", (trial_id,))
+            conn.executemany(
+                "INSERT INTO eval_denials (trial_id, seq, at, host, port, reason, binary) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        trial_id,
+                        seq,
+                        kept.time.isoformat(),
+                        kept.host,
+                        kept.port,
+                        kept.reason,
+                        kept.binary,
+                    )
+                    for seq, kept in enumerate(denials)
+                ],
             )
             updated = conn.execute(
                 f"SELECT {_TRIAL_COLS} FROM eval_trials WHERE trial_id = ?", (trial_id,)
@@ -488,9 +512,33 @@ class EvalStore:
             return tuple(_row_to_trial(r) for r in rows)
 
     def denials(self, run_id: str) -> tuple[DenialRow, ...]:
-        """Every connection a trial of the run was refused, in the order the trials were."""
-        _ = run_id
-        return ()
+        """Every connection a trial of the run was refused: in the order the trials were, and
+        within a trial in the order its sandbox logged them."""
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            rows = conn.execute(
+                "SELECT d.trial_id, t.arm_id, t.task_id, t.epoch, d.at, d.host, d.port,"
+                " d.reason, d.binary FROM eval_denials d"
+                " JOIN eval_trials t ON t.trial_id = d.trial_id"
+                " WHERE t.run_id = ? ORDER BY t.rowid, d.seq",
+                (run_id,),
+            ).fetchall()
+        return tuple(
+            DenialRow(
+                trial_id=r[0],
+                arm_id=r[1],
+                task_id=r[2],
+                epoch=int(r[3]),
+                denial=EgressDenial(
+                    time=datetime.fromisoformat(r[4]),
+                    host=r[5],
+                    port=int(r[6]),
+                    reason=r[7],
+                    binary=r[8],
+                ),
+            )
+            for r in rows
+        )
 
     def run_status(self, run_id: str) -> RunStatus:
         with self._catalog.transaction() as conn:
@@ -516,15 +564,16 @@ class EvalStore:
                 if ot is not None:
                     out_tok += int(ot)
                 denied += int(ed)
-            return RunStatus(
-                run=run,
-                by_status=by_status,
-                by_outcome=by_outcome,
-                total_wall_seconds=wall,
-                total_input_tokens=in_tok,
-                total_output_tokens=out_tok,
-                total_egress_denied=denied,
-            )
+        return RunStatus(
+            run=run,
+            by_status=by_status,
+            by_outcome=by_outcome,
+            total_wall_seconds=wall,
+            total_input_tokens=in_tok,
+            total_output_tokens=out_tok,
+            total_egress_denied=denied,
+            denials=self.denials(run_id),
+        )
 
     def put_artifact(
         self,

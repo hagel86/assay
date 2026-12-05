@@ -86,6 +86,7 @@ _READ = (
         "example.com",
         443,
         "transparent_tcp_policy_denied",
+        "/usr/local/bin/python3.12",
     ),
 )
 
