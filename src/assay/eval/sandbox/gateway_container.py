@@ -18,6 +18,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -132,6 +133,36 @@ def create_argv(name: str, image: str, network: str, config: str) -> list[str]:
 
 
 _Call = Callable[[str, object | None], tuple[int, Any]]
+
+# How the container writes a record, and the levels it may write one at.
+_SAID = re.compile(r"([A-Z]+):([A-Za-z_][\w.]*):(.*)")
+_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
+
+
+def said_in(text: str) -> list[tuple[str, int, str]]:
+    """What a gateway container's log says: ``(logger, level, message)`` for each record.
+
+    The container writes a record as ``LEVEL:logger:message``, under a logger of this
+    package's. What it writes with no such shape (the lines of a traceback, for one) is the
+    rest of the record before it; with none before it, it is said as it is, as a warning of
+    this module's.
+    """
+    said: list[tuple[str, int, str]] = []
+    for line in text.splitlines():
+        found = _SAID.fullmatch(line)
+        if found is not None and found[1] in _LEVELS and found[2].startswith("assay."):
+            said.append((found[2], _LEVELS[found[1]], found[3]))
+        elif said:
+            said[-1] = (*said[-1][:2], f"{said[-1][2]}\n{line}")
+        else:
+            said.append((_LOG.name, logging.WARNING, line))
+    return said
 
 
 class ContainerSession:
@@ -344,11 +375,42 @@ class ContainerGateway:
         return session
 
     def close(self) -> None:
-        """Take the container and its network away. Twice, nothing happens the second time."""
+        """Say what the container said, then take it and its network away.
+
+        Twice, nothing happens the second time.
+        """
         if not self._container_made and not self._network_made:
             return
-        self._take_away()
-        self._session = None
+        try:
+            self._relay()
+        finally:
+            self._take_away()
+            self._session = None
+
+    def _relay(self) -> None:
+        """Say what the container said in the harness's log, while it can still be read.
+
+        Each record again as it was said there, scrubbed once more on the way: the
+        harness's log is the harness's to keep clean. A log that cannot be read costs a
+        warning and no more, since a trial's refusals and usage are not read from it.
+        """
+        if not self._container_made:
+            return
+        try:
+            code, out, err = self._docker(
+                ["docker", "logs", self.name], "read what the gateway container said"
+            )
+            if code != 0:
+                raise SandboxError(err.strip()[:200] or f"docker logs exited {code}")
+            # The container logs on its stderr. The double, which merges the two streams,
+            # answers on its stdout.
+            for logger, level, message in said_in(out + err):
+                logging.getLogger(logger).log(level, "%s", scrub(message, self._secrets))
+        except Exception as error:
+            _LOG.warning(
+                "the gateway container's log could not be read: %s",
+                scrub(str(error), self._secrets),
+            )
 
     def _docker(self, argv: list[str], what: str) -> tuple[int, str, str]:
         """Run one docker CLI call, time-boxed, and make its failure the sandbox's."""

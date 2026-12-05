@@ -65,9 +65,9 @@ class FakeGatewayDocker:
         deaf: bool = False,
     ) -> None:
         """``fail`` names the docker actions that fail: ``create``, ``cp``, ``start``,
-        ``network create``, ``network connect``, ``network rm``. ``die_with`` is printed by a
-        container that exits at once instead of running the entry point. ``deaf`` makes
-        every control call fail."""
+        ``logs``, ``network create``, ``network connect``, ``network rm``. ``die_with`` is
+        printed by a container that exits at once instead of running the entry point.
+        ``deaf`` makes every control call fail."""
         self.calls: list[list[str]] = []
         self.call_envs: list[dict[str, str]] = []
         self.stdins: list[str | None] = []
@@ -152,6 +152,9 @@ class FakeGatewayDocker:
             assert rest[0] == "--format"
             return self._inspect(rest[1], rest[2])
         if head == "logs":
+            if "logs" in self.fail:
+                return (1, "", "docker logs failed")
+            # The container's two streams, merged, on stdout.
             return (0, self.logs(rest[-1]), "")
         if head == "kill":
             return self._stop(rest[0])

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import socket
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from assay.eval.sandbox.base import SandboxError
-from assay.eval.sandbox.gateway_container import ContainerGateway
+from assay.eval.sandbox.gateway_container import ContainerGateway, said_in
 from assay.eval.types import CredentialSpec, UpstreamSpec
 from assay.testing.fake_gateway_docker import FakeGatewayDocker
 
@@ -173,8 +174,11 @@ def test_a_session_opens_with_the_token_on_the_call_s_stdin_and_the_proxy_serves
         with pytest.raises(SandboxError, match="already serves a session"):
             gateway.open_session(allowed_models=("m1",))
     finally:
-        gateway.close()
-        docker.shutdown()
+        # Whatever close does, the double's processes and scratch go too.
+        try:
+            gateway.close()
+        finally:
+            docker.shutdown()
 
 
 def test_close_takes_the_container_and_its_network_away_and_once_only() -> None:
@@ -193,6 +197,92 @@ def test_close_takes_the_container_and_its_network_away_and_once_only() -> None:
         assert len(docker.starting("docker", "rm")) == 1
     finally:
         docker.shutdown()
+
+
+def test_close_says_what_the_container_said_in_the_harness_s_log_before_it_is_taken_away(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The proxy writes its request log in the container. Once the container is gone nobody
+    # can read it, so it is said again in the harness's log first, as the proxy said it.
+    docker = FakeGatewayDocker()
+    gateway = _gateway(docker, proxy_port=0)
+    try:
+        gateway.start()
+        session = gateway.open_session(allowed_models=("m1",))
+        with caplog.at_level(logging.INFO):
+            assert _proxy_status(gateway.base_url, None) == 401
+            assert _proxy_status(gateway.base_url, session.placeholder, model="m2") == 403
+            gateway.close()
+        calls = docker.calls
+        (read,) = (i for i, call in enumerate(calls) if call == ["docker", "logs", gateway.name])
+        assert calls[read + 1 : read + 3] == [
+            ["docker", "kill", gateway.name],
+            ["docker", "rm", "-f", gateway.name],
+        ]
+        requests = [
+            (record.name, record.levelno, record.getMessage())
+            for record in caplog.records
+            if " request " in record.getMessage()
+        ]
+        assert [(name, level) for name, level, _ in requests] == [
+            ("assay.eval.gateway", logging.INFO)
+        ] * 2
+        assert [line.split("status=")[1].split()[0] for _, _, line in requests] == ["401", "403"]
+        assert all("method=POST path=/v1/messages" in line for _, _, line in requests)
+        assert _TOKEN not in caplog.text
+        assert session.placeholder not in caplog.text
+    finally:
+        docker.shutdown()
+
+
+def test_a_log_that_cannot_be_read_costs_one_warning_and_the_container_is_taken_away_all_the_same(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The request log is nobody's to grade by. A trial's refusals and usage are read from
+    # the session, so a log that cannot be read is said and forgotten, and costs nothing.
+    docker = FakeGatewayDocker(fail=("logs",))
+    gateway = _gateway(docker)
+    try:
+        gateway.start()
+        with caplog.at_level(logging.WARNING):
+            gateway.close()
+        warnings = [record.getMessage() for record in caplog.records]
+        assert [said for said in warnings if "docker logs failed" in said], warnings
+        _taken_away(docker, gateway)
+    finally:
+        docker.shutdown()
+
+
+def test_what_the_container_said_is_taken_as_logging_wrote_it() -> None:
+    # The container writes each record as LEVEL:logger:message. What it writes with no such
+    # shape, the lines of a traceback for one, is the rest of the record before it.
+    assert said_in(
+        "INFO:assay.eval.gateway_serve:gateway control endpoint listening on 127.0.0.1:8090\n"
+        "ERROR:assay.eval.gateway:gateway handler failed: ValueError\n"
+        "Traceback (most recent call last):\n"
+        "ValueError: boom\n"
+        "WARNING:assay.eval.gateway:refused: bad_credential\n"
+    ) == [
+        (
+            "assay.eval.gateway_serve",
+            logging.INFO,
+            "gateway control endpoint listening on 127.0.0.1:8090",
+        ),
+        (
+            "assay.eval.gateway",
+            logging.ERROR,
+            "gateway handler failed: ValueError\n"
+            "Traceback (most recent call last):\n"
+            "ValueError: boom",
+        ),
+        ("assay.eval.gateway", logging.WARNING, "refused: bad_credential"),
+    ]
+    # With no record before it, or no logger of this package's to its name, it is said as it
+    # is, as a warning of this module's.
+    for text in ("nonsense\nmore of it", "INFO:some.other.module:not from in here"):
+        assert said_in(text) == [("assay.eval.sandbox.gateway_container", logging.WARNING, text)], (
+            text
+        )
 
 
 def test_an_image_that_is_not_pinned_is_refused_before_anything_is_made() -> None:
