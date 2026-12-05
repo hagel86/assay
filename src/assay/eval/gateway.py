@@ -11,10 +11,10 @@ import secrets
 import sys
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, NoReturn, cast
+from typing import Any, NoReturn, Protocol, cast
 from urllib.parse import SplitResult, urlsplit
 
 from assay.config.redact import scrub
@@ -39,12 +39,15 @@ _HOP_BY_HOP = frozenset(
 )
 # A client's own credentials are dropped: the gateway speaks for the trial, with its own.
 _CLIENT_CREDENTIALS = frozenset({"authorization", "x-api-key"})
-_PLACEHOLDER_BYTES = 24
+_PLACEHOLDER_BYTES = 32
 _DRAIN_LIMIT = 16 * 1024 * 1024
 _STREAM_CHUNK = 65536
 # How much of a client-supplied model name or path a log line will carry.
 _MODEL_LOG_CHARS = 80
 _LOG_PATH_CHARS = 200
+# The most of a response the gateway will hold to read usage from it.
+_USAGE_JSON_LIMIT = 4 * 1024 * 1024
+_USAGE_LINE_LIMIT = 1024 * 1024
 
 
 class GatewayError(RuntimeError):
@@ -90,6 +93,8 @@ class GatewaySession:
         self._token = token
         self._last_upstream_status: int | None = None
         self._credential_rejected = False
+        self.usage = UsageMeter()
+        self.budget_refusals = 0
 
     @property
     def token(self) -> str:
@@ -116,14 +121,257 @@ class GatewaySession:
             self._credential_rejected = True
 
 
+@dataclass(frozen=True)
+class TokenUsage:
+    """What a response, or a trial, spent, as the upstream counted it."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.cache_creation_tokens
+            + self.cache_read_tokens
+        )
+
+
+class UsageMeter:
+    """A session's token use: what was measured, and whether anything went unmeasured.
+
+    A response whose usage could not be read sets ``unknown``. What other responses
+    measured still counts: unknown is not zero, and not a reason to drop the rest.
+
+    Each request is handled in a thread of its own and they share the session, so what
+    is added is added under a lock. ``tokens`` is replaced whole, so whoever reads it
+    reads one response's worth or the next's, never a sum half made.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.tokens = TokenUsage()
+        self.unknown = False
+
+    def record(self, usage: TokenUsage | None) -> None:
+        """Count one upstream response: its usage, or that there was none to read."""
+        with self._lock:
+            if usage is None:
+                self.unknown = True
+                return
+            self.tokens = TokenUsage(
+                self.tokens.input_tokens + usage.input_tokens,
+                self.tokens.output_tokens + usage.output_tokens,
+                self.tokens.cache_creation_tokens + usage.cache_creation_tokens,
+                self.tokens.cache_read_tokens + usage.cache_read_tokens,
+            )
+
+
+class _NotUsage(Exception):
+    """A field that should have been a token count, and is not."""
+
+
+def _count(value: Any) -> int:
+    """A token count as the upstream wrote it. Missing, negative or not an integer: no."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise _NotUsage
+    return value
+
+
+def usage_in_json(shape: str, body: bytes) -> TokenUsage | None:
+    """The usage in a JSON response of the credential's ``shape``; ``None`` if there is none.
+
+    Anthropic reports input and output apart, with cache writes and cache reads as their
+    own counts. OpenAI reports prompt and completion tokens, cached tokens being part of
+    the prompt count.
+    """
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return None
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    try:
+        if shape == "openai":
+            return TokenUsage(
+                input_tokens=_count(usage.get("prompt_tokens")),
+                output_tokens=_count(usage.get("completion_tokens")),
+            )
+        return TokenUsage(
+            input_tokens=_count(usage.get("input_tokens")),
+            output_tokens=_count(usage.get("output_tokens", 0)),
+            cache_creation_tokens=_count(usage.get("cache_creation_input_tokens", 0)),
+            cache_read_tokens=_count(usage.get("cache_read_input_tokens", 0)),
+        )
+    except _NotUsage:
+        return None
+
+
+class SseUsageReader:
+    """Reads the usage out of an SSE stream as it passes through.
+
+    The gateway does not hold a stream back to measure it. This takes the bytes as they
+    arrive, keeps the one line still incomplete, and reads each ``data:`` line as an
+    event. A chunk may end anywhere, inside an event included.
+
+    Anthropic sends the input side in ``message_start`` and the output total in
+    ``message_delta``; the output count at the start is a placeholder, so the larger of
+    the two is kept and counted once. An Anthropic stream is a usage only once its
+    ``message_stop`` has passed: one that ends before it (the client hung up, the upstream
+    dropped, an ``error`` event came) spent more than it says. OpenAI sends ``usage`` on
+    its last chunk, or on each one as a running total: either way the last one sent is
+    the one kept.
+    """
+
+    def __init__(self, shape: str) -> None:
+        self._shape = shape
+        self._pending = b""
+        self._usage: TokenUsage | None = None
+        # An Anthropic stream is counted once its message_stop was seen. An OpenAI chunk
+        # carries a usage that is whole, so there each one already stands on its own.
+        self._ended = shape == "openai"
+
+    def feed(self, chunk: bytes) -> None:
+        self._pending += chunk
+        while (end := self._pending.find(b"\n")) >= 0:
+            self._event(self._pending[:end])
+            self._pending = self._pending[end + 1 :]
+        if len(self._pending) > _USAGE_LINE_LIMIT:
+            # Nothing that runs this long without a newline is an event stream.
+            self._pending = b""
+            self._usage = None
+
+    def finish(self) -> TokenUsage | None:
+        """The stream's usage; ``None`` if the stream ended before its end event."""
+        if self._pending:
+            self._event(self._pending)
+            self._pending = b""
+        return self._usage if self._ended else None
+
+    def _event(self, line: bytes) -> None:
+        line = line.rstrip(b"\r")
+        if not line.startswith(b"data:"):
+            return
+        try:
+            event = json.loads(line[5:].strip())
+        except ValueError:
+            return
+        if not isinstance(event, dict):
+            return
+        try:
+            self._read(event)
+        except _NotUsage:
+            pass
+
+    def _read(self, event: dict[str, Any]) -> None:
+        if self._shape == "openai":
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                self._usage = TokenUsage(
+                    input_tokens=_count(usage.get("prompt_tokens")),
+                    output_tokens=_count(usage.get("completion_tokens")),
+                )
+            return
+        kind = event.get("type")
+        if kind == "message_start":
+            message = event.get("message")
+            usage = message.get("usage") if isinstance(message, dict) else None
+            if isinstance(usage, dict):
+                self._usage = TokenUsage(
+                    input_tokens=_count(usage.get("input_tokens")),
+                    output_tokens=_count(usage.get("output_tokens", 0)),
+                    cache_creation_tokens=_count(usage.get("cache_creation_input_tokens", 0)),
+                    cache_read_tokens=_count(usage.get("cache_read_input_tokens", 0)),
+                )
+        elif kind == "message_stop":
+            self._ended = True
+        elif kind == "message_delta":
+            # Only on top of a start that was read: the input side comes there, and an
+            # output count alone would say the input was zero.
+            usage = event.get("usage")
+            if isinstance(usage, dict) and self._usage is not None:
+                self._usage = replace(
+                    self._usage,
+                    output_tokens=max(
+                        self._usage.output_tokens, _count(usage.get("output_tokens"))
+                    ),
+                )
+
+
+class _JsonUsage:
+    """Collects a JSON response, to read its usage once it is whole."""
+
+    def __init__(self, shape: str) -> None:
+        self._shape = shape
+        self._body = bytearray()
+        self._overflowed = False
+
+    def feed(self, chunk: bytes) -> None:
+        if len(self._body) + len(chunk) > _USAGE_JSON_LIMIT:
+            self._overflowed = True
+            return
+        self._body.extend(chunk)
+
+    @property
+    def overflowed(self) -> bool:
+        return self._overflowed
+
+    @property
+    def body(self) -> bytes:
+        """What was collected: the whole reply, unless it overflowed."""
+        return bytes(self._body)
+
+    def finish(self) -> TokenUsage | None:
+        if self._overflowed:
+            return None
+        return usage_in_json(self._shape, bytes(self._body))
+
+
+class _NoUsage:
+    """A response of a kind there is no usage to read."""
+
+    def feed(self, chunk: bytes) -> None:
+        return
+
+    def finish(self) -> TokenUsage | None:
+        return None
+
+
+class _Tap(Protocol):
+    """What reads a response's usage while the gateway streams it through."""
+
+    def feed(self, chunk: bytes) -> None: ...
+
+    def finish(self) -> TokenUsage | None: ...
+
+
+def usage_tap(shape: str, content_type: str) -> _Tap:
+    """How to read usage from a response, by what the upstream says it is."""
+    kind = content_type.split(";", 1)[0].strip().lower()
+    if kind == "text/event-stream":
+        return SseUsageReader(shape)
+    if kind == "application/json" or kind.endswith("+json"):
+        return _JsonUsage(shape)
+    return _NoUsage()
+
+
 class _Refused(Exception):
     """A request the gateway answers itself instead of forwarding."""
 
-    def __init__(self, status: int, kind: str, message: str) -> None:
+    def __init__(
+        self, status: int, kind: str, message: str, *, gateway_reason: str | None = None
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.kind = kind
         self.message = message
+        # Set when it is the gateway, not the upstream, that refuses: a client can tell
+        # the gateway's own 429 from one passed through.
+        self.gateway_reason = gateway_reason
 
 
 class Gateway:
@@ -148,6 +396,11 @@ class Gateway:
             raise GatewayError(
                 f"refusing to bind to {config.host!r}:"
                 " the gateway listens on one address, never on all of them"
+            )
+        if config.upstream.credential != config.credential.name:
+            raise GatewayError(
+                f"the upstream is for credential {config.upstream.credential!r},"
+                f" but the gateway holds {config.credential.name!r}"
             )
         if config.max_body_bytes < 1 or config.upstream_timeout_seconds <= 0:
             raise GatewayError(
@@ -191,6 +444,11 @@ class Gateway:
     @property
     def max_body_bytes(self) -> int:
         return self._config.max_body_bytes
+
+    @property
+    def shape(self) -> str:
+        """The response shape the credential's usage comes in: how the gateway reads it."""
+        return self._config.credential.shape
 
     @property
     def session(self) -> GatewaySession | None:
@@ -294,6 +552,8 @@ class _Handler(BaseHTTPRequestHandler):
     timeout = 120
     _started = False
     _model: str | None = None
+    _tokens = "-"
+    _settled = False
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -305,13 +565,15 @@ class _Handler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         self._started = False
         self._model = None
+        self._tokens = "-"
+        self._settled = False
         try:
             self._proxy()
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except _Refused as refused:
             self._log_request(refused.status)
-            self._send_error(refused.status, refused.kind, refused.message)
+            self._send_error(refused.status, refused.kind, refused.message, refused.gateway_reason)
         except Exception as exc:
             self._log(f"error {type(exc).__name__}")
             if not self._started:
@@ -328,14 +590,16 @@ class _Handler(BaseHTTPRequestHandler):
         self._log_request(403)
         self._send_error(403, "permission_error", "the gateway does not tunnel")
 
-    def _refuse_early(self, status: int, kind: str, message: str) -> NoReturn:
+    def _refuse_early(
+        self, status: int, kind: str, message: str, *, gateway_reason: str | None = None
+    ) -> NoReturn:
         """Refuse a request before its body is read, so the reply is not lost to a reset.
 
         After the body has been read there is nothing left to drain, and waiting for
         it would be waiting for bytes that never come.
         """
         self._drain()
-        raise _Refused(status, kind, message)
+        raise _Refused(status, kind, message, gateway_reason=gateway_reason)
 
     def _proxy(self) -> None:
         session = self.gateway.session
@@ -349,6 +613,17 @@ class _Handler(BaseHTTPRequestHandler):
         target = urlsplit(self.path)
         if target.scheme or target.netloc or target.path not in self.gateway.paths:
             self._refuse_early(404, "not_found_error", "no such path on this gateway")
+        budget = session.token_budget
+        if budget is not None and session.usage.tokens.total_tokens > budget:
+            # The trial's token budget is spent. Every later call on this session gets
+            # the gateway's own 429, and none of them reaches the upstream again.
+            session.budget_refusals += 1
+            self._refuse_early(
+                429,
+                "rate_limit_error",
+                "this trial's token budget is spent",
+                gateway_reason="token_budget",
+            )
         body = self._read_body()
         payload = _json_object(body)
         model = payload.get("model")
@@ -410,6 +685,10 @@ class _Handler(BaseHTTPRequestHandler):
         session = self.gateway.session
         if session is not None:
             session.note_upstream(response.status)
+        # Usage is looked for where tokens could have been spent: a successful POST.
+        # An error reply, or a GET, carries none without that meaning anything.
+        spends = self.command == "POST" and 200 <= response.status < 300
+        tap = usage_tap(self.gateway.shape, response.getheader("Content-Type", ""))
         try:
             self.send_response(response.status)
             for name, value in response.getheaders():
@@ -420,16 +699,49 @@ class _Handler(BaseHTTPRequestHandler):
             self._started = True
             self.close_connection = True
             try:
+                if isinstance(tap, _JsonUsage):
+                    # A JSON reply is of no use until it is whole, and a client with its
+                    # Content-Length is done the moment the last byte lands. So it is
+                    # read whole and accounted for before any of it is written.
+                    too_much = b""
+                    while not tap.overflowed:
+                        chunk = response.read1(_STREAM_CHUNK)
+                        if not chunk:
+                            break
+                        tap.feed(chunk)
+                        if tap.overflowed:
+                            # Too large to account for: the tap kept what came before
+                            # this chunk, so this one goes on with it and the rest streams.
+                            too_much = chunk
+                    self._settle(tap, session, spends)
+                    self.wfile.write(tap.body + too_much)
+                    self.wfile.flush()
+                # An event stream is written as it arrives. So is what is left of a JSON
+                # reply too large to account for.
                 while chunk := response.read1(_STREAM_CHUNK):
+                    tap.feed(chunk)
                     self.wfile.write(chunk)
                     self.wfile.flush()
             except (OSError, http.client.HTTPException) as exc:
                 # The reply is half sent: nothing more can be said on this connection.
                 self._log(f"stream {type(exc).__name__}")
         finally:
+            # For a stream, the end is told by the connection closing, so it can be
+            # accounted for first; cut short, it is one whose usage was not all seen.
+            if not self._settled:
+                self._settle(tap, session, spends)
             response.close()
             connection.close()
         self._log_request(response.status)
+
+    def _settle(self, tap: _Tap, session: GatewaySession | None, spends: bool) -> None:
+        """Account for one upstream response: its usage on the session, its count for the log."""
+        self._settled = True
+        usage = tap.finish() if spends else None
+        if spends:
+            if session is not None:
+                session.usage.record(usage)
+            self._tokens = str(usage.total_tokens) if usage is not None else "unknown"
 
     def _discard_rest(self, size: int) -> None:
         """Throw the rest of a chunked body away, from the chunk of ``size`` bytes on.
@@ -456,10 +768,16 @@ class _Handler(BaseHTTPRequestHandler):
         if 0 < length <= _DRAIN_LIMIT:
             self.rfile.read(length)
 
-    def _send_error(self, status: int, kind: str, message: str) -> None:
-        payload = json.dumps({"type": "error", "error": {"type": kind, "message": message}})
-        data = payload.encode()
+    def _send_error(
+        self, status: int, kind: str, message: str, gateway_reason: str | None = None
+    ) -> None:
+        error: dict[str, Any] = {"type": "error", "error": {"type": kind, "message": message}}
+        if gateway_reason is not None:
+            error["assay_gateway"] = {"reason": gateway_reason}
+        data = json.dumps(error).encode()
         self.send_response(status)
+        if gateway_reason is not None:
+            self.send_header("assay-gateway", gateway_reason.replace("_", "-"))
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Connection", "close")
@@ -468,7 +786,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def _log_request(self, status: int) -> None:
-        """One line per request: time, method, the path without its query, status, model.
+        """One line per request: time, method, path, status, model and the token count.
 
         Never a header and never a body: the client's own fields, and whatever it put
         in a path, are not the gateway's to repeat.
@@ -476,7 +794,10 @@ class _Handler(BaseHTTPRequestHandler):
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         path = urlsplit(self.path).path[:_LOG_PATH_CHARS]
         model = (self._model if self._model is not None else "-")[:_MODEL_LOG_CHARS]
-        self._log(f"{now} request method={self.command} path={path} status={status} model={model}")
+        self._log(
+            f"{now} request method={self.command} path={path} status={status}"
+            f" model={model} tokens={self._tokens}"
+        )
 
     def _log(self, message: str) -> None:
         _LOG.info(scrub(message, self.gateway.secrets_to_scrub))
