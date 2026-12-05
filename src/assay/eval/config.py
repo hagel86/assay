@@ -49,6 +49,8 @@ _PARAM_FIELD = re.compile(r"^param\.[A-Za-z_][A-Za-z0-9_-]*$")
 _FIXED_PLACEHOLDERS = frozenset(
     {"prompt", "prompt_file", "model", "workdir", "base_url", "credential", "bundle_dir"}
 )
+# What the prompt template is filled with, for each trial (``trial.render_prompt``).
+_PROMPT_FIELDS = frozenset({"workdir", "problem_statement"})
 _TOP_KEYS = frozenset(
     {
         "schema_version",
@@ -212,17 +214,37 @@ class _V:
             out.append((k, s))
         return tuple(out)
 
-    def placeholders(self, text: str, path: str) -> None:
+    def placeholders(
+        self,
+        text: str,
+        path: str,
+        *,
+        known: frozenset[str] = _FIXED_PLACEHOLDERS,
+        parameters: bool = True,
+    ) -> None:
+        """Refuse a placeholder in ``text`` that nothing will fill.
+
+        A harness text, the default, may also name a run parameter (``{param.<name>}``).
+        The prompt template is filled with the workdir and the problem statement alone.
+        A format spec may hold placeholders of its own, filled from the same names.
+        """
         try:
-            parsed = list(string.Formatter().parse(text))
+            self._read_placeholders(text, path, known, parameters)
         except ValueError:
             self.err(path, "invalid placeholder syntax")
             return
-        for _, field, _, _ in parsed:
-            if field is None:
-                continue
-            if field not in _FIXED_PLACEHOLDERS and _PARAM_FIELD.fullmatch(field) is None:
+
+    def _read_placeholders(
+        self, text: str, path: str, known: frozenset[str], parameters: bool
+    ) -> None:
+        # Each item is the literal text, the field, its format spec and its conversion.
+        for _, field, spec, _ in string.Formatter().parse(text):
+            if field is not None and not (
+                field in known or (parameters and _PARAM_FIELD.fullmatch(field))
+            ):
                 self.err(path, f"unknown placeholder {shown('{' + field + '}')}")
+            if spec:
+                self._read_placeholders(spec, path, known, parameters)
 
     def ref_name(self, v: object, path: str, pattern: re.Pattern[str], label: str) -> str | None:
         s = self.text(v, path)
@@ -347,6 +369,8 @@ def _parse_prompt(v: _V, raw: object) -> PromptSpec:
     if m is None:
         return PromptSpec()
     tpl = v.text(m.get("template", DEFAULT_PROMPT_TEMPLATE), "prompt.template")
+    if tpl is not None:
+        v.placeholders(tpl, "prompt.template", known=_PROMPT_FIELDS, parameters=False)
     return PromptSpec(
         template=tpl or DEFAULT_PROMPT_TEMPLATE,
         include_hints=v.flag(m.get("include_hints", False), "prompt.include_hints"),
