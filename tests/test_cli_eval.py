@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import shutil
 import subprocess
@@ -35,7 +34,7 @@ from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.store import EvalArm, EvalStore
 from assay.eval.trees import SourceTarget, TreeCache
 from assay.testing.fake_adapter import FakeAdapter
-from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
+from assay.testing.fake_gateway_docker import GATEWAY_IMAGE, FakeGatewayDocker
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.types import Outcome
@@ -175,7 +174,7 @@ def _write_eval_yaml(
             ]
         }
         doc["arms"][0]["credential"] = "sub"
-        # An arm behind a credential on the docker backend needs the gateway's image.
+        # The gateway runs in a container, and only the config can say in which image.
         doc["sandbox"] = {"gateway_image": GATEWAY_IMAGE}
         # A second arm with no credential, to be run with no network at all.
         doc["arms"].append({"id": "arm-b", "harness": "fake", "model": "m2"})
@@ -314,11 +313,6 @@ def _flag_values(argv: Sequence[str], flag: str) -> list[str]:
     return [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == flag]
 
 
-def _no_upstream(host: str, port: int, timeout: float) -> http.client.HTTPConnection:
-    """The gateway's upstream connection: nothing in a test may reach a model API."""
-    raise AssertionError(f"the gateway tried to reach {host}:{port}")
-
-
 class _PassingAdapter(FakeAdapter):
     """An agent that prints nothing and did not crash."""
 
@@ -341,26 +335,9 @@ def test_eval_run_cli_probes_the_host_before_any_egress_trial(
     cfg_path = _write_eval_yaml(tmp_path, cat_dir, tmp_path / "work", with_cred=True)
     monkeypatch.setenv(_TOKEN_ENV, "sk-ant-oat01-TEST-TOKEN-0123456789abcdef")
 
-    class _Docker:
-        """Records every call; says the network's gateway is a loopback address, so the
-        real gateway can bind to it here as it binds to a bridge on the host."""
-
-        def __init__(self) -> None:
-            self.calls: list[list[str]] = []
-
-        def __call__(
-            self, argv: Sequence[str], env: Mapping[str, str], timeout: float
-        ) -> tuple[int, str, str]:
-            _ = env, timeout
-            argv = list(argv)
-            self.calls.append(argv)
-            if argv[:3] == ["docker", "image", "inspect"]:
-                return (0, "[]", "")
-            if argv[:3] == ["docker", "network", "inspect"]:
-                return (0, "127.0.0.1\n", "")
-            return (0, "", "")
-
-    docker = _Docker()
+    # Every docker call goes to the gateway container's double, whose containers are the real
+    # entry point. So the credentialed trial gets a real gateway, started beside the test.
+    docker = FakeGatewayDocker()
     runs: list[list[str]] = []
     answer = "unreachable"
 
@@ -371,9 +348,12 @@ def test_eval_run_cli_probes_the_host_before_any_egress_trial(
         stdin: str | None,
         max_output_bytes: int,
     ) -> tuple[int | None, str, str, bool]:
-        _ = env, timeout, stdin, max_output_bytes
+        # A gateway's control call is the double's. The probe's container is asked for an
+        # answer. An agent's run is recorded.
+        if argv[:2] == ["docker", "exec"]:
+            return docker.stream(argv, env, timeout, stdin, max_output_bytes)
         runs.append(list(argv))
-        if list(argv)[list(argv).index(_HASH) + 1] == "python3":  # the probe's container
+        if argv[list(argv).index(_HASH) + 1] == "python3":  # the probe's container
             return (0, answer + "\n", "", False)
         return (0, "", "", False)
 
@@ -382,7 +362,10 @@ def test_eval_run_cli_probes_the_host_before_any_egress_trial(
             process=docker,
             stream=stream,
             upstreams=config.gateway.upstreams,
-            gateway_connection_factory=_no_upstream,
+            gateway_image=config.sandbox.gateway_image,
+            # Any port will do here: the double's gateway containers all sit on one address.
+            gateway_proxy_port=0,
+            gateway_control_port=0,
         )
 
     monkeypatch.setattr(eval_run, "_CLI_SANDBOX_FACTORY", backend)
@@ -394,24 +377,34 @@ def test_eval_run_cli_probes_the_host_before_any_egress_trial(
     )
     monkeypatch.setattr(eval_run, "_CLI_ADAPTER_FACTORY", lambda spec: _PassingAdapter(spec))
 
-    code = cli.main(["eval", "run", "--config", str(cfg_path)])
-    assert code == 0, capsys.readouterr().err
-    networks = [call[4] for call in docker.calls if call[:3] == ["docker", "network", "create"]]
-    probe, *trials = runs
-    assert probe[probe.index(_HASH) + 1] == "python3"
-    assert _flag_values(probe, "--network") == [networks[0]]
-    # Two trials: the credentialed one behind a gateway on the network made for it, and
-    # the other with no network at all.
-    assert len(trials) == 2
-    assert sorted(_flag_values(trial, "--network")[0] for trial in trials) == sorted(
-        ["none", networks[1]]
-    )
-    assert len(networks) == 2
+    try:
+        code = cli.main(["eval", "run", "--config", str(cfg_path)])
+        assert code == 0, capsys.readouterr().err
+        # The internal ones are the probe's network and the trial's. The gateway's own, with a
+        # way out, is not internal, and is taken away by the gateway.
+        networks = [
+            call[4]
+            for call in docker.calls
+            if call[:4] == ["docker", "network", "create", "--internal"]
+        ]
+        probe, *trials = runs
+        assert probe[probe.index(_HASH) + 1] == "python3"
+        assert _flag_values(probe, "--network") == [networks[0]]
+        # Two trials: the credentialed one behind a gateway on the network made for it, and
+        # the other with no network at all.
+        assert len(trials) == 2
+        assert sorted(_flag_values(trial, "--network")[0] for trial in trials) == sorted(
+            ["none", networks[1]]
+        )
+        assert len(networks) == 2
 
-    # When the probe's container reaches the listener, nothing else is run.
-    answer = "reached"
-    runs.clear()
-    code = cli.main(["eval", "run", "--config", str(cfg_path)])
-    assert code == 1
-    assert "preflight" in capsys.readouterr().err
-    assert len(runs) == 1
+        # When the probe's container reaches the listener, nothing else is run.
+        answer = "reached"
+        runs.clear()
+        code = cli.main(["eval", "run", "--config", str(cfg_path)])
+        assert code == 1
+        assert "preflight" in capsys.readouterr().err
+        assert len(runs) == 1
+    finally:
+        # Whatever the run leaves, the double's processes and scratch go too.
+        docker.shutdown()

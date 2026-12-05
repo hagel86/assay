@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import http.client
 import json
 import os
 import shutil
@@ -29,11 +28,7 @@ from assay.docker import (
     subprocess_runner,
 )
 from assay.eval.gateway import (
-    Gateway,
-    GatewayConfig,
     GatewayDenial,
-    GatewayError,
-    https_connection,
 )
 from assay.eval.gateway import (
     UsageMeter as GatewayMeter,
@@ -241,6 +236,11 @@ class TrialGateway(Protocol):
     def close(self) -> None: ...
 
 
+# What makes a trial's gateway. Given the credential, the upstream and the trial's internal
+# network, it returns a gateway that is not started yet.
+GatewayFactory = Callable[[CredentialSpec, UpstreamSpec, str], TrialGateway]
+
+
 @dataclass
 class DockerHandle:
     spec: SandboxSpec
@@ -283,10 +283,9 @@ class DockerBackend:
         upstreams: Sequence[UpstreamSpec] = (),
         environ: Mapping[str, str] | None = None,
         gateway_image: str = "",
-        gateway_factory: Callable[[GatewayConfig], TrialGateway] | None = None,
-        gateway_connection_factory: Callable[[str, int, float], http.client.HTTPConnection] = (
-            https_connection
-        ),
+        gateway_factory: GatewayFactory | None = None,
+        gateway_proxy_port: int = 8080,
+        gateway_control_port: int = 8090,
     ) -> None:
         self._stream = stream
         self._process = process
@@ -300,7 +299,7 @@ class DockerBackend:
         # The stock Python image the gateway runs in, pinned by digest and already pulled.
         self.gateway_image = gateway_image
         self._gateway_factory = gateway_factory
-        self._gateway_connection_factory = gateway_connection_factory
+        self._gateway_ports = (gateway_proxy_port, gateway_control_port)
         self._active: set[str] = set()
         # The environment of each image read so far, by its pinned reference.
         self._image_envs: dict[str, dict[str, str]] = {}
@@ -440,41 +439,10 @@ class DockerBackend:
             raise SandboxError(f"cannot {what}: docker went over its time box") from None
 
     def _open_gateway(
-        self, spec: SandboxSpec, upstream: UpstreamSpec, bridge: str
+        self, spec: SandboxSpec, upstream: UpstreamSpec, network: str
     ) -> tuple[TrialGateway, TrialSession]:
-        """Start the trial's gateway on the bridge address and open its session."""
-        binding = spec.credentials[0]
-        credential = CredentialSpec(
-            name=binding.name,
-            env_var=binding.env_var,
-            hosts=binding.hosts,
-            source_env=binding.source_env,
-            openshell_provider=binding.openshell_provider,
-            shape=binding.shape,
-            placeholder_prefix=binding.placeholder_prefix,
-        )
-        config = GatewayConfig(credential=credential, upstream=upstream, host=bridge)
-        gateway: TrialGateway | None = None
-        try:
-            if self._gateway_factory is not None:
-                gateway = self._gateway_factory(config)
-            else:
-                gateway = Gateway(config, connection_factory=self._gateway_connection_factory)
-            session = gateway.open_session(
-                allowed_models=spec.allowed_models,
-                token_budget=spec.token_budget,
-                environ=self._environ,
-            )
-        except BaseException as exc:
-            # Started but of no use: close it here, since nothing has been handed back.
-            if gateway is not None:
-                with contextlib.suppress(BaseException):
-                    gateway.close()
-            if not isinstance(exc, GatewayError):
-                raise
-            # The message names the variable the token was to come from, never a value.
-            raise SandboxError(str(exc)) from None
-        return gateway, session
+        """Start the trial's gateway and open its session."""
+        raise NotImplementedError
 
     def create(self, spec: SandboxSpec) -> SandboxHandle:
         upstream = self._egress_upstream(spec)

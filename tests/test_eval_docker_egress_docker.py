@@ -18,7 +18,6 @@ What the tests establish is written up in ``docs/DOCKER-EGRESS.md``.
 
 from __future__ import annotations
 
-import http.client
 import json
 import logging
 import os
@@ -59,6 +58,8 @@ from assay.types import Outcome
 pytestmark = pytest.mark.integration
 
 _IMAGE_ENV = "ASSAY_TEST_BASE_IMAGE"
+# The stock Python image the gateway runs in, pinned and pulled. Without it the tests skip.
+_GATEWAY_IMAGE_ENV = "ASSAY_TEST_GATEWAY_IMAGE"
 _TOKEN_ENV = "ASSAY_TEST_MODEL_TOKEN"
 _HOST = "api.anthropic.com"
 _UPSTREAM = UpstreamSpec(credential="sub", base_url=f"https://{_HOST}", paths=("/v1/messages",))
@@ -145,16 +146,19 @@ def _from_container(network: str, image: str, base_url: str, *targets: object) -
     return seen
 
 
-def _no_upstream(host: str, port: int, timeout: float) -> http.client.HTTPConnection:
-    """The gateway's upstream connection in the tests that must not reach a model API."""
-    raise AssertionError(f"the gateway tried to reach {host}:{port}")
+def _gateway_image() -> str:
+    """The image the gateway runs in, or a skip that says what is missing."""
+    image = os.environ.get(_GATEWAY_IMAGE_ENV, "")
+    if not image:
+        pytest.skip(f"{_GATEWAY_IMAGE_ENV} (a digest-pinned stock Python image) is not set")
+    return image
 
 
 @contextmanager
 def _trial(image: str, work: Path, name: str) -> Iterator[DockerHandle]:
     """A sandbox exactly as a credentialed trial gets one, torn down afterwards."""
     work.mkdir(parents=True)
-    backend = DockerBackend(upstreams=(_UPSTREAM,), gateway_connection_factory=_no_upstream)
+    backend = DockerBackend(upstreams=(_UPSTREAM,), gateway_image=_gateway_image())
     try:
         made = backend.create(
             SandboxSpec(
@@ -492,7 +496,7 @@ def test_the_real_harness_through_the_gateway(
     image = _image()
     config, token = _real_harness_config(tmp_path)
     trees, task = _tiny_task(tmp_path, image)
-    backend = DockerBackend(upstreams=config.gateway.upstreams)
+    backend = DockerBackend(upstreams=config.gateway.upstreams, gateway_image=_gateway_image())
 
     # A run refuses to start unless the probe passes. So does this.
     if not backend.probe_host_isolation(image):
