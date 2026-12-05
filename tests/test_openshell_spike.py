@@ -30,6 +30,7 @@ import re
 import secrets
 import shutil
 import ssl
+import stat
 import subprocess
 import tarfile
 import threading
@@ -44,6 +45,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import pytest
+
+from assay.eval.sandbox.unpack import UnpackRefused, unpack
 
 openshell = pytest.mark.openshell
 # The items start sandboxes, up to eight at once, and wait out timeouts. Two minutes, the
@@ -72,57 +75,6 @@ _HOST_LOCAL = "host.openshell.internal"
 
 
 # --- The safe filter (spec 5.2). Runs anywhere. ----------------------------------------------
-
-
-class UnpackRefused(ValueError):
-    """An archive from a sandbox that the safe filter will not unpack."""
-
-
-def _refused(member: tarfile.TarInfo) -> str | None:
-    """Why ``member`` is not unpacked, or None when it is an ordinary file or directory."""
-    if member.name.startswith("/") or ".." in Path(member.name).parts:
-        return f"{member.name!r} does not stay inside the sandbox's tree"
-    if member.issym() or member.islnk():
-        return f"{member.name!r} is a link"
-    if member.isdev() or member.isfifo():
-        return f"{member.name!r} is a special file"
-    if not (member.isdir() or member.isfile()):
-        return f"{member.name!r} is neither a file nor a directory"
-    return None
-
-
-def unpack(stream: bytes, dest: Path) -> int:
-    """Unpack a tar stream copied out of a sandbox into ``dest``. Returns the files written.
-
-    The whole archive is refused, and nothing written, if one member has an absolute path or
-    ``..`` in it, or is a link, a device node or a fifo. Only files and directories are ever
-    made, each at a path checked to stay under ``dest``, and this interpreter makes them:
-    nothing is run from the sandbox's tree.
-    """
-    with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as tar:
-        members = tar.getmembers()
-        for member in members:
-            why = _refused(member)
-            if why is not None:
-                raise UnpackRefused(why)
-        root = dest.resolve()
-        written = 0
-        for member in members:
-            target = (root / member.name).resolve()
-            if not target.is_relative_to(root) or (target == root and not member.isdir()):
-                raise UnpackRefused(f"{member.name!r} leaves the destination")
-            if member.isdir():
-                if target != root:
-                    target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            source = tar.extractfile(member)
-            assert source is not None
-            with source, open(target, "wb") as out:
-                shutil.copyfileobj(source, out)
-            target.chmod(member.mode & 0o777)
-            written += 1
-    return written
 
 
 def _archive(*members: tuple[str, bytes, bytes, str]) -> bytes:
@@ -183,6 +135,26 @@ def test_the_filter_refuses_what_a_sandbox_must_not_hand_back(tmp_path: Path) ->
         "sub",
         "sub/b.bin",
     ]
+
+
+def test_the_filter_takes_the_set_uid_and_set_gid_bits_off_what_it_writes(
+    tmp_path: Path,
+) -> None:
+    # A file a sandbox hands back marked setuid or setgid would run, once unpacked, as
+    # whoever unpacked it. The ordinary permission bits are kept; those two are not.
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name, mode in (("set-uid", 0o4755), ("set-gid", 0o2755), ("plain", 0o755)):
+            info = tarfile.TarInfo(name)
+            info.mode = mode
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+    dest = tmp_path / "out"
+    assert unpack(out.getvalue(), dest) == 3
+    for name in ("set-uid", "set-gid", "plain"):
+        written = stat.S_IMODE((dest / name).stat().st_mode)
+        assert written & 0o6000 == 0, name
+        assert written == 0o755, name
 
 
 # --- The OpenShell CLI. ----------------------------------------------------------------------
