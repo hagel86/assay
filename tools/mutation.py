@@ -83,6 +83,12 @@ def with_something_to_mutate(root: Path, files: list[str]) -> list[str]:
     return kept
 
 
+def clear_pycache(root: Path) -> int:
+    """The stub: nothing is cleared."""
+    _ = root
+    return 0
+
+
 def write_config(root: Path, files: list[str] | None) -> Path:
     """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, and
     ``files`` alone, when given, its to mutate. The file written."""
