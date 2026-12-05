@@ -50,10 +50,15 @@ Two settings are optional, one for each case a run may show:
   writable as well. Set it only if item 1 will not start without it. The result is then not the
   strict policy the spec names, and the row has to say so.
 
-One thing to know about the run itself: item 2 starts three echo servers on the mini PC, on
-every interface, for as long as that item takes. They answer any request with the same body and
-keep the headers they were shown. All they are ever shown is a value the test made up for the
-purpose, which is good for nothing.
+One thing to know about the run itself: item 2 starts up to three echo servers on the mini PC,
+on every interface, for as long as that item takes. They answer any request with the same body
+and keep the headers they were shown. All they are ever shown is a value the test made up for
+the purpose, which is good for nothing.
+
+Item 2 also runs twice when it has to. The backend, as the spec has it, mints its own
+placeholder and passes it in with `--env`. The item tries that first. If no echo the credential
+is bound to is shown the real value that way, it runs once more leaving the variable to
+OpenShell. Whichever way worked is the one EV19 uses, and the row says which.
 
 ## 3. Results
 

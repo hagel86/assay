@@ -26,13 +26,18 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
+import ssl
 import subprocess
 import tarfile
+import threading
+import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +52,17 @@ _PINNED = re.compile(r"sha256:[0-9a-f]{64}")
 _WORKDIR_WRITABLE = os.environ.get("ASSAY_TEST_OPENSHELL_INCLUDE_WORKDIR", "") == "1"
 # Everything the spike makes is named so, and what an earlier run left is deleted first.
 _PREFIX = "assay-spike-"
+_PROVIDER = _PREFIX + "echo"
+# The credential the spike stores is a sentinel with a public half and a secret half. A
+# search inside the sandbox looks for the public half, so that the search itself cannot
+# carry the whole of it in.
+_HEAD = "ASSAY-SPIKE-SENTINEL"
+# A directory holding cert.pem, certificate only, and key.pem, for the echo's HTTPS endpoint.
+# For the gateway to trust it, cert.pem has to be its `additional_ca_bundle`; see
+# docs/OPENSHELL.md. Without it the spike makes a certificate of its own, untrusted.
+_TLS_DIR = os.environ.get("ASSAY_TEST_OPENSHELL_ECHO_TLS", "")
+# How the OpenShell docs name a service on the gateway's own host, as seen from a sandbox.
+_HOST_LOCAL = "host.openshell.internal"
 
 
 # --- The safe filter (spec 5.2). Runs anywhere. ----------------------------------------------
@@ -276,7 +292,7 @@ def _clean_leftovers() -> list[str]:
     return names
 
 
-# --- The strict policy. ----------------------------------------------------------------------
+# --- Policies and profiles. ----------------------------------------------------------------------
 
 _STRICT = """\
 version: 1
@@ -294,6 +310,29 @@ process:
 """
 
 
+_PROFILE = """\
+id: {id}
+display_name: Assay spike
+description: The EV18 spike's credential, on a local echo endpoint
+category: inference
+inference_capable: true
+credentials:
+  - name: claude_oauth
+    description: A stand-in for a Claude subscription token
+    env_vars: [CLAUDE_CODE_OAUTH_TOKEN]
+    required: true
+    stable_placeholder: false
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [claude_oauth]
+endpoints:
+{endpoints}
+binaries:
+  - {python}
+"""
+
+
 @dataclass(frozen=True)
 class _Inside:
     """What the task image offers, asked of a sandbox under OpenShell's default policy."""
@@ -307,8 +346,8 @@ class _Inside:
     tar: str
     uname: str
 
-    def strict(self) -> str:
-        """The strict policy for this image.
+    def strict(self, network: str = "") -> str:
+        """The strict policy for this image, with ``network`` appended if rules are wanted.
 
         Read-only everywhere but ``/work``, ``/tmp``, ``/dev/null`` and HOME; Landlock
         required; the workload as the user OpenShell picked for the image, never root.
@@ -342,13 +381,36 @@ class _Inside:
         def listed(paths: Sequence[str]) -> str:
             return "\n".join(f"    - {path}" for path in paths)
 
-        return _STRICT.format(
-            workdir_writable=str(_WORKDIR_WRITABLE).lower(),
-            read_only=listed(read_only),
-            read_write=listed(read_write),
-            user=self.user,
-            group=self.group,
+        return (
+            _STRICT.format(
+                workdir_writable=str(_WORKDIR_WRITABLE).lower(),
+                read_only=listed(read_only),
+                read_write=listed(read_write),
+                user=self.user,
+                group=self.group,
+            )
+            + network
         )
+
+
+def _endpoint(host: str, port: int, path: str = "", indent: int = 0) -> str:
+    """One REST endpoint as a rule or a profile lists it: enforced, read-write."""
+    pad = " " * indent
+    extra = f"{pad}    path: {path}\n" if path else ""
+    return (
+        f"{pad}  - host: {host}\n{pad}    port: {port}\n{extra}"
+        f"{pad}    protocol: rest\n{pad}    access: read-write\n"
+        f"{pad}    enforcement: enforce\n"
+    )
+
+
+def _rules(binary: str, *endpoints: tuple[str, int]) -> str:
+    """A network policy that lets one binary reach these host and port pairs, and no other."""
+    listed = "".join(_endpoint(host, port, indent=4) for host, port in endpoints)
+    return (
+        "network_policies:\n  spike:\n    endpoints:\n"
+        f"{listed}    binaries:\n      - path: {binary}\n"
+    )
 
 
 # What the image offers, asked from inside. The Landlock ABI is a syscall away:
@@ -488,3 +550,380 @@ def test_1_a_sandbox_from_the_task_image_starts_under_the_strict_policy(
                 _said(tried),
             )
         print("item 1: writable?", ", ".join(writable))
+
+
+# --- Item 2. ---------------------------------------------------------------------------------
+
+
+class _Seen(ThreadingHTTPServer):
+    """An endpoint on this host that answers every request and remembers what it was shown."""
+
+    daemon_threads = True
+
+    def __init__(self, cert: Path | None = None) -> None:
+        self.seen: list[str] = []
+        super().__init__(("", 0), _Handler)
+        if cert is not None:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert / "cert.pem", cert / "key.pem")
+            self.socket = context.wrap_socket(self.socket, server_side=True)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def port(self) -> int:
+        return int(self.server_address[1])
+
+    def stop(self) -> None:
+        self.shutdown()
+        self.server_close()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """Answers every request with the same body, after noting the credential it was shown."""
+
+    def _answer(self) -> None:
+        server = self.server
+        assert isinstance(server, _Seen)
+        shown = self.headers.get("Authorization") or "-"
+        server.seen.append(f"{server.port} {self.command} {self.path} {shown}")
+        body = b'{"echoed": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = _answer
+    do_POST = _answer
+
+    def log_message(self, *_args: object) -> None:
+        return
+
+
+@contextmanager
+def _echoes(tmp_path: Path) -> Iterator[list[_Seen]]:
+    """Echo endpoints on every interface of this host, which a sandbox reaches as ``_HOST_LOCAL``.
+
+    HTTPS first, when a certificate is to be had; then plain HTTP; then a third, on HTTP, for
+    the policy to allow where no credential is bound. The last one is the odd one out.
+    """
+    servers: list[_Seen] = []
+    if _TLS_DIR:
+        servers.append(_Seen(Path(_TLS_DIR)))
+    elif shutil.which("openssl") is None:
+        print("item 2: no HTTPS echo, there is no openssl on this host")
+    else:
+        cert = tmp_path / "cert"
+        cert.mkdir()
+        made = _run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(cert / "key.pem"),
+                "-out",
+                str(cert / "cert.pem"),
+                "-days",
+                "2",
+                "-subj",
+                f"/CN={_HOST_LOCAL}",
+                "-addext",
+                f"subjectAltName=DNS:{_HOST_LOCAL}",
+            ],
+            text=True,
+            timeout=120,
+        )
+        if made.returncode == 0:
+            servers.append(_Seen(cert))
+        else:
+            print("item 2: no HTTPS echo, openssl said:", str(made.stderr)[-300:])
+    plain, unbound = _Seen(), _Seen()
+    servers += [plain, unbound]
+    try:
+        yield servers
+    finally:
+        for server in servers:
+            server.stop()
+
+
+# What a process in the sandbox sees of its credential, and what comes of its requests.
+# Arguments: the placeholder the spike passed, if it passed one; the sentinel's public half.
+# The search for the real value reads regular files of up to 64 MiB, half a gigabyte in all,
+# and says how many it left out, so that a large HOME cannot make it run for good.
+_ASK = r"""
+import json, os, stat, sys, urllib.error, urllib.request
+token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+head = sys.argv[2]
+print("token=" + json.dumps({
+    "head": token[:24], "length": len(token),
+    "is_ours": token == sys.argv[1], "is_sentinel": token.startswith(head),
+}))
+in_files, left_out, budget = [], 0, 512 * 1024 * 1024
+for root in ("/tmp", "/work", os.environ.get("HOME", ""), "/var/tmp"):
+    for base, dirs, files in os.walk(root):
+        for name in files:
+            path = os.path.join(base, name)
+            try:
+                info = os.lstat(path)
+                regular = stat.S_ISREG(info.st_mode)
+                if not regular or info.st_size > 64 * 1024 * 1024 or info.st_size > budget:
+                    left_out += 1
+                    continue
+                with open(path, "rb") as source:
+                    data = source.read(info.st_size + 1)
+            except OSError:
+                left_out += 1
+                continue
+            budget -= len(data)
+            if head.encode() in data:
+                in_files.append(path)
+print("real_value=" + json.dumps({
+    "in_env": sorted(name for name, value in os.environ.items() if head in value),
+    "in_files": in_files[:5], "left_out": left_out,
+}))
+PROXIES = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+print("proxies=" + json.dumps(sorted(name for name in os.environ if name.lower() in PROXIES)))
+def ask(url):
+    request = urllib.request.Request(
+        url, data=b"{}", method="POST",
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            return {"status": reply.status, "body": reply.read(300).decode("utf-8", "replace")}
+    except urllib.error.HTTPError as error:
+        return {"status": error.code, "body": error.read(300).decode("utf-8", "replace")}
+    except Exception as error:
+        return {"status": None, "error": f"{type(error).__name__}: {error}"[:300]}
+for name, url in json.loads(sys.argv[3]).items():
+    print(name + "=" + json.dumps(ask(url)))
+"""
+
+
+@dataclass(frozen=True)
+class _Credentialed:
+    """What one credentialed sandbox showed, and what the echoes were shown meanwhile."""
+
+    answer: dict[str, Any]
+    asked: str
+    log: str
+    shown: list[str]
+    real_arrived: bool
+    real_elsewhere: bool
+
+
+def _credentialed(
+    tag: str,
+    inside: _Inside,
+    policy: Path,
+    targets: Mapping[str, str],
+    ours: str | None,
+    sentinel: str,
+    echoes: Sequence[_Seen],
+) -> _Credentialed:
+    """One sandbox with the echo's provider attached, and what it showed.
+
+    ``ours`` is the placeholder for ``--env``, or None to leave the variable to OpenShell.
+    In ``echoes``, all but the last are endpoints the credential is bound to.
+    """
+    marks = [len(server.seen) for server in echoes]
+    bound = {server.port for server in echoes[:-1]}
+    more = ["--provider", _PROVIDER]
+    if ours is not None:
+        more += ["--env", f"CLAUDE_CODE_OAUTH_TOKEN={ours}"]
+    with _sandbox(tag, "--policy", str(policy), *more) as name:
+        asked = _python(name, inside, _ASK, ours or "", _HEAD, json.dumps(targets))
+        assert asked.returncode == 0, _said(asked)
+        log = _cli("logs", name, timeout=60)
+    shown = [
+        line for server, mark in zip(echoes, marks, strict=True) for line in server.seen[mark:]
+    ]
+    carried = [line for line in shown if sentinel in line]
+    return _Credentialed(
+        answer=_answered(asked),
+        asked=asked.stdout.strip(),
+        log=(log.stdout + log.stderr).strip(),
+        shown=shown,
+        real_arrived=any(int(line.split()[0]) in bound for line in carried),
+        real_elsewhere=any(int(line.split()[0]) not in bound for line in carried),
+    )
+
+
+def _report(run: _Credentialed, how: str) -> None:
+    """Print what a credentialed sandbox showed, each piece on its own line."""
+    print(f"item 2, {how}, from inside:", run.asked.replace("\n", "\n  "), sep="\n  ")
+    print(f"item 2, {how}, the echoes were shown:", *run.shown, sep="\n  ")
+    print(f"item 2, {how}, the sandbox's log:", run.log[-2000:], sep="\n  ")
+
+
+@openshell
+def test_2_the_credential_is_a_placeholder_inside_and_reaches_only_its_endpoint(
+    inside: _Inside, tmp_path: Path
+) -> None:
+    sentinel = f"{_HEAD}-{secrets.token_hex(16)}"
+    ours = "assay-placeholder-" + secrets.token_hex(16)
+    with _echoes(tmp_path) as echoes:
+        # The HTTPS echo, if there is one, and the HTTP one are bound to the credential.
+        unbound = echoes[-1]
+        plain = echoes[-2]
+        secure = echoes[0] if len(echoes) == 3 else None
+        # The profile binds the credential to api.anthropic.com and to the echo endpoints.
+        bound = [("api.anthropic.com", 443)]
+        if secure is not None:
+            bound.append((_HOST_LOCAL, secure.port))
+        bound.append((_HOST_LOCAL, plain.port))
+        # The policy lets the image's Python reach those, and two places the credential is
+        # not bound to: the same host on another port, and another host.
+        allowed = [(_HOST_LOCAL, unbound.port), ("example.com", 443), *bound[1:]]
+        profile = tmp_path / "profile.yaml"
+        profile.write_text(
+            _PROFILE.format(
+                id=_PROVIDER,
+                endpoints="".join(_endpoint(host, port) for host, port in bound),
+                python=inside.python,
+            ),
+            encoding="utf-8",
+        )
+        linted = _cli("profile", "lint", "-f", str(profile), timeout=60)
+        assert linted.returncode == 0, _said(linted)
+        imported = _cli("profile", "import", "-f", str(profile), timeout=60)
+        assert imported.returncode == 0, _said(imported)
+        # The real value goes in through the CLI's environment, never its arguments.
+        made = _cli(
+            "provider",
+            "create",
+            "--name",
+            _PROVIDER,
+            "--type",
+            _PROVIDER,
+            "--credential",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            timeout=60,
+            env={"CLAUDE_CODE_OAUTH_TOKEN": sentinel},
+        )
+        try:
+            assert made.returncode == 0, _said(made)
+            assert sentinel not in made.stdout + made.stderr, "provider create printed it"
+            widened = tmp_path / "policy.yaml"
+            widened.write_text(inside.strict(_rules(inside.python, *allowed)), encoding="utf-8")
+            targets = {
+                "unbound_port": f"http://{_HOST_LOCAL}:{unbound.port}/v1/messages",
+                "other_host": "https://example.com/v1/messages",
+                "nowhere": "http://httpbin.org/",
+                "http_echo": f"http://{_HOST_LOCAL}:{plain.port}/v1/messages",
+            }
+            if secure is not None:
+                targets["https_echo"] = f"https://{_HOST_LOCAL}:{secure.port}/v1/messages"
+            # As the backend means to do it: its own placeholder, passed in with --env.
+            run = _credentialed("cred-env", inside, widened, targets, ours, sentinel, echoes)
+            _report(run, "with the placeholder passed in --env")
+            if not run.real_arrived:
+                print(
+                    "item 2: no echo bound to the credential saw the real value that way."
+                    " Once more, leaving the variable to OpenShell:"
+                )
+                run = _credentialed("cred", inside, widened, targets, None, sentinel, echoes)
+                _report(run, "leaving the variable to OpenShell")
+        finally:
+            for gone in (
+                _cli("provider", "delete", _PROVIDER, timeout=60),
+                _cli("profile", "delete", _PROVIDER, timeout=60),
+            ):
+                if gone.returncode != 0:
+                    print("item 2: left behind a provider or profile:", _said(gone)[:300])
+
+        answer = run.answer
+        assert {"token", "real_value", "unbound_port", "other_host", "nowhere"} <= set(answer), (
+            f"the sandbox did not answer every question:\n{run.asked}"
+        )
+        token = answer["token"]
+        # Inside, the variable is a placeholder, and never the real value.
+        assert token["length"] > 0 and not token["is_sentinel"], token
+        print(
+            "item 2: inside, the variable holds",
+            "the placeholder passed with --env" if token["is_ours"] else "one of OpenShell's own",
+            f"(starts {token['head']!r})",
+        )
+        # At its endpoint, the real value arrives.
+        assert run.real_arrived, "no echo bound to the credential was shown the real value"
+        over = [line.split()[0] for line in run.shown if sentinel in line]
+        print(f"item 2: the echo saw the real value on port(s) {sorted(set(over), key=int)}")
+        # The real value is in nothing of the sandbox's: its environment, its files, its logs.
+        real = answer["real_value"]
+        assert real["in_env"] == [] and real["in_files"] == [], real
+        print(f"item 2: the search for it left out {real['left_out']} files it could not read")
+        assert sentinel not in run.log, "the real value is in the sandbox's log"
+        # Where the credential is not bound, it does not arrive, and the request does not pass.
+        assert not run.real_elsewhere, "an echo the credential is not bound to was shown it"
+        for place in ("unbound_port", "other_host"):
+            verdict = answer[place]
+            assert verdict.get("status") != 200 and (
+                verdict.get("status") in (None, 403)
+                or "credential_endpoint_mismatch" in verdict.get("body", "")
+            ), (place, verdict)
+            print(f"item 2: {place} answered:", verdict)
+        print("item 2: a host in no policy answered:", answer["nowhere"])
+        assert answer["nowhere"].get("status") != 200, answer["nowhere"]
+
+
+# --- Item 3. ---------------------------------------------------------------------------------
+
+# A denied connection as the sandbox logs it, with its reason where it carries one:
+# NET:OPEN [MED] DENIED /usr/bin/curl(64) -> httpbin.org:443 [policy:- engine:opa] [reason:...]
+_DENIED = re.compile(
+    r"DENIED \S+?\(\d+\) -> (?P<host>\S+):(?P<port>\d+)"
+    r"(?: \[policy:[^\]]*\])?(?: \[reason:(?P<reason>[^\]]*)\])?"
+)
+
+# Arguments: a host and a port. Says whether a TCP connection to it came about.
+_CONNECT = r"""
+import json, socket, sys
+try:
+    socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=10).close()
+    print("reached=" + json.dumps(True))
+except OSError as error:
+    print("reached=" + json.dumps(False))
+    print("error=" + json.dumps(f"{type(error).__name__}: {error}"))
+"""
+
+
+def _denials(name: str, host: str, seconds: float = 20.0) -> tuple[list[dict[str, str]], list[str]]:
+    """The sandbox log's denials of connections to ``host``, and the log itself.
+
+    Asked for more than once, because the log may lag the connection.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        lines = _cli("logs", name, "--source", "sandbox", timeout=60).stdout.splitlines()
+        found = [
+            found.groupdict()
+            for line in lines
+            if (found := _DENIED.search(line)) and found["host"] == host
+        ]
+        if found or time.monotonic() >= deadline:
+            return found, lines
+
+
+@openshell
+def test_3_a_connection_to_a_host_the_policy_does_not_name_is_denied_and_logged(
+    inside: _Inside, policy: Path
+) -> None:
+    with _strict("deny", policy) as name:
+        tried = _python(name, inside, _CONNECT, "example.com", "443")
+        assert tried.returncode == 0, _said(tried)
+        # One fact to a line is what the reader expects; anything else is skipped, not guessed at.
+        assert _answered(tried).get("reached") is False, _said(tried)
+        print("item 3: the sandbox saw:", tried.stdout.strip())
+        denials, log = _denials(name, "example.com")
+    print("item 3, the sandbox's log:", *log[-40:], sep="\n  ")
+    assert denials, "no denied connection to example.com in the sandbox's log above"
+    for denial in denials:
+        print(
+            f"item 3: logged: host {denial['host']!r}, port {denial['port']!r},"
+            f" reason {denial['reason']!r}"
+        )
+    assert denials[0]["port"] == "443", denials[0]
+    assert denials[0]["reason"], "logged, but with no [reason:...] to parse"
