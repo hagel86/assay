@@ -148,7 +148,7 @@ _WORK_DIR = "/" + WORK
 
 @dataclass
 class OpenShellHandle:
-    """A trial's sandbox while it stands, and what was last read from it after it is gone."""
+    """A trial's sandbox while it stands."""
 
     spec: SandboxSpec
     name: str
@@ -245,44 +245,8 @@ class OpenShellBackend:
         # Said before the call: a create that fails after it provisioned leaves its sandbox.
         self._live.add(name)
         try:
-            made = self._call(
-                [
-                    "sandbox",
-                    "create",
-                    "--from",
-                    image,
-                    "--name",
-                    name,
-                    "--detach",
-                    "--output",
-                    "json",
-                    "--policy",
-                    str(self._policy),
-                    "--cpu",
-                    f"{spec.limits.cpus:g}",
-                    "--memory",
-                    f"{spec.limits.memory_mb}Mi",
-                    "--no-auto-providers",
-                    "--approval-mode",
-                    "manual",
-                    *(
-                        part
-                        for credential in spec.credentials
-                        for part in ("--provider", credential.openshell_provider or "")
-                    ),
-                    *(part for key, value in env.items() for part in ("--env", f"{key}={value}")),
-                ]
-            )
-            if made.code != 0:
-                raise self._refusal(made, "make the sandbox")
-            with tempfile.TemporaryDirectory(prefix="assay-tree-") as scratch:
-                archive = Path(scratch) / "tree.tar"
-                pack(archive, spec)
-                sent = self._call(
-                    ["sandbox", "upload", "--no-git-ignore", name, str(archive), ARCHIVE]
-                )
-            if sent.code != 0:
-                raise self._refusal(sent, "put the trial's files into the sandbox")
+            self._make(name, image, spec, env)
+            self._upload(name, spec)
             variable = spec.credentials[0].env_var if spec.credentials else NO_VARIABLE
             settled = self._helper(name, SETTLE, (ARCHIVE, variable), seconds=_SETTLE_SECONDS)
             if settled.code != 0:
@@ -304,6 +268,48 @@ class OpenShellBackend:
                 "credential": placeholder,
             }
         return handle
+
+    def _make(self, name: str, image: str, spec: SandboxSpec, env: Mapping[str, str]) -> None:
+        """Ask the CLI for the sandbox, under the policy and with what the spec gives it."""
+        made = self._call(
+            [
+                "sandbox",
+                "create",
+                "--from",
+                image,
+                "--name",
+                name,
+                "--detach",
+                "--output",
+                "json",
+                "--policy",
+                str(self._policy),
+                "--cpu",
+                f"{spec.limits.cpus:g}",
+                "--memory",
+                f"{spec.limits.memory_mb}Mi",
+                "--no-auto-providers",
+                "--approval-mode",
+                "manual",
+                *(
+                    part
+                    for credential in spec.credentials
+                    for part in ("--provider", credential.openshell_provider or "")
+                ),
+                *(part for key, value in env.items() for part in ("--env", f"{key}={value}")),
+            ]
+        )
+        if made.code != 0:
+            raise self._refusal(made, "make the sandbox")
+
+    def _upload(self, name: str, spec: SandboxSpec) -> None:
+        """Put the trial's files in: one archive of the tree, the inputs and the bundle."""
+        with tempfile.TemporaryDirectory(prefix="assay-tree-") as scratch:
+            archive = Path(scratch) / "tree.tar"
+            pack(archive, spec)
+            sent = self._call(["sandbox", "upload", "--no-git-ignore", name, str(archive), ARCHIVE])
+        if sent.code != 0:
+            raise self._refusal(sent, "put the trial's files into the sandbox")
 
     @staticmethod
     def _check(spec: SandboxSpec) -> None:
