@@ -279,14 +279,10 @@ class OpenShellBackend:
             **{c.env_var: f"assay-placeholder-{secrets.token_hex(16)}" for c in spec.credentials},
         }
         self._check_env(env)
-        policy = self._policy_file(policy_text)
         # Said before the call: a create that fails after it provisioned leaves its sandbox.
         self._live.add(name)
         try:
-            try:
-                self._make(name, image, spec, env, policy)
-            finally:
-                policy.unlink()
+            self._make(name, image, spec, env, policy_text)
             self._upload(name, spec)
             variable = spec.credentials[0].env_var if spec.credentials else NO_VARIABLE
             settled = self._helper(name, SETTLE, (ARCHIVE, variable), seconds=_SETTLE_SECONDS)
@@ -319,19 +315,34 @@ class OpenShellBackend:
             name = f"{self._prefix}{uuid.uuid4().hex[:4]}"
         return name
 
-    @staticmethod
-    def _policy_file(text: str) -> Path:
-        """A policy's text in a file of the backend's own, in the scratch directory. Whoever
-        asked for it takes it away."""
-        fd, where = tempfile.mkstemp(prefix="assay-policy-", suffix=".yaml")
-        with os.fdopen(fd, "w", encoding="utf-8") as held:
-            held.write(text)
-        return Path(where)
-
     def _make(
-        self, name: str, image: str, spec: SandboxSpec, env: Mapping[str, str], policy: Path
+        self,
+        name: str,
+        image: str,
+        spec: SandboxSpec,
+        env: Mapping[str, str],
+        policy_text: str,
     ) -> None:
-        """Ask the CLI for the sandbox, under the policy and with what the spec gives it."""
+        """Ask the CLI for the sandbox, under the policy and with what the spec gives it.
+
+        The policy is written to a file of the backend's own, in the scratch directory, for
+        the call alone: it is taken away after it, whichever way the call went.
+        """
+        fd, where = tempfile.mkstemp(prefix="assay-policy-", suffix=".yaml")
+        policy = Path(where)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as held:
+                held.write(policy_text)
+            made = self._ask_for(name, image, spec, env, policy)
+        finally:
+            policy.unlink()
+        if made.code != 0:
+            raise self._refusal(made, "make the sandbox")
+
+    def _ask_for(
+        self, name: str, image: str, spec: SandboxSpec, env: Mapping[str, str], policy: Path
+    ) -> CliResult:
+        """The CLI's answer to the create call."""
         made = self._call(
             [
                 "sandbox",
@@ -360,8 +371,7 @@ class OpenShellBackend:
                 *(part for key, value in env.items() for part in ("--env", f"{key}={value}")),
             ]
         )
-        if made.code != 0:
-            raise self._refusal(made, "make the sandbox")
+        return made
 
     def _upload(self, name: str, spec: SandboxSpec) -> None:
         """Put the trial's files in: one archive of the tree, the inputs and the bundle."""
