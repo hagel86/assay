@@ -1,0 +1,304 @@
+"""A docker CLI for tests of the gateway container: its gateway containers are processes here.
+
+It is both runners a ``ContainerGateway`` is given: called for the plain one, ``stream``
+for the streamed one. Every call is recorded. A gateway container it is told to start is
+started for real: the entry point is run by this interpreter, with the payload it was
+given on its path and the config it was given in its environment, its control endpoint on
+the port the config names. So a test exercises the calls the harness will make on a real
+container, not a copy of them.
+
+What it does not do is Docker's. Nothing is isolated, the container's address is this
+host's own loopback, and the networks are names in a set.
+
+With ``live=False`` nothing is started: the control endpoint is answered from
+``state_reply`` to a GET and with a fixed reply to a POST. With ``deaf=True`` every
+control call fails as it would against an endpoint that is not there.
+
+The environment of every call is kept too, in ``call_envs`` beside ``calls``, and what
+each was given on its stdin in ``stdins``: that is where a control call's body, and so the
+token, travels.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from assay.eval.gateway_service import CONFIG_ENV
+
+_ENTRY = ("-P", "-s", "-S", "-B", "-u", "-m", "assay.eval.gateway_serve")
+_STATE_FORMAT = "{{.State.Status}} {{.State.ExitCode}}"
+_SCRIPTED_PLACEHOLDER = "fake-placeholder-0123456789abcdefghijklmnop"
+
+
+@dataclass
+class _Container:
+    env: dict[str, str]
+    networks: list[str] = field(default_factory=list)
+    payload: Path | None = None
+    process: subprocess.Popen[bytes] | None = None
+    output: Path | None = None
+    state: str = "created"
+
+
+class FakeGatewayDocker:
+    """A docker CLI for the gateway container's tests. See the module."""
+
+    __test__ = False
+
+    def __init__(
+        self,
+        *,
+        address: str = "127.0.0.1",
+        fail: Sequence[str] = (),
+        live: bool = True,
+        die_with: str | None = None,
+        deaf: bool = False,
+    ) -> None:
+        """``fail`` names docker actions that fail; ``die_with`` is printed by a container
+        that exits at once instead of running the entry point; ``deaf`` makes every control
+        call fail."""
+        self.calls: list[list[str]] = []
+        self.call_envs: list[dict[str, str]] = []
+        self.stdins: list[str | None] = []
+        self.address = address
+        self.fail = tuple(fail)
+        self.live = live
+        self.die_with = die_with
+        self.deaf = deaf
+        self.networks: set[str] = set()
+        self.containers: dict[str, _Container] = {}
+        # The bodies of the calls that opened a session, live or scripted.
+        self.opened: list[dict[str, Any]] = []
+        # What a scripted control endpoint answers to a GET.
+        self.state_reply: dict[str, Any] = {"open": False}
+        self._scratch = Path(tempfile.mkdtemp(prefix="assay-fake-docker-"))
+
+    # -- The two runners -----------------------------------------------------------------
+
+    def __call__(
+        self, argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        _ = env, timeout
+        argv = list(argv)
+        self.calls.append(argv)
+        self.call_envs.append(dict(env))
+        self.stdins.append(None)
+        return self._answer(argv)
+
+    def stream(
+        self,
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = env, timeout, max_output_bytes
+        argv = list(argv)
+        self.calls.append(argv)
+        self.call_envs.append(dict(env))
+        self.stdins.append(stdin)
+        code, out, err = self._answer(argv, stdin=stdin)
+        return code, out, err, False
+
+    def starting(self, *prefix: str) -> list[list[str]]:
+        return [call for call in self.calls if call[: len(prefix)] == list(prefix)]
+
+    # -- What a test asks of it ----------------------------------------------------------
+
+    def alive(self, name: str) -> bool:
+        process = self.containers[name].process
+        return process is not None and process.poll() is None
+
+    def logs(self, name: str) -> str:
+        output = self.containers[name].output
+        return "" if output is None else output.read_text(encoding="utf-8", errors="replace")
+
+    def shutdown(self) -> None:
+        """Stop every container it started, and take away its scratch."""
+        for name in list(self.containers):
+            self._stop(name)
+        shutil.rmtree(self._scratch, ignore_errors=True)
+
+    # -- docker, as far as the gateway needs it -------------------------------------------
+
+    def _answer(self, argv: list[str], *, stdin: str | None = None) -> tuple[int, str, str]:
+        assert argv[0] == "docker"
+        head, *rest = argv[1:]
+        if head == "image":
+            return (0, "[]", "")
+        if head == "network":
+            return self._network(rest)
+        if head == "create":
+            return self._create(rest)
+        if head == "cp":
+            return self._copy(rest[0], rest[1])
+        if head == "start":
+            return self._start(rest[0])
+        if head == "exec":
+            return self._exec(rest[1], rest[2:], stdin)
+        if head == "inspect":
+            assert rest[0] == "--format"
+            return self._inspect(rest[1], rest[2])
+        if head == "logs":
+            return (0, self.logs(rest[-1]), "")
+        if head == "kill":
+            return self._stop(rest[0])
+        if head == "rm":
+            assert rest[0] == "-f"
+            return self._stop(rest[1])
+        return (0, "", "")
+
+    def _network(self, rest: list[str]) -> tuple[int, str, str]:
+        action, *names = rest
+        if action in self.fail:
+            return (1, "", f"docker network {action} failed")
+        if action == "create":
+            self.networks.add(names[-1])
+            return (0, uuid.uuid4().hex + "\n", "")
+        if action == "inspect":
+            return (0, "192.168.97.1\n", "")
+        if action == "connect":
+            network, name = names
+            container = self.containers.get(name)
+            if container is None:
+                return (1, "", f"Error response from daemon: No such container: {name}")
+            container.networks.append(network)
+            return (0, "", "")
+        if action == "rm":
+            (name,) = names
+            if name not in self.networks:
+                return (1, "", f"Error response from daemon: network {name} not found")
+            self.networks.discard(name)
+            return (0, "", "")
+        return (0, "", "")
+
+    def _create(self, rest: list[str]) -> tuple[int, str, str]:
+        if "create" in self.fail:
+            return (1, "", "docker create failed")
+        name = rest[rest.index("--name") + 1]
+        if name in self.containers:
+            return (
+                1,
+                "",
+                f"Error response from daemon: The container name {name!r} is already in use",
+            )
+        env: dict[str, str] = {}
+        for flag, value in zip(rest[:-1], rest[1:], strict=False):
+            if flag in ("--env", "-e"):
+                env[value.partition("=")[0]] = value.partition("=")[2]
+        network = rest[rest.index("--network") + 1]
+        self.containers[name] = _Container(env=env, networks=[network])
+        return (0, uuid.uuid4().hex + "\n", "")
+
+    def _copy(self, source: str, target: str) -> tuple[int, str, str]:
+        container = self.containers.get(target.partition(":")[0])
+        if container is None:
+            return (1, "", f"Error response from daemon: No such container: {target}")
+        if "cp" in self.fail:
+            return (1, "", "docker cp failed")
+        if not Path(source).is_dir():
+            return (1, "", f"Could not find the file {source} in this host")
+        # Taken now, as `docker cp` takes it: what was copied is the container's after that,
+        # whatever happens to the directory it came from.
+        container.payload = self._scratch / f"{target.partition(':')[0]}-payload"
+        shutil.copytree(source, container.payload)
+        return (0, "", "")
+
+    def _start(self, name: str) -> tuple[int, str, str]:
+        container = self.containers.get(name)
+        if container is None:
+            return (1, "", f"Error response from daemon: No such container: {name}")
+        if container.payload is None:
+            return (1, "", f"Error response from daemon: nothing was copied into {name} to run")
+        if "start" in self.fail:
+            return (1, "", "docker start failed")
+        container.state = "running"
+        if not self.live:
+            return (0, name, "")
+        env = {
+            **container.env,
+            "PATH": os.environ.get("PATH", ""),
+            "PYTHONPATH": str(container.payload),
+        }
+        command = [sys.executable, *_ENTRY]
+        if self.die_with is not None:
+            command = [sys.executable, "-c", f"import sys; print({self.die_with!r}); sys.exit(1)"]
+        container.output = self._scratch / f"{name}.log"
+        with container.output.open("wb") as sink:
+            container.process = subprocess.Popen(
+                command, env=env, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT
+            )
+        return (0, name, "")
+
+    def _exec(self, name: str, call: list[str], stdin: str | None) -> tuple[int, str, str]:
+        assert call[:5] == ["python", "-P", "-s", "-B", "-c"], call
+        script, port, method, path, timeout = call[5:10]
+        if self.deaf:
+            return (3, "", "cannot reach the gateway's control endpoint: ConnectionRefusedError")
+        container = self.containers.get(name)
+        if container is None or container.state != "running":
+            return (1, "", f"Error response from daemon: Container {name} is not running")
+        if not self.live:
+            return self._scripted(container, method, stdin)
+        done = subprocess.run(
+            [sys.executable, "-P", "-s", "-B", "-c", script, port, method, path, timeout],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        return (done.returncode, done.stdout, done.stderr)
+
+    def _scripted(
+        self, container: _Container, method: str, stdin: str | None
+    ) -> tuple[int, str, str]:
+        if method == "GET":
+            return (0, "200\n" + json.dumps(self.state_reply), "")
+        self.opened.append(json.loads(stdin or "null"))
+        config = json.loads(container.env[CONFIG_ENV])
+        opened = {
+            "base_url": f"http://{self.address}:{config['proxy_port']}",
+            "placeholder": _SCRIPTED_PLACEHOLDER,
+        }
+        return (0, "200\n" + json.dumps(opened), "")
+
+    def _inspect(self, format: str, name: str) -> tuple[int, str, str]:
+        container = self.containers.get(name)
+        if container is None:
+            return (1, "", f"Error response from daemon: No such container: {name}")
+        if format.startswith('{{(index .NetworkSettings.Networks "'):
+            return (0, self.address + "\n", "")
+        assert format == _STATE_FORMAT
+        if (
+            container.state == "running"
+            and container.process is not None
+            and container.process.poll() is not None
+        ):
+            return (0, f"exited {container.process.returncode}\n", "")
+        return (0, ("running 0" if container.state == "running" else "created 0") + "\n", "")
+
+    def _stop(self, name: str) -> tuple[int, str, str]:
+        container = self.containers.get(name)
+        if container is None:
+            return (1, "", f"Error response from daemon: No such container: {name}")
+        if container.process is not None:
+            container.process.terminate()
+            try:
+                container.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                container.process.kill()
+                container.process.wait(timeout=10)
+        container.state = "stopped"
+        return (0, name, "")
