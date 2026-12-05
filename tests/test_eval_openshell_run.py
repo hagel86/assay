@@ -26,7 +26,11 @@ from assay.eval.grader import Grader
 from assay.eval.run import RunOutcome, run_eval, run_report
 from assay.eval.sandbox import openshell_backend
 from assay.eval.sandbox.base import SandboxBackend
-from assay.eval.sandbox.openshell_backend import OpenShellBackend, cli_runner
+from assay.eval.sandbox.openshell_backend import (
+    CliResult,
+    OpenShellBackend,
+    cli_runner,
+)
 from assay.eval.sandbox.openshell_gate import FINDINGS, GATE_ITEMS
 from assay.eval.sandbox.registry import backend_for
 from assay.eval.store import EvalStore
@@ -206,6 +210,35 @@ def test_a_gateway_that_does_not_answer_stops_the_run_before_anything_is_recorde
     assert "connect error: transport error" in out.message
     # Asked once whether it is there; nothing made.
     assert [call[:2] for call in cli.calls] == [["sandbox", "list"]]
+
+
+def test_a_gateway_that_stops_answering_before_the_first_trial_stops_the_run(
+    tmp_path: Path, catalog: tuple[Path, str], passed: Path
+) -> None:
+    cat_dir, repo = catalog
+    config = _config(cat_dir, tmp_path / "work")
+    down = "Error: connect error: transport error"
+
+    class AnswersOnce(FakeOpenShell):
+        """The gateway answers the startup check and is gone by the sweep."""
+
+        def _failing(self, kind: str) -> CliResult | None:
+            listed = sum(call[:2] == ["sandbox", "list"] for call in self.calls)
+            if kind == "list" and listed > 1:
+                return CliResult(1, b"", down.encode(), False)
+            return super()._failing(kind)
+
+    cli = AnswersOnce()
+    out = _run(config, _trees(tmp_path, repo), OpenShellBackend(cli=cli, docker=_Docker()), passed)
+    assert (out.exit_code, out.status) == (1, "failed")
+    assert out.message is not None and down in out.message, out.message
+    assert [call[:2] for call in cli.calls] == [["sandbox", "list"], ["sandbox", "list"]]
+    # Nothing was made, and the run, which was recorded by then, says it failed.
+    assert cli.policies == {}
+    assert out.run_id is not None
+    with FileCatalog(config.catalog_path()) as cat:
+        run = EvalStore(cat).get_run(out.run_id)
+        assert run is not None and run.status == "failed"
 
 
 def test_findings_without_the_gate_s_passes_stop_the_run_before_anything_is_recorded(
