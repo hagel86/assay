@@ -198,7 +198,12 @@ def test_the_fake_answers_what_the_backend_will_ask_and_keeps_all_of_it(tmp_path
 
     settled = _helper(cli, "settle", "/tmp/assay-tree.tar", "TOKEN")
     assert settled.stdout == f"{PLACEHOLDER_LINE}{_PLACEHOLDER}\n{GROUPS_LINE}1 72\n".encode()
-    assert sandbox.files == {"/work/seed.txt": b"seed", "/assay/in/prompt.txt": b"hi"}
+    # The archive stays where it was put, as a test may want to look at it.
+    assert sandbox.files == {
+        "/work/seed.txt": b"seed",
+        "/assay/in/prompt.txt": b"hi",
+        "/tmp/assay-tree.tar": archive.read_bytes(),
+    }
     # A variable no provider gives reads as it was set.
     archive = tmp_path / "again.tar"
     _write_tar(archive, {"work/seed.txt": b"seed"})
