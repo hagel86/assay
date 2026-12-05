@@ -103,6 +103,12 @@ def clear_pycache(root: Path) -> int:
     return cleared
 
 
+def shard(root: Path, files: list[str], index: int, count: int) -> list[str]:
+    """The stub: every file is in every part."""
+    _ = root, index, count
+    return list(files)
+
+
 def write_config(root: Path, files: list[str] | None) -> Path:
     """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, and
     ``files`` alone, when given, its to mutate. The file written."""
