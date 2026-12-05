@@ -272,7 +272,8 @@ class DockerBackend:
         self._clock = clock or time.monotonic
         self._user = user
         self._setup_network = setup_network
-        self._upstreams = tuple(upstreams)
+        # Where the gateways of this backend's trials send each credential's traffic.
+        self.upstreams = tuple(upstreams)
         # Where the gateway reads the real credential: the host environment by default.
         self._environ = environ
         self._gateway_factory = gateway_factory
@@ -366,7 +367,7 @@ class DockerBackend:
             raise BackendUnsupported(
                 "egress needs the models the trial may ask for (SandboxSpec.allowed_models)"
             )
-        upstream = next((u for u in self._upstreams if u.credential == binding.name), None)
+        upstream = next((u for u in self.upstreams if u.credential == binding.name), None)
         if upstream is None:
             raise BackendUnsupported(
                 f"no gateway upstream is configured for credential {binding.name!r}"

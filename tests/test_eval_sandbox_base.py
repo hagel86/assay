@@ -24,6 +24,7 @@ from assay.eval.sandbox.base import (
     check_backend_contract,
 )
 from assay.eval.sandbox.registry import backend_for
+from assay.eval.types import BudgetSpec, EvalConfig
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep, FakeHandle
 
 _DIGEST = "sha256:" + "a" * 64
@@ -257,6 +258,14 @@ def test_bundle_digest_tracks_bytes_names_exec_bit_and_ignores_mtime(tmp_path: P
 
 
 def test_unknown_backend_name_raises_config_error() -> None:
+    config = EvalConfig(
+        schema_version=1,
+        catalog="file:///nowhere",
+        workdir="/nowhere",
+        budget=BudgetSpec(max_trials=1, max_wall_hours=1),
+        harnesses=(),
+        arms=(),
+    )
     with pytest.raises(ConfigError) as exc_info:
-        backend_for("unknown_sandbox_backend")
+        backend_for("unknown_sandbox_backend", config)
     assert any("unknown_sandbox_backend" in p for p in exc_info.value.problems)

@@ -33,6 +33,8 @@ from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, extract_patch
 from assay.eval.run import RunOutcome, plan, run_eval
 from assay.eval.sandbox.base import ExecResult, SandboxError
+from assay.eval.sandbox.docker_backend import DockerBackend
+from assay.eval.sandbox.registry import backend_for
 from assay.eval.store import EvalStore
 from assay.eval.tasks import select_tasks
 from assay.eval.trees import SourceTarget, TreeCache
@@ -65,6 +67,7 @@ def _seed_env(
     max_wall_hours: float = 1.0,
     seed: int = 11,
     with_cred: bool = False,
+    with_upstream: bool = False,
 ) -> tuple[EvalConfig, TreeCache]:
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
@@ -173,6 +176,16 @@ def _seed_env(
             }
         }
         doc["arms"][0]["credential"] = "sub"
+    if with_upstream:
+        doc["gateway"] = {
+            "upstreams": [
+                {
+                    "credential": "sub",
+                    "base_url": "https://api.anthropic.com",
+                    "paths": ["/v1/messages"],
+                }
+            ]
+        }
     cfg = parse_eval_config(doc)
     trees = TreeCache(tmp_path / "trees", provider_for=lambda _: SourceTarget(str(repo)))
     return cfg, trees
@@ -906,3 +919,84 @@ def test_parallel_wall_cap_with_pending_trials_interrupts_after_in_flight_finish
         assert sum(1 for r in rows if r.status == "running") == 0
     # Only the 2 claimed trials reached the backend; nothing new started after the cap.
     assert len([c for c in sb.calls if c[0] == "create"]) == 2
+
+
+# ---- EV14b: a run with egress ---------------------------------------------------------
+
+
+def test_an_egress_run_is_refused_without_a_preflight_probe_and_runs_with_one_that_passes(
+    tmp_path: Path,
+) -> None:
+    # The probe is what shows the host firewall holds (5.3). No probe is not a passed
+    # probe: a run with egress fails closed, and starts no trial.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, with_cred=True)
+    never = FakeBackend(script=[])
+    refused = run_eval(cfg, epochs=1, sandbox=never, trees=trees)
+    assert refused.exit_code == 1
+    assert refused.status == "failed"
+    assert refused.message is not None and "preflight" in refused.message
+    assert refused.run_id is None
+    assert never.calls == []
+
+    checked = FakeBackend(script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.0))] * 2)
+    ran = run_eval(
+        cfg,
+        epochs=1,
+        sandbox=checked,
+        trees=trees,
+        adapter_factory=_adapter_factory(2),
+        grader=Grader(FakeTestRunner([])),
+        egress_preflight=lambda: True,
+    )
+    assert len(checked.specs) == 2
+    assert ran.status == "finished"
+
+
+def test_a_rejected_credential_stops_the_run_at_once(tmp_path: Path) -> None:
+    # One trial whose provider rejected the credential says how every other one would
+    # end. No further trial is started, and the ones already running finish. The run is
+    # interrupted, so a resume retries once the credential is fixed.
+    rejected = ExecResult(0, False, "", "", False, 0.0, provider_signal="credential_rejected")
+    # Three trials are planned. With two workers the second was already running when the
+    # first came back, so it finishes too; the third is never started.
+    for workers, started in ((1, 1), (2, 2)):
+        cfg, trees = _seed_env(tmp_path / f"w{workers}", n_tasks=3, with_cred=True)
+        sandbox = FakeBackend(script=[FakeExecStep(rejected) for _ in range(6)])
+        out = run_eval(
+            cfg,
+            arms=["arm-a"],
+            epochs=1,
+            workers=workers,
+            adapter_factory=_adapter_factory(6),
+            sandbox=sandbox,
+            trees=trees,
+            grader=Grader(FakeTestRunner([])),
+            egress_preflight=lambda: True,
+        )
+        assert out.exit_code == 2
+        assert out.status == "interrupted"
+        assert out.message is not None and "credential" in out.message
+        assert len(sandbox.specs) == started
+        assert out.run_id is not None
+        with FileCatalog(cfg.catalog_path()) as cat:
+            store = EvalStore(cat)
+            run = store.get_run(out.run_id)
+            assert run is not None and run.status == "interrupted"
+            rows = store.trials(out.run_id)
+        ended = [row for row in rows if row.status == "done"]
+        assert [(row.outcome, row.error_code) for row in ended] == [
+            ("infra_error", "credential_rejected")
+        ] * started
+        assert len([row for row in rows if row.status != "done"]) == 3 - started
+
+
+def test_the_docker_backend_a_run_builds_serves_the_configured_upstreams(tmp_path: Path) -> None:
+    # Without them the backend refuses an egress spec: it has nowhere to send the trial.
+    wired, _ = _seed_env(tmp_path, n_tasks=1, with_cred=True, with_upstream=True)
+    backend = backend_for("docker", wired)
+    assert isinstance(backend, DockerBackend)
+    assert backend.upstreams == wired.gateway.upstreams
+    bare, _ = _seed_env(tmp_path / "bare", n_tasks=1)
+    bare_backend = backend_for("docker", bare)
+    assert isinstance(bare_backend, DockerBackend)
+    assert bare_backend.upstreams == ()
