@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from datetime import timedelta
+from pathlib import Path
+from typing import ClassVar, Protocol
 
-from assay.docker import streaming_runner_bytes
+from assay.docker import ProcessRunner, streaming_runner_bytes, subprocess_runner
+from assay.eval.sandbox.base import (
+    EgressDenial,
+    ExecResult,
+    SandboxHandle,
+    SandboxSpec,
+)
+
+# The CLI's limit on what it passes a command on stdin.
+STDIN_LIMIT = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -77,3 +89,72 @@ def cli_runner(binary: str = "openshell") -> CliRunner:
         return CliResult(code=code, stdout=out, stderr=err, truncated=truncated)
 
     return run
+
+
+@dataclass
+class OpenShellHandle:
+    """A trial's sandbox while it stands, and what was last read from it after it is gone."""
+
+    spec: SandboxSpec
+    name: str
+    vars: Mapping[str, str]
+    network_enabled: bool
+    groups: tuple[int, ...] = ()
+    denials: tuple[EgressDenial, ...] = ()
+    destroyed: bool = False
+
+
+class OpenShellBackend:
+    """``SandboxBackend`` on OpenShell. See the module."""
+
+    name: ClassVar[str] = "openshell"
+
+    def __init__(
+        self,
+        *,
+        cli: CliRunner,
+        policy: Path,
+        docker: ProcessRunner = subprocess_runner,
+        run: str = "",
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        stdin_limit: int = STDIN_LIMIT,
+    ) -> None:
+        self._cli = cli
+        self._policy = Path(policy)
+        self._stdin_limit = stdin_limit
+        self._prefix = "assay-00000000-"
+        self._live: set[str] = set()
+
+    @property
+    def prefix(self) -> str:
+        """What the name of every sandbox this backend makes begins with."""
+        return self._prefix
+
+    @property
+    def active_handles(self) -> int:
+        return len(self._live)
+
+    def create(self, spec: SandboxSpec) -> SandboxHandle:
+        raise NotImplementedError
+
+    def exec(
+        self,
+        handle: SandboxHandle,
+        argv: Sequence[str],
+        *,
+        stdin: str | None,
+        timeout: timedelta,
+        max_output_bytes: int,
+        env: Mapping[str, str] | None = None,
+    ) -> ExecResult:
+        raise NotImplementedError
+
+    def destroy(self, handle: SandboxHandle) -> None:
+        raise NotImplementedError
+
+    def delete(self, name: str) -> None:
+        raise NotImplementedError
+
+    def sweep(self) -> list[str]:
+        raise NotImplementedError

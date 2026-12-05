@@ -16,6 +16,7 @@ raises, so a test fails at the call and not somewhere after it.
 from __future__ import annotations
 
 import io
+import json
 import tarfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -66,7 +67,9 @@ class FakeOpenShell:
     ``fail`` makes a command fail: for its kind
     (``create``, ``upload``, ``exec``, ``logs``, ``delete``) it gives the exit code and the
     stderr it answers with. ``agent`` is what the agent's command comes back with, a
-    ``CliResult`` or a function of the command. Every other command succeeds quietly.
+    ``CliResult`` or a function of the command. ``tree`` is what the command that hands the
+    work tree back answers, in place of the files it holds. Every other command succeeds
+    quietly.
     """
 
     __test__ = False
@@ -80,6 +83,7 @@ class FakeOpenShell:
         fail: dict[str, tuple[int, str]] | None = None,
         agent: CliResult | Callable[[Sequence[str]], CliResult] = _OK,
         placeholder_variables: Sequence[str] = (),
+        tree: bytes | None = None,
     ) -> None:
         self.calls: list[list[str]] = []
         self.stdins: list[bytes | None] = []
@@ -91,6 +95,8 @@ class FakeOpenShell:
         self.fail = {} if fail is None else fail
         self.agent = agent
         self.placeholder_variables = tuple(placeholder_variables)
+        # What the command that hands the tree back answers, in place of the files it holds.
+        self.tree = tree
 
     def __call__(
         self, argv: Sequence[str], *, stdin: bytes | None, timeout: float, max_output_bytes: int
@@ -100,6 +106,12 @@ class FakeOpenShell:
         self.calls.append(argv)
         self.stdins.append(stdin)
         head, *rest = argv
+        if head == "sandbox" and rest[:1] == ["list"]:
+            listed = {
+                "next_page_token": "",
+                "sandboxes": [{"name": name} for name in self.sandboxes],
+            }
+            return CliResult(0, json.dumps(listed).encode(), b"", False)
         if head == "sandbox" and rest and rest[0] in _KINDS:
             answer: CliResult = getattr(self, f"_{rest[0]}")(rest[1:])
             return answer
@@ -183,7 +195,8 @@ class FakeOpenShell:
         if what == "settle":
             # The archive is unpacked where its members say, under the root.
             archive, variable = args[1], args[2]
-            held = sandbox.files.pop("/" + archive.lstrip("/"))
+            # The archive stays where it was put, as a test may want to look at it.
+            held = sandbox.files["/" + archive.lstrip("/")]
             with tarfile.open(fileobj=io.BytesIO(held)) as tar:
                 for member in tar.getmembers():
                     if member.isfile():
@@ -196,6 +209,8 @@ class FakeOpenShell:
             )
             return CliResult(0, said.encode(), b"", False)
         if what == "tree":
+            if self.tree is not None:
+                return CliResult(0, self.tree, b"", False)
             out = io.BytesIO()
             with tarfile.open(fileobj=out, mode="w") as tar:
                 for path, data in sorted(sandbox.files.items()):
