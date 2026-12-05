@@ -23,6 +23,7 @@ from assay.eval.gateway import (
     GatewayError,
     GatewaySession,
     TokenUsage,
+    UsageMeter,
 )
 from assay.eval.types import CredentialSpec, UpstreamSpec
 
@@ -636,6 +637,38 @@ def test_over_the_token_budget_the_next_call_gets_the_gateways_own_429(
             assert session.budget_refusals == refused
         assert len(upstream.requests) == 3
         assert session.provider_signal is None
+
+
+def test_responses_settling_together_are_all_counted() -> None:
+    # Each request has a thread of its own, and the session's meter is one. What one
+    # response spent is read while another is being added, so a meter that adds in the
+    # open loses one of them: the trial under-counts, and its budget's 429 comes late.
+
+    class _Arriving(TokenUsage):
+        """A usage still coming in: its input count takes a moment to read."""
+
+        @property
+        def input_tokens(self) -> int:
+            time.sleep(0.05)
+            return 1
+
+        @input_tokens.setter
+        def input_tokens(self, value: int) -> None:
+            pass
+
+    meter = UsageMeter()
+    together = threading.Barrier(4)
+
+    def settle() -> None:
+        together.wait()
+        meter.record(_Arriving())
+
+    settling = [threading.Thread(target=settle) for _ in range(4)]
+    for thread in settling:
+        thread.start()
+    for thread in settling:
+        thread.join()
+    assert meter.tokens.input_tokens == 4
 
 
 def test_a_json_reply_is_accounted_for_before_the_client_can_finish_reading_it(
