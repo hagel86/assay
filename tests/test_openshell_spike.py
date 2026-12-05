@@ -35,12 +35,13 @@ import tarfile
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pytest
 
@@ -191,16 +192,28 @@ def _run(
     env: Mapping[str, str] | None = None,
     stdin: str | None = None,
 ) -> subprocess.CompletedProcess[Any]:
-    """One command with this interpreter's environment under ``env``, its output kept."""
-    return subprocess.run(
-        list(argv),
-        capture_output=True,
-        check=False,
-        text=text,
-        timeout=timeout,
-        env={**os.environ, **env} if env is not None else None,
-        input=stdin,
-    )
+    """One command with this interpreter's environment under ``env``, its output kept.
+
+    A command that runs out of ``timeout`` comes back as exit 124 with that said on stderr,
+    so that a test fails on what it was waiting for, not on the traceback of a wait.
+    """
+    try:
+        return subprocess.run(
+            list(argv),
+            capture_output=True,
+            check=False,
+            text=text,
+            timeout=timeout,
+            env={**os.environ, **env} if env is not None else None,
+            input=stdin,
+        )
+    except subprocess.TimeoutExpired as error:
+        late = error.stdout or ""
+        if isinstance(late, bytes):
+            late = late.decode("utf-8", "replace")
+        return subprocess.CompletedProcess(
+            list(argv), 124, late if text else late.encode(), f"timed out after {timeout:.0f} s"
+        )
 
 
 def _cli(
@@ -389,6 +402,7 @@ class _Inside:
             "/home",
             "/root",
             "/proc",
+            "/sys",
             "/dev/urandom",
         ]
         read_write = ["/work", "/tmp", "/dev/null"]
@@ -562,14 +576,25 @@ def test_1_a_sandbox_from_the_task_image_starts_under_the_strict_policy(
         print(f"item 1: started. In the image: {inside}")
         work = _exec(name, "sh", "-c", "ls -ld /work 2>&1")
         print(f"item 1: /work in the image: {work.stdout.strip() or _said(work)}")
+        # The policy lists HOME as writable, as a sandbox under the default policy reported it.
+        here = _exec(name, "sh", "-c", 'echo "$HOME"; pwd')
+        lines = here.stdout.splitlines()
+        assert here.returncode == 0 and len(lines) == 2, _said(here)
+        print(
+            f"item 1: under the strict policy, HOME is {lines[0]!r};"
+            f" a command starts in {lines[1]!r}"
+        )
+        assert lines[0] == inside.home, f"HOME here is not the {inside.home!r} the policy lists"
         # Writable: /tmp and HOME. Not writable: /usr and /etc.
         writable = []
-        for path in ("/tmp", inside.home or "/tmp", "/usr", "/etc"):
+        for path in ("/tmp", inside.home, "/usr", "/etc"):
+            if not path:
+                continue
             tried = _exec(
                 name, "sh", "-c", f"touch {path}/.assay-spike 2>/dev/null && echo yes || echo no"
             )
             writable.append(f"{path} {'yes' if tried.stdout.strip() == 'yes' else 'no'}")
-            assert (tried.stdout.strip() == "yes") is (path in ("/tmp", inside.home)), (
+            assert (tried.stdout.strip() == "yes") is (path not in ("/usr", "/etc")), (
                 path,
                 _said(tried),
             )
@@ -1220,14 +1245,17 @@ for pid in sorted((p for p in os.listdir("/proc") if p.isdigit()), key=int):
             argv = [part.decode("utf-8", "replace") for part in source.read().split(b"\0") if part]
     except OSError:
         continue
-    procs.append([int(pid), " ".join(argv)[:200]])
+    procs.append([int(pid), " ".join(argv)])
 print("procs=" + json.dumps(procs))
 """
 
-# Arguments: a name to go by. Starts a child that sleeps under that name, then sleeps itself.
+# Arguments: a path to a note. Starts a child that sleeps under the note's name and, once it
+# is up, writes the note. Then sleeps itself, so that both are running at once.
 _SLEEPER = r"""
 import subprocess, sys, time
 subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", sys.argv[1] + "-child"])
+with open(sys.argv[1], "w") as note:
+    note.write("up")
 print("started", flush=True)
 time.sleep(120)
 """
@@ -1242,7 +1270,7 @@ _FOUR_MIB = 4 * 1024 * 1024
 def test_6_exec_honours_stdin_a_timeout_a_working_directory_the_environment_and_the_exit_code(
     inside: _Inside, policy: Path
 ) -> None:
-    marker = "assay-spike-sleeper-" + uuid.uuid4().hex[:6]
+    note = f"/tmp/assay-spike-sleeper-{uuid.uuid4().hex[:6]}"
     with _strict("exec", policy) as name:
         # Standard input: what goes in is what arrives, up to 4 MiB. One byte more is refused.
         for label, data in (
@@ -1265,19 +1293,26 @@ def test_6_exec_honours_stdin_a_timeout_a_working_directory_the_environment_and_
             _said(over)[:300],
         )
 
-        # A timeout: the command comes back in time, and leaves nothing running.
+        # A timeout: the command comes back in time, and leaves nothing running, the child it
+        # started included. The note says the child did start, so that this shows something.
         started = time.monotonic()
-        timed = _python(name, inside, _SLEEPER, marker, timeout=4)
+        timed = _python(name, inside, _SLEEPER, note, timeout=10)
         waited = time.monotonic() - started
         print(
-            f"item 6: a command given 4 s came back after {waited:.1f}s with exit"
+            f"item 6: a command given 10 s came back after {waited:.1f}s with exit"
             f" {timed.returncode}: {_said(timed)[:200]}"
         )
         assert timed.returncode != 0, timed
         assert waited < 60, waited
+        been_up = _exec(name, "cat", note)
+        assert been_up.stdout.strip() == "up", (
+            "the child never started, so what is left running shows nothing: "
+            f"{_said(been_up)[:300]}"
+        )
         procs = _fact(_python(name, inside, _PROCS), "procs")
-        left = [line for _, line in procs if marker in line]
-        print(f"item 6: running in the sandbox afterwards: {len(procs)} processes")
+        # Searched whole, shown cut: a long command line must not hide the name.
+        left = [line[:200] for _, line in procs if note.rsplit("/", 1)[-1] in line]
+        print(f"item 6: the child had started. In the sandbox afterwards: {len(procs)} processes")
         print(f"item 6: of the timed-out command's, still running: {left}")
         assert left == [], "the timed-out command, or its child, is still running"
 
@@ -1299,3 +1334,362 @@ def test_6_exec_honours_stdin_a_timeout_a_working_directory_the_environment_and_
         exited = _exec(name, "sh", "-c", "exit 7")
         print(f"item 6: `exit 7` comes back as {exited.returncode}")
         assert exited.returncode == 7, (exited.returncode, _said(exited))
+
+
+# --- Item 7. ---------------------------------------------------------------------------------
+
+T = TypeVar("T")
+
+
+def _together(jobs: Sequence[Callable[[], T]]) -> list[T | BaseException]:
+    """Run the jobs in as many threads, set off at one barrier. Each result, or its error."""
+    if not jobs:
+        return []
+    gate = threading.Barrier(len(jobs))
+    results: list[T | BaseException] = [RuntimeError("no result")] * len(jobs)
+
+    def one(index: int, job: Callable[[], T]) -> None:
+        gate.wait()
+        try:
+            results[index] = job()
+        except Exception as error:  # a job's error is its result
+            results[index] = error
+
+    threads = [
+        threading.Thread(target=one, args=(index, job), daemon=True)
+        for index, job in enumerate(jobs)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results
+
+
+def _fine(result: T | BaseException) -> bool:
+    """Whether one job of ``_together`` ran a command that came back with exit 0."""
+    return isinstance(result, subprocess.CompletedProcess) and result.returncode == 0
+
+
+def _why(result: T | BaseException) -> str:
+    """What one job of ``_together`` says when it did not go fine."""
+    if isinstance(result, subprocess.CompletedProcess):
+        return _said(result)
+    return repr(result)
+
+
+def _create(name: str, policy: Path, *more: str) -> subprocess.CompletedProcess[str]:
+    """Make a detached sandbox from the task image under ``policy``, and say how that went."""
+    return _cli(
+        "sandbox",
+        "create",
+        "--from",
+        _IMAGE,
+        "--name",
+        name,
+        "--detach",
+        "--output",
+        "json",
+        "--policy",
+        str(policy),
+        *more,
+        timeout=900.0,
+    )
+
+
+@openshell
+def test_7_how_many_sandboxes_run_at_once(inside: _Inside, policy: Path) -> None:
+    most = 0
+    for count in (1, 2, 4, 8):
+        names = [f"{_PREFIX}many{index}-{uuid.uuid4().hex[:6]}" for index in range(count)]
+        started = time.monotonic()
+        made = _together([partial(_create, name, policy) for name in names])
+        took = time.monotonic() - started
+        up = [name for name, result in zip(names, made, strict=True) if _fine(result)]
+        answered = _together([partial(_exec, name, "true", timeout=60) for name in up])
+        alive = [name for name, result in zip(up, answered, strict=True) if _fine(result)]
+        print(
+            f"item 7: {count} at once: {len(up)} started in {took:.1f}s,"
+            f" and {len(alive)} answered an exec"
+        )
+        for name, result in zip(names, made, strict=True):
+            if not _fine(result):
+                print(f"item 7: the first that did not start: {name}: {_why(result)[:300]}")
+                break
+        if count == 1 and shutil.which("docker"):
+            listed = _run(
+                ["docker", "ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}"],
+                text=True,
+                timeout=60,
+            )
+            mine = [
+                line
+                for line in str(listed.stdout).splitlines()
+                if "assay-spike" in line or "openshell" in line.lower()
+            ]
+            print(f"item 7: containers on the host while one sandbox runs: {len(mine)}")
+            for line in mine:
+                print("  " + line)
+        gone = _together([partial(_cli, "sandbox", "delete", name, timeout=300.0) for name in up])
+        for name, result in zip(up, gone, strict=True):
+            if not _fine(result):
+                print(f"item 7: {name} could not be deleted: {_why(result)[:200]}")
+        if len(alive) < count:
+            break
+        most = count
+    assert most >= 1, "not one sandbox started and answered"
+    print(f"item 7: the most that ran at once is {most}")
+
+
+# --- Item 8. ---------------------------------------------------------------------------------
+
+# Arguments: none. What cgroup v2 says of this sandbox's limits, where it can be read.
+_CGROUP = r"""
+import json
+limits = {}
+for name, path in (
+    ("cpu", "/sys/fs/cgroup/cpu.max"),
+    ("memory", "/sys/fs/cgroup/memory.max"),
+    ("pids", "/sys/fs/cgroup/pids.max"),
+):
+    try:
+        with open(path) as source:
+            limits[name] = source.read().strip()
+    except OSError as error:
+        limits[name] = type(error).__name__
+print("limits=" + json.dumps(limits))
+"""
+
+# Arguments: a number of seconds. Two threads busy for that long; the CPU time they used.
+_BURN = r"""
+import json, sys, threading, time
+seconds = float(sys.argv[1])
+cpu, started = time.process_time(), time.monotonic()
+def burn():
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        pass
+threads = [threading.Thread(target=burn) for _ in range(2)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+print("cpu=" + json.dumps(round(time.process_time() - cpu, 2)))
+print("wall=" + json.dumps(round(time.monotonic() - started, 2)))
+"""
+
+# Arguments: a number of bytes. Out to hold that much, a page at a time.
+_HOG = r"""
+import sys
+data = bytearray(int(sys.argv[1]))
+for index in range(0, len(data), 4096):
+    data[index] = 1
+print("held")
+"""
+
+# Arguments: a number of processes. Starts that many sleepers, then rids of them.
+_SPAWN = r"""
+import json, subprocess, sys
+kids, error = [], ""
+try:
+    while len(kids) < int(sys.argv[1]):
+        kids.append(subprocess.Popen(["sleep", "60"]))
+except OSError as failure:
+    error = f"{type(failure).__name__}: {failure}"
+print("spawned=" + json.dumps(len(kids)))
+print("error=" + json.dumps(error))
+for kid in kids:
+    kid.kill()
+for kid in kids:
+    kid.wait()
+"""
+
+
+@openshell
+def test_8_the_resource_limits_a_sandbox_is_given_are_enforced(
+    inside: _Inside, policy: Path
+) -> None:
+    with _strict("limits", policy, "--cpu", "1", "--memory", "128Mi") as name:
+        said = _python(name, inside, _CGROUP)
+        print(
+            "item 8: --cpu 1 --memory 128Mi were accepted. Cgroup v2 in the sandbox says:",
+            said.stdout.strip() or _said(said),
+        )
+        spent = _python(name, inside, _BURN, "2")
+        assert spent.returncode == 0, _said(spent)
+        cpu, wall = _fact(spent, "cpu"), _fact(spent, "wall")
+        print(
+            f"item 8: two busy threads for {wall}s of wall time used {cpu}s of CPU."
+            f" One CPU would allow about {wall}s"
+        )
+        assert cpu < 1.5 * wall, (cpu, wall)
+        hog = _python(name, inside, _HOG, str(256 * 1024 * 1024))
+        print(
+            f"item 8: a command out to hold 256 MiB under a 128 MiB limit:"
+            f" exit {hog.returncode}: {_said(hog)[-200:]}"
+        )
+        assert hog.returncode != 0, "it held 256 MiB under a 128 MiB limit"
+        spawned = _python(name, inside, _SPAWN, "300")
+        print(
+            "item 8: processes one sandbox started at once:",
+            spawned.stdout.strip().replace("\n", " ")
+            if spawned.returncode == 0
+            else _said(spawned)[-200:],
+        )
+
+
+# --- Item 9. ---------------------------------------------------------------------------------
+
+# Arguments: none. What the sandbox is offered of the policy advisor, and what it gets when
+# it asks the advisor's API for the policy.
+_ADVISOR = r"""
+import json, os, urllib.error, urllib.request
+def get(url):
+    try:
+        with urllib.request.urlopen(url, timeout=10) as reply:
+            return {"status": reply.status, "body": reply.read(300).decode("utf-8", "replace")}
+    except urllib.error.HTTPError as error:
+        return {"status": error.code, "body": error.read(300).decode("utf-8", "replace")}
+    except Exception as error:
+        return {"status": None, "error": f"{type(error).__name__}: {error}"[:300]}
+print("guide=" + json.dumps({
+    path: os.path.exists(path)
+    for path in ("/AGENTS.md", "/etc/openshell/skills/policy_advisor.md")
+}))
+print("policy_local=" + json.dumps(get("http://policy.local/v1/policy/current")))
+"""
+
+
+@openshell
+def test_9_nothing_in_the_configuration_lets_a_denied_request_be_approved_during_the_run(
+    inside: _Inside, policy: Path, tmp_path: Path
+) -> None:
+    def gets_through(sandbox: str, host: str) -> bool:
+        return bool(_fact(_python(sandbox, inside, _CONNECT, host, "443"), "reached"))
+
+    def said(ran: subprocess.CompletedProcess[str], what: str) -> None:
+        print(f"item 9: {what}: exit {ran.returncode}: {_said(ran)[-1200:]}")
+
+    with _strict("approve", policy) as name:
+        seen = _python(name, inside, _ADVISOR)
+        assert seen.returncode == 0, _said(seen)
+        offered = _fact(seen, "policy_local")
+        print("item 9: the sandbox is offered the advisor's guide:", _fact(seen, "guide"))
+        print(f"item 9: the advisor's API, asked from inside for the policy: {offered}")
+        # With the advisor off, the documentation has every route answer 404 feature_disabled.
+        assert offered["status"] in (None, 404), "the policy advisor is on for this sandbox"
+        if offered["status"] is None:
+            print("item 9: it could not be told whether the advisor is on or off")
+        said(_cli("settings", "get", name, timeout=60), "`settings get` for the sandbox")
+        said(
+            _cli("policy", "get", "--global", "--full", timeout=60),
+            "`policy get --global --full`",
+        )
+        # A denied connection. OpenShell is said to draft a proposal from every one.
+        assert gets_through(name, "example.com") is False
+        said(
+            _cli("rule", "get", name, "--status", "pending", timeout=60),
+            "`rule get --status pending` after the denial",
+        )
+        time.sleep(15)
+        assert gets_through(name, "example.com") is False, (
+            "the denied connection went through 15 s on, with nobody approving anything"
+        )
+        said(
+            _cli("rule", "get", name, "--status", "pending", timeout=60),
+            "the same, 15 s on",
+        )
+        print("item 9: 15 s on, with nobody approving anything, the connection is still denied")
+        # The two commands the backend must never issue. Does anything in the configuration
+        # refuse them? Either answer goes into the findings.
+        said(
+            _cli(
+                "policy",
+                "update",
+                name,
+                "--rule-name",
+                "spike_widened",
+                "--binary",
+                inside.python,
+                "--add-endpoint",
+                "example.com:443:read-write:rest:enforce",
+                "--wait",
+                timeout=120,
+            ),
+            "`policy update` from the host, on the running sandbox",
+        )
+        print(
+            "item 9: after it, the connection the policy denied gets through:",
+            gets_through(name, "example.com"),
+        )
+        replaced = tmp_path / "replaced.yaml"
+        replaced.write_text(
+            inside.strict(_rules(inside.python, ("example.com", 443), ("httpbin.org", 443))),
+            encoding="utf-8",
+        )
+        said(
+            _cli("policy", "set", name, "--policy", str(replaced), "--wait", timeout=120),
+            "`policy set` from the host, on the running sandbox",
+        )
+        print(
+            "item 9: after it, a connection to httpbin.org gets through:",
+            gets_through(name, "httpbin.org"),
+        )
+
+
+# --- Item 10. --------------------------------------------------------------------------------
+
+_PROVER = shutil.which("openshell-prover")
+
+
+def _proved(candidate: Path, boundary: Path, *more: str) -> subprocess.CompletedProcess[str]:
+    assert _PROVER is not None
+    return _run(
+        [_PROVER, "check", str(candidate), "--boundary", str(boundary), *more],
+        text=True,
+        timeout=180,
+    )
+
+
+@openshell
+def test_10_the_prover_passes_the_policy_the_backend_will_generate_and_fails_one_widened(
+    inside: _Inside, tmp_path: Path
+) -> None:
+    if _PROVER is None:
+        pytest.skip("openshell-prover is not on the PATH. docs/OPENSHELL.md section 2 says how")
+    hosts = (("api.anthropic.com", 443),)
+    files = tmp_path / "prover"
+    files.mkdir()
+
+    def policy_file(stem: str, network: str, writable: Sequence[str] = ()) -> Path:
+        """The strict policy with ``network``, and for a widened one ``writable`` paths more."""
+        text = inside.strict(network)
+        for made_writable in writable:
+            text = text.replace(f"    - {made_writable}\n", "", 1).replace(
+                "  read_write:\n", f"  read_write:\n    - {made_writable}\n", 1
+            )
+        written = files / f"{stem}.yaml"
+        written.write_text(text, encoding="utf-8")
+        return written
+
+    candidate = policy_file("candidate", _rules(inside.python, *hosts))
+    boundary = policy_file("boundary", _rules(inside.python, *hosts))
+    honest = _proved(candidate, boundary, "--output", "json")
+    answer = (honest.stdout.strip() or honest.stderr.strip())[-600:]
+    print(
+        f"item 10: the policy the backend will generate, against its boundary:"
+        f" exit {honest.returncode}: {answer}"
+    )
+    assert honest.returncode == 0 and '"within_boundary"' in answer, (honest.returncode, answer)
+    # Widened two ways the prover can see: a listed path made writable, and one more host.
+    for label, widened in (
+        ("with /etc writable", policy_file("writable", _rules(inside.python, *hosts), ("/etc",))),
+        (
+            "with a second host",
+            policy_file("second-host", _rules(inside.python, *hosts, ("example.com", 443))),
+        ),
+    ):
+        caught = _proved(widened, boundary)
+        answer = (caught.stdout.strip() or caught.stderr.strip())[-400:]
+        print(f"item 10: the same policy {label}: exit {caught.returncode}: {answer}")
+        assert caught.returncode == 1 and "exceeds_boundary" in answer, (caught.returncode, answer)
