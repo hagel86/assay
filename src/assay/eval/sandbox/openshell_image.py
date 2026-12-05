@@ -34,7 +34,6 @@ _LAYER = "RUN mkdir -p /work /assay/in /opt/harness && chmod 0777 /work /assay/i
 _RECIPE = 1
 _BUILD_TIMEOUT = 30 * 60.0
 _ID = re.compile(r"sha256:[0-9a-f]{64}")
-_ID_FORMAT = "{{.Id}}"
 
 
 class TaskImages:
@@ -55,22 +54,30 @@ class TaskImages:
         return self._made[digest]
 
     def _build(self, ref: str, digest: str) -> str:
-        """The image for a task image, found as it was made before or made now.
+        """The image for a task image: as a run before kept it, or as it is made now.
 
         It is kept under a tag that names the task image's digest, so a later run finds it
         with one inspect and builds nothing.
         """
         tag = f"assay-task:v{_RECIPE}-{digest[7:31]}"
-        # Asked, not demanded: that it is not there is the answer, and the image is built.
+        kept = self._kept(tag)
+        return kept if kept is not None else self._make(ref, digest, tag)
+
+    def _kept(self, tag: str) -> str | None:
+        """The ID of the image kept under ``tag``, or None. Asked, not demanded: that it is
+        not there is the answer."""
         code, out, _ = docker_call(
             self._docker,
-            ["docker", "image", "inspect", "--format", _ID_FORMAT, tag],
+            ["docker", "image", "inspect", "--format", "{{.Id}}", tag],
             docker_child_env(),
             "look for the task image with its layer",
             INSPECT_TIMEOUT_SECONDS,
         )
-        if code == 0 and (found := _ID.fullmatch(out.strip())) is not None:
-            return found.group()
+        found = _ID.fullmatch(out.strip()) if code == 0 else None
+        return None if found is None else found.group()
+
+    def _make(self, ref: str, digest: str, tag: str) -> str:
+        """Tag the task image under a name of the harness's and build the layer on it."""
         base = f"assay-task-base:{digest[7:]}"
         with tempfile.TemporaryDirectory(prefix="assay-image-") as scratch:
             root = Path(scratch)
