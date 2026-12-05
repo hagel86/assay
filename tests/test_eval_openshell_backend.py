@@ -6,6 +6,7 @@ fact from the EV18 spike or from the gateway on 5 Dec 2026.
 
 from __future__ import annotations
 
+import logging
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -275,7 +276,7 @@ def _command_of(call: Sequence[str]) -> list[str]:
 
 def test_the_agent_s_command_is_run_as_asked_and_comes_back_as_it_answered(tmp_path: Path) -> None:
     cli = FakeOpenShell(agent=_answer(137, b"out\n", b"killed", truncated=True))
-    backend = _backend(cli)
+    backend = _backend(cli, clock=lambda: 0.0)
     handle = _made(backend, _spec(tmp_path / "w"))
     ran = _run(backend, handle, stdin="say this\n")
     assert (ran.exit_code, ran.timed_out) == (137, False)
@@ -339,7 +340,7 @@ def test_after_the_agent_s_command_what_it_may_have_left_is_killed(tmp_path: Pat
     # sandbox's own groups and the killer's own is killed, one pid at a time since a sandbox
     # refuses a kill by group.
     own = [call for call in _execs(cli) if _command_of(call)[0] == "sh"]
-    assert len(own) == 5
+    assert len(own) == 3
     for command in map(_command_of, own[1:]):
         assert command[2].startswith(f"{HELPER_MARK}kill-left")
         assert command[3:] == ["sh", "1", "55", "74"]
@@ -347,19 +348,21 @@ def test_after_the_agent_s_command_what_it_may_have_left_is_killed(tmp_path: Pat
 
 
 def test_a_kill_the_sandbox_refuses_is_a_warning_and_the_command_s_result_stands(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    said: FakeOpenShell = FakeOpenShell(agent=_answer(0, b"done"))
+    said = FakeOpenShell(agent=_answer(0, b"done"))
 
     def refusing(argv: Sequence[str], **what: Any) -> CliResult:
-        if f"{HELPER_MARK}kill-left" in argv:
+        if any(arg.startswith(f"{HELPER_MARK}kill-left") for arg in argv):
             return _answer(1, err=b"kill: Operation not permitted")
         return said(argv, **what)
 
     backend = _backend(refusing)
     handle = _made(backend, _spec(tmp_path / "w"))
-    ran = _run(backend, handle)
+    with caplog.at_level(logging.WARNING, logger="assay.eval.sandbox.openshell_backend"):
+        ran = _run(backend, handle)
     assert (ran.exit_code, ran.stdout) == (0, "done") and handle.destroyed is False
+    assert f"sandbox {handle.name}: cannot make sure nothing is left running" in caplog.text
 
 
 def test_a_stdin_over_what_openshell_passes_is_refused_before_any_call(tmp_path: Path) -> None:
