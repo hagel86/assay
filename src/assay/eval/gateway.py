@@ -145,23 +145,29 @@ class UsageMeter:
 
     A response whose usage could not be read sets ``unknown``. What other responses
     measured still counts: unknown is not zero, and not a reason to drop the rest.
+
+    Each request is handled in a thread of its own and they share the session, so what
+    is added is added under a lock. ``tokens`` is replaced whole, so whoever reads it
+    reads one response's worth or the next's, never a sum half made.
     """
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.tokens = TokenUsage()
         self.unknown = False
 
     def record(self, usage: TokenUsage | None) -> None:
         """Count one upstream response: its usage, or that there was none to read."""
-        if usage is None:
-            self.unknown = True
-            return
-        self.tokens = TokenUsage(
-            self.tokens.input_tokens + usage.input_tokens,
-            self.tokens.output_tokens + usage.output_tokens,
-            self.tokens.cache_creation_tokens + usage.cache_creation_tokens,
-            self.tokens.cache_read_tokens + usage.cache_read_tokens,
-        )
+        with self._lock:
+            if usage is None:
+                self.unknown = True
+                return
+            self.tokens = TokenUsage(
+                self.tokens.input_tokens + usage.input_tokens,
+                self.tokens.output_tokens + usage.output_tokens,
+                self.tokens.cache_creation_tokens + usage.cache_creation_tokens,
+                self.tokens.cache_read_tokens + usage.cache_read_tokens,
+            )
 
 
 class _NotUsage(Exception):
