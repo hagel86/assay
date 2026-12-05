@@ -394,10 +394,9 @@ def test_after_the_agent_s_command_what_it_may_have_left_is_killed(tmp_path: Pat
     # the gateway, 5 Dec 2026). After each of the agent's commands, everything outside the
     # sandbox's own groups and the killer's own is killed, one pid at a time since a sandbox
     # refuses a kill by group.
-    own = [call for call in _execs(cli) if _command_of(call)[0] == "sh"]
-    assert len(own) == 3
-    for command in map(_command_of, own[1:]):
-        assert command[2].startswith(f"{HELPER_MARK}kill-left")
+    killers = [call for call in _execs(cli) if f"{HELPER_MARK}kill-left" in _command_of(call)[2]]
+    assert len(killers) == 2
+    for command in map(_command_of, killers):
         assert command[3:] == ["sh", "1", "55", "74"]
     assert _kinds(cli.calls) == ["sandbox create", "sandbox upload"] + ["sandbox exec"] * 5
 
@@ -516,7 +515,11 @@ def test_what_a_command_wrote_before_its_wait_ran_out_comes_back_from_its_files(
     assert (ran.stdout, ran.stderr, ran.truncated) == ("late\n", "woes\n", False)
     # Only once what it left is killed, so that nothing writes on: each file, in its turn.
     assert _marks(cli) == ["settle", "run", "kill-left", "said", "said"]
-    said = [_command_of(call)[-1] for call in _execs(cli) if _command_of(call)[2].endswith("said")]
+    said = [
+        _command_of(call)[-1]
+        for call in _execs(cli)
+        if f"{HELPER_MARK}said" in _command_of(call)[2]
+    ]
     assert said == [OUT_FILE, ERR_FILE]
     # A 124 of the agent's own, at once, is an exit code: no file is read for it.
     cli.agent = _answer(124)
@@ -543,7 +546,7 @@ def test_on_a_real_gateway_a_command_is_run_as_the_backend_means_it(tmp_path: Pa
         "sh",
         "-c",
         "for d in /proc/[0-9]*; do s=$(cat $d/stat) || continue; set -- ${s##*) };"
-        ' echo "$2 $(cat $d/comm)"; done',
+        ' echo "$3 $(cat $d/comm)"; done',
     ]
 
     def run(argv: Sequence[str], seconds: float = 120, **what: Any) -> ExecResult:
