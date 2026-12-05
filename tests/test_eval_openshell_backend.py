@@ -88,42 +88,6 @@ _READ = (
         "transparent_tcp_policy_denied",
     ),
 )
-# A policy with nothing in it but the filesystem: no network is named, so none is allowed. It
-# is this test's own; the generator's is EV20's.
-_STRICT = """\
-version: 1
-filesystem_policy:
-  include_workdir: false
-  read_only:
-    - /usr
-    - /bin
-    - /sbin
-    - /lib
-    - /lib64
-    - /etc
-    - /opt
-    - /app
-    - /var
-    - /home
-    - /root
-    - /proc
-    - /sys
-    - /dev/urandom
-  read_write:
-    - /work
-    - /assay/in
-    - /opt/harness
-    - /tmp
-    - /dev/null
-    - /sandbox
-landlock:
-  compatibility: hard_requirement
-"""
-
-
-# The file the backend was given before it generated its own: a real one, as the CLI reads it.
-_POLICY = Path(tempfile.mkdtemp(prefix="assay-strict-")) / "strict.yaml"
-_POLICY.write_text(_STRICT, encoding="utf-8")
 
 
 class _Docker:
@@ -145,7 +109,7 @@ class _Docker:
 
 
 def _backend(cli: CliRunner, docker: _Docker | None = None, **what: Any) -> OpenShellBackend:
-    return OpenShellBackend(cli=cli, policy=_POLICY, docker=docker or _Docker(), **what)
+    return OpenShellBackend(cli=cli, docker=docker or _Docker(), **what)
 
 
 def _spec(work: Path, **what: Any) -> SandboxSpec:
@@ -162,9 +126,10 @@ def _spec(work: Path, **what: Any) -> SandboxSpec:
     return SandboxSpec(**{**base, **what})
 
 
-def _credentialed(work: Path, **what: Any) -> SandboxSpec:
+def _credentialed(work: Path, *, binary: str = _BINARY, **what: Any) -> SandboxSpec:
     egress = (EgressRule(host=_HOST, port=443),)
-    return _spec(work, egress=egress, credentials=(_BINDING,), **what)
+    # A credentialed sandbox is made under a policy that binds the egress to one binary.
+    return _spec(work, egress=egress, credentials=(_BINDING,), agent_binary=binary, **what)
 
 
 def _made(backend: OpenShellBackend, spec: SandboxSpec) -> OpenShellHandle:
@@ -214,11 +179,12 @@ def test_a_sandbox_is_made_from_the_task_image_under_the_policy_with_its_files_i
     name = handle.name
     assert name.startswith("assay-") and len(name) <= 19 and name.startswith(backend.prefix)
     # The image is the task image with its layer, by the ID the build gave. The policy is the
-    # file the backend was given. No provider is asked for, and none is made from the host.
+    # one the spec generates (its own test below). No provider is asked for, and none is made
+    # from the host.
     (made,) = [call for call in cli.calls if call[:2] == ["sandbox", "create"]]
     assert made[made.index("--from") + 1] == _DERIVED
     assert made[made.index("--name") + 1] == name
-    assert _values(made, "--policy") == [str(_POLICY)]
+    assert len(_values(made, "--policy")) == 1
     assert _values(made, "--provider") == []
     assert "--no-auto-providers" in made and _values(made, "--approval-mode") == ["manual"]
     # What the agent's harness asked for at create, and the limits.
@@ -291,7 +257,7 @@ def test_a_harness_binary_no_policy_can_name_makes_nothing(tmp_path: Path) -> No
     backend = _backend(cli)
     for binary in ("", "agent", "/opt/harness/*"):
         with pytest.raises(BackendUnsupported, match="binary"):
-            backend.create(_credentialed(tmp_path / "w", agent_binary=binary))
+            backend.create(_credentialed(tmp_path / "w", binary=binary))
     assert cli.calls == [] and backend.active_handles == 0
 
 
@@ -623,9 +589,7 @@ def test_on_a_real_gateway_a_command_is_run_as_the_backend_means_it(tmp_path: Pa
     image = os.environ.get("ASSAY_TEST_OPENSHELL_IMAGE", "")
     if not image or shutil.which("openshell") is None:
         pytest.skip("needs ASSAY_TEST_OPENSHELL_IMAGE and the openshell CLI")
-    policy = tmp_path / "strict.yaml"
-    policy.write_text(_STRICT, encoding="utf-8")
-    backend = OpenShellBackend(cli=cli_runner(), policy=policy, run="ev19r")
+    backend = OpenShellBackend(cli=cli_runner(), run="ev19r")
     work = tmp_path / "tree"
     (work / "pkg").mkdir(parents=True)
     (work / "pkg" / "mod.py").write_text("x = 1\n")
@@ -890,9 +854,7 @@ def test_on_a_real_gateway_what_comes_back_comes_back_as_it_was_left(tmp_path: P
     image = os.environ.get("ASSAY_TEST_OPENSHELL_IMAGE", "")
     if not image or shutil.which("openshell") is None:
         pytest.skip("needs ASSAY_TEST_OPENSHELL_IMAGE and the openshell CLI")
-    policy = tmp_path / "strict.yaml"
-    policy.write_text(_STRICT, encoding="utf-8")
-    backend = OpenShellBackend(cli=cli_runner(), policy=policy, run="ev19b")
+    backend = OpenShellBackend(cli=cli_runner(), run="ev19b")
     work = tmp_path / "tree"
     (work / "pkg").mkdir(parents=True)
     (work / "pkg" / "mod.py").write_text("x = 1\n")

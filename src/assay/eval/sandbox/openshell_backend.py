@@ -20,6 +20,9 @@ gateway:
 - The work tree comes back as one archive over ``exec``, unpacked through the safe filter, and
   the denials are read from the sandbox's log, which lags what it logs.
 - Every sandbox is named for its run, so that what a crashed run left is found and swept.
+- Every sandbox is made under the policy its own spec generates (``openshell_policy``): a run's
+  arms may have different credentials. The file is the backend's own, and is gone once the
+  sandbox is made.
 
 The backend asks the CLI for ``sandbox create``, ``upload``, ``exec``, ``delete`` and ``list``,
 and for ``logs``. It never changes a policy, never approves a proposal, and never lets the CLI
@@ -73,7 +76,7 @@ from assay.eval.sandbox.openshell_inside import (
     denials_in,
     pack,
 )
-from assay.eval.sandbox.openshell_policy import EXPRESSIBLE
+from assay.eval.sandbox.openshell_policy import build_policy
 from assay.eval.sandbox.unpack import UnpackRefused, unpack
 
 _LOG = logging.getLogger(__name__)
@@ -216,8 +219,8 @@ def _settled(said: bytes) -> tuple[str, tuple[int, ...]]:
 class OpenShellBackend:
     """``SandboxBackend`` on OpenShell: a sandbox per trial, made and driven through the CLI.
 
-    ``cli`` runs one ``openshell`` command. ``policy`` is the file the sandboxes are made
-    under. ``docker`` is the Docker the gateway uses, where the task image gets its layer.
+    ``cli`` runs one ``openshell`` command. ``docker`` is the Docker the gateway uses, where
+    the task image gets its layer.
     ``run`` names the run: every sandbox's name begins with it, so that what a crashed run
     left can be found and swept on a resume.
     """
@@ -228,7 +231,6 @@ class OpenShellBackend:
         self,
         *,
         cli: CliRunner,
-        policy: Path,
         docker: ProcessRunner = subprocess_runner,
         run: str = "",
         clock: Callable[[], float] = time.monotonic,
@@ -236,7 +238,6 @@ class OpenShellBackend:
         stdin_limit: int = STDIN_LIMIT,
     ) -> None:
         self._cli = cli
-        self._policy = Path(policy)
         self._images = TaskImages(docker)
         tag = hashlib.sha256(run.encode()).hexdigest()[:8] if run else uuid.uuid4().hex[:8]
         self._prefix = f"assay-{tag}-"
@@ -261,6 +262,8 @@ class OpenShellBackend:
 
     def create(self, spec: SandboxSpec) -> SandboxHandle:
         self._check(spec)
+        # Refused before anything is made: what no policy can be written for.
+        policy_text = build_policy(spec)
         image = self._images.with_layer(spec.image)
         name = self._fresh_name()
         handle = OpenShellHandle(
@@ -276,10 +279,14 @@ class OpenShellBackend:
             **{c.env_var: f"assay-placeholder-{secrets.token_hex(16)}" for c in spec.credentials},
         }
         self._check_env(env)
+        policy = self._policy_file(policy_text)
         # Said before the call: a create that fails after it provisioned leaves its sandbox.
         self._live.add(name)
         try:
-            self._make(name, image, spec, env)
+            try:
+                self._make(name, image, spec, env, policy)
+            finally:
+                policy.unlink()
             self._upload(name, spec)
             variable = spec.credentials[0].env_var if spec.credentials else NO_VARIABLE
             settled = self._helper(name, SETTLE, (ARCHIVE, variable), seconds=_SETTLE_SECONDS)
@@ -312,7 +319,18 @@ class OpenShellBackend:
             name = f"{self._prefix}{uuid.uuid4().hex[:4]}"
         return name
 
-    def _make(self, name: str, image: str, spec: SandboxSpec, env: Mapping[str, str]) -> None:
+    @staticmethod
+    def _policy_file(text: str) -> Path:
+        """A policy's text in a file of the backend's own, in the scratch directory. Whoever
+        asked for it takes it away."""
+        fd, where = tempfile.mkstemp(prefix="assay-policy-", suffix=".yaml")
+        with os.fdopen(fd, "w", encoding="utf-8") as held:
+            held.write(text)
+        return Path(where)
+
+    def _make(
+        self, name: str, image: str, spec: SandboxSpec, env: Mapping[str, str], policy: Path
+    ) -> None:
         """Ask the CLI for the sandbox, under the policy and with what the spec gives it."""
         made = self._call(
             [
@@ -326,7 +344,7 @@ class OpenShellBackend:
                 "--output",
                 "json",
                 "--policy",
-                str(self._policy),
+                str(policy),
                 "--cpu",
                 f"{spec.limits.cpus:g}",
                 "--memory",
@@ -362,11 +380,6 @@ class OpenShellBackend:
                 "egress needs a credential, and on this backend a provider carries it: the spec"
                 " names none"
             )
-        for rule in spec.egress:
-            if EXPRESSIBLE.fullmatch(rule.host) is None:
-                raise BackendUnsupported(
-                    f"no policy can be written for the egress host {rule.host!r}"
-                )
         for binding in spec.credentials:
             if not binding.openshell_provider:
                 raise BackendUnsupported(
