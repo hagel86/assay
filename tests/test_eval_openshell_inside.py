@@ -80,8 +80,11 @@ def test_each_script_of_the_backend_s_names_itself_and_says_what_it_has_to_say()
     for script, what in ((SETTLE, "settle"), (TREE, "tree"), (KILL_LEFT, "kill-left")):
         assert script.splitlines()[0] == f"{HELPER_MARK}{what}"
     # The archive is unpacked where its members say they go, and the credential's variable is
-    # the second argument. No bashism, since `sh` in a task image is dash.
-    assert 'tar -xf "$1" -C / || exit' in SETTLE
+    # the second argument. No bashism, since `sh` in a task image is dash. The shell changes
+    # to the root: given `-C /`, tar opens the root, which a sandbox refuses (the gateway,
+    # 5 Dec 2026).
+    assert 'cd / && tar -xf "$1" || exit' in SETTLE
+    assert "-C /" not in SETTLE
     assert 'eval "held=\\${$2}"' in SETTLE
     assert f"printf '{PLACEHOLDER_LINE}%s\\n' \"$held\"" in SETTLE
     # Every process group in the sandbox, one to a line, then on one line of its own.
