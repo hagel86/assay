@@ -46,15 +46,19 @@ from typing import Any, TypeVar
 import pytest
 
 openshell = pytest.mark.openshell
+# The items start sandboxes, up to eight at once, and wait out timeouts. Two minutes, the
+# suite's box for one test, is not enough for that on a slow host.
+pytestmark = pytest.mark.timeout(600)
 
 _CLI = shutil.which("openshell")
 _IMAGE = os.environ.get("ASSAY_TEST_OPENSHELL_IMAGE", "")
 _PINNED = re.compile(r"sha256:[0-9a-f]{64}")
 # Set to retry with the sandbox's own working directory writable, if item 1 says it must be.
 _WORKDIR_WRITABLE = os.environ.get("ASSAY_TEST_OPENSHELL_INCLUDE_WORKDIR", "") == "1"
-# Everything the spike makes is named so, and what an earlier run left is deleted first.
-_PREFIX = "assay-spike-"
-_PROVIDER = _PREFIX + "echo"
+# Everything the spike makes is named so, and what an earlier run left is deleted first. A
+# gateway's sandbox name is at most 19 characters (0.1.11 said so), so the prefix is short.
+_PREFIX = "aspk-"
+_PROVIDER = "assay-spike-echo"
 # The credential the spike stores is a sentinel with a public half and a secret half. A
 # search inside the sandbox looks for the public half, so that the search itself cannot
 # carry the whole of it in.
@@ -298,7 +302,7 @@ def _sandbox(tag: str, *more: str, command: Sequence[str] = ()) -> Iterator[str]
     With no ``command`` its main process is the shell OpenShell keeps for it. That is what
     a sandbox made with an upload has to be: an upload cannot go with a command.
     """
-    name = f"{_PREFIX}{tag}-{uuid.uuid4().hex[:6]}"
+    name = f"{_PREFIX}{tag[:6]}-{uuid.uuid4().hex[:6]}"
     made = _cli(
         "sandbox",
         "create",
@@ -313,6 +317,10 @@ def _sandbox(tag: str, *more: str, command: Sequence[str] = ()) -> Iterator[str]
         *(("--", *command) if command else ()),
     )
     if made.returncode != 0:
+        # A create that fails after it provisioned leaves the sandbox it made (0.1.11 says so
+        # itself). It goes here, so that a failed item leaves nothing behind.
+        gone = _cli("sandbox", "delete", name, timeout=120)
+        print(f"the sandbox {name} did not start; deleted: exit {gone.returncode}")
         raise AssertionError(f"the sandbox {name} did not start: {_said(made)}")
     try:
         yield name
@@ -484,7 +492,12 @@ def gateway() -> None:
     if _CLI is None:
         pytest.skip("the openshell CLI is not on the PATH. docs/OPENSHELL.md section 2 says how")
     status = _cli("status", "--output", "json", timeout=60)
-    if status.returncode != 0 or "Connected" not in status.stdout:
+    # The JSON says "connected" in lower case; only what a person reads says "Connected".
+    try:
+        connected = json.loads(status.stdout).get("status") == "connected"
+    except (ValueError, AttributeError):
+        connected = False
+    if status.returncode != 0 or not connected:
         pytest.skip("no gateway answers `openshell status`: " + _said(status)[:300])
     print("openshell status:", status.stdout.strip())
     # No version command is documented. These are the two the docs' packages answer.
@@ -1138,6 +1151,73 @@ with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
     tar.add(sys.argv[1], arcname=".")
 """
 
+# Arguments: none. Who is running in the sandbox, each with its command line.
+_PROCS = r"""
+import json, os
+procs = []
+for pid in sorted((p for p in os.listdir("/proc") if p.isdigit()), key=int):
+    try:
+        with open("/proc/" + pid + "/cmdline", "rb") as source:
+            argv = [part.decode("utf-8", "replace") for part in source.read().split(b"\0") if part]
+    except OSError:
+        continue
+    procs.append([int(pid), " ".join(argv)])
+print("procs=" + json.dumps(procs))
+"""
+
+# Arguments: none. Every process group in the sandbox, one to a line. A command's group is
+# the fifth field of its stat line, counted from after the command's name.
+_GROUPS = r"""
+for d in /proc/[0-9]*; do
+    s=$(cat "$d/stat" 2>/dev/null) || continue
+    set -- ${s##*) }
+    echo "$3"
+done | sort -u
+"""
+
+# Arguments: the groups to keep. Kills what earlier commands left running: every process
+# outside those groups and this command's own, one pid at a time (a sandbox refuses a kill by
+# group). Says what it killed, as a json list.
+_KILL_LEFT = r"""
+keep=" $* "
+s=$(cat /proc/$$/stat); set -- ${s##*) }; keep="$keep$3 "
+killed=
+for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    s=$(cat "$d/stat" 2>/dev/null) || continue
+    set -- ${s##*) }
+    case "$keep" in *" $3 "*) ;; *) kill -9 "$p" 2>/dev/null && killed="$killed $p" ;; esac
+done
+echo "killed=[$(echo $killed | tr ' ' ',')]"
+"""
+
+
+def _groups(name: str) -> list[int]:
+    """The process groups of the sandbox ``name`` that are not the question's own.
+
+    Asked before anything of the trial's runs, these are the sandbox's own: its runtime and
+    the shell OpenShell keeps for it. Every command run afterwards gets a group of its own.
+    """
+    asked = _exec(name, "sh", "-c", _GROUPS)
+    assert asked.returncode == 0, _said(asked)
+    here = _exec(name, "sh", "-c", 's=$(cat /proc/$$/stat); set -- ${s##*) }; echo "$3"')
+    mine = int(here.stdout.strip())
+    return sorted(int(line) for line in asked.stdout.split() if int(line) != mine)
+
+
+def _kill_left(name: str, keep: Sequence[int]) -> list[int]:
+    """Kill what earlier commands left running in the sandbox ``name``; the pids that were."""
+    killed = _exec(name, "sh", "-c", _KILL_LEFT, *(str(group) for group in keep))
+    assert killed.returncode == 0, _said(killed)
+    return [int(pid) for pid in _answered(killed)["killed"]]
+
+
+def _running(name: str, inside: _Inside, marker: str) -> list[str]:
+    """The command lines, cut, of the processes in the sandbox ``name`` that name ``marker``."""
+    procs = _fact(_python(name, inside, _PROCS), "procs")
+    return [line[:200] for _, line in procs if marker in line]
+
+
 # Arguments: a directory. Writes a few files under it.
 _WROTE = r"""
 import os, sys
@@ -1175,44 +1255,120 @@ def test_5_an_upload_at_create_appears_and_what_exec_writes_comes_back_byte_for_
     (work / "run.sh").chmod(0o755)
     uploaded = _hashes(work)
 
-    def taken(sandbox: str) -> tuple[list[list[Any]], dict[str, str]]:
-        """What the sandbox says it has under /work, and what a tar stream from it holds."""
-        said = _fact(_python(sandbox, inside, _HASHES, "/work"), "files")
-        stream = _exec_raw(sandbox, inside.python, "-c", _TAR, "/work")
-        assert stream.returncode == 0, stream.stderr.decode("utf-8", "replace")
-        out = tmp_path / f"taken-{uuid.uuid4().hex[:6]}"
-        unpack(stream.stdout, out)
-        return said, _hashes(out)
+    # The harness keeps a trial's tree at /work. Under the strict policy / is not writable, so
+    # that is a directory only the image can provide. Said either way, from a real create.
+    name = f"{_PREFIX}up-{uuid.uuid4().hex[:6]}"
+    made = _cli(
+        "sandbox",
+        "create",
+        "--from",
+        _IMAGE,
+        "--name",
+        name,
+        "--detach",
+        "--output",
+        "json",
+        "--policy",
+        str(policy),
+        "--upload",
+        f"{work}:/work",
+        timeout=300.0,
+    )
+    print(
+        f"item 5: a sandbox made with --upload <tree>:/work: exit {made.returncode}:"
+        f" {_said(made)[-400:]}"
+    )
+    listed = _cli("sandbox", "list", "-o", "json", timeout=60)
+    stayed = f'"{name}"' in listed.stdout
+    print(f"item 5: after that create the sandbox {'stays until deleted' if stayed else 'is gone'}")
+    _cli("sandbox", "delete", name, timeout=120)
 
-    with _sandbox("copy", "--policy", str(policy), "--upload", f"{work}:/work") as name:
-        said, got = taken(name)
-        for path, *facts in said:
-            print(f"item 5: in the sandbox, /work/{path}: {facts}")
-        # Uploaded at create: there, byte for byte, wherever under /work it landed.
-        place = next((path[: -len("a.txt")] for path in got if path.endswith("a.txt")), None)
-        assert place is not None, f"the upload is not under /work: {sorted(got)}"
-        assert all(got.get(place + path) == digest for path, digest in uploaded.items()), (
-            f"under /work/{place}:",
-            got,
-            uploaded,
+    with _strict("copy", policy) as sandbox:
+        # Where the tree can live: /work when the image has it writable, else one under HOME.
+        has = _exec(sandbox, "sh", "-c", "test -d /work && test -w /work && echo yes || echo no")
+        place = "/work" if has.stdout.strip() == "yes" else f"{inside.home}/tree"
+        print(f"item 5: /work in the image and writable: {has.stdout.strip()}")
+        print(f"item 5: the tree goes to {place}")
+        if place != "/work":
+            made_dir = _exec(sandbox, "mkdir", "-p", place)
+            assert made_dir.returncode == 0, _said(made_dir)
+        keep = _groups(sandbox)
+
+        # A directory uploaded as itself lands under its own name at the destination (0.1.11).
+        put = _cli(
+            "sandbox", "upload", sandbox, str(work), f"{place}/", "--no-git-ignore", timeout=120
         )
-        print(f"item 5: the directory uploaded at create is under /work/{place}, byte for byte")
-
-        # The documented download, from /work and from the sandbox's own working directory.
-        for path in ("/work", inside.workdir):
-            down = tmp_path / f"downloaded-{path.replace('/', '-')}"
-            down.mkdir()
-            result = _cli("sandbox", "download", name, path, f"{down}/", timeout=120)
-            print(
-                f"item 5: `sandbox download` of {path}: exit {result.returncode}:"
-                f" {_said(result)[:300]}"
+        assert put.returncode == 0, _said(put)
+        said = {
+            path: facts
+            for path, *facts in _fact(
+                _python(sandbox, inside, _HASHES, f"{place}/{work.name}"), "files"
             )
-            if result.returncode == 0:
-                print("item 5: the download holds:", sorted(_hashes(down)))
+        }
+        assert {path: facts[0] for path, facts in said.items()} == uploaded, said
+        print(
+            f"item 5: a directory uploaded lands as {place}/{work.name}, byte for byte;"
+            f" run.sh is {said['run.sh'][1]}, its files owned by"
+            f" {said['run.sh'][2]}:{said['run.sh'][3]}"
+        )
+        assert said["run.sh"][1] == "0o755", said["run.sh"]
+        gone = _exec(sandbox, "rm", "-rf", f"{place}/{work.name}")
+        assert gone.returncode == 0, _said(gone)
 
-        wrote = _python(name, inside, _WROTE, "/work")
+        # The way the backend puts a tree's own contents at a place: one tar in, unpacked there.
+        tarred = tmp_path / "tree.tar"
+        with tarfile.open(tarred, "w") as tar:
+            for path in sorted(work.rglob("*")):
+                tar.add(path, arcname=path.relative_to(work).as_posix())
+        put = _cli("sandbox", "upload", sandbox, str(tarred), "/tmp/assay-tree.tar", timeout=120)
+        assert put.returncode == 0, _said(put)
+        if inside.tar:
+            unpacked = _exec(sandbox, inside.tar, "-xf", "/tmp/assay-tree.tar", "-C", place)
+        else:
+            unpacked = _python(
+                sandbox,
+                inside,
+                "import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2])",
+                "/tmp/assay-tree.tar",
+                place,
+            )
+        assert unpacked.returncode == 0, _said(unpacked)
+        said = {
+            path: facts for path, *facts in _fact(_python(sandbox, inside, _HASHES, place), "files")
+        }
+        assert {path: facts[0] for path, facts in said.items()} == uploaded, said
+        with_what = "tar" if inside.tar else "Python"
+        print(
+            f"item 5: one tar uploaded and unpacked at {place} (with {with_what}):"
+            f" byte for byte, run.sh {said['run.sh'][1]}"
+        )
+        assert said["run.sh"][1] == "0o755", said["run.sh"]
+
+        def taken() -> tuple[dict[str, list[Any]], dict[str, str]]:
+            """What the sandbox says it has under the place, and what a tar stream of it holds."""
+            said = {
+                path: facts
+                for path, *facts in _fact(_python(sandbox, inside, _HASHES, place), "files")
+            }
+            stream = _exec_raw(sandbox, inside.python, "-c", _TAR, place)
+            assert stream.returncode == 0, stream.stderr.decode("utf-8", "replace")
+            out = tmp_path / f"taken-{uuid.uuid4().hex[:6]}"
+            unpack(stream.stdout, out)
+            return said, _hashes(out)
+
+        # The documented download.
+        down = tmp_path / "downloaded"
+        down.mkdir()
+        result = _cli("sandbox", "download", sandbox, place, f"{down}/", timeout=120)
+        print(
+            f"item 5: `sandbox download` of {place}: exit {result.returncode}:"
+            f" {_said(result)[-240:]}"
+        )
+        if result.returncode == 0:
+            print("item 5: the download holds:", sorted(_hashes(down))[:12])
+
+        wrote = _python(sandbox, inside, _WROTE, place)
         assert wrote.returncode == 0, _said(wrote)
-        said, got = taken(name)
         want = {
             **uploaded,
             "out.bin": hashlib.sha256(bytes(range(256)) * 4000).hexdigest(),
@@ -1220,34 +1376,35 @@ def test_5_an_upload_at_create_appears_and_what_exec_writes_comes_back_byte_for_
             "late.txt": hashlib.sha256(b"early\n").hexdigest(),
             ".assay-prompt": hashlib.sha256(b"prompt\n").hexdigest(),
         }
-        assert {path: digest for path, digest, *_ in said} == want, said
+        said, got = taken()
+        assert {path: facts[0] for path, facts in said.items()} == want, said
         assert got == want, (got, want)
         print("item 5: what exec wrote came back byte for byte, by a tar stream over exec")
 
-        # After a timeout the sandbox still answers, and what the command had written is there.
-        timed = _exec(name, "sh", "-c", "printf late > /work/late.txt; sleep 30", timeout=3)
+        # A command that runs past its time box. It comes back, and the command goes on
+        # running until what it left is killed. Only then is what it wrote one thing to take.
+        timed = _exec(
+            sandbox,
+            "sh",
+            "-c",
+            f"while :; do printf x >> {place}/growing.txt; sleep 0.05; done",
+            timeout=3,
+        )
         assert timed.returncode != 0, timed
-        _, got = taken(name)
-        want["late.txt"] = hashlib.sha256(b"late").hexdigest()
-        assert got == want, (got, want)
-        print(f"item 5: after a timeout (exit {timed.returncode}), what was written came back")
+        still = _running(sandbox, inside, "growing.txt")
+        print(
+            f"item 5: after the timeout (exit {timed.returncode}) the command is"
+            f" {'still running' if still else 'gone'}; killed: {_kill_left(sandbox, keep)}"
+        )
+        assert _running(sandbox, inside, "growing.txt") == [], "it goes on writing after the kill"
+        _, first = taken()
+        _, again = taken()
+        assert first == again and "growing.txt" in first, (first == again, sorted(first))
+        assert {path: digest for path, digest in first.items() if path != "growing.txt"} == want
+        print("item 5: after a timeout and the kill, the tree comes back the same twice over")
 
 
 # --- Item 6. ---------------------------------------------------------------------------------
-
-# Arguments: none. Who is running in the sandbox, each with its command line.
-_PROCS = r"""
-import json, os
-procs = []
-for pid in sorted((p for p in os.listdir("/proc") if p.isdigit()), key=int):
-    try:
-        with open("/proc/" + pid + "/cmdline", "rb") as source:
-            argv = [part.decode("utf-8", "replace") for part in source.read().split(b"\0") if part]
-    except OSError:
-        continue
-    procs.append([int(pid), " ".join(argv)])
-print("procs=" + json.dumps(procs))
-"""
 
 # Arguments: a path to a note. Starts a child that sleeps under the note's name and, once it
 # is up, writes the note. Then sleeps itself, so that both are running at once.
@@ -1272,6 +1429,7 @@ def test_6_exec_honours_stdin_a_timeout_a_working_directory_the_environment_and_
 ) -> None:
     note = f"/tmp/assay-spike-sleeper-{uuid.uuid4().hex[:6]}"
     with _strict("exec", policy) as name:
+        keep = _groups(name)
         # Standard input: what goes in is what arrives, up to 4 MiB. One byte more is refused.
         for label, data in (
             ("text", "héllo\n" * 10),
@@ -1293,8 +1451,10 @@ def test_6_exec_honours_stdin_a_timeout_a_working_directory_the_environment_and_
             _said(over)[:300],
         )
 
-        # A timeout: the command comes back in time, and leaves nothing running, the child it
-        # started included. The note says the child did start, so that this shows something.
+        # A timeout: the command comes back in time. Whether it goes on running is OpenShell's
+        # to say (0.1.11: it does); what it left is killed, every process outside the groups
+        # that were there before the trial's commands ran. The note says the child did start,
+        # so that what is left running shows something.
         started = time.monotonic()
         timed = _python(name, inside, _SLEEPER, note, timeout=10)
         waited = time.monotonic() - started
@@ -1309,12 +1469,16 @@ def test_6_exec_honours_stdin_a_timeout_a_working_directory_the_environment_and_
             "the child never started, so what is left running shows nothing: "
             f"{_said(been_up)[:300]}"
         )
-        procs = _fact(_python(name, inside, _PROCS), "procs")
-        # Searched whole, shown cut: a long command line must not hide the name.
-        left = [line[:200] for _, line in procs if note.rsplit("/", 1)[-1] in line]
-        print(f"item 6: the child had started. In the sandbox afterwards: {len(procs)} processes")
-        print(f"item 6: of the timed-out command's, still running: {left}")
-        assert left == [], "the timed-out command, or its child, is still running"
+        marker = note.rsplit("/", 1)[-1]
+        left = _running(name, inside, marker)
+        print(
+            f"item 6: after the timeout, of the timed-out command's, still running: {len(left)}:"
+            f" {left}"
+        )
+        print(f"item 6: what the kill of everything outside {keep} took: {_kill_left(name, keep)}")
+        assert _running(name, inside, marker) == [], (
+            "the timed-out command, or its child, is left running"
+        )
 
         # A working directory, an environment override, and the exit code.
         where = _python(name, inside, "import os; print(os.getcwd())")
@@ -1425,7 +1589,7 @@ def test_7_how_many_sandboxes_run_at_once(inside: _Inside, policy: Path) -> None
             mine = [
                 line
                 for line in str(listed.stdout).splitlines()
-                if "assay-spike" in line or "openshell" in line.lower()
+                if _PREFIX in line or "openshell" in line.lower()
             ]
             print(f"item 7: containers on the host while one sandbox runs: {len(mine)}")
             for line in mine:
@@ -1681,15 +1845,24 @@ def test_10_the_prover_passes_the_policy_the_backend_will_generate_and_fails_one
         f" exit {honest.returncode}: {answer}"
     )
     assert honest.returncode == 0 and '"within_boundary"' in answer, (honest.returncode, answer)
-    # Widened two ways the prover can see: a listed path made writable, and one more host.
-    for label, widened in (
-        ("with /etc writable", policy_file("writable", _rules(inside.python, *hosts), ("/etc",))),
+    # Widened two ways. One more host is more than the boundary allows, and the prover says so.
+    # A listed path made writable is one it will not rule on at all: a write path is contained
+    # only where the boundary has that same path writable (0.1.11). Either way it does not pass.
+    for label, widened, code, verdict in (
         (
             "with a second host",
             policy_file("second-host", _rules(inside.python, *hosts, ("example.com", 443))),
+            1,
+            "exceeds_boundary",
+        ),
+        (
+            "with /etc writable",
+            policy_file("writable", _rules(inside.python, *hosts), ("/etc",)),
+            3,
+            "unsupported",
         ),
     ):
         caught = _proved(widened, boundary)
         answer = (caught.stdout.strip() or caught.stderr.strip())[-400:]
         print(f"item 10: the same policy {label}: exit {caught.returncode}: {answer}")
-        assert caught.returncode == 1 and "exceeds_boundary" in answer, (caught.returncode, answer)
+        assert caught.returncode == code and verdict in answer, (caught.returncode, answer)
