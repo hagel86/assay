@@ -6,7 +6,9 @@ has what they need:
 - Docker, ``ASSAY_TEST_BASE_IMAGE``: a digest-pinned image with ``python3`` in it.
 - For every test that runs a trial, ``ASSAY_TEST_GATEWAY_IMAGE``: a digest-pinned stock Python
   image, which the gateway runs in its own container from.
-- For the two tests that set the host rule: ``iptables``, and the right to change it.
+- For the test of the host rule: ``iptables``, and the right to change it. (The test of one
+  trial against another's gateway tries the rule too, and needs neither: what it saw without
+  it is what it reports.)
 - For the real-harness check: ``ASSAY_TEST_HARNESS_BUNDLE``, ``ASSAY_TEST_HARNESS_COMMAND``,
   ``ASSAY_TEST_HARNESS_ENV``, ``ASSAY_TEST_MODEL`` and ``ASSAY_TEST_MODEL_TOKEN``.
 - For the one request that leaves the host, with a token that is good for nothing:
@@ -257,7 +259,7 @@ def _host_listener() -> Iterator[int]:
 
 
 @contextmanager
-def _host_rule(subnet: str, address: str, port: int) -> Iterator[None]:
+def _host_rule(subnet: str, address: str, port: int, *, must: bool = True) -> Iterator[None]:
     """The INPUT rule of docs/DOCKER-EGRESS.md, for one trial.
 
     Its subnet may reach its own gateway's port and nothing else on the host. The gateway is
@@ -265,13 +267,20 @@ def _host_rule(subnet: str, address: str, port: int) -> Iterator[None]:
     the rule does is its DROP: everything else the subnet sends to the host. The ACCEPT line
     is as it was written for a gateway on the host, at the bridge address. It is taken away
     afterwards whatever happens.
+
+    Where the rule cannot be set, a test that is about the rule (``must``, the default) skips
+    and says why. One that only tries it, because what it saw does not wait on the rule, gives
+    no skip: the rule is left unset and the test goes on.
     """
     chain = f"ASSAY-EVAL-TEST-{uuid.uuid4().hex[:8]}"
-    _iptables(["-N", chain])
+    _iptables(["-N", chain], must=must)
     try:
-        _iptables(["-A", chain, "-d", address, "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"])
-        _iptables(["-A", chain, "-j", "DROP"])
-        _iptables(["-I", "INPUT", "1", "-s", subnet, "-j", chain])
+        _iptables(
+            ["-A", chain, "-d", address, "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"],
+            must=must,
+        )
+        _iptables(["-A", chain, "-j", "DROP"], must=must)
+        _iptables(["-I", "INPUT", "1", "-s", subnet, "-j", chain], must=must)
         yield
     finally:
         _iptables(["-D", "INPUT", "-s", subnet, "-j", chain], must=False)
@@ -342,11 +351,14 @@ def test_one_trials_container_cannot_reach_another_trials_gateway(
             # on two networks reach each other, not through the host's INPUT chain. (When the
             # gateway was an address of the host, the second trial's rule did stop it, and it
             # is tried here still.) So this fails, as it should: it is the daemon that lets
-            # one trial into another's network.
-            with _host_rule(_subnet(_network(second)), *_bridge_and_port(second)):
+            # one trial into another's network. The rule is only tried: that it cannot be set
+            # on this host is no reason to skip, since what the container saw, it saw.
+            with _host_rule(_subnet(_network(second)), *_bridge_and_port(second), must=False):
                 with_rule = from_the_second()
-            assert with_rule["other_gateway"].startswith("unreachable"), with_rule
-            assert with_rule["own_gateway"] == "reached", with_rule
+            pytest.fail(
+                "this host lets one trial reach another trial's gateway. With the host rule "
+                f"for the second trial, where it could be set: {json.dumps(with_rule)}"
+            )
         else:
             assert without["own_gateway"] == "reached", without
 
