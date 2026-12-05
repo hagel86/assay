@@ -23,6 +23,7 @@ from assay.eval.sandbox.gateway_payload import stage_gateway_payload
 from assay.testing.fake_gateway_docker import FakeGatewayDocker
 
 _NAME = "assay-eval-gw-test"
+_SECOND = "assay-eval-gw-more"
 _TRIAL = "assay-eval-net-test"
 _OUTBOUND = "assay-eval-out-test"
 _IMAGE = "python@sha256:" + "5b5f" * 16
@@ -72,13 +73,13 @@ def _proxy_status(base_url: str, placeholder: str | None) -> int:
         conn.close()
 
 
-def _create(docker: FakeGatewayDocker, config: str) -> None:
+def _create(docker: FakeGatewayDocker, config: str, name: str = _NAME) -> None:
     (code, _, err) = docker(
         [
             "docker",
             "create",
             "--name",
-            _NAME,
+            name,
             "--network",
             _TRIAL,
             "--env",
@@ -99,6 +100,51 @@ def _create(docker: FakeGatewayDocker, config: str) -> None:
         30.0,
     )
     assert (code, err) == (0, "")
+
+
+def _state_answer(docker: FakeGatewayDocker, name: str, control_port: int) -> tuple[int, Any]:
+    """What the container's control endpoint says to a GET, once it answers at all."""
+    deadline = time.monotonic() + 30
+    while True:
+        code, out, err, _ = docker.stream(
+            control_argv(name, control_port, "GET"), _ENV, 10.0, None, 65536
+        )
+        if code == 0:
+            return read_control(code, out, err)
+        if time.monotonic() > deadline:
+            raise AssertionError(f"the entry point never answered: {err} {docker.logs(name)}")
+        time.sleep(0.05)
+
+
+def test_a_second_container_given_the_same_ports_is_given_ports_of_its_own() -> None:
+    # On a real host each container is on a network of its own, and two can listen on the
+    # same port. Here both have this host's loopback, so the second is given ports of its
+    # own, and the call that names the configured port is made on them.
+    docker = FakeGatewayDocker()
+    proxy_port, control_port = _free_port(), _free_port()
+    config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
+    try:
+        docker(["docker", "network", "create", "--internal", _TRIAL], _ENV, 10.0)
+        for name in (_NAME, _SECOND):
+            _create(docker, config, name)
+            with tempfile.TemporaryDirectory() as scratch:
+                payload = stage_gateway_payload(Path(scratch))
+                docker(["docker", "cp", str(payload), f"{name}:/"], _ENV, 30.0)
+            docker(["docker", "start", name], _ENV, 30.0)
+        first, second = docker.containers[_NAME], docker.containers[_SECOND]
+        assert (first.proxy_port, first.control_port) == (proxy_port, control_port)
+        assert {second.proxy_port, second.control_port}.isdisjoint({proxy_port, control_port})
+        for name in (_NAME, _SECOND):
+            assert _state_answer(docker, name, control_port) == (200, {"open": False})
+        # A session opened on the second says where its proxy listens: on the port it has here.
+        code, out, err, _ = docker.stream(
+            control_argv(_SECOND, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
+        )
+        status, opened = read_control(code, out, err)
+        assert status == 200
+        assert opened["base_url"] == f"http://{CONTROL_HOST}:{second.proxy_port}"
+    finally:
+        docker.shutdown()
 
 
 def test_a_gateway_container_it_starts_is_the_real_entry_point() -> None:
@@ -123,17 +169,7 @@ def test_a_gateway_container_it_starts_is_the_real_entry_point() -> None:
 
         # The control calls are the harness's own argv, and the script in them is the
         # harness's own script, run here against the process the double started.
-        deadline = time.monotonic() + 30
-        while True:
-            code, out, err, _ = docker.stream(
-                control_argv(_NAME, control_port, "GET"), _ENV, 10.0, None, 65536
-            )
-            if code == 0:
-                break
-            if time.monotonic() > deadline:
-                raise AssertionError(f"the entry point never answered: {err} {docker.logs(_NAME)}")
-            time.sleep(0.05)
-        assert read_control(code, out, err) == (200, {"open": False})
+        assert _state_answer(docker, _NAME, control_port) == (200, {"open": False})
         code, out, err, _ = docker.stream(
             control_argv(_NAME, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
         )

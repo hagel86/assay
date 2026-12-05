@@ -8,7 +8,9 @@ the port the config names. So a test exercises the calls the harness will make o
 container, not a copy of them.
 
 What it does not do is Docker's. Nothing is isolated, the container's address is this
-host's own loopback, and the networks are names in a set.
+host's own loopback, and the networks are names in a set. So where two containers are given
+the same port, which on a real host each has on a network of its own, the second is given
+ports of its own here, and the calls naming the configured ones are made on them.
 
 With ``live=False`` nothing is started: the control endpoint is answered from
 ``state_reply`` to a GET and with a fixed reply to a POST. With ``deaf=True`` every
@@ -24,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -41,6 +44,26 @@ GATEWAY_IMAGE = "python@sha256:" + "5b5f" * 16
 _ENTRY = ("-P", "-s", "-S", "-B", "-u", "-m", "assay.eval.gateway_serve")
 _STATE_FORMAT = "{{.State.Status}} {{.State.ExitCode}}"
 _SCRIPTED_PLACEHOLDER = "fake-placeholder-0123456789abcdefghijklmnop"
+_LOCAL = "127.0.0.1"
+
+
+def _free_ports() -> tuple[int, int]:
+    """Two ports nothing on this host has, for as long as nothing takes them."""
+    with socket.socket() as first, socket.socket() as second:
+        first.bind((_LOCAL, 0))
+        second.bind((_LOCAL, 0))
+        return int(first.getsockname()[1]), int(second.getsockname()[1])
+
+
+def _bindable(*ports: int) -> bool:
+    """Whether each port can be bound on this host now."""
+    for port in ports:
+        try:
+            with socket.socket() as probe:
+                probe.bind((_LOCAL, port))
+        except OSError:
+            return False
+    return True
 
 
 @dataclass
@@ -51,6 +74,9 @@ class _Container:
     process: subprocess.Popen[bytes] | None = None
     output: Path | None = None
     state: str = "created"
+    # The ports the gateway in a live container listens on: the config's, or its own.
+    proxy_port: int = 0
+    control_port: int = 0
 
 
 class FakeGatewayDocker:
@@ -233,10 +259,18 @@ class FakeGatewayDocker:
         container.state = "running"
         if not self.live:
             return (0, name, "")
+        # Its processes listen on this host's loopback, whatever address it says a container has.
+        config = json.loads(container.env[CONFIG_ENV])
+        if not self._ports_free(container, config["proxy_port"], config["control_port"]):
+            proxy_port, control_port = _free_ports()
+            config = {**config, "proxy_port": proxy_port, "control_port": control_port}
+        container.proxy_port = config["proxy_port"]
+        container.control_port = config["control_port"]
         env = {
             **container.env,
             "PATH": os.environ.get("PATH", ""),
             "PYTHONPATH": str(container.payload),
+            CONFIG_ENV: json.dumps(config),
         }
         command = [sys.executable, *_ENTRY]
         if self.die_with is not None:
@@ -248,9 +282,19 @@ class FakeGatewayDocker:
             )
         return (0, name, "")
 
+    def _ports_free(self, container: _Container, *ports: int) -> bool:
+        """Whether no container running here has the ports, and nothing else on this host does."""
+        given = {
+            port
+            for other in self.containers.values()
+            if other is not container and other.state == "running"
+            for port in (other.proxy_port, other.control_port)
+        }
+        return given.isdisjoint(ports) and _bindable(*ports)
+
     def _exec(self, name: str, call: list[str], stdin: str | None) -> tuple[int, str, str]:
         assert call[:5] == ["python", "-P", "-s", "-B", "-c"], call
-        script, port, method, path, timeout = call[5:10]
+        script, _, method, path, timeout = call[5:10]
         if self.deaf:
             return (3, "", "cannot reach the gateway's control endpoint: ConnectionRefusedError")
         container = self.containers.get(name)
@@ -259,7 +303,18 @@ class FakeGatewayDocker:
         if not self.live:
             return self._scripted(container, method, stdin)
         done = subprocess.run(
-            [sys.executable, "-P", "-s", "-B", "-c", script, port, method, path, timeout],
+            [
+                sys.executable,
+                "-P",
+                "-s",
+                "-B",
+                "-c",
+                script,
+                str(container.control_port),
+                method,
+                path,
+                timeout,
+            ],
             input=stdin,
             capture_output=True,
             text=True,

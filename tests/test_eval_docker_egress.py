@@ -129,9 +129,6 @@ def _backend(
         upstreams=tuple(upstreams),
         environ={_TOKEN_ENV: _CANARY} if environ is None else environ,
         gateway_image=gateway_image,
-        # Any port will do here: the double's gateway containers all sit on one address.
-        gateway_proxy_port=0,
-        gateway_control_port=0,
         gateway_factory=gateway_factory,
     )
 
@@ -254,10 +251,14 @@ def test_egress_creates_an_internal_network_and_the_container_joins_it_alone(
         assert sum(1 for s in docker.stdins if s and _CANARY in s) == 1
     finally:
         backend.destroy(handle)
-    # Both networks are the backend's to remove, and the container is the gateway's own.
+    # Both networks are the backend's to remove. Both containers go: the trial's, then the
+    # gateway's own, which the gateway takes away itself.
     removed = sorted(call[-1] for call in docker.starting("docker", "network", "rm"))
     assert removed == sorted([network, gateway.outbound])
-    assert docker.starting("docker", "rm") == [["docker", "rm", "-f", gateway.name]]
+    assert docker.starting("docker", "rm") == [
+        ["docker", "rm", "-f", handle.container_name],
+        ["docker", "rm", "-f", gateway.name],
+    ]
     assert backend.active_handles == 0
 
 
@@ -444,8 +445,6 @@ def test_the_network_and_the_session_are_removed_when_exec_raises(
         upstreams=(_UPSTREAM,),
         environ={_TOKEN_ENV: _CANARY},
         gateway_image=_GATEWAY_IMAGE,
-        gateway_proxy_port=0,
-        gateway_control_port=0,
     )
     handle = backend.create(_spec(tmp_path / "w"))
     address = _address_of(handle.vars["base_url"])

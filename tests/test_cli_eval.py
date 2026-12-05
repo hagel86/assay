@@ -363,9 +363,6 @@ def test_eval_run_cli_probes_the_host_before_any_egress_trial(
             stream=stream,
             upstreams=config.gateway.upstreams,
             gateway_image=config.sandbox.gateway_image,
-            # Any port will do here: the double's gateway containers all sit on one address.
-            gateway_proxy_port=0,
-            gateway_control_port=0,
         )
 
     monkeypatch.setattr(eval_run, "_CLI_SANDBOX_FACTORY", backend)
