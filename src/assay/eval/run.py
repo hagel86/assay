@@ -262,6 +262,19 @@ def run_eval(
         planned = plan(config, selection, arms=arms, limit=limit, epochs=epochs)
         arm_ids = tuple(a.id for a in planned.arms)
 
+        def not_started(message: str) -> RunOutcome:
+            """The run ends here, before a trial: nothing was made or recorded."""
+            return RunOutcome(
+                exit_code=1,
+                run_id=resume,
+                status="failed",
+                planned_trials=len(planned.items),
+                completed_trials=0,
+                arms=arm_ids,
+                backend=config.sandbox.backend,
+                message=message,
+            )
+
         existing_trials: tuple[EvalTrial, ...] = ()
         if resume is None:
             if len(planned.items) > config.budget.max_trials:
@@ -374,16 +387,7 @@ def run_eval(
                 else None
             )
             if refusal is not None:
-                return RunOutcome(
-                    exit_code=1,
-                    run_id=resume,
-                    status="failed",
-                    planned_trials=len(planned.items),
-                    completed_trials=0,
-                    arms=arm_ids,
-                    backend=planned.backend,
-                    message=refusal,
-                )
+                return not_started(refusal)
 
         arm_map = {a.id: a for a in config.arms}
         adapters = {
@@ -399,16 +403,7 @@ def run_eval(
         if isinstance(active_sandbox, OpenShellBackend):
             refusal = _openshell_refusal(active_sandbox, findings)
             if refusal is not None:
-                return RunOutcome(
-                    exit_code=1,
-                    run_id=resume,
-                    status="failed",
-                    planned_trials=len(planned.items),
-                    completed_trials=0,
-                    arms=arm_ids,
-                    backend=config.sandbox.backend,
-                    message=refusal,
-                )
+                return not_started(refusal)
 
         if resume is not None:
             assert existing_run is not None
