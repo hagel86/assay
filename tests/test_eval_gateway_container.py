@@ -111,6 +111,7 @@ _STATE: dict[str, Any] = {
     "denials": [
         {"time": "2026-12-04T12:00:00.123456+00:00", "status": 401, "reason": "bad_credential"}
     ],
+    "denials_counted": [{"status": 401, "reason": "bad_credential", "count": 1}],
 }
 
 

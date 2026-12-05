@@ -22,7 +22,7 @@ from assay.eval.patch import Extracted, Rejected, extract_patch
 from assay.eval.replay import store_transcript
 from assay.eval.sandbox.base import (
     CredentialBinding,
-    EgressDenial,
+    EgressDenials,
     EgressRule,
     ExecResult,
     SandboxBackend,
@@ -133,7 +133,7 @@ class _AgentRun:
     result: ExecResult
     in_tok: int | None
     out_tok: int | None
-    denials: tuple[EgressDenial, ...]
+    denials: EgressDenials
     agent_log: str
     flags: tuple[str, ...]
     # For replay: the streams apart, and what the adapter made of them. Scrubbed.
@@ -153,7 +153,7 @@ class _AgentRun:
             agent_exit_code=self.result.exit_code,
             input_tokens=self.in_tok,
             output_tokens=self.out_tok,
-            egress_denied=len(self.denials),
+            egress_denied=self.denials.total,
             patch_text=patch,
             agent_log=self.agent_log,
             flags=self.flags,
@@ -409,7 +409,8 @@ def execute_trial(
                 p2p_total=grade.p2p_total,
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                egress_denied=len(denials),
+                # Every refusal, the ones the gateway counted and did not keep included.
+                egress_denied=denials.total,
                 patch_text=kept_patch,
                 agent_log=agent_log,
                 grade_log=grade.log,

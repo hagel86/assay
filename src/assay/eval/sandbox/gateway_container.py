@@ -41,7 +41,7 @@ from assay.docker import (
 from assay.eval.gateway import GatewayDenial, TokenUsage
 from assay.eval.gateway import UsageMeter as GatewayMeter
 from assay.eval.gateway_service import CONFIG_ENV
-from assay.eval.sandbox.base import SandboxError
+from assay.eval.sandbox.base import SandboxError, docker_call
 from assay.eval.sandbox.gateway_control import (
     ControlError,
     control_argv,
@@ -174,6 +174,7 @@ class ContainerSession:
         self.provider_signal: str | None = None
         self.usage = GatewayMeter()
         self.denials: tuple[GatewayDenial, ...] = ()
+        self.denials_counted: tuple[tuple[int, str, int], ...] = ()
         self._call = call
 
     def refresh(self) -> bool:
@@ -212,6 +213,7 @@ class ContainerSession:
             GatewayDenial(datetime.fromisoformat(d["time"]), d["status"], d["reason"])
             for d in state["denials"]
         )
+        counted = tuple((d["status"], d["reason"], d["count"]) for d in state["denials_counted"])
         # All of it is read before any of it is taken: a state that cannot be read whole
         # changes nothing.
         self.provider_signal = signal
@@ -219,6 +221,7 @@ class ContainerSession:
         self.usage.tokens = tokens
         self.usage.unknown = unknown
         self.denials = denials
+        self.denials_counted = counted
 
 
 class ContainerGateway:
@@ -414,12 +417,7 @@ class ContainerGateway:
 
     def _docker(self, argv: list[str], what: str) -> tuple[int, str, str]:
         """Run one docker CLI call, time-boxed, and make its failure the sandbox's."""
-        try:
-            return self._process(argv, dict(self._child_env), _CALL_SECONDS)
-        except OSError as error:
-            raise SandboxError(f"cannot {what}: {error}") from None
-        except subprocess.TimeoutExpired:
-            raise SandboxError(f"cannot {what}: docker went over its time box") from None
+        return docker_call(self._process, argv, self._child_env, what, _CALL_SECONDS)
 
     def _must(self, argv: list[str], what: str) -> str:
         """One docker CLI call that has to succeed: its stdout, or the sandbox's refusal."""

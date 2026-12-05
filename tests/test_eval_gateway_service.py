@@ -211,7 +211,7 @@ def test_the_state_is_what_the_session_knows_and_nothing_more() -> None:
         assert session is not None
 
         state = service.state()
-        assert set(state) == {"open", "provider_signal", "usage", "denials"}
+        assert set(state) == {"open", "provider_signal", "usage", "denials", "denials_counted"}
         assert state["open"] is True
         assert state["provider_signal"] is None
         assert state["usage"] == {
@@ -230,6 +230,12 @@ def test_the_state_is_what_the_session_knows_and_nothing_more() -> None:
         for denial in state["denials"]:
             moment = datetime.fromisoformat(denial["time"])
             assert moment.utcoffset() == timedelta(0)
+        # Each refusal counted under what it was, the ones said one by one included.
+        assert state["denials_counted"] == [
+            {"status": 401, "reason": "bad_credential", "count": 1},
+            {"status": 404, "reason": "path", "count": 1},
+            {"status": 403, "reason": "model_not_allowed", "count": 1},
+        ]
         # Neither the token nor the placeholder is part of what the state says.
         assert _TOKEN not in json.dumps(state)
         assert opened["placeholder"] not in json.dumps(state)

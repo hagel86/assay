@@ -158,7 +158,12 @@ def config_from_environ(environ: Mapping[str, str]) -> ServeConfig:
 
 
 def _state_of(session: GatewaySession) -> dict[str, Any]:
-    """What is read back of a session: its signal, its usage and its refusals. No secret."""
+    """What is read back of a session: its signal, its usage and its refusals. No secret.
+
+    A refusal the gateway made is said one by one for the first of them only; the answer
+    to a control call is capped, and a trial can be refused a thousand times over. Every
+    one is counted, under what it was.
+    """
     tokens = session.usage.tokens
     return {
         "open": True,
@@ -173,6 +178,10 @@ def _state_of(session: GatewaySession) -> dict[str, Any]:
         "denials": [
             {"time": denial.time.isoformat(), "status": denial.status, "reason": denial.reason}
             for denial in session.denials
+        ],
+        "denials_counted": [
+            {"status": status, "reason": reason, "count": count}
+            for status, reason, count in session.denials_counted
         ],
     }
 

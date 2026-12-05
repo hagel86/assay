@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import http.client
 import json
 import os
 import shutil
@@ -29,11 +28,7 @@ from assay.docker import (
     subprocess_runner,
 )
 from assay.eval.gateway import (
-    Gateway,
-    GatewayConfig,
     GatewayDenial,
-    GatewayError,
-    https_connection,
 )
 from assay.eval.gateway import (
     UsageMeter as GatewayMeter,
@@ -41,12 +36,19 @@ from assay.eval.gateway import (
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     EgressDenial,
+    EgressDenials,
     ExecResult,
     SandboxError,
     SandboxHandle,
     SandboxLimits,
     SandboxSpec,
     UsageMeter,
+    docker_call,
+)
+from assay.eval.sandbox.gateway_container import (
+    CONTROL_PORT,
+    PROXY_PORT,
+    ContainerGateway,
 )
 from assay.eval.types import CredentialSpec, UpstreamSpec
 
@@ -220,9 +222,16 @@ class TrialSession(Protocol):
     @property
     def denials(self) -> tuple[GatewayDenial, ...]: ...
 
+    @property
+    def denials_counted(self) -> tuple[tuple[int, str, int], ...]: ...
+
+    def refresh(self) -> bool: ...
+
 
 class TrialGateway(Protocol):
     """What the backend needs from the gateway it puts in front of a trial's network."""
+
+    def start(self) -> None: ...
 
     @property
     def address(self) -> tuple[str, int]: ...
@@ -241,6 +250,11 @@ class TrialGateway(Protocol):
     def close(self) -> None: ...
 
 
+# What makes a trial's gateway. Given the credential, the upstream and the trial's internal
+# network, it returns a gateway that is not started yet.
+GatewayFactory = Callable[[CredentialSpec, UpstreamSpec, str], TrialGateway]
+
+
 @dataclass
 class DockerHandle:
     spec: SandboxSpec
@@ -250,7 +264,7 @@ class DockerHandle:
     vars: Mapping[str, str] = field(default_factory=dict)
     destroyed: bool = False
     started: bool = False
-    denial_snapshot: tuple[EgressDenial, ...] = ()
+    denial_snapshot: EgressDenials = EgressDenials()
     network_enabled: bool = False
     # What the image bakes in with ENV, read at create so exec can scrub it.
     image_env: Mapping[str, str] = field(default_factory=dict)
@@ -265,9 +279,10 @@ class DockerBackend:
     """Default SandboxBackend using hardened plain Docker containers.
 
     With egress a trial gets its own ``--internal`` network, which has no route out and
-    no DNS, and a gateway bound to that network's bridge address is the only thing on
-    it the container can reach. The gateway holds the real credential; the container
-    gets a placeholder that dies with the trial.
+    no DNS, and a gateway container on it is the only thing on it the trial's container
+    can reach. The gateway holds the real credential; the container gets a placeholder
+    that dies with the trial. The gateway reaches its model API by a second network of
+    its own, which it takes away with itself.
     """
 
     name: ClassVar[str] = "docker"
@@ -283,10 +298,9 @@ class DockerBackend:
         upstreams: Sequence[UpstreamSpec] = (),
         environ: Mapping[str, str] | None = None,
         gateway_image: str = "",
-        gateway_factory: Callable[[GatewayConfig], TrialGateway] | None = None,
-        gateway_connection_factory: Callable[[str, int, float], http.client.HTTPConnection] = (
-            https_connection
-        ),
+        gateway_factory: GatewayFactory | None = None,
+        gateway_proxy_port: int = PROXY_PORT,
+        gateway_control_port: int = CONTROL_PORT,
     ) -> None:
         self._stream = stream
         self._process = process
@@ -300,7 +314,7 @@ class DockerBackend:
         # The stock Python image the gateway runs in, pinned by digest and already pulled.
         self.gateway_image = gateway_image
         self._gateway_factory = gateway_factory
-        self._gateway_connection_factory = gateway_connection_factory
+        self._gateway_ports = (gateway_proxy_port, gateway_control_port)
         self._active: set[str] = set()
         # The environment of each image read so far, by its pinned reference.
         self._image_envs: dict[str, dict[str, str]] = {}
@@ -395,6 +409,11 @@ class DockerBackend:
             raise BackendUnsupported(
                 f"no gateway upstream is configured for credential {binding.name!r}"
             )
+        if self._gateway_factory is None and not self.gateway_image:
+            raise BackendUnsupported(
+                "egress needs the image the gateway runs in: sandbox.gateway_image, a Python"
+                " image pinned by digest"
+            )
         return upstream
 
     def _create_network(self, env: Mapping[str, str], *, whose: str = "the trial's") -> str:
@@ -410,7 +429,8 @@ class DockerBackend:
         return network
 
     def _network_gateway(self, network: str, env: Mapping[str, str]) -> str:
-        """The network's gateway address: the bridge IP, where the gateway will listen."""
+        """The network's gateway address: the bridge IP, which is this host as the container
+        sees it."""
         code, stdout, stderr = self._docker(
             [
                 "docker",
@@ -432,17 +452,12 @@ class DockerBackend:
 
     def _docker(self, argv: list[str], env: Mapping[str, str], what: str) -> tuple[int, str, str]:
         """Run one docker CLI call, time-boxed, and make its failure the sandbox's."""
-        try:
-            return self._process(argv, dict(env), _CLEANUP_TIMEOUT_SECONDS)
-        except OSError as exc:
-            raise SandboxError(f"cannot {what}: {exc}") from None
-        except subprocess.TimeoutExpired:
-            raise SandboxError(f"cannot {what}: docker went over its time box") from None
+        return docker_call(self._process, argv, env, what, _CLEANUP_TIMEOUT_SECONDS)
 
     def _open_gateway(
-        self, spec: SandboxSpec, upstream: UpstreamSpec, bridge: str
+        self, spec: SandboxSpec, upstream: UpstreamSpec, network: str
     ) -> tuple[TrialGateway, TrialSession]:
-        """Start the trial's gateway on the bridge address and open its session."""
+        """Start the trial's gateway container on the trial's network and open its session."""
         binding = spec.credentials[0]
         credential = CredentialSpec(
             name=binding.name,
@@ -453,27 +468,35 @@ class DockerBackend:
             shape=binding.shape,
             placeholder_prefix=binding.placeholder_prefix,
         )
-        config = GatewayConfig(credential=credential, upstream=upstream, host=bridge)
         gateway: TrialGateway | None = None
         try:
             if self._gateway_factory is not None:
-                gateway = self._gateway_factory(config)
+                gateway = self._gateway_factory(credential, upstream, network)
             else:
-                gateway = Gateway(config, connection_factory=self._gateway_connection_factory)
+                proxy_port, control_port = self._gateway_ports
+                gateway = ContainerGateway(
+                    image=self.gateway_image,
+                    credential=credential,
+                    upstream=upstream,
+                    network=network,
+                    proxy_port=proxy_port,
+                    control_port=control_port,
+                    process=self._process,
+                    stream=self._stream,
+                )
+            gateway.start()
             session = gateway.open_session(
                 allowed_models=spec.allowed_models,
                 token_budget=spec.token_budget,
                 environ=self._environ,
             )
-        except BaseException as exc:
-            # Started but of no use: close it here, since nothing has been handed back.
+        except BaseException:
+            # Started, or half started, and of no use: take it away here, since nothing has
+            # been handed back. The failure goes on as it was.
             if gateway is not None:
                 with contextlib.suppress(BaseException):
                     gateway.close()
-            if not isinstance(exc, GatewayError):
-                raise
-            # The message names the variable the token was to come from, never a value.
-            raise SandboxError(str(exc)) from None
+            raise
         return gateway, session
 
     def create(self, spec: SandboxSpec) -> SandboxHandle:
@@ -490,9 +513,7 @@ class DockerBackend:
             image_env = self._read_image_env(pinned_ref(spec.image)[0], env)
             if upstream is not None:
                 network_name = self._create_network(env)
-                gateway, session = self._open_gateway(
-                    spec, upstream, self._network_gateway(network_name, env)
-                )
+                gateway, session = self._open_gateway(spec, upstream, network_name)
             elif self._setup_network is not None:
                 network_name = self._setup_network(spec)
             _write_input_files(input_dir, spec.input_files)
@@ -520,23 +541,41 @@ class DockerBackend:
     def _tear_down(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
         """Take away a handle's container, network and gateway, and remember that so."""
         self._remove_container(handle.container_name, env)
+        self._let_go(handle, env)
+        handle.torn_down = True
+
+    def _let_go(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
+        """Read the session a last time, close the gateway and remove the network."""
         self._snapshot(handle)
         self._release(handle.gateway, handle.network_name, env)
         handle.gateway = None
         handle.session = None
         handle.network_name = None
-        handle.torn_down = True
 
-    def _snapshot(self, handle: DockerHandle) -> None:
-        """Keep the session's refusals on the handle for when the session is gone."""
+    def _snapshot(self, handle: DockerHandle, *, required: bool = False) -> None:
+        """Read the session again and keep its refusals on the handle for when it is gone.
+
+        After a run the reading has to succeed. A trial whose gateway will not say what it
+        saw is a trial the infrastructure lost, and not one to grade (``required``). While
+        the sandbox is being taken away it is asked, and what was last read stands.
+        """
         session = handle.session
         gateway = handle.gateway
         if session is None or gateway is None:
             return
+        if required:
+            if not session.refresh():
+                raise SandboxError("the trial's gateway would not say what it saw of the run")
+        else:
+            with contextlib.suppress(BaseException):
+                session.refresh()
         host, port = gateway.address
-        handle.denial_snapshot = tuple(
-            EgressDenial(time=d.time, host=host, port=port, reason=d.reason)
-            for d in session.denials
+        handle.denial_snapshot = EgressDenials(
+            (
+                EgressDenial(time=d.time, host=host, port=port, reason=d.reason)
+                for d in session.denials
+            ),
+            tuple((reason, count) for _, reason, count in session.denials_counted),
         )
 
     def exec(
@@ -585,7 +624,11 @@ class DockerBackend:
         timed_out = code is None
         if timed_out:
             self._remove_container(handle.container_name, child_env)
-        self._snapshot(handle)
+        try:
+            self._snapshot(handle, required=True)
+        except BaseException:
+            self._tear_down(handle, child_env)
+            raise
         usage: UsageMeter | None = None
         if session is not None:
             tokens = session.usage.tokens
@@ -684,7 +727,7 @@ class DockerBackend:
             self._release(None, network, env)
             listener.close()
 
-    def denials(self, handle: SandboxHandle) -> tuple[EgressDenial, ...]:
+    def denials(self, handle: SandboxHandle) -> EgressDenials:
         """What the gateway refused for this trial: gateway-level rejections only.
 
         Called after ``exec`` and before ``destroy``, it reads the session, which is
@@ -703,11 +746,7 @@ class DockerBackend:
         try:
             if handle.started:
                 self._remove_container(handle.container_name, env)
-            self._snapshot(handle)
-            self._release(handle.gateway, handle.network_name, env)
-            handle.gateway = None
-            handle.session = None
-            handle.network_name = None
+            self._let_go(handle, env)
             shutil.rmtree(handle.input_dir, ignore_errors=True)
         finally:
             handle.destroyed = True
