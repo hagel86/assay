@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from typing import Any
@@ -91,9 +91,13 @@ def _port(server: ThreadingHTTPServer) -> int:
 
 
 @contextmanager
-def _serving(**overrides: Any) -> Iterator[tuple[GatewayService, ThreadingHTTPServer]]:
-    """The control endpoint up and running, with the config of this module, changed as asked."""
-    service = GatewayService(parse_config({**_CONFIG, **overrides}), gateway_factory=_gateway)
+def _serving(
+    gateway_factory: Callable[[GatewayConfig], Gateway] = _gateway, **overrides: Any
+) -> Iterator[tuple[GatewayService, ThreadingHTTPServer]]:
+    """The control endpoint up and running: the config of this module, changed as asked."""
+    service = GatewayService(
+        parse_config({**_CONFIG, **overrides}), gateway_factory=gateway_factory
+    )
     server = control_server(service)
     thread = threading.Thread(
         target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
