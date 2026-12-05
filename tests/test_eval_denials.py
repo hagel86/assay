@@ -10,25 +10,27 @@ from __future__ import annotations
 import io
 import json
 import sqlite3
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 from test_eval_openshell_backend import _Docker
 from test_eval_openshell_run import _config, _run, _trees, catalog, passed
+from test_eval_smoke import _Sandbox
 from test_eval_trial import _config as _trial_config
 from test_eval_trial import _make_repo_and_task, _pass_log, _setup_trial, _step_ok
 
 from assay.catalog.store import FileCatalog
 from assay.eval.grader import Grader
 from assay.eval.run import run_report, run_status
-from assay.eval.sandbox.base import EgressDenial, ExecResult
+from assay.eval.sandbox.base import EgressDenial, EgressDenials, ExecResult, SandboxHandle
 from assay.eval.sandbox.openshell_backend import OpenShellBackend
 from assay.eval.sandbox.openshell_inside import denials_in
 from assay.eval.store import EvalStore
 from assay.eval.trial import run_trial
 from assay.testing.fake_adapter import FakeAdapter
 from assay.testing.fake_openshell import FakeOpenShell
-from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
+from assay.testing.fake_sandbox import FakeBackend, FakeExecStep, FakeHandle
 from assay.testing.fake_testrunner import FakeTestRunner
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
@@ -204,3 +206,123 @@ def test_a_denial_is_scrubbed_before_it_is_kept(tmp_path: Path) -> None:
         assert [(row.denial.host, row.denial.binary) for row in rows] == [
             ("***.evil.example.com", "/bin/***")
         ]
+
+
+class _Refused(_Sandbox):
+    """The smoke test's sandbox, which says of every trial that it was refused as it was made to."""
+
+    def __init__(self, said: EgressDenials) -> None:
+        super().__init__()
+        self.said = said
+
+    def exec(self, handle: SandboxHandle, argv: Sequence[str], **asked: object) -> ExecResult:
+        assert isinstance(handle, FakeHandle)
+        handle.denial_snapshot = self.said
+        return super().exec(handle, argv, **asked)
+
+
+def test_refusals_a_sandbox_counted_and_did_not_keep_are_listed_under_their_reason(
+    tmp_path: Path, catalog: tuple[Path, str]
+) -> None:
+    # A gateway keeps the first of a trial's refusals one by one and counts the rest, since
+    # its state is read back through a call with a cap on its answer. Each refusal is in one
+    # line of a run's listing: the ones kept as they were, the rest under their reason.
+    cat_dir, repo = catalog
+    config = _config(cat_dir, tmp_path / "work")
+    at = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    said = EgressDenials(
+        (
+            EgressDenial(
+                at, "example.com", 443, "transparent_tcp_policy_denied", "/usr/local/bin/python3.12"
+            ),
+            EgressDenial(at, "httpbin.org", 0, "policy_dns_ineligible"),
+        ),
+        (
+            ("transparent_tcp_policy_denied", 6),
+            ("policy_dns_ineligible", 1),
+            ("bad_credential", 800),
+        ),
+    )
+    out = _run(config, _trees(tmp_path, repo), _Refused(said))
+    assert (out.exit_code, out.completed_trials) == (0, 3), out.message
+    assert out.run_id is not None
+    # A refusal the sandbox only counted has no host, port or binary.
+    only_counted = {"host": "", "port": 0, "binary": ""}
+    # Three trials, each kept two and counted 5 and 800 beyond them.
+    listed = [
+        {"arm": "idle", **only_counted, "reason": "bad_credential", "count": 2400},
+        {"arm": "idle", **only_counted, "reason": "transparent_tcp_policy_denied", "count": 15},
+        {"arm": "idle", **_OPEN, "count": 3},
+        {"arm": "idle", **_REFUSED, "count": 3},
+    ]
+
+    shown = io.StringIO()
+    assert run_status(config, out.run_id, stream=shown) == 0
+    text = shown.getvalue()
+    assert "egress_denied: 2421" in text, text
+    assert (
+        "idle: bad_credential x2400 (only counted);"
+        " transparent_tcp_policy_denied x15 (only counted);"
+        " example.com:443 transparent_tcp_policy_denied x3 from /usr/local/bin/python3.12;"
+        " httpbin.org:0 policy_dns_ineligible x3\n" in text
+    ), text
+    shown = io.StringIO()
+    assert run_status(config, out.run_id, as_json=True, stream=shown) == 0
+    assert json.loads(shown.getvalue())["egress_denials"] == listed
+
+    shown = io.StringIO()
+    assert run_report(config, out.run_id, stream=shown) == 0
+    text = shown.getvalue()
+    assert "egress_denied: 2421" in text, text
+    assert (
+        "    bad_credential x2400 (only counted)\n"
+        "    transparent_tcp_policy_denied x15 (only counted)\n"
+        "    example.com:443 transparent_tcp_policy_denied x3 from /usr/local/bin/python3.12\n"
+        "    httpbin.org:0 policy_dns_ineligible x3\n" in text
+    ), text
+    shown = io.StringIO()
+    assert run_report(config, out.run_id, as_json=True, stream=shown) == 0
+    (arm,) = json.loads(shown.getvalue())["arms"]
+    assert arm["egress_denials"] == [{k: v for k, v in row.items() if k != "arm"} for row in listed]
+    assert arm["egress_denied"] == 2421
+
+    with FileCatalog(config.catalog_path()) as cat:
+        rows = EvalStore(cat).denials(out.run_id)
+    # Within a trial: the ones it kept, in their order, then the rest under their reason.
+    assert [(row.denial.host, row.denial.reason) for row in rows] == [
+        ("example.com", "transparent_tcp_policy_denied"),
+        ("httpbin.org", "policy_dns_ineligible"),
+        ("", "transparent_tcp_policy_denied"),
+        ("", "bad_credential"),
+    ] * 3
+
+
+def test_a_counted_refusal_s_reason_is_scrubbed_before_it_is_kept(tmp_path: Path) -> None:
+    trees, task = _make_repo_and_task(tmp_path)
+    cfg = _trial_config(tmp_path)
+    with FileCatalog(tmp_path / "cat") as cat:
+        store, trial = _setup_trial(cat)
+        # A reason is the sandbox's text, as the host and the binary are, and a counted one
+        # is kept as they are.
+        placeholder = f"fake-placeholder-assay-eval-{trial.trial_id}-0"
+        said = EgressDenials((), ((f"refused for {placeholder}", 3),))
+        sandbox = FakeBackend(
+            script=[FakeExecStep(result=ExecResult(0, False, "", "", False, 0.5), denials=said)]
+        )
+        run_trial(
+            trial,
+            task,
+            cfg.arms[0],
+            FakeAdapter(script=[_step_ok()]),
+            sandbox,
+            trees,
+            Grader(FakeTestRunner([(0, _pass_log())])),
+            store,
+            cat,
+            cfg,
+            workdir=tmp_path / "work",
+            secrets=(placeholder,),
+        )
+        rows = store.denials("run-1")
+        assert placeholder not in repr(rows)
+        assert [(row.denial.host, row.denial.reason) for row in rows] == [("", "refused for ***")]
