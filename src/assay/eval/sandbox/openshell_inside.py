@@ -1,9 +1,9 @@
 """What runs inside a sandbox for the backend, and what comes back from it (EV19).
 
-The backend sends three scripts in with ``sandbox exec`` and one archive in with ``sandbox
+The backend sends five scripts in with ``sandbox exec`` and one archive in with ``sandbox
 upload``, and reads the sandbox's log back. Each script's first line names it, so that a
 double can tell the backend's commands from the agent's, and each says what it has to say one
-fact to a line.
+fact to a line. ``sh`` in a task image is dash: no script has a bashism.
 """
 
 from __future__ import annotations
@@ -22,6 +22,9 @@ HELPER_MARK = "# assay:"
 PLACEHOLDER_LINE = "assay:placeholder="
 GROUPS_LINE = "assay:groups="
 KILLED_LINE = "assay:killed="
+# Where the run keeps what the agent's command wrote.
+OUT_FILE = "/tmp/assay-out"
+ERR_FILE = "/tmp/assay-err"
 
 # Where each of the three goes in the archive, which is where the Docker backend mounts it,
 # without the leading slash: unpacked at the root, each lands there.
@@ -40,15 +43,20 @@ def _script(text: str) -> str:
         .replace("@PLACEHOLDER@", PLACEHOLDER_LINE)
         .replace("@GROUPS@", GROUPS_LINE)
         .replace("@KILLED@", KILLED_LINE)
+        .replace("@OUT@", OUT_FILE)
+        .replace("@ERR@", ERR_FILE)
     )
 
 
 # Arguments: the archive's path and the credential's variable, which is a name (VARIABLE_NAME).
 # Unpacks the archive under the root, where each member's name says where it goes, and says
-# what the variable holds inside and which process groups are the sandbox's own. ``sh`` in a
-# task image is dash: no bashism, so the variable is read through ``eval``. The shell changes
-# directory and not ``tar``: given ``-C``, ``tar`` opens the directory it is named, and a
-# sandbox's root cannot be opened under the strict policy (the gateway, 5 Dec 2026).
+# what the variable holds inside and which process groups are the sandbox's own. The shell
+# changes directory and not ``tar``: given ``-C``, ``tar`` opens the directory it is named, and
+# a sandbox's root cannot be opened under the strict policy (the gateway, 5 Dec 2026). The
+# variable is read through ``eval``, and the settle's own command group is left out of the
+# sandbox's: it is gone before anything is killed, and a command that starts processes in a
+# loop takes its number again (measured: such a command went through 145,993 process ids in
+# seconds and was given the low ones again).
 SETTLE = _script(
     """@MARK@settle
 cd / && tar -xf "$1" || exit
@@ -58,9 +66,11 @@ groups_of() {
     for d in /proc/[0-9]*; do
         s=$(cat "$d/stat" 2>/dev/null) || continue
         set -- ${s##*) }
+        [ "$3" = "$own" ] && continue
         echo "$3"
     done
 }
+s=$(cat /proc/$$/stat); set -- ${s##*) }; own=$3
 echo "@GROUPS@$(groups_of | sort -u | tr '\\n' ' ')"
 """
 )
@@ -86,6 +96,34 @@ for d in /proc/[0-9]*; do
     case "$keep" in *" $3 "*) ;; *) kill -9 "$p" 2>/dev/null ;; esac
 done
 echo "@KILLED@"
+"""
+)
+
+
+# Arguments: the most one file of the command's may hold, in blocks of 512 bytes, and the
+# command. What the command writes goes into two files, printed once it has ended, with its
+# exit code. A child of the command's that went on holding the output stream would keep the
+# CLI waiting for it: 30 seconds, and then 74, ``exec output could not be delivered intact``,
+# not the command's exit code (the gateway, 5 Dec 2026). The files are removed before they are
+# written, so that a child of an earlier command's writes into a file nothing reads. A command
+# that outlasts its wait prints nothing: what it wrote first is in the files (``SAID``).
+RUN = _script(
+    """@MARK@run
+ulimit -f "$1"
+shift
+rm -f @OUT@ @ERR@
+"$@" > @OUT@ 2> @ERR@
+code=$?
+cat @OUT@
+cat @ERR@ >&2
+exit $code
+"""
+)
+
+# Arguments: a file the run keeps. What it holds.
+SAID = _script(
+    """@MARK@said
+cat "$1"
 """
 )
 

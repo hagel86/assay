@@ -17,11 +17,15 @@ import pytest
 
 from assay.eval.sandbox.base import EgressDenial, SandboxError, SandboxLimits, SandboxSpec
 from assay.eval.sandbox.openshell_inside import (
+    ERR_FILE,
     GROUPS_LINE,
     HELPER_MARK,
     KILL_LEFT,
     KILLED_LINE,
+    OUT_FILE,
     PLACEHOLDER_LINE,
+    RUN,
+    SAID,
     SETTLE,
     TREE,
     VARIABLE_NAME,
@@ -77,7 +81,13 @@ def test_nothing_but_a_variable_s_name_goes_into_a_script() -> None:
 
 def test_each_script_of_the_backend_s_names_itself_and_says_what_it_has_to_say() -> None:
     # A double tells the backend's commands from the agent's by their first line.
-    for script, what in ((SETTLE, "settle"), (TREE, "tree"), (KILL_LEFT, "kill-left")):
+    for script, what in (
+        (SETTLE, "settle"),
+        (TREE, "tree"),
+        (KILL_LEFT, "kill-left"),
+        (RUN, "run"),
+        (SAID, "said"),
+    ):
         assert script.splitlines()[0] == f"{HELPER_MARK}{what}"
     # The archive is unpacked where its members say they go, and the credential's variable is
     # the second argument. No bashism, since `sh` in a task image is dash. The shell changes
@@ -91,8 +101,22 @@ def test_each_script_of_the_backend_s_names_itself_and_says_what_it_has_to_say()
     assert "for d in /proc/[0-9]*; do" in SETTLE and f'echo "{GROUPS_LINE}$(' in SETTLE
     # The tree comes back on stdout, as the command `tar` writes it.
     assert "tar -cf - -C /work ." in TREE
+    # The groups it reports are the sandbox's own, without the settle command's: that one is
+    # gone before anything is killed, and a busy command takes its number again.
+    assert '[ "$3" = "$own" ] && continue' in SETTLE
     # Every process outside the groups it is given and its own is killed, one pid at a time.
     assert 'kill -9 "$p"' in KILL_LEFT and f'echo "{KILLED_LINE}"' in KILL_LEFT
+    # The agent's command: under a bound on how big one file may be, with what it writes kept
+    # in two files that are removed first, and printed once it has ended with its exit code.
+    # No bashism.
+    assert 'ulimit -f "$1"\nshift\n' in RUN
+    assert f"rm -f {OUT_FILE} {ERR_FILE}" in RUN
+    assert (
+        f'"$@" > {OUT_FILE} 2> {ERR_FILE}\ncode=$?\ncat {OUT_FILE}\ncat {ERR_FILE} >&2\nexit $code'
+        in RUN
+    )
+    # What a file the run keeps holds.
+    assert 'cat "$1"' in SAID
 
 
 # --- The archive ------------------------------------------------------------------------------

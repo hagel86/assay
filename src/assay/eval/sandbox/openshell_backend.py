@@ -14,6 +14,9 @@ gateway:
   own there.
 - A sandbox outlives its commands: what one leaves running goes on. After the agent's command
   the backend kills everything outside the sandbox's own process groups.
+- The agent's command writes what it has to say into two files, printed once it has ended. A
+  child of the command's that went on holding its output would keep the CLI waiting half a
+  minute, and what a command that outlasted its wait wrote first is only in its files.
 
 The backend asks the CLI for ``sandbox create``, ``upload``, ``exec`` and ``delete``. It never
 changes a policy, never approves a proposal, and never lets the CLI make a provider out of
@@ -47,11 +50,15 @@ from assay.eval.sandbox.base import (
 )
 from assay.eval.sandbox.openshell_image import TaskImages
 from assay.eval.sandbox.openshell_inside import (
+    ERR_FILE,
     GROUPS_LINE,
     HARNESS,
     INPUTS,
     KILL_LEFT,
+    OUT_FILE,
     PLACEHOLDER_LINE,
+    RUN,
+    SAID,
     SETTLE,
     VARIABLE_NAME,
     WORK,
@@ -148,6 +155,7 @@ NO_VARIABLE = "ASSAY_WITHOUT_CREDENTIAL"
 _CLI_TIMEOUT = 300.0
 _SETTLE_SECONDS = 300.0
 _KILL_SECONDS = 60.0
+_SAID_SECONDS = 60.0
 _CALL_MARGIN_SECONDS = 30.0
 
 _WORK_DIR = "/" + WORK
@@ -377,10 +385,18 @@ class OpenShellBackend:
         given = {key: value for key, value in (env or {}).items() if key not in credentials}
         self._check_env(given)
         seconds = max(1, math.ceil(timeout.total_seconds()))
+        # No file of the command's holds more than the tree may, as on Docker. dash counts a
+        # file limit in blocks of 512 bytes.
+        blocks = max(1, box.spec.limits.max_tree_mb * 1024 * 1024 // 512)
         start = self._clock()
         try:
             ran = self._command(
-                box.name, argv, env=given, stdin=data, seconds=seconds, cap=max_output_bytes
+                box.name,
+                ["sh", "-c", RUN, "sh", str(blocks), *argv],
+                env=given,
+                stdin=data,
+                seconds=seconds,
+                cap=max_output_bytes,
             )
         except BaseException:
             self.destroy(handle)
@@ -390,22 +406,47 @@ class OpenShellBackend:
         # The CLI answers 124 for a wait that ran out and for a command that exits 124. The
         # first cannot come back before the limit; the second rarely takes that long.
         timed_out = ran.code is None or (ran.code == TIMED_OUT and wall >= seconds - 1.0)
+        said, cut = self._what_was_said(box, ran, cut_off=timed_out, cap=max_output_bytes)
         return ExecResult(
             exit_code=None if timed_out else ran.code,
             timed_out=timed_out,
-            stdout=ran.stdout.decode("utf-8", "replace"),
-            stderr=ran.stderr.decode("utf-8", "replace"),
-            truncated=ran.truncated,
+            stdout=said[0].decode("utf-8", "replace"),
+            stderr=said[1].decode("utf-8", "replace"),
+            truncated=cut,
             wall_seconds=wall,
         )
+
+    def _what_was_said(
+        self, box: OpenShellHandle, ran: CliResult, *, cut_off: bool, cap: int
+    ) -> tuple[tuple[bytes, bytes], bool]:
+        """What the command said, and whether the cap cut any of it. The run prints it once the
+        command has ended. For a command whose wait ran out the run printed nothing: what the
+        command wrote first is in its files, read now that nothing of it is left to write on."""
+        if not cut_off:
+            return (ran.stdout, ran.stderr), ran.truncated
+        out, out_cut = self._said(box, OUT_FILE, cap)
+        err, err_cut = self._said(box, ERR_FILE, cap)
+        return (out, err), out_cut or err_cut
+
+    def _said(self, box: OpenShellHandle, where: str, cap: int) -> tuple[bytes, bool]:
+        """What the command wrote to ``where`` before its wait ran out: the bytes, and whether
+        the cap cut them. Nothing when the file cannot be read: that is said, and is not the
+        trial's to answer for."""
+        try:
+            ran = self._helper(box.name, SAID, (where,), seconds=_SAID_SECONDS, cap=cap)
+        except SandboxError as error:
+            _LOG.warning("sandbox %s: %s", box.name, error)
+            return b"", False
+        return (ran.stdout, ran.truncated) if ran.code == 0 else (b"", False)
 
     def _kill_left(self, box: OpenShellHandle) -> None:
         """Kill what the agent's command left running. Only that command can leave anything.
 
-        The groups read at the settle are the sandbox's own. Among them is the settle command's,
-        gone by now, whose number nothing takes again in a trial: a sandbox's process ids run
-        to 4194304 before they come round. A sandbox refuses a kill by group, so the script
-        kills one pid at a time. Its failure is a warning: the command's result stands.
+        The groups read at the settle are the sandbox's own, and each of them is there to be
+        found: the settle leaves its own command's out, since that one is gone by now and a
+        command that starts processes in a loop takes its number again. A sandbox refuses a
+        kill by group, so the script kills one pid at a time. Its failure is a warning: the
+        command's result stands.
         """
         try:
             ran = self._helper(
