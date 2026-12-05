@@ -2,7 +2,7 @@
 
 ``build_policy`` writes the policy the OpenShell backend makes a sandbox under. It is
 deterministic, and what it writes is held against ``policies/boundary.yaml`` in CI by the
-prover (the next PR of EV20).
+prover (this PR's second half).
 
 Three things here are not what the spec's acceptance says, each for something the gateway does
 (5 Dec 2026, OpenShell 0.1.11), and each measured before it was written:
@@ -28,7 +28,7 @@ harness first.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,8 @@ from assay.eval.sandbox.base import (
 
 ROOT = Path(__file__).resolve().parents[4]
 BOUNDARY = ROOT / "policies" / "boundary.yaml"
+LOCK = ROOT / "policies" / "openshell-prover.lock"
+WORKFLOW = ROOT / ".github" / "workflows" / "openshell-prover.yml"
 
 # Where the workload runs, scratch, the null device, HOME, and the two the agent only reads
 # but a sandbox cannot make read-only.
@@ -103,6 +105,12 @@ FIXTURES: Mapping[str, SandboxSpec] = {
 }
 
 
+# The control for the check in CI: the one-host fixture with one host more, which the
+# boundary must refuse, or the check proves nothing.
+WIDENED = "widened"
+WIDENED_SPEC = _spec(EgressRule("api.anthropic.com", 443), EgressRule("example.com", 443))
+
+
 def build_policy(spec: SandboxSpec) -> str:
     """The policy for a trial's sandbox under ``spec``, as YAML. Deterministic.
 
@@ -145,3 +153,25 @@ def build_policy(spec: SandboxSpec) -> str:
             }
         }
     return yaml.safe_dump(policy, sort_keys=False, default_flow_style=False)
+
+
+def load_lock(where: Path = LOCK) -> dict[str, Any]:
+    """What the lock pins: the prover's version, its release, each asset's SHA-256, and what a
+    generated policy may use all the same though the prover's model does not cover it."""
+    raise NotImplementedError
+
+
+def check(
+    prover: Sequence[str],
+    *,
+    boundary: Path = BOUNDARY,
+    allow: Sequence[str] = (),
+    out: Path | None = None,
+) -> int:
+    """What CI runs: each fixture's policy and the widened one, held against the boundary.
+
+    Says the prover's version and what it said of each. Returns 0 only when every fixture's is
+    found within the boundary, none uses what the prover's model does not cover unless the lock
+    allows that by name, and the widened one is found beyond it.
+    """
+    raise NotImplementedError

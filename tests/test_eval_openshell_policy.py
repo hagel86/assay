@@ -1,12 +1,18 @@
-"""The strict OpenShell policy generated from a SandboxSpec, and the boundary it stays within
-(EV20).
+"""The strict OpenShell policy generated from a SandboxSpec, and its check in CI with the
+standalone prover (EV20).
 
-Nothing here talks to a gateway or runs the prover: the policy is read back from its text and
-held against the boundary's shape. Each fact it encodes was measured on the gateway.
+Nothing here talks to a gateway. The prover itself is run by one test, marked for a machine
+that has it; the rest give the check a stand-in that answers as the prover does.
 """
 
 from __future__ import annotations
 
+import json
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -21,7 +27,16 @@ from assay.eval.sandbox.base import (
     SandboxLimits,
     SandboxSpec,
 )
-from assay.eval.sandbox.openshell_policy import BOUNDARY, FIXTURES, build_policy
+from assay.eval.sandbox.openshell_policy import (
+    BOUNDARY,
+    FIXTURES,
+    LOCK,
+    WIDENED_SPEC,
+    WORKFLOW,
+    build_policy,
+    check,
+    load_lock,
+)
 
 _ROOT = Path(__file__).resolve().parents[1]
 _BINARY = "/opt/harness/bin/agent"
@@ -54,6 +69,14 @@ _ENDPOINT_FIELDS = {
     "mcp",
     "json_rpc",
 }
+_WITHIN = {"result": "within_boundary", "exit_code": 0}
+_EXCEEDS = {"result": "exceeds_boundary", "exit_code": 1}
+_OUTSIDE = {
+    "result": "unsupported",
+    "exit_code": 3,
+    "reason_code": "unsupported_policy_shape",
+    "reason": "candidate policy uses network middleware controls",
+}
 
 
 def _spec(*rules: EgressRule, binary: str = _BINARY) -> SandboxSpec:
@@ -80,6 +103,26 @@ def _spec(*rules: EgressRule, binary: str = _BINARY) -> SandboxSpec:
 def _policy(spec: SandboxSpec) -> dict[str, Any]:
     said: dict[str, Any] = yaml.safe_load(build_policy(spec))
     return said
+
+
+def _fake_prover(where: Path, answers: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """A stand-in for the prover, answering by the name of the candidate file it is given."""
+    answers_file = where / "answers.json"
+    answers_file.write_text(json.dumps(answers), encoding="utf-8")
+    script = where / "fake_prover.py"
+    script.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "if '--version' in sys.argv:\n"
+        "    print('fake-prover 0.0.0'); sys.exit(0)\n"
+        "answers = json.loads(Path(sys.argv[1]).read_text())\n"
+        "name = Path(sys.argv[sys.argv.index('check') + 1]).stem\n"
+        "answer = answers[name]\n"
+        "print(json.dumps({'prover_version': '0.0.0', **answer}))\n"
+        "sys.exit(answer['exit_code'])\n",
+        encoding="utf-8",
+    )
+    return [sys.executable, str(script), str(answers_file)]
 
 
 def test_one_egress_host_makes_one_entry_bound_to_the_harness_binary() -> None:
@@ -160,21 +203,109 @@ def test_what_no_policy_can_be_written_for_is_refused() -> None:
     for host in ("api/anthropic.com", "in valid", "api.anthropic.com/**"):
         with pytest.raises((ValueError, BackendUnsupported)):
             build_policy(_spec(EgressRule(host, 443)))
-    # Egress with no harness binary to bind it to, or a pattern where a path should be.
+    # Egress with no harness binary to bind it to.
     with pytest.raises(BackendUnsupported, match="binary"):
         build_policy(_spec(_HOST, binary=""))
     with pytest.raises(BackendUnsupported, match="binary"):
         build_policy(replace(_spec(_HOST), agent_binary="/opt/harness/*"))
 
 
-def test_the_boundary_holds_every_policy_a_fixture_generates() -> None:
-    assert BOUNDARY == _ROOT / "policies" / "boundary.yaml"
-    text = BOUNDARY.read_text(encoding="utf-8")
-    assert "*" not in text
-    boundary = yaml.safe_load(text)
+def test_the_lock_pins_the_prover_and_the_workflow_names_the_same() -> None:
+    assert (LOCK, BOUNDARY, WORKFLOW) == (
+        _ROOT / "policies" / "openshell-prover.lock",
+        _ROOT / "policies" / "boundary.yaml",
+        _ROOT / ".github" / "workflows" / "openshell-prover.yml",
+    )
+    lock = load_lock(LOCK)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", lock["version"])
+    assert lock["release"] == (
+        f"https://github.com/ai-openshell/openshell/releases/download/v{lock['version']}"
+    )
+    linux = "openshell-prover-x86_64-unknown-linux-musl.tar.gz"
+    assert set(lock["sha256"]) == {
+        linux,
+        "openshell-prover-aarch64-unknown-linux-musl.tar.gz",
+    }
+    assert all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in lock["sha256"].values())
+    assert lock["outside_model_allowlist"] == []
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    (url,) = re.findall(
+        r"https://github\.com/ai-openshell/openshell/releases/download/\S+", workflow
+    )
+    assert url == f"{lock['release']}/{linux}"
+    assert f"{lock['sha256'][linux]}  " in workflow
+    assert "sha256sum --check" in workflow and "curl --fail" in workflow
+    assert "openshell_policy --prover" in workflow
+
+
+def test_the_boundary_holds_every_policy_a_fixture_generates_and_not_the_widened_one() -> None:
+    boundary = yaml.safe_load(BOUNDARY.read_text(encoding="utf-8"))
+    assert "*" not in BOUNDARY.read_text(encoding="utf-8")
     for name, spec in FIXTURES.items():
         policy = _policy(spec)
         for section in ("version", "filesystem_policy", "landlock", "process"):
             assert policy[section] == boundary[section], name
         for key, entry in policy.get("network_policies", {}).items():
             assert entry["endpoints"] == boundary["network_policies"][key]["endpoints"], name
+    widened = _policy(WIDENED_SPEC)
+    (entry,) = widened["network_policies"].values()
+    assert entry["endpoints"][-1] not in boundary["network_policies"]["assay"]["endpoints"]
+
+
+def test_the_check_passes_only_what_is_within_the_boundary_and_refuses_the_widened_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(labels: Mapping[str, Mapping[str, Any]], allow: Sequence[str] = ()) -> int:
+        capsys.readouterr()
+        return check(_fake_prover(tmp_path, labels), allow=allow)
+
+    assert run({"no-network": _WITHIN, "one-host": _WITHIN, "widened": _EXCEEDS}) == 0
+    # A fixture the prover does not pass.
+    assert run({"no-network": _WITHIN, "one-host": _EXCEEDS, "widened": _EXCEEDS}) == 1
+    # The widened one passed: the check would prove nothing. Nor is one the prover cannot
+    # rule on a refusal of it.
+    assert run({"no-network": _WITHIN, "one-host": _WITHIN, "widened": _WITHIN}) == 1
+    assert run({"no-network": _WITHIN, "one-host": _WITHIN, "widened": _OUTSIDE}) == 1
+    # A feature the prover's model does not cover is refused, and said.
+    assert run({"no-network": _WITHIN, "one-host": _OUTSIDE, "widened": _EXCEEDS}) == 1
+    said = capsys.readouterr().out
+    assert "prover: fake-prover 0.0.0" in said and "outside the prover's model" in said
+    assert "uses network middleware controls" in said and "unsupported_policy_shape" in said
+    assert "not allowed" in said
+    # Unless the lock allows that one by name.
+    assert (
+        run(
+            {"no-network": _WITHIN, "one-host": _OUTSIDE, "widened": _EXCEEDS},
+            allow=["unsupported_policy_shape"],
+        )
+        == 0
+    )
+    assert "allowed by the lock" in capsys.readouterr().out
+    # A binary that is not the prover is no pass.
+    assert check(["/usr/bin/true"]) == 1
+    assert "error (exit 0): it printed nothing" in capsys.readouterr().out
+
+
+@pytest.mark.openshell
+def test_the_prover_passes_what_is_generated_and_fails_what_is_widened(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prover = shutil.which("openshell-prover")
+    if prover is None:
+        pytest.skip("openshell-prover is not on the PATH")
+    version = subprocess.run(
+        [prover, "--version"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if load_lock(LOCK)["version"] not in version:
+        pytest.skip(f"the prover on the PATH is of another version: {version}")
+    assert check([prover], out=tmp_path) == 0
+    said = capsys.readouterr().out.splitlines()
+    assert said == [
+        f"prover: {version}",
+        "no-network: within_boundary",
+        "one-host: within_boundary",
+        "widened: exceeds_boundary",
+    ]
+    assert (tmp_path / "one-host.yaml").read_text(encoding="utf-8") == build_policy(
+        FIXTURES["one-host"]
+    )
