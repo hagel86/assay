@@ -350,6 +350,36 @@ def test_denials_are_the_gateways_refusals_and_nothing_else(
     assert placeholder not in caplog.text
 
 
+def test_a_trial_refused_hundreds_of_times_is_read_back_and_counted_in_full(
+    tmp_path: Path, docker: FakeGatewayDocker
+) -> None:
+    # A session's state is read through a call whose answer is capped at 64 KiB. With
+    # every refusal said one by one, some 700 of them went past the cap: the state could
+    # no longer be read, and a trial that had run to its end was the infrastructure's
+    # failure. So the first are said one by one and the rest only counted.
+    backend = _backend(docker)
+    handle = backend.create(_spec(tmp_path / "w"))
+    try:
+        _run(backend, handle)
+        base_url = handle.vars["base_url"]
+        for _ in range(800):
+            assert _request(base_url, path="/v1/messages", placeholder=None) == 401
+        result = _run(backend, handle)
+        denials = backend.denials(handle)
+    finally:
+        backend.destroy(handle)
+    assert result.exit_code == 0
+    assert result.provider_signal is None
+    address = _address_of(base_url)
+    assert 0 < len(denials) <= 256
+    assert [(d.host, d.port, d.reason) for d in denials] == [(*address, "bad_credential")] * len(
+        denials
+    )
+    # The list is the first of them. The count is of every one.
+    assert denials.counted == (("bad_credential", 800),)
+    assert denials.total == 800
+
+
 def test_exec_reports_the_gateways_usage_signal_and_denials(
     tmp_path: Path, docker: FakeGatewayDocker
 ) -> None:

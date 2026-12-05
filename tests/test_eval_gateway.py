@@ -865,3 +865,18 @@ def test_what_is_not_an_attempt_to_go_somewhere_is_not_a_denial(upstream: _Upstr
         assert refused[0] == 429 and refused[1]["assay-gateway"] == "token-budget"
         assert session.budget_refusals == 1
         assert session.denials == ()
+
+
+def test_a_session_keeps_its_first_refusals_one_by_one_and_counts_the_rest() -> None:
+    # A session's state is read back through a call with a cap on its answer. With every
+    # refusal said one by one, a trial refused a thousand times over could not be read.
+    session = GatewaySession("the-placeholder", ("m1",), None, token=_TOKEN)
+    for _ in range(1000):
+        session.note_denial(401, "bad_credential")
+    for _ in range(5):
+        session.note_denial(404, "path")
+    denials = session.denials
+    assert 0 < len(denials) <= 256
+    # The first ones, in order; and every one counted under what it was.
+    assert [d.reason for d in denials] == ["bad_credential"] * len(denials)
+    assert session.denials_counted == ((401, "bad_credential", 1000), (404, "path", 5))
