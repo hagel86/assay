@@ -159,7 +159,10 @@ def serve(
 
 def main() -> int:
     """What the container runs: the control endpoint, from the environment, until stopped."""
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    # Each record as LEVEL:logger:message. The harness reads the container's log when it
+    # takes the container away, and says each record again under its own logger
+    # (``gateway_container.said_in``), which it can only do from this shape.
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
     try:
         config = config_from_environ(os.environ)
     except GatewayError as error:
