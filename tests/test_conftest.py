@@ -57,6 +57,15 @@ def test_anywhere_else_the_package_is_left_where_it_is(
     monkeypatch.setattr(assay, "__file__", str(tmp_path / "mutants" / "pkg" / "__init__.py"))
     conftest.serve_the_unmutated_package()
     assert Path(assay.__file__) == tmp_path / "mutants" / "pkg" / "__init__.py"
+    # In a tree of another name that has the same layout beside it, as a worktree nested in
+    # its repository has: the directory's name is what says it is mutmut's copy.
+    nested = tmp_path / "nested" / "src" / "assay" / "__init__.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "nested")
+    monkeypatch.setattr(assay, "__file__", str(nested))
+    conftest.serve_the_unmutated_package()
+    assert Path(assay.__file__) == nested
 
 
 def test_pytest_configure_is_what_points_it_there(tmp_path: Path) -> None:
