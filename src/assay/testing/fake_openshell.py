@@ -105,6 +105,8 @@ class FakeOpenShell:
         self.tree = tree
         # How many sandboxes one ``sandbox list`` says, at most.
         self.page_size = page_size
+        # The most sandboxes that stood at once.
+        self.most_at_once = 0
 
     def __call__(
         self, argv: Sequence[str], *, stdin: bytes | None, timeout: float, max_output_bytes: int
@@ -115,6 +117,8 @@ class FakeOpenShell:
         self.stdins.append(stdin)
         head, *rest = argv
         if head == "sandbox" and rest[:1] == ["list"]:
+            if (failed := self._failing("list")) is not None:
+                return failed
             # A page at a time, as the gateway gives it: the token names where the next starts.
             names = list(self.sandboxes)
             after = _given(rest, "--page-token")["--page-token"]
@@ -170,6 +174,7 @@ class FakeOpenShell:
             env=dict(value.split("=", 1) for value in given["--env"]),
             providers=given["--provider"],
         )
+        self.most_at_once = max(self.most_at_once, len(self.sandboxes))
         return _OK
 
     def _upload(self, args: list[str]) -> CliResult:

@@ -54,6 +54,8 @@ from assay.eval.replay import (
 from assay.eval.report import EmptyReportError, build_report, render_json, render_text
 from assay.eval.sandbox.base import SandboxBackend, SandboxError, bundle_digest
 from assay.eval.sandbox.docker_backend import DockerBackend
+from assay.eval.sandbox.openshell_backend import OpenShellBackend
+from assay.eval.sandbox.openshell_gate import FINDINGS, gate_refusal
 from assay.eval.sandbox.registry import backend_for
 from assay.eval.store import RETRYABLE_OUTCOMES, EvalArm, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
@@ -236,9 +238,10 @@ def run_eval(
     cleanup_hook: Callable[[], None] | None = None,
     egress_preflight: Callable[[str], bool] | None = None,
     secrets: Sequence[str] = (),
+    findings: Path = FINDINGS,
 ) -> RunOutcome:
     """Plan and execute an eval run with bounded worker parallelism (EV10a + EV10b)."""
-    effective_workers = max(1, workers)
+    effective_workers = _workers_for(config, workers)
     try:
         cat = catalog_factory(config.catalog_path())
     except CatalogError as exc:
@@ -258,6 +261,19 @@ def run_eval(
         selection = select_tasks(cat, config, include_held_out=include_held_out)
         planned = plan(config, selection, arms=arms, limit=limit, epochs=epochs)
         arm_ids = tuple(a.id for a in planned.arms)
+
+        def not_started(message: str) -> RunOutcome:
+            """The run ends here, before a trial: nothing was made or recorded."""
+            return RunOutcome(
+                exit_code=1,
+                run_id=resume,
+                status="failed",
+                planned_trials=len(planned.items),
+                completed_trials=0,
+                arms=arm_ids,
+                backend=config.sandbox.backend,
+                message=message,
+            )
 
         existing_trials: tuple[EvalTrial, ...] = ()
         if resume is None:
@@ -371,16 +387,7 @@ def run_eval(
                 else None
             )
             if refusal is not None:
-                return RunOutcome(
-                    exit_code=1,
-                    run_id=resume,
-                    status="failed",
-                    planned_trials=len(planned.items),
-                    completed_trials=0,
-                    arms=arm_ids,
-                    backend=planned.backend,
-                    message=refusal,
-                )
+                return not_started(refusal)
 
         arm_map = {a.id: a for a in config.arms}
         adapters = {
@@ -393,6 +400,10 @@ def run_eval(
         )
         active_trees = trees if trees is not None else _default_trees(config)
         active_grader = grader if grader is not None else _default_grader(config)
+        if isinstance(active_sandbox, OpenShellBackend):
+            refusal = _openshell_refusal(active_sandbox, findings)
+            if refusal is not None:
+                return not_started(refusal)
 
         if resume is not None:
             assert existing_run is not None
@@ -497,6 +508,23 @@ def run_eval(
                 run_id, [(item.arm_id, item.task_id, item.epoch) for item in planned.items]
             )
             planned_total = len(planned.items)
+
+        if isinstance(active_sandbox, OpenShellBackend):
+            # Named for the run from here on; what a crashed start of it left is swept.
+            try:
+                active_sandbox.start_run(run_id)
+            except SandboxError as exc:
+                store.set_run_status(run_id, "failed")
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=run_id,
+                    status="failed",
+                    planned_trials=planned_total,
+                    completed_trials=0,
+                    arms=arm_ids,
+                    backend=config.sandbox.backend,
+                    message=f"cannot take away what the run left behind: {exc}",
+                )
 
         deadline = clock() + config.budget.max_wall_hours * 3600.0
 
@@ -670,6 +698,34 @@ def run_eval(
             arms=arm_ids,
             backend=config.sandbox.backend,
         )
+
+
+def _openshell_refusal(sandbox: OpenShellBackend, findings: Path) -> str | None:
+    """Why a run on the OpenShell backend may not start, or None when it may.
+
+    Its gateway has to answer, and the spike's findings have to record the gate's items as
+    passed (EV18's decision rule). Both are asked before anything is made or recorded.
+    """
+    try:
+        sandbox.check_gateway()
+    except SandboxError as exc:
+        return f"the OpenShell gateway does not answer: {exc}"
+    return gate_refusal(findings)
+
+
+def _workers_for(config: EvalConfig, workers: int) -> int:
+    """How many trials at once: what was asked, and on the OpenShell backend no more than its
+    limit, with a note said when that is less."""
+    wanted = max(1, workers)
+    limit = config.sandbox.openshell.max_parallel
+    if config.sandbox.backend == "openshell" and wanted > limit:
+        print(
+            f"assay: max_parallel {wanted} is above sandbox.openshell.max_parallel ({limit}):"
+            f" running {limit} at once",
+            file=sys.stderr,
+        )
+        return limit
+    return wanted
 
 
 def _egress_refusal(preflight: Callable[[str], bool] | None, image: str) -> str | None:
