@@ -15,8 +15,10 @@ BackendFactory = Callable[[EvalConfig], SandboxBackend]
 
 
 def _docker(config: EvalConfig) -> SandboxBackend:
-    """The Docker backend, serving the upstreams the config names for its gateways."""
-    return DockerBackend(upstreams=config.gateway.upstreams)
+    """The Docker backend: the upstreams and the gateway's image the config names."""
+    return DockerBackend(
+        upstreams=config.gateway.upstreams, gateway_image=config.sandbox.gateway_image
+    )
 
 
 _BACKENDS: dict[str, BackendFactory] = {"docker": _docker}

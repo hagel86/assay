@@ -282,6 +282,7 @@ class DockerBackend:
         setup_network: Callable[[SandboxSpec], str | None] | None = None,
         upstreams: Sequence[UpstreamSpec] = (),
         environ: Mapping[str, str] | None = None,
+        gateway_image: str = "",
         gateway_factory: Callable[[GatewayConfig], TrialGateway] | None = None,
         gateway_connection_factory: Callable[[str, int, float], http.client.HTTPConnection] = (
             https_connection
@@ -296,6 +297,8 @@ class DockerBackend:
         self.upstreams = tuple(upstreams)
         # Where the gateway reads the real credential: the host environment by default.
         self._environ = environ
+        # The stock Python image the gateway runs in, pinned by digest and already pulled.
+        self.gateway_image = gateway_image
         self._gateway_factory = gateway_factory
         self._gateway_connection_factory = gateway_connection_factory
         self._active: set[str] = set()

@@ -37,6 +37,7 @@ from assay.eval.trial import (
 )
 from assay.eval.types import EvalConfig
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
+from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.types import Outcome
@@ -563,6 +564,8 @@ def _egress_config(tmp_path: Path, **arm: Any) -> EvalConfig:
                     "source_env": _TOKEN_ENV,
                 }
             },
+            # An arm behind a credential on the docker backend needs the gateway's image.
+            "sandbox": {"gateway_image": GATEWAY_IMAGE},
         }
     )
 

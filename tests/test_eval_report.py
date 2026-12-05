@@ -28,6 +28,7 @@ from assay.eval.run import run_report
 from assay.eval.stats import cluster_bootstrap_ci, wilson
 from assay.eval.store import EvalArm, EvalStore
 from assay.eval.types import BudgetSpec, EvalConfig, canonical_json
+from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 from assay.types import Outcome
 
 _HASH = "sha256:" + "a" * 64
@@ -58,6 +59,8 @@ def _cfg(cat_dir: Path, *, max_excluded_share: float = 0.10) -> EvalConfig:
                 "source_env": "ASSAY_CLAUDE_TOKEN",
             }
         },
+        # An arm behind a credential on the docker backend needs the gateway's image.
+        "sandbox": {"gateway_image": GATEWAY_IMAGE},
         "harnesses": {"claude": {"adapter": "cli", "version": "2.1.3", "command": ["/bin/a"]}},
         "arms": [
             {

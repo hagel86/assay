@@ -35,6 +35,7 @@ from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.store import EvalArm, EvalStore
 from assay.eval.trees import SourceTarget, TreeCache
 from assay.testing.fake_adapter import FakeAdapter
+from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.types import Outcome
@@ -174,6 +175,8 @@ def _write_eval_yaml(
             ]
         }
         doc["arms"][0]["credential"] = "sub"
+        # An arm behind a credential on the docker backend needs the gateway's image.
+        doc["sandbox"] = {"gateway_image": GATEWAY_IMAGE}
         # A second arm with no credential, to be run with no network at all.
         doc["arms"].append({"id": "arm-b", "harness": "fake", "model": "m2"})
         doc["harnesses"]["fake"]["env"] = {

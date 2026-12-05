@@ -230,6 +230,9 @@ gateway:
     - credential: claude-subscription
       base_url: https://api.anthropic.com
       paths: [/v1/messages]
+sandbox:
+  # The gateway runs in a container of its own, from a stock Python image pinned by digest.
+  gateway_image: python@sha256:0000000000000000000000000000000000000000000000000000000000000000
 ```
 
 ```bash
