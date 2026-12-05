@@ -242,6 +242,9 @@ def execute_trial(
                 allowed_models=arm.allowed_models or (arm.model,),
                 # Where there is a gateway it enforces the per-trial cap, one 429 past it.
                 token_budget=config.budget.max_tokens_per_trial,
+                # The harness's binary, as the invocation names it: what a policy lets reach
+                # the credential's hosts.
+                agent_binary=first.argv[0] if first.argv else "",
             )
 
             handle: SandboxHandle | None = None

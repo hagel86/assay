@@ -33,7 +33,6 @@ import json
 import logging
 import math
 import os
-import re
 import secrets
 import shutil
 import tarfile
@@ -74,12 +73,10 @@ from assay.eval.sandbox.openshell_inside import (
     denials_in,
     pack,
 )
+from assay.eval.sandbox.openshell_policy import EXPRESSIBLE
 from assay.eval.sandbox.unpack import UnpackRefused, unpack
 
 _LOG = logging.getLogger(__name__)
-
-# A host a policy can be written for: a name, or an address in brackets.
-_EXPRESSIBLE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]")
 
 
 @dataclass(frozen=True)
@@ -366,7 +363,7 @@ class OpenShellBackend:
                 " names none"
             )
         for rule in spec.egress:
-            if _EXPRESSIBLE.fullmatch(rule.host) is None:
+            if EXPRESSIBLE.fullmatch(rule.host) is None:
                 raise BackendUnsupported(
                     f"no policy can be written for the egress host {rule.host!r}"
                 )

@@ -875,3 +875,42 @@ def test_no_exception_leaves_a_trial_with_the_placeholder_in_its_message(tmp_pat
         with pytest.raises(TrialError, match="bug: argv was --token \\*\\*\\*") as caught:
             _egress_trial(tmp_path, cat, "r-escaped", blows_up, attempts=1)
     assert "fake-placeholder-" not in str(caught.value)
+
+
+def test_the_spec_names_the_harness_binary_the_invocation_runs(tmp_path: Path) -> None:
+    # A policy that lets the harness reach its credential's host has to know which binary it
+    # is (EV20): the spec carries the invocation's own first word.
+    trees, task = _make_repo_and_task(tmp_path)
+    cfg = _config(tmp_path)
+    with FileCatalog(tmp_path / "cat") as cat:
+        store, trial = _setup_trial(cat)
+        sandbox = FakeBackend(
+            script=[
+                FakeExecStep(
+                    result=ExecResult(
+                        exit_code=0,
+                        timed_out=False,
+                        stdout="",
+                        stderr="",
+                        truncated=False,
+                        wall_seconds=0.1,
+                    )
+                )
+            ]
+        )
+        res = run_trial(
+            trial,
+            task,
+            cfg.arms[0],
+            FakeAdapter(script=[_step_ok()]),
+            sandbox,
+            trees,
+            Grader(FakeTestRunner([(0, _pass_log())])),
+            store,
+            cat,
+            cfg,
+            workdir=tmp_path / "work",
+            secrets=(),
+        )
+    assert res.outcome is Outcome.PASSED
+    assert sandbox.specs[0].agent_binary == "/bin/fake"
