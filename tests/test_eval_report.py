@@ -27,7 +27,7 @@ from assay.eval.report import EmptyReportError, build_report, render_json, rende
 from assay.eval.run import run_report
 from assay.eval.stats import cluster_bootstrap_ci, wilson
 from assay.eval.store import EvalArm, EvalStore
-from assay.eval.types import EvalConfig, canonical_json
+from assay.eval.types import BudgetSpec, EvalConfig, canonical_json
 from assay.types import Outcome
 
 _HASH = "sha256:" + "a" * 64
@@ -656,3 +656,132 @@ def test_a_run_interrupted_with_every_trial_terminal_is_still_incomplete(tmp_pat
     assert all(a.finished_trials == a.planned_trials for a in rep.arms)
     assert rep.incomplete is True
     assert "BANNER: INCOMPLETE" in render_text(rep)
+
+
+# --- Wall time and tokens (EV16, 3 of 3). ---------------------------------------------------
+# What would say money, in either spelling, in the text or in the JSON.
+_MONEY = ("$", "usd", "dollar", "cost", "price", "\u20ac", "\u00a3")
+_TOKEN_BUDGET = canonical_json(
+    BudgetSpec(
+        max_trials=50, max_wall_hours=1.0, max_tokens=1_000_000, max_tokens_per_trial=100_000
+    )
+)
+
+
+def _tokens_run(store: EvalStore, run_id: str, budget_json: str, config_blob: str) -> None:
+    """Three arms: tokens measured, measured for some trials, and measured for none.
+
+    Each trial is its outcome, its wall time, its input and output tokens, and its flags.
+    """
+    store.create_run(
+        run_id=run_id,
+        config_hash=_HASH,
+        config_blob=config_blob,
+        task_set_hash=_HASH,
+        prompt_hash=_HASH,
+        seed=11,
+        sandbox_backend="docker",
+        budget_json=budget_json,
+        assay_version="0.1.0",
+        status="finished",
+    )
+    profile: dict[str, list[tuple[Outcome, float, int | None, int | None, tuple[str, ...]]]] = {
+        # An excluded trial's tokens are spent all the same, and its wall time went by.
+        "measured": [
+            (Outcome.PASSED, 10.0, 100, 50, ()),
+            (Outcome.FAILED_TESTS, 20.0, 1000, 500, ()),
+            (Outcome.PASSED, 30.0, 300, 100, ()),
+            (Outcome.INFRA_ERROR, 40.0, 50, 50, ()),
+        ],
+        "partial": [
+            (Outcome.PASSED, 5.0, 100, 50, ()),
+            (Outcome.FAILED_TESTS, 5.0, None, None, ("usage_unknown",)),
+            (Outcome.PASSED, 5.0, 300, 100, ()),
+        ],
+        "unmeasured": [
+            (Outcome.PASSED, 5.0, None, None, ()),
+            (Outcome.FAILED_TESTS, 5.0, None, None, ()),
+        ],
+    }
+    for arm_id, trials in profile.items():
+        store.add_arm(EvalArm(run_id, arm_id, _HASH, "claude", "2.1.3", None, None, "m", "{}"))
+        planned = store.plan_trials(run_id, [(arm_id, f"t{i}", 0) for i in range(len(trials))])
+        for trial, (outcome, wall, in_tok, out_tok, flags) in zip(planned, trials, strict=True):
+            store.finish_trial(
+                trial.trial_id,
+                outcome,
+                agent_wall_seconds=wall,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                flags=flags,
+            )
+
+
+def test_the_report_shows_wall_time_and_tokens_per_arm_per_trial_and_per_passing_trial(
+    tmp_path: Path,
+) -> None:
+    cat_dir = tmp_path / "cat"
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _tokens_run(store, "run-tokens", _TOKEN_BUDGET, cat.put_blob(b"{}"))
+        rep = build_report(store, "run-tokens", catalog=cat)
+    by_id = {arm.arm_id: arm for arm in rep.arms}
+
+    measured = by_id["measured"]
+    assert (measured.tokens, measured.total_tokens) == ("measured", 2150)
+    assert (measured.mean_tokens, measured.mean_tokens_passing) == (537.5, 275.0)
+    walls = (measured.total_wall_seconds, measured.mean_wall_seconds)
+    assert walls == (100.0, 25.0) and measured.mean_wall_seconds_passing == 20.0
+    assert (measured.max_tokens, measured.token_cap) == (1_000_000, "enforced")
+
+    # A trial that reported no count is missing from the total, and never a zero in it.
+    partial = by_id["partial"]
+    assert (partial.tokens, partial.total_tokens, partial.mean_tokens) == ("partial", 550, 275.0)
+    assert partial.usage_unknown_trials == 1
+    assert partial.token_cap == "not fully enforced"
+
+    unmeasured = by_id["unmeasured"]
+    assert (unmeasured.tokens, unmeasured.total_tokens) == ("unmeasured", None)
+    assert unmeasured.mean_tokens is None
+    assert unmeasured.token_cap == "not fully enforced"
+
+    text = render_text(rep)
+    for line in (
+        "  wall: 100.00s total  per trial 25.00s  per passing trial 20.00s",
+        "  tokens: 2150 total  per trial 537.5  per passing trial 275.0  (measured)"
+        "  token_cap: 1000000 enforced",
+        "  tokens: partial  550 measured over 2 of 3 trials  per trial 275.0"
+        "  per passing trial 275.0  token_cap: 1000000 not fully enforced",
+        "  tokens: unmeasured  token_cap: 1000000 not fully enforced",
+    ):
+        assert line in text, line
+
+    shown = json.loads(render_json(rep))
+    arms = {arm["arm_id"]: arm for arm in shown["arms"]}
+    assert arms["measured"]["tokens"] == "measured"
+    assert arms["measured"]["total_tokens"] == 2150
+    assert arms["measured"]["mean_tokens_passing"] == 275.0
+    assert arms["measured"]["total_wall_seconds"] == 100.0
+    assert arms["partial"]["unknown_token_trials"] == 1
+    assert arms["unmeasured"]["total_tokens"] is None
+    assert arms["unmeasured"]["token_cap"] == "not fully enforced"
+
+    # Never an amount of money, in the text or in the JSON.
+    for rendered in (text, render_json(rep)):
+        for word in _MONEY:
+            assert word not in rendered.lower(), word
+
+
+def test_a_run_that_set_no_token_cap_says_so(tmp_path: Path) -> None:
+    cat_dir = tmp_path / "cat"
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        _tokens_run(store, "run-no-cap", "{}", cat.put_blob(b"{}"))
+        rep = build_report(store, "run-no-cap", catalog=cat)
+    by_id = {arm.arm_id: arm for arm in rep.arms}
+    assert by_id["measured"].max_tokens is None
+    assert by_id["measured"].token_cap == "none"
+    assert by_id["unmeasured"].token_cap == "none"
+    text = render_text(rep)
+    assert "  tokens: unmeasured  token_cap: none" in text
+    assert text.count("token_cap: none") == 3

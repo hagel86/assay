@@ -64,6 +64,19 @@ class ArmReport:
     egress_denied: int
     dropped_tasks: tuple[str, ...]
     tiers: tuple[TierSummary, ...]
+    total_wall_seconds: float | None
+    mean_wall_seconds_passing: float | None
+    # "measured", "partial" where a trial reported no count, or "unmeasured".
+    tokens: str
+    total_tokens: int | None
+    mean_tokens: float | None
+    mean_tokens_passing: float | None
+    measured_token_trials: int
+    usage_unknown_trials: int
+    # The run's own cap, and whether it held for this arm: "enforced", "not fully
+    # enforced" where tokens went uncounted, or "none" where the run set no cap.
+    max_tokens: int | None
+    token_cap: str
 
 
 @dataclass(frozen=True)
@@ -191,6 +204,23 @@ def stats_settings(blob_cfg: Mapping[str, Any], at_hand: EvalConfig | None) -> S
     )
 
 
+def _stored_max_tokens(budget_json: str) -> int | None:
+    """The token cap of the run whose budget block this is, if it set one."""
+    try:
+        budget = json.loads(budget_json)
+    except ValueError:
+        return None
+    value = budget.get("max_tokens") if isinstance(budget, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _used(t: EvalTrial) -> int | None:
+    """The tokens one trial used, or None when it reported no count."""
+    if t.input_tokens is None or t.output_tokens is None:
+        return None
+    return t.input_tokens + t.output_tokens
+
+
 def _arm_report(
     arm: EvalArm,
     trials: tuple[EvalTrial, ...],
@@ -201,6 +231,7 @@ def _arm_report(
     max_excluded_share: float,
     bootstrap_resamples: int,
     seed: int,
+    max_tokens: int | None,
 ) -> ArmReport:
     planned = len(trials)
     finished = [t for t in trials if t.status == "done" and t.outcome is not None]
@@ -236,8 +267,25 @@ def _arm_report(
     excluded_rate = len(excluded) / len(finished) if finished else 0.0
     unreliable = excluded_rate > max_excluded_share
 
+    # Wall time and tokens over the finished trials, and over those that passed. A trial
+    # that reported no token count is missing from the sums, and is never a zero in them.
+    passed = [t for t in finished if t.outcome == Outcome.PASSED.value]
     walls = [t.agent_wall_seconds for t in finished if t.agent_wall_seconds is not None]
     mean_wall = sum(walls) / len(walls) if walls else None
+    passing_walls = [t.agent_wall_seconds for t in passed if t.agent_wall_seconds is not None]
+    spent = [(t, used) for t in finished if (used := _used(t)) is not None]
+    total = sum(used for _, used in spent)
+    total_tokens: int | None = total if spent else None
+    passing_spent = [used for t, used in spent if t.outcome == Outcome.PASSED.value]
+    unknown = sum(1 for t in finished if "usage_unknown" in t.flags)
+    measured = "unmeasured" if not spent else ("partial" if unknown else "measured")
+    token_cap = (
+        "none"
+        if max_tokens is None
+        else "enforced"
+        if measured == "measured"
+        else "not fully enforced"
+    )
     egress_denied = sum(t.egress_denied for t in trials)
 
     by_tier: dict[str, list[float]] = {}
@@ -275,6 +323,18 @@ def _arm_report(
         egress_denied=egress_denied,
         dropped_tasks=dropped,
         tiers=tiers,
+        total_wall_seconds=sum(walls) if walls else None,
+        mean_wall_seconds_passing=(
+            sum(passing_walls) / len(passing_walls) if passing_walls else None
+        ),
+        tokens=measured,
+        total_tokens=total_tokens,
+        mean_tokens=total / len(spent) if spent else None,
+        mean_tokens_passing=(sum(passing_spent) / len(passing_spent) if passing_spent else None),
+        measured_token_trials=len(spent),
+        usage_unknown_trials=unknown,
+        max_tokens=max_tokens,
+        token_cap=token_cap,
     )
 
 
@@ -312,6 +372,7 @@ def build_report(
             max_excluded_share=mes,
             bootstrap_resamples=boot,
             seed=run.seed,
+            max_tokens=_stored_max_tokens(run.budget_json),
         )
         for arm in arms
     )
@@ -339,6 +400,38 @@ def _fmt_pct(value: float | None) -> str:
 
 def _fmt_ci(ci: tuple[float, float] | None) -> str:
     return "NA" if ci is None else f"[{ci[0] * 100:.1f}%, {ci[1] * 100:.1f}%]"
+
+
+def _seconds(value: float | None) -> str:
+    return f"{value:.2f}s" if value is not None else "NA"
+
+
+def _wall_line(arm: ArmReport) -> str:
+    return (
+        f"  wall: {_seconds(arm.total_wall_seconds)} total"
+        f"  per trial {_seconds(arm.mean_wall_seconds)}"
+        f"  per passing trial {_seconds(arm.mean_wall_seconds_passing)}"
+    )
+
+
+def _tokens_line(arm: ArmReport) -> str:
+    cap = (
+        f"token_cap: {arm.max_tokens} {arm.token_cap}"
+        if arm.max_tokens is not None
+        else "token_cap: none"
+    )
+    if arm.tokens == "unmeasured":
+        return f"  tokens: unmeasured  {cap}"
+    per_trial = f"{arm.mean_tokens:.1f}" if arm.mean_tokens is not None else "NA"
+    per_passing = f"{arm.mean_tokens_passing:.1f}" if arm.mean_tokens_passing is not None else "NA"
+    views = f"per trial {per_trial}  per passing trial {per_passing}"
+    if arm.tokens == "partial":
+        over = (
+            f"{arm.total_tokens} measured over {arm.measured_token_trials}"
+            f" of {arm.finished_trials} trials"
+        )
+        return f"  tokens: partial  {over}  {views}  {cap}"
+    return f"  tokens: {arm.total_tokens} total  {views}  (measured)  {cap}"
 
 
 def render_text(report: Report) -> str:
@@ -394,6 +487,8 @@ def render_text(report: Report) -> str:
             f"  crash_adjusted: {_fmt_pct(arm.crash_adjusted_pass_at_1)}  "
             f"excluded_rate: {arm.excluded_rate * 100:.1f}%  mean_wall: {wall_str}"
         )
+        lines.append(_wall_line(arm))
+        lines.append(_tokens_line(arm))
         counts_str = ", ".join(f"{k}={v}" for k, v in sorted(arm.outcome_counts.items()))
         lines.append(f"  outcomes: {counts_str}")
         if arm.tiers:
@@ -442,6 +537,16 @@ def render_json(report: Report) -> str:
                 "crash_adjusted_pass_at_1": a.crash_adjusted_pass_at_1,
                 "outcome_counts": dict(a.outcome_counts),
                 "mean_wall_seconds": a.mean_wall_seconds,
+                "total_wall_seconds": a.total_wall_seconds,
+                "mean_wall_seconds_passing": a.mean_wall_seconds_passing,
+                "tokens": a.tokens,
+                "total_tokens": a.total_tokens,
+                "mean_tokens": a.mean_tokens,
+                "mean_tokens_passing": a.mean_tokens_passing,
+                "measured_token_trials": a.measured_token_trials,
+                "unknown_token_trials": a.usage_unknown_trials,
+                "max_tokens": a.max_tokens,
+                "token_cap": a.token_cap,
                 "egress_denied": a.egress_denied,
                 "dropped_tasks": list(a.dropped_tasks),
                 "tiers": [
