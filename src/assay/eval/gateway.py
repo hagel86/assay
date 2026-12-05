@@ -220,14 +220,20 @@ class SseUsageReader:
 
     Anthropic sends the input side in ``message_start`` and the output total in
     ``message_delta``; the output count at the start is a placeholder, so the larger of
-    the two is kept and counted once. OpenAI sends ``usage`` on its last chunk, or on
-    each one as a running total: either way the last one sent is the one kept.
+    the two is kept and counted once. An Anthropic stream is a usage only once its
+    ``message_stop`` has passed: one that ends before it (the client hung up, the upstream
+    dropped, an ``error`` event came) spent more than it says. OpenAI sends ``usage`` on
+    its last chunk, or on each one as a running total: either way the last one sent is
+    the one kept.
     """
 
     def __init__(self, shape: str) -> None:
         self._shape = shape
         self._pending = b""
         self._usage: TokenUsage | None = None
+        # An Anthropic stream is counted once its message_stop was seen. An OpenAI chunk
+        # carries a usage that is whole, so there each one already stands on its own.
+        self._ended = shape == "openai"
 
     def feed(self, chunk: bytes) -> None:
         self._pending += chunk
@@ -240,10 +246,11 @@ class SseUsageReader:
             self._usage = None
 
     def finish(self) -> TokenUsage | None:
+        """The stream's usage; ``None`` if the stream ended before its end event."""
         if self._pending:
             self._event(self._pending)
             self._pending = b""
-        return self._usage
+        return self._usage if self._ended else None
 
     def _event(self, line: bytes) -> None:
         line = line.rstrip(b"\r")
@@ -280,6 +287,8 @@ class SseUsageReader:
                     cache_creation_tokens=_count(usage.get("cache_creation_input_tokens", 0)),
                     cache_read_tokens=_count(usage.get("cache_read_input_tokens", 0)),
                 )
+        elif kind == "message_stop":
+            self._ended = True
         elif kind == "message_delta":
             # Only on top of a start that was read: the input side comes there, and an
             # output count alone would say the input was zero.
