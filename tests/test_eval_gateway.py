@@ -588,6 +588,27 @@ def test_usage_from_an_sse_stream_is_attributed_exactly(upstream: _Upstream) -> 
         assert session.usage.unknown is False
 
 
+def test_a_stream_whose_start_could_not_be_read_is_unknown_not_zero_input(
+    upstream: _Upstream,
+) -> None:
+    # The input side comes in message_start. When that event cannot be read, the output
+    # count in message_delta is not a usage: taken alone it says the input was zero, and
+    # unknown is not zero.
+    upstream.reply(
+        sse=[
+            b"event: message_start\n",
+            b'data: {"type":"message_start","message":{"usage":{"input_tokens":null,',
+            b'"output_tokens":1}}}\n\n',
+            b"event: message_delta\n",
+            b'data: {"type":"message_delta","usage":{"output_tokens":150}}\n\n',
+        ]
+    )
+    with _running(upstream) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.usage.unknown is True
+        assert session.usage.tokens == TokenUsage()
+
+
 def test_an_unrecognized_response_marks_usage_unknown_not_zero(upstream: _Upstream) -> None:
     upstream.reply(status=200, headers=_JSON, body=_ANTHROPIC_JSON)
     upstream.reply(status=200, headers=_JSON, body=b'{"ok":true}')
