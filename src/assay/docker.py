@@ -167,14 +167,18 @@ class StreamingRunner(Protocol):
     ) -> tuple[int | None, str, str, bool]: ...
 
 
-def streaming_runner(
+def streaming_runner_bytes(
     argv: Sequence[str],
     env: Mapping[str, str],
     timeout: float,
-    stdin: str | None,
+    stdin: bytes | None,
     max_output_bytes: int,
-) -> tuple[int | None, str, str, bool]:
-    """Run ``argv`` with optional stdin, bounded stdout/stderr capture, and process-group kill."""
+) -> tuple[int | None, bytes, bytes, bool]:
+    """Run ``argv`` with optional stdin, bounded stdout/stderr capture, and process-group kill.
+
+    What the command wrote comes back as it was written. A caller that wants text decodes
+    it, and one that is being handed an archive does not.
+    """
     cap = max(0, max_output_bytes)
     lock = threading.Lock()
     remaining = [cap]
@@ -225,9 +229,7 @@ def streaming_runner(
         t_err.start()
         t_in: threading.Thread | None = None
         if stdin is not None and proc.stdin is not None:
-            t_in = threading.Thread(
-                target=_feed, args=(proc.stdin, stdin.encode("utf-8")), daemon=True
-            )
+            t_in = threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True)
             t_in.start()
         timed_out = False
         try:
@@ -249,12 +251,21 @@ def streaming_runner(
         if t_in is not None:
             t_in.join(timeout=1.0)
         code: int | None = None if timed_out else proc.returncode
-    return (
-        code,
-        b"".join(out_chunks).decode("utf-8", "replace"),
-        b"".join(err_chunks).decode("utf-8", "replace"),
-        truncated[0],
+    return code, b"".join(out_chunks), b"".join(err_chunks), truncated[0]
+
+
+def streaming_runner(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    timeout: float,
+    stdin: str | None,
+    max_output_bytes: int,
+) -> tuple[int | None, str, str, bool]:
+    """``streaming_runner_bytes`` for a caller that gives text and reads text."""
+    code, out, err, truncated = streaming_runner_bytes(
+        argv, env, timeout, None if stdin is None else stdin.encode("utf-8"), max_output_bytes
     )
+    return code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), truncated
 
 
 def pinned_ref(image: str) -> tuple[str, str]:
