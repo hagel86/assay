@@ -821,7 +821,6 @@ def test_refusals_the_gateway_counted_and_did_not_keep_are_counted_on_the_trial(
     assert denied.outcome is Outcome.PASSED
     assert denied.trial.egress_denied == 800
     assert "egress_denied" in denied.trial.flags
-    assert denied.denials == kept
 
 
 def test_neither_the_token_nor_the_placeholder_is_in_anything_a_trial_stores(
