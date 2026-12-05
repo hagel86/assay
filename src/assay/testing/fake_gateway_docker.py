@@ -133,13 +133,26 @@ class FakeGatewayDocker:
         stdin: str | None,
         max_output_bytes: int,
     ) -> tuple[int | None, str, str, bool]:
-        _ = env, timeout, max_output_bytes
+        """One streamed call. As the streamed runner keeps to ``max_output_bytes``, so does
+        this: what was printed past it is not kept, and the call is said to have been cut.
+        """
+        _ = env, timeout
         argv = list(argv)
         self.calls.append(argv)
         self.call_envs.append(dict(env))
         self.stdins.append(stdin)
         code, out, err = self._answer(argv, stdin=stdin)
-        return code, out, err, False
+        room = max(0, max_output_bytes)
+        out_kept, err_kept = out.encode(), err.encode()
+        cut = len(out_kept) + len(err_kept) > room
+        out_kept = out_kept[:room]
+        err_kept = err_kept[: max(0, room - len(out_kept))]
+        return (
+            code,
+            out_kept.decode("utf-8", "replace"),
+            err_kept.decode("utf-8", "replace"),
+            cut,
+        )
 
     def starting(self, *prefix: str) -> list[list[str]]:
         return [call for call in self.calls if call[: len(prefix)] == list(prefix)]
