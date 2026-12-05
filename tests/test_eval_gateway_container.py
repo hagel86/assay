@@ -74,7 +74,7 @@ def test_the_call_that_makes_the_container() -> None:
         "/",
     ]
     # Site-packages are left out in the container too: the payload and the standard library.
-    assert argv[-10:] == [_IMAGE, "python", *CONTAINER_COMMAND]
+    assert argv[-9:] == [_IMAGE, "python", *CONTAINER_COMMAND]
     assert CONTAINER_COMMAND == ("-P", "-s", "-S", "-B", "-u", "-m", "assay.eval.gateway_serve")
     env = dict(argv[i + 1].partition("=")[::2] for i in range(len(argv) - 1) if argv[i] == "--env")
     assert env == {"PYTHONPATH": "/assay-lib", CONFIG_ENV: "{}"}
