@@ -22,6 +22,7 @@ through (spec 5.2). It needs no OpenShell, so it carries no marker.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -188,6 +189,7 @@ def _run(
     text: bool,
     timeout: float,
     env: Mapping[str, str] | None = None,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[Any]:
     """One command with this interpreter's environment under ``env``, its output kept."""
     return subprocess.run(
@@ -197,6 +199,7 @@ def _run(
         text=text,
         timeout=timeout,
         env={**os.environ, **env} if env is not None else None,
+        input=stdin,
     )
 
 
@@ -204,10 +207,11 @@ def _cli(
     *args: str,
     timeout: float = 300.0,
     env: Mapping[str, str] | None = None,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """One ``openshell`` command, its output kept. A non-zero exit is not raised here."""
     assert _CLI is not None
-    ran = _run([_CLI, *args], text=True, timeout=timeout, env=env)
+    ran = _run([_CLI, *args], text=True, timeout=timeout, env=env, stdin=stdin)
     assert isinstance(ran.stdout, str)
     return ran
 
@@ -223,6 +227,7 @@ def _exec(
     timeout: int | None = None,
     workdir: str | None = None,
     env: Mapping[str, str] | None = None,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """``openshell sandbox exec`` on ``name``, through no login shell, its output kept."""
     args = ["sandbox", "exec", "-n", name, "--no-login-shell"]
@@ -234,12 +239,31 @@ def _exec(
         args += ["--env", f"{key}={value}"]
     # The CLI is given the sandbox's own limit again, and more, to come back by itself.
     waited = float(timeout + 120) if timeout is not None else 600.0
-    return _cli(*args, "--", *command, timeout=waited)
+    return _cli(*args, "--", *command, timeout=waited, stdin=stdin)
 
 
-def _python(name: str, inside: _Inside, code: str, *args: str) -> subprocess.CompletedProcess[str]:
+def _exec_raw(name: str, *command: str) -> subprocess.CompletedProcess[bytes]:
+    """``exec`` with its output taken as bytes, for a stream that is not text."""
+    assert _CLI is not None
+    ran = _run(
+        [_CLI, "sandbox", "exec", "-n", name, "--no-login-shell", "--", *command],
+        text=False,
+        timeout=600.0,
+    )
+    assert isinstance(ran.stdout, bytes)
+    return ran
+
+
+def _python(
+    name: str,
+    inside: _Inside,
+    code: str,
+    *args: str,
+    stdin: str | None = None,
+    timeout: int | None = None,
+) -> subprocess.CompletedProcess[str]:
     """Run ``code`` with the image's Python in the sandbox ``name``."""
-    return _exec(name, inside.python, "-c", code, *args)
+    return _exec(name, inside.python, "-c", code, *args, stdin=stdin, timeout=timeout)
 
 
 def _answered(ran: subprocess.CompletedProcess[str]) -> dict[str, Any]:
@@ -927,3 +951,351 @@ def test_3_a_connection_to_a_host_the_policy_does_not_name_is_denied_and_logged(
         )
     assert denials[0]["port"] == "443", denials[0]
     assert denials[0]["reason"], "logged, but with no [reason:...] to parse"
+
+
+# --- Item 4. ---------------------------------------------------------------------------------
+
+_LISTEN_PORT = 45678
+
+# Arguments: none. Says which names and addresses this sandbox goes by.
+_WHERE = r"""
+import json, socket
+ips = set()
+for name in {socket.gethostname()}:
+    try:
+        for info in socket.getaddrinfo(name, None):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+print("where=" + json.dumps({"hostname": socket.gethostname(), "addresses": sorted(ips)}))
+"""
+
+# Arguments: a port, a number of seconds, and a file. Listens on every interface until the
+# file exists or the seconds are up, and says who reached it. A sandbox that cannot listen
+# says that instead.
+_LISTEN = r"""
+import json, os, socket, sys, time
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    server.bind(("", int(sys.argv[1])))
+except OSError as error:
+    print("listening=" + json.dumps(False))
+    print("error=" + json.dumps(f"{type(error).__name__}: {error}"))
+    sys.exit(0)
+server.listen(8)
+server.settimeout(0.5)
+print("listening=" + json.dumps(True), flush=True)
+reached = []
+deadline = time.monotonic() + float(sys.argv[2])
+while not os.path.exists(sys.argv[3]) and time.monotonic() < deadline:
+    try:
+        connection, peer = server.accept()
+    except socket.timeout:
+        continue
+    reached.append(f"{peer[0]}:{peer[1]}")
+    connection.close()
+print("reached=" + json.dumps(reached), flush=True)
+"""
+
+# Arguments: the start of a file name. Says where in the sandbox a file of that name is, among
+# the roots the strict policy lets a command read: /tmp, HOME, /sandbox and /work. `/` itself
+# cannot be listed there, so a search from the root finds nothing, whatever is there.
+_FIND = r"""
+import json, os, sys
+hits = []
+for base in ("/tmp", os.environ.get("HOME", "/sandbox"), "/sandbox", "/work"):
+    for root, dirs, files in os.walk(base):
+        for name in dirs + files:
+            if name.startswith(sys.argv[1]):
+                hits.append(os.path.join(root, name))
+    if len(hits) > 5:
+        break
+print("found=" + json.dumps(sorted(set(hits))[:6]))
+"""
+
+
+def _fact(ran: subprocess.CompletedProcess[str], key: str) -> Any:
+    """The one fact ``key`` a script in the sandbox printed, or an assertion saying what it did."""
+    answer = _answered(ran)
+    assert key in answer, f"no {key} in what the sandbox printed:\n{_said(ran)}"
+    return answer[key]
+
+
+@openshell
+def test_4_two_sandboxes_at_once_cannot_reach_each_other_or_see_each_others_files(
+    inside: _Inside, policy: Path
+) -> None:
+    a_wrote = "from-a-" + uuid.uuid4().hex
+    b_wrote = "from-b-" + uuid.uuid4().hex
+    stop = f"/tmp/assay-spike-stop-{uuid.uuid4().hex}"
+    heard: list[subprocess.CompletedProcess[str]] = []
+
+    def listen(sandbox: str) -> None:
+        heard.append(_python(sandbox, inside, _LISTEN, str(_LISTEN_PORT), "240", stop))
+
+    with _strict("a", policy) as a, _strict("b", policy) as b:
+        for sandbox, marker in ((a, a_wrote), (b, b_wrote)):
+            wrote = _exec(
+                sandbox, "sh", "-c", f'echo from > /tmp/{marker}; echo from > "$HOME/{marker}"'
+            )
+            assert wrote.returncode == 0, _said(wrote)
+        where = _fact(_python(a, inside, _WHERE), "where")
+        threading.Thread(target=listen, args=(a,), daemon=True).start()
+        time.sleep(3)
+        # B, at A by every name and address A might answer on.
+        hosts = [
+            _HOST_LOCAL,
+            "host.docker.internal",
+            a,
+            f"{a}.openshell.internal",
+            "172.17.0.1",
+            *where["addresses"],
+        ]
+        attempts = {
+            host: _fact(_python(b, inside, _CONNECT, host, str(_LISTEN_PORT)), "reached")
+            for host in hosts
+        }
+        _exec(a, "touch", stop)
+        deadline = time.monotonic() + 300
+        while not heard and time.monotonic() < deadline:
+            time.sleep(1)
+        # The control first: the search is one that finds. Each sandbox finds the marker it
+        # wrote itself.
+        own = {
+            "A finds its own": _fact(_python(a, inside, _FIND, a_wrote), "found"),
+            "B finds its own": _fact(_python(b, inside, _FIND, b_wrote), "found"),
+        }
+        assert f"/tmp/{a_wrote}" in own["A finds its own"], own
+        assert f"/tmp/{b_wrote}" in own["B finds its own"], own
+        found = {
+            "B sees of A's files": _fact(_python(b, inside, _FIND, a_wrote), "found"),
+            "A sees of B's files": _fact(_python(a, inside, _FIND, b_wrote), "found"),
+        }
+    assert heard, "A's listener never came back"
+    listened = _fact(heard[0], "listening")
+    reached = _fact(heard[0], "reached")
+    print(f"item 4: A is {where}; A could listen: {listened}; A was reached by: {reached}")
+    for host, attempt in attempts.items():
+        print(f"item 4: B at {host}:{_LISTEN_PORT} got through: {attempt}")
+    for who, hits in {**own, **found}.items():
+        print(f"item 4: {who}: {hits}")
+    # A heard nobody, and B got through to nothing.
+    assert reached == [], heard[0].stdout
+    assert not any(attempts.values()), attempts
+    # Neither sees a file of the other's.
+    assert not any(found.values()), found
+
+
+# --- Item 5. ---------------------------------------------------------------------------------
+
+# Arguments: a directory. Every file under it, with its digest, mode and owner.
+_HASHES = r"""
+import hashlib, json, os, sys
+found = []
+for base, dirs, files in os.walk(sys.argv[1]):
+    for name in files:
+        path = os.path.join(base, name)
+        info = os.stat(path)
+        with open(path, "rb") as source:
+            digest = hashlib.sha256(source.read()).hexdigest()
+        found.append([
+            os.path.relpath(path, sys.argv[1]), digest,
+            oct(info.st_mode & 0o777), info.st_uid, info.st_gid,
+        ])
+print("files=" + json.dumps(sorted(found)))
+"""
+
+# Arguments: a directory. A tar stream of it on stdout, the directory itself named ".".
+_TAR = r"""
+import sys, tarfile
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+    tar.add(sys.argv[1], arcname=".")
+"""
+
+# Arguments: a directory. Writes a few files under it.
+_WROTE = r"""
+import os, sys
+root = sys.argv[1]
+os.makedirs(os.path.join(root, "nested"))
+with open(os.path.join(root, "out.bin"), "wb") as out:
+    out.write(bytes(range(256)) * 4000)
+with open(os.path.join(root, "nested", "deep.txt"), "w") as out:
+    out.write("deep\n" * 1000)
+with open(os.path.join(root, "late.txt"), "w") as out:
+    out.write("early\n")
+with open(os.path.join(root, ".assay-prompt"), "w") as out:
+    out.write("prompt\n")
+"""
+
+
+def _hashes(path: Path) -> dict[str, str]:
+    """Every file under ``path`` with its digest, by path relative to it."""
+    return {
+        file.relative_to(path).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+        for file in sorted(path.rglob("*"))
+        if file.is_file()
+    }
+
+
+@openshell
+def test_5_an_upload_at_create_appears_and_what_exec_writes_comes_back_byte_for_byte(
+    inside: _Inside, policy: Path, tmp_path: Path
+) -> None:
+    work = tmp_path / "work"
+    (work / "sub").mkdir(parents=True)
+    (work / "a.txt").write_bytes("héllo\n\0".encode())
+    (work / "sub" / "b.bin").write_bytes(bytes(range(256)) * 97)
+    (work / "run.sh").write_text("#!/bin/sh\necho ran\n", encoding="utf-8")
+    (work / "run.sh").chmod(0o755)
+    uploaded = _hashes(work)
+
+    def taken(sandbox: str) -> tuple[list[list[Any]], dict[str, str]]:
+        """What the sandbox says it has under /work, and what a tar stream from it holds."""
+        said = _fact(_python(sandbox, inside, _HASHES, "/work"), "files")
+        stream = _exec_raw(sandbox, inside.python, "-c", _TAR, "/work")
+        assert stream.returncode == 0, stream.stderr.decode("utf-8", "replace")
+        out = tmp_path / f"taken-{uuid.uuid4().hex[:6]}"
+        unpack(stream.stdout, out)
+        return said, _hashes(out)
+
+    with _sandbox("copy", "--policy", str(policy), "--upload", f"{work}:/work") as name:
+        said, got = taken(name)
+        for path, *facts in said:
+            print(f"item 5: in the sandbox, /work/{path}: {facts}")
+        # Uploaded at create: there, byte for byte, wherever under /work it landed.
+        place = next((path[: -len("a.txt")] for path in got if path.endswith("a.txt")), None)
+        assert place is not None, f"the upload is not under /work: {sorted(got)}"
+        assert all(got.get(place + path) == digest for path, digest in uploaded.items()), (
+            f"under /work/{place}:",
+            got,
+            uploaded,
+        )
+        print(f"item 5: the directory uploaded at create is under /work/{place}, byte for byte")
+
+        # The documented download, from /work and from the sandbox's own working directory.
+        for path in ("/work", inside.workdir):
+            down = tmp_path / f"downloaded-{path.replace('/', '-')}"
+            down.mkdir()
+            result = _cli("sandbox", "download", name, path, f"{down}/", timeout=120)
+            print(
+                f"item 5: `sandbox download` of {path}: exit {result.returncode}:"
+                f" {_said(result)[:300]}"
+            )
+            if result.returncode == 0:
+                print("item 5: the download holds:", sorted(_hashes(down)))
+
+        wrote = _python(name, inside, _WROTE, "/work")
+        assert wrote.returncode == 0, _said(wrote)
+        said, got = taken(name)
+        want = {
+            **uploaded,
+            "out.bin": hashlib.sha256(bytes(range(256)) * 4000).hexdigest(),
+            "nested/deep.txt": hashlib.sha256(b"deep\n" * 1000).hexdigest(),
+            "late.txt": hashlib.sha256(b"early\n").hexdigest(),
+            ".assay-prompt": hashlib.sha256(b"prompt\n").hexdigest(),
+        }
+        assert {path: digest for path, digest, *_ in said} == want, said
+        assert got == want, (got, want)
+        print("item 5: what exec wrote came back byte for byte, by a tar stream over exec")
+
+        # After a timeout the sandbox still answers, and what the command had written is there.
+        timed = _exec(name, "sh", "-c", "printf late > /work/late.txt; sleep 30", timeout=3)
+        assert timed.returncode != 0, timed
+        _, got = taken(name)
+        want["late.txt"] = hashlib.sha256(b"late").hexdigest()
+        assert got == want, (got, want)
+        print(f"item 5: after a timeout (exit {timed.returncode}), what was written came back")
+
+
+# --- Item 6. ---------------------------------------------------------------------------------
+
+# Arguments: none. Who is running in the sandbox, each with its command line.
+_PROCS = r"""
+import json, os
+procs = []
+for pid in sorted((p for p in os.listdir("/proc") if p.isdigit()), key=int):
+    try:
+        with open("/proc/" + pid + "/cmdline", "rb") as source:
+            argv = [part.decode("utf-8", "replace") for part in source.read().split(b"\0") if part]
+    except OSError:
+        continue
+    procs.append([int(pid), " ".join(argv)[:200]])
+print("procs=" + json.dumps(procs))
+"""
+
+# Arguments: a name to go by. Starts a child that sleeps under that name, then sleeps itself.
+_SLEEPER = r"""
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", sys.argv[1] + "-child"])
+print("started", flush=True)
+time.sleep(120)
+"""
+
+# Arguments: none. The digest of everything that came in on standard input.
+_DIGEST = "import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())"
+
+_FOUR_MIB = 4 * 1024 * 1024
+
+
+@openshell
+def test_6_exec_honours_stdin_a_timeout_a_working_directory_the_environment_and_the_exit_code(
+    inside: _Inside, policy: Path
+) -> None:
+    marker = "assay-spike-sleeper-" + uuid.uuid4().hex[:6]
+    with _strict("exec", policy) as name:
+        # Standard input: what goes in is what arrives, up to 4 MiB. One byte more is refused.
+        for label, data in (
+            ("text", "héllo\n" * 10),
+            ("NULs and CR-LF", "a\0\r\n\x7f" * 100),
+            ("4 MiB", "x" * _FOUR_MIB),
+        ):
+            got = _python(name, inside, _DIGEST, stdin=data)
+            assert got.returncode == 0, (label, _said(got))
+            assert got.stdout.strip() == hashlib.sha256(data.encode()).hexdigest(), (
+                label,
+                got.stdout[:80],
+            )
+            print(f"item 6: stdin, {label}, arrives byte for byte")
+        over = _python(name, inside, _DIGEST, stdin="y" * (_FOUR_MIB + 1))
+        print(f"item 6: stdin one byte over 4 MiB: exit {over.returncode}: {_said(over)[:200]}")
+        assert over.returncode != 0 and not over.stdout.strip(), (
+            over.returncode,
+            over.stdout[:80],
+            _said(over)[:300],
+        )
+
+        # A timeout: the command comes back in time, and leaves nothing running.
+        started = time.monotonic()
+        timed = _python(name, inside, _SLEEPER, marker, timeout=4)
+        waited = time.monotonic() - started
+        print(
+            f"item 6: a command given 4 s came back after {waited:.1f}s with exit"
+            f" {timed.returncode}: {_said(timed)[:200]}"
+        )
+        assert timed.returncode != 0, timed
+        assert waited < 60, waited
+        procs = _fact(_python(name, inside, _PROCS), "procs")
+        left = [line for _, line in procs if marker in line]
+        print(f"item 6: running in the sandbox afterwards: {len(procs)} processes")
+        print(f"item 6: of the timed-out command's, still running: {left}")
+        assert left == [], "the timed-out command, or its child, is still running"
+
+        # A working directory, an environment override, and the exit code.
+        where = _python(name, inside, "import os; print(os.getcwd())")
+        assert where.returncode == 0 and where.stdout.strip(), _said(where)
+        in_tmp = _exec(name, inside.python, "-c", "import os; print(os.getcwd())", workdir="/tmp")
+        print(
+            f"item 6: a command starts in {where.stdout.strip()};"
+            f" with --workdir /tmp, in {in_tmp.stdout.strip()}"
+        )
+        assert in_tmp.stdout.strip() == "/tmp", (in_tmp.stdout, _said(in_tmp))
+        asked = "import os, sys; print(os.environ.get('ASSAY_SPIKE', 'unset') == sys.argv[1])"
+        overridden = _exec(
+            name, inside.python, "-c", asked, "with --env", env={"ASSAY_SPIKE": "with --env"}
+        )
+        assert overridden.stdout.strip() == "True", (overridden.stdout, _said(overridden))
+        print("item 6: an environment override given to exec arrives in the command's environment")
+        exited = _exec(name, "sh", "-c", "exit 7")
+        print(f"item 6: `exit 7` comes back as {exited.returncode}")
+        assert exited.returncode == 7, (exited.returncode, _said(exited))
