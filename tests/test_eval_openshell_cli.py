@@ -16,13 +16,15 @@ from pathlib import Path
 import pytest
 
 from assay.eval.sandbox.openshell_backend import (
+    CliResult,
+    cli_runner,
+    openshell_child_env,
+)
+from assay.eval.sandbox.openshell_inside import (
     GROUPS_LINE,
     HELPER_MARK,
     KILLED_LINE,
     PLACEHOLDER_LINE,
-    CliResult,
-    cli_runner,
-    openshell_child_env,
 )
 from assay.testing.fake_openshell import FakeOpenShell
 

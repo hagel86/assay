@@ -43,6 +43,7 @@ from assay.eval.sandbox.base import (
     SandboxLimits,
     SandboxSpec,
     UsageMeter,
+    check_input_path,
     docker_call,
 )
 from assay.eval.sandbox.gateway_container import (
@@ -118,8 +119,7 @@ def _check_mount(path: Path, label: str) -> str:
 def _write_input_files(root: Path, files: Mapping[str, bytes]) -> None:
     resolved_root = root.resolve()
     for rel, data in files.items():
-        if not rel or rel.startswith("/") or ".." in Path(rel).parts:
-            raise SandboxError(f"unsafe input file path: {rel!r}")
+        check_input_path(rel)
         dest = (root / rel).resolve()
         if resolved_root not in dest.parents:
             raise SandboxError(f"input file escapes input_dir: {rel!r}")
