@@ -125,6 +125,12 @@ class EgressDenial:
     count: int = 1
 
 
+def check_input_path(name: str) -> None:
+    """Refuse an input file's path that would not stay in the trial's input directory."""
+    if not name or name.startswith("/") or ".." in Path(name).parts:
+        raise SandboxError(f"unsafe input file path: {name!r}")
+
+
 class EgressDenials(tuple[EgressDenial, ...]):
     """What a trial's gateway refused for it: the first of it, one refusal at a time.
 
@@ -151,12 +157,6 @@ class EgressDenials(tuple[EgressDenial, ...]):
         """A backend that counts says so in ``counted``; one that keeps every refusal and
         counts none has the kept ones for its count."""
         return sum(count for _, count in self.counted) if self.counted else len(self)
-
-
-def check_input_path(name: str) -> None:
-    """Refuse an input file's path that would not stay in the trial's input directory."""
-    if not name or name.startswith("/") or ".." in Path(name).parts:
-        raise SandboxError(f"unsafe input file path: {name!r}")
 
 
 def docker_call(
