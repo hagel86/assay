@@ -17,6 +17,7 @@ from assay.config.duration import parse_duration
 from assay.config.errors import ConfigError
 from assay.config.loader import parse_yaml, read_config_text
 from assay.config.redact import looks_like_credential, shown
+from assay.docker import pinned_ref
 from assay.eval.types import (
     DEFAULT_PROMPT_TEMPLATE,
     DEFAULT_PROTECTED_GLOBS,
@@ -263,6 +264,12 @@ def parse_eval_config(data: object) -> EvalConfig:
     harnesses = _parse_harnesses(v, root.get("harnesses"))
     arms = _parse_arms(v, root.get("arms"), {h.name for h in harnesses}, cred_names)
     needs_tokens = sandbox.backend == "docker" and any(a.credential is not None for a in arms)
+    if needs_tokens and not sandbox.gateway_image:
+        v.err(
+            "sandbox.gateway_image",
+            "required when an arm has a credential on the docker backend: the stock Python"
+            " image the gateway runs in, pinned by digest",
+        )
     budget = _parse_budget(v, root.get("budget"), needs_tokens)
 
     if v.probs:
@@ -445,8 +452,14 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
 
 
 def _gateway_image(v: _V, raw: object) -> str:
-    """The gateway's image, when one is named."""
-    return (v.text(raw, "sandbox.gateway_image") or "") if raw else ""
+    """The gateway's image, when one is named: pinned by digest, as a task's image must be."""
+    image = (v.text(raw, "sandbox.gateway_image") or "") if raw else ""
+    if image:
+        try:
+            pinned_ref(image)
+        except ValueError as exc:
+            v.err("sandbox.gateway_image", str(exc))
+    return image
 
 
 def _parse_trees(v: _V, raw: object, workdir: str) -> TreesSpec:

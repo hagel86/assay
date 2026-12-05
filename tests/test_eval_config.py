@@ -283,6 +283,12 @@ def test_valid_gateway_and_openshell_configs_load() -> None:
 def _credentialed(**overrides: Any) -> dict[str, Any]:
     """A config of one arm behind a credential, which the docker backend serves with a gateway."""
     doc = _minimal_doc(
+        budget={
+            "max_trials": 100,
+            "max_wall_hours": 10,
+            "max_tokens": 5_000_000,
+            "max_tokens_per_trial": 500_000,
+        },
         credentials={
             "sub": {
                 "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
