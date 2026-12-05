@@ -22,6 +22,7 @@ from assay.eval.patch import Extracted, Rejected, extract_patch
 from assay.eval.replay import store_transcript
 from assay.eval.sandbox.base import (
     CredentialBinding,
+    EgressDenial,
     EgressDenials,
     EgressRule,
     ExecResult,
@@ -58,8 +59,9 @@ class TrialExecution:
     p2p_total: int | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
-    # What the sandbox was refused, scrubbed: kept with the trial.
-    denials: tuple[EgressDenial, ...] = ()
+    # What the sandbox was refused, scrubbed: kept with the trial. The first of them one
+    # by one, and every refusal counted where the sandbox counts the rest.
+    denials: EgressDenials = EgressDenials()
     patch_text: str | None = None
     agent_log: str | None = None
     grade_log: str | None = None
@@ -73,22 +75,26 @@ class TrialExecution:
 
     @property
     def egress_denied(self) -> int:
-        """How many connections the sandbox was refused."""
-        return len(self.denials)
+        """How many connections the sandbox was refused, the ones it only counted included."""
+        return self.denials.total
 
 
-def _kept(denials: Sequence[EgressDenial], secrets: Sequence[str]) -> tuple[EgressDenial, ...]:
-    """The denials as they are kept. The agent chose each host it asked for, so their text is
-    scrubbed like all that is kept of what the sandbox said."""
-    return tuple(
-        EgressDenial(
-            time=refusal.time,
-            host=scrub(refusal.host, secrets),
-            port=refusal.port,
-            reason=scrub(refusal.reason, secrets),
-            binary=scrub(refusal.binary, secrets),
-        )
-        for refusal in denials
+def _kept(denials: EgressDenials, secrets: Sequence[str]) -> EgressDenials:
+    """The denials as they are kept, with what the sandbox counted of the rest. The agent
+    chose each host it asked for, so their text is scrubbed like all that is kept of what
+    the sandbox said."""
+    return EgressDenials(
+        (
+            EgressDenial(
+                time=refusal.time,
+                host=scrub(refusal.host, secrets),
+                port=refusal.port,
+                reason=scrub(refusal.reason, secrets),
+                binary=scrub(refusal.binary, secrets),
+            )
+            for refusal in denials
+        ),
+        tuple((scrub(reason, secrets), count) for reason, count in denials.counted),
     )
 
 

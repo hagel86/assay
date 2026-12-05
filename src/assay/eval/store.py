@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from assay.catalog.store import FileCatalog
-from assay.eval.sandbox.base import EgressDenial
+from assay.eval.sandbox.base import EgressDenial, EgressDenials
 from assay.types import Outcome
 
 _RUN_STATUSES = frozenset({"running", "finished", "interrupted", "failed"})
@@ -423,10 +423,15 @@ class EvalStore:
         denials: Sequence[EgressDenial] = (),
     ) -> EvalTrial:
         """Finish the trial's row and keep what its sandbox was refused, replacing any a
-        former finish of it kept. The count kept is of those; where none are given it is
+        former finish of it kept. The count kept is of those, as the sandbox says in all
+        where it counted the ones it did not keep; where none are given it is
         ``egress_denied``, for a backend that counts and keeps no more."""
         parsed = _parse_outcome(outcome)
-        refused = len(denials) if denials else egress_denied
+        if isinstance(denials, EgressDenials):
+            # Every refusal, the ones the sandbox counted and did not keep one by one included.
+            refused = denials.total
+        else:
+            refused = len(denials) if denials else egress_denied
         score = _score_for(parsed)
         now = self._now()
         with self._catalog.transaction() as conn:
