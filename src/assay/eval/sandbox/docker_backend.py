@@ -458,7 +458,9 @@ class DockerBackend:
             else:
                 gateway = Gateway(config, connection_factory=self._gateway_connection_factory)
             session = gateway.open_session(
-                allowed_models=spec.allowed_models, environ=self._environ
+                allowed_models=spec.allowed_models,
+                token_budget=spec.token_budget,
+                environ=self._environ,
             )
         except BaseException as exc:
             # Started but of no use: close it here, since nothing has been handed back.

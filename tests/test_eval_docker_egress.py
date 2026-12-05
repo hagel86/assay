@@ -383,6 +383,25 @@ def test_exec_reports_the_gateways_usage_signal_and_denials(tmp_path: Path) -> N
         backend.destroy(plain)
 
 
+def test_the_per_trial_token_cap_is_given_to_the_gateways_session(tmp_path: Path) -> None:
+    # The gateway is where the cap is enforced, one 429 past it, so the session is the
+    # thing that has to know it.
+    made: list[_FakeGateway] = []
+
+    def factory(config: GatewayConfig) -> _FakeGateway:
+        gateway = _FakeGateway(config)
+        made.append(gateway)
+        return gateway
+
+    backend = _backend(_Docker(), gateway_factory=factory)
+    handle = backend.create(_spec(tmp_path / "capped", token_budget=1_500_000))
+    try:
+        (gateway,) = made
+        assert gateway.opened == (("m1",), 1_500_000)
+    finally:
+        backend.destroy(handle)
+
+
 def test_the_network_and_the_session_are_removed_when_exec_raises(tmp_path: Path) -> None:
     docker = _Docker()
 

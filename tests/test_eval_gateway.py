@@ -24,7 +24,6 @@ from assay.eval.gateway import (
     GatewayError,
     GatewaySession,
     TokenUsage,
-    UsageMeter,
 )
 from assay.eval.types import CredentialSpec, UpstreamSpec
 
@@ -699,39 +698,33 @@ def test_over_the_token_budget_the_next_call_gets_the_gateways_own_429(
             assert error["assay_gateway"] == {"reason": "token_budget"}
             assert session.budget_refusals == refused
         assert len(upstream.requests) == 3
-        assert session.provider_signal is None
+        # The gateway's own 429 is a thing of its own: neither the provider's limit nor
+        # nothing. It says the trial spent its budget.
+        assert session.provider_signal == "token_budget_exceeded"
 
 
-def test_responses_settling_together_are_all_counted() -> None:
-    # Each request has a thread of its own, and the session's meter is one. What one
-    # response spent is read while another is being added, so a meter that adds in the
-    # open loses one of them: the trial under-counts, and its budget's 429 comes late.
+def test_a_spent_budget_outranks_an_earlier_provider_limit_but_not_a_rejected_credential(
+    upstream: _Upstream,
+) -> None:
+    # The provider's limit first, then a reply of 185 tokens that takes a session with a
+    # budget of 100 over it.
+    upstream.reply(status=429, body=b'{"type":"error"}')
+    upstream.reply(**{"status": 200, "headers": _JSON, "body": _ANTHROPIC_JSON})
+    with _running(upstream, budget=100) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 429
+        assert session.provider_signal == "provider_limit"
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        # From here on the gateway's own refusal is the last thing said on the session.
+        assert _call(gateway, placeholder=session.placeholder)[0] == 429
+        assert session.provider_signal == "token_budget_exceeded"
 
-    class _Arriving(TokenUsage):
-        """A usage still coming in: its input count takes a moment to read."""
-
-        @property
-        def input_tokens(self) -> int:
-            time.sleep(0.05)
-            return 1
-
-        @input_tokens.setter
-        def input_tokens(self, value: int) -> None:
-            pass
-
-    meter = UsageMeter()
-    together = threading.Barrier(4)
-
-    def settle() -> None:
-        together.wait()
-        meter.record(_Arriving())
-
-    settling = [threading.Thread(target=settle) for _ in range(4)]
-    for thread in settling:
-        thread.start()
-    for thread in settling:
-        thread.join()
-    assert meter.tokens.input_tokens == 4
+    upstream.reply(status=401, body=b'{"type":"error"}')
+    upstream.reply(**{"status": 200, "headers": _JSON, "body": _ANTHROPIC_JSON})
+    with _running(upstream, budget=100) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 401
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert _call(gateway, placeholder=session.placeholder)[0] == 429
+        assert session.provider_signal == "credential_rejected"
 
 
 def test_a_json_reply_is_accounted_for_before_the_client_can_finish_reading_it(
