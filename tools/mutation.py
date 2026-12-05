@@ -1,19 +1,247 @@
-"""Mutation testing for a change (a stub until the green)."""
+"""Mutation testing for a change: the source files it touched, or all of them.
+
+    uv run python -m tools.mutation --base origin/main   # what a pull request changed
+    uv run python -m tools.mutation --all                 # every file under src/, nightly
+
+mutmut makes the mutants and runs the tests on each. This says which files to mutate, starts
+from a clean slate every time, reads what came out, and exits 1 unless every mutant was
+caught by a test.
+"""
 
 from __future__ import annotations
 
 import argparse
+import ast
+import re
+import shutil
+import subprocess
 import sys
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+SOURCE = "src"
+# Where mutmut copies the tree to, and keeps what it found.
+MUTANTS = "mutants"
+# mutmut reads its configuration from pyproject.toml, or else from setup.cfg. The first is
+# the package's own, so the driver writes the second and takes it away after the run.
+CONFIG = "setup.cfg"
+# Beside src/ and tests/, what the tests read from the repository.
+ALSO_COPY = ("docs/", "policies/", ".github/", "tools/")
+
+# What mutmut calls a mutant that the run may go on past. A mutant is caught when a test
+# fails on it. ``timeout`` is one the tests never finished on, which counts as caught in
+# mutmut's own reckoning, and ``skipped`` is one mutmut left out on purpose.
+CAUGHT = frozenset({"killed", "timeout", "skipped", "caught by type check"})
+# One that no test reached. Said in the summary, and nothing more: what fails a run is a
+# mutant that survives.
+UNTESTED = "no tests"
+
+
+class MutationError(Exception):
+    """The run could not be made. Said as it is, and the exit is 1."""
+
+
+def changed_files(root: Path, base: str) -> list[str]:
+    """The Python files under ``src/`` that ``HEAD`` has otherwise than ``base``, as it has
+    them: added, copied, renamed or modified. What ``base`` and ``HEAD`` share is left out,
+    whoever changed it."""
+    done = subprocess.run(
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...HEAD", "--", SOURCE],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise MutationError(f"cannot read the base {base!r}: {done.stderr.strip()}")
+    return sorted(name for name in done.stdout.splitlines() if name.endswith(".py"))
+
+
+def every_file(root: Path) -> list[str]:
+    """Every Python file under ``src/``."""
+    return sorted(path.relative_to(root).as_posix() for path in (root / SOURCE).rglob("*.py"))
+
+
+def with_something_to_mutate(root: Path, files: list[str]) -> list[str]:
+    """Those of ``files`` that define a function or a method, which is all mutmut mutates.
+    A file that does not parse fails the run: its tests cannot have run either."""
+    kept = []
+    for name in files:
+        try:
+            tree = ast.parse((root / name).read_text(encoding="utf-8"), filename=name)
+        except SyntaxError as error:
+            raise MutationError(f"{name} does not parse: {error}") from error
+        if any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) for node in ast.walk(tree)
+        ):
+            kept.append(name)
+    return kept
+
+
+def write_config(root: Path, files: list[str] | None) -> Path:
+    """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, and
+    ``files`` alone, when given, its to mutate. The file written."""
+    config = root / CONFIG
+    if config.exists():
+        raise MutationError(
+            f"{CONFIG} is here already. The driver writes its own and takes it away after "
+            "the run, so move yours aside first."
+        )
+    lines = ["[mutmut]", f"source_paths = {SOURCE}", "also_copy ="]
+    lines += [f"    {path}" for path in ALSO_COPY]
+    if files is not None:
+        lines.append("only_mutate =")
+        lines += [f"    {name}" for name in files]
+    config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return config
+
+
+def _mutmut() -> str:
+    """The mutmut executable: beside this interpreter, or wherever the PATH has it."""
+    beside = Path(sys.executable).with_name("mutmut")
+    if beside.is_file():
+        return str(beside)
+    found = shutil.which("mutmut")
+    if found is None:
+        raise MutationError("mutmut is not installed: uv sync --all-groups")
+    return found
+
+
+def _mutmut_in(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
+    """``mutmut <args>``, run in ``root``. Its output is passed through when ``stream`` is
+    set, and captured otherwise."""
+    if stream:
+        return subprocess.run([_mutmut(), *args], cwd=root, check=False, text=True)
+    return subprocess.run([_mutmut(), *args], cwd=root, capture_output=True, text=True, check=False)
+
+
+@dataclass(frozen=True)
+class Mutant:
+    name: str
+    status: str
+
+
+def read_results(root: Path) -> list[Mutant]:
+    """Every mutant mutmut made, with what it found, as ``mutmut results`` tells them."""
+    done = _mutmut_in(root, "results", "--all", "true")
+    if done.returncode != 0:
+        raise MutationError(f"cannot read mutmut's results: {done.stderr.strip()}")
+    mutants = []
+    for line in done.stdout.splitlines():
+        name, _, status = line.strip().partition(": ")
+        if name and status:
+            mutants.append(Mutant(name, status))
+    if not mutants:
+        raise MutationError("mutmut made no mutant, so nothing was checked")
+    return mutants
+
+
+@dataclass(frozen=True)
+class Change:
+    """A mutant as ``mutmut show`` tells it: where it is, and the lines it changes."""
+
+    where: str
+    diff: str
+
+
+def read_change(shown: str) -> Change:
+    """``where`` and ``diff`` out of what ``mutmut show`` printed for one mutant: the first
+    line it changes, which is not the first line of the hunk around it."""
+    file = ""
+    old = new = 0
+    first: int | None = None
+    changed = []
+    for text in shown.splitlines():
+        if text.startswith("--- "):
+            file = re.sub(r"^--- (?:a/)?", "", text)
+        elif match := re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", text):
+            old, new = int(match[1]), int(match[2])
+        elif text[:1] in ("-", "+") and not text.startswith(("--- ", "+++ ")):
+            changed.append(text)
+            if first is None:
+                first = old if text[0] == "-" else new
+            if text[0] == "-":
+                old += 1
+            else:
+                new += 1
+        elif text[:1] == " ":
+            old += 1
+            new += 1
+    return Change(f"{file}:{first}", "\n".join(changed))
+
+
+def run(root: Path, files: list[str], *, everything: bool) -> int:
+    """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
+    caught, 1 otherwise."""
+    print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
+    # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
+    shutil.rmtree(root / MUTANTS, ignore_errors=True)
+    config = write_config(root, None if everything else files)
+    try:
+        done = _mutmut_in(root, "run", stream=True)
+    finally:
+        config.unlink(missing_ok=True)
+    if done.returncode != 0:
+        print(f"mutation: mutmut could not finish (exit {done.returncode})", file=sys.stderr)
+        return 1
+
+    mutants = read_results(root)
+    alive = [mutant for mutant in mutants if fails_the_run(mutant)]
+    for mutant in alive:
+        change = read_change(_mutmut_in(root, "show", mutant.name).stdout)
+        print(f"{mutant.status}  {mutant.name}  {change.where}")
+        print(change.diff)
+    print(f"mutation: {summary(mutants)}")
+    return 1 if alive else 0
+
+
+def fails_the_run(mutant: Mutant) -> bool:
+    """Neither caught nor left without a test: a mutant that survived, or one the run never
+    checked, which is not a pass either."""
+    return mutant.status not in CAUGHT and mutant.status != UNTESTED
+
+
+def summary(mutants: Sequence[Mutant]) -> str:
+    """The count of mutants under each status mutmut found, the killed and the survived first."""
+    found = Counter(mutant.status for mutant in mutants)
+    said = [f"{found['killed']} killed", f"{found['survived']} survived"]
+    said += [
+        f"{count} {status}"
+        for status, count in sorted(found.items())
+        if status not in ("killed", "survived")
+    ]
+    return f"{len(mutants)} mutants: {', '.join(said)}"
 
 
 def main(argv: list[str] | None = None) -> int:
-    """The stub: it changes nothing, runs nothing, and says all is well."""
-    parser = argparse.ArgumentParser(prog="tools.mutation")
-    parser.add_argument("--base", default=None)
-    parser.add_argument("--all", action="store_true")
-    parser.parse_args(argv)
-    print("mutation: stub")
-    return 0
+    parser = argparse.ArgumentParser(
+        prog="tools.mutation",
+        description="Mutation testing on the source files a change touched, or on all of them.",
+    )
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--base", metavar="REF", help="mutate what HEAD changed since REF")
+    scope.add_argument("--all", action="store_true", help="mutate every file under src/")
+    args = parser.parse_args(argv)
+    root = Path.cwd()
+    try:
+        files = every_file(root) if args.all else changed_files(root, args.base)
+        if not files:
+            print(f"mutation: nothing to mutate: no file under {SOURCE}/ changed since {args.base}")
+            return 0
+        files = with_something_to_mutate(root, files)
+    except MutationError as error:
+        print(f"mutation: {error}", file=sys.stderr)
+        return 1
+    if not files:
+        print("mutation: nothing to mutate: no function in the files under src/")
+        return 0
+    try:
+        return run(root, files, everything=args.all)
+    except MutationError as error:
+        print(f"mutation: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

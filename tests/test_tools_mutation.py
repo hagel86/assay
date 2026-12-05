@@ -63,14 +63,15 @@ def test_a_mutant_no_test_can_tell_from_the_original_fails_the_run_and_is_shown(
 
     assert done.returncode == 1, done.stdout + done.stderr
     # Each one by name, with where it is and what it does differently.
+    # Each one by name, with where it is and what it does differently.
     for name, where, before, after in (
         ("calc.calc.x_add__mutmut_1", "src/calc/calc.py:2", "return a + b", "return a - b"),
         ("calc.other.x_twice__mutmut_1", "src/calc/other.py:2", "return x * 2", "return x / 2"),
+        ("calc.other.x_twice__mutmut_2", "src/calc/other.py:2", "return x * 2", "return x * 3"),
     ):
-        assert name in done.stdout, done.stdout
-        assert where in done.stdout
-        assert f"-    {before}" in done.stdout and f"+    {after}" in done.stdout
-    assert "2 survived" in done.stdout
+        assert f"survived  {name}  {where}" in done.stdout, done.stdout
+        assert f"-    {before}\n+    {after}" in done.stdout
+    assert "3 mutants: 0 killed, 3 survived" in done.stdout, done.stdout
 
 
 def test_a_test_that_can_tell_the_mutant_from_the_original_passes_the_run(
@@ -84,6 +85,36 @@ def test_a_test_that_can_tell_the_mutant_from_the_original_passes_the_run(
     assert "1 killed" in done.stdout and "0 survived" in done.stdout, done.stdout
 
 
+def test_a_mutant_no_test_reaches_is_counted_and_does_not_fail_the_run(git_repo: GitRepo) -> None:
+    # What fails a run is a mutant that survived. One no test reached is a gap in the tests,
+    # said here and in the nightly report, not a change that broke anything.
+    _project(git_repo, test=_STRONG_TEST, other=None)
+    git_repo.commit({"src/calc/other.py": _TWICE})
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "3 mutants: 1 killed, 0 survived, 2 no tests" in done.stdout, done.stdout
+
+
+def test_a_source_file_with_nothing_to_mutate_passes_without_running_mutmut(
+    git_repo: GitRepo,
+) -> None:
+    git_repo.commit(
+        {
+            "src/calc/__init__.py": "",
+            "src/calc/consts.py": "TWO = 2\n",
+            "tests/test_consts.py": "from calc.consts import TWO\n\n\ndef test_two():\n"
+            "    assert TWO == 2\n",
+        }
+    )
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "nothing to mutate" in done.stdout, done.stdout
+
+
 def test_only_the_files_changed_since_the_base_are_mutated(git_repo: GitRepo) -> None:
     # calc.py is well tested and other.py is not. A change to calc.py alone must not fail on
     # other.py's surviving mutant; every file at once must.
@@ -94,8 +125,7 @@ def test_only_the_files_changed_since_the_base_are_mutated(git_repo: GitRepo) ->
     changed = _run(git_repo.path, "--base", base)
 
     assert changed.returncode == 0, changed.stdout + changed.stderr
-    assert "mutating src/calc/calc.py" in changed.stdout, changed.stdout
-    assert "x_twice" not in changed.stdout, changed.stdout
+    assert "mutation: mutating 1 file(s): src/calc/calc.py" in changed.stdout, changed.stdout
     every = _run(git_repo.path, "--all")
     assert every.returncode == 1 and "calc.other.x_twice__mutmut_1" in every.stdout
 
@@ -112,6 +142,21 @@ def test_a_verdict_from_an_earlier_run_does_not_stand_once_a_test_is_weakened(
 
     assert again.returncode == 1, again.stdout + again.stderr
     assert "calc.calc.x_add__mutmut_1" in again.stdout
+
+
+def test_what_an_earlier_run_left_behind_does_not_stand_in_a_later_one(git_repo: GitRepo) -> None:
+    # A run on calc.py alone has mutmut copy other.py aside unmutated, and mutmut keeps what
+    # it copied for its later runs. The next run, on everything, must mutate it all the same:
+    # its surviving mutants are this run's to report.
+    _project(git_repo)
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.commit({"src/calc/calc.py": '"""Sums."""\n\n' + _ADD})
+    assert _run(git_repo.path, "--base", base).returncode == 0
+
+    every = _run(git_repo.path, "--all")
+
+    assert every.returncode == 1, every.stdout + every.stderr
+    assert "survived  calc.other.x_twice__mutmut_1" in every.stdout, every.stdout
 
 
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
