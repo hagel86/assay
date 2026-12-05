@@ -166,7 +166,7 @@ def test_a_gateway_container_it_starts_is_the_real_entry_point() -> None:
 
 
 def test_it_refuses_what_docker_would_and_fails_where_it_is_told() -> None:
-    docker = FakeGatewayDocker(fail=("create", "connect"))
+    docker = FakeGatewayDocker(fail=("create", "network connect"))
     try:
         assert docker(["docker", "create", "--name", _NAME, _IMAGE, "python"], _ENV, 10.0) == (
             1,

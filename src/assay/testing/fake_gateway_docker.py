@@ -64,9 +64,10 @@ class FakeGatewayDocker:
         die_with: str | None = None,
         deaf: bool = False,
     ) -> None:
-        """``fail`` names docker actions that fail; ``die_with`` is printed by a container
-        that exits at once instead of running the entry point; ``deaf`` makes every control
-        call fail."""
+        """``fail`` names the docker actions that fail: ``create``, ``cp``, ``start``,
+        ``network create``, ``network connect``, ``network rm``. ``die_with`` is printed by a
+        container that exits at once instead of running the entry point. ``deaf`` makes
+        every control call fail."""
         self.calls: list[list[str]] = []
         self.call_envs: list[dict[str, str]] = []
         self.stdins: list[str | None] = []
@@ -161,7 +162,7 @@ class FakeGatewayDocker:
 
     def _network(self, rest: list[str]) -> tuple[int, str, str]:
         action, *names = rest
-        if action in self.fail:
+        if f"network {action}" in self.fail:
             return (1, "", f"docker network {action} failed")
         if action == "create":
             self.networks.add(names[-1])

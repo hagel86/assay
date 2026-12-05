@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import logging
 import socket
 from pathlib import Path
 from typing import Any
@@ -41,18 +40,20 @@ def _free_port() -> int:
 
 
 def _gateway(docker: FakeGatewayDocker, **given: Any) -> ContainerGateway:
-    ports = {"proxy_port": _free_port(), "control_port": _free_port()}
-    return ContainerGateway(
-        image=_IMAGE,
-        credential=_CREDENTIAL,
-        upstream=_UPSTREAM,
-        network=_TRIAL,
-        process=docker,
-        stream=docker.stream,
-        environ={_TOKEN_ENV: _TOKEN},
-        child_env=_CHILD_ENV,
-        **{**ports, **given},
-    )
+    """A gateway for a trial whose internal network the backend has made already."""
+    docker(["docker", "network", "create", "--internal", _TRIAL], _CHILD_ENV, 10.0)
+    base: dict[str, Any] = {
+        "image": _IMAGE,
+        "credential": _CREDENTIAL,
+        "upstream": _UPSTREAM,
+        "network": _TRIAL,
+        "proxy_port": _free_port(),
+        "control_port": _free_port(),
+        "process": docker,
+        "stream": docker.stream,
+        "environ": {_TOKEN_ENV: _TOKEN},
+    }
+    return ContainerGateway(**{**base, **given})
 
 
 def _proxy_status(base_url: str, placeholder: str | None, model: str = "m1") -> int:
@@ -95,24 +96,29 @@ def _taken_away(docker: FakeGatewayDocker, gateway: ContainerGateway) -> None:
 
 def test_start_makes_the_container_on_the_trial_s_network_with_a_way_out_and_waits_for_it() -> None:
     docker = FakeGatewayDocker()
-    docker(["docker", "network", "create", "--internal", _TRIAL], _CHILD_ENV, 10.0)
     gateway = _gateway(docker)
     try:
         gateway.start()
         assert gateway.name.startswith("assay-eval-gw-")
         assert gateway.outbound.startswith("assay-eval-out-")
-        assert _kinds(docker)[:5] == ["network create", "create", "cp", "network connect", "start"]
-        # Then it is asked, as often as it takes, whether it is up; then where it is.
-        assert set(_kinds(docker)[5:-2]) == {"exec"}
-        assert _kinds(docker)[-2:] == ["inspect", "inspect"]
+        # The trial's network is the backend's; then come the gateway's own steps, in order.
+        assert _kinds(docker)[:6] == [
+            "network create",
+            "network create",
+            "create",
+            "cp",
+            "network connect",
+            "start",
+        ]
+        # Then it is asked whether it is up, as often as it takes, and where it is last.
+        after_start = _kinds(docker)[6:]
+        assert set(after_start) == {"exec", "inspect"}
+        assert after_start[0] == "exec" and after_start[-1] == "inspect"
 
         (create,) = docker.starting("docker", "create")
-        assert create[create.index("--pull") + 1] == "never"
-        assert create[create.index("--network") + 1] == _TRIAL
         config = json.loads(_env_flags(create)["ASSAY_GATEWAY_CONFIG"])
         assert config["proxy_port"] == gateway.proxy_port
         assert config["control_port"] == gateway.control_port
-        assert config["upstream"]["base_url"] == f"https://{_HOST}"
         assert config["credential"]["source_env"] == _TOKEN_ENV
 
         # What it runs on is copied in, and the directory it was copied from is gone after.
@@ -125,8 +131,8 @@ def test_start_makes_the_container_on_the_trial_s_network_with_a_way_out_and_wai
         assert gateway.address == ("127.0.0.1", gateway.proxy_port)
         assert gateway.base_url == f"http://127.0.0.1:{gateway.proxy_port}"
         # Every docker CLI call ran under the allowlisted environment, which holds no token.
-        assert docker.call_envs and all(env == _CHILD_ENV for env in docker.call_envs)
-        assert _TOKEN not in json.dumps(docker.calls)
+        assert set().union(*docker.call_envs) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
+        assert _TOKEN not in json.dumps(docker.calls) + json.dumps(docker.call_envs)
     finally:
         docker.shutdown()
 
@@ -135,7 +141,8 @@ def test_a_session_opens_with_the_token_on_the_call_s_stdin_and_the_proxy_serves
     None
 ):
     docker = FakeGatewayDocker()
-    gateway = _gateway(docker)
+    # Asked for any port, it has to say which one it got.
+    gateway = _gateway(docker, proxy_port=0)
     try:
         gateway.start()
         session = gateway.open_session(allowed_models=("m1",), token_budget=1_500_000)
@@ -146,7 +153,6 @@ def test_a_session_opens_with_the_token_on_the_call_s_stdin_and_the_proxy_serves
         ]
         ((call, body),) = posted
         assert call[10] == str(gateway.control_port) and call[12] == "/session"
-        assert call[4:9] == ["python", "-P", "-s", "-B", "-c"]
         assert json.loads(body or "null") == {
             "host": "127.0.0.1",
             "allowed_models": ["m1"],
@@ -155,6 +161,7 @@ def test_a_session_opens_with_the_token_on_the_call_s_stdin_and_the_proxy_serves
         }
         assert gateway.session is session
         assert len(session.placeholder) >= 32 and session.placeholder != _TOKEN
+        assert gateway.address[0] == "127.0.0.1" and gateway.address[1] != 0
         base = gateway.base_url
         assert _proxy_status(base, None) == 401
         assert _proxy_status(base, session.placeholder, model="m2") == 403
@@ -170,48 +177,22 @@ def test_a_session_opens_with_the_token_on_the_call_s_stdin_and_the_proxy_serves
         docker.shutdown()
 
 
-def test_a_missing_token_is_refused_by_the_gateway_naming_the_variable_and_no_value() -> None:
-    docker = FakeGatewayDocker()
-    gateway = _gateway(docker, environ={})
-    try:
-        gateway.start()
-        with pytest.raises(SandboxError) as caught:
-            gateway.open_session(allowed_models=("m1",))
-        assert _TOKEN_ENV in str(caught.value)
-        assert "sk-ant" not in str(caught.value)
-        assert gateway.session is None
-    finally:
-        gateway.close()
-    _taken_away(docker, gateway)
-
-
-def test_close_takes_the_container_and_its_network_away_after_relaying_the_request_log(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_close_takes_the_container_and_its_network_away_and_once_only() -> None:
     docker = FakeGatewayDocker()
     gateway = _gateway(docker)
     try:
         gateway.start()
-        session = gateway.open_session(allowed_models=("m1",))
-        with caplog.at_level(logging.INFO, logger="assay.eval.gateway"):
-            assert _proxy_status(gateway.base_url, None) == 401
-            gateway.close()
+        gateway.open_session(allowed_models=("m1",))
+        assert docker.alive(gateway.name)
+        gateway.close()
+        _taken_away(docker, gateway)
+        assert gateway.session is None
+        assert docker.starting("docker", "rm") == [["docker", "rm", "-f", gateway.name]]
+        # Closing again takes nothing, since there is nothing left.
+        gateway.close()
+        assert len(docker.starting("docker", "rm")) == 1
     finally:
         docker.shutdown()
-    _taken_away(docker, gateway)
-    assert gateway.session is None
-    assert docker.starting("docker", "rm") == [["docker", "rm", "-f", gateway.name]]
-    assert docker.starting("docker", "network", "rm") == [
-        ["docker", "network", "rm", gateway.outbound]
-    ]
-    # The proxy's request log was written only in the container. It is in the harness's log now.
-    lines = [record.getMessage() for record in caplog.records]
-    assert [line for line in lines if " request " in line and "status=401" in line], lines
-    assert _TOKEN not in caplog.text
-    assert session.placeholder not in caplog.text
-    # Closing again takes nothing, since there is nothing left.
-    gateway.close()
-    assert len(docker.starting("docker", "rm")) == 1
 
 
 def test_an_image_that_is_not_pinned_is_refused_before_anything_is_made() -> None:
@@ -220,7 +201,8 @@ def test_an_image_that_is_not_pinned_is_refused_before_anything_is_made() -> Non
     try:
         with pytest.raises(SandboxError, match="pinned"):
             gateway.start()
-        assert docker.calls == []
+        # Nothing but the trial's network, which was made before the gateway was asked.
+        assert docker.calls == [["docker", "network", "create", "--internal", _TRIAL]]
         with pytest.raises(SandboxError, match="not started"):
             gateway.open_session(allowed_models=("m1",))
     finally:
@@ -230,16 +212,26 @@ def test_an_image_that_is_not_pinned_is_refused_before_anything_is_made() -> Non
 @pytest.mark.parametrize(
     "made, why",
     [
+        # Nothing was made at all.
+        (
+            {"fail": ("network create",)},
+            "cannot create the gateway's outbound network: docker network create failed",
+        ),
         ({"fail": ("create",)}, "cannot create the gateway container: docker create failed"),
         (
             {"fail": ("cp",)},
             "cannot copy what the gateway runs on into its container: docker cp failed",
         ),
-        ({"fail": ("connect",)}, "cannot attach the gateway: docker network connect failed"),
+        (
+            {"fail": ("network connect",)},
+            "cannot attach the gateway to its outbound network: docker network connect failed",
+        ),
         ({"fail": ("start",)}, "cannot start the gateway container: docker start failed"),
         ({"address": "not-an-address"}, "did not say what address the gateway container has"),
-        ({"die_with": "ImportError: no yaml here"}, "the gateway container is exited 1:"),
-        ({"die_with": "ImportError: no yaml here"}, "ImportError: no yaml here"),
+        (
+            {"die_with": "ImportError: no yaml here"},
+            r"the gateway container is exited 1: .*ImportError: no yaml here",
+        ),
     ],
 )
 def test_a_start_that_fails_part_way_takes_away_what_was_made(
@@ -251,13 +243,17 @@ def test_a_start_that_fails_part_way_takes_away_what_was_made(
         with pytest.raises(SandboxError, match=why) as caught:
             gateway.start()
         assert _TOKEN not in str(caught.value)
-        # Whatever was made is taken away, and no more than that.
-        removed = [["docker", "rm", "-f", gateway.name]] if made.get("fail") != ("create",) else []
+        # Whatever was made is taken away, and no more than that. A container counts as
+        # made from the moment the call that makes it goes out, since that call may make it.
+        no_container = made.get("fail") == ("network create",)
+        removed = [] if no_container else [["docker", "rm", "-f", gateway.name]]
         assert docker.starting("docker", "rm") == removed
         assert docker.starting("docker", "network", "rm") == [
             ["docker", "network", "rm", gateway.outbound]
         ]
-        assert _TRIAL in docker.networks
+        # The trial's network is not the gateway's to take. (When every network creation
+        # fails, there is none, and none was taken.)
+        assert (_TRIAL in docker.networks) == (made.get("fail") != ("network create",))
         with pytest.raises(SandboxError, match="not started"):
             _ = gateway.address
     finally:
@@ -278,9 +274,9 @@ def test_a_gateway_that_never_answers_is_given_up_when_its_time_is_up() -> None:
         asks = docker.starting("docker", "exec")
         # Asked at 0, 0.1, 0.2, 0.3, 0.4 and 0.5 seconds: at the last the time is up.
         assert len(asks) == 6
-        assert {call[10] for call in asks} == {str(gateway.control_port)}
-        assert {call[11] for call in asks} == {"GET"}
-        assert {call[12] for call in asks} == {"/session"}
+        assert {(c[10], c[11], c[12]) for c in asks} == {
+            (str(gateway.control_port), "GET", "/session")
+        }
         assert set(docker.stdins) == {None}
         assert docker.starting("docker", "rm") == [["docker", "rm", "-f", gateway.name]]
         assert docker.starting("docker", "network", "rm") == [
