@@ -287,7 +287,7 @@ def test_an_open_that_cannot_be_made_refuses_and_leaves_nothing_half_open() -> N
         assert service.state() == {"open": False}
 
     # A malformed call is refused before the gateway hears of it.
-    for body, why in [
+    for call, why in [
         (plain(extra="x"), "extra"),
         (plain(host=""), "host"),
         (plain(allowed_models="m1"), "allowed_models"),
@@ -301,10 +301,10 @@ def test_an_open_that_cannot_be_made_refuses_and_leaves_nothing_half_open() -> N
         ("open", "object"),
     ]:
         service = _service()
-        with pytest.raises(Refused) as caught:
-            service.open(body)
-        assert caught.value.status == 400
-        assert why in caught.value.message, (body, caught.value.message)
+        with pytest.raises(Refused) as refused:
+            service.open(call)
+        assert refused.value.status == 400
+        assert why in refused.value.message, (call, refused.value.message)
         assert service.gateway is None
         assert service.state() == {"open": False}
         # Nothing stuck: the service still opens a good session after a bad call.
