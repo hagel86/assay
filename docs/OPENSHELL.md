@@ -5,7 +5,8 @@ OpenShell by `tests/test_openshell_spike.py`. This is the document EV18 is named
 OpenShell documentation says, and what it leaves unsaid, is in `docs/SPEC.md` section 13.
 
 **Status.** Run on 4 Dec 2026, on Sheldon's Mac. **It has not been run on the Linux mini PC.**
-Section 4 says what was found, and section 5 what EV19 to EV21 take from it.
+Section 4 says what was found, section 5 what EV19 to EV21 take from it, and section 6 what
+the backend, now written, reads from this file and what is still open.
 
 ## 1. The gate
 
@@ -129,3 +130,47 @@ enough:
 - **An exec whose command leaves a child holding the output pipes** may come back with `openshell:
   exec output could not be delivered intact` (exit 74), with the command's own exit code lost.
 - A sandbox name is at most 19 characters. The Docker backend's `assay-eval-<uuid>` is 46.
+
+## 6. What the backend takes from this, and what is still open
+
+EV19 to EV21 were written on the passes above (5 Dec 2026). What they take as given:
+
+- **A run reads section 4 before it starts** (`assay.eval.sandbox.openshell_gate`), from the
+  `docs/OPENSHELL.md` of the checkout it is started in. Items 1, 2, 3, 4, 5 and 9 have to say
+  `pass`. One that says otherwise, one only `recorded`, one with no row, or a file that cannot
+  be read, and the run exits 1 before any sandbox is made, saying which.
+- **Item 2's way is the backend's.** It passes a placeholder of its own with `--env` and reads
+  the variable back; OpenShell's is what the agent sees.
+- **Item 9's two commands are never issued.** The backend asks the CLI for `create`, `upload`,
+  `exec`, `delete`, `list` and `logs`, and for nothing else.
+- **Items 5 and 6** are why the tree goes in as one archive and comes back as one, and why the
+  agent's command says what it has to say into files, printed once it has ended, after which
+  the backend kills what it left running.
+- **Item 10 is a job in CI** (`.github/workflows/openshell-prover.yml`), on every pull
+  request, with the prover that `policies/openshell-prover.lock` pins.
+
+Checked on the same gateway on 5 Dec 2026, outside the spike's items:
+
+- **What a network entry's binary is.** OpenShell names the process behind a connection by the
+  executable the kernel runs, every link in its path resolved (`/usr/local/bin/python3` is
+  `python3.12`), and lets the connection through only when the entry names that path. So the
+  harness's binary must be the executable file itself, not a link to it. An executable at the
+  named path is admitted whoever owns it, and `/opt/harness` is the agent's to write: the
+  binding keeps an agent's own processes from the credential's hosts, and is no bar to one
+  that replaces the harness first.
+- **One refused attempt is two lines** in a sandbox's log: the name refused
+  (`policy_dns_ineligible`, port 0) and then the connection (`transparent_tcp_policy_denied`,
+  with the executable). A report's count of denials is of lines.
+- **The same fake agent on both backends leaves the same patch and the same grade**, on the
+  stock Python image (`tests/test_eval_openshell_docker_equivalence.py`, which also holds the
+  first of these three on the real gateway).
+
+Still open:
+
+- **The mini PC's run.** Until section 4 has its results, the passes a run reads are a Mac's.
+- **A real harness and a real provider through OpenShell.** The spike's item 2 reached an echo
+  server, and the backend's tests on the real gateway give a shell command for an agent.
+- **`/assay/in` and `/opt/harness` are writable** on this backend (section 5), where the
+  Docker backend mounts them read-only.
+- **Beyond 8 sandboxes at once** nothing was tried. The backend's default limit is 2
+  (`sandbox.openshell.max_parallel`).
