@@ -85,9 +85,25 @@ def _control(
 
 
 def _port(server: ThreadingHTTPServer) -> int:
-    """The control endpoint's port. It is the loopback's, and only the loopback's."""
-    assert server.server_address[0] == CONTROL_HOST
+    """The control endpoint's port. It is the loopback's, and only the loopback's.
+
+    The address is written out, not read from the module: read from there, this would
+    follow the constant wherever it went.
+    """
+    assert server.server_address[0] == "127.0.0.1"
     return int(server.server_address[1])
+
+
+def _an_address_off_the_loopback() -> str | None:
+    """An address of this host that is not the loopback's; None if it has none to say."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            # A UDP connect sends nothing: it only picks the route, and so the address.
+            probe.connect(("192.0.2.1", 9))
+        except OSError:
+            return None
+        address = str(probe.getsockname()[0])
+    return None if address.startswith("127.") else address
 
 
 @contextmanager
@@ -292,6 +308,41 @@ def test_main_is_what_the_container_runs() -> None:
     assert f"gateway control endpoint listening on {CONTROL_HOST}:{port}" in said
     assert _TOKEN not in said
     assert opened["placeholder"] not in said
+
+
+def test_the_endpoint_the_container_runs_takes_calls_on_the_loopback_only() -> None:
+    # It takes the real token and asks for nothing else, so it must be the container's
+    # own: on the container's address it would be the trial's to call.
+    port = _free_port()
+    env = {
+        CONFIG_ENV: json.dumps({**_CONFIG, "control_port": port}),
+        "PATH": os.environ.get("PATH", ""),
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-m", "assay.eval.gateway_serve"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                assert _control(port, "GET") == (200, {"open": False})
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    pytest.fail("the control endpoint never answered")
+                time.sleep(0.05)
+        off_the_loopback = _an_address_off_the_loopback()
+        if off_the_loopback is not None:
+            with pytest.raises(OSError):
+                socket.create_connection((off_the_loopback, port), timeout=5).close()
+    finally:
+        process.terminate()
+        out, err = process.communicate(timeout=10)
+    assert f"gateway control endpoint listening on 127.0.0.1:{port}" in out + err
 
 
 def test_main_refuses_to_start_on_a_config_it_cannot_read() -> None:
