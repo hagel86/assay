@@ -209,8 +209,10 @@ def test_a_resume_counts_what_the_trials_it_runs_again_had_already_spent(tmp_pat
         (Outcome.INFRA_ERROR, 150, 50)
     ] * 2
 
+    # At the same cap it starts nothing: the two that are owed are still pending, so
+    # nothing is completed by the resume. (Had one started, it would have finished.)
     out = _run(_capped(cfg, 400), trees, [_spent(1)] * 4, resume=out.run_id)
-    assert (out.exit_code, out.completed_trials, out.message) == (2, 2, _AT_CAP)
+    assert (out.exit_code, out.completed_trials, out.message) == (2, 0, _AT_CAP)
 
 
 def test_a_run_stops_after_three_provider_limits_in_a_row_whatever_their_arms(

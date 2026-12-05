@@ -517,10 +517,12 @@ def run_eval(
 
         # Set once a trial has said the run must not go on (a credential the provider
         # rejected). Nothing more is started; what is running finishes.
-        # Tokens cannot be unspent, so a resume counts what the run has used so far.
+        # Tokens cannot be unspent, so a resume counts what the run has used so far: every
+        # row that holds a count. A trial about to be run again keeps what its first
+        # attempt spent, and that was spent as much as any other's.
         guard = BudgetGuard(config.budget)
         for row in store.trials(run_id):
-            if row.status == "done":
+            if row.input_tokens is not None or row.output_tokens is not None:
                 guard.count(row.input_tokens, row.output_tokens)
         stopped_for: str | None = guard.may_start()
         if effective_workers == 1:
