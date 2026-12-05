@@ -238,6 +238,25 @@ def test_the_lock_pins_the_prover_and_the_workflow_names_the_same() -> None:
     assert "openshell_policy --prover" in workflow
 
 
+def test_the_workflow_is_one_github_can_read_and_its_steps_do_what_it_says() -> None:
+    lock = load_lock(LOCK)
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    (job,) = workflow["jobs"].values()
+    assert job["runs-on"] == "ubuntu-latest"
+    assert [step["uses"] for step in job["steps"] if "uses" in step] == [
+        "actions/checkout@v4",
+        "astral-sh/setup-uv@v6",
+    ]
+    # What the steps run, in order: each one line of shell that does one thing.
+    ran = [step["run"] for step in job["steps"] if "run" in step]
+    assert ran[0] == "uv sync --all-groups --locked"
+    linux = "openshell-prover-x86_64-unknown-linux-musl.tar.gz"
+    assert f"{lock['release']}/{linux}" in ran[1] and "--fail" in ran[1]
+    assert f"{lock['sha256'][linux]}  " in ran[2] and "sha256sum --check --strict" in ran[2]
+    assert "tar -xzf" in ran[3] and "--version" in ran[4]
+    assert ran[5].endswith('openshell_policy --prover "$RUNNER_TEMP/openshell-prover"'), ran[5]
+
+
 def test_the_boundary_holds_every_policy_a_fixture_generates_and_not_the_widened_one() -> None:
     boundary = yaml.safe_load(BOUNDARY.read_text(encoding="utf-8"))
     assert "*" not in BOUNDARY.read_text(encoding="utf-8")
