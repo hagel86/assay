@@ -609,6 +609,47 @@ def test_a_stream_whose_start_could_not_be_read_is_unknown_not_zero_input(
         assert session.usage.tokens == TokenUsage()
 
 
+# The start event alone, with the input side and the output count's placeholder of 1.
+_START_ONLY: Sequence[bytes] = (
+    b"event: message_start\n",
+    b'data: {"type":"message_start","message":{"usage":{"input_tokens":25,',
+    b'"output_tokens":1}}}\n\n',
+)
+
+
+def test_a_stream_that_stops_after_its_start_is_unknown_not_measured(
+    upstream: _Upstream,
+) -> None:
+    # The stream ends before its message_delta and message_stop: the client hung up, or
+    # the upstream dropped it. The output count read so far is the placeholder, so what
+    # was spent is not in what passed. None of it is a measurement, the input side
+    # included: reported alone it would be the whole story.
+    upstream.reply(sse=list(_START_ONLY))
+    with _running(upstream) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.usage.unknown is True
+        assert session.usage.tokens == TokenUsage()
+
+
+def test_a_stream_cut_short_by_an_error_event_is_unknown_not_measured(
+    upstream: _Upstream,
+) -> None:
+    # The same, with the upstream saying so in the stream: an error event ends it.
+    upstream.reply(
+        sse=[
+            *_START_ONLY,
+            b"event: content_block_delta\n",
+            b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n',
+            b"event: error\n",
+            b'data: {"type":"error","error":{"type":"overloaded_error"}}\n\n',
+        ]
+    )
+    with _running(upstream) as (gateway, session):
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.usage.unknown is True
+        assert session.usage.tokens == TokenUsage()
+
+
 def test_an_unrecognized_response_marks_usage_unknown_not_zero(upstream: _Upstream) -> None:
     upstream.reply(status=200, headers=_JSON, body=_ANTHROPIC_JSON)
     upstream.reply(status=200, headers=_JSON, body=b'{"ok":true}')
