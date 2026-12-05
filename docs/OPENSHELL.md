@@ -118,6 +118,15 @@ enough:
   sandbox, under its policy (`/assay/in` and `/opt/harness` in `read_only`: `tar: … Cannot
   mkdir`). So on this backend the inputs and the bundle are writable by the agent, where the
   Docker backend mounts them read-only.
+- **A writable `/opt/harness` voids the binding of the network policy to a binary.** The
+  strict policy lets a connection to a credential's host through only from the executable it
+  names, by the path the kernel runs: the harness's command, which for a harness kept under
+  `/opt/harness` is in there. An executable at that path is admitted whoever owns it, and here
+  the agent writes `/opt/harness`. So one that puts its own executable where the entry looks,
+  or replaces the harness's, is let through as the harness would be. The binding keeps the
+  agent's own processes from the credential's hosts; it is no bar to one that rewrites the
+  harness first. On the Docker backend the bundle is mounted read-only, and the binary is the
+  operator's. (`src/assay/eval/sandbox/openshell_policy.py` says how the binary is identified.)
 - **Docker bind mounts are no way round it.** The Docker driver takes them, but only with
   `enable_bind_mounts` and resource admission turned off, which the documentation says bypasses
   the filesystem policy.
