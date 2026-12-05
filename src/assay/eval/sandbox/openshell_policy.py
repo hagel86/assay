@@ -13,6 +13,16 @@ Three things here are not what the spec's acceptance says, each for something th
 - The workload runs as uid 1000, given as a number: it is the user OpenShell runs a sandbox as
   when no policy says. A name is one the image must have: ``sandbox`` was refused.
 - HOME is ``/sandbox``, which is where OpenShell puts that user's home.
+
+**What a network entry's binary is.** OpenShell names the process behind a connection by the
+executable the kernel runs, every link in its path resolved (``/bin/bash`` is
+``/usr/bin/bash``, ``python3`` is ``python3.12``; a script's is its interpreter's), and lets a
+connection through only when the entry names that path. So the spec's binary must be the
+executable file itself: named by a link to it, the connection is denied and the sandbox's log
+says ``DENIED <the executable>(<pid>) -> <host>:<port>``. An executable at the named path is
+admitted whoever owns it, and ``/opt/harness`` is the agent's to write: the binding keeps the
+agent's own processes from the credential's hosts, and is no bar to one that replaces the
+harness first.
 """
 
 from __future__ import annotations

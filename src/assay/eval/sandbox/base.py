@@ -66,8 +66,8 @@ class SandboxSpec:
     allowed_models: tuple[str, ...] = ()
     # The trial's token cap, for a backend that can enforce one as the trial runs.
     token_budget: int | None = None
-    # The harness's binary, as the invocation names it: the one a policy lets reach the
-    # credential's hosts. Empty where no egress is asked for.
+    # The harness's binary: the one a policy lets reach the credential's hosts, as the
+    # invocation names it. Empty where no egress is asked for.
     agent_binary: str = ""
 
     def __post_init__(self) -> None:
