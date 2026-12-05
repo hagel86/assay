@@ -14,20 +14,31 @@ gateway:
   own there.
 - A sandbox outlives its commands: what one leaves running goes on. After the agent's command
   the backend kills everything outside the sandbox's own process groups.
+- The agent's command writes what it has to say into two files, printed once it has ended. A
+  child of the command's that went on holding its output would keep the CLI waiting half a
+  minute, and what a command that outlasted its wait wrote first is only in its files.
+- The work tree comes back as one archive over ``exec``, unpacked through the safe filter, and
+  the denials are read from the sandbox's log, which lags what it logs.
+- Every sandbox is named for its run, so that what a crashed run left is found and swept.
+- Every sandbox is made under the policy its own spec generates (``openshell_policy``): a run's
+  arms may have different credentials. The file is the backend's own, and is gone once the
+  sandbox is made.
 
-The backend asks the CLI for ``sandbox create``, ``upload``, ``exec`` and ``delete``. It never
-changes a policy, never approves a proposal, and never lets the CLI make a provider out of
-what the host has.
+The backend asks the CLI for ``sandbox create``, ``upload``, ``exec``, ``delete`` and ``list``,
+and for ``logs``. It never changes a policy, never approves a proposal, and never lets the CLI
+make a provider out of what the host has.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
-import re
 import secrets
+import shutil
+import tarfile
 import tempfile
 import time
 import uuid
@@ -40,6 +51,8 @@ from typing import ClassVar, Protocol
 from assay.docker import ProcessRunner, streaming_runner_bytes, subprocess_runner
 from assay.eval.sandbox.base import (
     BackendUnsupported,
+    EgressDenial,
+    EgressDenials,
     ExecResult,
     SandboxError,
     SandboxHandle,
@@ -47,21 +60,26 @@ from assay.eval.sandbox.base import (
 )
 from assay.eval.sandbox.openshell_image import TaskImages
 from assay.eval.sandbox.openshell_inside import (
+    ERR_FILE,
     GROUPS_LINE,
     HARNESS,
     INPUTS,
     KILL_LEFT,
+    OUT_FILE,
     PLACEHOLDER_LINE,
+    RUN,
+    SAID,
     SETTLE,
+    TREE,
     VARIABLE_NAME,
     WORK,
+    denials_in,
     pack,
 )
+from assay.eval.sandbox.openshell_policy import build_policy
+from assay.eval.sandbox.unpack import UnpackRefused, unpack
 
 _LOG = logging.getLogger(__name__)
-
-# A host a policy can be written for: a name, or an address in brackets.
-_EXPRESSIBLE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]")
 
 
 @dataclass(frozen=True)
@@ -116,8 +134,9 @@ def openshell_child_env() -> dict[str, str]:
     return {name: value for name in _CHILD_ENV_KEYS if (value := os.environ.get(name)) is not None}
 
 
-def cli_runner(binary: str = "openshell") -> CliRunner:
-    """Run ``binary``, with the allowlisted environment. Its output comes back as bytes.
+def cli_runner(binary: str = "openshell", workspace: str = "default") -> CliRunner:
+    """Run ``binary``, with the allowlisted environment, in OpenShell's workspace ``workspace``.
+    Its output comes back as bytes.
 
     A missing binary is the system's error (``OSError``); the caller makes it the sandbox's.
     """
@@ -126,7 +145,11 @@ def cli_runner(binary: str = "openshell") -> CliRunner:
         argv: Sequence[str], *, stdin: bytes | None, timeout: float, max_output_bytes: int
     ) -> CliResult:
         code, out, err, truncated = streaming_runner_bytes(
-            [binary, *argv], openshell_child_env(), timeout, stdin, max_output_bytes
+            [binary, *argv],
+            {**openshell_child_env(), "OPENSHELL_WORKSPACE": workspace},
+            timeout,
+            stdin,
+            max_output_bytes,
         )
         return CliResult(code=code, stdout=out, stderr=err, truncated=truncated)
 
@@ -142,13 +165,31 @@ ENV_VALUE_LIMIT = 8 * 1024
 TIMED_OUT = 124
 # Where the archive is put in the sandbox before the settle command unpacks it.
 ARCHIVE = "/tmp/assay-tree.tar"
+
+
+def _prefix_of(run_id: str) -> str:
+    """What the name of every sandbox made for ``run_id`` begins with. A run's name is kept
+    to eight hex characters and a frame, as a gateway takes no more than 19 in all."""
+    tag = hashlib.sha256(run_id.encode()).hexdigest()[:8] if run_id else uuid.uuid4().hex[:8]
+    return f"assay-{tag}-"
+
+
 # Read for when a trial has no credential, so that the settle command is the same.
 NO_VARIABLE = "ASSAY_WITHOUT_CREDENTIAL"
 
 _CLI_TIMEOUT = 300.0
 _SETTLE_SECONDS = 300.0
 _KILL_SECONDS = 60.0
+_TREE_SECONDS = 600.0
+_SAID_SECONDS = 60.0
 _CALL_MARGIN_SECONDS = 30.0
+# The sandbox's log lags what it logs by about half a second, so it is let to settle after
+# the last command before it is read.
+_LOG_SETTLE_SECONDS = 1.0
+_LOG_LINES = "100000"
+_LOG_CAP = 16 * 1024 * 1024
+# What an archive may be over the tree it holds, for the headers of many small files.
+_TREE_SLACK = 64 * 1024 * 1024
 
 _WORK_DIR = "/" + WORK
 _INPUTS_DIR = "/" + INPUTS
@@ -164,6 +205,8 @@ class OpenShellHandle:
     network_enabled: bool
     # The process groups that were the sandbox's own before anything of the trial ran.
     groups: tuple[int, ...] = ()
+    # What the sandbox's log has said so far of the connections it refused.
+    denials: tuple[EgressDenial, ...] = ()
     destroyed: bool = False
 
 
@@ -190,8 +233,8 @@ def _settled(said: bytes) -> tuple[str, tuple[int, ...]]:
 class OpenShellBackend:
     """``SandboxBackend`` on OpenShell: a sandbox per trial, made and driven through the CLI.
 
-    ``cli`` runs one ``openshell`` command. ``policy`` is the file the sandboxes are made
-    under. ``docker`` is the Docker the gateway uses, where the task image gets its layer.
+    ``cli`` runs one ``openshell`` command. ``docker`` is the Docker the gateway uses, where
+    the task image gets its layer.
     ``run`` names the run: every sandbox's name begins with it, so that what a crashed run
     left can be found and swept on a resume.
     """
@@ -202,7 +245,6 @@ class OpenShellBackend:
         self,
         *,
         cli: CliRunner,
-        policy: Path,
         docker: ProcessRunner = subprocess_runner,
         run: str = "",
         clock: Callable[[], float] = time.monotonic,
@@ -210,10 +252,8 @@ class OpenShellBackend:
         stdin_limit: int = STDIN_LIMIT,
     ) -> None:
         self._cli = cli
-        self._policy = Path(policy)
         self._images = TaskImages(docker)
-        tag = hashlib.sha256(run.encode()).hexdigest()[:8] if run else uuid.uuid4().hex[:8]
-        self._prefix = f"assay-{tag}-"
+        self._prefix = _prefix_of(run)
         self._clock = clock
         self._sleep = sleep
         self._stdin_limit = stdin_limit
@@ -231,12 +271,28 @@ class OpenShellBackend:
     def active_handles(self) -> int:
         return len(self._live)
 
+    def check_gateway(self) -> None:
+        """Ask the gateway for its sandboxes, to be told that it is there. Nothing is made.
+
+        The gateway's own error is the sandbox's: a gateway that is down says ``connect error``
+        and exits 1 at once, and one that is not there at all is the system's error.
+        """
+        self._listed()
+
+    def start_run(self, run_id: str) -> list[str]:
+        """The run ``run_id`` is starting, or being resumed: every sandbox from here on is
+        named for it, and what an earlier start of it left behind is swept. Says what was."""
+        self._prefix = _prefix_of(run_id)
+        return self.sweep()
+
     # -- Making a sandbox ------------------------------------------------------------------
 
     def create(self, spec: SandboxSpec) -> SandboxHandle:
         self._check(spec)
+        # Refused before anything is made: what no policy can be written for.
+        policy_text = build_policy(spec)
         image = self._images.with_layer(spec.image)
-        name = f"{self._prefix}{uuid.uuid4().hex[:4]}"
+        name = self._fresh_name()
         handle = OpenShellHandle(
             spec=spec,
             name=name,
@@ -253,7 +309,7 @@ class OpenShellBackend:
         # Said before the call: a create that fails after it provisioned leaves its sandbox.
         self._live.add(name)
         try:
-            self._make(name, image, spec, env)
+            self._make(name, image, spec, env, policy_text)
             self._upload(name, spec)
             variable = spec.credentials[0].env_var if spec.credentials else NO_VARIABLE
             settled = self._helper(name, SETTLE, (ARCHIVE, variable), seconds=_SETTLE_SECONDS)
@@ -277,8 +333,43 @@ class OpenShellBackend:
             }
         return handle
 
-    def _make(self, name: str, image: str, spec: SandboxSpec, env: Mapping[str, str]) -> None:
-        """Ask the CLI for the sandbox, under the policy and with what the spec gives it."""
+    def _fresh_name(self) -> str:
+        """A name for a sandbox that none of this backend's live ones has. A create that is
+        refused takes a sandbox away by its name, so a name that is taken must never be asked
+        for: the refusal would take the other sandbox, a trial's own, with it."""
+        name = f"{self._prefix}{uuid.uuid4().hex[:4]}"
+        while name in self._live:
+            name = f"{self._prefix}{uuid.uuid4().hex[:4]}"
+        return name
+
+    def _make(
+        self,
+        name: str,
+        image: str,
+        spec: SandboxSpec,
+        env: Mapping[str, str],
+        policy_text: str,
+    ) -> None:
+        """Ask the CLI for the sandbox, under the policy and with what the spec gives it.
+
+        The policy is written to a file of the backend's own, in the scratch directory, for
+        the call alone: it is taken away after it, whichever way the call went.
+        """
+        fd, where = tempfile.mkstemp(prefix="assay-policy-", suffix=".yaml")
+        policy = Path(where)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as held:
+                held.write(policy_text)
+            made = self._ask_for(name, image, spec, env, policy)
+        finally:
+            policy.unlink()
+        if made.code != 0:
+            raise self._refusal(made, "make the sandbox")
+
+    def _ask_for(
+        self, name: str, image: str, spec: SandboxSpec, env: Mapping[str, str], policy: Path
+    ) -> CliResult:
+        """The CLI's answer to the create call."""
         made = self._call(
             [
                 "sandbox",
@@ -291,7 +382,7 @@ class OpenShellBackend:
                 "--output",
                 "json",
                 "--policy",
-                str(self._policy),
+                str(policy),
                 "--cpu",
                 f"{spec.limits.cpus:g}",
                 "--memory",
@@ -307,8 +398,7 @@ class OpenShellBackend:
                 *(part for key, value in env.items() for part in ("--env", f"{key}={value}")),
             ]
         )
-        if made.code != 0:
-            raise self._refusal(made, "make the sandbox")
+        return made
 
     def _upload(self, name: str, spec: SandboxSpec) -> None:
         """Put the trial's files in: one archive of the tree, the inputs and the bundle."""
@@ -327,11 +417,6 @@ class OpenShellBackend:
                 "egress needs a credential, and on this backend a provider carries it: the spec"
                 " names none"
             )
-        for rule in spec.egress:
-            if _EXPRESSIBLE.fullmatch(rule.host) is None:
-                raise BackendUnsupported(
-                    f"no policy can be written for the egress host {rule.host!r}"
-                )
         for binding in spec.credentials:
             if not binding.openshell_provider:
                 raise BackendUnsupported(
@@ -377,10 +462,18 @@ class OpenShellBackend:
         given = {key: value for key, value in (env or {}).items() if key not in credentials}
         self._check_env(given)
         seconds = max(1, math.ceil(timeout.total_seconds()))
+        # No file of the command's holds more than the tree may, as on Docker. dash counts a
+        # file limit in blocks of 512 bytes.
+        blocks = max(1, box.spec.limits.max_tree_mb * 1024 * 1024 // 512)
         start = self._clock()
         try:
             ran = self._command(
-                box.name, argv, env=given, stdin=data, seconds=seconds, cap=max_output_bytes
+                box.name,
+                ["sh", "-c", RUN, "sh", str(blocks), *argv],
+                env=given,
+                stdin=data,
+                seconds=seconds,
+                cap=max_output_bytes,
             )
         except BaseException:
             self.destroy(handle)
@@ -390,22 +483,47 @@ class OpenShellBackend:
         # The CLI answers 124 for a wait that ran out and for a command that exits 124. The
         # first cannot come back before the limit; the second rarely takes that long.
         timed_out = ran.code is None or (ran.code == TIMED_OUT and wall >= seconds - 1.0)
+        said, cut = self._what_was_said(box, ran, cut_off=timed_out, cap=max_output_bytes)
         return ExecResult(
             exit_code=None if timed_out else ran.code,
             timed_out=timed_out,
-            stdout=ran.stdout.decode("utf-8", "replace"),
-            stderr=ran.stderr.decode("utf-8", "replace"),
-            truncated=ran.truncated,
+            stdout=said[0].decode("utf-8", "replace"),
+            stderr=said[1].decode("utf-8", "replace"),
+            truncated=cut,
             wall_seconds=wall,
         )
+
+    def _what_was_said(
+        self, box: OpenShellHandle, ran: CliResult, *, cut_off: bool, cap: int
+    ) -> tuple[tuple[bytes, bytes], bool]:
+        """What the command said, and whether the cap cut any of it. The run prints it once the
+        command has ended. For a command whose wait ran out the run printed nothing: what the
+        command wrote first is in its files, read now that nothing of it is left to write on."""
+        if not cut_off:
+            return (ran.stdout, ran.stderr), ran.truncated
+        out, out_cut = self._said(box, OUT_FILE, cap)
+        err, err_cut = self._said(box, ERR_FILE, cap)
+        return (out, err), out_cut or err_cut
+
+    def _said(self, box: OpenShellHandle, where: str, cap: int) -> tuple[bytes, bool]:
+        """What the command wrote to ``where`` before its wait ran out: the bytes, and whether
+        the cap cut them. Nothing when the file cannot be read: that is said, and is not the
+        trial's to answer for."""
+        try:
+            ran = self._helper(box.name, SAID, (where,), seconds=_SAID_SECONDS, cap=cap)
+        except SandboxError as error:
+            _LOG.warning("sandbox %s: %s", box.name, error)
+            return b"", False
+        return (ran.stdout, ran.truncated) if ran.code == 0 else (b"", False)
 
     def _kill_left(self, box: OpenShellHandle) -> None:
         """Kill what the agent's command left running. Only that command can leave anything.
 
-        The groups read at the settle are the sandbox's own. Among them is the settle command's,
-        gone by now, whose number nothing takes again in a trial: a sandbox's process ids run
-        to 4194304 before they come round. A sandbox refuses a kill by group, so the script
-        kills one pid at a time. Its failure is a warning: the command's result stands.
+        The groups read at the settle are the sandbox's own, and each of them is there to be
+        found: the settle leaves its own command's out, since that one is gone by now and a
+        command that starts processes in a loop takes its number again. A sandbox refuses a
+        kill by group, so the script kills one pid at a time. Its failure is a warning: the
+        command's result stands.
         """
         try:
             ran = self._helper(
@@ -419,6 +537,75 @@ class OpenShellBackend:
         except SandboxError as error:
             _LOG.warning("sandbox %s: %s", box.name, error)
 
+    # -- What comes back --------------------------------------------------------------------
+
+    def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
+        self._land(self._tree_of(self._standing(handle)), dest)
+
+    def _tree_of(self, box: OpenShellHandle) -> bytes:
+        """The work tree as one archive, as the sandbox writes it. The CLI is let to capture
+        four times the tree's bound and more, for the headers of many small files. An archive
+        cut off before it was all taken is refused, not unpacked."""
+        cap = _TREE_SLACK + 4 * box.spec.limits.max_tree_mb * 1024 * 1024
+        ran = self._helper(box.name, TREE, seconds=_TREE_SECONDS, cap=cap)
+        if ran.code != 0:
+            raise self._refusal(ran, "take the trial's tree out of the sandbox")
+        if ran.truncated:
+            raise SandboxError(
+                f"the trial's tree came back as more than {cap} bytes of archive: too much to"
+                " take back"
+            )
+        return ran.stdout
+
+    @staticmethod
+    def _land(archive: bytes, dest: Path) -> None:
+        """Put an archive of a tree where the trial's tree goes, through the safe filter. It is
+        unpacked beside the destination and moved into place, so that a tree the filter refuses
+        leaves the destination as it was."""
+        staging = dest.parent / f".{dest.name}.assay-incoming"
+        shutil.rmtree(staging, ignore_errors=True)
+        try:
+            unpack(archive, staging)
+            staging.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                shutil.rmtree(dest)
+            staging.replace(dest)
+        except (UnpackRefused, tarfile.TarError) as error:
+            raise SandboxError(f"the tree the sandbox handed back is not unpacked: {error}") from (
+                None
+            )
+        except OSError as error:
+            raise SandboxError(f"cannot put the trial's tree where it goes: {error}") from None
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def denials(self, handle: SandboxHandle) -> EgressDenials:
+        """What the sandbox's log says was refused, read in full after the last command. After
+        the sandbox is gone it is what was last read. Every one is kept and none is only
+        counted: a sandbox's log is capped, and beyond the cap nothing is read."""
+        assert isinstance(handle, OpenShellHandle)
+        if handle.destroyed:
+            return EgressDenials(handle.denials)
+        if self._last_command_end is not None:
+            self._sleep(max(0.0, _LOG_SETTLE_SECONDS - (self._clock() - self._last_command_end)))
+            self._last_command_end = None
+        log = self._call(
+            ["logs", handle.name, "--source", "sandbox", "-n", _LOG_LINES],
+            max_output_bytes=_LOG_CAP,
+        )
+        if log.code != 0:
+            raise self._refusal(log, "read the sandbox's log")
+        if log.truncated:
+            _LOG.warning(
+                "sandbox %s: its log is over %d bytes: some of it is not read",
+                handle.name,
+                _LOG_CAP,
+            )
+        found = denials_in(log.stdout.decode("utf-8", "replace"))
+        # The log is read in full each time: what was read is kept, each denial once.
+        handle.denials = tuple(dict.fromkeys((*handle.denials, *found)))
+        return EgressDenials(handle.denials)
+
     # -- Ending a sandbox -------------------------------------------------------------------
 
     def destroy(self, handle: SandboxHandle) -> None:
@@ -430,10 +617,39 @@ class OpenShellBackend:
         self._delete(handle.name)
 
     def delete(self, name: str) -> None:
-        raise NotImplementedError
+        """Delete a sandbox by its name: one that a run which crashed left."""
+        self._delete(name)
 
     def sweep(self) -> list[str]:
-        raise NotImplementedError
+        """Delete what a run which crashed left: every sandbox named for this run, and none
+        of this backend's live ones. Says which it deleted."""
+        names = sorted(
+            name
+            for name in self._listed()
+            if name.startswith(self._prefix) and name not in self._live
+        )
+        for name in names:
+            self._delete(name)
+        return names
+
+    def _listed(self) -> list[str]:
+        """The names of every sandbox the gateway has, page after page."""
+        names: list[str] = []
+        token = ""
+        while True:
+            page = self._call(
+                ["sandbox", "list", "--output", "json", *(["--page-token", token] if token else [])]
+            )
+            if page.code != 0:
+                raise self._refusal(page, "list the gateway's sandboxes")
+            try:
+                said = json.loads(page.stdout)
+                names += [str(item["name"]) for item in said["sandboxes"]]
+                token = str(said.get("next_page_token") or "")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise SandboxError("the gateway did not say which sandboxes it has") from None
+            if not token:
+                return names
 
     def _delete(self, name: str) -> None:
         """Delete a sandbox whatever else is going on. A failure is a warning: the run goes on,

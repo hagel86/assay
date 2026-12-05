@@ -1,0 +1,49 @@
+# The most any generated policy may allow (EV20). The prover holds each fixture's policy
+# against this file; a policy with a path, a host or a user this does not have is not proved.
+#
+# Where the spec's acceptance and the gateway disagree, this file is the gateway's: /assay/in
+# and /opt/harness are writable, since a sandbox has no mounts and what the agent reads is
+# unpacked into it after it is made (5 Dec 2026).
+#
+# A harness under another path, or a credential's host that is not here, is added to this
+# file in a pull request of its own: that is the review that widens the boundary.
+version: 1
+filesystem_policy:
+  include_workdir: false
+  read_only:
+    - /usr
+    - /bin
+    - /sbin
+    - /lib
+    - /lib64
+    - /etc
+    - /opt
+    - /app
+    - /var
+    - /home
+    - /root
+    - /proc
+    - /sys
+    - /dev/urandom
+  read_write:
+    - /work
+    - /tmp
+    - /dev/null
+    - /sandbox
+    - /assay/in
+    - /opt/harness
+landlock:
+  compatibility: hard_requirement
+process:
+  run_as_user: "1000"
+  run_as_group: "1000"
+network_policies:
+  assay:
+    endpoints:
+      - host: api.anthropic.com
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+    binaries:
+      - path: /opt/harness/bin/agent

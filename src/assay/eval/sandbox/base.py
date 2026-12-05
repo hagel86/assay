@@ -66,6 +66,9 @@ class SandboxSpec:
     allowed_models: tuple[str, ...] = ()
     # The trial's token cap, for a backend that can enforce one as the trial runs.
     token_budget: int | None = None
+    # The harness's binary: the one a policy lets reach the credential's hosts, as the
+    # invocation names it. Empty where no egress is asked for.
+    agent_binary: str = ""
 
     def __post_init__(self) -> None:
         if not self.name.strip():
@@ -115,6 +118,17 @@ class EgressDenial:
     host: str
     port: int
     reason: str
+    # The executable the sandbox's log names for the connection, when it names one.
+    binary: str = ""
+    # How many refusals this one stands for. One, where the sandbox kept every refusal; more
+    # where it counted the ones like it together and kept but the first of them.
+    count: int = 1
+
+
+def check_input_path(name: str) -> None:
+    """Refuse an input file's path that would not stay in the trial's input directory."""
+    if not name or name.startswith("/") or ".." in Path(name).parts:
+        raise SandboxError(f"unsafe input file path: {name!r}")
 
 
 class EgressDenials(tuple[EgressDenial, ...]):
@@ -143,12 +157,6 @@ class EgressDenials(tuple[EgressDenial, ...]):
         """A backend that counts says so in ``counted``; one that keeps every refusal and
         counts none has the kept ones for its count."""
         return sum(count for _, count in self.counted) if self.counted else len(self)
-
-
-def check_input_path(name: str) -> None:
-    """Refuse an input file's path that would not stay in the trial's input directory."""
-    if not name or name.startswith("/") or ".." in Path(name).parts:
-        raise SandboxError(f"unsafe input file path: {name!r}")
 
 
 def docker_call(

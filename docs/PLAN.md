@@ -2,7 +2,7 @@
 
 This plan turns [SPEC.md](SPEC.md) and [COLLECTOR.md](COLLECTOR.md) into reviewable tasks for the MVP phase only (SPEC §11, COLLECTOR §14). Section references such as `C5.6` point at COLLECTOR.md §5.6 and `S8.4` at SPEC.md §8.4.
 
-The foundation (T01–T04), leftover fixes (F1–F5, D1–D2), and collector (C1–C13, E1–E10) are on `main`; E11 (Jira Cloud tracker) is not started and remains absent from the code. The eval harness replaces the unstarted T25–T40 tasks with EV0–EV21, implemented Docker-first (EV0–EV17) followed by the second sandbox backend on OpenShell (EV18–EV21).
+The foundation (T01–T04), leftover fixes (F1–F5, D1–D2), and collector (C1–C13, E1–E10) are on `main`; E11 (Jira Cloud tracker) is not started and remains absent from the code. The eval harness replaces the unstarted T25–T40 tasks with EV0–EV21, implemented Docker-first (EV0–EV17) followed by the second sandbox backend on OpenShell (EV18–EV21). EV0–EV12 are on `main`; EV13–EV21 are written and in review as one stack, PRs #70–#119.
 
 ## 1. Conventions
 
@@ -19,7 +19,7 @@ The foundation (T01–T04), leftover fixes (F1–F5, D1–D2), and collector (C1
 - **Method.** Strict TDD for every task: write the acceptance tests first, watch them fail for the right reason (a failing *assertion*, not an `ImportError`), write the smallest implementation that passes, then refactor. Land a stub first so the new test can fail on its `assert`. A task is done when its tests pass and the previous tasks' tests still pass.
 - **Non-tautological tests.** Tests exercise behavior through public functions and the CLI: give input, assert the output or the visible side effect (or the call log of an injected fake). They never assert on source text, on the contents of `pyproject.toml` or workflow files, or on constants by reading them back from the module under test. Never weaken a test.
 - **External systems are faked.** GitHub, Jira, docker, OpenShell and the harness CLIs are reached only through small interfaces, and unit tests inject fakes. Git itself runs for real in tests on temporary repositories, because it is local and deterministic.
-- **Integration tests are opt-in.** Anything that needs docker, the network or a real harness CLI lives flat under `tests/` (for example `tests/test_docker_integration.py`) with `@pytest.mark.integration`; a test that needs a live OpenShell carries `@pytest.mark.openshell`. Both markers are registered in `pyproject.toml` and deselected by default in `pytest`, and every such test has a unit-level twin using a fake so CI checks the behavior. No test carries `openshell` yet; the OpenShell backend (EV18–EV21) adds the first.
+- **Integration tests are opt-in.** Anything that needs docker, the network or a real harness CLI lives flat under `tests/` (for example `tests/test_docker_integration.py`) with `@pytest.mark.integration`; a test that needs a live OpenShell carries `@pytest.mark.openshell`. Both markers are registered in `pyproject.toml` and deselected by default in `pytest`, and every such test has a unit-level twin using a fake so CI checks the behavior. The OpenShell spike (EV18) added the first tests to carry it.
 - **Size.** Each task is one reviewable commit series of roughly under 600 lines including tests. A task that outgrows that is split before it is started, not after. (T02 shipped at about 2.1k lines in PR #6; that size was accepted once and is not a precedent.)
 - **Plan changes** go through a docs PR. No code PR edits `docs/` (except the single doc file a task explicitly names: `docs/DOCKER-EGRESS.md` in EV14c and `docs/OPENSHELL.md` in EV18).
 
@@ -81,9 +81,9 @@ Recommended linear order for one implementer: `D2 → C1 → C2 → C3 → C4 �
 
 Linear base after C13: `E1 → E2 → E3 → E4 → E5 → E6 → E8 → E7 → E9 → E10`, with E11 stacking on E1 (and merging forward onto E10). E5 needs only C10; E6 needs only C7; E8 needs only C13 and stacks on E6 in the linear line; E7 stacks on E8 because it routes pruned records to the sign-off queue (it does not need E6); E2 needs C12. Those can start earlier and merge forward.
 
-### Eval harness (EV0–EV21; supersedes T25–T40)
+### Eval harness (EV0–EV12 on main; EV13–EV21 written and in review as #70–#119; supersedes T25–T40)
 
-Two interchangeable sandbox backends sit behind one six-operation `SandboxBackend` interface (`src/assay/eval/sandbox/`): plain **Docker** is the default and is built first (EV0–EV17); **OpenShell** is the second backend (EV18–EV21), built after EV17 and gated on the EV18 spike on the Linux trial host. Grading is outside `SandboxBackend` and always uses `DockerTestRunner` with `--network none` and `harden=True`. The minimal credential-injecting model gateway (EV14a–EV14c) is in the MVP. Runs use a subscription token with trial, wall-time and token caps (no dollar cost or price tables). Epochs are 0-based (`epoch >= 0`), and image references use the catalog's bare `sha256:<64 hex>` digest.
+Two interchangeable sandbox backends sit behind one six-operation `SandboxBackend` interface (`src/assay/eval/sandbox/`): plain **Docker** is the default and is built first (EV0–EV17); **OpenShell** is the second backend (EV18–EV21), built after EV17 and gated on the EV18 spike, which the plan placed on the Linux trial host. Grading is outside `SandboxBackend` and always uses `DockerTestRunner` with `--network none` and `harden=True`. The minimal credential-injecting model gateway (EV14a–EV14c) is in the MVP. Runs use a subscription token with trial, wall-time and token caps (no dollar cost or price tables). Epochs are 0-based (`epoch >= 0`), and image references use the catalog's bare `sha256:<64 hex>` digest.
 
 | ID | Risk | Title | Depends |
 |---|---|---|---|
@@ -115,6 +115,13 @@ Two interchangeable sandbox backends sit behind one six-operation `SandboxBacken
 | EV19 | H | `OpenShellBackend` (CLI-driven, fake-CLI tests) | EV6a, EV9, EV18 |
 | EV20 | M | OpenShell strict policy generator, boundary policy, prover CI job | EV19 |
 | EV21 | M | OpenShell wiring, concurrency limit, denial reporting, backend-equivalence test | EV20, EV12 |
+
+**As built (5 December 2026).** Four things differ from the table above, each measured and each written up where the code's docs point:
+
+- **The gateway is a container.** EV14b and EV14c were written with the gateway in the harness's process, on the trial network's bridge address. That address can be bound only where the Docker daemon is the host's own; on OrbStack, whose daemon runs in a virtual machine, no credentialed trial could run. The gateway now runs in a stock Python image, in a container on the trial's network (`sandbox.gateway_image`), and the host rule is one static line (`docs/DOCKER-EGRESS.md`). Approved by Sheldon on 4 December as "option B". It was built as PRs #94–#100 and #102–#103, and the integration tests were rewritten for any Docker host in #119.
+- **The spike ran on the Mac, not on the mini PC.** EV18's gate was placed on the Linux trial host; OpenShell was installed on the Mac on 4 December and Sheldon asked that evening for the spike to run there and for EV19–EV21 to go ahead. Six items pass there (`docs/OPENSHELL.md`). EV19–EV21 are built on that. A run on the backend refuses to start unless that document records the gate's passes, so **the mini PC still owes the spike a run**: until it has one, a run there reads the Mac's.
+- **The strict policy's inputs and harness are writable** on OpenShell, where the Docker backend mounts them read-only: a sandbox has no mounts, and OpenShell refuses an upload into a read-only path. Everything else the policy says is proved within its boundary by `openshell-prover` in CI. What else differs between the backends is in SPEC section 13.
+- **Large tasks were split.** EV14b's gateway as a container is #94–#100 and #102–#103, EV18 is #90–#93 and #101, EV19 is #104–#112, EV20 is #113–#114 and EV21 is #115–#118; each PR is under about 600 changed lines, as section 1 asks.
 
 #### Superseded T25–T40 mapping
 
@@ -1002,8 +1009,8 @@ E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 i
 | 2. Leftovers and collector first slice | F5, D2, C1–C13 | Done on main (PRs #15, #16, and through PR #35). |
 | 3. Collector remainder | E1–E10 (done through PR #48); E11 not started | E11 (Jira Cloud tracker) remains absent from the code. |
 | 4. Eval harness — Docker-first slice | EV0 → EV1 → … → EV12 | First usable result: `assay eval report` with pass@1 and confidence intervals on the default Docker backend (fake adapter or offline CLI agent). |
-| 5. Eval harness — comparison, gateway, replay, budgets, smoke | EV13 → EV14a → EV14b → EV14c → EV15 → EV16 → EV17 | Paired comparison (`compare`), credential-injecting model gateway on `--internal` networks, optional scrubbed replay, token/wall-time/trial caps and provider-limit stop, end-to-end smoke test. |
-| 6. Eval harness — OpenShell backend | EV18 → EV19 → EV20 → EV21 | Second `SandboxBackend` after EV17, gated on EV18 spike passing on the Linux trial host; nothing in EV0–EV17 depends on it. |
+| 5. Eval harness — comparison, gateway, replay, budgets, smoke | EV13 → EV14a → EV14b → EV14c → EV15 → EV16 → EV17 | Paired comparison (`compare`), credential-injecting model gateway on `--internal` networks, optional scrubbed replay, token/wall-time/trial caps and provider-limit stop, end-to-end smoke test. As built, the gateway runs in a container on the trial's network (`sandbox.gateway_image`), which lets a credentialed trial run on any Docker host. |
+| 6. Eval harness — OpenShell backend | EV18 → EV19 → EV20 → EV21 | Second `SandboxBackend` after EV17, gated on the EV18 spike; nothing in EV0–EV17 depends on it. As built, the spike has passed on the Mac only, and a run reads its findings before starting: the Linux trial host's own run is still owed. |
 
 **Commits.** Native stacked PRs: one branch per task, based on its parent's branch (`ev0` on `main`, `ev1` on `ev0`, and so on), merged bottom-up; if a parent changes after review, merge the parent into the child (never rebase or force-push). Inside a task, commit in TDD order: `red:` for failing acceptance tests against a stub (a real assertion, not an import error), `green:` for the implementation, `refactor:` for cleanup. No co-author or attribution trailers.
 
@@ -1032,7 +1039,7 @@ Listed so that tasks do not grow into them. All are in scope for v2 or v3 in SPE
 - Multi-reviewer ensembling, measured human time, empirical and calibration difficulty, gate G4 at intake.
 
 **Running and grading.**
-- **In MVP (resolved SPEC/PLAN disagreement):** the minimal credential-injecting model gateway (`src/assay/eval/gateway.py`, EV14a–EV14c) is in the MVP for the default Docker backend, injecting real credentials on the host and metering tokens from JSON/SSE responses (OpenShell uses provider credentials instead).
+- **In MVP (resolved SPEC/PLAN disagreement):** the minimal credential-injecting model gateway (`src/assay/eval/gateway.py`, EV14a–EV14c) is in the MVP for the default Docker backend: it runs in a container on the trial's network, holds the real credential and meters tokens from JSON/SSE responses (OpenShell uses provider credentials instead).
 - Dollar cost accounting and dated price tables are dropped for subscription tokens; runs cap trials, wall time and tokens instead.
 - Sandbox pool and pre-warming; revert-and-regrade for every run; fuzzed holdout tests; hack monitors and their adjudication; exploit-agent runs.
 - Hosted or IDE-only harnesses (anything that cannot run headless in a container); OpenTelemetry / Langfuse / Phoenix / ATIF export; reasoning-effort and thinking A/B reporting.

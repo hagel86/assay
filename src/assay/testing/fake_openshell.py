@@ -24,9 +24,11 @@ from pathlib import Path
 
 from assay.eval.sandbox.openshell_backend import CliResult
 from assay.eval.sandbox.openshell_inside import (
+    ERR_FILE,
     GROUPS_LINE,
     HELPER_MARK,
     KILLED_LINE,
+    OUT_FILE,
     PLACEHOLDER_LINE,
 )
 
@@ -68,8 +70,8 @@ class FakeOpenShell:
     (``create``, ``upload``, ``exec``, ``logs``, ``delete``) it gives the exit code and the
     stderr it answers with. ``agent`` is what the agent's command comes back with, a
     ``CliResult`` or a function of the command. ``tree`` is what the command that hands the
-    work tree back answers, in place of the files it holds. Every other command succeeds
-    quietly.
+    work tree back answers, in place of the files it holds. ``page_size`` is how many
+    sandboxes one ``sandbox list`` says. Every other command succeeds quietly.
     """
 
     __test__ = False
@@ -84,11 +86,15 @@ class FakeOpenShell:
         agent: CliResult | Callable[[Sequence[str]], CliResult] = _OK,
         placeholder_variables: Sequence[str] = (),
         tree: bytes | None = None,
+        page_size: int = 1000,
     ) -> None:
         self.calls: list[list[str]] = []
         self.stdins: list[bytes | None] = []
         self.agent_commands: list[list[str]] = []
         self.sandboxes: dict[str, FakeSandbox] = {}
+        # What each sandbox was made under: the text of the policy file it was given, read
+        # while the call was made, since the file may be gone after it.
+        self.policies: dict[str, str] = {}
         self.log = log
         self.placeholder = placeholder
         self.groups = groups
@@ -97,6 +103,10 @@ class FakeOpenShell:
         self.placeholder_variables = tuple(placeholder_variables)
         # What the command that hands the tree back answers, in place of the files it holds.
         self.tree = tree
+        # How many sandboxes one ``sandbox list`` says, at most.
+        self.page_size = page_size
+        # The most sandboxes that stood at once.
+        self.most_at_once = 0
 
     def __call__(
         self, argv: Sequence[str], *, stdin: bytes | None, timeout: float, max_output_bytes: int
@@ -107,9 +117,16 @@ class FakeOpenShell:
         self.stdins.append(stdin)
         head, *rest = argv
         if head == "sandbox" and rest[:1] == ["list"]:
+            if (failed := self._failing("list")) is not None:
+                return failed
+            # A page at a time, as the gateway gives it: the token names where the next starts.
+            names = list(self.sandboxes)
+            after = _given(rest, "--page-token")["--page-token"]
+            start = names.index(after[0]) if after else 0
+            page, more = names[start : start + self.page_size], names[start + self.page_size :]
             listed = {
-                "next_page_token": "",
-                "sandboxes": [{"name": name} for name in self.sandboxes],
+                "next_page_token": more[0] if more else "",
+                "sandboxes": [{"name": name} for name in page],
             }
             return CliResult(0, json.dumps(listed).encode(), b"", False)
         if head == "sandbox" and rest and rest[0] in _KINDS:
@@ -143,8 +160,12 @@ class FakeOpenShell:
         )
         if asked_auto:
             self._never(["sandbox", "create", *args])
-        given = _given(args, "--name", "--from", "--env", "--provider")
+        # The CLI makes no sandbox without a policy file to make it under.
+        given = _given(args, "--name", "--from", "--env", "--provider", "--policy")
+        if len(given["--policy"]) != 1 or not Path(given["--policy"][0]).is_file():
+            return CliResult(1, b"", b"Error: --policy names no file", False)
         (name,) = given["--name"]
+        self.policies[name] = Path(given["--policy"][0]).read_text(encoding="utf-8")
         if len(name) > _MAX_NAME or name in self.sandboxes:
             return CliResult(1, b"", f"Error: the name {name!r} cannot be taken".encode(), False)
         self.sandboxes[name] = FakeSandbox(
@@ -153,6 +174,7 @@ class FakeOpenShell:
             env=dict(value.split("=", 1) for value in given["--env"]),
             providers=given["--provider"],
         )
+        self.most_at_once = max(self.most_at_once, len(self.sandboxes))
         return _OK
 
     def _upload(self, args: list[str]) -> CliResult:
@@ -221,6 +243,22 @@ class FakeOpenShell:
             return CliResult(0, out.getvalue(), b"", False)
         if what == "kill-left":
             return CliResult(0, f"{KILLED_LINE}\n".encode(), b"", False)
+        if what == "run":
+            # The agent's command, as the run gives it: after the bound on files.
+            asked = args[2:]
+            self.agent_commands.append(list(asked))
+            answer = self.agent(asked) if callable(self.agent) else self.agent
+            # A command the wait ran out on prints nothing; its files keep what they hold.
+            if answer.code == 124:
+                return answer
+            sandbox.files[OUT_FILE] = answer.stdout
+            sandbox.files[ERR_FILE] = answer.stderr
+            return answer
+        if what == "said":
+            kept = sandbox.files.get(args[1])
+            if kept is None:
+                return CliResult(1, b"", f"cat: {args[1]}: No such file".encode(), False)
+            return CliResult(0, kept, b"", False)
         raise AssertionError(f"the backend ran a command of its own named {what!r}, unknown here")
 
     def _inside(self, sandbox: FakeSandbox, variable: str) -> str:

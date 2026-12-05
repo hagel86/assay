@@ -1,29 +1,39 @@
-"""The OpenShell backend: a sandbox made, run in and ended, on the CLI's double (EV19).
+"""The OpenShell backend, on the CLI's double (EV19): a sandbox made, run in, read back and
+ended.
 
-Nothing here talks to a gateway. What the real system does is what the double was told, each
-fact from the EV18 spike or from the gateway on 5 Dec 2026.
+Nothing here talks to a gateway but the two tests marked for it. What the real system does is
+what the double was told, each fact from the EV18 spike or from the gateway on 5 Dec 2026.
 """
 
 from __future__ import annotations
 
+import io
 import logging
+import os
 import shutil
+import tarfile
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     CredentialBinding,
+    EgressDenial,
     EgressRule,
     ExecResult,
+    SandboxBackend,
     SandboxError,
     SandboxLimits,
     SandboxSpec,
+    check_backend_contract,
 )
 from assay.eval.sandbox.openshell_backend import (
     STDIN_LIMIT,
@@ -31,9 +41,11 @@ from assay.eval.sandbox.openshell_backend import (
     CliRunner,
     OpenShellBackend,
     OpenShellHandle,
+    cli_runner,
 )
-from assay.eval.sandbox.openshell_inside import HELPER_MARK
-from assay.testing.fake_openshell import FakeOpenShell
+from assay.eval.sandbox.openshell_inside import ERR_FILE, HELPER_MARK, OUT_FILE
+from assay.eval.sandbox.openshell_policy import build_policy
+from assay.testing.fake_openshell import FakeOpenShell, FakeSandbox
 
 _TOKEN_ENV = "ASSAY_TEST_MODEL_TOKEN"
 _CANARY = "sk-ant-oat01-CANARY-REAL-TOKEN-0123456789abcdef"
@@ -41,7 +53,7 @@ _HOST = "api.anthropic.com"
 _DIGEST = "sha256:" + "a" * 64
 _DERIVED = "sha256:" + "b" * 64
 _PLACEHOLDER = "openshell:resolve:env:fake-placeholder-0123456789"
-_POLICY = "/policies/strict.yaml"
+_BINARY = "/opt/harness/bin/agent"
 _LIMITS = SandboxLimits(cpus=1.0, memory_mb=512, pids=128, tmp_mb=64, max_tree_mb=50)
 _BINDING = CredentialBinding(
     name="sub",
@@ -51,6 +63,32 @@ _BINDING = CredentialBinding(
     openshell_provider="claude-subscription",
 )
 _AGENT = ["/opt/harness/bin/agent", "-p"]
+# Lines as the gateway logged them on 5 Dec 2026: a refused name, a refused connection, and
+# what was allowed.
+_DENIED = (
+    "[1796453081.426] [sandbox] [OCSF ] [ocsf] NET:REFUSE [MED] DENIED example.com"
+    " [reason:policy_dns_ineligible]\n"
+    "[1796453081.427] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED"
+    " /usr/local/bin/python3.12(111) -> example.com:443"
+    " [reason:transparent_tcp_policy_denied]\n"
+    "[1796453090.100] [sandbox] [OCSF ] [ocsf] NET:OPEN [INFO] ALLOWED"
+    " /usr/bin/curl(64) -> api.anthropic.com:443\n"
+)
+_READ = (
+    EgressDenial(
+        datetime(2026, 12, 5, 6, 44, 41, 426000, tzinfo=UTC),
+        "example.com",
+        0,
+        "policy_dns_ineligible",
+    ),
+    EgressDenial(
+        datetime(2026, 12, 5, 6, 44, 41, 427000, tzinfo=UTC),
+        "example.com",
+        443,
+        "transparent_tcp_policy_denied",
+        "/usr/local/bin/python3.12",
+    ),
+)
 
 
 class _Docker:
@@ -72,7 +110,7 @@ class _Docker:
 
 
 def _backend(cli: CliRunner, docker: _Docker | None = None, **what: Any) -> OpenShellBackend:
-    return OpenShellBackend(cli=cli, policy=Path(_POLICY), docker=docker or _Docker(), **what)
+    return OpenShellBackend(cli=cli, docker=docker or _Docker(), **what)
 
 
 def _spec(work: Path, **what: Any) -> SandboxSpec:
@@ -89,9 +127,10 @@ def _spec(work: Path, **what: Any) -> SandboxSpec:
     return SandboxSpec(**{**base, **what})
 
 
-def _credentialed(work: Path, **what: Any) -> SandboxSpec:
+def _credentialed(work: Path, *, binary: str = _BINARY, **what: Any) -> SandboxSpec:
     egress = (EgressRule(host=_HOST, port=443),)
-    return _spec(work, egress=egress, credentials=(_BINDING,), **what)
+    # A credentialed sandbox is made under a policy that binds the egress to one binary.
+    return _spec(work, egress=egress, credentials=(_BINDING,), agent_binary=binary, **what)
 
 
 def _made(backend: OpenShellBackend, spec: SandboxSpec) -> OpenShellHandle:
@@ -141,11 +180,13 @@ def test_a_sandbox_is_made_from_the_task_image_under_the_policy_with_its_files_i
     name = handle.name
     assert name.startswith("assay-") and len(name) <= 19 and name.startswith(backend.prefix)
     # The image is the task image with its layer, by the ID the build gave. The policy is the
-    # file the backend was given. No provider is asked for, and none is made from the host.
+    # one the spec generates (its own test below). No provider is asked for, and none is made
+    # from the host.
     (made,) = [call for call in cli.calls if call[:2] == ["sandbox", "create"]]
     assert made[made.index("--from") + 1] == _DERIVED
     assert made[made.index("--name") + 1] == name
-    assert _values(made, "--policy") == [_POLICY] and _values(made, "--provider") == []
+    assert len(_values(made, "--policy")) == 1
+    assert _values(made, "--provider") == []
     assert "--no-auto-providers" in made and _values(made, "--approval-mode") == ["manual"]
     # What the agent's harness asked for at create, and the limits.
     assert _values(made, "--env") == ["A=1", "LANG=C.UTF-8"]
@@ -168,6 +209,57 @@ def test_a_sandbox_is_made_from_the_task_image_under_the_policy_with_its_files_i
     }
     assert (handle.vars, handle.network_enabled) == ({"bundle_dir": "/opt/harness"}, False)
     assert _kinds(cli.calls) == ["sandbox create", "sandbox upload", "sandbox exec"]
+
+
+# -- The policy -------------------------------------------------------------------------------
+
+
+def test_a_sandbox_is_made_under_the_policy_its_spec_generates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    plain = _made(backend, _spec(tmp_path / "a"))
+    credentialed = _made(backend, _credentialed(tmp_path / "b"))
+    try:
+        # What each sandbox is made under is what its own spec generates and nothing else.
+        assert cli.policies[plain.name] == build_policy(plain.spec)
+        assert cli.policies[credentialed.name] == build_policy(credentialed.spec)
+        assert "network_policies" not in cli.policies[plain.name]
+        (entry,) = yaml.safe_load(cli.policies[credentialed.name])["network_policies"].values()
+        assert entry["binaries"] == [{"path": _BINARY}]
+        # The file is the backend's own, in the scratch directory, and gone once the call is over.
+        for made in [call for call in cli.calls if call[:2] == ["sandbox", "create"]]:
+            (policy,) = _values(made, "--policy")
+            assert Path(policy).parent == scratch and not Path(policy).exists()
+    finally:
+        backend.destroy(plain)
+        backend.destroy(credentialed)
+
+
+def test_no_policy_file_is_left_behind_by_a_create_that_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    cli = FakeOpenShell(fail={"create": (1, "the name cannot be taken")})
+    backend = _backend(cli)
+    with pytest.raises(SandboxError, match="cannot be taken"):
+        backend.create(_credentialed(tmp_path / "w"))
+    assert list(scratch.iterdir()) == []
+
+
+def test_a_harness_binary_no_policy_can_name_makes_nothing(tmp_path: Path) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    for binary in ("", "agent", "/opt/harness/*"):
+        with pytest.raises(BackendUnsupported, match="binary"):
+            backend.create(_credentialed(tmp_path / "w", binary=binary))
+    assert cli.calls == [] and backend.active_handles == 0
 
 
 def test_the_credential_is_the_provider_s_and_the_backend_never_reads_the_token(
@@ -274,6 +366,25 @@ def _command_of(call: Sequence[str]) -> list[str]:
     return list(call[call.index("--") + 1 :])
 
 
+def _asked_for(call: Sequence[str]) -> list[str]:
+    """The agent's command an exec call asked for. The backend runs it through its own script,
+    so what the call asked to have run is that script and the command after it."""
+    command = _command_of(call)
+    if command[:2] == ["sh", "-c"] and command[2].startswith(f"{HELPER_MARK}run"):
+        return command[5:]
+    return command
+
+
+def _marks(cli: FakeOpenShell) -> list[str]:
+    """The backend's own commands among the exec calls, by name, in order."""
+    return [
+        arg.splitlines()[0][len(HELPER_MARK) :]
+        for call in _execs(cli)
+        for arg in call
+        if arg.startswith(HELPER_MARK)
+    ]
+
+
 def test_the_agent_s_command_is_run_as_asked_and_comes_back_as_it_answered(tmp_path: Path) -> None:
     cli = FakeOpenShell(agent=_answer(137, b"out\n", b"killed", truncated=True))
     backend = _backend(cli, clock=lambda: 0.0)
@@ -292,7 +403,7 @@ def test_the_agent_s_command_is_run_as_asked_and_comes_back_as_it_answered(tmp_p
     assert asked[:4] == ["sandbox", "exec", "-n", handle.name]
     assert asked[asked.index("--workdir") + 1] == "/work" and "--no-login-shell" in asked
     assert asked[asked.index("--timeout") + 1] == "20"
-    assert _command_of(asked) == _AGENT and _values(asked, "--env") == []
+    assert _asked_for(asked) == _AGENT and _values(asked, "--env") == []
     assert cli.stdins[cli.calls.index(asked)] == b"say this\n"
 
 
@@ -324,7 +435,7 @@ def test_a_timed_out_command_is_told_from_a_124_of_the_agent_s_own(tmp_path: Pat
     cli.agent = _answer(0)
     assert _run(backend, handle, timeout=timedelta(milliseconds=500)).exit_code == 0
     assert _run(backend, handle, timeout=timedelta(seconds=20.2)).exit_code == 0
-    agents = [call for call in _execs(cli) if _command_of(call) == _AGENT]
+    agents = [call for call in _execs(cli) if _asked_for(call) == _AGENT]
     assert [call[call.index("--timeout") + 1] for call in agents] == ["20", "20", "20", "1", "21"]
 
 
@@ -339,10 +450,9 @@ def test_after_the_agent_s_command_what_it_may_have_left_is_killed(tmp_path: Pat
     # the gateway, 5 Dec 2026). After each of the agent's commands, everything outside the
     # sandbox's own groups and the killer's own is killed, one pid at a time since a sandbox
     # refuses a kill by group.
-    own = [call for call in _execs(cli) if _command_of(call)[0] == "sh"]
-    assert len(own) == 3
-    for command in map(_command_of, own[1:]):
-        assert command[2].startswith(f"{HELPER_MARK}kill-left")
+    killers = [call for call in _execs(cli) if f"{HELPER_MARK}kill-left" in _command_of(call)[2]]
+    assert len(killers) == 2
+    for command in map(_command_of, killers):
         assert command[3:] == ["sh", "1", "55", "74"]
     assert _kinds(cli.calls) == ["sandbox create", "sandbox upload"] + ["sandbox exec"] * 5
 
@@ -419,3 +529,368 @@ def test_what_an_invocation_is_given_goes_in_at_exec_never_under_the_credential_
     with pytest.raises(BackendUnsupported, match="newline"):
         _run(backend, handle, env={"SAYS": "two\nlines"})
     assert len(cli.calls) == calls
+
+
+# -- What the agent's command said -------------------------------------------------------------
+
+
+def test_the_agent_s_command_is_run_through_the_backend_s_own_script_with_its_files_bounded(
+    tmp_path: Path,
+) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    handle = _made(backend, _spec(tmp_path / "w"))
+    _run(backend, handle)
+    (run,) = [call for call in _execs(cli) if _asked_for(call) == _AGENT]
+    # The command, after the most one of its files may hold: max_tree_mb, as Docker bounds it,
+    # in the blocks of 512 bytes that dash counts. Nothing else about the call changes.
+    command = _command_of(run)
+    assert command[:2] == ["sh", "-c"] and command[2].startswith(f"{HELPER_MARK}run")
+    assert command[3:5] == ["sh", str(_LIMITS.max_tree_mb * 1024 * 1024 // 512)]
+    assert _marks(cli) == ["settle", "run", "kill-left"]
+
+
+def test_what_a_command_wrote_before_its_wait_ran_out_comes_back_from_its_files(
+    tmp_path: Path,
+) -> None:
+    now: list[float] = [0.0]
+    cli = FakeOpenShell()
+    backend = _backend(cli, clock=lambda: now[0])
+    handle = _made(backend, _spec(tmp_path / "w"))
+
+    def outlasted(command: Sequence[str]) -> CliResult:
+        # The CLI's wait ran out (EV18): nothing is printed, and the command may be writing still.
+        now[0] += 20.3
+        return _answer(124)
+
+    cli.agent = outlasted
+    cli.sandboxes[handle.name].files.update({OUT_FILE: b"late\n", ERR_FILE: b"woes\n"})
+    ran = _run(backend, handle)
+    assert (ran.exit_code, ran.timed_out) == (None, True)
+    # What it wrote first is kept, as it is on Docker.
+    assert (ran.stdout, ran.stderr, ran.truncated) == ("late\n", "woes\n", False)
+    # Only once what it left is killed, so that nothing writes on: each file, in its turn.
+    assert _marks(cli) == ["settle", "run", "kill-left", "said", "said"]
+    said = [
+        _command_of(call)[-1]
+        for call in _execs(cli)
+        if f"{HELPER_MARK}said" in _command_of(call)[2]
+    ]
+    assert said == [OUT_FILE, ERR_FILE]
+    # A 124 of the agent's own, at once, is an exit code: no file is read for it.
+    cli.agent = _answer(124)
+    assert _run(backend, handle).exit_code == 124
+    assert _marks(cli)[-2:] == ["run", "kill-left"]
+
+
+@pytest.mark.openshell
+def test_on_a_real_gateway_a_command_is_run_as_the_backend_means_it(tmp_path: Path) -> None:
+    """Make a sandbox with a tree in it, run in it, time out, take what was written back. With
+    ASSAY_TEST_OPENSHELL_IMAGE, a task image pinned by digest."""
+    image = os.environ.get("ASSAY_TEST_OPENSHELL_IMAGE", "")
+    if not image or shutil.which("openshell") is None:
+        pytest.skip("needs ASSAY_TEST_OPENSHELL_IMAGE and the openshell CLI")
+    backend = OpenShellBackend(cli=cli_runner(), run="ev19r")
+    work = tmp_path / "tree"
+    (work / "pkg").mkdir(parents=True)
+    (work / "pkg" / "mod.py").write_text("x = 1\n")
+    handle = _made(backend, _spec(work, image=image, input_files={"prompt.txt": b"do it\n"}))
+    # Every process's group and name, one to a line.
+    table = [
+        "sh",
+        "-c",
+        "for d in /proc/[0-9]*; do s=$(cat $d/stat) || continue; set -- ${s##*) };"
+        ' echo "$3 $(cat $d/comm)"; done',
+    ]
+
+    def run(argv: Sequence[str], seconds: float = 120, **what: Any) -> ExecResult:
+        asked = {"stdin": None, "timeout": timedelta(seconds=seconds), "max_output_bytes": 1 << 20}
+        return backend.exec(handle, argv, **{**asked, **what})
+
+    def running() -> str:
+        return run(table).stdout
+
+    try:
+        # The groups the settle read are the sandbox's own: each has a member still, now that
+        # the settle's own command is gone.
+        rows = [line.split(" ", 1) for line in running().splitlines()]
+        own = next(group for group, comm in rows if comm == "sh")
+        assert set(handle.groups) <= {int(group) for group, _ in rows} - {int(own)}
+        ran = run(["sh", "-c", "cat /assay/in/prompt.txt; cat /work/pkg/mod.py; echo hello"])
+        assert (ran.exit_code, ran.stdout) == (0, "do it\nx = 1\nhello\n"), ran.stderr
+        ran = run(["sh", "-c", 'echo "[$ASSAY_TRIAL]"'], env={"ASSAY_TRIAL": "t-1"})
+        assert ran.stdout == "[t-1]\n"
+        assert run(["cat"], stdin="piped\n").stdout == "piped\n"
+        # A command that ends and leaves a child holding its output: at once, with its own code.
+        ran = run(["sh", "-c", "sleep 300 & echo started"])
+        assert (ran.exit_code, ran.stdout) == (0, "started\n"), ran.stderr
+        assert ran.wall_seconds < 10 and "sleep 300" not in running()
+        # A command that outlasts its wait: it is None and timed out, what it wrote first comes
+        # back, and nothing of it is left.
+        ran = run(["sh", "-c", "echo early; sleep 300"], seconds=5)
+        assert ran.timed_out and ran.exit_code is None
+        assert (ran.stdout, 4.0 <= ran.wall_seconds <= 30) == ("early\n", True)
+        assert "sleep 300" not in running()
+        # No file of the command's holds more than max_tree_mb: the writer is stopped, as a
+        # writer is on Docker.
+        bound = _LIMITS.max_tree_mb * 1024 * 1024
+        ran = run(
+            [
+                "sh",
+                "-c",
+                f"head -c {bound + 2097152} /dev/urandom | base64 > /tmp/toobig; "
+                "echo writer=$?; wc -c < /tmp/toobig",
+            ]
+        )
+        assert ran.exit_code == 0 and ran.stdout == f"writer=153\n{bound}\n", (
+            ran.stdout + ran.stderr
+        )
+    finally:
+        backend.destroy(handle)
+
+
+# -- What comes back, and what a crashed run left ---------------------------------------------
+
+
+def _helper_calls(cli: FakeOpenShell, what: str) -> list[list[str]]:
+    """The commands of the backend's own, named ``what``, as they were asked for."""
+    return [
+        _command_of(call)
+        for call in _execs(cli)
+        if any(arg.startswith(f"{HELPER_MARK}{what}") for arg in call)
+    ]
+
+
+def _files(root: Path) -> list[str]:
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+
+
+def test_the_backend_keeps_the_contract_every_backend_must(tmp_path: Path) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+
+    def inexpressible(work: Path) -> SandboxSpec:
+        # A host no policy can be written for: it constructs, and the backend refuses it.
+        binding = replace(_BINDING, hosts=("in valid",))
+        return _spec(work, egress=(EgressRule(host="in valid"),), credentials=(binding,))
+
+    def live(made: SandboxBackend) -> int:
+        assert isinstance(made, OpenShellBackend)
+        return made.active_handles
+
+    check_backend_contract(
+        lambda: backend, tmp_path / "contract", active_count=live, failing_spec=inexpressible
+    )
+    assert backend.active_handles == 0
+    # In the whole of it, failure paths too, the backend asks for these five and nothing else:
+    # no policy is changed, no proposal approved, no provider made out of what the host has.
+    assert sorted(set(_kinds(cli.calls))) == [
+        "logs",
+        "sandbox create",
+        "sandbox delete",
+        "sandbox exec",
+        "sandbox upload",
+    ]
+
+
+def test_denials_are_read_from_the_sandbox_s_log_once_it_has_settled(tmp_path: Path) -> None:
+    now: list[float] = [0.0]
+    slept: list[float] = []
+    cli = FakeOpenShell(log=_DENIED)
+    backend = _backend(cli, clock=lambda: now[0], sleep=slept.append)
+    handle = _made(backend, _spec(tmp_path / "w"))
+    now[0] = 50.0
+    _run(backend, handle)
+    # The log lags what it logs by about half a second. After the last command it is let to
+    # settle, then read once, in full.
+    assert backend.denials(handle) == _READ
+    assert slept == [1.0]
+    assert [call for call in cli.calls if call[0] == "logs"] == [
+        ["logs", handle.name, "--source", "sandbox", "-n", "100000"]
+    ]
+    # Asked again while the sandbox stands, the log is read again, with nothing to wait for:
+    # it may have refused more. What was read is kept, each denial once. After the sandbox is
+    # gone it is what was last read.
+    assert backend.denials(handle) == _READ and slept == [1.0]
+    assert len([call for call in cli.calls if call[0] == "logs"]) == 2
+    backend.destroy(handle)
+    assert backend.denials(handle) == _READ
+    assert len([call for call in cli.calls if call[0] == "logs"]) == 2
+    # A log the gateway will not give is the sandbox's error.
+    cli.fail["logs"] = (1, "the gateway would not say")
+    later = _made(backend, _spec(tmp_path / "x"))
+    with pytest.raises(SandboxError, match="cannot read the sandbox's log: the gateway would"):
+        backend.denials(later)
+
+
+def test_the_tree_comes_back_as_the_agent_left_it_through_the_safe_filter(tmp_path: Path) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    handle = _made(backend, _spec(tmp_path / "w", input_files={"prompt.txt": b"do it\n"}))
+
+    def agent(command: Sequence[str]) -> CliResult:
+        cli.sandboxes[handle.name].files["/work/solved.py"] = b"print('ok')\n"
+        return _answer(0)
+
+    cli.agent = agent
+    assert _run(backend, handle).exit_code == 0
+    out = tmp_path / "out"
+    (out / "old").mkdir(parents=True)
+    (out / "old" / "stale.txt").write_text("stale\n")
+    backend.copy_out(handle, out)
+    assert _files(out) == ["solved.py"]
+    assert (out / "solved.py").read_bytes() == b"print('ok')\n"
+    # The tree is asked for as one archive on stdout, after the agent's command, and nothing
+    # is killed for it.
+    (taken,) = _helper_calls(cli, "tree")
+    assert taken[:2] == ["sh", "-c"] and taken[2].startswith(f"{HELPER_MARK}tree")
+    assert _kinds(cli.calls) == ["sandbox create", "sandbox upload"] + ["sandbox exec"] * 4
+
+
+def _refusing(kind: str) -> bytes:
+    """An archive of two members, the second one what the safe filter refuses."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        kept = tarfile.TarInfo("./keep.txt")
+        kept.size = 4
+        tar.addfile(kept, io.BytesIO(b"keep"))
+        bad = tarfile.TarInfo("../x" if kind == "../x" else "./bad")
+        if kind == "symlink":
+            bad.type = tarfile.SYMTYPE
+            bad.linkname = "/etc/passwd"
+        elif kind == "device":
+            bad.type = tarfile.CHRTYPE
+            bad.devmajor, bad.devminor = 1, 3
+        tar.addfile(bad)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["../x", "symlink", "device"])
+def test_a_tree_with_what_the_filter_refuses_is_not_unpacked_and_the_destination_stands(
+    tmp_path: Path, kind: str
+) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    handle = _made(backend, _spec(tmp_path / "w"))
+    cli.tree = _refusing(kind)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "keep.txt").write_text("old\n")
+    with pytest.raises(SandboxError, match="not unpacked"):
+        backend.copy_out(handle, out)
+    assert [(path.name, path.read_text()) for path in out.iterdir()] == [("keep.txt", "old\n")]
+    # Nothing was left beside it.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["out", "w"]
+
+
+def test_a_tree_too_big_to_be_taken_back_whole_is_not_unpacked(tmp_path: Path) -> None:
+    said = FakeOpenShell()
+
+    def cut_off(argv: Sequence[str], **what: Any) -> CliResult:
+        answer = said(argv, **what)
+        over = any(arg.startswith(f"{HELPER_MARK}tree") for arg in argv)
+        return CliResult(answer.code, answer.stdout, answer.stderr, True) if over else answer
+
+    backend = _backend(cut_off)
+    handle = _made(backend, _spec(tmp_path / "w"))
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(SandboxError, match="too much to take back"):
+        backend.copy_out(handle, out)
+    assert list(out.iterdir()) == [] and sorted(path.name for path in tmp_path.iterdir()) == [
+        "out",
+        "w",
+    ]
+
+
+def test_what_a_crashed_run_left_is_swept_by_its_name_and_nothing_else_is(tmp_path: Path) -> None:
+    cli = FakeOpenShell(page_size=3)
+    crashed = _backend(cli, run="run-1")
+    left = [_made(crashed, _spec(tmp_path / f"w{i}")) for i in range(4)]
+    other = _backend(cli, run="run-2")
+    kept = _made(other, _spec(tmp_path / "w9"))
+    cli.sandboxes["someone-elses"] = FakeSandbox(name="someone-elses", image=_DIGEST)
+    # The first backend is gone with its handles. A resume makes another for the run, which
+    # sweeps before the first trial: every sandbox named for the run, and none of its own.
+    resumed = _backend(cli, run="run-1")
+    mine = _made(resumed, _spec(tmp_path / "w5"))
+    calls = len(cli.calls)
+    assert resumed.sweep() == sorted(handle.name for handle in left)
+    listed = [call for call in cli.calls[calls:] if call[:2] == ["sandbox", "list"]]
+    # Page after page: the token says where the next one starts.
+    assert [call[2:] for call in listed] == [
+        ["--output", "json"],
+        ["--output", "json", "--page-token", left[3].name],
+        ["--output", "json", "--page-token", mine.name],
+    ]
+    assert _kinds(cli.calls[calls:]).count("sandbox delete") == 4
+    assert sorted(cli.sandboxes) == sorted([kept.name, mine.name, "someone-elses"])
+    assert resumed.active_handles == 1
+    # One sandbox by its name, whichever run left it.
+    resumed.delete(kept.name)
+    assert sorted(cli.sandboxes) == sorted([mine.name, "someone-elses"])
+
+
+def test_a_name_a_live_sandbox_has_is_never_asked_for_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    draws = iter(["a" * 32, "a" * 32, "b" * 32])
+    monkeypatch.setattr("uuid.uuid4", lambda: SimpleNamespace(hex=next(draws)))
+    cli = FakeOpenShell()
+    backend = _backend(cli, run="run-1")
+    first = _made(backend, _spec(tmp_path / "a"))
+    second = _made(backend, _spec(tmp_path / "b"))
+    # The second draw is the first sandbox's name. It is not asked for: a create refused for
+    # a taken name would take the first sandbox away with it.
+    assert (first.name[-4:], second.name[-4:]) == ("aaaa", "bbbb")
+    assert sorted(cli.sandboxes) == sorted([first.name, second.name])
+    assert "sandbox delete" not in _kinds(cli.calls)
+
+
+@pytest.mark.openshell
+def test_on_a_real_gateway_what_comes_back_comes_back_as_it_was_left(tmp_path: Path) -> None:
+    """A denied connection is among the denials; the tree comes out as it was left, after a
+    command that outlasted its wait too; nothing is left to sweep. With
+    ASSAY_TEST_OPENSHELL_IMAGE, a task image pinned by digest."""
+    image = os.environ.get("ASSAY_TEST_OPENSHELL_IMAGE", "")
+    if not image or shutil.which("openshell") is None:
+        pytest.skip("needs ASSAY_TEST_OPENSHELL_IMAGE and the openshell CLI")
+    backend = OpenShellBackend(cli=cli_runner(), run="ev19b")
+    work = tmp_path / "tree"
+    (work / "pkg").mkdir(parents=True)
+    (work / "pkg" / "mod.py").write_text("x = 1\n")
+    handle = _made(backend, _spec(work, image=image, input_files={"prompt.txt": b"do it\n"}))
+    try:
+        # A connection the policy does not name is denied, and the log says so.
+        backend.exec(
+            handle,
+            [
+                "python3",
+                "-c",
+                "import socket\nsocket.create_connection(('example.com', 443), timeout=10)",
+            ],
+            stdin=None,
+            timeout=timedelta(seconds=60),
+            max_output_bytes=4096,
+        )
+        found = backend.denials(handle)
+        assert found and {denial.host for denial in found} == {"example.com"}, found
+        # The tree comes out as it was left, after a command that outlasted its wait.
+        ran = backend.exec(
+            handle,
+            ["sh", "-c", "echo late > /work/late.txt; sleep 300"],
+            stdin=None,
+            timeout=timedelta(seconds=5),
+            max_output_bytes=4096,
+        )
+        assert ran.timed_out
+        out = tmp_path / "out"
+        backend.copy_out(handle, out)
+        assert _files(out) == ["late.txt", "pkg/mod.py"]
+        assert (out / "pkg" / "mod.py").read_text() == "x = 1\n"
+        assert backend.denials(handle) == found
+    finally:
+        backend.destroy(handle)
+    assert backend.sweep() == []
+    listed = cli_runner()(["sandbox", "list"], stdin=None, timeout=60, max_output_bytes=1 << 20)
+    assert handle.name not in listed.stdout.decode()

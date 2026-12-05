@@ -823,6 +823,17 @@ def test_refusals_the_gateway_counted_and_did_not_keep_are_counted_on_the_trial(
     assert "egress_denied" in denied.trial.flags
 
 
+def test_a_trial_s_count_of_what_it_was_refused_is_of_every_one_before_anything_is_kept() -> None:
+    # Read off the trial as it ends, before the store has it: as the Docker egress harness
+    # reads it. The first refusals one by one, and every refusal under its reason.
+    at = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    kept = (EgressDenial(time=at, host="172.18.0.1", port=40001, reason="bad_credential"),)
+    refused = EgressDenials(kept, (("bad_credential", 800), ("path", 2)))
+    execution = TrialExecution(trial_id="t-1", outcome=Outcome.PASSED, denials=refused)
+    assert execution.egress_denied == 802
+    assert tuple(execution.denials) == kept
+
+
 def test_neither_the_token_nor_the_placeholder_is_in_anything_a_trial_stores(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -875,3 +886,42 @@ def test_no_exception_leaves_a_trial_with_the_placeholder_in_its_message(tmp_pat
         with pytest.raises(TrialError, match="bug: argv was --token \\*\\*\\*") as caught:
             _egress_trial(tmp_path, cat, "r-escaped", blows_up, attempts=1)
     assert "fake-placeholder-" not in str(caught.value)
+
+
+def test_the_spec_names_the_harness_binary_the_invocation_runs(tmp_path: Path) -> None:
+    # A policy that lets the harness reach its credential's host has to know which binary it
+    # is (EV20): the spec carries the invocation's own first word.
+    trees, task = _make_repo_and_task(tmp_path)
+    cfg = _config(tmp_path)
+    with FileCatalog(tmp_path / "cat") as cat:
+        store, trial = _setup_trial(cat)
+        sandbox = FakeBackend(
+            script=[
+                FakeExecStep(
+                    result=ExecResult(
+                        exit_code=0,
+                        timed_out=False,
+                        stdout="",
+                        stderr="",
+                        truncated=False,
+                        wall_seconds=0.1,
+                    )
+                )
+            ]
+        )
+        res = run_trial(
+            trial,
+            task,
+            cfg.arms[0],
+            FakeAdapter(script=[_step_ok()]),
+            sandbox,
+            trees,
+            Grader(FakeTestRunner([(0, _pass_log())])),
+            store,
+            cat,
+            cfg,
+            workdir=tmp_path / "work",
+            secrets=(),
+        )
+    assert res.outcome is Outcome.PASSED
+    assert sandbox.specs[0].agent_binary == "/bin/fake"

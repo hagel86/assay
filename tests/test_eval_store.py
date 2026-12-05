@@ -127,11 +127,11 @@ def _seed_run(store: EvalStore, run_id: str = "run-1") -> None:
     )
 
 
-def test_fresh_catalog_is_v10_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
+def test_fresh_catalog_is_v11_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
     fresh = tmp_path / "fresh"
     with FileCatalog(fresh) as cat:
         with cat.transaction() as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
 
     old_dir = tmp_path / "v7"
     old_dir.mkdir()
@@ -153,17 +153,18 @@ def test_fresh_catalog_is_v10_and_v7_upgrades_preserving_records(tmp_path: Path)
     conn.execute("DROP TABLE eval_trials")
     conn.execute("DROP TABLE eval_arms")
     conn.execute("DROP TABLE eval_runs")
+    conn.execute("DROP TABLE eval_denials")
     conn.execute("PRAGMA user_version = 7")
     conn.commit()
     conn.close()
 
     with FileCatalog(old_dir) as upgraded:
         with upgraded.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 10
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 11
         assert upgraded.get_record("github:org/repo:1") is not None
 
 
-def test_v9_upgrades_to_v10_keeping_every_trial_and_its_result(tmp_path: Path) -> None:
+def test_a_v9_catalog_upgrades_keeping_every_trial_and_its_result(tmp_path: Path) -> None:
     # A run recorded before provider_signal existed: the migration must add the column
     # without touching a single stored result.
     old_dir = tmp_path / "v9"
@@ -198,7 +199,7 @@ def test_v9_upgrades_to_v10_keeping_every_trial_and_its_result(tmp_path: Path) -
 
     with FileCatalog(old_dir) as cat:
         with cat.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 10
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 11
         rows = {r.trial_id: r for r in EvalStore(cat).trials("run-old")}
         assert rows["t-pass"].outcome == "passed" and rows["t-pass"].score == 1
         assert rows["t-infra"].outcome == "infra_error" and rows["t-infra"].error_code == "boom"

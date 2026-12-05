@@ -7,6 +7,7 @@ from collections.abc import Callable
 from assay.config.errors import ConfigError
 from assay.eval.sandbox.base import SandboxBackend
 from assay.eval.sandbox.docker_backend import DockerBackend
+from assay.eval.sandbox.openshell_backend import OpenShellBackend, cli_runner
 from assay.eval.types import EvalConfig
 
 # A backend is built from the run's config: some of what it serves is said there and
@@ -21,7 +22,14 @@ def _docker(config: EvalConfig) -> SandboxBackend:
     )
 
 
-_BACKENDS: dict[str, BackendFactory] = {"docker": _docker}
+def _openshell(config: EvalConfig) -> SandboxBackend:
+    """The OpenShell backend: the CLI the config names, in its workspace. Every sandbox it
+    makes is named for the run once the run says which one it is (``start_run``)."""
+    opened = config.sandbox.openshell
+    return OpenShellBackend(cli=cli_runner(opened.binary, opened.workspace))
+
+
+_BACKENDS: dict[str, BackendFactory] = {"docker": _docker, "openshell": _openshell}
 
 
 def register_backend(name: str, factory: BackendFactory) -> None:
