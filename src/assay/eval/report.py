@@ -80,7 +80,17 @@ class Report:
     arms: tuple[ArmReport, ...]
 
 
-def _load_blob_config(catalog: FileCatalog | None, blob_ref: str) -> dict[str, Any]:
+@dataclass(frozen=True)
+class StatsSettings:
+    """The statistics settings a run is read by: its own where it stored them."""
+
+    max_excluded_share: float
+    bootstrap: int
+    permutations: int
+
+
+def load_blob_config(catalog: FileCatalog | None, blob_ref: str) -> dict[str, Any]:
+    """The config a run stored, as the dict it was written as; empty if unreadable."""
     if catalog is None or not blob_ref:
         return {}
     try:
@@ -150,37 +160,35 @@ def _stored_threshold(value: Any) -> float | None:
 
 
 def _stored_resamples(value: Any) -> int | None:
-    """The resample count the run stored, if its config holds a usable one for it."""
+    """A count the run stored (bootstrap resamples or permutation draws), if usable."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return None
     return value
 
 
-def _stats_to_report_by(
-    stats_blob: Mapping[str, Any], at_hand: EvalConfig | None
-) -> tuple[float, int]:
-    """The exclusion threshold and resample count to report a run by.
+def stats_settings(blob_cfg: Mapping[str, Any], at_hand: EvalConfig | None) -> StatsSettings:
+    """The exclusion threshold and resample counts to read a run by, from its stored config.
 
     The run's own, from the config it stored, come first: the report is about the run,
     and those are the numbers it was held to and its interval was taken with. A config
     edited since changes how later runs are judged, not this one. For a run that stored
-    nothing the report can use, the config at hand stands in, and after that the default.
+    nothing usable, the config at hand stands in, and after that the default.
 
     A stored setting is read as the config parser would have written it, or not at all.
     True is an int in Python; read as one it would hold a run to an exclusion share of
     100%, or to a single resample.
     """
+    raw = blob_cfg.get("stats")
+    stats_blob: dict[str, Any] = raw if isinstance(raw, dict) else {}
     threshold = _stored_threshold(stats_blob.get("max_excluded_share"))
     resamples = _stored_resamples(stats_blob.get("bootstrap"))
-    if threshold is None:
-        threshold = (
-            at_hand.stats.max_excluded_share
-            if at_hand is not None
-            else StatsSpec().max_excluded_share
-        )
-    if resamples is None:
-        resamples = at_hand.stats.bootstrap if at_hand is not None else StatsSpec().bootstrap
-    return threshold, resamples
+    permutations = _stored_resamples(stats_blob.get("permutations"))
+    fallback = at_hand.stats if at_hand is not None else StatsSpec()
+    return StatsSettings(
+        max_excluded_share=(threshold if threshold is not None else fallback.max_excluded_share),
+        bootstrap=resamples if resamples is not None else fallback.bootstrap,
+        permutations=permutations if permutations is not None else fallback.permutations,
+    )
 
 
 def _arm_report(
@@ -287,13 +295,11 @@ def build_report(
     if not any(t.status == "done" for t in all_trials):
         raise EmptyReportError(f"run {run_id!r} has no results (0 finished trials)")
 
-    blob_cfg = _load_blob_config(catalog, run.config_blob)
-    raw_stats = blob_cfg.get("stats")
-    stats_blob: dict[str, Any] = raw_stats if isinstance(raw_stats, dict) else {}
+    blob_cfg = load_blob_config(catalog, run.config_blob)
     # A number given to this call explicitly outranks both configs: it was asked for.
-    stored_mes, stored_boot = _stats_to_report_by(stats_blob, config)
-    mes = stored_mes if max_excluded_share is None else max_excluded_share
-    boot = stored_boot if bootstrap_resamples is None else bootstrap_resamples
+    stored = stats_settings(blob_cfg, config)
+    mes = stored.max_excluded_share if max_excluded_share is None else max_excluded_share
+    boot = stored.bootstrap if bootstrap_resamples is None else bootstrap_resamples
     tier_by_task = _tier_lookup(catalog)
     arms = store.arms(run_id)
     arm_reports = tuple(
