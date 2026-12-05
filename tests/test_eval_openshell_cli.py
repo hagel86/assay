@@ -49,11 +49,13 @@ def _run(
 
 
 def test_the_runner_gives_back_what_the_command_wrote_as_it_was_written() -> None:
+    # The bytes are made by the command, not handed to it: Linux caps one argument at 128 KiB,
+    # and their text is more than twice that.
     out = bytes(range(256)) * 300
     ran = _run(
         "import sys",
         "assert sys.stdin.buffer.read() == b'feed me\\n'",
-        f"sys.stdout.buffer.write({out!r})",
+        "sys.stdout.buffer.write(bytes(range(256)) * 300)",
         r"sys.stderr.buffer.write(b'warn\x00')",
         "sys.exit(7)",
         stdin=b"feed me\n",
