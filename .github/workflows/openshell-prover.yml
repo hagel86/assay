@@ -1,0 +1,48 @@
+# The strict OpenShell policy, held against its boundary by the standalone prover (EV20). The
+# prover is pinned in policies/openshell-prover.lock: this file names the same download and the
+# same hash, and a test holds the two together.
+name: openshell-prover
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  boundary:
+    name: policy within its boundary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - name: Download the prover
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/ai-openshell/openshell/releases/download/v0.1.11/openshell-prover-x86_64-unknown-linux-musl.tar.gz \
+            --output "$RUNNER_TEMP/openshell-prover.tar.gz"
+
+      - name: Check its hash against the lock
+        run: |
+          echo "2cb8603c1a59802a6cf5a03ba9605cb2f784a5c3461b31549d90c9ba090bd54c  $RUNNER_TEMP/openshell-prover.tar.gz" \
+            | sha256sum --check --strict
+
+      - name: Unpack it
+        run: tar -xzf "$RUNNER_TEMP/openshell-prover.tar.gz" -C "$RUNNER_TEMP"
+
+      - name: Say which prover this is
+        run: "$RUNNER_TEMP/openshell-prover" --version
+
+      - name: Hold each generated policy against the boundary
+        run: uv run python -m assay.eval.sandbox.openshell_policy --prover "$RUNNER_TEMP/openshell-prover"
