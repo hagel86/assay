@@ -291,3 +291,17 @@ uv run ruff format .   # format
 ```
 
 Run the CLI locally with `uv run assay --version`.
+
+**Mutation testing.** Every pull request has its changed `src/` files mutated with
+[mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can tell from the
+original; the same run goes over all of `src/` every night. To run it by hand on a branch:
+
+```bash
+uv run python -m tools.mutation --base origin/main   # what the branch changed under src/
+uv run python -m tools.mutation --all                 # everything under src/, as the nightly run does
+```
+
+A run names each surviving mutant with the lines it changes, and prints the line to add to
+`mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every
+input, so no test could fail on it), with the reason. A mutant that is merely untested is not
+equivalent: write the test.
