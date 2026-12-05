@@ -30,8 +30,23 @@ MUTANTS = "mutants"
 # mutmut reads its configuration from pyproject.toml, or else from setup.cfg. The first is
 # the package's own, so the driver writes the second and takes it away after the run.
 CONFIG = "setup.cfg"
-# Beside src/ and tests/, what the tests read from the repository.
-ALSO_COPY = ("docs/", "policies/", ".github/", "tools/")
+# What is at the root and is not copied into mutmut's directory: what mutmut copies itself
+# (src/ and tests/), the checkout, the environment, the caches, and its own directory.
+# Everything else goes along, since the tests read it from the root: README.md, docs/,
+# policies/ and .github/ today.
+NOT_COPIED = frozenset(
+    {
+        SOURCE,
+        "tests",
+        ".git",
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        MUTANTS,
+    }
+)
 # The mutants the tests may leave alive, each with a reason.
 ALLOWLIST = "mutmut-allowlist.txt"
 
@@ -119,6 +134,16 @@ def shard(root: Path, files: list[str], index: int, count: int) -> list[str]:
     return sorted(parts[index - 1])
 
 
+def copied_along(root: Path) -> list[str]:
+    """What else at ``root`` goes into mutmut's directory for the tests to read, by name, a
+    directory's with its slash, as mutmut writes them."""
+    return sorted(
+        path.name + ("/" if path.is_dir() else "")
+        for path in root.iterdir()
+        if path.name not in NOT_COPIED
+    )
+
+
 def write_config(root: Path, files: list[str] | None) -> Path:
     """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, and
     ``files`` alone, when given, its to mutate. The file written."""
@@ -128,8 +153,11 @@ def write_config(root: Path, files: list[str] | None) -> Path:
             f"{CONFIG} is here already. The driver writes its own and takes it away after "
             "the run, so move yours aside first."
         )
-    lines = ["[mutmut]", f"source_paths = {SOURCE}", "also_copy ="]
-    lines += [f"    {path}" for path in ALSO_COPY]
+    lines = ["[mutmut]", f"source_paths = {SOURCE}"]
+    along = copied_along(root)
+    if along:
+        lines.append("also_copy =")
+        lines += [f"    {path}" for path in along]
     if files is not None:
         lines.append("only_mutate =")
         lines += [f"    {name}" for name in files]
