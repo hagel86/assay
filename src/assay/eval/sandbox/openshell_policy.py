@@ -1,14 +1,68 @@
-"""The strict OpenShell policy for a trial's sandbox (EV20)."""
+"""The strict OpenShell policy for a trial's sandbox, built from a SandboxSpec (EV20).
+
+``build_policy`` writes the policy the OpenShell backend makes a sandbox under. It is
+deterministic, and what it writes is held against ``policies/boundary.yaml`` in CI by the
+prover (the next PR of EV20).
+
+Three things here are not what the spec's acceptance says, each for something the gateway does
+(5 Dec 2026, OpenShell 0.1.11), and each measured before it was written:
+
+- ``/assay/in`` and ``/opt/harness`` are writable. A sandbox has no mounts: what the agent is
+  to read is unpacked into it after it is made, by the user the agent runs as. OpenShell
+  refuses an upload into a read-only path, at create too.
+- The workload runs as uid 1000, given as a number: it is the user OpenShell runs a sandbox as
+  when no policy says. A name is one the image must have: ``sandbox`` was refused.
+- HOME is ``/sandbox``, which is where OpenShell puts that user's home.
+"""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
-from assay.eval.sandbox.base import CredentialBinding, EgressRule, SandboxLimits, SandboxSpec
+import yaml
+
+from assay.eval.sandbox.base import (
+    BackendUnsupported,
+    CredentialBinding,
+    EgressRule,
+    SandboxLimits,
+    SandboxSpec,
+)
 
 ROOT = Path(__file__).resolve().parents[4]
 BOUNDARY = ROOT / "policies" / "boundary.yaml"
+
+# Where the workload runs, scratch, the null device, HOME, and the two the agent only reads
+# but a sandbox cannot make read-only.
+HOME_DIR = "/sandbox"
+READ_WRITE = ("/work", "/tmp", "/dev/null", HOME_DIR, "/assay/in", "/opt/harness")
+# Read-only: the system's directories, wherever the image has them.
+READ_ONLY = (
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/etc",
+    "/opt",
+    "/app",
+    "/var",
+    "/home",
+    "/root",
+    "/proc",
+    "/sys",
+    "/dev/urandom",
+)
+# The workload's identity, and the one network entry's name.
+USER = "1000"
+POLICY = "assay"
+# A host a policy can be written for: a name, or an address in brackets.
+EXPRESSIBLE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]")
+# A harness binary: an absolute path, and nothing a glob would read.
+_A_PATH = re.compile(r"/[A-Za-z0-9_./+-]+")
 
 
 def _spec(*rules: EgressRule) -> SandboxSpec:
@@ -32,7 +86,7 @@ def _spec(*rules: EgressRule) -> SandboxSpec:
     )
 
 
-# The specs the boundary is held for, by name.
+# The specs a generated policy is held against the boundary for, by name.
 FIXTURES: Mapping[str, SandboxSpec] = {
     "no-network": _spec(),
     "one-host": _spec(EgressRule("api.anthropic.com", 443)),
@@ -40,4 +94,44 @@ FIXTURES: Mapping[str, SandboxSpec] = {
 
 
 def build_policy(spec: SandboxSpec) -> str:
-    raise NotImplementedError
+    """The policy for a trial's sandbox under ``spec``, as YAML. Deterministic.
+
+    One network entry, holding the credential's hosts and ports and the harness's binary and
+    nothing else; no network policy when the spec asks for no egress. What no policy can be
+    written for is refused.
+    """
+    endpoints = sorted({(rule.host, rule.port) for rule in spec.egress})
+    for host, _ in endpoints:
+        if EXPRESSIBLE.fullmatch(host) is None:
+            raise BackendUnsupported(f"no policy can be written for the egress host {host!r}")
+    policy: dict[str, Any] = {
+        "version": 1,
+        "filesystem_policy": {
+            "include_workdir": False,
+            "read_only": list(READ_ONLY),
+            "read_write": list(READ_WRITE),
+        },
+        "landlock": {"compatibility": "hard_requirement"},
+        "process": {"run_as_user": USER, "run_as_group": USER},
+    }
+    if endpoints:
+        if _A_PATH.fullmatch(spec.agent_binary) is None:
+            raise BackendUnsupported(
+                f"egress is asked for and the harness binary is not a path: {spec.agent_binary!r}"
+            )
+        policy["network_policies"] = {
+            POLICY: {
+                "endpoints": [
+                    {
+                        "host": host,
+                        "port": port,
+                        "protocol": "rest",
+                        "access": "read-write",
+                        "enforcement": "enforce",
+                    }
+                    for host, port in endpoints
+                ],
+                "binaries": [{"path": spec.agent_binary}],
+            }
+        }
+    return yaml.safe_dump(policy, sort_keys=False, default_flow_style=False)
