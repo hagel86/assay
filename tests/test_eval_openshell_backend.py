@@ -12,6 +12,7 @@ import logging
 import os
 import shutil
 import tarfile
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 
 from assay.eval.sandbox.base import (
     BackendUnsupported,
@@ -42,6 +44,7 @@ from assay.eval.sandbox.openshell_backend import (
     cli_runner,
 )
 from assay.eval.sandbox.openshell_inside import ERR_FILE, HELPER_MARK, OUT_FILE
+from assay.eval.sandbox.openshell_policy import build_policy
 from assay.testing.fake_openshell import FakeOpenShell, FakeSandbox
 
 _TOKEN_ENV = "ASSAY_TEST_MODEL_TOKEN"
@@ -50,7 +53,7 @@ _HOST = "api.anthropic.com"
 _DIGEST = "sha256:" + "a" * 64
 _DERIVED = "sha256:" + "b" * 64
 _PLACEHOLDER = "openshell:resolve:env:fake-placeholder-0123456789"
-_POLICY = "/policies/strict.yaml"
+_BINARY = "/opt/harness/bin/agent"
 _LIMITS = SandboxLimits(cpus=1.0, memory_mb=512, pids=128, tmp_mb=64, max_tree_mb=50)
 _BINDING = CredentialBinding(
     name="sub",
@@ -85,37 +88,6 @@ _READ = (
         "transparent_tcp_policy_denied",
     ),
 )
-# A policy with nothing in it but the filesystem: no network is named, so none is allowed. It
-# is this test's own; the generator's is EV20's.
-_STRICT = """\
-version: 1
-filesystem_policy:
-  include_workdir: false
-  read_only:
-    - /usr
-    - /bin
-    - /sbin
-    - /lib
-    - /lib64
-    - /etc
-    - /opt
-    - /app
-    - /var
-    - /home
-    - /root
-    - /proc
-    - /sys
-    - /dev/urandom
-  read_write:
-    - /work
-    - /assay/in
-    - /opt/harness
-    - /tmp
-    - /dev/null
-    - /sandbox
-landlock:
-  compatibility: hard_requirement
-"""
 
 
 class _Docker:
@@ -137,7 +109,7 @@ class _Docker:
 
 
 def _backend(cli: CliRunner, docker: _Docker | None = None, **what: Any) -> OpenShellBackend:
-    return OpenShellBackend(cli=cli, policy=Path(_POLICY), docker=docker or _Docker(), **what)
+    return OpenShellBackend(cli=cli, docker=docker or _Docker(), **what)
 
 
 def _spec(work: Path, **what: Any) -> SandboxSpec:
@@ -154,9 +126,10 @@ def _spec(work: Path, **what: Any) -> SandboxSpec:
     return SandboxSpec(**{**base, **what})
 
 
-def _credentialed(work: Path, **what: Any) -> SandboxSpec:
+def _credentialed(work: Path, *, binary: str = _BINARY, **what: Any) -> SandboxSpec:
     egress = (EgressRule(host=_HOST, port=443),)
-    return _spec(work, egress=egress, credentials=(_BINDING,), **what)
+    # A credentialed sandbox is made under a policy that binds the egress to one binary.
+    return _spec(work, egress=egress, credentials=(_BINDING,), agent_binary=binary, **what)
 
 
 def _made(backend: OpenShellBackend, spec: SandboxSpec) -> OpenShellHandle:
@@ -206,11 +179,13 @@ def test_a_sandbox_is_made_from_the_task_image_under_the_policy_with_its_files_i
     name = handle.name
     assert name.startswith("assay-") and len(name) <= 19 and name.startswith(backend.prefix)
     # The image is the task image with its layer, by the ID the build gave. The policy is the
-    # file the backend was given. No provider is asked for, and none is made from the host.
+    # one the spec generates (its own test below). No provider is asked for, and none is made
+    # from the host.
     (made,) = [call for call in cli.calls if call[:2] == ["sandbox", "create"]]
     assert made[made.index("--from") + 1] == _DERIVED
     assert made[made.index("--name") + 1] == name
-    assert _values(made, "--policy") == [_POLICY] and _values(made, "--provider") == []
+    assert len(_values(made, "--policy")) == 1
+    assert _values(made, "--provider") == []
     assert "--no-auto-providers" in made and _values(made, "--approval-mode") == ["manual"]
     # What the agent's harness asked for at create, and the limits.
     assert _values(made, "--env") == ["A=1", "LANG=C.UTF-8"]
@@ -233,6 +208,57 @@ def test_a_sandbox_is_made_from_the_task_image_under_the_policy_with_its_files_i
     }
     assert (handle.vars, handle.network_enabled) == ({"bundle_dir": "/opt/harness"}, False)
     assert _kinds(cli.calls) == ["sandbox create", "sandbox upload", "sandbox exec"]
+
+
+# -- The policy -------------------------------------------------------------------------------
+
+
+def test_a_sandbox_is_made_under_the_policy_its_spec_generates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    plain = _made(backend, _spec(tmp_path / "a"))
+    credentialed = _made(backend, _credentialed(tmp_path / "b"))
+    try:
+        # What each sandbox is made under is what its own spec generates and nothing else.
+        assert cli.policies[plain.name] == build_policy(plain.spec)
+        assert cli.policies[credentialed.name] == build_policy(credentialed.spec)
+        assert "network_policies" not in cli.policies[plain.name]
+        (entry,) = yaml.safe_load(cli.policies[credentialed.name])["network_policies"].values()
+        assert entry["binaries"] == [{"path": _BINARY}]
+        # The file is the backend's own, in the scratch directory, and gone once the call is over.
+        for made in [call for call in cli.calls if call[:2] == ["sandbox", "create"]]:
+            (policy,) = _values(made, "--policy")
+            assert Path(policy).parent == scratch and not Path(policy).exists()
+    finally:
+        backend.destroy(plain)
+        backend.destroy(credentialed)
+
+
+def test_no_policy_file_is_left_behind_by_a_create_that_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    cli = FakeOpenShell(fail={"create": (1, "the name cannot be taken")})
+    backend = _backend(cli)
+    with pytest.raises(SandboxError, match="cannot be taken"):
+        backend.create(_credentialed(tmp_path / "w"))
+    assert list(scratch.iterdir()) == []
+
+
+def test_a_harness_binary_no_policy_can_name_makes_nothing(tmp_path: Path) -> None:
+    cli = FakeOpenShell()
+    backend = _backend(cli)
+    for binary in ("", "agent", "/opt/harness/*"):
+        with pytest.raises(BackendUnsupported, match="binary"):
+            backend.create(_credentialed(tmp_path / "w", binary=binary))
+    assert cli.calls == [] and backend.active_handles == 0
 
 
 def test_the_credential_is_the_provider_s_and_the_backend_never_reads_the_token(
@@ -563,9 +589,7 @@ def test_on_a_real_gateway_a_command_is_run_as_the_backend_means_it(tmp_path: Pa
     image = os.environ.get("ASSAY_TEST_OPENSHELL_IMAGE", "")
     if not image or shutil.which("openshell") is None:
         pytest.skip("needs ASSAY_TEST_OPENSHELL_IMAGE and the openshell CLI")
-    policy = tmp_path / "strict.yaml"
-    policy.write_text(_STRICT, encoding="utf-8")
-    backend = OpenShellBackend(cli=cli_runner(), policy=policy, run="ev19r")
+    backend = OpenShellBackend(cli=cli_runner(), run="ev19r")
     work = tmp_path / "tree"
     (work / "pkg").mkdir(parents=True)
     (work / "pkg" / "mod.py").write_text("x = 1\n")
@@ -830,9 +854,7 @@ def test_on_a_real_gateway_what_comes_back_comes_back_as_it_was_left(tmp_path: P
     image = os.environ.get("ASSAY_TEST_OPENSHELL_IMAGE", "")
     if not image or shutil.which("openshell") is None:
         pytest.skip("needs ASSAY_TEST_OPENSHELL_IMAGE and the openshell CLI")
-    policy = tmp_path / "strict.yaml"
-    policy.write_text(_STRICT, encoding="utf-8")
-    backend = OpenShellBackend(cli=cli_runner(), policy=policy, run="ev19b")
+    backend = OpenShellBackend(cli=cli_runner(), run="ev19b")
     work = tmp_path / "tree"
     (work / "pkg").mkdir(parents=True)
     (work / "pkg" / "mod.py").write_text("x = 1\n")
