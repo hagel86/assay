@@ -197,6 +197,36 @@ def run(root: Path, files: list[str], *, everything: bool) -> int:
     return 1 if alive else 0
 
 
+@dataclass(frozen=True)
+class Entry:
+    """One line of the allowlist, as it was written."""
+
+    name: str
+    fingerprint: str
+    reason: str
+    line: int
+
+
+def read_allowlist(text: str) -> dict[str, Entry]:
+    """The stub: every line is taken, and none is kept."""
+    _ = text
+    return {}
+
+
+def fingerprint(change: Change) -> str:
+    """The stub: the same for every mutant."""
+    _ = change
+    return "00000000"
+
+
+def allowlist_problems(
+    entries: Sequence[Entry], mutants: Sequence[Mutant], changes: dict[str, str]
+) -> list[str]:
+    """The stub: nothing is ever wrong with an entry."""
+    _ = entries, mutants, changes
+    return []
+
+
 def fails_the_run(mutant: Mutant) -> bool:
     """Neither caught nor left without a test: a mutant that survived, or one the run never
     checked, which is not a pass either."""

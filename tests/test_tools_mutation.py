@@ -11,7 +11,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from conftest import GitRepo
+
+from tools import mutation
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,6 +28,9 @@ _STRONG_TEST = (
 _WEAK_TEST = "from calc.calc import add\n\n\ndef test_add():\n    assert add(0, 0) == 0\n"
 # `x / 2` and `x * 2` agree on 0, so this one leaves that mutant alive.
 _WEAK_TOO = "from calc.other import twice\n\n\ndef test_twice():\n    assert twice(0) == 0\n"
+_ALLOWLIST = "mutmut-allowlist.txt"
+# What `mutmut show` says of calc.py's one mutant.
+_ADD_DIFF = "-    return a + b\n+    return a - b"
 
 
 def _project(git_repo: GitRepo, *, test: str = _STRONG_TEST, other: str | None = _WEAK_TOO) -> None:
@@ -176,3 +182,99 @@ def test_a_change_that_touches_no_source_file_mutates_nothing_and_passes(git_rep
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert "nothing to mutate" in done.stdout, done.stdout
+
+
+def _add_fingerprint() -> str:
+    """The fingerprint the driver gives the one mutant of ``add``."""
+    return mutation.fingerprint(mutation.read_change(_ADD_DIFF))
+
+
+def test_an_allowlist_entry_needs_a_fingerprint_and_a_reason() -> None:
+    # The name alone says which mutant; the fingerprint says which change, so that the name
+    # cannot be carried over to another mutant of the same function once it is edited; and
+    # the reason is for whoever reads the file a year from now.
+    good = "calc.calc.x_add__mutmut_1@1a2b3c4d: why no test can tell it from the original"
+    for text in ("# a comment and a blank line are fine\n\n" + good + "\n",):
+        (entry,) = mutation.read_allowlist(text).values()
+        assert (entry.name, entry.fingerprint, entry.reason, entry.line) == (
+            "calc.calc.x_add__mutmut_1",
+            "1a2b3c4d",
+            "why no test can tell it from the original",
+            3,
+        )
+    for bad in (
+        "calc.calc.x_add__mutmut_1@1a2b3c4d\n",
+        "calc.calc.x_add__mutmut_1@1a2b3c4d:   \n",
+        "calc.calc.x_add__mutmut_1: the reason\n",
+        "calc.calc.x_add__mutmut_1@not-hex: the reason\n",
+    ):
+        with pytest.raises(mutation.MutationError, match=r"mutmut-allowlist.txt:1: expected"):
+            mutation.read_allowlist(bad)
+    with pytest.raises(mutation.MutationError, match="listed twice"):
+        mutation.read_allowlist(good + "\n" + good + "\n")
+
+
+def test_an_entry_that_names_no_mutant_made_in_the_run_is_refused() -> None:
+    entry = mutation.Entry("calc.calc.x_add__mutmut_9", "1a2b3c4d", "why", 3)
+    made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "survived")]
+
+    assert mutation.allowlist_problems([entry], made, {}) == [
+        "mutmut-allowlist.txt:3: calc.calc.x_add__mutmut_9: no mutant of that name was made; "
+        "the entry is stale"
+    ]
+
+
+def test_an_entry_whose_mutant_changed_since_it_was_written_is_refused() -> None:
+    # The same name, another change: as when a line was added above and the mutants of the
+    # function were numbered again.
+    entry = mutation.Entry("calc.calc.x_add__mutmut_1", "00000000", "why", 1)
+    made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "survived")]
+    changes = {"calc.calc.x_add__mutmut_1": _ADD_DIFF}
+
+    assert mutation.allowlist_problems([entry], made, changes) == [
+        f"mutmut-allowlist.txt:1: calc.calc.x_add__mutmut_1: it changes other lines now "
+        f"(00000000, not {_add_fingerprint()})"
+    ]
+    right = mutation.Entry("calc.calc.x_add__mutmut_1", _add_fingerprint(), "why", 1)
+    assert mutation.allowlist_problems([right], made, changes) == []
+
+
+def test_an_entry_for_a_mutant_that_is_killed_now_is_refused() -> None:
+    # The tests were strengthened since: the entry is not needed, and the file is to say so.
+    entry = mutation.Entry("calc.calc.x_add__mutmut_1", _add_fingerprint(), "why", 1)
+    made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "killed")]
+
+    assert mutation.allowlist_problems([entry], made, {"calc.calc.x_add__mutmut_1": _ADD_DIFF}) == [
+        "mutmut-allowlist.txt:1: calc.calc.x_add__mutmut_1: it is killed now, "
+        "so the entry is not needed"
+    ]
+
+
+def test_an_entry_for_a_file_this_run_did_not_mutate_is_another_run_s_to_judge() -> None:
+    # A pull request's run mutates the files it changed alone. Nothing in it says whether an
+    # entry for any other file is still right, so it is left alone there, and judged by the
+    # nightly run, which mutates everything.
+    entry = mutation.Entry("calc.other.x_twice__mutmut_1", "deadbeef", "why", 1)
+    made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "survived")]
+
+    assert mutation.allowlist_problems([entry], made, {}) == []
+
+
+def test_an_equivalent_mutant_on_the_allowlist_passes_the_run_only_as_it_was_entered(
+    git_repo: GitRepo,
+) -> None:
+    _project(git_repo, test=_WEAK_TEST, other=None)
+    failing = _run(git_repo.path, "--all")
+    # The run hands over the line to write, up to the reason, which is the author's to give.
+    (line,) = [text for text in failing.stdout.splitlines() if text.startswith("calc.calc.x_add")]
+    assert line == f"calc.calc.x_add__mutmut_1@{_add_fingerprint()}: ", failing.stdout
+    git_repo.commit({_ALLOWLIST: line + "0 - 0 is 0 too, so this input cannot tell them apart\n"})
+
+    passed = _run(git_repo.path, "--all")
+
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    assert "1 survived, 1 on the allowlist" in passed.stdout, passed.stdout
+    git_repo.commit({_ALLOWLIST: line.replace("@", "@0", 1) + "the reason\n"})
+    changed = _run(git_repo.path, "--all")
+    assert changed.returncode == 1, changed.stdout + changed.stderr
+    assert "it changes other lines now" in changed.stdout, changed.stdout
