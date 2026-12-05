@@ -6,9 +6,10 @@ recently mattered — not a frozen benchmark set.
 
 The collector and the eval harness both work today: `assay eval` runs agents on the
 catalog's tasks and compares them, on Docker (see [Evaluating agents](#evaluating-agents)).
-The harness's second backend, OpenShell, is specified in [docs/SPEC.md](docs/SPEC.md) and
-not yet implemented. The collector design lives in
-[docs/COLLECTOR.md](docs/COLLECTOR.md).
+The harness has a second sandbox backend, OpenShell (`sandbox.backend: openshell`),
+described in [docs/SPEC.md](docs/SPEC.md) section 13. It has run on one machine so far, a
+Mac: a run starts only where [docs/OPENSHELL.md](docs/OPENSHELL.md) records the checks it
+rests on as passed. The collector design lives in [docs/COLLECTOR.md](docs/COLLECTOR.md).
 
 ## What works today
 
@@ -33,14 +34,16 @@ not yet implemented. The collector design lives in
   `purge` is refused).
 - **The eval harness** (`assay eval`): `tasks`, `run`, `status`, `report`, `compare` and
   `replay` on the Docker backend, with a gateway that holds a model subscription's token
-  and lets an agent reach its model API and nothing else.
+  and lets an agent reach its model API and nothing else; and on OpenShell, where the
+  gateway of OpenShell itself holds it.
 
 ## Planned
 
 Specified but not implemented yet — none of this runs today:
 
-- The eval harness beyond correctness on Docker: the OpenShell backend, and the metrics
-  of effort, honesty, UX, pass@k and the Overthinking Index.
+- The eval harness beyond correctness on Docker: the OpenShell backend's first run on the
+  Linux trial host (it has run on a Mac only), and the metrics of effort, honesty, UX, pass@k
+  and the Overthinking Index.
 - The phased rollout (MVP / v2 / v3 task counts, scorecards, human baseline, drift alerts).
 - The unregistered providers and trackers above, `postgres://` catalogs, `s3://` blob
   stores, `assay catalog revalidate`, other log parsers (mocha_json and other JS
