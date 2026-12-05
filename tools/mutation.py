@@ -2,6 +2,7 @@
 
     uv run python -m tools.mutation --base origin/main   # what a pull request changed
     uv run python -m tools.mutation --all                 # every file under src/, nightly
+    uv run python -m tools.mutation --all --shard 3/6     # the third of six parts of that
 
 mutmut makes the mutants and runs the tests on each. This says which files to mutate, starts
 from a clean slate every time, reads what came out, and exits 1 unless every mutant was
@@ -104,9 +105,18 @@ def clear_pycache(root: Path) -> int:
 
 
 def shard(root: Path, files: list[str], index: int, count: int) -> list[str]:
-    """The stub: every file is in every part."""
-    _ = root, index, count
-    return list(files)
+    """Part ``index`` (of ``count``, from 1) of ``files``: every file is in one part, and
+    the parts hold about as many bytes of source each as the files allow. The largest file
+    goes into the emptiest part, then the next, so no part is out of line by more than one
+    file. The part is given back sorted, as ``files`` are."""
+    by_size = sorted(files, key=lambda name: (-(root / name).stat().st_size, name))
+    loads = [0] * count
+    parts: list[list[str]] = [[] for _ in range(count)]
+    for name in by_size:
+        emptiest = min(range(count), key=lambda part: (loads[part], part))
+        parts[emptiest].append(name)
+        loads[emptiest] += (root / name).stat().st_size
+    return sorted(parts[index - 1])
 
 
 def write_config(root: Path, files: list[str] | None) -> Path:
@@ -356,7 +366,18 @@ def main(argv: list[str] | None = None) -> int:
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--base", metavar="REF", help="mutate what HEAD changed since REF")
     scope.add_argument("--all", action="store_true", help="mutate every file under src/")
+    parser.add_argument(
+        "--shard",
+        metavar="I/N",
+        help="with --all: mutate the part I of N that the files are cut into",
+    )
     args = parser.parse_args(argv)
+    part: tuple[int, int] | None = None
+    if args.shard:
+        found = re.fullmatch(r"(\d+)/(\d+)", args.shard)
+        if not args.all or found is None or not 1 <= int(found[1]) <= int(found[2]):
+            parser.error("--shard takes I/N, 1 <= I <= N, and is for --all")
+        part = (int(found[1]), int(found[2]))
     root = Path.cwd()
     try:
         files = every_file(root) if args.all else changed_files(root, args.base)
@@ -364,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"mutation: nothing to mutate: no file under {SOURCE}/ changed since {args.base}")
             return 0
         files = with_something_to_mutate(root, files)
+        if part is not None:
+            files = shard(root, files, *part)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
@@ -371,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
         print("mutation: nothing to mutate: no function in the files under src/")
         return 0
     try:
-        return run(root, files, everything=args.all)
+        return run(root, files, everything=args.all and part is None)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
