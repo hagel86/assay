@@ -40,8 +40,8 @@ def _run(
     *code: str, stdin: bytes | None = None, timeout: float = 30.0, cap: int = 1 << 20
 ) -> CliResult:
     """A Python command, through the runner."""
-    return cli_runner()(
-        [sys.executable, "-c", "\n".join(code)], stdin=stdin, timeout=timeout, max_output_bytes=cap
+    return cli_runner(sys.executable)(
+        ["-c", "\n".join(code)], stdin=stdin, timeout=timeout, max_output_bytes=cap
     )
 
 
@@ -71,10 +71,10 @@ def test_a_command_that_outlives_the_wait_leaves_the_code_unset_and_nothing_runn
 ) -> None:
     # Written by a grandchild a second after the wait ends, if anything were left to write it.
     late = tmp_path / "late"
+    inner = f"import time; time.sleep(1); open({str(late)!r}, 'w').close()"
     ran = _run(
         "import subprocess, sys, time",
-        "subprocess.Popen([sys.executable, '-c',",
-        f"    'import time; time.sleep(1); open({str(late)!r}, 'w').close()'])",
+        f"subprocess.Popen([sys.executable, '-c', {inner!r}])",
         "time.sleep(30)",
         timeout=0.5,
     )
@@ -103,7 +103,10 @@ def test_the_cli_is_given_an_allowlisted_environment_and_no_token_of_ours(
     # It is what the CLI process gets, and nothing more.
     printed = "sys.stdout.buffer.write(json.dumps(dict(os.environ)).encode())"
     ran = _run("import json, os, sys", printed)
-    assert json.loads(ran.stdout) == env
+    given = json.loads(ran.stdout)
+    # macOS puts this in every process it starts, whoever asks for the process.
+    given.pop("__CF_USER_TEXT_ENCODING", None)
+    assert given == env
 
 
 # --- The double ------------------------------------------------------------------------------
@@ -152,7 +155,8 @@ def _helper(cli: FakeOpenShell, what: str, *after: str) -> CliResult:
 
 
 def test_the_fake_answers_what_the_backend_will_ask_and_keeps_all_of_it(tmp_path: Path) -> None:
-    cli = FakeOpenShell(log=_DENIED)
+    # OpenShell replaces a placeholder passed in with --env by one of its own (EV18).
+    cli = FakeOpenShell(log=_DENIED, placeholder_variables=("TOKEN",))
     made = _call(
         cli,
         "sandbox",
@@ -191,6 +195,13 @@ def test_the_fake_answers_what_the_backend_will_ask_and_keeps_all_of_it(tmp_path
     settled = _helper(cli, "settle", "/tmp/assay-tree.tar", "TOKEN")
     assert settled.stdout == f"{PLACEHOLDER_LINE}{_PLACEHOLDER}\n{GROUPS_LINE}1 72\n".encode()
     assert sandbox.files == {"/work/seed.txt": b"seed", "/assay/in/prompt.txt": b"hi"}
+    # A variable no provider gives reads as it was set.
+    archive = tmp_path / "again.tar"
+    _write_tar(archive, {"work/seed.txt": b"seed"})
+    sandbox.files["/tmp/assay-tree.tar"] = archive.read_bytes()
+    assert _helper(cli, "settle", "/tmp/assay-tree.tar", "A").stdout.startswith(
+        f"{PLACEHOLDER_LINE}1\n".encode()
+    )
 
     cli.agent = CliResult(3, b"out", b"err", False)
     ran = _call(
@@ -222,6 +233,8 @@ def test_the_fake_answers_what_the_backend_will_ask_and_keeps_all_of_it(tmp_path
 
     assert _call(cli, "sandbox", "delete", _NAME).code == 0
     assert _NAME not in cli.sandboxes
+    # Deleting what is not there is no error, as the CLI has it.
+    assert _call(cli, "sandbox", "delete", "assay-never-made").code == 0
     assert _call(cli, "sandbox", "exec", "-n", _NAME, "--no-login-shell", "--", "true").code == 1
     # Every call is kept, in order, with what it was given on its stdin.
     assert [call[:2] for call in cli.calls] == [
@@ -231,7 +244,9 @@ def test_the_fake_answers_what_the_backend_will_ask_and_keeps_all_of_it(tmp_path
         ["sandbox", "exec"],
         ["sandbox", "exec"],
         ["sandbox", "exec"],
+        ["sandbox", "exec"],
         ["logs", _NAME],
+        ["sandbox", "delete"],
         ["sandbox", "delete"],
         ["sandbox", "exec"],
     ]
