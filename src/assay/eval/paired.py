@@ -108,7 +108,7 @@ def power(n: int, q: float, gap: float, *, alpha: float = 0.05) -> float:
         raise StatsError(f"gap must be in [0, q], got gap={gap}, q={q}")
     if q == 0.0:
         return 0.0
-    theta = min(1.0, max(0.0, 0.5 + gap / q))
+    theta = min(1.0, max(0.0, 0.5 + gap / (2.0 * q)))
 
     total_power = 0.0
     for d in range(1, n + 1):
