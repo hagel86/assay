@@ -51,6 +51,9 @@ IMAGE_DIGEST = "sha256:" + "5c9d" * 16
 BLOB_A = "sha256:" + "41ab" * 16
 BLOB_B = "sha256:" + "0b31" * 16
 
+# The tests of a run in which every test is to run (tests/test_must_run.py) run pytest again.
+pytest_plugins = ["pytester"]
+
 
 def make_task_spec(**overrides: object) -> TaskSpec:
     fields: dict[str, object] = {
