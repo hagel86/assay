@@ -6,9 +6,9 @@ has what they need:
 - Docker, ``ASSAY_TEST_BASE_IMAGE``: a digest-pinned image with ``python3`` in it.
 - For every test that runs a trial, ``ASSAY_TEST_GATEWAY_IMAGE``: a digest-pinned stock Python
   image, which the gateway runs in its own container from.
-- For the test of the host rule: ``iptables``, and the right to change it. (The test of one
-  trial against another's gateway tries the rule too, and needs neither: what it saw without
-  it is what it reports.)
+- For the test of the host rule: ``iptables``, and the right to change it, which is root's or
+  sudo's without a password. (The test of one trial against another's gateway tries the rule
+  too, and needs neither: what it saw without it is what it reports.)
 - For the real-harness check: ``ASSAY_TEST_HARNESS_BUNDLE``, ``ASSAY_TEST_HARNESS_COMMAND``,
   ``ASSAY_TEST_HARNESS_ENV``, ``ASSAY_TEST_MODEL`` and ``ASSAY_TEST_MODEL_TOKEN``.
 - For the one request that leaves the host, with a token that is good for nothing:
@@ -215,15 +215,21 @@ def _subnet(network: str) -> str:
     ).strip()
 
 
+def _firewall(args: Sequence[str]) -> list[str]:
+    """The call that changes the host's firewall: ``iptables`` by itself with root, and through
+    ``sudo`` without a password otherwise, which is the right a CI runner's user has."""
+    if os.geteuid() != 0 and shutil.which("sudo") is not None:
+        return ["sudo", "-n", "iptables", *args]
+    return ["iptables", *args]
+
+
 def _iptables(args: Sequence[str], *, must: bool = True) -> None:
     """Change the host's firewall. Without the right to, the test skips and says so."""
     if shutil.which("iptables") is None:
         if must:
             pytest.skip("iptables is not installed: the host rule cannot be set here")
         return
-    done = subprocess.run(
-        ["iptables", *args], capture_output=True, text=True, timeout=30, check=False
-    )
+    done = subprocess.run(_firewall(args), capture_output=True, text=True, timeout=30, check=False)
     if done.returncode != 0 and must:
         pytest.skip(f"cannot change the host's firewall (needs root): {done.stderr.strip()[:200]}")
 
