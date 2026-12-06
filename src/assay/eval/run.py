@@ -583,9 +583,6 @@ def run_eval(
         # row that holds a count. A trial about to be run again keeps what its first
         # attempt spent, and that was spent as much as any other's.
         guard = BudgetGuard(config.budget)
-        for row in store.trials(run_id):
-            if row.input_tokens is not None or row.output_tokens is not None:
-                guard.count(row.input_tokens, row.output_tokens)
         stopped_for: str | None = guard.may_start()
         if effective_workers == 1:
             while True:
