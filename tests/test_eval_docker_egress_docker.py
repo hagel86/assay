@@ -28,6 +28,7 @@ What the tests establish is written up in ``docs/DOCKER-EGRESS.md``.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -62,6 +63,7 @@ from assay.eval.sandbox.base import (
     SandboxSpec,
 )
 from assay.eval.sandbox.docker_backend import DockerBackend, DockerHandle
+from assay.eval.sandbox.gateway_container import ContainerGateway
 from assay.eval.store import EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import SourceTarget, TreeCache
@@ -361,6 +363,58 @@ def test_one_trials_container_cannot_reach_another_trials_gateway(
             )
         else:
             assert without["own_gateway"] == "reached", without
+
+
+# ---- The gateway container's DNS, with the host closed to its containers ----------------
+
+
+# Run in the gateway's container: the addresses its provider's name resolves to, or why none did.
+_LOOKUP = """\
+import json, socket, sys
+try:
+    print(json.dumps(sorted({answer[4][0] for answer in socket.getaddrinfo(sys.argv[1], 443)})))
+except OSError as error:
+    print(json.dumps({"failed": f"{type(error).__name__}: {error}"}))
+"""
+
+
+def test_with_the_host_closed_to_its_containers_the_gateway_container_still_resolves_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The one line a Linux host needs (docs/DOCKER-EGRESS.md, 2.1) drops every packet a Docker
+    # bridge sends to the host. The gateway reaches its provider by name, so the line closes the
+    # host and gives away nothing if the gateway's DNS survives it; if it does not, no request
+    # of a trial's ever reaches a provider. Where the host is open to its containers no such
+    # line is in place, and there is nothing here for the DNS to survive.
+    image, _gateway = _image(), _gateway_image()
+    monkeypatch.setenv(_TOKEN_ENV, "not-a-real-token")
+    if not DockerBackend().probe_host_isolation(image):
+        pytest.skip(
+            "this host is open to its containers, so no rule closes it: nothing for the "
+            "gateway's DNS to survive"
+        )
+    with _trial(image, tmp_path / "w", "ev14c-dns") as handle:
+        assert isinstance(handle.gateway, ContainerGateway)
+        said = _docker(
+            [
+                "exec",
+                "--user",
+                "65534:65534",
+                handle.gateway.name,
+                "python",
+                "-P",
+                "-s",
+                "-B",
+                "-c",
+                _LOOKUP,
+                _HOST,
+            ]
+        )
+    seen = json.loads(said)
+
+    assert "failed" not in seen, seen
+    assert seen, seen
+    assert all(ipaddress.ip_address(address) for address in seen), seen
 
 
 # ---- The real harness, skipped unless all of it is configured ---------------------------
