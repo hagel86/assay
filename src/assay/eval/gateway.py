@@ -56,7 +56,7 @@ class GatewayError(RuntimeError):
 
 def https_connection(host: str, port: int, timeout: float) -> http.client.HTTPConnection:
     """The connection to an upstream: TLS, to the host the config names."""
-    return http.client.HTTPSConnection(host, port, timeout=timeout)
+    return http.client.HTTPConnection(host, port, timeout=timeout)
 
 
 @dataclass(frozen=True)
