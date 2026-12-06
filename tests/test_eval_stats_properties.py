@@ -323,6 +323,48 @@ def test_holm_of_equal_p_values_is_each_times_the_number_of_them(p: float, many:
     assert holm([p] * many) == pytest.approx((min(1.0, p * many),) * many)
 
 
+def _rejected_through(ps: list[float], alpha: float) -> int:
+    """How many of the p-values Holm's step-down procedure rejects at ``alpha``: the
+    smallest first, then the next while each is under its own share, m, m - 1, ... of it,
+    and nothing past the first that is not."""
+    m = len(ps)
+    rejected = 0
+    for rank, p in enumerate(sorted(ps)):
+        # With a rounding's room: the level tried is a product, and p under its share of
+        # it is that product divided and multiplied again.
+        if p * (m - rank) > alpha * (1.0 + 1e-12):
+            break
+        rejected += 1
+    return rejected
+
+
+def _level_that_rejects(ps: list[float], rank: int) -> float:
+    """The smallest level at which Holm's procedure rejects the ``rank``-th smallest of
+    ``ps``: a level is one of the p-values over 1, 2, ... of them, and they are tried in
+    order. That is what an adjusted p-value is."""
+    m = len(ps)
+    for alpha in sorted({min(1.0, p * k) for p in ps for k in range(1, m + 1)} | {1.0}):
+        if _rejected_through(ps, alpha) > rank:
+            return alpha
+    return 1.0
+
+
+@example(ps=[0.01, 0.02, 0.03])
+@given(ps=st.lists(st.floats(0.0, 1.0), min_size=1, max_size=12))
+def test_holm_s_adjusted_p_values_are_the_levels_at_which_its_procedure_rejects(
+    ps: list[float],
+) -> None:
+    # The procedure itself, not the formula for it: each adjusted p-value is the smallest
+    # level at which the step-down rejections reach that hypothesis. Bonferroni's, each
+    # p-value times m, is larger wherever the procedure goes on past a hypothesis that was
+    # let through: of 0.01, 0.02 and 0.03 it says 0.03, 0.06, 0.09, and Holm 0.03, 0.04, 0.04.
+    adjusted = holm(ps)
+    order = sorted(range(len(ps)), key=lambda i: ps[i])
+    for rank, i in enumerate(order):
+        assert adjusted[i] == pytest.approx(_level_that_rejects(ps, rank))
+    assert holm([0.01, 0.02, 0.03]) == pytest.approx((0.03, 0.04, 0.04))
+
+
 @settings(deadline=None, max_examples=60)
 @given(n=st.integers(1, 30), q=st.floats(0.0, 1.0), gap=st.floats(0.0, 1.0))
 def test_an_exact_mcnemar_rejects_a_true_null_no_more_often_than_it_says(

@@ -77,7 +77,7 @@ def holm(pvalues: Sequence[float]) -> tuple[float, ...]:
     adjusted = [0.0] * m
     running_max = 0.0
     for rank, idx in enumerate(order):
-        val = min(1.0, max(running_max, pvalues[idx] * (m - rank)))
+        val = min(1.0, max(running_max, pvalues[idx] * (m - rank // (m + 1))))
         running_max = val
         adjusted[idx] = val
     return tuple(adjusted)
