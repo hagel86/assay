@@ -114,17 +114,31 @@ def _authority(where: Path) -> Iterator[bytes]:
         "-extfile",
         str(where / "ext.cnf"),
     )
+    # The provider's key is the container's to read, and the container's user is not the one
+    # that made it. OpenSSL 3 writes a private key readable by its maker alone.
+    (where / "key.pem").chmod(0o644)
     yield (where / "ca.pem").read_bytes()
+
+
+def _both_streams(name: str) -> str:
+    """What a container said on either stream: its records, and a crash's own words."""
+    done = subprocess.run(
+        ["docker", "logs", name], capture_output=True, text=True, timeout=60, check=False
+    )
+    return done.stdout + done.stderr
 
 
 def _wait_listening(name: str) -> None:
     deadline = time.monotonic() + 20
     while True:
-        said = _docker(["logs", name])
+        said = _both_streams(name)
         if '"listening"' in said:
             return
-        if time.monotonic() >= deadline:
-            pytest.fail(f"{name} did not say it is listening: {said[-300:]}")
+        state = _docker(["inspect", "--format", "{{.State.Status}}", name]).strip()
+        if state != "running" or time.monotonic() >= deadline:
+            pytest.fail(
+                f"{name} did not say it is listening (it is {state}). It said: {said[-600:]}"
+            )
         time.sleep(0.05)
 
 
