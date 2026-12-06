@@ -625,7 +625,7 @@ class DockerBackend:
         if timed_out:
             self._remove_container(handle.container_name, child_env)
         try:
-            self._snapshot(handle, required=False)
+            self._snapshot(handle, required=True)
         except BaseException:
             self._tear_down(handle, child_env)
             raise
