@@ -4,7 +4,8 @@ Item 4 of the testing-methods brief. Each seed is a run: so many tasks, arms and
 cap on tokens, on trials and on wall time, and a script of what each trial comes to, all
 drawn by the seed. A trial is graded (it passes or it fails), cut off by the provider
 before or after it wrote a patch, over its own cap, timed out, kept from its container by
-the daemon, a harness crash, a sandbox that failed; it measured its tokens or did not. Now
+the daemon, a harness crash, a sandbox that failed, invalid (a patch with a symlink in it,
+or a judge's log with no report in it); it measured its tokens or did not. Now
 and then the provider rejects a credential or cuts off several trials in a row, the user
 interrupts, or the budget refuses the plan. Most runs are resumed, once or twice, each on
 a script of its own and sometimes with the token cap raised; now and then a resume lowers a
@@ -25,9 +26,12 @@ After every start and every resume, the same things are checked:
   the run ended, the message saying truly why;
 - no sandbox is left behind, and no trial started past the wall.
 
-One worker, and clocks of the run's own, so a seed gives the same run every time. A fixed
-small set of seeds runs with the suite, and a larger one, marked ``nightly``, on the
-schedule. A failure names its seed, and ``-k seed-17`` runs that one alone.
+One worker, and clocks of the run's own, so a seed gives the same run every time. What is
+checked is checked of a serial run: with several workers two trials are in flight when a
+cap bites, and which was cut off first is not a seed's to say. Those paths are
+``test_eval_run.py``'s and ``test_eval_budget.py``'s. A fixed small set of seeds runs with
+the suite, and a larger one, marked ``nightly``, on the schedule. A failure names its seed,
+and ``-k seed-17`` runs that one alone.
 """
 
 from __future__ import annotations
@@ -60,7 +64,7 @@ from assay.eval.sandbox.base import (
     SandboxSpec,
     UsageMeter,
 )
-from assay.eval.store import RETRYABLE_OUTCOMES, EvalStore, EvalTrial
+from assay.eval.store import EvalStore, EvalTrial
 from assay.eval.types import BudgetSpec, HarnessSpec
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep, FakeHandle
@@ -68,9 +72,10 @@ from assay.testing.fake_testrunner import FakeTestRunner
 from assay.types import Outcome
 
 # The seeds that run with the suite, and the set the nightly job runs: those, and 300 more.
-# Each is a whole run, and takes about half a second.
-CI_SEEDS = range(24)
-NIGHTLY_SEEDS = range(324)
+# Each is a whole run, and takes about half a second. The 40 reach every path the
+# scenarios draw at least twice.
+CI_SEEDS = range(40)
+NIGHTLY_SEEDS = range(340)
 
 _AT_CAP = "stopped at budget.max_tokens"
 _AT_LIMITS = "stopped after 3 consecutive provider_limit trials"
@@ -93,17 +98,26 @@ _CRASHED = "crash"
 _SANDBOX = "sandbox"
 _REJECTED_CRED = "rejected"
 _INTERRUPTED = "interrupted"
-_GRADED_KINDS = frozenset({_GRADED, _PATCHED_LIMIT, _TIMEOUT})
+_SYMLINK = "a patch with a symlink in it"
+_NO_REPORT = "a judge's log with no report in it"
+# The kinds that ask the judge, once.
+_GRADED_KINDS = frozenset({_GRADED, _PATCHED_LIMIT, _TIMEOUT, _NO_REPORT})
 _KINDS: tuple[tuple[str, int], ...] = (
-    (_GRADED, 34),
-    (_LIMIT, 12),
+    (_GRADED, 26),
+    (_LIMIT, 10),
     (_PATCHED_LIMIT, 8),
     (_TIMEOUT, 8),
     (_OWN_CAP, 8),
-    (_DAEMON_DOWN, 8),
-    (_CRASHED, 8),
-    (_SANDBOX, 8),
+    (_DAEMON_DOWN, 6),
+    (_CRASHED, 6),
+    (_SANDBOX, 6),
+    (_SYMLINK, 6),
+    (_NO_REPORT, 6),
 )
+# The outcomes the platform is at fault for. A resume runs a trial with one of them again,
+# and any other finished trial never. Said here in this file's own words, and not read from
+# the store: a change there is what this is to notice.
+_RUN_AGAIN = frozenset({"infra_error", "grader_error"})
 _SIGNALS = {
     _LIMIT: "provider_limit",
     _PATCHED_LIMIT: "provider_limit",
@@ -125,6 +139,8 @@ _ENDED: dict[str, tuple[str, str | None]] = {
     _CRASHED: (_HARNESS, "harness_crash"),
     _SANDBOX: (_INFRA, "sandbox_infra"),
     _REJECTED_CRED: (_INFRA, "credential_rejected"),
+    _SYMLINK: ("invalid", "symlink"),
+    _NO_REPORT: ("invalid", "unparseable_report"),
 }
 
 
@@ -196,7 +212,7 @@ def _scenario(seed: int) -> Scenario:
     planned = tasks * arms * epochs
     first = list(_script(rng, planned))
     # Now and then the user interrupts a trial: which one says the seed.
-    if rng.random() < 0.35:
+    if rng.random() < 0.45:
         where = rng.randrange(planned)
         first[where] = replace(first[where], kind=_INTERRUPTED)
     factors: list[int | str] = rng.choices(
@@ -331,8 +347,11 @@ def _answers(draw: Draw, clock: _Clock) -> list[FakeExecStep]:
     """The sandbox's answers to a trial drawn as this one: one exec, three where it fails."""
 
     def took(work: Path) -> None:
-        if draw.kind in (_GRADED, _PATCHED_LIMIT):
+        if draw.kind in (_GRADED, _PATCHED_LIMIT, _NO_REPORT, _SYMLINK):
             _fix(work)
+        if draw.kind == _SYMLINK:
+            # A link, which no patch may carry: the extractor refuses the whole of it.
+            (work / "link.py").symlink_to("app.py")
         clock.now += draw.seconds
 
     if draw.kind == _SANDBOX:
@@ -375,6 +394,13 @@ def _log(passes: bool) -> str:
     )
 
 
+def _answer(draw: Draw) -> tuple[int, str]:
+    """What the judge answers a trial that asks it, once."""
+    if draw.kind == _NO_REPORT:
+        return 0, json.dumps({"exitcode": 0, "summary": {"total": 0}})
+    return (0 if draw.passes else 1, _log(draw.passes))
+
+
 def _came_to(draw: Draw) -> tuple[str, str | None]:
     """What a trial drawn as this one ends as: its outcome, and why where there is a why.
 
@@ -388,7 +414,7 @@ def _came_to(draw: Draw) -> tuple[str, str | None]:
 
 def _terminal(row: EvalTrial) -> bool:
     """A trial that completed, as a resume sees it: done, with a result it is not run again for."""
-    return row.status == "done" and row.outcome not in RETRYABLE_OUTCOMES
+    return row.status == "done" and row.outcome not in _RUN_AGAIN
 
 
 def _tokens(row: EvalTrial) -> int:
@@ -437,13 +463,7 @@ def _simulate(seed: int, tmp_path: Path) -> None:
         steps, draws = _staged(script, clock)
         backend = _Backend(steps, draws, clock)
         # Only a graded trial asks the judge, once. Any other call is refused.
-        judge = FakeTestRunner(
-            [
-                (0 if draw.passes else 1, _log(draw.passes))
-                for draw in draws
-                if draw.kind in _GRADED_KINDS
-            ]
-        )
+        judge = FakeTestRunner([_answer(draw) for draw in draws if draw.kind in _GRADED_KINDS])
         deadline = clock.now + budget.max_wall_hours * 3600.0
         out = run_eval(
             replace(cfg, budget=budget),
@@ -584,6 +604,11 @@ def _check(
                 f"{budget.max_tokens}"
             )
         counted += _tokens(row)
+    if cut and budget.max_tokens is not None:
+        # The trial the user interrupted started too, after every one of these was written down.
+        assert counted < budget.max_tokens, said(
+            f"{started[-1]} started with {counted} tokens spent of a cap of {budget.max_tokens}"
+        )
     replaced = sum(_tokens(before[row.trial_id]) for row in finished if row.trial_id in before)
     assert counted == sum(_tokens(row) for row in rows) + replaced, said(
         "the run's count is not the rows' and what they replaced"
@@ -603,7 +628,7 @@ def _check(
 
     # How the run ended: the exit code, the status, the message, and whether that is so.
     pending = sum(1 for row in rows if row.status == "pending")
-    platform = any(row.outcome in RETRYABLE_OUTCOMES for row in rows)
+    platform = any(row.outcome in _RUN_AGAIN for row in rows)
     if out.status == "finished":
         assert out.exit_code == (2 if platform else 0) and out.message == "" and pending == 0, said(
             f"the run finished, and said: {out}; {pending} still pending"
