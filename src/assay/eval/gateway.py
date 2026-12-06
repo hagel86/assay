@@ -733,14 +733,9 @@ class _Handler(BaseHTTPRequestHandler):
             if received > limit:
                 self._discard_rest(size)
                 raise too_large
-            data = self.rfile.read(size)
-            if len(data) < size:
-                # As with a length: the client's side closed inside a chunk. Not the
-                # message it framed, and not one to send on.
-                raise _Refused(
-                    400, "invalid_request_error", "request body shorter than its chunks say"
-                )
-            chunks.append(data)
+            # A client whose side closes inside a chunk is refused by the size line that
+            # follows it, at which nothing is left.
+            chunks.append(self.rfile.read(size))
             self.rfile.read(2)
         self._skip_trailers()
         return b"".join(chunks)
