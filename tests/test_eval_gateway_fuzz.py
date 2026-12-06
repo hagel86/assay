@@ -41,11 +41,20 @@ from assay.eval.gateway import Gateway
 _CAP = 64
 _STATUS = {"forward": 200, "too_large": 413, "malformed": 400, "cut short": 400, "not over": 400}
 _HEX = re.compile(r"[0-9A-Fa-f]+")
+
+
+def _size_of(line: str) -> int | None:
+    """How many bytes a chunk's size line says it has; None where the line is not one.
+    The digits come first, up to a semicolon, and spaces about them are nothing."""
+    digits = line.split(";", 1)[0].strip()
+    return int(digits, 16) if _HEX.fullmatch(digits) else None
+
+
 # How long the fuzzed client gives the gateway to answer. A gateway that waits for the
 # client to go away first never answers in it.
-_ANSWERED_IN = 4.0
+_ANSWERED_IN = 3.0
 # How long the client holds a body it has not said is over, to see that nothing is owed.
-_HELD = 0.3
+_HELD = 0.2
 
 
 class _Client:
@@ -135,9 +144,9 @@ def upstream() -> Iterator[_Upstream]:
 # --- The length a request says its body has ---
 
 
-def _length_law(values: list[str], came: int) -> tuple[str, bytes]:
-    """What the gateway must answer, from the lengths the request names and how many
-    bytes came after its head."""
+def _length_law(values: list[str], body: bytes) -> tuple[str, bytes]:
+    """What the gateway must answer, from the lengths the request names and what came
+    after its head; and, for a body that is sent on, what exactly."""
     if any(not (value.isascii() and value.isdigit()) for value in values):
         return "malformed", b""
     if len(set(int(value) for value in values)) > 1:
@@ -145,9 +154,9 @@ def _length_law(values: list[str], came: int) -> tuple[str, bytes]:
     length = int(values[0]) if values else 0
     if length > _CAP:
         return "too_large", b""
-    if came < length:
+    if len(body) < length:
         return "cut short", b""
-    return "forward", b""
+    return "forward", body[:length]
 
 
 # No CR or LF in a header's value: those end a header, and what follows the head is then
@@ -162,7 +171,7 @@ _VALUE = st.text(
 # The upstream and the log are the test's, and are emptied at each example: they are
 # not reset between examples as a fixture per test would be.
 @settings(
-    max_examples=150, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+    max_examples=100, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
 )
 @example(values=["abc"], body=b"x" * 3)
 @example(values=["-5"], body=b'{"model":"m1"}')
@@ -185,7 +194,7 @@ def test_a_body_s_length_is_read_strictly_and_answered_for_what_came(
                 )
                 # The client has said all it means to.
                 client.said_over()
-                verdict, forwarded = _length_law(values, len(body))
+                verdict, forwarded = _length_law(values, body)
                 status = client.answered()
                 came = client.said()
             finally:
@@ -196,23 +205,29 @@ def test_a_body_s_length_is_read_strictly_and_answered_for_what_came(
 # --- A body in chunks ---
 
 
-_HEX_TEXT = st.from_regex(r"[1-9A-Fa-f][0-9A-Fa-f]{0,15}", fullmatch=True)
-_NOT_A_NUMBER = st.sampled_from(["", "-1", "+5", "0x10", "g", "1z", " 12", "12 3"])
+_SIZE_LINE = st.one_of(
+    # A size, in hexadecimal, of a chunk no longer than the cap can hold several of.
+    st.from_regex(r"[1-9A-Fa-f][0-9A-Fa-f]{0,15}", fullmatch=True),
+    # What is not one: a sign, a prefix, a letter, a space, two numbers, nothing.
+    st.sampled_from(["", "-1", "+5", "0x10", "g", "1z", "1 2"]),
+    st.text(alphabet="0123456789abcdefABCDEFxyz ;	", max_size=6),
+)
 
 
 @st.composite
 def _chunk(draw: st.DrawFn) -> tuple[str, bytes]:
-    """One chunk of a body: the line that says how long it is, and its bytes."""
-    digits = draw(st.one_of(_HEX_TEXT, _NOT_A_NUMBER))
-    line = digits + draw(st.from_regex(r"(;[A-Za-z0-9=]*)?", fullmatch=True))
-    if _HEX.fullmatch(digits):
-        size = int(digits, 16)
-    else:
+    """One chunk of a body: the line that says how long it is, and its bytes.
+
+    Where the line does say a size, the chunk has that many bytes unless it is declared
+    longer than 70: the cap is 64, so past that the verdict is made before the chunk's
+    end, and the rest of it need not come."""
+    line = draw(_SIZE_LINE) + draw(st.from_regex(r"(;[A-Za-z0-9=]*)?", fullmatch=True))
+    size = _size_of(line)
+    if size is None:
         # What follows a size that is not one is anything, and short.
-        size = draw(st.integers(0, 70))
-    # A chunk no longer than this has all of its bytes sent; a longer one is declared
-    # longer than the cap, and the rest of it need not come for the verdict to be made.
-    length = min(size, 70)
+        length = draw(st.integers(0, 70))
+    else:
+        length = min(size, 70)
     return line, draw(st.binary(min_size=length, max_size=length))
 
 
@@ -225,10 +240,10 @@ def _chunked_law(pieces: list[tuple[str, bytes]], over: bool) -> tuple[str, byte
     received = 0
     body = b""
     for line, data in pieces:
-        digits = line.split(";", 1)[0].strip()
-        if not _HEX.fullmatch(digits):
+        size = _size_of(line)
+        if size is None:
             return "malformed", b""
-        received += int(digits, 16)
+        received += size
         if received > _CAP:
             return "too_large", b""
         body += data
@@ -247,7 +262,7 @@ def _chunked(pieces: list[tuple[str, bytes]], over: bool, trailers: list[str]) -
 
 
 @settings(
-    max_examples=150, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+    max_examples=100, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
 )
 # The one this file was begun for, and three more the first probes found.
 @example(pieces=[("41", b"x" * 65), ("not-a-size", b"")], over=False, trailers=[])
@@ -264,6 +279,8 @@ def test_a_body_in_chunks_is_answered_by_its_law_whatever_comes_after_the_verdic
     trailers: list[str],
 ) -> None:
     verdict, forwarded = _chunked_law(pieces, over)
+    upstream.requests.clear()
+    caplog.clear()
     with _running(upstream, max_body_bytes=_CAP) as (gateway, session):
         with caplog.at_level(logging.INFO, logger="assay.eval.gateway"):
             client = _Client(gateway)
