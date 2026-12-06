@@ -191,3 +191,95 @@ def test_a_body_s_length_is_read_strictly_and_answered_for_what_came(
             finally:
                 client.close()
     _checked(upstream, caplog, verdict, status, came, (values, len(body)), forwarded)
+
+
+# --- A body in chunks ---
+
+
+_HEX_TEXT = st.from_regex(r"[1-9A-Fa-f][0-9A-Fa-f]{0,15}", fullmatch=True)
+_NOT_A_NUMBER = st.sampled_from(["", "-1", "+5", "0x10", "g", "1z", " 12", "12 3"])
+
+
+@st.composite
+def _chunk(draw: st.DrawFn) -> tuple[str, bytes]:
+    """One chunk of a body: the line that says how long it is, and its bytes."""
+    digits = draw(st.one_of(_HEX_TEXT, _NOT_A_NUMBER))
+    line = digits + draw(st.from_regex(r"(;[A-Za-z0-9=]*)?", fullmatch=True))
+    if _HEX.fullmatch(digits):
+        size = int(digits, 16)
+    else:
+        # What follows a size that is not one is anything, and short.
+        size = draw(st.integers(0, 70))
+    # A chunk no longer than this has all of its bytes sent; a longer one is declared
+    # longer than the cap, and the rest of it need not come for the verdict to be made.
+    length = min(size, 70)
+    return line, draw(st.binary(min_size=length, max_size=length))
+
+
+_PIECES = st.lists(_chunk(), max_size=3)
+_TRAILERS = st.lists(st.text(alphabet="abcdefghijklmnopqrstuvwxyz", max_size=8), max_size=2)
+
+
+def _chunked_law(pieces: list[tuple[str, bytes]], over: bool) -> tuple[str, bytes]:
+    """What the gateway must answer of a chunked body, read as the law above reads it."""
+    received = 0
+    body = b""
+    for line, data in pieces:
+        digits = line.split(";", 1)[0].strip()
+        if not _HEX.fullmatch(digits):
+            return "malformed", b""
+        received += int(digits, 16)
+        if received > _CAP:
+            return "too_large", b""
+        body += data
+    if not over:
+        return "not over", b""
+    return "forward", body
+
+
+def _chunked(pieces: list[tuple[str, bytes]], over: bool, trailers: list[str]) -> bytes:
+    said = b""
+    for line, data in pieces:
+        said += line.encode("ascii") + b"\r\n" + data + b"\r\n"
+    if over:
+        said += b"0\r\n" + b"".join(t.encode() + b"\r\n" for t in trailers) + b"\r\n"
+    return said
+
+
+@settings(
+    max_examples=150, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+# The one this file was begun for, and three more the first probes found.
+@example(pieces=[("41", b"x" * 65), ("not-a-size", b"")], over=False, trailers=[])
+@example(pieces=[("41", b"x" * 65)], over=False, trailers=[])
+@example(pieces=[("FFFFFFFFFFFFFFFF", b"x" * 10)], over=False, trailers=[])
+@example(pieces=[("-1", b"")], over=True, trailers=[])
+@example(pieces=[("28", b"x" * 40), ("28", b"x" * 40)], over=True, trailers=[])
+@given(pieces=_PIECES, over=st.booleans(), trailers=_TRAILERS)
+def test_a_body_in_chunks_is_answered_by_its_law_whatever_comes_after_the_verdict(
+    upstream: _Upstream,
+    caplog: pytest.LogCaptureFixture,
+    pieces: list[tuple[str, bytes]],
+    over: bool,
+    trailers: list[str],
+) -> None:
+    verdict, forwarded = _chunked_law(pieces, over)
+    with _running(upstream, max_body_bytes=_CAP) as (gateway, session):
+        with caplog.at_level(logging.INFO, logger="assay.eval.gateway"):
+            client = _Client(gateway)
+            try:
+                client.send(
+                    _head(session.placeholder, "Transfer-Encoding: chunked")
+                    + _chunked(pieces, over, trailers)
+                )
+                # The client keeps the connection open and waits for its answer: the worst
+                # case for a gateway that would rather the rest came first.
+                if verdict == "not over":
+                    assert client.answered(within=_HELD) is None, (pieces, client.said()[:200])
+                    # It will say nothing more. A body cut short is not one to send on.
+                    client.said_over()
+                status = client.answered()
+                came = client.said()
+            finally:
+                client.close()
+    _checked(upstream, caplog, verdict, status, came, (pieces, over, trailers), forwarded)
