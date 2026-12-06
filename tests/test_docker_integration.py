@@ -1,7 +1,7 @@
 """The docker ``TestRunner`` against a real daemon (COLLECTOR 5.4).
 
-Skipped unless the docker CLI can reach its daemon: this is the one opt-in
-integration test of the runner, marked ``integration`` so the default suite
+Skipped unless the docker CLI can reach its daemon: these are the opt-in
+integration tests of the runner, marked ``integration`` so the default suite
 (``addopts -m "not integration"``) never needs docker.
 
 There is no literal ``python:3.11-slim@sha256:…`` pinned here: this test was

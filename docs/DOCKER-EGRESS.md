@@ -153,10 +153,10 @@ iptables -F ASSAY-EVAL-<trial> && iptables -X ASSAY-EVAL-<trial>
 `<subnet>` is what docker says of the trial's network:
 `docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' assay-eval-net-<uuid>`.
 Written for a gateway on the host, `<bridge-ip>` and `<gateway-port>` were the bridge
-address of the trial's network and the port its gateway listened on. The test gives the
-gateway's address as it is now: its container's, on the trial's network. Nothing an agent
-sends to its own gateway crosses the host's `INPUT` chain, so the ACCEPT line matches
-nothing: what the chain does is its DROP.
+address of the trial's network and the port its gateway listened on. The test still gives the
+bridge address of the trial's network, and the port of the gateway as it is now, in its
+container. Nothing an agent sends to its own gateway crosses the host's `INPUT` chain, so the
+ACCEPT line matches nothing: what the chain does is its DROP.
 
 ### 2.2 Why the probe needs the one line
 
@@ -413,7 +413,7 @@ On OrbStack, 5 December 2026 (§2.3), with the gateway in its container:
   asked.
 
 On GitHub's `ubuntu-latest` runner, 6 December 2026 (§3.4; Docker 29.4.2, iptables 1.8.11 on
-the nf_tables backend, the user not root):
+the nf_tables backend, the user not root and changing the firewall through `sudo`):
 
 - **Without any rule, a container on an internal network reaches a host listener.** The
   listener was bound on every interface and asked at the network's bridge address.
@@ -425,7 +425,8 @@ the nf_tables backend, the user not root):
   trial's container did not reach another trial's gateway; the agent's two requests were
   refused by the gateway, as on OrbStack; **the gateway container resolved its provider's
   name**; and an image was built with `docker build`.
-- **A user-defined network's bridge is named `br-<12 hex digits>`** (`br-12a43cb3cdf2`).
+- **A user-defined network's bridge is named `br-<12 hex digits>`** (`br-12a43cb3cdf2`, and
+  `br-e0b5d9cbf386` in the run after).
 
 Not on any real daemon yet: a real harness. And one Linux host is one: another Docker version,
 `iptables-legacy`, a host whose `INPUT` chain has rules of its own, and IPv6 have not been run.
