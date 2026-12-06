@@ -468,7 +468,7 @@ def run_eval(
                     "with, so it would decide the run differently"
                 )
             stored_budget = BudgetSpec(**json.loads(existing_run.budget_json))
-            lowered = None
+            lowered = budget_is_no_stricter(config.budget, stored_budget)
             if lowered is not None:
                 return refuse(f"cannot resume: the budget lowers {lowered} below the run's")
 
