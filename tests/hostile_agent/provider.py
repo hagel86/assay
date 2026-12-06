@@ -55,7 +55,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "path": self.path,
                     "bearer": which,
                     "model": model,
-                    "status": status,
+                    # For ``hold``, nothing: it is never answered.
+                    "status": None if mode == "hold" else status,
                 }
             ),
             flush=True,

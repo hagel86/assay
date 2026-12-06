@@ -149,7 +149,13 @@ def _document(tmp_path: Path, gateway_image: str, script: str) -> dict[str, obje
     }
 
 
-def _trial(tmp_path: Path, backend: Backend, config: EvalConfig, task: EvalTask) -> TrialExecution:
+def _trial(
+    tmp_path: Path,
+    backend: Backend,
+    config: EvalConfig,
+    task: EvalTask,
+    infra_max_attempts: int = 1,
+) -> TrialExecution:
     """One trial of the bundle's script on the stage, through the gateway in its container."""
     arm = config.arms[0]
     return execute_trial(
@@ -169,7 +175,7 @@ def _trial(tmp_path: Path, backend: Backend, config: EvalConfig, task: EvalTask)
         Grader(FakeTestRunner([(0, _PASS_LOG)])),
         config,
         workdir=tmp_path / "trial",
-        infra_max_attempts=1,
+        infra_max_attempts=infra_max_attempts,
         secrets=(_MADE_UP,),
     )
 
