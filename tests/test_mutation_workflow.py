@@ -72,3 +72,14 @@ def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs()
     assert ran[-1].endswith(
         f"uv run python -m tools.mutation --all --shard ${{{{ matrix.part }}}}/{len(parts)}"
     )
+
+
+def test_the_nightly_job_s_name_is_one_github_shows_as_written_where_it_skips_the_job() -> None:
+    # A pull request's run skips the nightly job before its matrix is expanded, and GitHub
+    # shows a skipped job's name as written. With the part's number in the name by an
+    # expression, every pull request listed `mutants of everything (${{ matrix.part }} of 6)`
+    # among its checks. When the job runs, GitHub puts the part's number after the name
+    # itself (`mutants of everything (1)`).
+    job = _workflow()["jobs"]["nightly"]
+
+    assert job["name"] == "mutants of everything"
