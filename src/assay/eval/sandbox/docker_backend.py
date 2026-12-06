@@ -606,9 +606,7 @@ class DockerBackend:
             user=self._user,
             image_env=handle.image_env,
             env_overrides=given,
-            network=handle.gateway.outbound
-            if isinstance(handle.gateway, ContainerGateway)
-            else handle.network_name or "none",
+            network=handle.network_name or "none",
         )
         handle.started = True
         start = self._clock()
