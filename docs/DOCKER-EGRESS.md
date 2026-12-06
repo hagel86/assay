@@ -9,11 +9,12 @@ harness's own process, on the trial network's bridge address, which only a host'
 daemon lets it bind (§1.2). As a container it runs on any Docker host.
 
 **Status.** The pieces are checked at the unit level, on a fake docker CLI and a real gateway
-on loopback, and they have been run against one real daemon, OrbStack's, which answers a
-different question than the Linux host the rule of §2.1 is written for: §2.3 says what it
-showed, on 4 December (gateway in the harness's process) and on 5 December 2026 (gateway in
-its container). **Nothing in here has been run on a Linux host.** Section 5 lists what the
-first run there has to establish, and its result goes there.
+on loopback, and they run against two real daemons. OrbStack's answers a different question
+than the Linux host the rule of §2.1 is written for (§2.3: 4 December, gateway in the
+harness's process; 5 and 6 December 2026, gateway in its container). GitHub's `ubuntu-latest`
+runner is such a Linux host, and CI installs the rule there and runs the integration tests on
+every push (§3.4). The first run there was on 6 December 2026: §5.3 says what it showed, and
+§5.4 what is still open.
 
 ## 1. What a trial with a credential gets
 
@@ -152,10 +153,10 @@ iptables -F ASSAY-EVAL-<trial> && iptables -X ASSAY-EVAL-<trial>
 `<subnet>` is what docker says of the trial's network:
 `docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' assay-eval-net-<uuid>`.
 Written for a gateway on the host, `<bridge-ip>` and `<gateway-port>` were the bridge
-address of the trial's network and the port its gateway listened on. The test gives the
-gateway's address as it is now: its container's, on the trial's network. Nothing an agent
-sends to its own gateway crosses the host's `INPUT` chain, so the ACCEPT line matches
-nothing: what the chain does is its DROP.
+address of the trial's network and the port its gateway listened on. The test still gives the
+bridge address of the trial's network, and the port of the gateway as it is now, in its
+container. Nothing an agent sends to its own gateway crosses the host's `INPUT` chain, so the
+ACCEPT line matches nothing: what the chain does is its DROP.
 
 ### 2.2 Why the probe needs the one line
 
@@ -190,7 +191,8 @@ in a virtual machine too; it has not been measured.
 - The probe, run by hand, answered `True` in half a second and left nothing behind.
 
 **5 December 2026, with the gateway in its container.** A credentialed trial runs: five of
-the seven integration tests pass (§3.2). What else the day showed:
+the integration tests pass (§3.2 has the 6 December run, the same five). What else the day
+showed:
 
 - `docker cp` into a created container takes about 40 ms, `docker start` about 0.1 s and
   `docker exec` about 30 ms. `docker cp` is refused on a read-only root filesystem, so the
@@ -208,7 +210,7 @@ the seven integration tests pass (§3.2). What else the day showed:
   trial. No trial's container is on a user-defined network: an agent's container is on its
   internal network alone, and has that one route and no other. So **from trial B's own
   container, trial A's gateway is not reached**, which is what
-  `test_one_trials_container_cannot_reach_another_trials_gateway` asks: of the seven tests
+  `test_one_trials_container_cannot_reach_another_trials_gateway` asks: of the tests
   below, it is one of the five that pass here (§3.2), and it is the one this finding could
   have failed. And a gateway answers only its own trial's placeholder.
 
@@ -267,31 +269,34 @@ Each one skips, saying why, if the host lacks what it needs.
 | Test | Needs | Shows |
 |---|---|---|
 | `test_a_trial_reaches_its_gateway_and_neither_a_public_ip_nor_a_public_name` | Docker, both images | From the trial's container: the gateway answers; `1.1.1.1:80` and a lookup of `api.anthropic.com` both fail. |
-| `test_the_host_rule_closes_the_host_to_a_trial_and_leaves_its_own_gateway_open` | the above, `iptables`, root | A second host service on all interfaces is reached without the rule and not with it, while the trial's own gateway is reached both times. Skips if the host already drops it. |
+| `test_the_host_rule_closes_the_host_to_a_trial_and_leaves_its_own_gateway_open` | the above, `iptables`, and root's or sudo's right (without a password) | A second host service on all interfaces, asked at the network's bridge address, is reached without the rule and not with it, while the trial's own gateway is reached both times. Skips where the service is not reached without any rule: there is nothing for the rule to close. |
 | `test_one_trials_container_cannot_reach_another_trials_gateway` | the above | From trial B's container, trial A's gateway is not reached. If the host lets B reach it, the test fails: it tries B's own rule first, which is what stopped this when a gateway was an address of the host, and no rule of B's can stop it now. Nothing skips it on the way: a host where that rule cannot be set is no reason to. |
 | `test_the_agent_s_requests_reach_the_gateway_in_its_container_and_are_answered` | the above | A fake agent asks the gateway with a bearer that is not the trial's, and for a model the arm did not allow: `401` and `403`, one line each in the gateway's log. The trial goes on and passes, and the token is in nothing kept. |
+| `test_with_the_host_closed_to_its_containers_the_gateway_container_still_resolves_names` | the above, a host closed to its containers | The probe says no container reaches the host; then a script run in the gateway's container (`docker exec`) resolves the provider's name. Skips where the probe says the host is open: no rule is in place for the DNS to survive. |
 | `test_a_request_with_the_placeholder_is_sent_upstream_and_the_upstream_s_refusal_comes_back` | the above, `ASSAY_TEST_UPSTREAM_BASE_URL` | **One request leaves the host**, with a token that is good for nothing: the provider's `401` comes back through the gateway, and the trial is `credential_rejected`. Without the variable the test skips and nothing leaves the host. |
 | `test_eval_run_from_the_cli_goes_through_a_real_sandbox_and_its_gateway` | the above | `assay eval run`, `status` and `report` on a real daemon: the config from a file, the sandbox and its gateway as the registry makes them, the probe asked; `egress_denied: 2` in the status, with the two refusals by why. |
 | `test_the_real_harness_through_the_gateway` | §3.3 | A real harness, a real token, the real provider. |
 
 The second needs the right to change the firewall, for the rule of one trial (§2.1), and
-skips without it, saying so. The third tries that rule only if the host lets one trial reach
+skips without it, saying so: with root it is iptables by itself, elsewhere `sudo` without a
+password. The third tries that rule only if the host lets one trial reach
 another's gateway, and only tries it: where it cannot be set, the test goes on to what the
 container saw and fails on it. The real-harness check needs the host rule in place first
 (§3.3).
 
-**On OrbStack, 5 December 2026**, with the gateway in its container (both images the stock
-Python image by digest, and `ASSAY_TEST_UPSTREAM_BASE_URL=https://api.anthropic.com`): **five
-pass and two skip**, in 18 s. Each one, by name:
+**On OrbStack, 6 December 2026**, with the gateway in its container (both images the stock
+Python image `python@sha256:5b5fe805…` by the digest of its index): **five pass and three
+skip**, in 18 s. Each one, by name:
 
 | Test | On OrbStack |
 |---|---|
 | `test_a_trial_reaches_its_gateway_and_neither_a_public_ip_nor_a_public_name` | Passes. |
-| `test_the_host_rule_closes_the_host_to_a_trial_and_leaves_its_own_gateway_open` | Skips. Without the rule the second service is already refused (`ConnectionRefusedError`): the daemon's virtual machine drops a container's packets to the host's own services, so the rule has nothing left to close. |
+| `test_the_host_rule_closes_the_host_to_a_trial_and_leaves_its_own_gateway_open` | Skips. Without a rule the second service is `ConnectionRefusedError`: the daemon runs in a virtual machine, the bridge address is the virtual machine's, and the listener is on the Mac and not in it. (Until this day the test asked at the gateway container's address, which is refused on every host; on 5 December that was taken for the virtual machine dropping a container's packets to the host's own services.) |
 | `test_one_trials_container_cannot_reach_another_trials_gateway` | Passes: from trial B's container, trial A's gateway is not reached, and nothing skipped on the way to that answer. |
 | `test_the_agent_s_requests_reach_the_gateway_in_its_container_and_are_answered` | Passes. |
 | `test_a_request_with_the_placeholder_is_sent_upstream_and_the_upstream_s_refusal_comes_back` | Passes: the provider's `401` for a bearer that is good for nothing comes back. |
 | `test_eval_run_from_the_cli_goes_through_a_real_sandbox_and_its_gateway` | Passes. |
+| `test_with_the_host_closed_to_its_containers_the_gateway_container_still_resolves_names` | Passes: the probe says no container reaches the host here, and in the gateway's container the provider's name resolves. |
 | `test_the_real_harness_through_the_gateway` | Skips: no harness bundle is configured (§3.3). |
 
 The third one's passing is not at odds with §2.3. That finding is about a container on a
@@ -299,8 +304,8 @@ user-defined network, which no trial's container is on. The day before, with the
 the harness's process, all four that there were skipped, at `cannot listen on <bridge
 address>:0`.
 
-**They are written for a Linux host, and have not been run on one.** The first run there is a
-test of these tests as much as of the isolation.
+**On GitHub's `ubuntu-latest` runner**, in CI, all eight but the real-harness check and the
+opt-in request to the provider pass: §3.4, and what the first run there showed in §5.3.
 
 ### 3.3 The real-harness check
 
@@ -322,6 +327,31 @@ prints what the gateway saw and fails if there was no request, none was accepted
 other than the arm's was asked for, or a path other than `/v1/messages` was used. If the trial
 ends before an agent has run, it fails with the sandbox's reason instead; that is not the
 harness ignoring the gateway.
+
+### 3.4 In CI: GitHub's `ubuntu-latest` runner
+
+A job of the `CI` workflow (`.github/workflows/ci.yml`, `docker`) runs these tests on every
+push and pull request, and fails on one that skips. In order:
+
+1. `docker version` and `sudo iptables --version`. In this job either one missing is a
+   failure, and stops the job: nowhere here is it a skip.
+2. Both images, pulled by digest. The tests run theirs with `--pull never`. One stock Python
+   image serves for both, by the digest of its index, so the same reference runs on an arm64
+   laptop and on the amd64 runner.
+3. `test_the_host_rule_closes_the_host_to_a_trial_and_leaves_its_own_gateway_open`, before
+   anything is installed: it needs the host open to its containers, to show what a rule closes.
+4. The line of §2.1, `sudo iptables -A INPUT -i br-+ -j DROP`, with `iptables -S INPUT` and
+   the name of a Docker bridge's interface printed beside it.
+5. Every other test marked `integration`, with `ASSAY_TEST_MUST_RUN=1` (`tests/conftest.py`):
+   a test that skips fails the run, and a file given up whole is an error of collection. Three
+   are left out by `--deselect`, and not by a skip: the rule of one trial (step 3), the
+   real-harness check (§3.3: it needs a real token) and the opt-in request to the provider.
+
+**6 December 2026**, on the rule as written above: before the line, **1 passed**; with it,
+**8 passed**, and none skipped. By hand, on a Linux host with the line installed, the three
+variables of the job and `pytest -m integration` fail a test that skips in the same way; the
+real-harness check and the request to the provider are left out with `--deselect`, as the job
+leaves them.
 
 ## 4. Leftovers
 
@@ -361,7 +391,7 @@ whose containers are real gateway processes (`tests/test_eval_gateway_*.py`): it
 order, the token on no argv and in no environment, what its log says relayed to the harness's;
 the whole path through `assay eval run` on a fake docker CLI (`tests/test_cli_eval.py`).
 
-### 5.3 On one real daemon
+### 5.3 On real daemons
 
 On OrbStack, 4 December 2026 (§2.3):
 
@@ -382,15 +412,44 @@ On OrbStack, 5 December 2026 (§2.3), with the gateway in its container:
 - `assay eval run`, `status` and `report` on a real sandbox with its gateway, the probe
   asked.
 
-Not on any real daemon yet: anything about `iptables`; a real harness.
+On GitHub's `ubuntu-latest` runner, 6 December 2026 (§3.4; Docker 29.4.2, iptables 1.8.11 on
+the nf_tables backend, the user not root and changing the firewall through `sudo`):
+
+- **Without any rule, a container on an internal network reaches a host listener.** The
+  listener was bound on every interface and asked at the network's bridge address.
+- **A rule of one trial closes it**: the subnet's chain with its DROP, jumped to from `INPUT`.
+  The trial's own gateway was reached both times.
+- **The line of §2.1 is installed, and is the only rule in `INPUT`** (`iptables -S INPUT` said
+  so). With it in place: the preflight probe passed, and `assay eval run` went through a real
+  sandbox and its gateway; a trial's container reached its gateway and nothing else; one
+  trial's container did not reach another trial's gateway; the agent's two requests were
+  refused by the gateway, as on OrbStack; **the gateway container resolved its provider's
+  name**; and an image was built with `docker build`.
+- **A user-defined network's bridge is named `br-<12 hex digits>`** (`br-12a43cb3cdf2`, and
+  `br-e0b5d9cbf386` in the run after).
+
+Not on any real daemon yet: a real harness. And one Linux host is one: another Docker version,
+`iptables-legacy`, a host whose `INPUT` chain has rules of its own, and IPv6 have not been run.
+
+### 5.3.1 What the first Linux run corrected
+
+The test of the rule of one trial asked the host's second service at the gateway's address.
+That was the bridge's while the gateway ran on the host; since it is a container, the address
+is another container's, where nothing listens on the port. So without a rule the test never saw
+the service reached, and skipped on every host. On OrbStack on 5 December the
+`ConnectionRefusedError` it reported was read as the daemon's virtual machine dropping a
+container's packets to the host's own services. It was the address. The service is asked at
+the bridge address now, and OrbStack's refusal has its own reason (§3.2).
 
 ### 5.4 Open
 
-- **The Linux host.** The line of §2.1 has never been installed anywhere. Whether a container
-  on an internal network reaches a host listener on that host without it, whether with it the
-  probe passes and a trial's gateway is still reached, and whether the bridge interfaces there
-  are named `br-*`, are all for the first run. Read the host's `INPUT` chain alongside the
-  probe's answer: the probe says whether the host is closed, not what closed it.
+- **Linux hosts other than GitHub's runner.** The line of §2.1 was installed for the first
+  time on 6 December 2026, on GitHub's `ubuntu-latest` runner, where CI installs it on every
+  run (§5.3). One Docker version and one iptables backend are measured. A host whose `INPUT`
+  chain has rules of its own has not been run: the line is appended (`-A`), so a rule before it
+  that accepted the traffic would leave the host open, and the probe is what would say so. Read
+  the host's `INPUT` chain alongside the probe's answer: the probe says whether the host is
+  closed, not what closed it.
 - **A real harness** through the gateway (§5.1).
 - **The refusal of a run whose probe fails names no remedy.** `assay eval run` says `egress
   firewall preflight failed: host listener is reachable`, and no more. It should point at the
