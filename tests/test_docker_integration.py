@@ -35,7 +35,13 @@ def docker_ready() -> bool:
     """Whether the docker CLI can reach its daemon."""
     if shutil.which("docker") is None:
         return False
-    done = subprocess.run(["docker", "info", "--quiet"], capture_output=True, check=False)
+    # A call every docker CLI has, which exits 0 when the daemon answers and not when it does
+    # not. (`docker info --quiet` is no call at all: unknown flag, exit 125.)
+    done = subprocess.run(
+        ["docker", "version", "--format", "{{.Server.Version}}"],
+        capture_output=True,
+        check=False,
+    )
     return done.returncode == 0
 
 
