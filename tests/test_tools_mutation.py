@@ -63,7 +63,6 @@ def test_a_mutant_no_test_can_tell_from_the_original_fails_the_run_and_is_shown(
 
     assert done.returncode == 1, done.stdout + done.stderr
     # Each one by name, with where it is and what it does differently.
-    # Each one by name, with where it is and what it does differently.
     for name, where, before, after in (
         ("calc.calc.x_add__mutmut_1", "src/calc/calc.py:2", "return a + b", "return a - b"),
         ("calc.other.x_twice__mutmut_1", "src/calc/other.py:2", "return x * 2", "return x / 2"),
