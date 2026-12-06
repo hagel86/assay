@@ -6,6 +6,7 @@ reads what came out, and fails the run on a mutant no test could tell from the o
 
 from __future__ import annotations
 
+import configparser
 import os
 import subprocess
 import sys
@@ -221,6 +222,75 @@ def test_the_run_clears_every_bytecode_cache_before_it_copies_the_tree(git_repo:
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert not [path.parent for path in stale if path.parent.exists()]
+
+
+def test_whatever_else_is_at_the_root_goes_along_for_the_tests_to_read(tmp_path: Path) -> None:
+    # The tests read README.md, docs/, policies/ and .github/ from the repository's root.
+    # mutmut runs them from its own copy of the tree, so each has to be in it: everything at
+    # the root goes, but for the checkout, the environment and mutmut's own directories.
+    for name in ("docs", ".github", "policies", "tools", ".venv", ".git", "src", "mutants"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "README.md").write_text("# a repository\n", encoding="utf-8")
+    (tmp_path / ".venv" / "lib").mkdir()
+
+    config = mutation.write_config(tmp_path, None)
+
+    read = configparser.ConfigParser()
+    read.read(config)
+    assert [name for name in read.get("mutmut", "also_copy").split("\n") if name] == [
+        ".github/",
+        "README.md",
+        "docs/",
+        "policies/",
+        "tools/",
+    ]
+
+
+def test_a_shard_is_its_share_of_the_files_and_no_more(tmp_path: Path) -> None:
+    # The nightly run is cut into parts that each fit a job. Every file is in one part,
+    # and the source is spread as evenly as the files allow: 240 bytes over two parts, and
+    # neither has more than half.
+    sizes = {"a.py": 100, "b.py": 90, "c.py": 20, "d.py": 15, "e.py": 10, "f.py": 5}
+    for name, size in sizes.items():
+        (tmp_path / name).write_bytes(b" " * size)
+
+    parts = [mutation.shard(tmp_path, sorted(sizes), index, 2) for index in (1, 2)]
+
+    assert sorted(name for part in parts for name in part) == sorted(sizes)
+    assert not set(parts[0]) & set(parts[1])
+    assert [sum(sizes[name] for name in part) for part in parts] == [120, 120]
+
+
+def test_a_shard_of_the_full_run_mutates_its_own_files_alone(git_repo: GitRepo) -> None:
+    _project(git_repo)
+    files = ("src/calc/calc.py", "src/calc/other.py")
+
+    runs = [_run(git_repo.path, "--all", "--shard", f"{index}/2") for index in (1, 2)]
+
+    by_file = {}
+    for done in runs:
+        (said,) = [
+            line for line in done.stdout.splitlines() if line.startswith("mutation: mutating")
+        ]
+        (name,) = [name for name in files if name in said]
+        by_file[name] = done
+    assert set(by_file) == set(files), [done.stdout for done in runs]
+    assert by_file[files[0]].returncode == 0, by_file[files[0]].stdout
+    assert by_file[files[1]].returncode == 1, by_file[files[1]].stdout + by_file[files[1]].stderr
+    assert "survived  calc.other.x_twice__mutmut_1" in by_file[files[1]].stdout
+
+
+def test_a_shard_that_is_not_one_part_of_the_whole_is_refused(git_repo: GitRepo) -> None:
+    _project(git_repo)
+    for scope, shard in (
+        (("--base", "HEAD"), "1/2"),
+        (("--all",), "0/2"),
+        (("--all",), "3/2"),
+        (("--all",), "2"),
+    ):
+        done = _run(git_repo.path, *scope, "--shard", shard)
+
+        assert done.returncode == 2 and "usage:" in done.stderr, done.stdout + done.stderr
 
 
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:

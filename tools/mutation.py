@@ -2,6 +2,7 @@
 
     uv run python -m tools.mutation --base origin/main   # what a pull request changed
     uv run python -m tools.mutation --all                 # every file under src/, nightly
+    uv run python -m tools.mutation --all --shard 3/6     # the third of six parts of that
 
 mutmut makes the mutants and runs the tests on each. This says which files to mutate, starts
 from a clean slate every time, reads what came out, and exits 1 unless every mutant was
@@ -29,8 +30,23 @@ MUTANTS = "mutants"
 # mutmut reads its configuration from pyproject.toml, or else from setup.cfg. The first is
 # the package's own, so the driver writes the second and takes it away after the run.
 CONFIG = "setup.cfg"
-# Beside src/ and tests/, what the tests read from the repository.
-ALSO_COPY = ("docs/", "policies/", ".github/", "tools/")
+# What is at the root and is not copied into mutmut's directory: what mutmut copies itself
+# (src/ and tests/), the checkout, the environment, the caches, and its own directory.
+# Everything else goes along, since the tests read it from the root: README.md, docs/,
+# policies/ and .github/ today.
+NOT_COPIED = frozenset(
+    {
+        SOURCE,
+        "tests",
+        ".git",
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        MUTANTS,
+    }
+)
 # The mutants the tests may leave alive, each with a reason.
 ALLOWLIST = "mutmut-allowlist.txt"
 
@@ -103,6 +119,31 @@ def clear_pycache(root: Path) -> int:
     return cleared
 
 
+def shard(root: Path, files: list[str], index: int, count: int) -> list[str]:
+    """Part ``index`` (of ``count``, from 1) of ``files``: every file is in one part, and
+    the parts hold about as many bytes of source each as the files allow. The largest file
+    goes into the emptiest part, then the next, so no part is out of line by more than one
+    file. The part is given back sorted, as ``files`` are."""
+    by_size = sorted(files, key=lambda name: (-(root / name).stat().st_size, name))
+    loads = [0] * count
+    parts: list[list[str]] = [[] for _ in range(count)]
+    for name in by_size:
+        emptiest = min(range(count), key=lambda part: (loads[part], part))
+        parts[emptiest].append(name)
+        loads[emptiest] += (root / name).stat().st_size
+    return sorted(parts[index - 1])
+
+
+def copied_along(root: Path) -> list[str]:
+    """What else at ``root`` goes into mutmut's directory for the tests to read, by name, a
+    directory's with its slash, as mutmut writes them."""
+    return sorted(
+        path.name + ("/" if path.is_dir() else "")
+        for path in root.iterdir()
+        if path.name not in NOT_COPIED
+    )
+
+
 def write_config(root: Path, files: list[str] | None) -> Path:
     """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, and
     ``files`` alone, when given, its to mutate. The file written."""
@@ -112,8 +153,11 @@ def write_config(root: Path, files: list[str] | None) -> Path:
             f"{CONFIG} is here already. The driver writes its own and takes it away after "
             "the run, so move yours aside first."
         )
-    lines = ["[mutmut]", f"source_paths = {SOURCE}", "also_copy ="]
-    lines += [f"    {path}" for path in ALSO_COPY]
+    lines = ["[mutmut]", f"source_paths = {SOURCE}"]
+    along = copied_along(root)
+    if along:
+        lines.append("also_copy =")
+        lines += [f"    {path}" for path in along]
     if files is not None:
         lines.append("only_mutate =")
         lines += [f"    {name}" for name in files]
@@ -350,7 +394,18 @@ def main(argv: list[str] | None = None) -> int:
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--base", metavar="REF", help="mutate what HEAD changed since REF")
     scope.add_argument("--all", action="store_true", help="mutate every file under src/")
+    parser.add_argument(
+        "--shard",
+        metavar="I/N",
+        help="with --all: mutate the part I of N that the files are cut into",
+    )
     args = parser.parse_args(argv)
+    part: tuple[int, int] | None = None
+    if args.shard:
+        found = re.fullmatch(r"(\d+)/(\d+)", args.shard)
+        if not args.all or found is None or not 1 <= int(found[1]) <= int(found[2]):
+            parser.error("--shard takes I/N, 1 <= I <= N, and is for --all")
+        part = (int(found[1]), int(found[2]))
     root = Path.cwd()
     try:
         files = every_file(root) if args.all else changed_files(root, args.base)
@@ -358,6 +413,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"mutation: nothing to mutate: no file under {SOURCE}/ changed since {args.base}")
             return 0
         files = with_something_to_mutate(root, files)
+        if part is not None:
+            files = shard(root, files, *part)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
@@ -365,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         print("mutation: nothing to mutate: no function in the files under src/")
         return 0
     try:
-        return run(root, files, everything=args.all)
+        return run(root, files, everything=args.all and part is None)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
