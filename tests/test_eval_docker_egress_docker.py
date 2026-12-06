@@ -215,6 +215,14 @@ def _subnet(network: str) -> str:
     ).strip()
 
 
+def _host_address(network: str) -> str:
+    """The host's own address on ``network``: its bridge's, which is where the host's services
+    are, as the preflight probe asks docker for it too."""
+    return _docker(
+        ["network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", network]
+    ).strip()
+
+
 def _firewall(args: Sequence[str]) -> list[str]:
     """The call that changes the host's firewall: ``iptables`` by itself with root, and through
     ``sudo`` without a password otherwise, which is the right a CI runner's user has."""
@@ -318,7 +326,11 @@ def test_the_host_rule_closes_the_host_to_a_trial_and_leaves_its_own_gateway_ope
     image = _image()
     monkeypatch.setenv(_TOKEN_ENV, "not-a-real-token")
     with _host_listener() as second_port, _trial(image, tmp_path / "w", "ev14c-rule") as handle:
-        bridge, gateway_port = _bridge_and_port(handle)
+        # The bridge address, which is the host. Not the gateway's address, which was the bridge's
+        # when the gateway ran on the host and is another container's now: asked there, the
+        # second service is refused by that container on every host, and the test skipped.
+        bridge = _host_address(_network(handle))
+        gateway_port = _bridge_and_port(handle)[1]
         target = ("second_listener", bridge, second_port)
 
         def reach() -> dict[str, str]:
