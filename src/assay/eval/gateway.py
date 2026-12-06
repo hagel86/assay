@@ -294,7 +294,7 @@ class SseUsageReader:
         if self._pending:
             self._event(self._pending)
             self._pending = b""
-        return self._usage if self._ended else None
+        return self._usage
 
     def _event(self, line: bytes) -> None:
         line = line.rstrip(b"\r")
