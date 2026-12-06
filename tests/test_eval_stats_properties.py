@@ -151,7 +151,10 @@ def test_a_wilson_interval_is_centred_off_the_share_toward_one_half(n: int, x: i
     low, high = wilson(x, n)
     share = x / n
     off = (low + high) - 2.0 * share
-    assert abs(off) > 1e-6
+    # The pull on each side is z^2 (1/2 - share) / (n + z^2), and a share counted in whole
+    # tasks is at least 1/(2n) from one half. With z near 2 it is never less than
+    # 2 / (n (n + 4)): small for many tasks, and never nothing.
+    assert abs(off) > 2 / (n * (n + 4))
     assert (off > 0.0) == (share < 0.5)
 
 
