@@ -279,3 +279,24 @@ def test_the_smallest_detectable_gap_is_detected_and_a_higher_target_needs_a_lar
     assert mde(n, q, target_power=0.5) <= smallest + 1e-9
     assert mde(n, q, target_power=0.95) >= smallest - 1e-9
     assert math.isfinite(smallest)
+
+
+@settings(deadline=None, max_examples=40)
+@given(n=st.integers(1, 6), q=st.floats(0.05, 1.0), gap=st.floats(0.0, 1.0))
+def test_the_power_is_what_enumerating_every_pair_s_outcome_says(
+    n: int, q: float, gap: float
+) -> None:
+    # Of a pair: both arms pass or both fail, each with (1 - q) / 2; one passes and the
+    # other fails, the better arm's way with q * theta and the other with q * (1 - theta).
+    # Every assignment of those four outcomes to the n pairs, with its probability, and
+    # the exact test on the discordant counts: that is the power, with no binomial in it.
+    assume(gap <= q)
+    theta = min(1.0, max(0.0, 0.5 + gap / (2.0 * q)))
+    kinds = ((1.0 - q) / 2.0, (1.0 - q) / 2.0, q * theta, q * (1.0 - theta))
+    enumerated = 0.0
+    for pairs in itertools.product(range(4), repeat=n):
+        b = pairs.count(2)
+        c = pairs.count(3)
+        if mcnemar_exact(b, c) <= 0.05:
+            enumerated += math.prod(kinds[kind] for kind in pairs)
+    assert power(n, q, gap) == pytest.approx(enumerated, abs=1e-12, rel=1e-9)
