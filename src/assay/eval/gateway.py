@@ -709,11 +709,16 @@ class _Handler(BaseHTTPRequestHandler):
         encoding = (self.headers.get("Transfer-Encoding") or "").lower()
         too_large = _Refused(413, "request_too_large", "request body over the size cap")
         if "chunked" not in encoding:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = self._content_length()
             if length > limit:
                 self._drain()
                 raise too_large
-            return self.rfile.read(length) if length > 0 else b""
+            body = self.rfile.read(length) if length > 0 else b""
+            if len(body) < length:
+                # The client's side closed before it had said all it would. That is not
+                # the message it framed, and it is not one to send on.
+                raise _Refused(400, "invalid_request_error", "request body shorter than its length")
+            return body
         chunks: list[bytes] = []
         received = 0
         while (size := self._chunk_size()) > 0:
@@ -725,6 +730,17 @@ class _Handler(BaseHTTPRequestHandler):
             self.rfile.read(2)
         self._skip_trailers()
         return b"".join(chunks)
+
+    def _content_length(self) -> int:
+        """The body's length as the request says it: digits, and the same each time it is
+        said. Anything else is the client's doing, and a 400 says so before a byte is read."""
+        said = [value.strip() for value in self.headers.get_all("Content-Length", [])]
+        if any(not (value.isascii() and value.isdigit()) for value in said):
+            raise _Refused(400, "invalid_request_error", "malformed Content-Length")
+        lengths = {int(value) for value in said}
+        if len(lengths) > 1:
+            raise _Refused(400, "invalid_request_error", "Content-Length said twice, differently")
+        return next(iter(lengths), 0)
 
     def _chunk_size(self) -> int:
         line = self.rfile.readline(1024).split(b";")[0].strip()
@@ -832,8 +848,9 @@ class _Handler(BaseHTTPRequestHandler):
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
+            length = self._content_length()
+        except _Refused:
+            # Said in a shape that says nothing of how long the body is: nothing to read.
             return
         if 0 < length <= _DRAIN_LIMIT:
             self.rfile.read(length)
