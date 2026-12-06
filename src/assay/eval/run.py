@@ -638,7 +638,7 @@ def run_eval(
                 record_trial(store, cat, execution, replay=config.replay)
                 guard.record(execution)
                 if stopped_for is None:
-                    stopped_for = guard.may_start()
+                    stopped_for = _stops_run(execution) or guard.may_start()
         else:
             wall_stopped = False
             in_flight: dict[concurrent.futures.Future[TrialExecution], EvalTrial] = {}
