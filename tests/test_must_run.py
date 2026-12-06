@@ -11,11 +11,13 @@ import conftest
 import pytest
 
 _MUST_RUN = "ASSAY_TEST_MUST_RUN"
-_SKIPS = "import pytest\n\n\ndef test_one():\n    pytest.skip('docker CLI is not installed')\n"
+_MISSED = "docker CLI is not installed"
+_SKIPS = f"import pytest\n\n\ndef test_one():\n    pytest.skip({_MISSED!r})\n"
 # The whole file is given up before any test in it is collected.
+_GIVEN_UP = "openshell is not on the PATH"
 _SKIPS_WHOLE = (
     "import pytest\n\n"
-    "pytest.skip('openshell is not on the PATH', allow_module_level=True)\n\n\n"
+    f"pytest.skip({_GIVEN_UP!r}, allow_module_level=True)\n\n\n"
     "def test_one(): ...\n"
 )
 _EXPECTS_TO_FAIL = "import pytest\n\n\n@pytest.mark.xfail\ndef test_one():\n    assert 0\n"
@@ -40,9 +42,7 @@ def test_a_test_that_skips_fails_the_run_and_says_why_it_skipped(
 
     assert run.ret == 1, run.stdout.str()
     run.assert_outcomes(failed=1)
-    run.stdout.fnmatch_lines(
-        ["*it skipped, and every test was to run in this one: docker CLI is not installed*"]
-    )
+    run.stdout.fnmatch_lines([f"*it skipped, and every test was to run in this one: {_MISSED}*"])
 
 
 def test_without_that_a_skip_stays_a_skip(
@@ -61,7 +61,12 @@ def test_a_file_given_up_whole_is_an_error_of_collection(
     run = _run(pytester, monkeypatch, _SKIPS_WHOLE)
 
     assert run.ret == 2, run.stdout.str()
-    run.stdout.fnmatch_lines(["*error during collection*", "*openshell is not on the PATH*"])
+    run.stdout.fnmatch_lines(
+        [
+            f"*it was given up whole, and every test was to run in this one: {_GIVEN_UP}*",
+            "*1 error during collection*",
+        ]
+    )
 
 
 def test_a_failure_that_was_expected_is_left_alone(

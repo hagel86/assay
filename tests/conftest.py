@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -53,6 +54,48 @@ BLOB_B = "sha256:" + "0b31" * 16
 
 # The tests of a run in which every test is to run (tests/test_must_run.py) run pytest again.
 pytest_plugins = ["pytester"]
+
+# Whether this run is one in which every test is to run, as CI's Docker job is: what a Docker
+# test needs is there for it, so a test that skipped would be one that did not run, said as
+# nothing. Set to 1, it fails the run instead (the two hooks below).
+MUST_RUN = "ASSAY_TEST_MUST_RUN"
+
+
+def _skipped_where_every_test_is_to_run(
+    report: pytest.TestReport | pytest.CollectReport,
+) -> str | None:
+    """Why ``report`` is a skip that fails this run, or None when it is none: the run is not
+    one in which every test is to run, the report is no skip, or the failure was expected,
+    which is a test that ran."""
+    if os.environ.get(MUST_RUN) != "1" or not report.skipped or hasattr(report, "wasxfail"):
+        return None
+    said = report.longrepr
+    if isinstance(said, (tuple, list)):
+        said = said[-1]
+    # pytest's own word for it comes before the reason; the message has its own.
+    return str(said).removeprefix("Skipped: ")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport | None, pytest.TestReport | None]:
+    """A test that skipped fails the run where every test is to run, saying why it skipped."""
+    report = yield
+    if report is not None and (why := _skipped_where_every_test_is_to_run(report)) is not None:
+        report.outcome = "failed"
+        report.longrepr = f"it skipped, and every test was to run in this one: {why}"
+    return report
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collectreport(report: pytest.CollectReport) -> Generator[None, object, object]:
+    """A file given up whole is an error of collection where every test is to run: counted as
+    one skipped, it would pass for a file of tests that had run."""
+    if (why := _skipped_where_every_test_is_to_run(report)) is not None:
+        report.outcome = "failed"
+        report.longrepr = f"it was given up whole, and every test was to run in this one: {why}"
+    return (yield)
 
 
 def make_task_spec(**overrides: object) -> TaskSpec:
