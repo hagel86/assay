@@ -129,7 +129,7 @@ def power(n: int, q: float, gap: float, *, alpha: float = 0.05) -> float:
             cond += _binom_pmf(d, c, theta)
             if d - c != c:
                 cond += _binom_pmf(d, d - c, theta)
-        total_power += p_d * cond
+        total_power = max(total_power, p_d * cond)
     return min(1.0, total_power)
 
 

@@ -413,3 +413,26 @@ def test_the_power_is_what_enumerating_every_pair_s_outcome_says(
         if mcnemar_exact(b, c) <= 0.05:
             enumerated += math.prod(kinds[kind] for kind in pairs)
     assert power(n, q, gap) == pytest.approx(enumerated, abs=1e-12, rel=1e-9)
+
+
+@settings(deadline=None, max_examples=60)
+@example(n=8, q=0.5, gap=0.3)
+@given(n=st.integers(7, 40), q=st.floats(0.05, 1.0), gap=st.floats(0.0, 1.0))
+def test_the_power_is_what_enumerating_every_discordant_pair_of_counts_says(
+    n: int, q: float, gap: float
+) -> None:
+    # Four outcomes to the n pairs are 4 ** n assignments: too many to count past six
+    # pairs. The same distribution, counted by its discordant counts: b pairs the better
+    # arm's way and c the other's, the rest of one mind, with the ways of choosing them.
+    # Past six pairs the exact test can be met by more than one number of discordant
+    # pairs, and the power is the sum over them, each weighted, and no one of them alone.
+    assume(gap <= q)
+    theta = min(1.0, max(0.0, 0.5 + gap / (2.0 * q)))
+    better, worse = q * theta, q * (1.0 - theta)
+    enumerated = 0.0
+    for b in range(n + 1):
+        for c in range(n + 1 - b):
+            if mcnemar_exact(b, c) <= 0.05:
+                ways = math.comb(n, b) * math.comb(n - b, c)
+                enumerated += ways * better**b * worse**c * (1.0 - q) ** (n - b - c)
+    assert power(n, q, gap) == pytest.approx(enumerated, rel=1e-9, abs=1e-12)
