@@ -6,8 +6,8 @@ their kinds, their modes and their order), and a law written in this file, apart
 unpacker's code, says what must become of them:
 
 - an archive with a member that does not stay inside the tree, or that is a link or a
-  special file, or with one path that is both a file and a directory is **refused whole,
-  and nothing is written**;
+  special file, or with a path that is both a file and a directory, or that is a file twice,
+  is **refused whole, and nothing is written**;
 - any other archive is unpacked, and what is on the disk afterwards is its files, each
   holding what it held, and directories: nothing else.
 
@@ -62,12 +62,17 @@ _SPECIAL = {
 }
 
 
+def _as_read(member: _Member) -> str:
+    """The name the archive is read back with: a directory's loses its trailing slashes."""
+    return member.name.rstrip("/") if member.kind == "dir" else member.name
+
+
 def _archive(members: list[_Member]) -> bytes:
     """The archive as a tar program would write these members, in this order."""
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
         for member in members:
-            info = tarfile.TarInfo(member.name)
+            info = tarfile.TarInfo(_as_read(member))
             info.mode = member.mode
             if member.kind in _SPECIAL:
                 info.type = _SPECIAL[member.kind]
@@ -83,19 +88,23 @@ def _archive(members: list[_Member]) -> bytes:
 
 def _law(members: list[_Member]) -> tuple[str, list[tuple[tuple[str, ...], bytes]]]:
     """What must become of the archive: ``("refused", [])``, or ``("unpacked", files)``, the
-    files as the path each lands at and what it holds, a later one of a path winning."""
+    files as the path each lands at and what it holds."""
     files: dict[tuple[str, ...], bytes] = {}
     directories: set[tuple[str, ...]] = set()
     for member in members:
-        path = PurePosixPath(member.name).parts
+        name = _as_read(member)
+        path = PurePosixPath(name).parts
         # A file at the destination itself is not under it.
-        if member.name.startswith("/") or ".." in path or (path == () and member.kind == "file"):
+        if name.startswith("/") or ".." in path or (path == () and member.kind == "file"):
             return "refused", []
         if member.kind not in ("file", "dir"):
             return "refused", []
         directories.update(path[:at] for at in range(1, len(path)))
         if member.kind == "dir":
             directories.add(path)
+        elif path in files:
+            # No tree has one path twice.
+            return "refused", []
         else:
             files[path] = member.data
     # No tree has one path both a file and a directory.
@@ -123,6 +132,10 @@ def _landed(root: Path) -> list[tuple[tuple[str, ...], bytes]]:
 @example(members=[_Member("dir", "a", b"", 0o755), _Member("file", "a", b"A", 0o644)])
 @example(members=[_Member("file", "a", b"A", 0o644), _Member("dir", "a", b"", 0o755)])
 @example(members=[_Member("file", "a/b", b"B", 0o644), _Member("file", "a", b"A", 0o644)])
+# A file at the destination itself: refused, with the file before it written all the same.
+@example(members=[_Member("file", "a", b"", 0o644), _Member("file", ".", b"", 0o644)])
+# One file twice, the first without a write bit: the second could not be written over it.
+@example(members=[_Member("file", "a", b"", 0o000), _Member("file", "a", b"A", 0o644)])
 # What was refused before this file was written, each once, and the last file written first.
 @example(members=[_Member("file", "a", b"A", 0o644), _Member("file", "../x", b"X", 0o644)])
 @example(members=[_Member("file", "a/b", b"B", 0o644), _Member("symlink", "a", b"/etc", 0o644)])
