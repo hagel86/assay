@@ -52,6 +52,56 @@ def pinned_reference() -> str:
     return f"python@{digests[0]}"
 
 
+# A docker CLI on the PATH of the test's process: one that answers `version`, and refuses
+# every other call as the real one refuses a flag it does not have (29.8.2: `docker info
+# --quiet` is "unknown flag: --quiet", exit 125), or one that answers nothing.
+_ANSWERING = """\
+#!/bin/sh
+case "$1 $2" in
+  "version --format") echo "29.8.2"; exit 0;;
+esac
+echo "docker: '$2' is not a docker command. See 'docker --help'" >&2
+exit 125
+"""
+_SILENT = "#!/bin/sh\nexit 1\n"
+
+
+def _docker_on_the_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, script: str) -> None:
+    bin = tmp_path / "bin"
+    bin.mkdir(exist_ok=True)
+    (bin / "docker").write_text(script, encoding="utf-8")
+    (bin / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin))
+
+
+def test_docker_is_there_when_a_cli_on_the_path_answers_for_its_daemon(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Written on a machine without docker, the readiness check asked for `docker info --quiet`,
+    # which no docker CLI has: on every daemon it said "docker is not available", and neither
+    # test below could ever run.
+    _docker_on_the_path(monkeypatch, tmp_path, _ANSWERING)
+
+    assert docker_ready() is True
+
+
+def test_docker_is_not_there_when_the_cli_answers_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _docker_on_the_path(monkeypatch, tmp_path, _SILENT)
+
+    assert docker_ready() is False
+
+
+def test_docker_is_not_there_when_no_cli_is_on_the_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+
+    assert docker_ready() is False
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(not docker_ready(), reason="docker is not available")
 def test_a_pinned_python_image_runs_a_command_and_the_recorded_digest_matches_the_daemon(
