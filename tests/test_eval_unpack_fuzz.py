@@ -12,6 +12,10 @@ unpacker's code, says what must become of them:
   holding what it held, and directories: nothing else.
 
 And always, refused or not: nothing is written beside the destination.
+
+A file can also come as GNU tar writes one with holes: long, with most of its length not in
+the archive at all. Such a member is refused too: what would be written is not what the
+archive holds, and a small archive could fill the disk.
 """
 
 from __future__ import annotations
@@ -162,3 +166,40 @@ def test_an_archive_is_refused_whole_or_unpacked_as_files_and_directories(
         assert _landed(dest) == files, members
     assert (where / "beside").read_text() == "as it was"
     assert sorted(path.name for path in where.iterdir()) == ["beside", "tree"]
+
+
+# --- A file with holes, as GNU tar writes one ---
+
+
+def _sparse(name: str, size: int, data: bytes) -> bytes:
+    """One member as GNU tar writes a file with holes (the format tar 1.35 writes by default):
+    ``size`` bytes long, of which the archive holds ``data``, at its start. The rest of it is
+    not in the archive at all."""
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.GNUTYPE_SPARSE
+    info.size = len(data)
+    header = bytearray(info.tobuf(format=tarfile.GNU_FORMAT))
+    for at, value in ((386, 0), (398, len(data)), (410, size), (422, 0), (483, size)):
+        header[at : at + 12] = b"%011o\0" % value
+    header[148:156] = b"        "
+    header[148:156] = b"%06o\0 " % sum(header)
+    return bytes(header) + data + b"\0" * (-len(data) % 512)
+
+
+@settings(max_examples=50, deadline=None)
+# As GNU tar wrote it in a container: an archive of 10,240 bytes, for a file of 8 MiB.
+@example(name="big.bin", size=8 * 1024 * 1024, data=b"hello")
+@given(
+    name=st.from_regex(r"[a-z]{1,8}\.(bin|dat)", fullmatch=True),
+    size=st.integers(0, 4_000_000),
+    data=st.binary(max_size=32),
+)
+def test_a_file_with_holes_is_refused_rather_than_written_out_to_its_length(
+    tmp_path_factory: pytest.TempdirFactory, name: str, size: int, data: bytes
+) -> None:
+    where = tmp_path_factory.mktemp("sparse")
+    dest = where / "tree"
+    dest.mkdir()
+    with pytest.raises(UnpackRefused, match="sparse"):
+        unpack(_sparse(name, size, data) + b"\0" * 1024, dest)
+    assert list(dest.iterdir()) == []
