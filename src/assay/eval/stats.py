@@ -132,4 +132,4 @@ def cluster_bootstrap_ci(
     rng = random.Random(seed)
     n = len(vals)
     means = sorted(sum(rng.choices(vals, k=n)) / n for _ in range(resamples))
-    return (_quantile(means, 0.25), _quantile(means, 0.75))
+    return (_quantile(means, 0.025), _quantile(means, 0.975))
