@@ -25,6 +25,9 @@ def _refused(member: tarfile.TarInfo) -> str | None:
         return f"{member.name!r} is a link"
     if member.isdev() or member.isfifo():
         return f"{member.name!r} is a special file"
+    if member.sparse is not None:
+        # Written out to its length, most of it would be hole: not what the archive holds.
+        return f"{member.name!r} is a sparse file"
     if not (member.isdir() or member.isfile()):
         return f"{member.name!r} is neither a file nor a directory"
     return None
@@ -56,10 +59,10 @@ def unpack(stream: bytes, dest: Path) -> int:
     """Unpack a tar stream copied out of a sandbox into ``dest``. Returns the files written.
 
     The whole archive is refused, and nothing written, if one member has an absolute path or
-    ``..`` in it, is a link, a device node or a fifo, or is a file where the tree would have
-    its root or a directory, or is a file the archive has twice. Only files and directories
-    are ever made, each at a path checked to stay under ``dest``, and this interpreter makes
-    them: nothing is run from the sandbox's tree.
+    ``..`` in it, is a link, a device node, a fifo or a file with holes, or is a file where the
+    tree would have its root or a directory, or is a file the archive has twice. Only files
+    and directories are ever made, each at a path checked to stay under ``dest``, and this
+    interpreter makes them: nothing is run from the sandbox's tree.
     """
     with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as tar:
         members = tar.getmembers()
