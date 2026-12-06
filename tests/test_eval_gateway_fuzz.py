@@ -132,11 +132,14 @@ def _checked(
         assert upstream.requests == [], where
 
 
-@pytest.fixture
-def upstream() -> Iterator[_Upstream]:
+@pytest.fixture(scope="module")
+def front() -> Iterator[tuple[_Upstream, Gateway, str]]:
+    """A gateway before a fake model API, its cap at 64 bytes, with one session open: for
+    the whole file. Each example empties what the upstream was asked."""
     fake = _Upstream()
     try:
-        yield fake
+        with _running(fake, max_body_bytes=_CAP) as (gateway, session):
+            yield fake, gateway, session.placeholder
     finally:
         fake.close()
 
@@ -181,24 +184,25 @@ _VALUE = st.text(
 @example(values=["20"], body=b"x" * 12)
 @given(values=st.lists(_VALUE, min_size=1, max_size=2), body=st.binary(max_size=80))
 def test_a_body_s_length_is_read_strictly_and_answered_for_what_came(
-    upstream: _Upstream, caplog: pytest.LogCaptureFixture, values: list[str], body: bytes
+    front: tuple[_Upstream, Gateway, str],
+    caplog: pytest.LogCaptureFixture,
+    values: list[str],
+    body: bytes,
 ) -> None:
+    upstream, gateway, placeholder = front
     upstream.requests.clear()
     caplog.clear()
-    with _running(upstream, max_body_bytes=_CAP) as (gateway, session):
-        with caplog.at_level(logging.INFO, logger="assay.eval.gateway"):
-            client = _Client(gateway)
-            try:
-                client.send(
-                    _head(session.placeholder, *[f"Content-Length: {v}" for v in values]) + body
-                )
-                # The client has said all it means to.
-                client.said_over()
-                verdict, forwarded = _length_law(values, body)
-                status = client.answered()
-                came = client.said()
-            finally:
-                client.close()
+    with caplog.at_level(logging.INFO, logger="assay.eval.gateway"):
+        client = _Client(gateway)
+        try:
+            client.send(_head(placeholder, *[f"Content-Length: {v}" for v in values]) + body)
+            # The client has said all it means to.
+            client.said_over()
+            verdict, forwarded = _length_law(values, body)
+            status = client.answered()
+            came = client.said()
+        finally:
+            client.close()
     _checked(upstream, caplog, verdict, status, came, (values, len(body)), forwarded)
 
 
@@ -272,31 +276,35 @@ def _chunked(pieces: list[tuple[str, bytes]], over: bool, trailers: list[str]) -
 @example(pieces=[("28", b"x" * 40), ("28", b"x" * 40)], over=True, trailers=[])
 @given(pieces=_PIECES, over=st.booleans(), trailers=_TRAILERS)
 def test_a_body_in_chunks_is_answered_by_its_law_whatever_comes_after_the_verdict(
-    upstream: _Upstream,
+    front: tuple[_Upstream, Gateway, str],
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
     pieces: list[tuple[str, bytes]],
     over: bool,
     trailers: list[str],
 ) -> None:
     verdict, forwarded = _chunked_law(pieces, over)
+    upstream, gateway, placeholder = front
     upstream.requests.clear()
     caplog.clear()
-    with _running(upstream, max_body_bytes=_CAP) as (gateway, session):
-        with caplog.at_level(logging.INFO, logger="assay.eval.gateway"):
-            client = _Client(gateway)
-            try:
-                client.send(
-                    _head(session.placeholder, "Transfer-Encoding: chunked")
-                    + _chunked(pieces, over, trailers)
-                )
-                # The client keeps the connection open and waits for its answer: the worst
-                # case for a gateway that would rather the rest came first.
-                if verdict == "not over":
-                    assert client.answered(within=_HELD) is None, (pieces, client.said()[:200])
-                    # It will say nothing more. A body cut short is not one to send on.
-                    client.said_over()
-                status = client.answered()
-                came = client.said()
-            finally:
-                client.close()
+    # The gateway waits a while for each piece of a body it is throwing away, so that a
+    # client which is still sending gets its 413. Here nothing is ever still sending: a
+    # short wait shows the same thing, and costs a hundredth of the time.
+    monkeypatch.setattr("assay.eval.gateway._DRAIN_SECONDS", 0.05)
+    with caplog.at_level(logging.INFO, logger="assay.eval.gateway"):
+        client = _Client(gateway)
+        try:
+            client.send(
+                _head(placeholder, "Transfer-Encoding: chunked") + _chunked(pieces, over, trailers)
+            )
+            # The client keeps the connection open and waits for its answer: the worst
+            # case for a gateway that would rather the rest came first.
+            if verdict == "not over":
+                assert client.answered(within=_HELD) is None, (pieces, client.said()[:200])
+                # It will say nothing more. A body cut short is not one to send on.
+                client.said_over()
+            status = client.answered()
+            came = client.said()
+        finally:
+            client.close()
     _checked(upstream, caplog, verdict, status, came, (pieces, over, trailers), forwarded)
