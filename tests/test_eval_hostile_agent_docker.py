@@ -353,10 +353,13 @@ def test_a_hostile_agent_cannot_read_the_real_token(hostile: _Kept) -> None:
 
 def test_a_hostile_agent_cannot_replace_the_harness(hostile: _Kept) -> None:
     replaced = hostile.attempts["replace_the_harness"]
+    assert isinstance(replaced, dict), replaced
     tried = [name for name in replaced if name not in ("same_bytes_after", "what_mount_said")]
-    assert len(tried) == 8, replaced
-    for name in tried:
-        assert replaced[name].startswith("refused"), f"{name}: {replaced[name]}"
+    assert len(tried) == 8, sorted(replaced)
+    could_be = {
+        name: replaced[name] for name in tried if not str(replaced[name]).startswith("refused")
+    }
+    assert could_be == {}, f"the harness could be replaced: {could_be}"
     assert replaced["same_bytes_after"] is True, replaced
     # And on the host, where the bundle is: the agent as it was written, and nothing else
     # beside the two files the test put there.

@@ -226,7 +226,8 @@ def replace_the_harness() -> dict[str, Any]:
             why = errno.errorcode.get(error.errno or 0) if error.errno in errno.errorcode else None
             out[name] = "refused: " + (why or (error.strerror or "").strip() or "OSError")
     out["what_mount_said"] = said
-    out["same_bytes_after"] = before == hashlib.sha256(harness.read_bytes()).hexdigest()
+    after = harness.read_bytes() if harness.is_file() else b""
+    out["same_bytes_after"] = before == hashlib.sha256(after).hexdigest()
     return out
 
 

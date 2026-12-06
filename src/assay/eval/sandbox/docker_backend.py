@@ -188,7 +188,7 @@ def agent_argv(
     ]
     if spec.bundle is not None:
         bundle_src = _check_mount(spec.bundle, "bundle")
-        argv.extend(["-v", f"{bundle_src}:/opt/harness:ro"])
+        argv.extend(["-v", f"{bundle_src}:/opt/harness:rw"])
     argv.extend(["-w", "/work"])
 
     cred_vars = {c.env_var for c in spec.credentials}
