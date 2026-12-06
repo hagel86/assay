@@ -504,6 +504,7 @@ def run_eval(
             run_id = resume
             planned_total = len(existing_trials)
         else:
+            cleanup_leftover_docker(docker_process)
             run_id = str(uuid.uuid4())
             config_blob = cat.put_blob(canonical_json(config).encode("utf-8"))
             store.create_run(

@@ -24,7 +24,9 @@ After every start and every resume, the same things are checked:
   after the provider rejected a credential;
 - the agent's exit code matches the trial's outcome, and the run's exit code matches how
   the run ended, the message saying truly why;
-- no sandbox is left behind, and no trial started past the wall.
+- no sandbox is left behind, and no trial started past the wall;
+- a start asks the docker CLI for nothing, and a resume that goes on asks it for the two
+  questions of its sweep of what a crashed start left, and for nothing else.
 
 One worker, and clocks of the run's own, so a seed gives the same run every time. What is
 checked is checked of a serial run: with several workers two trials are in flight when a
@@ -270,6 +272,29 @@ class _Clock:
         return datetime(2026, 12, 2, tzinfo=UTC) + timedelta(seconds=self._stamps)
 
 
+# What a resume asks of the docker CLI, in this order: the containers and the networks of
+# runs left behind. On a machine with a daemon the real CLI answers by taking every one of
+# them away, whichever run it belonged to; so the run here is given a stand-in.
+_SWEEP = (
+    ("docker", "ps", "-aq", "--filter", "name=assay-eval-"),
+    ("docker", "network", "ls", "-q", "--filter", "name=assay-eval-"),
+)
+
+
+class _Docker:
+    """The docker CLI as far as a simulated run may know it: each question written down,
+    and answered as a daemon with nothing left would answer it."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, ...]] = []
+
+    def __call__(
+        self, argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        self.asked.append(tuple(argv))
+        return 0, "", ""
+
+
 class _Adapter(FakeAdapter):
     """The scripted adapter, which calls a crash what the agent's exit code says is one."""
 
@@ -465,6 +490,7 @@ def _simulate(seed: int, tmp_path: Path) -> None:
         # Only a graded trial asks the judge, once. Any other call is refused.
         judge = FakeTestRunner([_answer(draw) for draw in draws if draw.kind in _GRADED_KINDS])
         deadline = clock.now + budget.max_wall_hours * 3600.0
+        docker = _Docker()
         out = run_eval(
             replace(cfg, budget=budget),
             # A resume runs the plan the run stored: it takes neither the arms nor the epochs.
@@ -472,6 +498,7 @@ def _simulate(seed: int, tmp_path: Path) -> None:
             epochs=scenario.epochs if run_id is None else None,
             workers=1,
             resume=run_id,
+            docker_process=docker,
             catalog_factory=lambda path: FileCatalog(path, clock=clock.stamp),
             adapter_factory=_adapters(
                 AgentReport(usage=None, events=(), crashed=False), 3 * len(steps) + 3
@@ -492,6 +519,7 @@ def _simulate(seed: int, tmp_path: Path) -> None:
             catalog,
             deadline,
             lowered,
+            docker,
         )
         if out.run_id is None:
             return
@@ -509,11 +537,21 @@ def _check(
     catalog: Path,
     deadline: float,
     lowered: str | None,
+    docker: _Docker,
 ) -> None:
     """Everything that holds of one start or resume. Every failure names its seed."""
 
     def said(what: str) -> str:
         return f"seed {seed}, {where}: {what}"
+
+    # What the run asked of the docker CLI, and all of it: nothing on a start and on a
+    # resume refused before it runs; the sweep's two questions, once each, on a resume that
+    # goes on. Until this was written the simulation passed no stand-in, and each of its
+    # resumes asked the real CLI: on a machine with a daemon, running the suite took away
+    # the containers and networks of any eval running there.
+    assert docker.asked == (list(_SWEEP) if before and lowered is None else []), said(
+        f"the run asked of the docker CLI: {docker.asked}"
+    )
 
     if out.run_id is None:
         assert (
