@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from random import Random
 
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from test_eval_stats import _Row
 
@@ -185,6 +185,77 @@ def test_a_bootstrap_interval_holds_the_mean_and_stays_inside_the_scores(
     # One resample is one mean: an interval of no width.
     once = cluster_bootstrap_ci(scores, resamples=1, seed=seed)
     assert once[0] == once[1]
+
+
+# Scores in whole numbers, as floats: a resample's mean is then exact, and two resamples of
+# the same values have the same mean to the last bit.
+_SMALL = st.lists(st.integers(0, 9).map(float), min_size=2, max_size=4)
+_BOOTSTRAPS = 20_000
+
+
+def _of_the_mean(scores: list[float]) -> list[tuple[float, float]]:
+    """The bootstrap distribution of the mean, exactly: each resample of ``scores`` with
+    replacement is one of the ``n ** n`` ordered draws, each as likely as the next."""
+    n = len(scores)
+    weights: dict[float, float] = {}
+    for draws in itertools.product(range(n), repeat=n):
+        mean = sum(scores[i] for i in draws) / n
+        weights[mean] = weights.get(mean, 0.0) + 1.0 / n**n
+    return sorted(weights.items())
+
+
+def _percentile(of_the_mean: list[tuple[float, float]], q: float) -> float:
+    """The smallest mean of which the distribution has at least ``q``."""
+    seen = 0.0
+    for mean, weight in of_the_mean:
+        seen += weight
+        if seen >= q - 1e-12:
+            return mean
+    return of_the_mean[-1][0]
+
+
+def _is_settled(of_the_mean: list[tuple[float, float]], q: float, draws: int) -> bool:
+    """Whether the ``q``-th of ``draws`` resamples is sure, to six standard deviations, to be
+    a resample whose mean is one value of the distribution, and not one at the edge of
+    where two values change over. Where it is not, a sample says nothing exact."""
+    place = q * (draws - 1)
+    seen = 0.0
+    for _, weight in of_the_mean:
+        before = seen
+        seen += weight
+        for edge in (before, seen):
+            if 0.0 < edge < 1.0:
+                spread = 6.0 * math.sqrt(draws * edge * (1.0 - edge))
+                if abs(draws * edge - place) <= spread:
+                    return False
+    return True
+
+
+@settings(max_examples=40)
+@given(scores=_SMALL, seed=st.integers(0, 10**6))
+@example(scores=[0.0, 0.0, 0.0, 1.0], seed=11)
+def test_a_bootstrap_interval_is_the_2_and_a_half_and_the_97_and_a_half_percent_of_the_means(
+    scores: list[float], seed: int
+) -> None:
+    # A 95% interval is the 2.5th and the 97.5th percentile of the resample means, and not
+    # any other two. The distribution is enumerated outright, with no drawing in it.
+    of_the_mean = _of_the_mean(scores)
+    assume(_is_settled(of_the_mean, 0.025, _BOOTSTRAPS))
+    assume(_is_settled(of_the_mean, 0.975, _BOOTSTRAPS))
+    low, high = cluster_bootstrap_ci(scores, resamples=_BOOTSTRAPS, seed=seed)
+    assert low == pytest.approx(_percentile(of_the_mean, 0.025))
+    assert high == pytest.approx(_percentile(of_the_mean, 0.975))
+
+
+def test_a_bootstrap_interval_of_four_scores_whose_means_are_quarters() -> None:
+    # A resample of 0, 0, 0, 1 has for its mean the number of ones it drew over four. Three
+    # or four ones come in 5 of 100 resamples, and two or fewer in 95: the top of the 95%
+    # interval is 3/4. The top of a 50% one would be 1/2, which is where this would end if
+    # the percentiles were not the 2.5th and the 97.5th.
+    assert cluster_bootstrap_ci([0.0, 0.0, 0.0, 1.0], resamples=_BOOTSTRAPS, seed=11) == (
+        0.0,
+        0.75,
+    )
 
 
 @given(b=st.integers(0, 14), c=st.integers(0, 14))
