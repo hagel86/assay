@@ -29,6 +29,7 @@ import json
 import logging
 import re
 import subprocess
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -358,11 +359,21 @@ def _hostile_trial(tmp_path: Path, *, attempts: Sequence[str], ask: int = 1) -> 
                 logger.removeHandler(heard)
                 logger.setLevel(was)
             made, why = _report_of(execution)
-            # What the other trial's gateway was asked, read while it is still up.
+            # What the other trial's gateway was asked, read while it is still up. The read
+            # is asked for again when the daemon holds it past the harness's time box, which
+            # it does now and then (on OrbStack, about once in eighty, right after a
+            # container has left a network). It is the test's own read, of a sandbox nothing
+            # ran in; and it has to be answered, or nothing below is shown.
             other_gateway = other.gateway
             other_session = other.session
             assert isinstance(other_gateway, ContainerGateway) and other_session is not None
-            assert other_session.refresh()
+            read = False
+            for _ in range(3):
+                read = other_session.refresh()
+                if read:
+                    break
+                time.sleep(0.5)
+            assert read, "the other trial's gateway did not say what it saw, three times asked"
             other_kept = {
                 "asked": [
                     line.split(" ", 1)[1]
