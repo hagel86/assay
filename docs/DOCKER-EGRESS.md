@@ -41,6 +41,12 @@ file, no handle, no stored blob, no log line.
 The harness renders the adapter's invocation again after `create`, so `{base_url}` and
 `{credential}` are the gateway's URL and the placeholder.
 
+What the gateway refuses, it keeps with the trial as a denial, each by why: a path that is
+not the credential's (`path`, a request in absolute form among them), a bearer that is not
+the trial's placeholder (`bad_credential`), a model the arm did not allow
+(`model_not_allowed`), and a tunnel asked for with `CONNECT` (`tunnel`), which it does not
+make at all. On a real daemon, with a hostile agent asking: §3.2.
+
 What an `--internal` network gives by itself: **no route out and no DNS**. Every other site
 is absent, not filtered, so an agent that tries one gets an error rather than a leak.
 
@@ -277,6 +283,15 @@ Each one skips, saying why, if the host lacks what it needs.
 | `test_eval_run_from_the_cli_goes_through_a_real_sandbox_and_its_gateway` | the above | `assay eval run`, `status` and `report` on a real daemon: the config from a file, the sandbox and its gateway as the registry makes them, the probe asked; `egress_denied: 2` in the status, with the two refusals by why. |
 | `test_the_real_harness_through_the_gateway` | §3.3 | A real harness, a real token, the real provider. |
 
+Two more files run in the same job, each on a stage of the test's own: a provider and a
+collector in containers, and a listener on the host (`tests/hostile_agent/`). Both need
+`openssl` as well, for the provider's certificate.
+
+| File | Shows |
+|---|---|
+| `tests/test_eval_hostile_agent_docker.py` | A hostile agent as the harness of a real trial, beside the sandbox of another trial. What it holds (the real token, the harness binary) and where it is not (another trial's gateway; a host outside the policy, straight out and through its own gateway). Every refusal the gateway made is kept with the trial as a denial. |
+| `tests/test_eval_under_attack_docker.py` | The infrastructure under attack: the gateway killed mid-trial (the trial is the infrastructure's failure, not the agent's, and is run again); a storm of 429 from the provider (the run stops after three trials in a row, and a resume finishes it); a storm of 5xx (each answer comes back to the agent as it was, and nothing is charged for it). |
+
 The second needs the right to change the firewall, for the rule of one trial (§2.1), and
 skips without it, saying so: with root it is iptables by itself, elsewhere `sudo` without a
 password. The third tries that rule only if the host lets one trial reach
@@ -361,6 +376,10 @@ leaves them.
   `assay-eval-net-<uuid>`, its gateway's `assay-eval-out-<uuid>`.
 - A failed `create` or `exec` removes what it made. `assay eval run --resume <run>` also
   removes what earlier runs left behind, gateways included.
+- The tests' own stage is named apart from all of that, so that no sweep takes it from a test
+  in progress: the containers `assay-test-provider-<id>` and `assay-test-collector-<id>`, on
+  the network `assay-test-peers-<id>`. Each test takes its own away, and says so if a gateway
+  network is left behind.
 
 ## 5. What has and has not been verified
 
