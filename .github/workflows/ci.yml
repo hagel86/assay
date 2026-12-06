@@ -38,3 +38,68 @@ jobs:
 
       - name: Run tests
         run: uv run pytest -v -rA
+
+  # The Docker integration tests, which skip in the job above. On GitHub's runner, with the
+  # host rule of docs/DOCKER-EGRESS.md (2.1) installed first: a trial's container can reach
+  # nothing of the host, and its gateway's DNS still works. A test that skips fails this job.
+  docker:
+    name: docker (the integration tests, the host rule in place)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # In this job a test that skips fails it: everything a Docker test needs is here for it
+      # (tests/conftest.py). So Docker or iptables missing is a failure, never a skip.
+      ASSAY_TEST_MUST_RUN: "1"
+      # One stock Python image for the trials and for their gateway, pinned by the digest of
+      # its index: the same reference runs on an arm64 laptop and on this amd64 runner.
+      ASSAY_TEST_BASE_IMAGE: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+      ASSAY_TEST_GATEWAY_IMAGE: python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - name: Docker and iptables are there
+        # Anywhere else the Docker tests skip without them. Here the job stops.
+        run: |
+          docker version
+          sudo iptables --version
+
+      - name: Pull the images the tests run, by digest
+        # The tests run theirs with `--pull never`.
+        run: |
+          docker pull "$ASSAY_TEST_BASE_IMAGE"
+          docker pull "$ASSAY_TEST_GATEWAY_IMAGE"
+
+      - name: Before the host rule, a rule of one trial's own closes the host to it
+        # The one test that needs the host open to its containers, so it runs before the line
+        # is in place: with the line installed the host is closed already, and the test would
+        # have nothing left to show.
+        run: uv run pytest -m integration tests/test_eval_docker_egress_docker.py -k test_the_host_rule_closes_the_host_to_a_trial
+
+      - name: The host rule, and a Docker bridge named as the rule expects
+        # The line drops every packet a Docker bridge sends to the host, and assumes Docker
+        # names a bridge `br-<something>` (docs/DOCKER-EGRESS.md, 2.1). Both are shown here.
+        run: |
+          docker network create assay-ci-bridge >/dev/null
+          ip -o link show | grep -o 'br-[0-9a-f]*' | sort -u
+          docker network rm assay-ci-bridge >/dev/null
+          sudo iptables -A INPUT -i br-+ -j DROP
+          sudo iptables -S INPUT
+
+      - name: The Docker tests, with the host rule in place
+        # Everything marked `integration` but three, left out by --deselect and not by a skip:
+        # the rule of one trial (run above, before the line was in place); the real-harness
+        # check, which needs a real token; and the request to the provider, which is opt-in and
+        # sends one to a real one.
+        run: >
+          uv run pytest -m integration -v -rA
+          --deselect tests/test_eval_docker_egress_docker.py::test_the_host_rule_closes_the_host_to_a_trial_and_leaves_its_own_gateway_open
+          --deselect tests/test_eval_docker_egress_docker.py::test_the_real_harness_through_the_gateway
+          --deselect tests/test_eval_docker_egress_docker.py::test_a_request_with_the_placeholder_is_sent_upstream_and_the_upstream_s_refusal_comes_back
