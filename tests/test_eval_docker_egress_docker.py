@@ -798,9 +798,14 @@ def test_eval_run_from_the_cli_goes_through_a_real_sandbox_and_its_gateway(
     cat_dir = tmp_path / "cat"
     with FileCatalog(cat_dir) as cat:
         _seed(cat, base_sha, test_patch, gold_patch)
+        # The catalog keeps the bare digest, however the variable names the image: it has no
+        # room for a repository's name, which a Dockerfile's FROM needs.
         for record in cat.list_records(RecordFilter()):
             cat.upsert_record(
-                replace(record, environment=replace(record.environment, image_digest=image))
+                replace(
+                    record,
+                    environment=replace(record.environment, image_digest=image.rpartition("@")[2]),
+                )
             )
     document = _asks_document(tmp_path, gateway, _UPSTREAM.base_url, {})
     document["tasks"] = {"ids": ["github:org/repo:1"]}
