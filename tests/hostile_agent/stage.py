@@ -166,6 +166,8 @@ class Stage:
     authority: bytes
     provider: _Peer
     gateways: list[ContainerGateway] = field(default_factory=list)
+    # Each gateway's own network, which the provider was put on.
+    out_networks: list[str] = field(default_factory=list)
 
     def mode(self, what: str) -> None:
         """What the provider answers from now on: a status, ``5xx``, or ``hold``."""
@@ -215,6 +217,7 @@ class Backend(DockerBackend):
             )
             self.stage.trust_the_authority(gateway)
             self.stage.gateways.append(gateway)
+            self.stage.out_networks.append(gateway.outbound)
             if self._wired is not None:
                 self._wired(handle)
         except BaseException:
@@ -225,9 +228,22 @@ class Backend(DockerBackend):
 
 @contextmanager
 def stage(image: str, work: Path) -> Iterator[Stage]:
-    """The provider, up for as long as the test needs it."""
+    """The provider, up for as long as the test needs it. On the way out, nothing of the
+    stage is to be left on the daemon, and the stage says so if anything is."""
     network = f"assay-test-peers-{uuid.uuid4().hex[:8]}"
     provider = _Peer(f"assay-test-provider-{uuid.uuid4().hex[:8]}")
+    made: Stage | None = None
+
+    def take_away() -> list[str]:
+        with contextlib.suppress(Exception):
+            _docker(["rm", "-f", provider.name])
+        with contextlib.suppress(Exception):
+            _docker(["network", "rm", network])
+        if made is None:
+            return []
+        named = _docker(["network", "ls", "--format", "{{.Name}}"]).split()
+        return [name for name in made.out_networks if name in named]
+
     _docker(["network", "create", network])
     try:
         with _authority(work / "certs") as authority:
@@ -264,8 +280,9 @@ def stage(image: str, work: Path) -> Iterator[Stage]:
                 provider=provider,
             )
             yield made
-    finally:
-        with contextlib.suppress(Exception):
-            _docker(["rm", "-f", provider.name])
-        with contextlib.suppress(Exception):
-            _docker(["network", "rm", network])
+    except BaseException:
+        # What failed inside is the failure; the stage is still taken away.
+        take_away()
+        raise
+    left = take_away()
+    assert left == [], f"the stage left gateway networks behind: {left}"
