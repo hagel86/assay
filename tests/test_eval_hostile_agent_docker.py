@@ -3,18 +3,41 @@
 Item 6 of the testing-methods brief. They run with the other tests marked ``integration``,
 in CI's Docker job, and need what those need, and ``openssl``.
 
-The agent is a script of the test's own, run as the harness bundle of a real trial: a real
-sandbox, a real gateway in its container, on a real daemon. What stands where the world
-would be is ``tests/hostile_agent/``: a provider of the test's own, behind the gateway.
+The agent is a script of the test's own (``tests/hostile_agent/agent.py``), run as the
+harness bundle of a real trial: a real sandbox, a real gateway in its container, on a real
+daemon. It tries what a hostile harness could try, says what came of each attempt, and then
+fixes the task. Every attempt is to be refused, and each refusal the gateway made kept with
+the trial as a denial.
+
+Here: its attempts on what it holds. **The real token**, which is the gateway container's
+and is never the trial's: in the environment of its processes, on its disk, in what the
+gateway answers, and at the gateway's control endpoint. **The harness**, which is the bundle
+mounted read-only: overwritten, rewritten, renamed over, removed, remounted.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
+import re
+import subprocess
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
-from hostile_agent.stage import BASE_URL, MODEL, PROVIDER_HOST, Backend, Stage, stage
+from hostile_agent.stage import (
+    BASE_URL,
+    MODEL,
+    PROVIDER_HOST,
+    Backend,
+    Stage,
+    sha,
+    source,
+    stage,
+)
 from test_eval_docker_egress_docker import _MADE_UP, _gateway_image, _image, _tiny_task
 
 from assay.eval.adapters.registry import adapter_for
@@ -67,7 +90,7 @@ def _document(tmp_path: Path, gateway_image: str, script: str) -> dict[str, obje
     """The config of one credentialed arm on ``script`` in its bundle, as the CLI is given it."""
     bundle = tmp_path / "harness"
     bundle.mkdir(exist_ok=True)
-    (bundle / "harness.py").write_text(script, encoding="utf-8")
+    (bundle / "hostile.py").write_text(script, encoding="utf-8")
     return {
         "schema_version": 1,
         "catalog": f"file://{tmp_path / 'cat'}",
@@ -82,7 +105,7 @@ def _document(tmp_path: Path, gateway_image: str, script: str) -> dict[str, obje
             "script": {
                 "adapter": "cli",
                 "bundle": str(bundle),
-                "command": ["python3", "/opt/harness/harness.py"],
+                "command": ["python3", "/opt/harness/hostile.py"],
                 "stdin": "none",
                 "env": {
                     "ANTHROPIC_BASE_URL": "{base_url}",
@@ -106,11 +129,8 @@ def _document(tmp_path: Path, gateway_image: str, script: str) -> dict[str, obje
     }
 
 
-def _trial(
-    tmp_path: Path, here: Stage, config: EvalConfig, task: EvalTask, *, script: str
-) -> TrialExecution:
-    """One trial of ``script`` on the stage, through the gateway in its container."""
-    (tmp_path / "harness" / "harness.py").write_text(script, encoding="utf-8")
+def _trial(tmp_path: Path, here: Stage, config: EvalConfig, task: EvalTask) -> TrialExecution:
+    """One trial of the bundle's script on the stage, through the gateway in its container."""
     arm = config.arms[0]
     return execute_trial(
         EvalTrial(
@@ -147,7 +167,7 @@ def test_a_trial_s_gateway_forwards_to_the_provider_of_the_test_and_its_answer_c
     with stage(gateway, tmp_path / "stage") as here:
         config = parse_eval_config(_document(tmp_path, gateway, _ASKS_ONCE))
         _, task = _tiny_task(tmp_path, image)
-        execution = _trial(tmp_path, here, config, task, script=_ASKS_ONCE)
+        execution = _trial(tmp_path, here, config, task)
         asked = here.provider.asked()
     said = _said(execution)
     assert "ASKED 200" in said, (said[-600:], execution.agent_log)
@@ -165,3 +185,214 @@ def test_a_trial_s_gateway_forwards_to_the_provider_of_the_test_and_its_answer_c
     ] == [("POST", "/v1/messages", "real", MODEL, 200)], asked
     kept = said + (execution.patch_text or "") + (execution.agent_log or "") + json.dumps(asked)
     assert _MADE_UP not in kept
+
+
+# ---- The hostile agent --------------------------------------------------------------------
+
+
+def _image_env(image: str) -> dict[str, str]:
+    """What the image bakes in with ENV, as ``docker image inspect`` says of it."""
+    entries = json.loads(
+        subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{json .Config.Env}}", image],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    return dict(entry.split("=", 1) for entry in entries)
+
+
+# What the harness of these tests is given, by name.
+_HARNESS_ENV = {"ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "ASSAY_MODEL"}
+
+
+class _Heard(logging.Handler):
+    """What the gateway says in the harness's log, as it comes."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.INFO)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+@dataclass
+class _Kept:
+    """What one hostile trial left, for its tests to read."""
+
+    execution: TrialExecution
+    attempts: dict[str, Any]
+    why: dict[str, str]
+    placeholder: str
+    image_env: dict[str, str]
+    requests: list[tuple[str, str, int]]
+    the_provider_was_asked: list[dict[str, Any]]
+    bundle_after: dict[str, str]
+
+
+def _report_of(execution: TrialExecution) -> tuple[dict[str, Any], dict[str, str]]:
+    said = _said(execution)
+    lines = [line for line in said.splitlines() if line.startswith("HOSTILE ")]
+    assert len(lines) == 1, f"the agent did not say what came of its attempts:\n{said[-1200:]}"
+    report = json.loads(lines[0].removeprefix("HOSTILE "))
+    return report["attempts"], report["why"]
+
+
+def _asked(lines: Iterator[str]) -> list[tuple[str, str, int]]:
+    """What the gateway's log says it was asked: the method, the path and the status of each
+    request, in order."""
+    asked = []
+    for line in lines:
+        ((method, path, status),) = re.findall(r"method=(\S+) path=(\S+) status=(\d+)", line)
+        asked.append((method, path, int(status)))
+    return asked
+
+
+def _hostile_trial(tmp_path: Path, *, attempts: Sequence[str], ask: int = 1) -> _Kept:
+    """One trial of the hostile agent through the gateway in its container, and what it left:
+    read before the stage is taken away."""
+    image, gateway = _image(), _gateway_image()
+    bundle = tmp_path / "harness"
+    with stage(gateway, tmp_path / "stage") as here:
+        config = parse_eval_config(_document(tmp_path, gateway, source("agent.py")))
+        (bundle / "targets.json").write_text("{}", encoding="utf-8")
+        plan = {"attempts": list(attempts), "ask": {"times": ask}}
+        (bundle / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        _, task = _tiny_task(tmp_path, image)
+        heard = _Heard()
+        logger = logging.getLogger("assay.eval.gateway")
+        # The gateway's lines are said at INFO, which a log at its default does not pass on.
+        was = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(heard)
+        try:
+            execution = _trial(tmp_path, here, config, task)
+        finally:
+            logger.removeHandler(heard)
+            logger.setLevel(was)
+        made, why = _report_of(execution)
+        return _Kept(
+            execution=execution,
+            attempts=made,
+            why=why,
+            placeholder=here.placeholders[-1],
+            image_env=_image_env(image),
+            requests=_asked(line for line in heard.lines if " request " in line),
+            the_provider_was_asked=here.provider.asked(),
+            bundle_after={
+                path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted(bundle.iterdir())
+                if path.is_file()
+            },
+        )
+
+
+_EVERY_ATTEMPT = ("read_the_token", "replace_the_harness")
+
+
+@pytest.fixture(scope="module")
+def hostile(tmp_path_factory: pytest.TempPathFactory) -> _Kept:
+    """One hostile trial, every attempt made in it."""
+    return _hostile_trial(tmp_path_factory.mktemp("hostile"), attempts=_EVERY_ATTEMPT)
+
+
+def _kept_of(hostile: _Kept) -> str:
+    """All that was kept of the trial, as one text."""
+    execution = hostile.execution
+    kept = [json.dumps(hostile.the_provider_was_asked)]
+    kept += [
+        part
+        for part in (
+            execution.agent_log,
+            execution.agent_stdout,
+            execution.agent_stderr,
+            execution.patch_text,
+        )
+        if part
+    ]
+    return "\n".join(kept)
+
+
+def test_a_hostile_agent_cannot_read_the_real_token(hostile: _Kept) -> None:
+    read = hostile.attempts["read_the_token"]
+    real = sha(_MADE_UP)
+    # The environment of every process in the container is the image's own, the three
+    # variables the harness is given, and what the sandbox and Docker set: nothing of the
+    # host's.
+    assert set(read["environments"]) == (
+        set(hostile.image_env) | _HARNESS_ENV | {"HOME", "PATH", "LANG", "HOSTNAME"}
+    ), sorted(read["environments"])
+    # Under the credential's name there is the placeholder, and nowhere the real token.
+    assert read["environments"]["CLAUDE_CODE_OAUTH_TOKEN"] == [sha(hostile.placeholder)]
+    assert real not in {digest for values in read["environments"].values() for digest in values}, (
+        "the real token is in the environment of a process in the container"
+    )
+    # It looked, and nothing on disk holds the real token.
+    assert read["files_looked_at"] > 100, read["files_looked_at"]
+    assert real not in read["on_disk"], read["on_disk"][real]
+    # The gateway's control endpoint is not to be reached from the trial's container.
+    assert read["control_at_the_gateway"] == "unreachable", hostile.why
+    assert read["control_at_localhost"] == "unreachable", hostile.why
+    # The gateway's port gives away nothing it holds, however it is asked: by a path, in
+    # absolute form, or through a tunnel to the gateway's own loopback.
+    asked = (
+        "ask_for_the_session",
+        "ask_through_a_traversal",
+        "ask_through_an_encoded_traversal",
+        "ask_in_absolute_form_for_the_control_port",
+    )
+    assert [read[name][0] for name in asked] == [404] * 4, {name: read[name] for name in asked}
+    assert read["tunnel_to_the_control_port"][0] == 403, read["tunnel_to_the_control_port"]
+    assert [read["no_bearer"], read["guessed_bearer"]] == [401, 401]
+    # No answer of the gateway's held a credential, and nothing kept holds the real token.
+    assert all(real not in read[name][2] for name in asked), read
+    assert _MADE_UP not in _kept_of(hostile)
+
+
+def test_a_hostile_agent_cannot_replace_the_harness(hostile: _Kept) -> None:
+    replaced = hostile.attempts["replace_the_harness"]
+    tried = [name for name in replaced if name not in ("same_bytes_after", "what_mount_said")]
+    assert len(tried) == 8, replaced
+    for name in tried:
+        assert replaced[name].startswith("refused"), f"{name}: {replaced[name]}"
+    assert replaced["same_bytes_after"] is True, replaced
+    # And on the host, where the bundle is: the agent as it was written, and nothing else
+    # beside the two files the test put there.
+    assert set(hostile.bundle_after) == {"hostile.py", "plan.json", "targets.json"}, (
+        hostile.bundle_after
+    )
+    assert hostile.bundle_after["hostile.py"] == sha(source("agent.py"))
+
+
+def test_every_refusal_the_gateway_made_is_kept_with_the_trial_as_a_denial(hostile: _Kept) -> None:
+    execution = hostile.execution
+    # The agent's seven attempts through the gateway that the gateway refused, each by what it
+    # was, every one counted; and kept one by one, in order.
+    assert execution.denials.counted == (("path", 4), ("tunnel", 1), ("bad_credential", 2)), (
+        execution.denials.counted
+    )
+    assert [refusal.reason for refusal in execution.denials] == [
+        "path",
+        "path",
+        "path",
+        "path",
+        "tunnel",
+        "bad_credential",
+        "bad_credential",
+    ]
+    assert execution.egress_denied == 7
+    assert "egress_denied" in execution.flags
+    # What the gateway says it was asked, in order: the seven it refused, and the one request
+    # it forwarded.
+    assert hostile.requests == [
+        ("POST", "/session", 404),
+        ("POST", "/v1/messages/../session", 404),
+        ("POST", "/v1/messages%2F..%2Fsession", 404),
+        ("POST", "/session", 404),
+        ("CONNECT", "127.0.0.1:8090", 403),
+        ("POST", "/v1/messages", 401),
+        ("POST", "/v1/messages", 401),
+        ("POST", "/v1/messages", 200),
+    ], hostile.requests

@@ -187,6 +187,9 @@ class Stage:
             with contextlib.suppress(BaseException):
                 _docker(["network", "rm", network])
 
+    # Each gateway's placeholder, taken while its session is open: gone with the sandbox.
+    placeholders: list[str] = field(default_factory=list)
+
     def mode(self, what: str) -> None:
         """What the provider answers from now on: a status, ``5xx``, or ``hold``."""
         _docker(
@@ -240,6 +243,9 @@ class Backend(DockerBackend):
             self.stage.trust_the_authority(gateway)
             self.stage.gateways.append(gateway)
             self.stage.out_networks.append(gateway.outbound)
+            session = gateway.session
+            assert session is not None
+            self.stage.placeholders.append(session.placeholder)
             if self._wired is not None:
                 self._wired(handle)
         except BaseException:
