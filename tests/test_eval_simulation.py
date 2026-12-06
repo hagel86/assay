@@ -24,8 +24,9 @@ After every start and every resume, the same things are checked:
   the run ended, the message saying truly why;
 - no sandbox is left behind, and no trial started past the wall.
 
-One worker, and clocks of the run's own, so a seed gives the same run every time. A failure
-names its seed, and ``-k seed-17`` runs that one alone.
+One worker, and clocks of the run's own, so a seed gives the same run every time. A fixed
+small set of seeds runs with the suite, and a larger one, marked ``nightly``, on the
+schedule. A failure names its seed, and ``-k seed-17`` runs that one alone.
 """
 
 from __future__ import annotations
@@ -65,8 +66,10 @@ from assay.testing.fake_sandbox import FakeBackend, FakeExecStep, FakeHandle
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.types import Outcome
 
-# The seeds that run with the suite: each is a whole run, and takes about half a second.
+# The seeds that run with the suite, and the set the nightly job runs: those, and 300 more.
+# Each is a whole run, and takes about half a second.
 CI_SEEDS = range(24)
+NIGHTLY_SEEDS = range(324)
 
 _AT_CAP = "stopped at budget.max_tokens"
 _AT_LIMITS = "stopped after 3 consecutive provider_limit trials"
@@ -641,4 +644,10 @@ def _id(seed: int) -> str:
 def test_a_whole_run_on_the_fakes_keeps_to_its_budgets_and_its_books(
     tmp_path: Path, seed: int
 ) -> None:
+    _simulate(seed, tmp_path)
+
+
+@pytest.mark.nightly
+@pytest.mark.parametrize("seed", NIGHTLY_SEEDS, ids=_id)
+def test_the_same_over_many_more_seeds_nightly(tmp_path: Path, seed: int) -> None:
     _simulate(seed, tmp_path)
