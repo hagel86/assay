@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from hypothesis import assume, given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from assay.eval.budget import AT_TOKEN_CAP, LIMITED_IN_A_ROW, BudgetGuard
@@ -72,6 +72,9 @@ def _why(cap: int | None, counted: int | None, in_a_row: int) -> str | None:
     return LIMITED_IN_A_ROW if in_a_row >= 3 else None
 
 
+# The cap met and three cut off in a row at once: only then does it show which of the two
+# the guard says first. Drawn at random, that came in three runs of four.
+@example(cap=5, run=[(3, 2, True), (3, 2, True), (3, 2, True)])
 @given(cap=_CAP, run=_RUN)
 def test_the_guard_counts_what_it_was_given_and_says_why_no_trial_may_start(
     cap: int | None, run: list[_A_TRIAL]
