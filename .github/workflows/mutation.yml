@@ -40,7 +40,10 @@ jobs:
         run: uv run python -m tools.mutation ${{ github.event_name == 'pull_request' && format('--base origin/{0}', github.event.pull_request.base.ref) || format('--base {0}', github.event.before) }}
 
   nightly:
-    name: mutants of everything (${{ matrix.part }} of 6)
+    # No part's number in the name by an expression: a pull request's run skips this job
+    # before its matrix is expanded, and a skipped job's name is shown as written. Where the
+    # job runs, GitHub puts the part's number after the name itself.
+    name: mutants of everything
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 330
