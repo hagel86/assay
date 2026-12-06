@@ -40,7 +40,7 @@ class ParsedLog:
     disputed: tuple[str, ...] = ()
 
 
-_LINE_START_BRACE = re.compile(r"\{")
+_LINE_START_BRACE = re.compile(r"^\{", re.MULTILINE)
 _IMPORT_SKIP_TEXT = "Skipped: could not import"
 _OUTCOME_STATUSES: Mapping[str, TestStatus] = {
     "passed": TestStatus.PASSED,
