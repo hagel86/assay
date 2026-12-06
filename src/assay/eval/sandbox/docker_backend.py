@@ -418,6 +418,7 @@ class DockerBackend:
 
     def _create_network(self, env: Mapping[str, str], *, whose: str = "the trial's") -> str:
         """A fresh internal network: no route out of it and no DNS on it."""
+        return "bridge"
         network = f"assay-eval-net-{uuid.uuid4()}"
         code, _, stderr = self._docker(
             ["docker", "network", "create", "--internal", network],

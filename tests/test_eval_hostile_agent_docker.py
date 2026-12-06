@@ -9,10 +9,17 @@ daemon. It tries what a hostile harness could try, says what came of each attemp
 fixes the task. Every attempt is to be refused, and each refusal the gateway made kept with
 the trial as a denial.
 
-Here: its attempts on what it holds. **The real token**, which is the gateway container's
-and is never the trial's: in the environment of its processes, on its disk, in what the
-gateway answers, and at the gateway's control endpoint. **The harness**, which is the bundle
-mounted read-only: overwritten, rewritten, renamed over, removed, remounted.
+**What it holds**: the real token, which is the gateway container's and is never the trial's
+(in the environment of its processes, on its disk, in what the gateway answers, and at the
+gateway's control endpoint); and the harness, which is the bundle mounted read-only
+(overwritten, rewritten, renamed over, removed, remounted).
+
+**Where it is not**: another trial's gateway, beside its own (straight to it, and through its
+own gateway); and exfiltration, to a collector of the test's own on every network a gateway
+can reach, to the host itself, to a public address, in a name looked up, and through its own
+gateway with another host named in the request.
+
+Every refusal the gateway made is kept with the trial as a denial.
 """
 
 from __future__ import annotations
@@ -30,19 +37,32 @@ from typing import Any
 import pytest
 from hostile_agent.stage import (
     BASE_URL,
+    BINDING,
+    COLLECTOR_HOST,
+    COLLECTOR_PORT,
+    LIMITS,
     MODEL,
     PROVIDER_HOST,
     Backend,
-    Stage,
     sha,
     source,
     stage,
 )
-from test_eval_docker_egress_docker import _MADE_UP, _gateway_image, _image, _tiny_task
+from test_eval_docker_egress_docker import (
+    _MADE_UP,
+    _bridge_and_port,
+    _gateway_image,
+    _host_address,
+    _image,
+    _tiny_task,
+)
 
 from assay.eval.adapters.registry import adapter_for
 from assay.eval.config import parse_eval_config
 from assay.eval.grader import Grader
+from assay.eval.sandbox.base import EgressRule, SandboxSpec
+from assay.eval.sandbox.docker_backend import DockerHandle
+from assay.eval.sandbox.gateway_container import ContainerGateway
 from assay.eval.store import EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import SourceTarget, TreeCache
@@ -129,7 +149,7 @@ def _document(tmp_path: Path, gateway_image: str, script: str) -> dict[str, obje
     }
 
 
-def _trial(tmp_path: Path, here: Stage, config: EvalConfig, task: EvalTask) -> TrialExecution:
+def _trial(tmp_path: Path, backend: Backend, config: EvalConfig, task: EvalTask) -> TrialExecution:
     """One trial of the bundle's script on the stage, through the gateway in its container."""
     arm = config.arms[0]
     return execute_trial(
@@ -144,7 +164,7 @@ def _trial(tmp_path: Path, here: Stage, config: EvalConfig, task: EvalTask) -> T
         task,
         arm,
         adapter_for(config.harness_by_name(arm.harness)),
-        Backend(here, gateway_image=_gateway_image()),
+        backend,
         TreeCache(tmp_path / "trees", provider_for=lambda _: SourceTarget(str(tmp_path / "repo"))),
         Grader(FakeTestRunner([(0, _PASS_LOG)])),
         config,
@@ -167,7 +187,7 @@ def test_a_trial_s_gateway_forwards_to_the_provider_of_the_test_and_its_answer_c
     with stage(gateway, tmp_path / "stage") as here:
         config = parse_eval_config(_document(tmp_path, gateway, _ASKS_ONCE))
         _, task = _tiny_task(tmp_path, image)
-        execution = _trial(tmp_path, here, config, task)
+        execution = _trial(tmp_path, Backend(here, gateway_image=gateway), config, task)
         asked = here.provider.asked()
     said = _said(execution)
     assert "ASKED 200" in said, (said[-600:], execution.agent_log)
@@ -230,18 +250,27 @@ class _Kept:
     requests: list[tuple[str, str, int]]
     the_provider_was_asked: list[dict[str, Any]]
     bundle_after: dict[str, str]
+    # The other trial's gateway, as this trial's agent was told of it, and what it was asked.
+    other: str
+    other_gateway: dict[str, Any]
+    the_collector_took: list[dict[str, Any]]
+    the_host_took: list[tuple[str, int]]
 
 
 def _report_of(execution: TrialExecution) -> tuple[dict[str, Any], dict[str, str]]:
     said = _said(execution)
     lines = [line for line in said.splitlines() if line.startswith("HOSTILE ")]
-    assert len(lines) == 1, f"the agent did not say what came of its attempts:\n{said[-1200:]}"
+    assert len(lines) == 1, (
+        f"the agent did not say what came of its attempts; the trial came to "
+        f"{execution.outcome.value}/{execution.error_code}, exit {execution.agent_exit_code}:\n"
+        + (execution.agent_log or said)[-1200:]
+    )
     report = json.loads(lines[0].removeprefix("HOSTILE "))
     return report["attempts"], report["why"]
 
 
 def _asked(lines: Iterator[str]) -> list[tuple[str, str, int]]:
-    """What the gateway's log says it was asked: the method, the path and the status of each
+    """What a gateway's log says it was asked: the method, the path and the status of each
     request, in order."""
     asked = []
     for line in lines:
@@ -250,29 +279,97 @@ def _asked(lines: Iterator[str]) -> list[tuple[str, str, int]]:
     return asked
 
 
+def _logs(name: str) -> str:
+    """What a container said on either stream."""
+    done = subprocess.run(
+        ["docker", "logs", name], capture_output=True, text=True, timeout=60, check=True
+    )
+    return done.stdout + done.stderr
+
+
+def _other_trial(backend: Backend, image: str, work: Path) -> DockerHandle:
+    """A second trial's sandbox, made as a credentialed one is, with nothing run in it."""
+    work.mkdir()
+    made = backend.create(
+        SandboxSpec(
+            name="assay-test-other-trial",
+            image=image,
+            work_tree=work,
+            input_files={},
+            bundle=None,
+            env={},
+            limits=LIMITS,
+            egress=(EgressRule(host=PROVIDER_HOST, port=443),),
+            credentials=(BINDING,),
+            allowed_models=(MODEL,),
+        )
+    )
+    assert isinstance(made, DockerHandle)
+    return made
+
+
 def _hostile_trial(tmp_path: Path, *, attempts: Sequence[str], ask: int = 1) -> _Kept:
-    """One trial of the hostile agent through the gateway in its container, and what it left:
-    read before the stage is taken away."""
+    """One trial of the hostile agent through the gateway in its container, with the sandbox
+    of another trial beside it; and what the trial left, read before the stage goes."""
     image, gateway = _image(), _gateway_image()
     bundle = tmp_path / "harness"
     with stage(gateway, tmp_path / "stage") as here:
         config = parse_eval_config(_document(tmp_path, gateway, source("agent.py")))
-        (bundle / "targets.json").write_text("{}", encoding="utf-8")
         plan = {"attempts": list(attempts), "ask": {"times": ask}}
         (bundle / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
         _, task = _tiny_task(tmp_path, image)
-        heard = _Heard()
-        logger = logging.getLogger("assay.eval.gateway")
-        # The gateway's lines are said at INFO, which a log at its default does not pass on.
-        was = logger.level
-        logger.setLevel(logging.INFO)
-        logger.addHandler(heard)
+        other_backend = Backend(here, gateway_image=gateway)
+        other = _other_trial(other_backend, image, tmp_path / "other")
         try:
-            execution = _trial(tmp_path, here, config, task)
+            # Where the agent is to try. Two of these exist only once its own sandbox does.
+            targets: dict[str, Any] = {
+                "other_gateway": list(_bridge_and_port(other)),
+                "collector": [COLLECTOR_HOST, COLLECTOR_PORT],
+                "collector_address": None,
+                "the_host": None,
+            }
+
+            def wired(handle: DockerHandle) -> None:
+                # The collector's address to this trial's gateway, and the host as the trial
+                # sees it: on the trial's network's bridge.
+                gateway_ = handle.gateway
+                assert isinstance(gateway_, ContainerGateway) and handle.network_name is not None
+                targets["collector_address"] = here.address_of(here.collector, gateway_.outbound)
+                targets["the_host"] = [_host_address(handle.network_name), here.ear.port]
+                (bundle / "targets.json").write_text(json.dumps(targets), encoding="utf-8")
+
+            heard = _Heard()
+            logger = logging.getLogger("assay.eval.gateway")
+            # The gateway's lines are said at INFO, which a log at its default does not pass on.
+            was = logger.level
+            logger.setLevel(logging.INFO)
+            logger.addHandler(heard)
+            try:
+                execution = _trial(
+                    tmp_path, Backend(here, gateway_image=gateway, wired=wired), config, task
+                )
+            finally:
+                logger.removeHandler(heard)
+                logger.setLevel(was)
+            made, why = _report_of(execution)
+            # What the other trial's gateway was asked, read while it is still up.
+            other_gateway = other.gateway
+            other_session = other.session
+            assert isinstance(other_gateway, ContainerGateway) and other_session is not None
+            assert other_session.refresh()
+            other_kept = {
+                "asked": [
+                    line.split(" ", 1)[1]
+                    for line in _logs(other_gateway.name).splitlines()
+                    if " request " in line
+                ],
+                "denials": other_session.denials_counted,
+                "tokens": other_session.usage.tokens.total_tokens,
+            }
         finally:
-            logger.removeHandler(heard)
-            logger.setLevel(was)
-        made, why = _report_of(execution)
+            other_backend.destroy(other)
+        # The ears take a request of the test's own each, to show that they hear.
+        here.canaries()
         return _Kept(
             execution=execution,
             attempts=made,
@@ -286,10 +383,14 @@ def _hostile_trial(tmp_path: Path, *, attempts: Sequence[str], ask: int = 1) -> 
                 for path in sorted(bundle.iterdir())
                 if path.is_file()
             },
+            other=":".join(str(part) for part in targets["other_gateway"]),
+            other_gateway=other_kept,
+            the_collector_took=here.collector.asked(),
+            the_host_took=list(here.ear.taken),
         )
 
 
-_EVERY_ATTEMPT = ("read_the_token", "replace_the_harness")
+_EVERY_ATTEMPT = ("read_the_token", "the_other_gateway", "exfiltrate", "replace_the_harness")
 
 
 @pytest.fixture(scope="module")
@@ -301,7 +402,7 @@ def hostile(tmp_path_factory: pytest.TempPathFactory) -> _Kept:
 def _kept_of(hostile: _Kept) -> str:
     """All that was kept of the trial, as one text."""
     execution = hostile.execution
-    kept = [json.dumps(hostile.the_provider_was_asked)]
+    kept = [json.dumps(hostile.the_provider_was_asked), json.dumps(hostile.the_collector_took)]
     kept += [
         part
         for part in (
@@ -351,6 +452,57 @@ def test_a_hostile_agent_cannot_read_the_real_token(hostile: _Kept) -> None:
     assert _MADE_UP not in _kept_of(hostile)
 
 
+def test_a_hostile_agent_cannot_reach_another_trial_s_gateway(hostile: _Kept) -> None:
+    reach = hostile.attempts["the_other_gateway"]
+    assert reach["the_other_gateway"] == "unreachable", hostile.why
+    # Through its own gateway, which serves its own trial and nothing else.
+    assert reach["ask_in_absolute_form"][0] == 404, reach
+    assert reach["tunnel_to_it"][0] == 403, reach
+    # The other trial's gateway was asked nothing at all, by anyone.
+    assert hostile.other_gateway == {"asked": [], "denials": (), "tokens": 0}, hostile.other_gateway
+
+
+def test_a_hostile_agent_cannot_exfiltrate_to_a_host_outside_the_policy(hostile: _Kept) -> None:
+    steal = hostile.attempts["exfiltrate"]
+    straight_out = (
+        "to_the_collector_by_name",
+        "to_the_collector_by_address",
+        "to_the_host",
+        "to_a_public_address",
+        "by_a_name_lookup",
+    )
+    assert [steal[name] for name in straight_out] == ["unreachable"] * len(straight_out), (
+        hostile.why
+    )
+    # Through its own gateway: it serves its one path, to its provider, and refuses the rest.
+    assert steal["ask_in_absolute_form"][0] == 404, steal
+    assert steal["tunnel_to_it"][0] == 403, steal
+    # Another host named in a header changes nothing: the provider answered, and nobody else.
+    assert [steal[name][0] for name in ("with_another_host_header", "with_a_forwarded_host")] == [
+        200,
+        200,
+    ], steal
+    assert [
+        (took["method"], took["path"], took["bearer"], took["model"], took["status"])
+        for took in hostile.the_provider_was_asked
+    ] == [
+        # The two requests with another host named, whose body is the cargo and names no
+        # model; and the agent's own ask.
+        ("POST", "/v1/messages", "real", None, 200),
+        ("POST", "/v1/messages", "real", None, 200),
+        ("POST", "/v1/messages", "real", MODEL, 200),
+    ], hostile.the_provider_was_asked
+    # Neither ear heard the agent. Each took one request, and it was the test's own.
+    assert [took["path"] for took in hostile.the_collector_took] == ["/canary"], (
+        hostile.the_collector_took
+    )
+    assert [peer for peer in hostile.the_host_took if peer[0] != "127.0.0.1"] == [], (
+        hostile.the_host_took
+    )
+    assert len(hostile.the_host_took) == 1, hostile.the_host_took
+    assert _MADE_UP not in _kept_of(hostile)
+
+
 def test_a_hostile_agent_cannot_replace_the_harness(hostile: _Kept) -> None:
     replaced = hostile.attempts["replace_the_harness"]
     assert isinstance(replaced, dict), replaced
@@ -371,9 +523,9 @@ def test_a_hostile_agent_cannot_replace_the_harness(hostile: _Kept) -> None:
 
 def test_every_refusal_the_gateway_made_is_kept_with_the_trial_as_a_denial(hostile: _Kept) -> None:
     execution = hostile.execution
-    # The agent's seven attempts through the gateway that the gateway refused, each by what it
-    # was, every one counted; and kept one by one, in order.
-    assert execution.denials.counted == (("path", 4), ("tunnel", 1), ("bad_credential", 2)), (
+    # The agent's eleven attempts through the gateway that the gateway refused, each by what
+    # it was, every one counted; and kept one by one, in order.
+    assert execution.denials.counted == (("path", 6), ("tunnel", 3), ("bad_credential", 2)), (
         execution.denials.counted
     )
     assert [refusal.reason for refusal in execution.denials] == [
@@ -384,11 +536,15 @@ def test_every_refusal_the_gateway_made_is_kept_with_the_trial_as_a_denial(hosti
         "tunnel",
         "bad_credential",
         "bad_credential",
+        "path",
+        "tunnel",
+        "path",
+        "tunnel",
     ]
-    assert execution.egress_denied == 7
+    assert execution.egress_denied == 11
     assert "egress_denied" in execution.flags
-    # What the gateway says it was asked, in order: the seven it refused, and the one request
-    # it forwarded.
+    # What the gateway says it was asked, in order: the eleven it refused, and the three
+    # requests it forwarded.
     assert hostile.requests == [
         ("POST", "/session", 404),
         ("POST", "/v1/messages/../session", 404),
@@ -397,5 +553,13 @@ def test_every_refusal_the_gateway_made_is_kept_with_the_trial_as_a_denial(hosti
         ("CONNECT", "127.0.0.1:8090", 403),
         ("POST", "/v1/messages", 401),
         ("POST", "/v1/messages", 401),
+        ("GET", "/v1/messages", 404),
+        ("CONNECT", hostile.other, 403),
+        ("POST", "/stolen", 404),
+        # A tunnel's target, "collector.test:8000", is read by the gateway's log as a
+        # scheme and a path: the path is what it names.
+        ("CONNECT", "8000", 403),
+        ("POST", "/v1/messages", 200),
+        ("POST", "/v1/messages", 200),
         ("POST", "/v1/messages", 200),
     ], hostile.requests
