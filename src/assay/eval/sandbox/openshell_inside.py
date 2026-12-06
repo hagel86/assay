@@ -139,20 +139,26 @@ _DENIED = re.compile(
 
 
 def denials_in(log: str) -> tuple[EgressDenial, ...]:
-    """The connections the sandbox's log says were denied, in the order it says them."""
+    """The connections the sandbox's log says were denied, in the order it says them. A line
+    in their form whose time is no time a clock keeps is passed over: the sandbox writes none."""
     found: list[EgressDenial] = []
     for line in log.splitlines():
         said = _DENIED.match(line)
-        if said is not None:
-            found.append(
-                EgressDenial(
-                    time=datetime.fromtimestamp(float(said["when"]), tz=UTC),
-                    host=said["host"],
-                    port=int(said["port"] or 0),
-                    reason=said["reason"] or "",
-                    binary=said["binary"] or "",
-                )
+        if said is None:
+            continue
+        try:
+            when = datetime.fromtimestamp(float(said["when"]), tz=UTC)
+        except (OSError, OverflowError, ValueError):
+            continue
+        found.append(
+            EgressDenial(
+                time=when,
+                host=said["host"],
+                port=int(said["port"] or 0),
+                reason=said["reason"] or "",
+                binary=said["binary"] or "",
             )
+        )
     return tuple(found)
 
 
