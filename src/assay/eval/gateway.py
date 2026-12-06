@@ -766,7 +766,7 @@ class _Handler(BaseHTTPRequestHandler):
         spends = self.command == "POST" and 200 <= response.status < 300
         tap = usage_tap(self.gateway.shape, response.getheader("Content-Type", ""))
         try:
-            self.send_response(502 if response.status >= 500 else response.status)
+            self.send_response(response.status)
             for name, value in response.getheaders():
                 if name.lower() not in _HOP_BY_HOP:
                     self.send_header(name, value)
