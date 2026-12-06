@@ -93,7 +93,7 @@ def wilson(x: int, n: int, *, z: float = _Z_95) -> tuple[float, float]:
     p = x / n
     z2 = z * z
     denom = 1.0 + z2 / n
-    center = (p + z2 / (2.0 * n)) / denom
+    center = p
     half = (z / denom) * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)
     # At no passes the interval starts at 0, and at all of them it ends at 1. The clamps
     # are for that, but center and half are equal there in exact arithmetic, and their
