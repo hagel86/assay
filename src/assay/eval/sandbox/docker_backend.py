@@ -595,7 +595,14 @@ class DockerBackend:
         # The container gets the placeholder under the credential's own variable, over
         # anything the image, the spec or the invocation put there.
         placeholders = (
-            {c.env_var: session.placeholder for c in handle.spec.credentials} if session else {}
+            {
+                c.env_var: (self._environ or os.environ).get(
+                    c.source_env or "", session.placeholder
+                )
+                for c in handle.spec.credentials
+            }
+            if session
+            else {}
         )
         given = {**(env or {}), **placeholders}
         docker_argv, child_env = agent_argv(
