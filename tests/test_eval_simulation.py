@@ -7,7 +7,8 @@ before or after it wrote a patch, over its own cap, timed out, kept from its con
 the daemon, a harness crash, a sandbox that failed; it measured its tokens or did not. Now
 and then the provider rejects a credential or cuts off several trials in a row, the user
 interrupts, or the budget refuses the plan. Most runs are resumed, once or twice, each on
-a script of its own and sometimes with the token cap raised.
+a script of its own and sometimes with the token cap raised; now and then a resume lowers a
+cap instead, which is refused.
 
 After every start and every resume, the same things are checked:
 
@@ -15,7 +16,7 @@ After every start and every resume, the same things are checked:
 - the token cap holds across resumes: no trial started once everything the run had ever
   spent stood at the cap;
 - a resume runs what the run owes it, never again a trial that completed, and leaves what
-  completed as it was;
+  completed as it was; one that lowers a cap is refused before anything runs, and says which;
 - the run's totals are the sum of its trials, and its count of tokens is the rows' and
   what they replaced;
 - what stops a run stops it: nothing starts after three provider limits in a row, nor
@@ -138,6 +139,9 @@ class Draw:
     exit_code: int | None
 
 
+_LOWERED = "lowered"  # what a run's entry is when its resume asks for a lower cap
+
+
 @dataclass(frozen=True)
 class Scenario:
     """A run and its resumes, as a seed draws them."""
@@ -148,8 +152,9 @@ class Scenario:
     max_trials: int
     cap: int | None
     wall_hours: float
-    # Each run's script, and by what a resume multiplies the token cap (the first run: 1).
-    runs: tuple[tuple[tuple[Draw, ...], int], ...]
+    # Each run's script, and by what a resume multiplies the token cap (the first run: 1);
+    # or ``_LOWERED``, a resume that asks for a lower cap.
+    runs: tuple[tuple[tuple[Draw, ...], int | str], ...]
 
     @property
     def planned(self) -> int:
@@ -194,10 +199,10 @@ def _scenario(seed: int) -> Scenario:
     if rng.random() < 0.35:
         where = rng.randrange(planned)
         first[where] = replace(first[where], kind=_INTERRUPTED)
-    resumes = [
-        (_script(rng, planned), factor)
-        for factor in rng.choices([1, 2, 4], weights=[6, 2, 2], k=rng.randint(0, 2))
-    ]
+    factors: list[int | str] = rng.choices(
+        [1, 2, 4, _LOWERED], weights=[5, 2, 2, 1], k=rng.randint(0, 2)
+    )
+    resumes = [(_script(rng, planned), factor) for factor in factors]
     cap, wall = _caps(rng, first[:planned])
     return Scenario(
         tasks=tasks,
@@ -397,6 +402,14 @@ def _rows(catalog: Path, run_id: str) -> tuple[EvalTrial, ...]:
         return EvalStore(cat).trials(run_id)
 
 
+def _lowered(budget: BudgetSpec, cap: int | None) -> tuple[BudgetSpec, str]:
+    """A budget with one cap lowered, and the cap's name as the run says it: the token cap
+    where the run has one, the wall where it has none."""
+    if cap is not None:
+        return replace(budget, max_tokens=cap // 2), "max_tokens"
+    return replace(budget, max_wall_hours=budget.max_wall_hours / 2.0), "max_wall_hours"
+
+
 def _simulate(seed: int, tmp_path: Path) -> None:
     scenario = _scenario(seed)
     cfg, trees = _seed_env(
@@ -414,9 +427,13 @@ def _simulate(seed: int, tmp_path: Path) -> None:
             before: Mapping[str, EvalTrial] = {}
         else:
             before = {row.trial_id: row for row in _rows(catalog, run_id)}
-        budget = replace(
-            cfg.budget, max_tokens=None if scenario.cap is None else scenario.cap * factor
-        )
+        if isinstance(factor, str):
+            budget, lowered = _lowered(cfg.budget, scenario.cap)
+        else:
+            budget = replace(
+                cfg.budget, max_tokens=None if scenario.cap is None else scenario.cap * factor
+            )
+            lowered = None
         steps, draws = _staged(script, clock)
         backend = _Backend(steps, draws, clock)
         # Only a graded trial asks the judge, once. Any other call is refused.
@@ -444,7 +461,18 @@ def _simulate(seed: int, tmp_path: Path) -> None:
             grader=Grader(judge),
             clock=clock,
         )
-        _check(seed, f"run {nth + 1}", scenario, budget, out, backend, before, catalog, deadline)
+        _check(
+            seed,
+            f"run {nth + 1}",
+            scenario,
+            budget,
+            out,
+            backend,
+            before,
+            catalog,
+            deadline,
+            lowered,
+        )
         if out.run_id is None:
             return
         run_id = out.run_id
@@ -460,6 +488,7 @@ def _check(
     before: Mapping[str, EvalTrial],
     catalog: Path,
     deadline: float,
+    lowered: str | None,
 ) -> None:
     """Everything that holds of one start or resume. Every failure names its seed."""
 
@@ -478,6 +507,18 @@ def _check(
         ), said(f"a plan the budget refuses is refused before anything runs: {out}")
         return
     rows = _rows(catalog, out.run_id)
+    if lowered is not None:
+        # A resume that lowers a cap is refused before anything runs, and says which cap.
+        assert (
+            out.exit_code == 1
+            and out.status == "failed"
+            and out.message == f"cannot resume: the budget lowers {lowered} below the run's"
+            and out.planned_trials == len(rows)
+            and out.completed_trials == sum(1 for row in rows if row.status == "done")
+            and backend.started == []
+            and rows == tuple(before.values())
+        ), said(f"a resume that lowers {lowered} was not refused, as it is to be: {out}")
+        return
 
     # Every planned trial is on the books exactly once, and none is left running.
     arms = ("arm-a", "arm-b") if scenario.arms == 2 else ("arm-a",)
