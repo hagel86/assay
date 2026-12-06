@@ -16,7 +16,7 @@ from assay.types import Outcome
 
 _RUN_STATUSES = frozenset({"running", "finished", "interrupted", "failed"})
 _ARTIFACT_KINDS = frozenset({"transcript", "agent_stdout", "agent_stderr"})
-_EXCLUDED_OUTCOMES = frozenset({Outcome.INFRA_ERROR, Outcome.GRADER_ERROR, Outcome.INVALID})
+_EXCLUDED_OUTCOMES = frozenset({Outcome.INFRA_ERROR, Outcome.GRADER_ERROR})
 # The same outcomes by their stored spelling: the ones a resume runs again.
 RETRYABLE_OUTCOMES = frozenset(o.value for o in _EXCLUDED_OUTCOMES)
 _TRIAL_COLS = (
