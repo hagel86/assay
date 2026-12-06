@@ -288,6 +288,7 @@ uv sync --all-groups   # create .venv and install the dev dependencies
 uv run pytest          # run the test suite (integration tests are opt-in)
 uv run ruff check .    # lint
 uv run ruff format .   # format
+make test-linux        # the unit suite in a Linux container, as CI runs it (needs docker)
 ```
 
 The tests run in a random order, and the first lines of the run say which seed was used
