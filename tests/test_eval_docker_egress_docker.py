@@ -3,25 +3,37 @@
 Deselected unless ``-m integration``, and skipped one by one, saying why, unless the host
 has what they need:
 
-- Docker, ``ASSAY_TEST_BASE_IMAGE``: a digest-pinned image with ``python3`` in it.
+- Docker, ``ASSAY_TEST_BASE_IMAGE``: a digest-pinned image with ``python3`` in it, as
+  ``python@sha256:<digest>`` or as the bare digest.
 - For every test that runs a trial, ``ASSAY_TEST_GATEWAY_IMAGE``: a digest-pinned stock Python
   image, which the gateway runs in its own container from.
 - For the test of the host rule: ``iptables``, and the right to change it, which is root's or
   sudo's without a password. (The test of one trial against another's gateway tries the rule
   too, and needs neither: what it saw without it is what it reports.)
+- For the test of the gateway container's DNS: a host closed to its containers, as one is
+  with the line of ``docs/DOCKER-EGRESS.md`` 2.1 installed.
 - For the real-harness check: ``ASSAY_TEST_HARNESS_BUNDLE``, ``ASSAY_TEST_HARNESS_COMMAND``,
   ``ASSAY_TEST_HARNESS_ENV``, ``ASSAY_TEST_MODEL`` and ``ASSAY_TEST_MODEL_TOKEN``.
 - For the one request that leaves the host, with a token that is good for nothing:
   ``ASSAY_TEST_UPSTREAM_BASE_URL``. Without it that test skips and none leaves the host.
 
-**Run on OrbStack (5 Dec 2026), with the gateway in its container and the upstream named**
-(option B): five pass and two skip. A trial reaches its gateway and nothing else; one trial's
-container cannot reach another trial's gateway; the agent's requests are answered as the gateway
-answers them, and the CLI's run goes through a real sandbox and its gateway end to end. The host
-rule has nothing to close there (the daemon runs in a virtual machine, which already drops a
-container's packets to the host's own services), and the real-harness check needs a harness:
-those two skip, and say why. **They have not been run on a Linux host.** The first run there is a
-test of these tests as much as of the isolation.
+With ``ASSAY_TEST_MUST_RUN=1`` (``tests/conftest.py``) a test that skips fails the run. CI's
+Docker job sets it: there everything above is to be had but a harness, and the real-harness
+check and the opt-in request are left out by ``--deselect`` (``docs/DOCKER-EGRESS.md``, 3.4).
+
+**Run on OrbStack (6 Dec 2026)**, with the gateway in its container: five pass and three
+skip. A trial reaches its gateway and nothing else; one trial's container cannot reach another
+trial's gateway; the agent's requests are answered as the gateway answers them; the CLI's run
+goes through a real sandbox and its gateway end to end; the gateway container resolves its
+provider's name. The second service of the host is refused there without any rule (the daemon
+runs in a virtual machine, and the listener is not in it), so the host rule has nothing to
+close; the real-harness check needs a harness, and the request to the provider a variable:
+those three skip, and say why.
+
+**On GitHub's ``ubuntu-latest`` runner (6 Dec 2026)**, in CI, with the line of
+``docs/DOCKER-EGRESS.md`` 2.1 installed first: all pass but the real-harness check and the
+opt-in request, the rule of one trial among them. What that run established is written up
+there (section 5.3).
 
 What the tests establish is written up in ``docs/DOCKER-EGRESS.md``.
 """
