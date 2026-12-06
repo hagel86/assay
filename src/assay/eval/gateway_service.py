@@ -167,7 +167,7 @@ def _state_of(session: GatewaySession) -> dict[str, Any]:
     tokens = session.usage.tokens
     return {
         "open": True,
-        "provider_signal": session.provider_signal,
+        "provider_signal": None,
         "usage": {
             "input_tokens": tokens.input_tokens,
             "output_tokens": tokens.output_tokens,
