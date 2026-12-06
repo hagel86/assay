@@ -28,7 +28,12 @@ from typing import Any
 import pytest
 from test_eval_docker_egress_docker import _MADE_UP, _MADE_UP_ENV, _docker
 
-from assay.eval.sandbox.base import CredentialBinding, SandboxLimits, SandboxSpec
+from assay.eval.sandbox.base import (
+    CredentialBinding,
+    SandboxHandle,
+    SandboxLimits,
+    SandboxSpec,
+)
 from assay.eval.sandbox.docker_backend import DockerBackend, DockerHandle
 from assay.eval.sandbox.gateway_container import ContainerGateway
 from assay.eval.types import UpstreamSpec
@@ -169,6 +174,19 @@ class Stage:
     # Each gateway's own network, which the provider was put on.
     out_networks: list[str] = field(default_factory=list)
 
+    def take_provider_off(self) -> None:
+        """The provider off every gateway network it was put on, and each of them that has
+        nothing left on it taken away. A network with something on it is not removed, and
+        the gateway's own taking-away knows nothing of the provider."""
+        for network in self.out_networks:
+            # A call of the test's own, failing as one (pytest's, which is not an Exception
+            # either): taken as nothing here, since what is left is asked of the daemon below.
+            with contextlib.suppress(BaseException):
+                _docker(["network", "disconnect", network, self.provider.name])
+        for network in self.out_networks:
+            with contextlib.suppress(BaseException):
+                _docker(["network", "rm", network])
+
     def mode(self, what: str) -> None:
         """What the provider answers from now on: a status, ``5xx``, or ``hold``."""
         _docker(
@@ -198,6 +216,10 @@ class Backend(DockerBackend):
         )
         self.stage = stage
         self._wired = wired
+
+    def destroy(self, handle: SandboxHandle) -> None:
+        self.stage.take_provider_off()
+        super().destroy(handle)
 
     def create(self, spec: SandboxSpec) -> DockerHandle:
         handle = super().create(spec)
@@ -235,9 +257,9 @@ def stage(image: str, work: Path) -> Iterator[Stage]:
     made: Stage | None = None
 
     def take_away() -> list[str]:
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(BaseException):
             _docker(["rm", "-f", provider.name])
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(BaseException):
             _docker(["network", "rm", network])
         if made is None:
             return []
