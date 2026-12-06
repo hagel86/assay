@@ -7,6 +7,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import threading
@@ -42,6 +43,12 @@ _CLIENT_CREDENTIALS = frozenset({"authorization", "x-api-key"})
 _PLACEHOLDER_BYTES = 32
 _DRAIN_LIMIT = 16 * 1024 * 1024
 _STREAM_CHUNK = 65536
+# How long a chunk's size line may be, and what one holds: hexadecimal digits, and after
+# a semicolon whatever else the client likes.
+_CHUNK_LINE = 1024
+_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]+")
+# How long the socket waits for each piece of a body that is being thrown away.
+_DRAIN_SECONDS = 1.0
 # How much of a client-supplied model name or path a log line will carry.
 _MODEL_LOG_CHARS = 80
 _LOG_PATH_CHARS = 200
@@ -726,7 +733,14 @@ class _Handler(BaseHTTPRequestHandler):
             if received > limit:
                 self._discard_rest(size)
                 raise too_large
-            chunks.append(self.rfile.read(size))
+            data = self.rfile.read(size)
+            if len(data) < size:
+                # As with a length: the client's side closed inside a chunk. Not the
+                # message it framed, and not one to send on.
+                raise _Refused(
+                    400, "invalid_request_error", "request body shorter than its chunks say"
+                )
+            chunks.append(data)
             self.rfile.read(2)
         self._skip_trailers()
         return b"".join(chunks)
@@ -743,12 +757,12 @@ class _Handler(BaseHTTPRequestHandler):
         return next(iter(lengths), 0)
 
     def _chunk_size(self) -> int:
-        line = self.rfile.readline(1024).split(b";")[0].strip()
-        try:
-            return int(line or b"0", 16)
-        except ValueError:
-            # A body that says chunked and is not: the client's fault, and a 400 says so.
-            raise _Refused(400, "invalid_request_error", "malformed chunked body") from None
+        """How many bytes the next chunk has; zero for the last one. A line that is not a
+        size, or no line at all, is the client's fault, and a 400 says so."""
+        line = self.rfile.readline(_CHUNK_LINE).split(b";")[0].strip()
+        if not _CHUNK_SIZE.fullmatch(line):
+            raise _Refused(400, "invalid_request_error", "malformed chunked body")
+        return int(line, 16)
 
     def _skip_trailers(self) -> None:
         while self.rfile.readline(65536) not in (b"\r\n", b"\n", b""):
@@ -834,14 +848,26 @@ class _Handler(BaseHTTPRequestHandler):
 
         That chunk's own bytes are still unread when the cap is crossed. Without this
         the client's 413 would be lost to the reset that follows unread data.
+
+        The verdict is made before this is called, and nothing read here changes it.
+        So no more than ``_DRAIN_LIMIT`` is thrown away, the socket waits
+        ``_DRAIN_SECONDS`` for each piece and no longer, and a remainder that is not a
+        chunked body any more is left where it is: the 413 is answered all the same.
         """
+        self.connection.settimeout(_DRAIN_SECONDS)
         thrown = 0
-        while size > 0 and thrown <= _DRAIN_LIMIT:
-            self.rfile.read(size + 2)
-            thrown += size
-            size = self._chunk_size()
-        if size == 0:
-            self._skip_trailers()
+        try:
+            while size > 0 and thrown <= _DRAIN_LIMIT:
+                piece = min(size + 2, _DRAIN_LIMIT + 2 - thrown)
+                self.rfile.read(piece)
+                thrown += piece
+                size = self._chunk_size()
+            if size == 0:
+                self._skip_trailers()
+        except (_Refused, OSError):
+            # The remainder is not a chunked body, or it stopped coming. Nothing more to
+            # throw away.
+            pass
 
     def _drain(self) -> None:
         """Read what the client is still sending, so its refusal is not lost to a reset."""
