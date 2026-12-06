@@ -56,7 +56,7 @@ class BudgetGuard:
     def may_start(self) -> str | None:
         """Why no trial may start now, or None when one may."""
         cap = self._budget.max_tokens
-        if cap is not None and self._tokens is not None and self._tokens >= cap:
+        if cap is not None and self._tokens is not None and self._tokens > cap:
             return AT_TOKEN_CAP
         if self._consecutive_limits >= _MAX_CONSECUTIVE_LIMITS:
             return LIMITED_IN_A_ROW

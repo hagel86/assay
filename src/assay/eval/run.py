@@ -591,7 +591,7 @@ def run_eval(
             while True:
                 if stopped_for is not None and _has_pending(store, run_id):
                     return interrupted(stopped_for)
-                if clock() >= deadline:
+                if clock() > deadline:
                     if not _has_pending(store, run_id):
                         break
                     return interrupted("stopped at budget.max_wall_hours")

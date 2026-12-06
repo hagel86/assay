@@ -130,7 +130,7 @@ class Draw:
 
     kind: str
     tokens: int | None  # what it used, input and output together; None: it gave no count
-    seconds: float
+    seconds: int
     passes: bool
     exit_code: int | None
 
@@ -158,7 +158,7 @@ def _draw(rng: random.Random) -> Draw:
     return Draw(
         kind,
         None if rng.random() < 0.15 else rng.randint(50, 450),
-        rng.uniform(10, 120),
+        rng.randint(10, 120),
         rng.random() < 0.7,
         _OWN_EXITS.get(kind, rng.choice([0, 1])),
     )
@@ -195,19 +195,38 @@ def _scenario(seed: int) -> Scenario:
         (_script(rng, planned), factor)
         for factor in rng.choices([1, 2, 4], weights=[6, 2, 2], k=rng.randint(0, 2))
     ]
+    cap, wall = _caps(rng, first[:planned])
     return Scenario(
         tasks=tasks,
         arms=arms,
         epochs=epochs,
         # Now and then a plan the budget refuses before a trial runs.
         max_trials=rng.choice([50, 50, 50, rng.randint(1, planned + 2)]),
-        cap=rng.choice([None, 300, 600, 1000, 2500]),
-        # A share of the wall time the first script takes, run end to end.
-        wall_hours=rng.choice([0.3, 0.6, 0.9, 1.5, 4.0])
-        * sum(draw.seconds for draw in first[:planned])
-        / 3600.0,
+        cap=cap,
+        wall_hours=wall,
         runs=((tuple(first), 1), *resumes),
     )
+
+
+def _caps(rng: random.Random, script: Sequence[Draw]) -> tuple[int | None, float]:
+    """The run's caps. Now and then one is what the first trials reach exactly, so that the
+    trial after them is the first that may not start: the smallest number of measured
+    trials whose tokens come to 300, and a whole number of seconds of the first trials."""
+    cap: int | None = rng.choice([None, 300, 600, 1000, 2500])
+    # A share of the wall time the script takes, run end to end.
+    wall = rng.choice([0.3, 0.6, 0.9, 1.5, 4.0]) * sum(draw.seconds for draw in script) / 3600.0
+    if cap is not None and rng.random() < 0.5:
+        spent = [draw.tokens for draw in script if draw.tokens is not None]
+        reached = next((sum(spent[:many]) for many in (1, 2, 3) if sum(spent[:many]) >= 300), None)
+        if reached is not None:
+            cap = reached
+    # A sandbox that failed, and the trial the user interrupted, take no time.
+    timed = [draw.seconds for draw in script if draw.kind not in (_SANDBOX, _INTERRUPTED)]
+    if timed and rng.random() < 0.3:
+        taken = sum(timed[: rng.randint(1, min(3, len(timed)))])
+        if (taken / 3600.0) * 3600.0 == taken:  # whole seconds, there and back
+            wall = taken / 3600.0
+    return cap, wall
 
 
 class _Clock:
