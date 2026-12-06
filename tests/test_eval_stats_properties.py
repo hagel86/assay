@@ -138,6 +138,9 @@ def test_a_wilson_interval_holds_the_share_and_mirrors_itself_about_one_half(
 
 
 @settings(max_examples=300)
+# Drawn once in about fourteen runs of the file: the share as near one half as counting
+# allows, where the pull is smallest.
+@example(n=1959, x=979)
 @given(n=st.integers(3, 2000), x=st.integers(1, 2000))
 def test_a_wilson_interval_is_centred_off_the_share_toward_one_half(n: int, x: int) -> None:
     # The interval is not the share plus and minus a margin. Its centre is pulled toward
