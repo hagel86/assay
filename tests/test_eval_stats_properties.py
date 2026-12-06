@@ -1,0 +1,281 @@
+"""What must hold of every input to the statistics, held over what Hypothesis draws.
+
+Item 5 of the testing-methods brief. ``test_eval_stats.py`` and ``test_eval_paired.py`` pin
+reference values. Here Hypothesis draws the inputs, and of each function a law is checked:
+
+- a task's score is a fraction of its valid trials: the same in any order, however many
+  times each trial is repeated, and with an excluded trial as good as absent;
+- pass@1 is the mean of the scores, and nothing pooled over trials;
+- a Wilson interval holds the observed share, starts at exactly 0 at no passes and ends at
+  exactly 1 at all of them, mirrors itself about one half, and is centred off the share,
+  toward one half (the mutant ``center = p`` breaks that law);
+- the two exact paired tests are one test written twice: McNemar and the sign-flip
+  enumeration agree, and a sign-flip p-value is the same with the signs flipped, the
+  differences scaled or zeros added;
+- Holm's adjustments keep the order of the p-values, never fall below them, and follow a
+  permutation;
+- an exact test rejects a true null no more often than it says, and a higher target needs a
+  larger gap.
+
+A failure prints the input that broke the law.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Sequence
+from random import Random
+
+import pytest
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
+from test_eval_stats import _Row
+
+from assay.eval.paired import holm, mcnemar_exact, mde, power, sign_flip_test
+from assay.eval.stats import (
+    StatsError,
+    cluster_bootstrap_ci,
+    dropped_tasks,
+    pass_at_1,
+    task_scores,
+    valid_trial_count,
+    wilson,
+)
+from assay.types import Outcome
+
+_PASSED = Outcome.PASSED.value
+_EXCLUDED = frozenset({Outcome.INFRA_ERROR.value, Outcome.GRADER_ERROR.value})
+_CRASH = Outcome.HARNESS_CRASH.value
+_OUTCOMES = [outcome.value for outcome in Outcome]
+_TRIALS = st.lists(
+    st.builds(
+        _Row,
+        st.from_regex(r"t[1-9][0-9]?", fullmatch=True),
+        st.none() | st.sampled_from(_OUTCOMES),
+        st.sampled_from(["pending", "running", "done"]),
+    ),
+    max_size=25,
+)
+# Differences in whole numbers, as floats: their sums are exact, so that a sum as large as
+# the one observed is so, and not a rounding away from it.
+_DIFFS = st.lists(st.integers(-(10**6), 10**6).map(float), max_size=12)
+
+
+def _valid(trials: Sequence[_Row], *, drop_crashes: bool = False) -> dict[str, list[_Row]]:
+    """The trials that count toward a score, by task: finished, and not one the platform
+    failed (a crash too, where the arm is not to be blamed for one)."""
+    excluded = _EXCLUDED | {_CRASH} if drop_crashes else _EXCLUDED
+    by_task: dict[str, list[_Row]] = {}
+    for trial in trials:
+        if trial.status == "done" and trial.outcome is not None and trial.outcome not in excluded:
+            by_task.setdefault(trial.task_id, []).append(trial)
+    return by_task
+
+
+@settings(max_examples=200)
+@given(trials=_TRIALS, drop_crashes=st.booleans())
+def test_a_task_s_score_is_its_passes_over_its_valid_trials(
+    trials: list[_Row], drop_crashes: bool
+) -> None:
+    scores = task_scores(trials, drop_crashes=drop_crashes)
+    valid = _valid(trials, drop_crashes=drop_crashes)
+    # Every task is scored or dropped, and none is both.
+    assert set(scores) == set(valid)
+    assert set(dropped_tasks(trials)) == {trial.task_id for trial in trials} - set(_valid(trials))
+    assert valid_trial_count(trials) == sum(len(own) for own in _valid(trials).values())
+    for task, own in valid.items():
+        passed = sum(trial.outcome == _PASSED for trial in own)
+        assert scores[task] == pytest.approx(passed / len(own))
+        # The bounds, and what the two ends mean.
+        assert 0.0 <= scores[task] <= 1.0
+        assert (scores[task] == 1.0) == (passed == len(own))
+        assert (scores[task] == 0.0) == (passed == 0)
+
+
+@given(trials=_TRIALS)
+def test_scores_ignore_the_order_the_excluded_trials_and_the_repetitions(
+    trials: list[_Row],
+) -> None:
+    scores = task_scores(trials)
+    shuffled = list(trials)
+    Random(7).shuffle(shuffled)
+    assert task_scores(shuffled) == scores
+    assert dropped_tasks(shuffled) == dropped_tasks(trials)
+    kept = [trial for trial in trials if trial.status == "done" and trial.outcome not in _EXCLUDED]
+    assert task_scores(kept) == scores
+    # A score is a fraction, not a count: every trial three times over scores the same.
+    assert task_scores(trials * 3) == scores
+
+
+@given(trials=_TRIALS)
+def test_pass_at_1_is_the_mean_of_the_task_scores_and_nothing_pooled(trials: list[_Row]) -> None:
+    scores = task_scores(trials)
+    if not scores:
+        with pytest.raises(StatsError):
+            pass_at_1(scores)
+        return
+    mean = sum(scores.values()) / len(scores)
+    assert pass_at_1(scores) == pytest.approx(mean)
+    assert pass_at_1(list(scores.values())) == pytest.approx(mean)
+    assert min(scores.values()) <= pass_at_1(scores) <= max(scores.values())
+    assert pass_at_1(dict(reversed(list(scores.items())))) == pytest.approx(mean)
+    assert pass_at_1(task_scores(trials * 3)) == pytest.approx(mean)
+
+
+@given(n=st.integers(1, 4000), x=st.integers(0, 4000))
+def test_a_wilson_interval_holds_the_share_and_mirrors_itself_about_one_half(
+    n: int, x: int
+) -> None:
+    assume(x <= n)
+    share = x / n
+    low, high = wilson(x, n)
+    assert 0.0 <= low <= share <= high <= 1.0
+    other_low, other_high = wilson(n - x, n)
+    assert (other_low, other_high) == pytest.approx((1.0 - high, 1.0 - low))
+    # With no confidence asked for, the interval is the share.
+    assert wilson(x, n, z=0.0) == pytest.approx((share, share))
+
+
+@settings(max_examples=300)
+@given(n=st.integers(3, 2000), x=st.integers(1, 2000))
+def test_a_wilson_interval_is_centred_off_the_share_toward_one_half(n: int, x: int) -> None:
+    # The interval is not the share plus and minus a margin. Its centre is pulled toward
+    # one half, by z^2 / (2n): with fewer than half the tasks passed, more of it lies above
+    # the share than below, and with more than half, below. One centred on the share
+    # itself, as the mutant `center = p` makes, has as much on either side.
+    assume(2 * x != n and x < n)
+    low, high = wilson(x, n)
+    share = x / n
+    off = (low + high) - 2.0 * share
+    assert abs(off) > 1e-6
+    assert (off > 0.0) == (share < 0.5)
+
+
+@given(n=st.integers(1, 2000), x=st.integers(0, 2000))
+def test_a_wilson_interval_moves_with_the_passes_and_narrows_with_the_tasks(n: int, x: int) -> None:
+    assume(x < n)
+    low, high = wilson(x, n)
+    next_low, next_high = wilson(x + 1, n)
+    assert low <= next_low and high <= next_high
+    narrow = wilson(2 * x, 2 * n)
+    assert narrow[1] - narrow[0] <= (high - low) + 1e-12
+
+
+def test_a_wilson_interval_refuses_what_is_not_a_share_of_tasks() -> None:
+    for x, n in [(0, 0), (3, -1), (-1, 50), (51, 50)]:
+        with pytest.raises(StatsError):
+            wilson(x, n)
+
+
+@given(
+    scores=st.lists(st.floats(0.0, 1.0), min_size=1, max_size=40),
+    seed=st.integers(0, 10**6),
+)
+def test_a_bootstrap_interval_holds_the_mean_and_stays_inside_the_scores(
+    scores: list[float], seed: int
+) -> None:
+    mean = sum(scores) / len(scores)
+    low, high = cluster_bootstrap_ci(scores, resamples=300, seed=seed)
+    # Within a rounding: a mean is a sum and a division, and can sit one ulp outside the
+    # scores it was taken from.
+    assert low - 1e-12 <= mean <= high + 1e-12
+    assert min(scores) - 1e-12 <= low and high <= max(scores) + 1e-12
+    assert cluster_bootstrap_ci(scores, resamples=300, seed=seed) == (low, high)
+    # One resample is one mean: an interval of no width.
+    once = cluster_bootstrap_ci(scores, resamples=1, seed=seed)
+    assert once[0] == once[1]
+
+
+@given(b=st.integers(0, 14), c=st.integers(0, 14))
+def test_mcnemar_is_the_sign_flip_enumeration_and_the_same_either_way_round(b: int, c: int) -> None:
+    p = mcnemar_exact(b, c)
+    assert 0.0 < p <= 1.0
+    assert mcnemar_exact(c, b) == p
+    # An even split shows nothing.
+    if b == c:
+        assert p == 1.0
+    # The same test, enumerated exactly: b differences one way and c the other.
+    if 0 < b + c <= 16:
+        assert p == pytest.approx(sign_flip_test([1.0] * b + [-1.0] * c))
+    # The more even the split, the less there is to see.
+    few = min(b, c)
+    if 2 * (few + 1) <= b + c:
+        assert p <= mcnemar_exact(few + 1, b + c - few - 1)
+
+
+@given(d=_DIFFS)
+def test_a_sign_flip_p_value_is_the_same_with_the_signs_flipped_the_scale_changed_or_zeros_added(
+    d: list[float],
+) -> None:
+    if not d:
+        with pytest.raises(StatsError):
+            sign_flip_test(d)
+        return
+    p = sign_flip_test(d)
+    assert 0.0 < p <= 1.0
+    assert sign_flip_test([-x for x in d]) == pytest.approx(p)
+    assert sign_flip_test([x * 8.0 for x in d]) == pytest.approx(p)
+    assert sign_flip_test(d + [0.0, 0.0]) == pytest.approx(p)
+    # Enumerated outright: every assignment of signs, counted.
+    wanted = abs(sum(d))
+    signs = list(itertools.product((1.0, -1.0), repeat=len(d)))
+    as_far = sum(
+        1 for one in signs if abs(sum(s * x for s, x in zip(one, d, strict=True))) >= wanted
+    )
+    assert p == pytest.approx(as_far / len(signs))
+
+
+@given(ps=st.lists(st.floats(0.0, 1.0), max_size=12))
+def test_holm_keeps_the_order_never_falls_below_and_follows_a_permutation(ps: list[float]) -> None:
+    adjusted = holm(ps)
+    assert len(adjusted) == len(ps)
+    for raw, adj in zip(ps, adjusted, strict=True):
+        assert raw - 1e-15 <= adj <= 1.0
+    for i, raw in enumerate(ps):
+        for j, other in enumerate(ps):
+            if raw < other:
+                assert adjusted[i] <= adjusted[j] + 1e-15
+    order = list(range(len(ps)))
+    Random(3).shuffle(order)
+    assert holm([ps[i] for i in order]) == tuple(adjusted[i] for i in order)
+    if ps:
+        # One more hypothesis can only make each adjustment larger.
+        one_more = holm([*ps, 0.5])
+        assert all(later >= adj for later, adj in zip(one_more, adjusted, strict=False))
+    with pytest.raises(StatsError):
+        holm([*ps, 1.5])
+
+
+@given(p=st.floats(0.0, 1.0), many=st.integers(1, 30))
+def test_holm_of_equal_p_values_is_each_times_the_number_of_them(p: float, many: int) -> None:
+    assert holm([p] * many) == pytest.approx((min(1.0, p * many),) * many)
+
+
+@settings(deadline=None, max_examples=60)
+@given(n=st.integers(1, 30), q=st.floats(0.0, 1.0), gap=st.floats(0.0, 1.0))
+def test_an_exact_mcnemar_rejects_a_true_null_no_more_often_than_it_says(
+    n: int, q: float, gap: float
+) -> None:
+    assume(gap <= q)
+    size = power(n, q, 0.0)
+    assert 0.0 <= size <= 0.05 + 1e-9
+    at_gap = power(n, q, gap)
+    assert size - 1e-9 <= at_gap <= 1.0
+    assert power(n, q, q) >= at_gap - 1e-9
+
+
+@settings(deadline=None, max_examples=40)
+@given(n=st.integers(1, 40), q=st.floats(0.01, 1.0))
+def test_the_smallest_detectable_gap_is_detected_and_a_higher_target_needs_a_larger_one(
+    n: int, q: float
+) -> None:
+    smallest = mde(n, q)
+    assert 0.0 <= smallest <= q
+    if power(n, q, q) >= 0.80:
+        assert power(n, q, smallest) >= 0.80 - 1e-9
+    else:
+        assert smallest == q
+    assert mde(n, q, target_power=0.5) <= smallest + 1e-9
+    assert mde(n, q, target_power=0.95) >= smallest - 1e-9
+    assert math.isfinite(smallest)
