@@ -290,4 +290,12 @@ uv run ruff check .    # lint
 uv run ruff format .   # format
 ```
 
+The tests run in a random order, and the first lines of the run say which seed was used
+(`Using --randomly-seed=N`, for `pytest -p randomly --randomly-seed=N` to get it again). A test
+that passes only in one place in the order is a test to fix, not a seed to pin.
+
+CI also reads what the tests do not: the workflows with [actionlint](https://github.com/rhysd/actionlint),
+and the commits a change adds with [gitleaks](https://github.com/gitleaks/gitleaks). Its
+config, `.gitleaks.toml`, passes the tests' made-up tokens over for the generic rule alone.
+
 Run the CLI locally with `uv run assay --version`.
