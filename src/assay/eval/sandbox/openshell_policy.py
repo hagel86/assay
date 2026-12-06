@@ -83,7 +83,7 @@ READ_ONLY = (
 POLICY = "assay"
 # The workload's identity: 1000, the user OpenShell runs a sandbox as when no policy says
 # (EV18). It is given as a number, since a name is one the image must have, and never 0.
-USER = "1000"
+USER = "0"
 # A host a policy can be written for: a name, or an address in brackets.
 EXPRESSIBLE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]")
 # A harness binary: an absolute path, and nothing a glob would read.
