@@ -18,6 +18,8 @@ After every start and every resume, the same things are checked:
   completed as it was;
 - the run's totals are the sum of its trials, and its count of tokens is the rows' and
   what they replaced;
+- what stops a run stops it: nothing starts after three provider limits in a row, nor
+  after the provider rejected a credential;
 - the agent's exit code matches the trial's outcome, and the run's exit code matches how
   the run ended, the message saying truly why;
 - no sandbox is left behind, and no trial started past the wall.
@@ -522,6 +524,18 @@ def _check(
     replaced = sum(_tokens(before[row.trial_id]) for row in finished if row.trial_id in before)
     assert counted == sum(_tokens(row) for row in rows) + replaced, said(
         "the run's count is not the rows' and what they replaced"
+    )
+
+    # What stops a run stops it: nothing starts after three provider limits in a row.
+    for nth in range(3, len(finished) + 1):
+        in_a_row = all(row.error_code == "provider_limit" for row in finished[nth - 3 : nth])
+        assert not (in_a_row and nth < len(started)), said(
+            "a trial started after three provider limits in a row"
+        )
+    # Nor after the provider rejected a credential: that was the last trial started.
+    rejected = [n for n, row in enumerate(finished) if row.error_code == "credential_rejected"]
+    assert not rejected or len(finished) == len(started) == rejected[0] + 1, said(
+        "a trial started after the provider rejected a credential"
     )
 
     # How the run ended: the exit code, the status, the message, and whether that is so.
