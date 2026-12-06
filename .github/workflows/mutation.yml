@@ -11,6 +11,13 @@ on:
     - cron: "17 5 * * *" # 05:17 UTC, after the day's merges
   workflow_dispatch:
 
+# Each pull request's runs are a group of their own, and so are a branch's: a run cancels the
+# one before it there, and none other. A mutation run is an hour or more on some files, and
+# its verdict on a commit that is no longer the head of its pull request is worth nothing.
+concurrency:
+  group: mutation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
