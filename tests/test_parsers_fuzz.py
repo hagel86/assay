@@ -210,13 +210,16 @@ def test_any_log_is_answered_and_nothing_but_unparseable_is_raised(pieces: list[
 
 # 48 KB of starts that each read on to the end of the log, and so does the start after it.
 _LATE = '{"a":\n' * 8_000
+# The same, nested past what the decoder follows: every start is read ten thousand lines in.
+_DEEP = '{"a":\n' * 40_000
 
 
 def test_a_log_written_to_make_every_start_fail_late_is_not_waited_out() -> None:
-    started = time.perf_counter()
-    assert pytest_json.count_reports(_LATE) == 0
-    # Half a second is generous: on the machine this was written on it is a few thousandths.
-    assert time.perf_counter() - started < 0.5
+    for log in (_LATE, _DEEP):
+        started = time.perf_counter()
+        assert pytest_json.count_reports(log) == 0
+        # Half a second is generous: on the machine this was written on it is a few thousandths.
+        assert time.perf_counter() - started < 0.5, len(log)
 
 
 def test_the_reading_gives_up_once_more_than_its_budget_is_spent(
@@ -227,7 +230,11 @@ def test_the_reading_gives_up_once_more_than_its_budget_is_spent(
     log = f"{late}\n{report}\n"
     assert pytest_json.count_reports(log) == 1
     assert pytest_json.parse(log).statuses == {"tests/test_a.py::t": TestStatus.PASSED}
-    monkeypatch.setattr(pytest_json, "_SCAN_BUDGET", 4_096, raising=False)
+    monkeypatch.setattr(pytest_json, "_SCAN_BUDGET", 4_096)
     assert pytest_json.count_reports(log) == 0
     with pytest.raises(UnparseableLog):
         pytest_json.parse(log)
+    # A report is not a failed attempt, and costs nothing: two are found on a budget of
+    # less than either.
+    monkeypatch.setattr(pytest_json, "_SCAN_BUDGET", 16)
+    assert pytest_json.count_reports(f"{report}\n{report}\n") == 2

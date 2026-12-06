@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -41,6 +41,12 @@ class ParsedLog:
 
 
 _LINE_START_BRACE = re.compile(r"^\{", re.MULTILINE)
+# How much of a log may be read, in all, by line starts that failed to be documents, before
+# the rest of its line starts are not tried. A test can print a line starting with a brace
+# that opens more than it closes, and the next such line is read from again by the one after
+# it: the reading of such a log grows with the square of its length. A log written so is
+# answered as unreadable, not waited out. A report costs nothing: it is read whole.
+_SCAN_BUDGET = 1024 * 1024
 _IMPORT_SKIP_TEXT = "Skipped: could not import"
 _OUTCOME_STATUSES: Mapping[str, TestStatus] = {
     "passed": TestStatus.PASSED,
@@ -59,17 +65,31 @@ def normalize_test_id(nodeid: str) -> str:
     return nodeid.strip().casefold()
 
 
+def _read(log: str) -> Iterator[tuple[int, object, int]]:
+    """Each line-starting ``{`` of ``log``, read as a JSON document where it can be: where it
+    starts, what was read, and where it ended. A start that cannot be read yields nothing,
+    and what its attempt read is charged against ``_SCAN_BUDGET``; once more than that is
+    spent, no later start is tried."""
+    decoder = json.JSONDecoder()
+    spent = 0
+    for match in _LINE_START_BRACE.finditer(log):
+        try:
+            yield match.start(), *decoder.raw_decode(log, match.start())
+        except RecursionError:
+            # Nested past what the decoder follows. What it read is not known: the rest is charged.
+            spent += len(log) - match.start()
+        except json.JSONDecodeError as error:
+            spent += error.pos - match.start()
+        if spent > _SCAN_BUDGET:
+            return
+
+
 def _all_reports(log: str) -> list[dict[str, object]]:
     """All top-level line-starting JSON objects with a list ``tests`` in ``log``."""
-    decoder = json.JSONDecoder()
     reports: list[dict[str, object]] = []
     last_end = 0
-    for match in _LINE_START_BRACE.finditer(log):
-        if match.start() < last_end:
-            continue
-        try:
-            candidate, end = decoder.raw_decode(log, match.start())
-        except json.JSONDecodeError:
+    for start, candidate, end in _read(log):
+        if start < last_end:
             continue
         if isinstance(candidate, dict) and isinstance(candidate.get("tests"), list):
             reports.append(candidate)
@@ -90,13 +110,8 @@ def raw_report(log: str) -> dict[str, object] | None:
 
 def _last_report(log: str) -> object:
     """The last line-starting ``{`` that decodes to an object with a list ``tests``."""
-    decoder = json.JSONDecoder()
     report: object = None
-    for match in _LINE_START_BRACE.finditer(log):
-        try:
-            candidate, _ = decoder.raw_decode(log, match.start())
-        except json.JSONDecodeError:
-            continue
+    for _, candidate, _ in _read(log):
         if isinstance(candidate, dict) and isinstance(candidate.get("tests"), list):
             report = candidate
     return report
