@@ -27,7 +27,7 @@ def _ran(job: dict[str, object]) -> list[str]:
 
 def test_a_pull_request_and_a_push_mutate_what_changed_since_the_base() -> None:
     workflow = _workflow()
-    assert set(workflow or {}) == {"name", "on", "permissions", "jobs"}
+    assert set(workflow or {}) == {"name", "on", "permissions", "concurrency", "jobs"}
     on = workflow["on"]
     assert set(on) == {"pull_request", "push", "schedule", "workflow_dispatch"}
     assert on["push"] == {"branches": ["main"]}
@@ -55,7 +55,7 @@ def test_a_pull_request_and_a_push_mutate_what_changed_since_the_base() -> None:
 
 def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs() -> None:
     workflow = _workflow()
-    assert set(workflow or {}) == {"name", "on", "permissions", "jobs"}
+    assert set(workflow or {}) == {"name", "on", "permissions", "concurrency", "jobs"}
     assert isinstance(workflow["on"]["schedule"], list) and workflow["on"]["schedule"]
     assert len(str(workflow["on"]["schedule"][0]["cron"]).split()) == 5
     job = workflow["jobs"]["nightly"]
@@ -83,3 +83,16 @@ def test_the_nightly_job_s_name_is_one_github_shows_as_written_where_it_skips_th
     job = _workflow()["jobs"]["nightly"]
 
     assert job["name"] == "mutants of everything"
+
+
+def test_a_run_is_cancelled_by_the_next_one_on_the_same_pull_request_or_branch() -> None:
+    # A mutation run is an hour or more on some files. Its verdict on a commit that is no
+    # longer the head of its pull request is worth nothing, so the next commit's run cancels
+    # it instead of queueing behind it. Each pull request's runs are a group of their own, and
+    # so are a branch's: a run cancels the one before it there, and none other.
+    workflow = _workflow()
+
+    assert workflow.get("concurrency") == {
+        "group": "mutation-${{ github.event.pull_request.number || github.ref }}",
+        "cancel-in-progress": True,
+    }
