@@ -308,9 +308,9 @@ equivalent: write the test.
 
 **The nightly run is a ratchet.** It goes over all of `src/` in six parts, and thousands of
 mutants survive it, so held to the same rule it would be red every night and say nothing.
-`mutmut-baseline.json` holds, for each part, how many mutants it may leave alive. A part's
-count of survivors is not the same from one run to the next, so a part fails only above that
-and a margin of two per cent, rounded up. The run's summary has a table of each part's
-killed, survivors, baseline, what it is allowed and difference from the baseline, and the
-run fails when a part is missing, cancelled or out of time, as well. To lower a count,
-change the file in a pull request and name the run that showed it. Nothing raises one.
+`mutmut-baseline.json` holds, for each part, how many mutants survived in the run it was cut
+from. A part's count of survivors is not the same from one run to the next, so a part fails
+only above that and a margin of two per cent, rounded up. The run's summary has a table of
+each part's killed, survivors, baseline, what it is allowed and difference from the baseline,
+and the run fails when a part is missing, cancelled or out of time, as well. To lower a
+count, change the file in a pull request and name the run that showed it. Nothing raises one.

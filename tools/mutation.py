@@ -62,7 +62,7 @@ NOT_COPIED = frozenset(
 )
 # The mutants the tests may leave alive, each with a reason.
 ALLOWLIST = "mutmut-allowlist.txt"
-# What the nightly run may leave alive in each of its parts.
+# What each part's baseline holds for it: a count of survivors. The margin is on top of that.
 BASELINE = "mutmut-baseline.json"
 # How far past that a part may go: this share of its baseline, in per cent, rounded up. The
 # count of a part's survivors is not the same from one run to the next: two runs of one code
@@ -452,8 +452,9 @@ def allowlist_problems(
 
 @dataclass(frozen=True)
 class Baseline:
-    """What the nightly run may leave alive: the run its counts came from, how many parts
-    that run was cut into, and the survivors of each, by the part's number."""
+    """What the baseline holds: the run its counts came from, how many parts that run was cut
+    into, and the survivors of each, by the part's number. A part may leave its count and the
+    margin on it."""
 
     run: str
     parts: int

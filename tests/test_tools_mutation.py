@@ -31,7 +31,7 @@ _WEAK_TEST = "from calc.calc import add\n\n\ndef test_add():\n    assert add(0, 
 # `x / 2` and `x * 2` agree on 0, so this one leaves that mutant alive.
 _WEAK_TOO = "from calc.other import twice\n\n\ndef test_twice():\n    assert twice(0) == 0\n"
 _ALLOWLIST = "mutmut-allowlist.txt"
-# What the nightly run may leave alive in each part.
+# What each part's baseline holds for it: a count of survivors.
 _BASELINE = "mutmut-baseline.json"
 # What `mutmut show` says of calc.py's one mutant.
 _ADD_DIFF = "-    return a + b\n+    return a - b"
