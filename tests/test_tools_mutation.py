@@ -144,6 +144,17 @@ def test_a_source_directory_that_cannot_be_read_fails_the_run_and_is_named(
     assert "mutating" not in done.stdout, done.stdout
 
 
+def test_a_checkout_with_no_src_at_all_fails_the_run_instead_of_passing(git_repo: GitRepo) -> None:
+    # Nothing found under what is not there was a run with nothing to mutate, and a pass.
+    git_repo.commit({"README.md": "words\n"})
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: src: cannot be read" in done.stderr, done.stdout + done.stderr
+    assert "mutating" not in done.stdout, done.stdout
+
+
 def test_only_the_files_changed_since_the_base_are_mutated(git_repo: GitRepo) -> None:
     # calc.py is well tested and other.py is not. A change to calc.py alone must not fail on
     # other.py's surviving mutant; every file at once must.
