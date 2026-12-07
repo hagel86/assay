@@ -725,6 +725,40 @@ def test_a_provider_error_is_infra_without_a_patch_and_only_a_flag_with_one(
     assert "provider_error_seen" in something.trial.flags
 
 
+@pytest.mark.parametrize("signal", ["provider_limit", "provider_error"])
+def test_a_patch_whose_trial_ran_out_of_time_in_a_storm_is_the_platform_s_and_is_not_graded(
+    tmp_path: Path, signal: str
+) -> None:
+    # The clock ran out while the provider was refusing, by its limit or by an error of its
+    # own. The agent was not working in that time (SPEC.md, 4.5: working time counts only
+    # time spent working, not retrying on a rate limit), so the time is not the agent's
+    # spent. That is the platform's doing, which a resume retries, and not a timeout of the
+    # agent's: the patch is kept to look at, and is not graded.
+    stormed = ExecResult(None, True, "", "503", False, 30.0, provider_signal=signal)
+    with FileCatalog(tmp_path / "cat") as cat:
+        ended, _, runner = _egress_trial(
+            tmp_path, cat, f"r-stormed-{signal}", FakeExecStep(result=stormed, mutate=_fix_add)
+        )
+    assert (ended.outcome, ended.error_code, ended.score) == (Outcome.INFRA_ERROR, signal, None)
+    assert ended.trial.patch_ref is not None
+    assert f"{signal}_seen" in ended.trial.flags
+    assert runner.calls == []
+
+    # The control: out of time with the provider answering. The time is the agent's own, and
+    # what it wrote is graded as a timeout is.
+    slow = ExecResult(None, True, "", "", False, 30.0)
+    with FileCatalog(tmp_path / "cat") as cat:
+        timed_out, _, runner_slow = _egress_trial(
+            tmp_path, cat, f"r-slow-{signal}", FakeExecStep(result=slow, mutate=_fix_add)
+        )
+    assert (timed_out.outcome, timed_out.error_code, timed_out.score) == (
+        Outcome.TIMEOUT,
+        "agent_timeout",
+        0,
+    )
+    assert len(runner_slow.calls) == 1
+
+
 def test_a_spent_token_budget_is_a_timeout_without_a_patch_and_only_a_flag_with_one(
     tmp_path: Path,
 ) -> None:
