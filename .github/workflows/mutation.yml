@@ -1,8 +1,8 @@
 # Mutation testing with mutmut, through tools/mutation.py. A pull request, and a push to
 # main, mutate the files under src/ that the change touched, and fail on a mutant that
 # survives. The nightly run mutates every file under src/, in parts, so that each fits a job,
-# and is a ratchet: a part fails only on more survivors than mutmut-baseline.json holds for it,
-# and the run fails on a part that never reports.
+# and is a ratchet: a part fails only on more survivors than mutmut-baseline.json holds for it
+# and a margin of two per cent over that, and the run fails on a part that never reports.
 name: mutation
 
 on:
