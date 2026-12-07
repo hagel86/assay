@@ -70,6 +70,15 @@ def test_sees_the_docker_behind_the_guard() -> None:
     assert shutil.which("docker") == os.environ["INNER_DOCKER"]
 """
 
+_UNMARKED = """\
+import os
+import shutil
+
+
+def test_gets_the_guard_s_docker() -> None:
+    assert shutil.which("docker") not in (None, os.environ["INNER_DOCKER"])
+"""
+
 
 def _run_inner(where: Path, source: str, *args: str) -> subprocess.CompletedProcess[str]:
     """Run pytest on one test module written under ``where``, with the guard active from
@@ -120,10 +129,12 @@ def test_the_fake_docker_refuses_and_writes_down_how_it_was_called() -> None:
             check=False,
         )
         assert (done.returncode, done.stdout) == (1, "")
-        assert calls.read_text(encoding="utf-8") == before + "ps -aq\n"
+        written = calls.read_text(encoding="utf-8") if calls.exists() else ""
+        assert written == before + "ps -aq\n"
     finally:
         # The call was this test's own, and is not to fail it at the guard's.
-        calls.write_text(before, encoding="utf-8")
+        if calls.exists():
+            calls.write_text(before, encoding="utf-8")
 
 
 def test_the_fake_docker_is_in_front_from_before_anything_is_collected(tmp_path: Path) -> None:
@@ -142,5 +153,15 @@ def test_a_test_that_calls_docker_fails_and_says_how(tmp_path: Path) -> None:
 
 def test_a_test_marked_integration_is_left_the_docker_behind_the_guard(tmp_path: Path) -> None:
     done = _run_inner(tmp_path, _MARKED, "-m", "integration")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_test_with_no_marker_gets_the_fake_docker_where_marked_tests_are_selected_too(
+    tmp_path: Path,
+) -> None:
+    # Not the default suite: the marked tests are to run, with the docker of the machine. In
+    # such a run the guard is put in front for each unmarked test alone, and taken away after.
+    done = _run_inner(tmp_path, _UNMARKED, "-m", "not openshell")
 
     assert done.returncode == 0, done.stdout + done.stderr
