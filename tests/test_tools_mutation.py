@@ -517,6 +517,39 @@ def test_a_result_that_is_a_directory_is_refused_before_anything_is_mutated(
     )
 
 
+def test_a_result_in_a_directory_nothing_can_be_written_into_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The same question a third way: the directory is there and is not a file's place, and
+    # the run has no leave to write in it.
+    if os.geteuid() == 0:  # root writes anywhere, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+    kept = git_repo.path / "kept"
+    kept.mkdir()
+    kept.chmod(0o555)
+    try:
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            "1/1",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            "kept/result.json",
+        )
+    finally:
+        kept.chmod(0o755)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot write the result 'kept/result.json': no permission"
+    ), done.stderr
+
+
 # --- The whole nightly run, read against the baseline ---
 
 
@@ -606,6 +639,21 @@ def test_two_results_for_one_part_fail_the_check_and_neither_is_the_part_s_verdi
         "| 2 of 2 | - | - | - | 764 | no result |\n"
         "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 0 |"
     )
+
+
+def test_a_part_that_reported_three_times_is_not_said_to_have_reported_twice() -> None:
+    # The count is in the message, and is to be the count.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    thrice = [
+        _result(1, 2, **_FIRST),
+        _result(2, 2, **_SECOND),
+        _result(2, 2, **{**_SECOND, "survived": 1}),
+        _result(2, 2, **{**_SECOND, "survived": 765}),
+    ]
+
+    assert mutation.check(baseline, thrice) == [
+        "part 2 of 2 reported 3 times: one result is to say what it found"
+    ]
 
 
 def test_the_table_says_of_each_part_what_it_found_and_how_far_it_is_from_its_baseline() -> None:
@@ -898,6 +946,27 @@ def test_an_allowlist_with_a_line_that_is_no_entry_fails_the_run_before_anything
     assert done.stderr.startswith(
         f"mutation: {mutation.ALLOWLIST}:1: expected `<mutant>@<fingerprint>: <reason>`, not "
     ), done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+
+
+def test_an_allowlist_that_cannot_be_read_fails_the_run_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The disk can refuse a file that is text and is an allowlist. The refusal is named as
+    # the others are.
+    if os.geteuid() == 0:  # root reads anything, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    allowlist = git_repo.path / mutation.ALLOWLIST
+    allowlist.write_text("", encoding="utf-8")
+    allowlist.chmod(0o000)
+    try:
+        done = _run(git_repo.path, "--all")
+    finally:
+        allowlist.chmod(0o644)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stderr.startswith(f"mutation: {mutation.ALLOWLIST}: cannot be read ("), done.stderr
     assert "mutation: mutating" not in done.stdout, done.stdout
 
 
