@@ -3,10 +3,17 @@
     uv run python -m tools.mutation --base origin/main   # what a pull request changed
     uv run python -m tools.mutation --all                 # every file under src/, nightly
     uv run python -m tools.mutation --all --shard 3/6     # the third of six parts of that
+    uv run python -m tools.mutation --all --shard 3/6 --baseline mutmut-baseline.json \\
+        --result mutation-result-3.json                   # that part, as the nightly run runs it
 
 mutmut makes the mutants and runs the tests on each. This says which files to mutate, starts
 from a clean slate every time, reads what came out, and exits 1 unless every mutant was
 caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reason.
+
+The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
+night, so with a baseline it is asked instead whether a part left more alive than the
+baseline (``mutmut-baseline.json``) holds for it. Nothing writes that file: lowering a count
+is a pull request, and no run raises one.
 """
 
 from __future__ import annotations
@@ -14,6 +21,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -21,7 +29,7 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 SOURCE = "src"
@@ -241,9 +249,10 @@ def read_change(shown: str) -> Change:
     return Change(f"{file}:{first}", "\n".join(changed))
 
 
-def run(root: Path, files: list[str], *, everything: bool) -> int:
+def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | None = None) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
-    caught, or is on the allowlist as it was entered; 1 otherwise."""
+    caught, or is on the allowlist as it was entered; 1 otherwise. Under a ``ratchet``, a
+    part passes with as many survivors as the baseline holds for it, and no more."""
     print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
     shutil.rmtree(root / MUTANTS, ignore_errors=True)
@@ -284,7 +293,40 @@ def run(root: Path, files: list[str], *, everything: bool) -> int:
             print(f"{mutant.name}@{fingerprint(read_change(changes[mutant.name]))}: ")
     kept = [mutant for mutant in failing if mutant.name in entries and mutant.name not in refused]
     print(f"mutation: {summary(mutants, len(kept))}")
-    return 1 if alive or refused else 0
+    if ratchet is None:
+        return 1 if alive or refused else 0
+    return verdict(mutants, alive, refused, ratchet)
+
+
+def verdict(
+    mutants: Sequence[Mutant], alive: Sequence[Mutant], refused: Mapping[str, str], ratchet: Ratchet
+) -> int:
+    """What the ratchet says of one part: 0 when it left no more survivors than the baseline
+    holds for it, 1 above that. What the part found is written for the whole run's check
+    whatever the verdict is: a part over its baseline fails, and the table is to say by
+    how much."""
+    found = ShardResult(
+        ratchet.part,
+        ratchet.parts,
+        len(mutants),
+        sum(mutant.status == "killed" for mutant in mutants),
+        len(alive),
+    )
+    if ratchet.result is not None:
+        ratchet.result.write_text(json.dumps(asdict(found)) + "\n", encoding="utf-8")
+    allowed = ratchet.baseline.survived[ratchet.part]
+    over = found.survived - allowed
+    said = f"mutation: ratchet: part {found.part} of {found.parts}: {found.survived} survived"
+    if over > 0:
+        print(f"{said}, {over} more than the baseline of {allowed}")
+    elif over == 0:
+        print(f"{said}, {allowed} allowed: at the baseline")
+    else:
+        print(
+            f"{said}, {-over} fewer than the baseline of {allowed}: to lower it, write "
+            f'"{found.part}": {found.survived} in {BASELINE}'
+        )
+    return 1 if refused or over > 0 else 0
 
 
 @dataclass(frozen=True)
@@ -377,9 +419,71 @@ class Baseline:
     survived: dict[int, int]
 
 
+def _whole(value: object) -> bool:
+    """A whole number, as JSON has it. ``True`` is one to Python and not here."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def read_baseline(text: str) -> Baseline:
-    """The baseline out of what ``mutmut-baseline.json`` holds."""
-    return Baseline("", 1, {1: 0})
+    """The baseline out of what ``mutmut-baseline.json`` holds: the run its counts came
+    from, the number of parts, and a count of survivors for each of them. Anything else is
+    refused and said: the file is read once a night and by nothing else, so a broken one
+    would pass for a baseline until then."""
+    where = f"{BASELINE}:"
+    try:
+        held = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise MutationError(f"{where} not JSON ({error.msg}, line {error.lineno})") from error
+    if not isinstance(held, dict):
+        raise MutationError(f"{where} not an object")
+    for wanted in ("run", "parts", "survived"):
+        if wanted not in held:
+            raise MutationError(f"{where} it names no {wanted}")
+    extra = sorted(set(held) - {"run", "parts", "survived"})
+    if extra:
+        raise MutationError(f"{where} what is not wanted here: {', '.join(extra)}")
+    run, parts, survived = held["run"], held["parts"], held["survived"]
+    if not isinstance(run, str) or not run.strip():
+        raise MutationError(f"{where} run: {run!r} does not name the run its counts came from")
+    if not _whole(parts) or parts < 1:
+        raise MutationError(f"{where} parts: {parts!r} is not a number of parts")
+    if not isinstance(survived, dict):
+        raise MutationError(f"{where} survived: {survived!r} is not an object")
+    counts: dict[int, int] = {}
+    for part in range(1, parts + 1):
+        count = survived.get(str(part))
+        if count is None:
+            raise MutationError(f"{where} it holds nothing for part {part} of {parts}")
+        if not _whole(count) or count < 0:
+            raise MutationError(f"{BASELINE}: part {part}: {count!r} is not a count")
+        counts[part] = count
+    stray = sorted(set(survived) - {str(part) for part in counts})
+    if stray:
+        raise MutationError(f"{where} it holds part {stray[0]!r}, and is of {parts} parts")
+    return Baseline(run, parts, counts)
+
+
+@dataclass(frozen=True)
+class ShardResult:
+    """What one part of a nightly run found, as the driver writes it for the whole run's
+    check: which part, of how many, how many mutants, and how many were killed and survived."""
+
+    part: int
+    parts: int
+    mutants: int
+    killed: int
+    survived: int
+
+
+@dataclass(frozen=True)
+class Ratchet:
+    """The nightly run's hold on one part: the baseline, which part this is, and where its
+    result is written for the whole run's check."""
+
+    baseline: Baseline
+    part: int
+    parts: int
+    result: Path | None
 
 
 def fails_the_run(mutant: Mutant) -> bool:
@@ -416,8 +520,15 @@ def main(argv: list[str] | None = None) -> int:
         metavar="I/N",
         help="with --all: mutate the part I of N that the files are cut into",
     )
-    parser.add_argument("--baseline", metavar="FILE", help=argparse.SUPPRESS)
-    parser.add_argument("--result", metavar="FILE", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help="with --all and --shard: the file that says how many mutants each part may "
+        "leave alive. Nothing writes it: to lower a count is a pull request",
+    )
+    parser.add_argument(
+        "--result", metavar="FILE", help="with --baseline: where to write what this part found"
+    )
     args = parser.parse_args(argv)
     part: tuple[int, int] | None = None
     if args.shard:
@@ -425,12 +536,32 @@ def main(argv: list[str] | None = None) -> int:
         if not args.all or found is None or not 1 <= int(found[1]) <= int(found[2]):
             parser.error("--shard takes I/N, 1 <= I <= N, and is for --all")
         part = (int(found[1]), int(found[2]))
+    if args.baseline and not part:
+        parser.error("--baseline is for --all with --shard: a part of the nightly run")
+    if args.result and not args.baseline:
+        parser.error("--result is for --baseline")
+    ratchet = None
+    if args.baseline and part is not None:
+        try:
+            baseline = read_baseline(Path(args.baseline).read_text(encoding="utf-8"))
+            if baseline.parts != part[1]:
+                said = "part" if baseline.parts == 1 else "parts"
+                raise MutationError(
+                    f"the baseline is of {baseline.parts} {said}, and this run is of {part[1]}"
+                )
+        except MutationError as error:
+            print(f"mutation: {error}", file=sys.stderr)
+            return 1
+        except OSError as error:
+            print(f"mutation: cannot read the baseline {args.baseline!r}: {error}", file=sys.stderr)
+            return 1
+        ratchet = Ratchet(baseline, part[0], part[1], Path(args.result) if args.result else None)
     root = Path.cwd()
     try:
         files = every_file(root) if args.all else changed_files(root, args.base)
         if not files:
             print(f"mutation: nothing to mutate: no file under {SOURCE}/ changed since {args.base}")
-            return 0
+            return _nothing_to_mutate(ratchet)
         files = with_something_to_mutate(root, files)
         if part is not None:
             files = shard(root, files, *part)
@@ -439,12 +570,26 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if not files:
         print("mutation: nothing to mutate: no function in the files under src/")
-        return 0
+        return _nothing_to_mutate(ratchet)
     try:
-        return run(root, files, everything=args.all and part is None)
+        return run(root, files, everything=args.all and part is None, ratchet=ratchet)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
+
+
+def _nothing_to_mutate(ratchet: Ratchet | None) -> int:
+    """A run with nothing to mutate passes, unless it is a part of the nightly run: the
+    baseline holds survivors for that part, so something is missing, and it is not to pass."""
+    if ratchet is None:
+        return 0
+    allowed = ratchet.baseline.survived[ratchet.part]
+    print(
+        f"mutation: ratchet: part {ratchet.part} of {ratchet.parts} has nothing to mutate, "
+        f"where the baseline holds {allowed} survivors",
+        file=sys.stderr,
+    )
+    return 1
 
 
 if __name__ == "__main__":

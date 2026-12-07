@@ -393,6 +393,31 @@ def test_a_part_writes_what_it_found_for_the_ratchet_to_read(git_repo: GitRepo) 
     assert written == {"part": 1, "parts": 1, "mutants": 3, "killed": 1, "survived": 2}
 
 
+def test_a_part_of_the_nightly_run_with_nothing_to_mutate_fails_rather_than_pass(
+    git_repo: GitRepo,
+) -> None:
+    # A run with nothing to mutate passes. Not a part of the nightly run: the baseline
+    # holds survivors for that part, so files are missing, and it is not to pass as if
+    # it had killed them.
+    _project(git_repo, test=_STRONG_TEST, other=None)
+    git_repo.commit({_BASELINE: _baseline({1: 0, 2: 2})})
+
+    done = _run(git_repo.path, "--all", "--shard", "2/2", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    said = "part 2 of 2 has nothing to mutate, where the baseline holds 2 survivors"
+    assert said in done.stdout + done.stderr
+
+
+def test_a_baseline_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
+    _project(git_repo, test=_STRONG_TEST, other=None)
+
+    done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", "no-such-baseline.json")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: cannot read the baseline 'no-such-baseline.json'" in done.stderr
+
+
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
     _project(git_repo)
 
