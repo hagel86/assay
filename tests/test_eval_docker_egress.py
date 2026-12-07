@@ -18,7 +18,7 @@ import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import pytest
@@ -649,13 +649,21 @@ class _Held:
         self.said: tuple[int | None, str, str, bool] | Exception = (None, "", "", False)
 
 
+class _Call(NamedTuple):
+    """One call the harness asked the runner to make: what it gave it."""
+
+    argv: list[str]
+    env: dict[str, str]
+    box: float
+
+
 def _holding_the_daemon(
     docker: FakeGatewayDocker, held: _Held, monkeypatch: pytest.MonkeyPatch
-) -> list[list[str]]:
+) -> list[_Call]:
     """Have the daemon do what ``held`` says with calls to the session. Every other call goes
     to the double. What is returned is every control call asked for, held or answered."""
     answer = docker.stream
-    asked: list[list[str]] = []
+    asked: list[_Call] = []
 
     def stream(
         argv: Sequence[str],
@@ -665,7 +673,7 @@ def _holding_the_daemon(
         max_output_bytes: int,
     ) -> tuple[int | None, str, str, bool]:
         argv = list(argv)
-        asked.append(argv)
+        asked.append(_Call(argv, dict(env), timeout))
         if held.left and argv[-3:-1] == [held.method, "/session"]:
             held.left -= 1
             if isinstance(held.said, Exception):
@@ -677,8 +685,25 @@ def _holding_the_daemon(
     return asked
 
 
-def _session_reads(asked: list[list[str]]) -> list[list[str]]:
-    return [call for call in asked if call[-3:-1] == ["GET", "/session"]]
+def _session_reads(asked: Sequence[_Call]) -> list[_Call]:
+    return [call for call in asked if call.argv[-3:-1] == ["GET", "/session"]]
+
+
+def _gateway_of_the_test(docker: FakeGatewayDocker) -> ContainerGateway:
+    """A gateway on the double, its calls made through the double's runner."""
+    return ContainerGateway(
+        image=_GATEWAY_IMAGE,
+        credential=CredentialSpec(
+            name=_BINDING.name,
+            env_var=_BINDING.env_var,
+            hosts=_BINDING.hosts,
+            source_env=_BINDING.source_env,
+        ),
+        upstream=_UPSTREAM,
+        network="assay-eval-net-1",
+        process=docker,
+        stream=docker.stream,
+    )
 
 
 def _said_of_the_read(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -706,19 +731,7 @@ def test_a_session_read_the_daemon_holds_past_its_time_box_is_asked_for_again(
     if runner_says == "a raised time box":
         held.said = subprocess.TimeoutExpired(["docker", "exec"], 10.0)
     asked = _holding_the_daemon(docker, held, monkeypatch)
-    gateway = ContainerGateway(
-        image=_GATEWAY_IMAGE,
-        credential=CredentialSpec(
-            name=_BINDING.name,
-            env_var=_BINDING.env_var,
-            hosts=_BINDING.hosts,
-            source_env=_BINDING.source_env,
-        ),
-        upstream=_UPSTREAM,
-        network="assay-eval-net-1",
-        process=docker,
-        stream=docker.stream,
-    )
+    gateway = _gateway_of_the_test(docker)
     try:
         gateway.start()
         session = gateway.open_session(allowed_models=("m1",), environ={_TOKEN_ENV: _CANARY})
@@ -727,10 +740,14 @@ def test_a_session_read_the_daemon_holds_past_its_time_box_is_asked_for_again(
         with caplog.at_level(logging.WARNING, logger="assay.eval.sandbox.gateway_container"):
             read = session.refresh()
 
-        # Read on the second ask: the first was held, the second answered, each with the box.
+        # Read on the second ask: the first was held, the second answered. Each ask was given
+        # the harness's time box, the one it was given before anything was asked again, and the
+        # script in the container its own.
         assert read is True
-        assert len(_session_reads(asked)) == 2, asked
-        assert [call[-1] for call in _session_reads(asked)] == ["10.0", "10.0"]
+        reads = _session_reads(asked)
+        assert len(reads) == 2, asked
+        assert [call.box for call in reads] == [10.0, 10.0]
+        assert [call.argv[-1] for call in reads] == ["10.0", "10.0"]
         said = _said_of_the_read(caplog)
         assert len(said) == 1 and "time box" in said[0], said
     finally:
@@ -744,26 +761,14 @@ def test_a_call_that_opens_the_session_and_the_daemon_holds_is_made_once(
     # that was held may have been made: asked again, it would find the session open.
     held = _Held(method="POST")
     asked = _holding_the_daemon(docker, held, monkeypatch)
-    gateway = ContainerGateway(
-        image=_GATEWAY_IMAGE,
-        credential=CredentialSpec(
-            name=_BINDING.name,
-            env_var=_BINDING.env_var,
-            hosts=_BINDING.hosts,
-            source_env=_BINDING.source_env,
-        ),
-        upstream=_UPSTREAM,
-        network="assay-eval-net-1",
-        process=docker,
-        stream=docker.stream,
-    )
+    gateway = _gateway_of_the_test(docker)
     try:
         gateway.start()
         held.left = 3
         with pytest.raises(SandboxError, match="time box"):
             gateway.open_session(allowed_models=("m1",), environ={_TOKEN_ENV: _CANARY})
 
-        opens = [call for call in asked if call[-3:-1] == ["POST", "/session"]]
+        opens = [call for call in asked if call.argv[-3:-1] == ["POST", "/session"]]
         assert len(opens) == 1, asked
         assert gateway.session is None
     finally:
@@ -784,19 +789,34 @@ def test_a_read_that_comes_back_refused_is_asked_for_once_and_no_more(
         False,
     )
     asked = _holding_the_daemon(docker, held, monkeypatch)
-    gateway = ContainerGateway(
-        image=_GATEWAY_IMAGE,
-        credential=CredentialSpec(
-            name=_BINDING.name,
-            env_var=_BINDING.env_var,
-            hosts=_BINDING.hosts,
-            source_env=_BINDING.source_env,
-        ),
-        upstream=_UPSTREAM,
-        network="assay-eval-net-1",
-        process=docker,
-        stream=docker.stream,
-    )
+    gateway = _gateway_of_the_test(docker)
+    try:
+        gateway.start()
+        session = gateway.open_session(allowed_models=("m1",), environ={_TOKEN_ENV: _CANARY})
+        asked.clear()
+        held.left = 3
+        with caplog.at_level(logging.WARNING, logger="assay.eval.sandbox.gateway_container"):
+            read = session.refresh()
+
+        assert read is False
+        assert len(_session_reads(asked)) == 1, asked
+        # The warning says what the container said: it is all there is to go on.
+        said = _said_of_the_read(caplog)
+        assert len(said) == 1 and "time box" not in said[0], said
+        assert "exit 3" in said[0] and "ConnectionRefusedError" in said[0], said
+    finally:
+        gateway.close()
+
+
+def test_a_read_whose_call_cannot_start_is_asked_for_once_and_no_more(
+    docker: FakeGatewayDocker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The docker CLI itself failing to start is a refusal too, and of the harness's own
+    # making: nothing says a second ask would start.
+    held = _Held()
+    held.said = OSError(2, "No such file or directory")
+    asked = _holding_the_daemon(docker, held, monkeypatch)
+    gateway = _gateway_of_the_test(docker)
     try:
         gateway.start()
         session = gateway.open_session(allowed_models=("m1",), environ={_TOKEN_ENV: _CANARY})
@@ -808,7 +828,32 @@ def test_a_read_that_comes_back_refused_is_asked_for_once_and_no_more(
         assert read is False
         assert len(_session_reads(asked)) == 1, asked
         said = _said_of_the_read(caplog)
-        assert len(said) == 1 and "exit 3" in said[0] and "time box" not in said[0], said
+        assert len(said) == 1 and "time box" not in said[0], said
+        assert "cannot reach the gateway container" in said[0] and "No such file" in said[0], said
+    finally:
+        gateway.close()
+
+
+def test_a_call_to_the_gateway_is_given_the_docker_cli_s_environment_and_nothing_else(
+    docker: FakeGatewayDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The harness's own environment is where a token is read from. What reaches a docker CLI
+    # call is the four variables the CLI is allowed, and no other.
+    monkeypatch.setenv("ASSAY_TEST_NOT_FOR_DOCKER", "a-sentinel-of-the-test")
+    held = _Held()
+    asked = _holding_the_daemon(docker, held, monkeypatch)
+    gateway = _gateway_of_the_test(docker)
+    try:
+        gateway.start()
+        session = gateway.open_session(allowed_models=("m1",), environ={_TOKEN_ENV: _CANARY})
+        assert session.refresh() is True
+
+        assert asked
+        for call in asked:
+            # The names, and not the values: a value is not to be printed.
+            assert set(call.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}, sorted(
+                call.env
+            )
     finally:
         gateway.close()
 
@@ -861,7 +906,8 @@ def test_a_trial_whose_every_session_read_the_daemon_holds_is_the_infrastructure
         # each ask. The sandbox's taking-away is answered: it held three, and no more.
         reads = _session_reads(asked)
         assert len(reads) == 4, reads
-        assert [call[-1] for call in reads] == ["10.0"] * 4
+        assert [call.box for call in reads] == [10.0] * 4
+        assert [call.argv[-1] for call in reads] == ["10.0"] * 4
         assert held.left == 0
         said = _said_of_the_read(caplog)
         assert [line.split(": ")[0] for line in said] == [
