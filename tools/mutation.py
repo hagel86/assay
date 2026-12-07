@@ -264,6 +264,8 @@ def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | No
         held = allowlist.read_text(encoding="utf-8") if allowlist.is_file() else ""
     except UnicodeDecodeError as error:
         raise MutationError(f"{ALLOWLIST}: not text ({error})") from error
+    except OSError as error:
+        raise MutationError(f"{ALLOWLIST}: cannot be read ({error})") from error
     entries = read_allowlist(held)
     print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
@@ -530,9 +532,9 @@ def _by_part(results: Sequence[ShardResult]) -> dict[int, ShardResult]:
 
 def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
     """What is wrong with a nightly run, read against the baseline: a part that reported
-    nothing, or twice, or for a run of another number of parts, or left more survivors than
-    its baseline holds; and a result for a part the baseline does not hold. Nothing back is
-    a night that passed."""
+    nothing, or more than once, or for a run of another number of parts, or left more
+    survivors than its baseline holds; and a result for a part the baseline does not hold.
+    Nothing back is a night that passed."""
     said: list[str] = []
     times = Counter(result.part for result in results)
     held = _by_part(results)
@@ -546,9 +548,10 @@ def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
             )
         elif times[part] > 1:
             # Which of them is the night's is not for the check to guess, by name or by order.
+            how_often = "twice" if times[part] == 2 else f"{times[part]} times"
             said.append(
-                f"part {part} of {baseline.parts} reported twice: one result is to say what "
-                "it found"
+                f"part {part} of {baseline.parts} reported {how_often}: one result is to say "
+                "what it found"
             )
         elif result.parts != baseline.parts:
             said.append(
@@ -727,6 +730,10 @@ def _result_in(name: str) -> Path | None:
         return None
     if path.is_dir():
         print(f"mutation: cannot write the result {name!r}: it is a directory", file=sys.stderr)
+        return None
+    # Asked of the file when there is one to be written over, and of its directory when not.
+    if not os.access(path if path.exists() else path.parent, os.W_OK):
+        print(f"mutation: cannot write the result {name!r}: no permission", file=sys.stderr)
         return None
     return path
 
