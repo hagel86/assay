@@ -1,0 +1,12 @@
+{
+  "run": "https://github.com/hagel86/assay/actions/runs/47663527316",
+  "parts": 6,
+  "survived": {
+    "1": 1136,
+    "2": 764,
+    "3": 1091,
+    "4": 1358,
+    "5": 926,
+    "6": 1839
+  }
+}
