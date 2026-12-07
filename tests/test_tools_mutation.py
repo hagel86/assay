@@ -584,6 +584,39 @@ def test_a_result_file_nothing_can_be_written_over_is_refused_before_anything_is
     assert result.read_text(encoding="utf-8") == "{}"
 
 
+def test_a_result_in_a_directory_that_cannot_be_looked_in_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # A directory with no leave to look inside it: the question itself is refused, and the
+    # answer is to be the same.
+    if os.geteuid() == 0:  # root goes anywhere, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+    kept = git_repo.path / "kept"
+    kept.mkdir()
+    kept.chmod(0o000)
+    try:
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            "1/1",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            "kept/result.json",
+        )
+    finally:
+        kept.chmod(0o755)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip().startswith(
+        "mutation: cannot write the result 'kept/result.json': no permission ("
+    ), done.stderr
+
+
 # --- The whole nightly run, read against the baseline ---
 
 
@@ -905,6 +938,28 @@ def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRe
 
     assert done.returncode == 1
     assert "origin/no-such-branch" in done.stdout + done.stderr
+
+
+def test_a_source_file_that_cannot_be_read_fails_the_run_and_names_the_file(
+    git_repo: GitRepo,
+) -> None:
+    # Each file to be mutated is read first, to see whether anything in it can be. One that
+    # does not parse is named; one the disk refuses to give is named the same way.
+    if os.geteuid() == 0:  # root reads anything, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    source = git_repo.path / "src" / "calc" / "calc.py"
+    source.chmod(0o000)
+    try:
+        done = _run(git_repo.path, "--all")
+    finally:
+        source.chmod(0o644)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip().startswith("mutation: src/calc/calc.py: cannot be read ("), (
+        done.stderr
+    )
 
 
 def test_a_change_that_touches_no_source_file_mutates_nothing_and_passes(git_repo: GitRepo) -> None:
