@@ -491,6 +491,10 @@ def test_upstream_errors_pass_through_and_set_the_sessions_signal(upstream: _Ups
         upstream.reply(status=503, body=b"busy")
         assert _call(gateway, placeholder=session.placeholder)[:1] == (503,)
         assert session.provider_signal == "provider_error"
+        # The whole of the 5xx is the provider's, and not the four of a storm only.
+        upstream.reply(status=529, body=b"overloaded")
+        assert _call(gateway, placeholder=session.placeholder)[:1] == (529,)
+        assert session.provider_signal == "provider_error"
         upstream.reply(status=200, body=b"{}")
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         assert session.provider_signal is None

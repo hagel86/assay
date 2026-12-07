@@ -304,7 +304,8 @@ def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_fin
         # box: the trial's attempt is made again, and asks again.
         taken = here.provider.asked()
         cut = [answers[n % len(answers)] for n in range(len(taken))]
-        assert len(here.gateways) == len(taken) >= 3, (len(here.gateways), taken)
+        attempts = len(here.gateways)
+        assert attempts == len(taken) >= 3, (attempts, taken)
         assert [(took["n"], took["path"], took["status"]) for took in taken] == [
             (n, "/v1/messages", status) for n, status in enumerate(cut, 1)
         ], taken
@@ -329,9 +330,16 @@ def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_fin
             (epoch, "done", "passed", None) for epoch in range(4)
         ], rows
         assert [(row[4], row[5], row[6]) for row in rows] == [(None, 11, 3)] * 4, rows
-        assert [(took["n"], took["status"]) for took in here.provider.asked()] == [
-            (n, status) for n, status in enumerate([*cut, *([200] * 4)], 1)
-        ], here.provider.asked()
+        # It asked once for each attempt it made, and the provider answered 200 every time.
+        # An attempt the infrastructure lost was made again, as in the run before.
+        after = here.provider.asked()
+        assert len(here.gateways) - attempts == len(after) - len(taken) >= 4, (
+            len(here.gateways) - attempts,
+            after,
+        )
+        assert [(took["n"], took["status"]) for took in after[len(taken) :]] == [
+            (n, 200) for n in range(len(taken) + 1, len(after) + 1)
+        ], after
         # What the resume asked of the docker CLI: the sweep's two questions, once each.
         assert sweep.asked == [
             ("docker", "ps", "-aq", "--filter", "name=assay-eval-"),
