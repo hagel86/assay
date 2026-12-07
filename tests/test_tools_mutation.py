@@ -393,6 +393,43 @@ def test_a_part_writes_what_it_found_for_the_ratchet_to_read(git_repo: GitRepo) 
     assert written == {"part": 1, "parts": 1, "mutants": 3, "killed": 1, "survived": 2}
 
 
+def test_what_a_part_wrote_counts_as_killed_only_what_a_test_killed(tmp_path: Path) -> None:
+    # A mutant whose tests ran out of their time was caught, but by no test that could tell
+    # it from the original: the night's table is not to count it among the killed.
+    mutants = [
+        mutation.Mutant("a", "killed"),
+        mutation.Mutant("b", "timeout"),
+        mutation.Mutant("c", "no tests"),
+        mutation.Mutant("d", "survived"),
+        mutation.Mutant("e", "skipped"),
+    ]
+    result = tmp_path / "mutation-result-1.json"
+    ratchet = mutation.Ratchet(mutation.read_baseline(_baseline({1: 1})), 1, 1, result)
+
+    assert mutation.verdict(mutants, [mutants[3]], {}, ratchet) == 0
+    assert json.loads(result.read_text(encoding="utf-8")) == {
+        "part": 1,
+        "parts": 1,
+        "mutants": 5,
+        "killed": 1,
+        "survived": 1,
+    }
+
+
+def test_a_refused_allowlist_entry_fails_a_part_however_few_survivors_it_left(
+    tmp_path: Path,
+) -> None:
+    # An entry that no longer holds is refused, and the mutant it named is one that survived.
+    # The baseline is not to let that through: at its count or under it, the part fails.
+    survived = mutation.Mutant("d", "survived")
+    at = mutation.Ratchet(mutation.read_baseline(_baseline({1: 1})), 1, 1, None)
+    under = mutation.Ratchet(mutation.read_baseline(_baseline({1: 5})), 1, 1, None)
+
+    assert mutation.verdict([survived], [survived], {}, at) == 0
+    assert mutation.verdict([survived], [survived], {"x": "stale"}, at) == 1
+    assert mutation.verdict([survived], [survived], {"x": "stale"}, under) == 1
+
+
 def test_a_part_of_the_nightly_run_with_nothing_to_mutate_fails_rather_than_pass(
     git_repo: GitRepo,
 ) -> None:
@@ -678,6 +715,32 @@ def test_a_check_that_cannot_read_the_baseline_fails_and_checks_nothing(a_night:
         "mutation: cannot read the baseline 'no-such-baseline.json': "
         "[Errno 2] No such file or directory: 'no-such-baseline.json'"
     )
+
+
+def test_the_arguments_are_refused_that_would_say_one_thing_and_do_another(
+    git_repo: GitRepo,
+) -> None:
+    # A usage error says what was wrong and runs nothing. Each of these would have the run
+    # stand for something other than what it was asked.
+    _project(git_repo)
+    for argv, said in (
+        (("--check", "results"), "--check needs --baseline"),
+        (
+            ("--check", "results", "--baseline", _BASELINE, "--result", "r.json"),
+            "--result is for --all with --shard",
+        ),
+        (
+            ("--all", "--baseline", _BASELINE),
+            "--baseline is for --all with --shard, or for --check",
+        ),
+        (("--all", "--result", "r.json"), "--result is for --baseline"),
+        (("--all", "--shard", "3/2"), "--shard takes I/N"),
+    ):
+        done = _run(git_repo.path, *argv)
+
+        assert done.returncode == 2, (argv, done.stdout, done.stderr)
+        assert said in done.stderr, (argv, done.stderr)
+        assert "mutation: mutating" not in done.stdout, (argv, done.stdout)
 
 
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
