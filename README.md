@@ -290,4 +290,11 @@ uv run ruff check .    # lint
 uv run ruff format .   # format
 ```
 
+CI reports the coverage of the tests, with their branches, in the summary of its `coverage`
+job. It is a report, not a gate. To see it here:
+
+```bash
+uv run coverage run -m pytest && uv run coverage report --sort=cover
+```
+
 Run the CLI locally with `uv run assay --version`.

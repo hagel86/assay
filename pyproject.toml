@@ -15,6 +15,7 @@ assay = "assay.cli:main"
 
 [dependency-groups]
 dev = [
+    "coverage>=7.6",
     "mypy>=2.4.1",
     "pytest>=8.3",
     "pytest-timeout>=2.4.0",
@@ -37,6 +38,11 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.ruff.lint.per-file-ignores]
 # SPEC 3.1 spells its enums `class X(str, Enum)`; keep the spec's form.
 "src/assay/types.py" = ["UP042"]
+
+[tool.coverage.run]
+# Reported in the CI summary, for whoever looks: a gate on it is not asked for.
+branch = true
+source = ["src/assay"]
 
 [tool.mypy]
 strict = true

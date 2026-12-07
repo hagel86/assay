@@ -107,6 +107,8 @@ def test_the_coverage_job_runs_every_test_the_test_job_runs() -> None:
     under = _commands(job, "coverage run", "pytest")
     assert under
     for command in under:
+        # What comes after the module is pytest's own: `-m` before it is coverage's.
+        after_module = command.split("pytest", 1)[1]
         for narrowing in _NARROWING:
-            assert narrowing not in command, command
+            assert narrowing not in after_module, command
     assert "--timeout" not in "".join(under)
