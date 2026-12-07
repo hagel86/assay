@@ -90,13 +90,19 @@ def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs()
         f"uv run python -m tools.mutation --all --shard ${{{{ matrix.part }}}}/{len(parts)}"
         " --baseline mutmut-baseline.json --result mutation-result-${{ matrix.part }}.json"
     )
-    # Each part keeps what it found, whatever came of it: a part that failed, or ran out of
-    # its time, is to be seen by the job that reads them all, and not to vanish.
-    kept = _step(job, **{"if": "always()", "uses": "actions/upload-artifact@v4"})
+    # Each part keeps what it found, if it found anything: a part that failed after it wrote
+    # its result is to be seen by the job that reads them all, and one that wrote nothing
+    # keeps nothing. The upload makes an artifact even with no file to put in it, and an
+    # empty one would stand where a result should be.
+    (kept,) = [step for step in job["steps"] if step.get("uses") == "actions/upload-artifact@v4"]
+    assert kept["if"] == "always() && hashFiles('mutation-result-${{ matrix.part }}.json') != ''"
+    # The name carries the run's attempt. Re-run, the upload of the same name conflicts with
+    # nothing, but a job that looks for it is given the artifact of the attempt before, and a
+    # verdict would be read off a night that is over (measured: runs 47740627513 and
+    # 47741789936).
     assert kept["with"] == {
-        "name": "mutation-result-${{ matrix.part }}",
+        "name": "mutation-result-${{ matrix.part }}-attempt-${{ github.run_attempt }}",
         "path": "mutation-result-${{ matrix.part }}.json",
-        "if-no-files-found": "ignore",
     }
 
 
@@ -120,8 +126,11 @@ def test_the_parts_are_read_against_the_baseline_by_one_more_job_once_every_part
     (fetched,) = [
         step for step in job["steps"] if step.get("uses") == "actions/download-artifact@v4"
     ]
+    # Only what this attempt's parts kept. Of the parts a re-run of the failed jobs does not
+    # run again, the last job then has nothing, and says so: a night read in part is not a
+    # verdict.
     assert fetched["with"] == {
-        "pattern": "mutation-result-*",
+        "pattern": "mutation-result-*-attempt-${{ github.run_attempt }}",
         "path": "mutation-results",
         "merge-multiple": True,
     }
