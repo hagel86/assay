@@ -7,6 +7,7 @@ reads what came out, and fails the run on a mutant no test could tell from the o
 from __future__ import annotations
 
 import configparser
+import json
 import os
 import subprocess
 import sys
@@ -30,6 +31,8 @@ _WEAK_TEST = "from calc.calc import add\n\n\ndef test_add():\n    assert add(0, 
 # `x / 2` and `x * 2` agree on 0, so this one leaves that mutant alive.
 _WEAK_TOO = "from calc.other import twice\n\n\ndef test_twice():\n    assert twice(0) == 0\n"
 _ALLOWLIST = "mutmut-allowlist.txt"
+# What the nightly run may leave alive in each part.
+_BASELINE = "mutmut-baseline.json"
 # What `mutmut show` says of calc.py's one mutant.
 _ADD_DIFF = "-    return a + b\n+    return a - b"
 
@@ -290,6 +293,104 @@ def test_a_shard_that_is_not_one_part_of_the_whole_is_refused(git_repo: GitRepo)
         done = _run(git_repo.path, *scope, "--shard", shard)
 
         assert done.returncode == 2 and "usage:" in done.stderr, done.stdout + done.stderr
+
+
+# --- The nightly run as a ratchet ---
+
+
+def _baseline(counts: dict[int, int], run: str = "https://example.com/runs/1") -> str:
+    """A baseline as it is committed, for parts 1 to ``len(counts)``."""
+    said = {str(part): count for part, count in sorted(counts.items())}
+    return f'{{"run": "{run}", "parts": {len(counts)}, "survived": {json.dumps(said)}}}'
+
+
+def test_a_part_may_leave_as_many_survivors_as_its_baseline_holds_and_not_one_more(
+    git_repo: GitRepo,
+) -> None:
+    # The nightly run fails every night on the mutants that survive it, so its red says
+    # nothing. As a ratchet it fails only when a part leaves more alive than the baseline
+    # holds for it: as many passes, and so does fewer.
+    _project(git_repo)
+    for allowed, code, said in (
+        (2, 0, "2 survived, 2 allowed: at the baseline"),
+        (1, 1, "2 survived, 1 more than the baseline of 1"),
+        (3, 0, '2 survived, 1 fewer than the baseline of 3: to lower it, write "1": 2'),
+    ):
+        git_repo.commit({_BASELINE: _baseline({1: allowed})})
+
+        done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", _BASELINE)
+
+        assert done.returncode == code, done.stdout + done.stderr
+        assert said in done.stdout, done.stdout
+    # A run that is not given the baseline is not a ratchet: one survivor fails it, as a
+    # pull request's run is failed.
+    plain = _run(git_repo.path, "--all")
+    assert plain.returncode == 1, plain.stdout + plain.stderr
+
+
+def test_a_run_of_another_number_of_parts_than_the_baseline_is_refused(git_repo: GitRepo) -> None:
+    # The baseline is of parts: what the first of six left alive says nothing of the first
+    # of five. A run cut otherwise is not the run the baseline is for.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+
+    done = _run(git_repo.path, "--all", "--shard", "1/2", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "the baseline is of 1 part, and this run is of 2" in done.stdout + done.stderr
+
+
+def test_a_baseline_that_is_not_one_fails_the_run_and_says_what_is_wrong_with_it() -> None:
+    # The file is read once a night and by nothing else, so what is wrong with it is said
+    # then, or it would pass for a baseline.
+    good = json.loads(_baseline({1: 1136, 2: 764}))
+    baseline = mutation.read_baseline(_baseline({1: 1136, 2: 764}))
+    assert (baseline.run, baseline.parts, baseline.survived) == (
+        "https://example.com/runs/1",
+        2,
+        {1: 1136, 2: 764},
+    )
+    for broken, said in (
+        ("", "not JSON"),
+        ("[]", "not an object"),
+        (json.dumps({**good, "survived": {"1": 1136}}), "holds nothing for part 2 of 2"),
+        (json.dumps({**good, "survived": {"1": -1, "2": 764}}), "part 1: -1 is not a count"),
+        (
+            json.dumps({**good, "survived": {"1": "1136", "2": 764}}),
+            "part 1: '1136' is not a count",
+        ),
+        (json.dumps({**good, "survived": {"1": True, "2": 764}}), "part 1: True is not a count"),
+        (json.dumps({key: value for key, value in good.items() if key != "run"}), "names no run"),
+        (json.dumps({**good, "parts": "2"}), "parts: '2' is not a number"),
+        (json.dumps({**good, "parts": 0}), "parts: 0 is not a number of parts"),
+        (json.dumps({**good, "extra": 1}), "extra"),
+    ):
+        with pytest.raises(mutation.MutationError, match=said):
+            mutation.read_baseline(broken)
+
+
+def test_a_part_writes_what_it_found_for_the_ratchet_to_read(git_repo: GitRepo) -> None:
+    # Written whatever the verdict: a part over its baseline fails, and the run's table is
+    # to say by how much.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 1})})
+    result = "mutation-result-1.json"
+
+    done = _run(
+        git_repo.path,
+        "--all",
+        "--shard",
+        "1/1",
+        "--baseline",
+        _BASELINE,
+        "--result",
+        result,
+    )
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert (git_repo.path / result).is_file(), done.stdout + done.stderr
+    written = json.loads((git_repo.path / result).read_text(encoding="utf-8"))
+    assert written == {"part": 1, "parts": 1, "mutants": 3, "killed": 1, "survived": 2}
 
 
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:

@@ -49,6 +49,8 @@ NOT_COPIED = frozenset(
 )
 # The mutants the tests may leave alive, each with a reason.
 ALLOWLIST = "mutmut-allowlist.txt"
+# What the nightly run may leave alive in each of its parts.
+BASELINE = "mutmut-baseline.json"
 
 # What mutmut calls a mutant that the run may go on past. A mutant is caught when a test
 # fails on it. ``timeout`` is one the tests never finished on, which counts as caught in
@@ -365,6 +367,21 @@ def allowlist_problems(
     return refused
 
 
+@dataclass(frozen=True)
+class Baseline:
+    """What the nightly run may leave alive: the run its counts came from, how many parts
+    that run was cut into, and the survivors of each, by the part's number."""
+
+    run: str
+    parts: int
+    survived: dict[int, int]
+
+
+def read_baseline(text: str) -> Baseline:
+    """The baseline out of what ``mutmut-baseline.json`` holds."""
+    return Baseline("", 1, {1: 0})
+
+
 def fails_the_run(mutant: Mutant) -> bool:
     """Neither caught nor left without a test: a mutant that survived, or one the run never
     checked, which is not a pass either."""
@@ -399,6 +416,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="I/N",
         help="with --all: mutate the part I of N that the files are cut into",
     )
+    parser.add_argument("--baseline", metavar="FILE", help=argparse.SUPPRESS)
+    parser.add_argument("--result", metavar="FILE", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     part: tuple[int, int] | None = None
     if args.shard:
