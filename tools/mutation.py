@@ -719,6 +719,9 @@ def _result_in(name: str) -> Path | None:
             file=sys.stderr,
         )
         return None
+    if path.is_dir():
+        print(f"mutation: cannot write the result {name!r}: it is a directory", file=sys.stderr)
+        return None
     return path
 
 
@@ -742,6 +745,8 @@ def _check(where: Path, baseline: Baseline) -> int:
     for path in sorted(where.glob("*.json")):
         try:
             results.append(read_result(path.read_text(encoding="utf-8")))
+        except UnicodeDecodeError as error:
+            problems.append(f"{path}: not text ({error})")
         except (MutationError, OSError) as error:
             problems.append(f"{path}: {error}")
     problems += check(baseline, results)
