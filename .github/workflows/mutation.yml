@@ -73,7 +73,8 @@ jobs:
 
       - name: Mutate one part of the files under src/, against the baseline
         # The part may leave alive what the baseline holds for it and the margin on that, and
-        # writes what it found for the job that reads the parts together.
+        # writes what it found, its survivors by name as well as by count, for the job that
+        # reads the parts together.
         run: uv run python -m tools.mutation --all --shard ${{ matrix.part }}/6 --baseline mutmut-baseline.json --result mutation-result-${{ matrix.part }}.json
 
       - name: Keep what this part found
@@ -119,8 +120,9 @@ jobs:
           merge-multiple: true
 
       - name: Read the parts against the baseline
-        # The table of the night goes to the run's summary. bash runs the script with
-        # pipefail, so the step fails as the check did and not as tee did.
+        # The table of the night goes to the run's summary, and under it the mutants whose
+        # verdict is not the baseline run's. bash runs the script with pipefail, so the step
+        # fails as the check did and not as tee did.
         shell: bash
         run: |
           echo "## Mutants of everything, against the baseline" >> "$GITHUB_STEP_SUMMARY"

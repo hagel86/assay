@@ -784,7 +784,8 @@ def main(argv: list[str] | None = None) -> int:
         "--check",
         metavar="DIR",
         help="read what the parts of a nightly run wrote in DIR against --baseline: show the "
-        "night, and fail on a part over its baseline and margin, or without a result",
+        "night, name the mutants whose verdict is not the baseline run's, and fail on a part "
+        "over its baseline and margin, or without a result",
     )
     parser.add_argument(
         "--shard",
@@ -795,7 +796,8 @@ def main(argv: list[str] | None = None) -> int:
         "--baseline",
         metavar="FILE",
         help="with --all and --shard, or with --check: the file that says how many mutants "
-        "each part's baseline holds. Nothing writes it: to lower a count is a pull request",
+        "each part's baseline holds, and their names. Nothing writes it: to lower a count "
+        "is a pull request",
     )
     parser.add_argument(
         "--result", metavar="FILE", help="with --baseline: where to write what this part found"
