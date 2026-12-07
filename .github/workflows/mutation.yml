@@ -1,7 +1,8 @@
 # Mutation testing with mutmut, through tools/mutation.py. A pull request, and a push to
 # main, mutate the files under src/ that the change touched, and fail on a mutant that
 # survives. The nightly run mutates every file under src/, in parts, so that each fits a job,
-# and is a ratchet: a part fails only on more survivors than mutmut-baseline.json holds for it.
+# and is a ratchet: a part fails only on more survivors than mutmut-baseline.json holds for it,
+# and the run fails on a part that never reports.
 name: mutation
 
 on:
@@ -76,20 +77,29 @@ jobs:
         run: uv run python -m tools.mutation --all --shard ${{ matrix.part }}/6 --baseline mutmut-baseline.json --result mutation-result-${{ matrix.part }}.json
 
       - name: Keep what this part found
-        # Whatever came of the part, it is kept: the job that reads the parts together is to
-        # see a part that failed, and to name one that kept nothing as one that never ended.
-        if: always()
+        # Only when there is a result to keep. The upload makes an artifact even with no file
+        # to put in it, and an empty one would stand in the list where a result should be; the
+        # job that reads the parts together names a part that kept nothing as one that never
+        # reported.
+        #
+        # The name carries the run's attempt. On a re-run, an upload of the name from the
+        # attempt before conflicts with nothing, but a job that then looks for the name is
+        # given the older artifact (measured on 7 Dec 2026: runs 47740627513, 47741789936).
+        if: always() && hashFiles(format('mutation-result-{0}.json', matrix.part)) != ''
         uses: actions/upload-artifact@v4
         with:
-          name: mutation-result-${{ matrix.part }}
+          name: mutation-result-${{ matrix.part }}-attempt-${{ github.run_attempt }}
           path: mutation-result-${{ matrix.part }}.json
-          if-no-files-found: ignore
 
   ratchet:
     name: the parts against the baseline
     needs: nightly
     # After the parts whatever came of them: a part that failed, or ran out of its time, is
     # one the table is to show and the run is to name.
+    #
+    # It reads what this attempt's parts kept, and no other attempt's. So a re-run of all
+    # the jobs is read as a night of its own; and a re-run of the failed jobs alone gives it
+    # nothing for the parts that were not run again, and it names each of them.
     if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
@@ -105,7 +115,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: mutation-result-*
+          pattern: mutation-result-*-attempt-${{ github.run_attempt }}
           path: mutation-results
           merge-multiple: true
 

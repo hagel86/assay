@@ -95,7 +95,9 @@ def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs()
     # keeps nothing. The upload makes an artifact even with no file to put in it, and an
     # empty one would stand where a result should be.
     (kept,) = [step for step in job["steps"] if step.get("uses") == "actions/upload-artifact@v4"]
-    assert kept["if"] == "always() && hashFiles('mutation-result-${{ matrix.part }}.json') != ''"
+    assert kept["if"] == (
+        "always() && hashFiles(format('mutation-result-{0}.json', matrix.part)) != ''"
+    )
     # The name carries the run's attempt. Re-run, the upload of the same name conflicts with
     # nothing, but a job that looks for it is given the artifact of the attempt before, and a
     # verdict would be read off a night that is over (measured: runs 47740627513 and
