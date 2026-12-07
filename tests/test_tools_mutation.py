@@ -550,6 +550,40 @@ def test_a_result_in_a_directory_nothing_can_be_written_into_is_refused_before_a
     ), done.stderr
 
 
+def test_a_result_file_nothing_can_be_written_over_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # A result of the night before is there, and is to be written over. Its directory lets
+    # that be written; the file does not.
+    if os.geteuid() == 0:  # root writes anywhere, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+    result = git_repo.path / "mutation-result-1.json"
+    result.write_text("{}", encoding="utf-8")
+    result.chmod(0o444)
+    try:
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            "1/1",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            result.name,
+        )
+    finally:
+        result.chmod(0o644)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot write the result 'mutation-result-1.json': no permission"
+    ), done.stderr
+    assert result.read_text(encoding="utf-8") == "{}"
+
+
 # --- The whole nightly run, read against the baseline ---
 
 
