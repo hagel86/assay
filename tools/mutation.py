@@ -524,17 +524,25 @@ def _by_part(results: Sequence[ShardResult]) -> dict[int, ShardResult]:
 
 def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
     """What is wrong with a nightly run, read against the baseline: a part that reported
-    nothing, one that reported for a run of another number of parts, and one that left more
-    survivors than its baseline holds. Nothing back is a night that passed."""
+    nothing, or twice, or for a run of another number of parts, or left more survivors than
+    its baseline holds; and a result for a part the baseline does not hold. Nothing back is
+    a night that passed."""
     said: list[str] = []
+    times = Counter(result.part for result in results)
     held = _by_part(results)
     for part in range(1, baseline.parts + 1):
         result = held.get(part)
         allowed = baseline.survived[part]
         if result is None:
             said.append(
-                f"part {part} of {baseline.parts} reported nothing: it was cancelled, or "
-                "timed out, or its result was lost"
+                f"part {part} of {baseline.parts} reported nothing: it was cancelled, ran out "
+                "of time, or failed before it wrote a result"
+            )
+        elif times[part] > 1:
+            # Which of them is the night's is not for the check to guess, by name or by order.
+            said.append(
+                f"part {part} of {baseline.parts} reported twice: one result is to say what "
+                "it found"
             )
         elif result.parts != baseline.parts:
             said.append(
@@ -546,6 +554,12 @@ def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
                 f"part {part} of {baseline.parts}: {result.survived} survived, "
                 f"{result.survived - allowed} more than its baseline of {allowed}"
             )
+    said += [
+        f"part {part} of {held[part].parts} reported, and the baseline is of "
+        f"{_parts(baseline.parts)}"
+        for part in sorted(held)
+        if not 1 <= part <= baseline.parts
+    ]
     return said
 
 
@@ -556,18 +570,20 @@ def _parts(count: int) -> str:
 
 def table(baseline: Baseline, results: Sequence[ShardResult]) -> str:
     """The night as a table: a row per part with what it found, what its baseline allows,
-    and how far it is from that. A part with no verdict of its own has a row that says so.
-    The last row sums up the parts that reported, and says how many they are."""
+    and how far it is from that. A part with no verdict of its own has a row that says so,
+    and is summed with none. The last row sums up the parts that reported, and says how
+    many they are."""
     lines = [
         "| Part | Mutants | Killed | Survivors | Baseline | Delta |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
+    times = Counter(result.part for result in results)
     held = _by_part(results)
     found: list[ShardResult] = []
     for part in range(1, baseline.parts + 1):
         result = held.get(part)
         allowed = baseline.survived[part]
-        if result is None or result.parts != baseline.parts:
+        if result is None or times[part] > 1 or result.parts != baseline.parts:
             lines.append(f"| {part} of {baseline.parts} | - | - | - | {allowed} | no result |")
             continue
         found.append(result)
@@ -668,13 +684,15 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        ratchet = Ratchet(baseline, part[0], part[1], Path(args.result) if args.result else None)
+        result = _result_in(args.result) if args.result else None
+        if args.result and result is None:
+            return 1
+        ratchet = Ratchet(baseline, part[0], part[1], result)
     root = Path.cwd()
     try:
         files = every_file(root) if args.all else changed_files(root, args.base)
         if not files:
-            print(f"mutation: nothing to mutate: no file under {SOURCE}/ changed since {args.base}")
-            return _nothing_to_mutate(ratchet)
+            return _nothing_to_mutate(ratchet, f"no file under {SOURCE}/ changed since {args.base}")
         files = with_something_to_mutate(root, files)
         if part is not None:
             files = shard(root, files, *part)
@@ -682,13 +700,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
     if not files:
-        print("mutation: nothing to mutate: no function in the files under src/")
-        return _nothing_to_mutate(ratchet)
+        return _nothing_to_mutate(ratchet, "no function in the files under src/")
     try:
         return run(root, files, everything=args.all and part is None, ratchet=ratchet)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
+
+
+def _result_in(name: str) -> Path | None:
+    """Where the part is to write its result, or nothing, with what is wrong said. Asked
+    of the disk before anything is mutated: a part is hours of work, and is not to find
+    out at the end that its result cannot be written."""
+    path = Path(name)
+    if not path.parent.is_dir():
+        print(
+            f"mutation: cannot write the result {name!r}: no directory {str(path.parent)!r}",
+            file=sys.stderr,
+        )
+        return None
+    return path
 
 
 def _baseline_in(name: str) -> Baseline | None:
@@ -720,10 +751,13 @@ def _check(where: Path, baseline: Baseline) -> int:
     return 1 if problems else 0
 
 
-def _nothing_to_mutate(ratchet: Ratchet | None) -> int:
-    """A run with nothing to mutate passes, unless it is a part of the nightly run: the
-    baseline holds survivors for that part, so something is missing, and it is not to pass."""
+def _nothing_to_mutate(ratchet: Ratchet | None, why: str) -> int:
+    """A run with nothing to mutate passes, and says why. Not a part of the nightly run:
+    the baseline holds survivors for that part, so files are missing, and it is not to
+    pass as if it had killed them. It says that, and not why the part is empty, which is
+    another part's doing."""
     if ratchet is None:
+        print(f"mutation: nothing to mutate: {why}")
         return 0
     allowed = ratchet.baseline.survived[ratchet.part]
     print(
