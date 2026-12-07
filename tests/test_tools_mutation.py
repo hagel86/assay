@@ -966,6 +966,29 @@ def test_a_result_that_names_no_survivors_is_not_compared_and_says_so(git_repo: 
     ), whole.stdout
 
 
+def test_a_part_that_names_no_survivors_does_not_end_the_list(git_repo: GitRepo) -> None:
+    # Such a part has its line where it comes, and the parts after it keep theirs.
+    git_repo.commit({_BASELINE: _NAMED})
+    (git_repo.path / "results").mkdir()
+    (git_repo.path / "results" / "part-1.json").write_text(
+        '{"part": 1, "parts": 2, "mutants": 3, "killed": 1, "survived": 2}', encoding="utf-8"
+    )
+    (git_repo.path / "results" / "part-2.json").write_text(
+        _written(2, 2, mutants=1, killed=0, names=[_TWICE_2]), encoding="utf-8"
+    )
+
+    whole = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout.endswith(
+        _HOW_READ.format(in_all=2)
+        + "\n"
+        + "- Part 1 of 2 named no survivors, so its verdicts are not compared.\n"
+        + f"- Part 2 of 2, this run only: `{_TWICE_2}`\n"
+        + f"- Part 2 of 2, the baseline's run only: `{_ADD_1}`\n"
+    ), whole.stdout
+
+
 @pytest.mark.parametrize(
     ("counts", "names", "wrong"),
     [
@@ -1249,6 +1272,22 @@ def test_the_help_says_what_the_check_fails_a_part_for(git_repo: GitRepo) -> Non
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert "fail on a part over its baseline and margin, or without a result" in said, said
+
+
+def test_the_help_says_what_the_check_names_and_what_the_baseline_holds(git_repo: GitRepo) -> None:
+    # The help of --check says that the names of the mutants whose verdict moved are printed,
+    # and the help of --baseline that the file holds those names.
+    done = _run(git_repo.path, "--help")
+    said = " ".join(done.stdout.split())
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (
+        "show the night, name the mutants whose verdict is not the baseline run's, and fail" in said
+    ), said
+    assert "--check DIR" in said, said
+    assert "how many mutants each part's baseline holds, and their names" in said, said
+    assert "Nothing writes it: to lower a count is a pull request" in said, said
+    assert "--baseline FILE" in said, said
 
 
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
