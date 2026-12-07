@@ -313,7 +313,7 @@ def test_a_part_may_leave_its_baseline_and_the_margin_on_it_and_not_one_more(
     # is inside the margin.
     _project(git_repo)
     for held, code, said in (
-        (2, 0, "2 survived, 2 allowed: at the baseline"),
+        (2, 0, "2 survived, as many as the baseline of 2"),
         (1, 0, "2 survived, 1 more than the baseline of 1, inside its margin of 1"),
         (0, 1, "2 survived, 2 more than the baseline of 0, over its margin of 0"),
         (3, 0, '2 survived, 1 fewer than the baseline of 3: to lower it, write "1": 2'),
