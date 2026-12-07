@@ -486,6 +486,18 @@ class Ratchet:
     result: Path | None
 
 
+def read_result(text: str) -> ShardResult:
+    return ShardResult(0, 0, 0, 0, 0)
+
+
+def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
+    return []
+
+
+def table(baseline: Baseline, results: Sequence[ShardResult]) -> str:
+    return ""
+
+
 def fails_the_run(mutant: Mutant) -> bool:
     """Neither caught nor left without a test: a mutant that survived, or one the run never
     checked, which is not a pass either."""
@@ -515,6 +527,7 @@ def main(argv: list[str] | None = None) -> int:
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--base", metavar="REF", help="mutate what HEAD changed since REF")
     scope.add_argument("--all", action="store_true", help="mutate every file under src/")
+    scope.add_argument("--check", metavar="DIR", help="read a nightly run's results")
     parser.add_argument(
         "--shard",
         metavar="I/N",
@@ -536,6 +549,10 @@ def main(argv: list[str] | None = None) -> int:
         if not args.all or found is None or not 1 <= int(found[1]) <= int(found[2]):
             parser.error("--shard takes I/N, 1 <= I <= N, and is for --all")
         part = (int(found[1]), int(found[2]))
+    if args.check is not None:
+        if not args.baseline:
+            parser.error("--check needs --baseline")
+        return 0
     if args.baseline and not part:
         parser.error("--baseline is for --all with --shard: a part of the nightly run")
     if args.result and not args.baseline:

@@ -418,6 +418,173 @@ def test_a_baseline_that_cannot_be_read_fails_the_run_and_says_which(git_repo: G
     assert "mutation: cannot read the baseline 'no-such-baseline.json'" in done.stderr
 
 
+# --- The whole nightly run, read against the baseline ---
+
+
+def _result(
+    part: int, parts: int, *, mutants: int, killed: int, survived: int
+) -> mutation.ShardResult:
+    """What one part wrote, as if it had run."""
+    return mutation.ShardResult(part, parts, mutants, killed, survived)
+
+
+_TWO_PARTS = _baseline({1: 1136, 2: 764})
+_FIRST = dict(mutants=4949, killed=3616, survived=1136)
+_SECOND = dict(mutants=4615, killed=3836, survived=764)
+
+
+def test_a_part_that_reported_nothing_fails_the_check_and_is_named() -> None:
+    # A part is cancelled, or times out, or its result is lost: the run has no verdict for
+    # it, and is not to pass as if it had.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    first = _result(1, 2, **_FIRST)
+    said = "part 2 of 2 reported nothing: it was cancelled, or timed out, or its result was lost"
+
+    assert mutation.check(baseline, [first]) == [said]
+    assert mutation.check(baseline, []) == [
+        "part 1 of 2 reported nothing: it was cancelled, or timed out, or its result was lost",
+        said,
+    ]
+    assert mutation.check(baseline, [first, _result(2, 2, **_SECOND)]) == []
+
+
+def test_the_check_fails_a_part_that_left_more_survivors_than_its_baseline() -> None:
+    # The part's own run said so, and the whole run says it again: the table is read by
+    # whoever looks at the night, and is not to disagree with the verdict.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    first = _result(1, 2, **_FIRST)
+
+    over = mutation.check(baseline, [first, _result(2, 2, **{**_SECOND, "survived": 765})])
+    under = mutation.check(baseline, [first, _result(2, 2, **{**_SECOND, "survived": 762})])
+
+    assert over == ["part 2 of 2: 765 survived, 1 more than its baseline of 764"]
+    assert under == []
+
+
+def test_a_result_from_a_run_of_another_number_of_parts_fails_the_check() -> None:
+    baseline = mutation.read_baseline(_TWO_PARTS)
+
+    problems = mutation.check(
+        baseline, [_result(1, 2, **_FIRST), _result(2, 5, mutants=1, killed=0, survived=0)]
+    )
+
+    assert problems == ["part 2 of 2 reported as part 2 of 5: the baseline is of 2 parts"]
+
+
+def test_the_table_says_of_each_part_what_it_found_and_how_far_it_is_from_its_baseline() -> None:
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    first = _result(1, 2, **_FIRST)
+    second = _result(2, 2, **{**_SECOND, "survived": 761})
+
+    assert mutation.table(baseline, [first, second]) == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 0 |\n"
+        "| 2 of 2 | 4615 | 3836 | 761 | 764 | -3 |\n"
+        "| all | 9564 | 7452 | 1897 | 1900 | -3 |"
+    )
+    # A part that reported nothing is a row of its own, and the last row is of what did.
+    assert mutation.table(baseline, [first]) == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 0 |\n"
+        "| 2 of 2 | - | - | - | 764 | no result |\n"
+        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 0 |"
+    )
+
+
+_GOOD_RESULT = '{"part": 2, "parts": 2, "mutants": 4615, "killed": 3836, "survived": 764}'
+
+
+def test_a_result_that_is_not_one_is_refused_and_says_what_is_wrong_with_it() -> None:
+    # What a part wrote is read once more by the whole run's check, and is to be refused
+    # there if it is not a result: a file that says nothing is not a pass either.
+    assert mutation.read_result(_GOOD_RESULT) == _result(2, 2, **_SECOND)
+    good = json.loads(_GOOD_RESULT)
+    for broken, said in (
+        ("", "not JSON"),
+        ("[]", "not an object"),
+        (
+            json.dumps({key: value for key, value in good.items() if key != "survived"}),
+            "no survived",
+        ),
+        (json.dumps({**good, "survived": "764"}), "survived: '764' is not a count"),
+        (json.dumps({**good, "survived": -1}), "survived: -1 is not a count"),
+        (json.dumps({**good, "survived": False}), "survived: False is not a count"),
+        (json.dumps({**good, "part": 0}), "part 0 of 2 is not one of them"),
+        (json.dumps({**good, "part": 3}), "part 3 of 2 is not one of them"),
+        (json.dumps({**good, "extra": 1}), "extra"),
+    ):
+        with pytest.raises(mutation.MutationError, match=said):
+            mutation.read_result(broken)
+
+
+@pytest.fixture
+def a_night(git_repo: GitRepo) -> Path:
+    """A project after a nightly run of two parts that both passed: what each found is in
+    ``results/``, as the run's jobs keep it."""
+    _project(git_repo)
+    files = ["src/calc/calc.py", "src/calc/other.py"]
+    # The second module's test is weak: whichever part has it is the one with survivors.
+    weak = "src/calc/other.py"
+    allowed = {
+        index: 2 if weak in mutation.shard(git_repo.path, files, index, 2) else 0
+        for index in (1, 2)
+    }
+    git_repo.commit({_BASELINE: _baseline(allowed)})
+    (git_repo.path / "results").mkdir()
+    for index in (1, 2):
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            f"{index}/2",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            f"results/part-{index}.json",
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+    return git_repo.path
+
+
+def test_the_check_reads_what_the_parts_wrote_and_shows_the_night(a_night: Path) -> None:
+    # The parts run as jobs of their own and keep what they found; one last job reads them
+    # all and says of the night what they found.
+    whole = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 1 | 1 | 0 | 0 | 0 |\n"
+        "| 2 of 2 | 2 | 0 | 2 | 2 | 0 |\n"
+        "| all | 3 | 1 | 2 | 2 | 0 |\n"
+    )
+
+
+def test_the_check_fails_on_a_part_whose_result_is_missing(a_night: Path) -> None:
+    # A part that was cancelled, or timed out, or lost its result on the way, is not to
+    # pass for a part that killed everything.
+    (a_night / "results" / "part-2.json").unlink()
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: part 2 of 2 reported nothing" in done.stderr
+    assert "| 2 of 2 | - | - | - | 2 | no result |" in done.stdout
+
+
+def test_the_check_fails_on_a_result_that_is_not_one_and_names_the_file(a_night: Path) -> None:
+    lost = a_night / "results" / "part-1.json"
+    lost.write_text("{", encoding="utf-8")
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: results/part-1.json: not JSON" in done.stderr, done.stderr
+
+
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
     _project(git_repo)
 
