@@ -95,8 +95,7 @@ def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs()
     )
     # Each part keeps what it found, if it found anything: a part that failed after it wrote
     # its result is to be seen by the job that reads them all, and one that wrote nothing
-    # keeps nothing. The upload makes an artifact even with no file to put in it, and an
-    # empty one would stand where a result should be.
+    # keeps nothing. With no file the upload makes no artifact (measured: run 47770944491).
     (kept,) = [step for step in job["steps"] if step.get("uses") == "actions/upload-artifact@v4"]
     assert kept["if"] == (
         "always() && hashFiles(format('mutation-result-{0}.json', matrix.part)) != ''"

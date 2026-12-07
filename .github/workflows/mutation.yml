@@ -77,10 +77,9 @@ jobs:
         run: uv run python -m tools.mutation --all --shard ${{ matrix.part }}/6 --baseline mutmut-baseline.json --result mutation-result-${{ matrix.part }}.json
 
       - name: Keep what this part found
-        # Only when there is a result to keep. The upload makes an artifact even with no file
-        # to put in it, and an empty one would stand in the list where a result should be; the
-        # job that reads the parts together names a part that kept nothing as one that never
-        # reported.
+        # Only when there is a result to keep. With no file the upload makes no artifact
+        # (measured: run 47770944491); a part that wrote nothing keeps nothing, and the job
+        # that reads the parts together names it as one that never reported.
         #
         # The name carries the run's attempt. On a re-run, an upload of the name from the
         # attempt before conflicts with nothing, but a job that then looks for the name is
