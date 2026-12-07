@@ -585,6 +585,18 @@ def test_the_check_fails_on_a_result_that_is_not_one_and_names_the_file(a_night:
     assert "mutation: results/part-1.json: not JSON" in done.stderr, done.stderr
 
 
+def test_a_check_that_cannot_read_the_baseline_fails_and_checks_nothing(a_night: Path) -> None:
+    # Held by no baseline, it has nothing to read the parts against, and is to say only that.
+    done = _run(a_night, "--check", "results", "--baseline", "no-such-baseline.json")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout == "", done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot read the baseline 'no-such-baseline.json': "
+        "[Errno 2] No such file or directory: 'no-such-baseline.json'"
+    )
+
+
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
     _project(git_repo)
 

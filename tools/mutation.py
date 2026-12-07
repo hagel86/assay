@@ -5,6 +5,8 @@
     uv run python -m tools.mutation --all --shard 3/6     # the third of six parts of that
     uv run python -m tools.mutation --all --shard 3/6 --baseline mutmut-baseline.json \\
         --result mutation-result-3.json                   # that part, as the nightly run runs it
+    uv run python -m tools.mutation --check mutation-results \\
+        --baseline mutmut-baseline.json                   # the whole of that run, once
 
 mutmut makes the mutants and runs the tests on each. This says which files to mutate, starts
 from a clean slate every time, reads what came out, and exits 1 unless every mutant was
@@ -12,8 +14,10 @@ caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reaso
 
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the
-baseline (``mutmut-baseline.json``) holds for it. Nothing writes that file: lowering a count
-is a pull request, and no run raises one.
+baseline (``mutmut-baseline.json``) holds for it. Each part writes what it found, and
+``--check`` reads the parts together: the night passes only if every part reported, and
+none is over its baseline. Nothing writes the baseline: lowering a count is a pull
+request, and no run raises one.
 """
 
 from __future__ import annotations
@@ -487,15 +491,102 @@ class Ratchet:
 
 
 def read_result(text: str) -> ShardResult:
-    return ShardResult(0, 0, 0, 0, 0)
+    """One part's result out of what its file holds. Anything else is refused: a part's
+    file that is not a result says nothing, and is not to pass for a verdict."""
+    try:
+        held = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise MutationError(f"not JSON ({error.msg}, line {error.lineno})") from error
+    if not isinstance(held, dict):
+        raise MutationError("not an object")
+    counts: dict[str, int] = {}
+    for wanted in ("part", "parts", "mutants", "killed", "survived"):
+        value = held.get(wanted)
+        if value is None:
+            raise MutationError(f"it names no {wanted}")
+        if not _whole(value) or value < 0:
+            raise MutationError(f"{wanted}: {value!r} is not a count")
+        counts[wanted] = value
+    extra = sorted(set(held) - set(counts))
+    if extra:
+        raise MutationError(f"what is not wanted here: {', '.join(extra)}")
+    if not 1 <= counts["part"] <= counts["parts"]:
+        raise MutationError(f"part {counts['part']} of {counts['parts']} is not one of them")
+    return ShardResult(
+        counts["part"], counts["parts"], counts["mutants"], counts["killed"], counts["survived"]
+    )
+
+
+def _by_part(results: Sequence[ShardResult]) -> dict[int, ShardResult]:
+    """The results by the part each says it is of."""
+    return {result.part: result for result in results}
 
 
 def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
-    return []
+    """What is wrong with a nightly run, read against the baseline: a part that reported
+    nothing, one that reported for a run of another number of parts, and one that left more
+    survivors than its baseline holds. Nothing back is a night that passed."""
+    said: list[str] = []
+    held = _by_part(results)
+    for part in range(1, baseline.parts + 1):
+        result = held.get(part)
+        allowed = baseline.survived[part]
+        if result is None:
+            said.append(
+                f"part {part} of {baseline.parts} reported nothing: it was cancelled, or "
+                "timed out, or its result was lost"
+            )
+        elif result.parts != baseline.parts:
+            said.append(
+                f"part {part} of {baseline.parts} reported as part {result.part} of "
+                f"{result.parts}: the baseline is of {_parts(baseline.parts)}"
+            )
+        elif result.survived > allowed:
+            said.append(
+                f"part {part} of {baseline.parts}: {result.survived} survived, "
+                f"{result.survived - allowed} more than its baseline of {allowed}"
+            )
+    return said
+
+
+def _parts(count: int) -> str:
+    """``1 part``, ``2 parts``."""
+    return f"{count} part" if count == 1 else f"{count} parts"
 
 
 def table(baseline: Baseline, results: Sequence[ShardResult]) -> str:
-    return ""
+    """The night as a table: a row per part with what it found, what its baseline allows,
+    and how far it is from that. A part with no verdict of its own has a row that says so.
+    The last row sums up the parts that reported, and says how many they are."""
+    lines = [
+        "| Part | Mutants | Killed | Survivors | Baseline | Delta |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    held = _by_part(results)
+    found: list[ShardResult] = []
+    for part in range(1, baseline.parts + 1):
+        result = held.get(part)
+        allowed = baseline.survived[part]
+        if result is None or result.parts != baseline.parts:
+            lines.append(f"| {part} of {baseline.parts} | - | - | - | {allowed} | no result |")
+            continue
+        found.append(result)
+        lines.append(
+            f"| {part} of {baseline.parts} | {result.mutants} | {result.killed} | "
+            f"{result.survived} | {allowed} | {result.survived - allowed} |"
+        )
+    mutants = sum(result.mutants for result in found)
+    killed = sum(result.killed for result in found)
+    survived = sum(result.survived for result in found)
+    allowed = sum(baseline.survived[result.part] for result in found)
+    if len(found) < baseline.parts:
+        who = f"the {len(found)} of {baseline.parts} parts that reported"
+    else:
+        who = "all"
+    lines.append(
+        f"| {who} | {mutants} | {killed} | {survived} | {allowed} | {survived - allowed} |"
+    )
+    return "\n".join(lines)
 
 
 def fails_the_run(mutant: Mutant) -> bool:
@@ -527,7 +618,12 @@ def main(argv: list[str] | None = None) -> int:
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--base", metavar="REF", help="mutate what HEAD changed since REF")
     scope.add_argument("--all", action="store_true", help="mutate every file under src/")
-    scope.add_argument("--check", metavar="DIR", help="read a nightly run's results")
+    scope.add_argument(
+        "--check",
+        metavar="DIR",
+        help="read what the parts of a nightly run wrote in DIR against --baseline: show the "
+        "night, and fail on a part over its baseline or without a result",
+    )
     parser.add_argument(
         "--shard",
         metavar="I/N",
@@ -536,8 +632,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--baseline",
         metavar="FILE",
-        help="with --all and --shard: the file that says how many mutants each part may "
-        "leave alive. Nothing writes it: to lower a count is a pull request",
+        help="with --all and --shard, or with --check: the file that says how many mutants "
+        "each part may leave alive. Nothing writes it: to lower a count is a pull request",
     )
     parser.add_argument(
         "--result", metavar="FILE", help="with --baseline: where to write what this part found"
@@ -551,26 +647,26 @@ def main(argv: list[str] | None = None) -> int:
         part = (int(found[1]), int(found[2]))
     if args.check is not None:
         if not args.baseline:
-            parser.error("--check needs --baseline")
-        return 0
+            parser.error("--check needs --baseline: the file the parts were held to")
+        if args.result:
+            parser.error("--result is for --all with --shard: a part writes what it found")
+        baseline = _baseline_in(args.baseline)
+        return 1 if baseline is None else _check(Path(args.check), baseline)
     if args.baseline and not part:
-        parser.error("--baseline is for --all with --shard: a part of the nightly run")
+        parser.error("--baseline is for --all with --shard, or for --check")
     if args.result and not args.baseline:
         parser.error("--result is for --baseline")
     ratchet = None
     if args.baseline and part is not None:
-        try:
-            baseline = read_baseline(Path(args.baseline).read_text(encoding="utf-8"))
-            if baseline.parts != part[1]:
-                said = "part" if baseline.parts == 1 else "parts"
-                raise MutationError(
-                    f"the baseline is of {baseline.parts} {said}, and this run is of {part[1]}"
-                )
-        except MutationError as error:
-            print(f"mutation: {error}", file=sys.stderr)
+        baseline = _baseline_in(args.baseline)
+        if baseline is None:
             return 1
-        except OSError as error:
-            print(f"mutation: cannot read the baseline {args.baseline!r}: {error}", file=sys.stderr)
+        if baseline.parts != part[1]:
+            print(
+                f"mutation: the baseline is of {_parts(baseline.parts)}, and this run is of "
+                f"{part[1]}",
+                file=sys.stderr,
+            )
             return 1
         ratchet = Ratchet(baseline, part[0], part[1], Path(args.result) if args.result else None)
     root = Path.cwd()
@@ -593,6 +689,35 @@ def main(argv: list[str] | None = None) -> int:
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
+
+
+def _baseline_in(name: str) -> Baseline | None:
+    """The baseline in the file, or nothing, with what is wrong with it said: a run that
+    cannot read the baseline is not held by it, and is not to pass as if it were."""
+    try:
+        return read_baseline(Path(name).read_text(encoding="utf-8"))
+    except MutationError as error:
+        print(f"mutation: {error}", file=sys.stderr)
+    except OSError as error:
+        print(f"mutation: cannot read the baseline {name!r}: {error}", file=sys.stderr)
+    return None
+
+
+def _check(where: Path, baseline: Baseline) -> int:
+    """The whole nightly run: the table of it, and what is wrong with it, if anything is.
+    Every part's file is read, so that all that is wrong is said in the one run."""
+    problems: list[str] = []
+    results: list[ShardResult] = []
+    for path in sorted(where.glob("*.json")):
+        try:
+            results.append(read_result(path.read_text(encoding="utf-8")))
+        except (MutationError, OSError) as error:
+            problems.append(f"{path}: {error}")
+    problems += check(baseline, results)
+    print(table(baseline, results))
+    for problem in problems:
+        print(f"mutation: {problem}", file=sys.stderr)
+    return 1 if problems else 0
 
 
 def _nothing_to_mutate(ratchet: Ratchet | None) -> int:
