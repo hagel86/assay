@@ -415,7 +415,13 @@ def test_a_baseline_that_cannot_be_read_fails_the_run_and_says_which(git_repo: G
     done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", "no-such-baseline.json")
 
     assert done.returncode == 1, done.stdout + done.stderr
-    assert "mutation: cannot read the baseline 'no-such-baseline.json'" in done.stderr
+    # It says that and nothing else, and mutates nothing: the run ends there, and is not to
+    # go on, to crash on a baseline it has not.
+    assert done.stdout == "", done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot read the baseline 'no-such-baseline.json': "
+        "[Errno 2] No such file or directory: 'no-such-baseline.json'"
+    ), done.stderr
 
 
 # --- The whole nightly run, read against the baseline ---
@@ -485,6 +491,15 @@ def test_the_table_says_of_each_part_what_it_found_and_how_far_it_is_from_its_ba
     )
     # A part that reported nothing is a row of its own, and the last row is of what did.
     assert mutation.table(baseline, [first]) == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 0 |\n"
+        "| 2 of 2 | - | - | - | 764 | no result |\n"
+        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 0 |"
+    )
+    # A result from a run of another number of parts says nothing of a part here, and is
+    # shown as no result, not summed as if it were one.
+    assert mutation.table(baseline, [first, _result(2, 5, mutants=1, killed=0, survived=0)]) == (
         "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
         "| --- | ---: | ---: | ---: | ---: | ---: |\n"
         "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 0 |\n"
