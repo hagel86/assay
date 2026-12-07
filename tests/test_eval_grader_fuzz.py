@@ -190,6 +190,7 @@ _BODY = _BODIES[0]
 @settings(max_examples=300, deadline=None)
 @example(
     lead="",
+    bare=False,
     sections=[
         ("src/a.py", "src/a.py", _section("src/a.py", "src/a.py", _BODY)),
         (
@@ -201,6 +202,7 @@ _BODY = _BODIES[0]
 )
 @example(
     lead="",
+    bare=False,
     sections=[
         ("tests/a.py", "tests/a.py", _section("tests/a.py", "tests/a.py", _BODY)),
         ("src/\u2028b.py", "src/\u2028b.py", _section("src/\u2028b.py", "src/\u2028b.py", _BODY)),
@@ -208,22 +210,30 @@ _BODY = _BODIES[0]
 )
 @example(
     lead="",
+    bare=False,
     sections=[
         ("tests/a b/c.py", "tests/a b/c.py", _section("tests/a b/c.py", "tests/a b/c.py", _BODY))
     ],
 )
 @example(
     lead="",
+    bare=False,
     sections=[
         ("src/x b/y.py", "tests/x b/y.py", _section("src/x b/y.py", "tests/x b/y.py", _BODY))
     ],
 )
-@given(sections=_SECTIONS, lead=_LEAD)
+@given(sections=_SECTIONS, lead=_LEAD, bare=st.booleans())
 def test_a_section_naming_a_test_or_a_protected_path_is_dropped_and_the_rest_kept(
-    sections: list[tuple[str, str, str]], lead: str
+    sections: list[tuple[str, str, str]], lead: str, bare: bool
 ) -> None:
     patch = lead + "".join(text for _, _, text in sections)
     kept, dropped_tests, dropped_protected = _law(sections)
+    if bare and sections:
+        # The patch's last line without its newline, as a patch can come. If the last
+        # section is kept, it is kept as it is there, as the rest is.
+        patch = patch[:-1]
+        if kept.endswith(sections[-1][2]):
+            kept = kept[:-1]
     # What came before the first header is kept as it was.
     assert _filter_patch(patch, test_paths=(), protected_globs=_PROTECTED) == (
         lead + kept,

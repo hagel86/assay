@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import re
 import shutil
 import subprocess
 import tempfile
@@ -191,6 +192,11 @@ def _plain_header_candidates(line: str) -> tuple[str, ...]:
     return tuple(names)
 
 
+# A line of a patch, as git reads it: it ends at a newline. (``str.splitlines`` ends one
+# at U+2028 too, and git writes that as it is in a path.)
+_LINE = re.compile(r"[^\n]*\n|[^\n]+\Z")
+
+
 def _split_diff_sections(
     patch: str,
 ) -> list[tuple[tuple[str, ...], str, bool]]:
@@ -206,7 +212,7 @@ def _split_diff_sections(
     current_paths: tuple[str, ...] = ()
     current_lines: list[str] = []
     current_uncertain = False
-    for line in patch.splitlines(keepends=True):
+    for line in _LINE.findall(patch):
         header = line.rstrip("\r\n")
         parsed, ambiguous = _parse_diff_header(header)
         if parsed is not None or ambiguous:
@@ -240,7 +246,7 @@ def _filter_patch(
             # through. It is labelled by what any reading of it names — a test change
             # before a protected one — and reported under its own header line, since no
             # single path can be named for it.
-            header = section.splitlines()[0] if section else ""
+            header = section.partition("\n")[0].rstrip("\r\n") if section else ""
             if any(is_test_path(p, test_paths) for p in paths):
                 dropped_tests.append(header)
                 continue
