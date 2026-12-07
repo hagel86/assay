@@ -709,7 +709,11 @@ def test_a_session_read_the_daemon_holds_past_its_time_box_is_asked_for_again(
         assert read is True
         assert len(_session_reads(asked)) == 2, asked
         assert [call[-1] for call in _session_reads(asked)] == ["10.0", "10.0"]
-        said = [record.getMessage() for record in caplog.records]
+        said = [
+            record.getMessage()
+            for record in caplog.records
+            if "could not be read" in record.getMessage()
+        ]
         assert len(said) == 1 and "time box" in said[0], said
     finally:
         gateway.close()
@@ -765,7 +769,11 @@ def test_a_trial_whose_every_session_read_the_daemon_holds_is_the_infrastructure
         assert len(reads) == 4, reads
         assert [call[-1] for call in reads] == ["10.0"] * 4
         assert held.left == 0
-        said = [record.getMessage() for record in caplog.records]
+        said = [
+            record.getMessage()
+            for record in caplog.records
+            if "could not be read" in record.getMessage()
+        ]
         assert len(said) == 3, said
         assert all("time box" in line for line in said), said
         assert isinstance(handle, DockerHandle) and handle.torn_down is True

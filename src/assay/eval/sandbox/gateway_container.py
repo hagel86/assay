@@ -44,6 +44,7 @@ from assay.eval.gateway_service import CONFIG_ENV
 from assay.eval.sandbox.base import SandboxError, docker_call
 from assay.eval.sandbox.gateway_control import (
     ControlError,
+    ControlTimedOut,
     control_argv,
     control_stdin,
     read_control,
@@ -64,7 +65,16 @@ CONTAINER_COMMAND = ("-P", "-s", "-S", "-B", "-u", "-m", "assay.eval.gateway_ser
 _READY_SECONDS = 30.0
 _POLL_SECONDS = 0.1
 _CALL_SECONDS = 10.0
+# How many times the session's state is asked for when the daemon holds the call past its
+# time box. Each ask has the time box of its own.
+SESSION_READS = 3
 _STATE = "{{.State.Status}} {{.State.ExitCode}}"
+
+
+class GatewayCallTimedOut(SandboxError):
+    """A call to the gateway's control endpoint ran over its time box: the daemon held it.
+    Reading a session changes nothing on the gateway, so a read that ends so is one to make
+    again. Nothing else is: a call that opens or changes a session is made once."""
 
 
 def config_json(
@@ -182,18 +192,33 @@ class ContainerSession:
 
         False when it could not be read, and then what was last read stands: a refusal
         that cannot be looked at now is no reason to forget the ones that could.
+
+        A call the daemon holds past its time box is asked for again, up to
+        ``SESSION_READS`` times in all. Reading changes nothing on the gateway, and on
+        OrbStack the daemon holds one now and then, right after a container has left a
+        network.
         """
-        try:
-            status, state = self._call("GET", None)
-        except SandboxError as error:
-            _LOG.warning("the trial's gateway state could not be read: %s", error)
-            return False
-        try:
-            self._take(status, state)
-        except (KeyError, TypeError, ValueError):
-            _LOG.warning("the trial's gateway said something that is not a session's state")
-            return False
-        return True
+        for ask in range(1, SESSION_READS + 1):
+            try:
+                status, state = self._call("GET", None)
+            except GatewayCallTimedOut as error:
+                _LOG.warning(
+                    "the trial's gateway state could not be read, asked %d of %d times: %s",
+                    ask,
+                    SESSION_READS,
+                    error,
+                )
+            except SandboxError as error:
+                _LOG.warning("the trial's gateway state could not be read: %s", error)
+                return False
+            else:
+                try:
+                    self._take(status, state)
+                except (KeyError, TypeError, ValueError):
+                    _LOG.warning("the trial's gateway said something that is not a session's state")
+                    return False
+                return True
+        return False
 
     def _take(self, status: int, state: Any) -> None:
         if status != 200 or not isinstance(state, dict) or state.get("open") is not True:
@@ -439,11 +464,13 @@ class ContainerGateway:
         except OSError as error:
             raise SandboxError(f"cannot reach the gateway container: {error}") from None
         except subprocess.TimeoutExpired:
-            raise SandboxError(
+            raise GatewayCallTimedOut(
                 "cannot reach the gateway container: docker exec went over its time box"
             ) from None
         try:
             return read_control(code, out, err)
+        except ControlTimedOut as error:
+            raise GatewayCallTimedOut(scrub(str(error), self._secrets)) from None
         except ControlError as error:
             raise SandboxError(scrub(str(error), self._secrets)) from None
 
