@@ -294,14 +294,22 @@ Run the CLI locally with `uv run assay --version`.
 
 **Mutation testing.** Every pull request has its changed `src/` files mutated with
 [mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can tell from the
-original; the same run goes over all of `src/` every night. To run it by hand on a branch:
+original. To run it by hand on a branch:
 
 ```bash
 uv run python -m tools.mutation --base origin/main   # what the branch changed under src/
-uv run python -m tools.mutation --all                 # everything under src/, as the nightly run does
+uv run python -m tools.mutation --all                 # everything under src/, with no baseline
 ```
 
 A run names each surviving mutant with the lines it changes, and prints the line to add to
 `mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every
 input, so no test could fail on it), with the reason. A mutant that is merely untested is not
 equivalent: write the test.
+
+**The nightly run is a ratchet.** It goes over all of `src/` in six parts, and thousands of
+mutants survive it, so held to the same rule it would be red every night and say nothing.
+`mutmut-baseline.json` holds, for each part, how many mutants it may leave alive, and a part
+fails only above that. The run's summary has a table of each part's killed, survivors and
+difference from the baseline, and the run fails when a part is missing, cancelled or out of
+time, as well. To lower a count, change the file in a pull request and name the run that
+showed it. Nothing raises one.
