@@ -148,6 +148,8 @@ def _parse_diff_header(line: str) -> tuple[tuple[str, str] | None, bool]:
         return None, False
     if rest.endswith('"'):
         # A plain old path and a quoted new path: the new one ends at the final quote.
+        # The old path is plain, so it holds no quote, and one inside the new path is
+        # written escaped: the last ' "b/' is the separator, and the only one.
         idx = rest.rfind(' "b/')
         if idx == -1:
             return None, False
