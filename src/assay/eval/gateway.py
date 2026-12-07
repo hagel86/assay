@@ -87,8 +87,9 @@ DENIALS_KEPT = 200
 
 # What the provider can do to a trial, as the trial layer reads it. A limit and an error of
 # the provider's own are alike (SPEC.md, 4.7): the agent waits and asks again, and a trial
-# cut off by either before it produced anything is the platform's failure, which a resume
-# runs again.
+# cut off by either is the platform's failure, which a resume runs again: so it is when it
+# produced nothing, and when its time went on the waiting, which is not time spent working
+# (SPEC.md, 4.5).
 PROVIDER_LIMIT = "provider_limit"
 PROVIDER_ERROR = "provider_error"
 PROVIDER_FAILURES = (PROVIDER_LIMIT, PROVIDER_ERROR)
