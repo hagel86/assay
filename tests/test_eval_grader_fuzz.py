@@ -222,6 +222,12 @@ _BODY = _BODIES[0]
         ("src/x b/y.py", "tests/x b/y.py", _section("src/x b/y.py", "tests/x b/y.py", _BODY))
     ],
 )
+# One read more ways than one, with the character in its header: said by its whole first line.
+@example(
+    lead="",
+    bare=False,
+    sections=[("a\u2028 b/c", "d", _section("a\u2028 b/c", "d", _BODY))],
+)
 @given(sections=_SECTIONS, lead=_LEAD, bare=st.booleans())
 def test_a_section_naming_a_test_or_a_protected_path_is_dropped_and_the_rest_kept(
     sections: list[tuple[str, str, str]], lead: str, bare: bool
