@@ -830,11 +830,11 @@ def a_night(git_repo: GitRepo) -> Path:
     files = ["src/calc/calc.py", "src/calc/other.py"]
     # The second module's test is weak: whichever part has it is the one with survivors.
     weak = "src/calc/other.py"
-    allowed = {
+    held = {
         index: 2 if weak in mutation.shard(git_repo.path, files, index, 2) else 0
         for index in (1, 2)
     }
-    git_repo.commit({_BASELINE: _baseline(allowed)})
+    git_repo.commit({_BASELINE: _baseline(held)})
     (git_repo.path / "results").mkdir()
     for index in (1, 2):
         done = _run(
