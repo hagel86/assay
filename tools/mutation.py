@@ -63,6 +63,11 @@ NOT_COPIED = frozenset(
 ALLOWLIST = "mutmut-allowlist.txt"
 # What the nightly run may leave alive in each of its parts.
 BASELINE = "mutmut-baseline.json"
+# How far past that a part may go: this share of its baseline, in per cent, rounded up. The
+# count of a part's survivors is not the same from one run to the next: two runs of one code
+# left 2, 7 and 9 more in three parts with nothing changed. A part is failed by more than
+# the count can move.
+MARGIN_PERCENT = 2
 
 # What mutmut calls a mutant that the run may go on past. A mutant is caught when a test
 # fails on it. ``timeout`` is one the tests never finished on, which counts as caught in
@@ -315,13 +320,25 @@ def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | No
     return verdict(mutants, alive, refused, ratchet)
 
 
+def margin(held: int) -> int:
+    """How many survivors a part may leave over the ``held`` count of its baseline: two per
+    cent of it, rounded up, and nothing on nothing."""
+    return -(-held * MARGIN_PERCENT // 100)
+
+
+def limit(baseline: Baseline, part: int) -> int:
+    """What a part of the nightly run may leave alive and still pass: the count its baseline
+    holds for it, and the margin on that."""
+    return baseline.survived[part] + margin(baseline.survived[part])
+
+
 def verdict(
     mutants: Sequence[Mutant], alive: Sequence[Mutant], refused: Mapping[str, str], ratchet: Ratchet
 ) -> int:
-    """What the ratchet says of one part: 0 when it left no more survivors than the baseline
-    holds for it, 1 above that. What the part found is written for the whole run's check
-    whatever the verdict is: a part over its baseline fails, and the table is to say by
-    how much."""
+    """What the ratchet says of one part: 0 when it left no more survivors than its baseline
+    holds for it and the margin on that, 1 above it. What the part found is written for the
+    whole run's check whatever the verdict is: a part past its limit fails, and the table is
+    to say by how much."""
     found = ShardResult(
         ratchet.part,
         ratchet.parts,
@@ -331,19 +348,22 @@ def verdict(
     )
     if ratchet.result is not None:
         ratchet.result.write_text(json.dumps(asdict(found)) + "\n", encoding="utf-8")
-    allowed = ratchet.baseline.survived[ratchet.part]
-    over = found.survived - allowed
+    held = ratchet.baseline.survived[ratchet.part]
+    room = margin(held)
+    over = found.survived - held
     said = f"mutation: ratchet: part {found.part} of {found.parts}: {found.survived} survived"
-    if over > 0:
-        print(f"{said}, {over} more than the baseline of {allowed}")
+    if over > room:
+        print(f"{said}, {over} more than the baseline of {held}, over its margin of {room}")
+    elif over > 0:
+        print(f"{said}, {over} more than the baseline of {held}, inside its margin of {room}")
     elif over == 0:
-        print(f"{said}, {allowed} allowed: at the baseline")
+        print(f"{said}, {held} allowed: at the baseline")
     else:
         print(
-            f"{said}, {-over} fewer than the baseline of {allowed}: to lower it, write "
+            f"{said}, {-over} fewer than the baseline of {held}: to lower it, write "
             f'"{found.part}": {found.survived} in {BASELINE}'
         )
-    return 1 if refused or over > 0 else 0
+    return 1 if refused or over > room else 0
 
 
 @dataclass(frozen=True)
@@ -538,8 +558,8 @@ def _by_part(results: Sequence[ShardResult]) -> dict[int, ShardResult]:
 def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
     """What is wrong with a nightly run, read against the baseline: a part that reported
     nothing, or more than once, or for a run of another number of parts, or left more
-    survivors than its baseline holds; and a result for a part the baseline does not hold.
-    Nothing back is a night that passed."""
+    survivors than its baseline holds for it and the margin on that; and a result for a part
+    the baseline does not hold. Nothing back is a night that passed."""
     said: list[str] = []
     times = Counter(result.part for result in results)
     held = _by_part(results)
@@ -563,10 +583,11 @@ def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
                 f"part {part} of {baseline.parts} reported as part {result.part} of "
                 f"{result.parts}: the baseline is of {_parts(baseline.parts)}"
             )
-        elif result.survived > allowed:
+        elif result.survived > limit(baseline, part):
             said.append(
                 f"part {part} of {baseline.parts}: {result.survived} survived, "
-                f"{result.survived - allowed} more than its baseline of {allowed}"
+                f"{result.survived - allowed} more than its baseline of {allowed}, over its "
+                f"margin of {margin(allowed)}"
             )
     said += [
         f"part {part} of {held[part].parts} reported, and the baseline is of "
@@ -583,13 +604,13 @@ def _parts(count: int) -> str:
 
 
 def table(baseline: Baseline, results: Sequence[ShardResult]) -> str:
-    """The night as a table: a row per part with what it found, what its baseline allows,
-    and how far it is from that. A part with no verdict of its own has a row that says so,
-    and is summed with none. The last row sums up the parts that reported, and says how
-    many they are."""
+    """The night as a table: a row per part with what it found, what its baseline holds for
+    it, what it is allowed with the margin on that, and how far its survivors are from the
+    baseline's count. A part with no verdict of its own has a row that says so, and is summed
+    with none. The last row sums up the parts that reported, and says how many they are."""
     lines = [
-        "| Part | Mutants | Killed | Survivors | Baseline | Delta |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     times = Counter(result.part for result in results)
     held = _by_part(results)
@@ -598,23 +619,29 @@ def table(baseline: Baseline, results: Sequence[ShardResult]) -> str:
         result = held.get(part)
         allowed = baseline.survived[part]
         if result is None or times[part] > 1 or result.parts != baseline.parts:
-            lines.append(f"| {part} of {baseline.parts} | - | - | - | {allowed} | no result |")
+            lines.append(
+                f"| {part} of {baseline.parts} | - | - | - | {allowed} | "
+                f"{limit(baseline, part)} | no result |"
+            )
             continue
         found.append(result)
         lines.append(
             f"| {part} of {baseline.parts} | {result.mutants} | {result.killed} | "
-            f"{result.survived} | {allowed} | {result.survived - allowed} |"
+            f"{result.survived} | {allowed} | {limit(baseline, part)} | "
+            f"{result.survived - allowed} |"
         )
     mutants = sum(result.mutants for result in found)
     killed = sum(result.killed for result in found)
     survived = sum(result.survived for result in found)
     allowed = sum(baseline.survived[result.part] for result in found)
+    in_all = sum(limit(baseline, result.part) for result in found)
     if len(found) < baseline.parts:
         who = f"the {len(found)} of {baseline.parts} parts that reported"
     else:
         who = "all"
     lines.append(
-        f"| {who} | {mutants} | {killed} | {survived} | {allowed} | {survived - allowed} |"
+        f"| {who} | {mutants} | {killed} | {survived} | {allowed} | {in_all} | "
+        f"{survived - allowed} |"
     )
     return "\n".join(lines)
 

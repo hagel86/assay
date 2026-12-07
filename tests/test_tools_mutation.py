@@ -334,7 +334,7 @@ def test_a_part_may_leave_its_baseline_and_the_margin_on_it_and_not_one_more(
     "held, limit",
     [
         (0, 0),
-        (1, 1),
+        (1, 2),
         (49, 50),
         (50, 51),
         (51, 53),
@@ -407,10 +407,10 @@ def test_a_baseline_that_is_not_one_fails_the_run_and_says_what_is_wrong_with_it
 
 
 def test_a_part_writes_what_it_found_for_the_ratchet_to_read(git_repo: GitRepo) -> None:
-    # Written whatever the verdict: a part over its baseline fails, and the run's table is
-    # to say by how much.
+    # Written whatever the verdict: a part past what it is allowed fails, and the run's
+    # table is to say by how much.
     _project(git_repo)
-    git_repo.commit({_BASELINE: _baseline({1: 1})})
+    git_repo.commit({_BASELINE: _baseline({1: 0})})
     result = "mutation-result-1.json"
 
     done = _run(
@@ -899,8 +899,8 @@ def test_the_check_fails_on_a_result_that_is_not_text_and_names_the_file(a_night
     assert done.returncode == 1, done.stdout + done.stderr
     assert "mutation: results/part-1.json: not text" in done.stderr, done.stderr
     assert "Traceback" not in done.stderr, done.stderr
-    assert "| 1 of 2 | - | - | - | 0 | no result |" in done.stdout, done.stdout
-    assert "| 2 of 2 | 2 | 0 | 2 | 2 | 0 |" in done.stdout, done.stdout
+    assert "| 1 of 2 | - | - | - | 0 | 0 | no result |" in done.stdout, done.stdout
+    assert "| 2 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |" in done.stdout, done.stdout
 
 
 def test_the_check_passes_over_what_is_no_json_file(a_night: Path) -> None:
