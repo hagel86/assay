@@ -122,6 +122,28 @@ def test_a_source_file_with_nothing_to_mutate_passes_without_running_mutmut(
     assert "nothing to mutate" in done.stdout, done.stdout
 
 
+@pytest.mark.parametrize("unreadable", ["src/calc/hidden", "src"])
+def test_a_source_directory_that_cannot_be_read_fails_the_run_and_is_named(
+    git_repo: GitRepo, unreadable: str
+) -> None:
+    if os.geteuid() == 0:  # root reads anything, whatever the mode bits say
+        pytest.skip("running as root")
+    # A module in a directory the run cannot look into, with no test of its own. Passed over
+    # as if it were not there, no mutant of it is made and nothing in the run says so.
+    _project(git_repo, other=None)
+    git_repo.commit({"src/calc/hidden/__init__.py": "", "src/calc/hidden/other.py": _TWICE})
+    locked = git_repo.path / unreadable
+    locked.chmod(0)
+    try:
+        done = _run(git_repo.path, "--all")
+    finally:
+        locked.chmod(0o700)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"mutation: {unreadable}: cannot be read" in done.stderr, done.stdout + done.stderr
+    assert "mutating" not in done.stdout, done.stdout
+
+
 def test_only_the_files_changed_since_the_base_are_mutated(git_repo: GitRepo) -> None:
     # calc.py is well tested and other.py is not. A change to calc.py alone must not fail on
     # other.py's surviving mutant; every file at once must.
