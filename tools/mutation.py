@@ -15,10 +15,12 @@ caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reaso
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the
 baseline (``mutmut-baseline.json``) holds for it, and a margin of two per cent over that,
-rounded up: a part's count moves from one run to the next with nothing changed. Each part
-writes what it found, and ``--check`` reads the parts together: the night passes only if
-every part reported, and none is over its baseline and margin. Nothing writes the
-baseline: lowering a count is a pull request, and no run raises one.
+rounded up: a part's count moves from one run to the next with nothing changed. The
+baseline names the mutants that survived its run, and each part writes what it found with
+the names of its survivors, so that ``--check`` can say which verdicts are not the
+baseline run's. It reads the parts together: the night passes only if every part reported,
+and none is over its baseline and margin. Nothing writes the baseline: lowering a count is
+a pull request, and no run raises one.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 SOURCE = "src"
@@ -62,7 +64,8 @@ NOT_COPIED = frozenset(
 )
 # The mutants the tests may leave alive, each with a reason.
 ALLOWLIST = "mutmut-allowlist.txt"
-# What each part's baseline holds for it: a count of survivors. The margin is on top of that.
+# What each part's baseline holds for it: a count of survivors, and their names. The margin
+# is on top of the count.
 BASELINE = "mutmut-baseline.json"
 # How far past that a part may go: this share of its baseline, in per cent, rounded up. The
 # count of a part's survivors is not the same from one run to the next: two runs of one code
@@ -339,14 +342,15 @@ def verdict(
 ) -> int:
     """What the ratchet says of one part: 0 when it left no more survivors than its baseline
     holds for it and the margin on that, 1 above it. What the part found is written for the
-    whole run's check whatever the verdict is: a part past its limit fails, and the table is
-    to say by how much."""
+    whole run's check whatever the verdict is: a part past its limit fails, the table is to
+    say by how much, and the names which mutants moved."""
     found = ShardResult(
         ratchet.part,
         ratchet.parts,
         len(mutants),
         sum(mutant.status == "killed" for mutant in mutants),
         len(alive),
+        tuple(sorted(mutant.name for mutant in alive)),
     )
     if ratchet.result is not None:
         ratchet.result.write_text(json.dumps(asdict(found)) + "\n", encoding="utf-8")
@@ -453,12 +457,13 @@ def allowlist_problems(
 @dataclass(frozen=True)
 class Baseline:
     """What the baseline holds: the run its counts came from, how many parts that run was cut
-    into, and the survivors of each, by the part's number. A part may leave its count and the
-    margin on it."""
+    into, the survivors of each by the part's number, and their names where it has them. A
+    part may leave its count and the margin on it."""
 
     run: str
     parts: int
     survived: dict[int, int]
+    names: dict[int, tuple[str, ...]] = field(default_factory=dict)
 
 
 def _whole(value: object) -> bool:
@@ -466,11 +471,29 @@ def _whole(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _names(value: object, count: int, where: str) -> tuple[str, ...]:
+    """The ``count`` survivors a file names for a part, out of what it holds for them, with
+    ``where`` said first. Anything else is refused: the names are read to say which
+    verdicts moved, and ones that are not their part's survivors would say so wrongly."""
+    if not isinstance(value, list):
+        raise MutationError(f"{where}names: {value!r} is not a list of names")
+    for name in value:
+        if not isinstance(name, str) or not name.strip():
+            raise MutationError(f"{where}names: {name!r} is not a name")
+    if len(value) != count:
+        raise MutationError(f"{where}names: {len(value)} where {count} survived")
+    if len(set(value)) != len(value):
+        (twice,) = sorted({name for name in value if value.count(name) > 1})[:1]
+        raise MutationError(f"{where}names: {twice!r} is named twice")
+    return tuple(value)
+
+
 def read_baseline(text: str) -> Baseline:
     """The baseline out of what ``mutmut-baseline.json`` holds: the run its counts came
-    from, the number of parts, and a count of survivors for each of them. Anything else is
-    refused and said: the file is read once a night and by nothing else, so a broken one
-    would pass for a baseline until then."""
+    from, the number of parts, a count of survivors for each of them, and their names where
+    the file has them, as many as it counts. Anything else is refused and said: the file is
+    read once a night and by nothing else, so a broken one would pass for a baseline until
+    then."""
     where = f"{BASELINE}:"
     try:
         held = json.loads(text)
@@ -481,7 +504,7 @@ def read_baseline(text: str) -> Baseline:
     for wanted in ("run", "parts", "survived"):
         if wanted not in held:
             raise MutationError(f"{where} it names no {wanted}")
-    extra = sorted(set(held) - {"run", "parts", "survived"})
+    extra = sorted(set(held) - {"run", "parts", "survived", "names"})
     if extra:
         raise MutationError(f"{where} what is not wanted here: {', '.join(extra)}")
     run, parts, survived = held["run"], held["parts"], held["survived"]
@@ -502,19 +525,34 @@ def read_baseline(text: str) -> Baseline:
     stray = sorted(set(survived) - {str(part) for part in counts})
     if stray:
         raise MutationError(f"{where} it holds part {stray[0]!r}, and is of {parts} parts")
-    return Baseline(run, parts, counts)
+    if "names" not in held:
+        return Baseline(run, parts, counts)
+    named = held["names"]
+    if not isinstance(named, dict):
+        raise MutationError(f"{where} names: {named!r} is not an object")
+    names: dict[int, tuple[str, ...]] = {}
+    for part in range(1, parts + 1):
+        if str(part) not in named:
+            raise MutationError(f"{where} it names no survivors for part {part} of {parts}")
+        names[part] = _names(named[str(part)], counts[part], f"{BASELINE}: part {part}: ")
+    stray = sorted(set(named) - {str(part) for part in names})
+    if stray:
+        raise MutationError(f"{where} it names survivors for part {stray[0]}, and is of {parts}")
+    return Baseline(run, parts, counts, names)
 
 
 @dataclass(frozen=True)
 class ShardResult:
     """What one part of a nightly run found, as the driver writes it for the whole run's
-    check: which part, of how many, how many mutants, and how many were killed and survived."""
+    check: which part, of how many, how many mutants, how many were killed and survived,
+    and the names of the survivors, which a result written before it could has none of."""
 
     part: int
     parts: int
     mutants: int
     killed: int
     survived: int
+    names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -545,14 +583,35 @@ def read_result(text: str) -> ShardResult:
         if not _whole(value) or value < 0:
             raise MutationError(f"{wanted}: {value!r} is not a count")
         counts[wanted] = value
-    extra = sorted(set(held) - set(counts))
+    extra = sorted(set(held) - set(counts) - {"names"})
     if extra:
         raise MutationError(f"what is not wanted here: {', '.join(extra)}")
     if not 1 <= counts["part"] <= counts["parts"]:
         raise MutationError(f"part {counts['part']} of {counts['parts']} is not one of them")
+    # A result written before a part named its survivors has none, and is read all the same:
+    # its count is a verdict, its names are not compared.
+    names = _names(held["names"], counts["survived"], "") if "names" in held else ()
     return ShardResult(
-        counts["part"], counts["parts"], counts["mutants"], counts["killed"], counts["survived"]
+        counts["part"],
+        counts["parts"],
+        counts["mutants"],
+        counts["killed"],
+        counts["survived"],
+        names,
     )
+
+
+def _verdicts(baseline: Baseline, results: Sequence[ShardResult]) -> dict[int, ShardResult]:
+    """The result that is a part's verdict, by part. A part that reported nothing, or more
+    than once, or for a run of another number of parts, has none."""
+    times = Counter(result.part for result in results)
+    return {
+        result.part: result
+        for result in results
+        if times[result.part] == 1
+        and result.parts == baseline.parts
+        and 1 <= result.part <= baseline.parts
+    }
 
 
 def _by_part(results: Sequence[ShardResult]) -> dict[int, ShardResult]:
@@ -648,6 +707,49 @@ def table(baseline: Baseline, results: Sequence[ShardResult]) -> str:
         f"| {who} | {mutants} | {killed} | {survived} | {count} | {in_all} | {survived - count} |"
     )
     return "\n".join(lines)
+
+
+def moved(baseline: Baseline, results: Sequence[ShardResult]) -> str:
+    """The mutants whose verdict is not the one the baseline's run gave them: those that
+    survived this run and not the run the baseline was cut from, and those the other way
+    round, each part's own. It begins with the blank line that ends the table before it, as
+    a reader of the summary reads one. A paragraph says how many there are in all, and under
+    it is a line for each part and each way a verdict went, the names in code spans: a name
+    has two underscores in a row, which that reader would take for emphasis. A baseline
+    that names no survivors has nothing to set against, and says so. So, by its part, does a
+    result that names none; and a part with no verdict of its own is left out, as the table
+    leaves it out."""
+    if not baseline.names:
+        return (
+            "\n**Mutants whose verdict is not the baseline run's.** The baseline names no "
+            "survivors, so the verdicts of this run are not compared with the run it was cut "
+            "from.\n"
+        )
+    lines: list[str] = []
+    in_all = 0
+    for part, result in sorted(_verdicts(baseline, results).items()):
+        if len(result.names) < result.survived:
+            lines.append(
+                f"- Part {part} of {baseline.parts} named no survivors, so its verdicts are "
+                "not compared.\n"
+            )
+            continue
+        was, now = set(baseline.names[part]), set(result.names)
+        this_run, that_run = sorted(now - was), sorted(was - now)
+        in_all += len(this_run) + len(that_run)
+        for way, named in (("this run only", this_run), ("the baseline's run only", that_run)):
+            if named:
+                lines.append(
+                    f"- Part {part} of {baseline.parts}, {way}: "
+                    + ", ".join(f"`{name}`" for name in named)
+                    + "\n"
+                )
+    said = (
+        f"**Mutants whose verdict is not the baseline run's: {in_all} in all.** *This run "
+        "only* is a mutant that survived this run and not the run the baseline was cut from; "
+        "*the baseline's run only*, one that survived there and not here.\n"
+    )
+    return "\n" + said + ("\n" + "".join(lines) if lines else "")
 
 
 def fails_the_run(mutant: Mutant) -> bool:
@@ -814,6 +916,9 @@ def _check(where: Path, baseline: Baseline) -> int:
             problems.append(f"{path}: {error}")
     problems += check(baseline, results)
     print(table(baseline, results))
+    # The whole of the night is said before what is wrong with it: a part over its line
+    # does not hide which mutants moved.
+    print(moved(baseline, results), end="")
     for problem in problems:
         print(f"mutation: {problem}", file=sys.stderr)
     return 1 if problems else 0
