@@ -964,6 +964,11 @@ def test_a_result_that_names_no_survivors_is_not_compared_and_says_so(git_repo: 
             {1: [_ADD_1], 2: [_TWICE_1, _TWICE_1, _ADD_1, _ADD_1]},
             "part 2: names: 'calc.calc.x_add__mutmut_1' is named twice",
         ),
+        (
+            {1: 1, 2: 3},
+            {1: [_ADD_1], 2: [_ADD_1, _TWICE_1, _TWICE_1]},
+            "part 2: names: 'calc.other.x_twice__mutmut_1' is named twice",
+        ),
         ({1: 1, 2: 1}, {1: [_ADD_1], 2: [5]}, "part 2: names: 5 is not a name"),
         ({1: 1, 2: 1}, {1: [_ADD_1], 2: [" "]}, "part 2: names: ' ' is not a name"),
         ({1: 1, 2: 1}, {1: [_ADD_1]}, "it names no survivors for part 2 of 2"),
@@ -979,8 +984,8 @@ def test_a_baseline_that_names_other_than_its_counts_say_is_refused(
 ) -> None:
     # The names are read once a night, with the counts. A baseline that names two where it
     # counts one would say a verdict moved where none did, and one that counts two and names
-    # one survivor twice says the second is not its own. Of two named twice, it names the
-    # first.
+    # one survivor twice says the second is not its own. Of those named twice, it names the
+    # first, and passes over one named once even where that one comes first of all.
     git_repo.commit({_BASELINE: _baseline(counts, names=names)})
     (git_repo.path / "results").mkdir()
 
