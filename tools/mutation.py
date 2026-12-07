@@ -23,6 +23,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 SOURCE = "src"
 # Where mutmut copies the tree to, and keeps what it found.
@@ -80,8 +81,21 @@ def changed_files(root: Path, base: str) -> list[str]:
 
 
 def every_file(root: Path) -> list[str]:
-    """Every Python file under ``src/``."""
-    return sorted(path.relative_to(root).as_posix() for path in (root / SOURCE).rglob("*.py"))
+    """Every Python file under ``src/``. A directory that cannot be looked into fails the
+    run and is named: what it holds is not passed over as if it were nothing."""
+    found: list[str] = []
+
+    def refused(error: OSError) -> NoReturn:
+        name = Path(error.filename).relative_to(root).as_posix()
+        raise MutationError(f"{name}: cannot be read ({error})") from error
+
+    for directory, _, names in os.walk(root / SOURCE, onerror=refused):
+        found += [
+            (Path(directory) / name).relative_to(root).as_posix()
+            for name in names
+            if name.endswith(".py")
+        ]
+    return sorted(found)
 
 
 def with_something_to_mutate(root: Path, files: list[str]) -> list[str]:
