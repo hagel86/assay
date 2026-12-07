@@ -570,7 +570,7 @@ def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
     held = _by_part(results)
     for part in range(1, baseline.parts + 1):
         result = held.get(part)
-        allowed = baseline.survived[part]
+        count = baseline.survived[part]
         if result is None:
             said.append(
                 f"part {part} of {baseline.parts} reported nothing: it was cancelled, ran out "
@@ -591,8 +591,8 @@ def check(baseline: Baseline, results: Sequence[ShardResult]) -> list[str]:
         elif result.survived > limit(baseline, part):
             said.append(
                 f"part {part} of {baseline.parts}: {result.survived} survived, "
-                f"{result.survived - allowed} more than its baseline of {allowed}, over its "
-                f"margin of {margin(allowed)}"
+                f"{result.survived - count} more than its baseline of {count}, over its "
+                f"margin of {margin(count)}"
             )
     said += [
         f"part {part} of {held[part].parts} reported, and the baseline is of "
@@ -622,31 +622,30 @@ def table(baseline: Baseline, results: Sequence[ShardResult]) -> str:
     found: list[ShardResult] = []
     for part in range(1, baseline.parts + 1):
         result = held.get(part)
-        allowed = baseline.survived[part]
+        count = baseline.survived[part]
         if result is None or times[part] > 1 or result.parts != baseline.parts:
             lines.append(
-                f"| {part} of {baseline.parts} | - | - | - | {allowed} | "
+                f"| {part} of {baseline.parts} | - | - | - | {count} | "
                 f"{limit(baseline, part)} | no result |"
             )
             continue
         found.append(result)
         lines.append(
             f"| {part} of {baseline.parts} | {result.mutants} | {result.killed} | "
-            f"{result.survived} | {allowed} | {limit(baseline, part)} | "
-            f"{result.survived - allowed} |"
+            f"{result.survived} | {count} | {limit(baseline, part)} | "
+            f"{result.survived - count} |"
         )
     mutants = sum(result.mutants for result in found)
     killed = sum(result.killed for result in found)
     survived = sum(result.survived for result in found)
-    allowed = sum(baseline.survived[result.part] for result in found)
+    count = sum(baseline.survived[result.part] for result in found)
     in_all = sum(limit(baseline, result.part) for result in found)
     if len(found) < baseline.parts:
         who = f"the {len(found)} of {baseline.parts} parts that reported"
     else:
         who = "all"
     lines.append(
-        f"| {who} | {mutants} | {killed} | {survived} | {allowed} | {in_all} | "
-        f"{survived - allowed} |"
+        f"| {who} | {mutants} | {killed} | {survived} | {count} | {in_all} | {survived - count} |"
     )
     return "\n".join(lines)
 
@@ -828,10 +827,10 @@ def _nothing_to_mutate(ratchet: Ratchet | None, why: str) -> int:
     if ratchet is None:
         print(f"mutation: nothing to mutate: {why}")
         return 0
-    allowed = ratchet.baseline.survived[ratchet.part]
+    count = ratchet.baseline.survived[ratchet.part]
     print(
         f"mutation: ratchet: part {ratchet.part} of {ratchet.parts} has nothing to mutate, "
-        f"where the baseline holds {allowed} survivors",
+        f"where the baseline holds {count} survivors",
         file=sys.stderr,
     )
     return 1
