@@ -77,6 +77,9 @@ def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs()
     assert set(workflow or {}) == {"name", "on", "permissions", "concurrency", "jobs"}
     assert isinstance(workflow["on"]["schedule"], list) and workflow["on"]["schedule"]
     assert len(str(workflow["on"]["schedule"][0]["cron"]).split()) == 5
+    # One time, and off the hour: GitHub delays scheduled runs most at the start of each
+    # hour, and says to pick another minute.
+    assert workflow["on"]["schedule"] == [{"cron": "17 5 * * *"}]
     job = workflow["jobs"]["nightly"]
     assert job["if"] == _NIGHTLY
     assert job["runs-on"] == "ubuntu-latest"
@@ -106,6 +109,17 @@ def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs()
         "name": "mutation-result-${{ matrix.part }}-attempt-${{ github.run_attempt }}",
         "path": "mutation-result-${{ matrix.part }}.json",
     }
+
+
+def test_the_time_boxes_are_inside_what_github_allows_and_cover_the_slowest_part() -> None:
+    # GitHub ends a job at six hours whatever the workflow says, so a box written past that
+    # is not the one in force. The slowest part of the run the baseline was cut from took
+    # 299 minutes (run 47663527316, part 6); the nightly's box leaves it half an hour more.
+    workflow = _workflow()
+    boxes = {name: workflow["jobs"][name]["timeout-minutes"] for name in ("changed", "nightly")}
+
+    assert all(isinstance(box, int) and 0 < box <= 360 for box in boxes.values()), boxes
+    assert boxes["nightly"] == 330
 
 
 def test_the_parts_are_read_against_the_baseline_by_one_more_job_once_every_part_has_run() -> None:

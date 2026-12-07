@@ -416,6 +416,15 @@ def test_what_a_part_wrote_counts_as_killed_only_what_a_test_killed(tmp_path: Pa
     }
 
 
+def test_a_mutant_mutmut_left_out_fails_no_run() -> None:
+    # Caught is caught, by whichever way it came. A mutant mutmut skipped was left alive by
+    # no test, and counted with the survivors it would raise a part's count by as many as
+    # mutmut left out.
+    for caught in ("killed", "timeout", "skipped", "caught by type check", "no tests"):
+        assert not mutation.fails_the_run(mutation.Mutant("a", caught)), caught
+    assert mutation.fails_the_run(mutation.Mutant("a", "survived"))
+
+
 def test_a_refused_allowlist_entry_fails_a_part_however_few_survivors_it_left(
     tmp_path: Path,
 ) -> None:
@@ -737,6 +746,23 @@ def test_the_check_fails_on_a_result_that_is_not_text_and_names_the_file(a_night
     assert "| 2 of 2 | 2 | 0 | 2 | 2 | 0 |" in done.stdout, done.stdout
 
 
+def test_the_check_passes_over_what_is_no_json_file(a_night: Path) -> None:
+    # Each part keeps a result of its own name. Anything else in the directory was put there
+    # by something else, and is not read as a result. A `.json` file that is not one is.
+    (a_night / "results" / "notes.txt").write_text("kept by hand", encoding="utf-8")
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 1 | 1 | 0 | 0 | 0 |\n"
+        "| 2 of 2 | 2 | 0 | 2 | 2 | 0 |\n"
+        "| all | 3 | 1 | 2 | 2 | 0 |\n"
+    )
+
+
 def test_a_check_that_cannot_read_the_baseline_fails_and_checks_nothing(a_night: Path) -> None:
     # Held by no baseline, it has nothing to read the parts against, and is to say only that.
     done = _run(a_night, "--check", "results", "--baseline", "no-such-baseline.json")
@@ -853,6 +879,25 @@ def test_an_allowlist_that_is_not_text_fails_the_run_before_anything_is_mutated(
     assert done.returncode == 1, done.stdout + done.stderr
     assert done.stderr.startswith(f"mutation: {mutation.ALLOWLIST}: not text ("), done.stderr
     assert "Traceback" not in done.stderr, done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+
+
+def test_an_allowlist_with_a_line_that_is_no_entry_fails_the_run_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The same, for an allowlist that is text and is not one: the line is named, and the
+    # run is over before it began.
+    _project(git_repo)
+    (git_repo.path / mutation.ALLOWLIST).write_text(
+        "calc.calc.x_add__mutmut_1: a reason\n", encoding="utf-8"
+    )
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stderr.startswith(
+        f"mutation: {mutation.ALLOWLIST}:1: expected `<mutant>@<fingerprint>: <reason>`, not "
+    ), done.stderr
     assert "mutation: mutating" not in done.stdout, done.stdout
 
 
