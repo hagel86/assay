@@ -676,13 +676,12 @@ def table(baseline: Baseline, results: Sequence[ShardResult]) -> str:
         "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    times = Counter(result.part for result in results)
-    held = _by_part(results)
+    held = _verdicts(baseline, results)
     found: list[ShardResult] = []
     for part in range(1, baseline.parts + 1):
         result = held.get(part)
         count = baseline.survived[part]
-        if result is None or times[part] > 1 or result.parts != baseline.parts:
+        if result is None:
             lines.append(
                 f"| {part} of {baseline.parts} | - | - | - | {count} | "
                 f"{limit(baseline, part)} | no result |"
