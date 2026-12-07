@@ -906,6 +906,22 @@ def test_a_part_where_no_verdict_moved_names_nothing(git_repo: GitRepo) -> None:
     assert whole.stdout.endswith(_HOW_READ.format(in_all=0)), whole.stdout
 
 
+def test_the_list_goes_by_part_however_the_results_are_given() -> None:
+    # The check hands the results to the list in the order of their files' names. The list
+    # goes by part all the same.
+    baseline = mutation.read_baseline(_NAMED)
+    found = {1: [_TWICE_3, _ADD_1, _SUB_1, _TWICE_2], 2: [_TWICE_2]}
+    last_first = [
+        mutation.read_result(_written(part, 2, mutants=len(names) + 1, killed=1, names=names))
+        for part, names in reversed(list(found.items()))
+    ]
+
+    listed = mutation.moved(baseline, last_first)
+
+    assert listed == mutation.moved(baseline, last_first[::-1])
+    assert listed.index("- Part 1 of 2,") < listed.index("- Part 2 of 2,")
+
+
 @pytest.mark.parametrize("how", ["reported nothing", "reported twice", "is of another run"])
 def test_a_part_with_no_verdict_of_its_own_is_not_compared(git_repo: GitRepo, how: str) -> None:
     # What the table gives no verdict is not compared, whatever its file says of its names.
@@ -954,6 +970,7 @@ def test_a_result_that_names_no_survivors_is_not_compared_and_says_so(git_repo: 
     ("counts", "names", "wrong"),
     [
         ({1: 1, 2: 1}, {1: [_ADD_1], 2: []}, "part 2: names: 0 where 1 survived"),
+        ({1: 1, 2: 1}, {1: [_ADD_1], 2: [_ADD_1, _TWICE_1]}, "part 2: names: 2 where 1 survived"),
         (
             {1: 1, 2: 2},
             {1: [_ADD_1], 2: [_ADD_1, _ADD_1]},
@@ -977,6 +994,11 @@ def test_a_result_that_names_no_survivors_is_not_compared_and_says_so(git_repo: 
             {1: [_ADD_1], 2: [_ADD_1], 3: [_ADD_1]},
             "it names survivors for part '3', and is of 2",
         ),
+        (
+            {1: 1},
+            {1: [_ADD_1], 2: [_ADD_1], 3: [_ADD_1]},
+            "it names survivors for part '2', and is of 1",
+        ),
     ],
 )
 def test_a_baseline_that_names_other_than_its_counts_say_is_refused(
@@ -985,7 +1007,8 @@ def test_a_baseline_that_names_other_than_its_counts_say_is_refused(
     # The names are read once a night, with the counts. A baseline that names two where it
     # counts one would say a verdict moved where none did, and one that counts two and names
     # one survivor twice says the second is not its own. Of those named twice, it names the
-    # first, and passes over one named once even where that one comes first of all.
+    # first, and passes over one named once even where that one comes first of all. Of parts
+    # it names that the run does not have, it names the first.
     git_repo.commit({_BASELINE: _baseline(counts, names=names)})
     (git_repo.path / "results").mkdir()
 
@@ -1000,6 +1023,7 @@ def test_a_baseline_that_names_other_than_its_counts_say_is_refused(
     ("names", "wrong"),
     [
         (["a"], "names: 1 where 2 survived"),
+        (["a", "b", "c"], "names: 3 where 2 survived"),
         (["a", "a"], "names: 'a' is named twice"),
         ([1, 2], "names: 1 is not a name"),
         ("ab", "names: 'ab' is not a list of names"),
