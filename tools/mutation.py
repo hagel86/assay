@@ -257,6 +257,14 @@ def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | No
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
     caught, or is on the allowlist as it was entered; 1 otherwise. Under a ``ratchet``, a
     part passes with as many survivors as the baseline holds for it, and no more."""
+    # The allowlist is read first: it is what the run is held to, and a run of an hour or two
+    # is not to end in finding that it could not be read.
+    allowlist = root / ALLOWLIST
+    try:
+        held = allowlist.read_text(encoding="utf-8") if allowlist.is_file() else ""
+    except UnicodeDecodeError as error:
+        raise MutationError(f"{ALLOWLIST}: not text ({error})") from error
+    entries = read_allowlist(held)
     print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
     shutil.rmtree(root / MUTANTS, ignore_errors=True)
@@ -271,8 +279,6 @@ def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | No
         return 1
 
     mutants = read_results(root)
-    allowlist = root / ALLOWLIST
-    entries = read_allowlist(allowlist.read_text(encoding="utf-8") if allowlist.is_file() else "")
     # What each mutant that fails the run changes, and each one an entry names that the run
     # made: the first to show and to offer the line for, the second to hold to its entry.
     made = {mutant.name for mutant in mutants}
@@ -730,6 +736,8 @@ def _baseline_in(name: str) -> Baseline | None:
     cannot read the baseline is not held by it, and is not to pass as if it were."""
     try:
         return read_baseline(Path(name).read_text(encoding="utf-8"))
+    except UnicodeDecodeError as error:
+        print(f"mutation: cannot read the baseline {name!r}: not text ({error})", file=sys.stderr)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
     except OSError as error:
