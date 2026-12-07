@@ -270,6 +270,9 @@ def _chunked(pieces: list[tuple[str, bytes]], over: bool, trailers: list[str]) -
 )
 # The one this file was begun for, and three more the first probes found.
 @example(pieces=[("41", b"x" * 65), ("not-a-size", b"")], over=False, trailers=[])
+# A chunk of no size is the last one, wherever it comes: the body is whole from there.
+@example(pieces=[("0", b"")], over=False, trailers=[])
+@example(pieces=[("1", b"A"), ("0", b""), ("1", b"B")], over=False, trailers=[])
 @example(pieces=[("41", b"x" * 65)], over=False, trailers=[])
 @example(pieces=[("FFFFFFFFFFFFFFFF", b"x" * 10)], over=False, trailers=[])
 @example(pieces=[("-1", b"")], over=True, trailers=[])
