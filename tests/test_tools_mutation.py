@@ -491,6 +491,23 @@ def test_a_result_whose_directory_is_not_there_is_refused_before_anything_is_mut
     ), done.stderr
 
 
+def test_a_result_that_is_a_directory_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The same question, asked at the same time: a directory is there, and nothing can be
+    # written into it as a file. Found at the end, it would cost the part its whole run.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+
+    done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", _BASELINE, "--result", ".")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip() == ("mutation: cannot write the result '.': it is a directory"), (
+        done.stderr
+    )
+
+
 # --- The whole nightly run, read against the baseline ---
 
 
@@ -703,6 +720,21 @@ def test_the_check_fails_on_a_result_that_is_not_one_and_names_the_file(a_night:
 
     assert done.returncode == 1, done.stdout + done.stderr
     assert "mutation: results/part-1.json: not JSON" in done.stderr, done.stderr
+
+
+def test_the_check_fails_on_a_result_that_is_not_text_and_names_the_file(a_night: Path) -> None:
+    # As one that is not JSON: a file that is not text says nothing of its part. The check is
+    # to name the file and show the night's table, with the part as one that reported
+    # nothing, and not to end the job in a traceback.
+    (a_night / "results" / "part-1.json").write_bytes(b"\xff\xfe\x00")
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: results/part-1.json: not text" in done.stderr, done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+    assert "| 1 of 2 | - | - | - | 0 | no result |" in done.stdout, done.stdout
+    assert "| 2 of 2 | 2 | 0 | 2 | 2 | 0 |" in done.stdout, done.stdout
 
 
 def test_a_check_that_cannot_read_the_baseline_fails_and_checks_nothing(a_night: Path) -> None:
