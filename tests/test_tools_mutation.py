@@ -965,6 +965,7 @@ def test_a_result_that_names_no_survivors_is_not_compared_and_says_so(git_repo: 
             "part 2: names: 'calc.calc.x_add__mutmut_1' is named twice",
         ),
         ({1: 1, 2: 1}, {1: [_ADD_1], 2: [5]}, "part 2: names: 5 is not a name"),
+        ({1: 1, 2: 1}, {1: [_ADD_1], 2: [" "]}, "part 2: names: ' ' is not a name"),
         ({1: 1, 2: 1}, {1: [_ADD_1]}, "it names no survivors for part 2 of 2"),
         (
             {1: 1, 2: 1},
