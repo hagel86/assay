@@ -100,11 +100,16 @@ def every_file(root: Path) -> list[str]:
 
 def with_something_to_mutate(root: Path, files: list[str]) -> list[str]:
     """Those of ``files`` that define a function or a method, which is all mutmut mutates.
-    A file that does not parse fails the run: its tests cannot have run either."""
+    A file that does not parse fails the run: its tests cannot have run either. A file the
+    disk refuses to give fails it too, and is named as the other is."""
     kept = []
     for name in files:
         try:
-            tree = ast.parse((root / name).read_text(encoding="utf-8"), filename=name)
+            text = (root / name).read_text(encoding="utf-8")
+        except OSError as error:
+            raise MutationError(f"{name}: cannot be read ({error})") from error
+        try:
+            tree = ast.parse(text, filename=name)
         except SyntaxError as error:
             raise MutationError(f"{name} does not parse: {error}") from error
         if any(
@@ -722,18 +727,30 @@ def _result_in(name: str) -> Path | None:
     of the disk before anything is mutated: a part is hours of work, and is not to find
     out at the end that its result cannot be written."""
     path = Path(name)
-    if not path.parent.is_dir():
+    try:
+        if not path.parent.is_dir():
+            print(
+                f"mutation: cannot write the result {name!r}: no directory {str(path.parent)!r}",
+                file=sys.stderr,
+            )
+            return None
+        if path.is_dir():
+            print(
+                f"mutation: cannot write the result {name!r}: it is a directory",
+                file=sys.stderr,
+            )
+            return None
+        # Asked of the file when there is one to be written over, and of its directory when
+        # not.
+        if not os.access(path if path.exists() else path.parent, os.W_OK):
+            print(f"mutation: cannot write the result {name!r}: no permission", file=sys.stderr)
+            return None
+    except OSError as error:
+        # A directory with no leave to look inside it refuses the question itself.
         print(
-            f"mutation: cannot write the result {name!r}: no directory {str(path.parent)!r}",
+            f"mutation: cannot write the result {name!r}: no permission ({error})",
             file=sys.stderr,
         )
-        return None
-    if path.is_dir():
-        print(f"mutation: cannot write the result {name!r}: it is a directory", file=sys.stderr)
-        return None
-    # Asked of the file when there is one to be written over, and of its directory when not.
-    if not os.access(path if path.exists() else path.parent, os.W_OK):
-        print(f"mutation: cannot write the result {name!r}: no permission", file=sys.stderr)
         return None
     return path
 
