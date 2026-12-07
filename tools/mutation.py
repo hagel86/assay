@@ -357,7 +357,7 @@ def verdict(
     elif over > 0:
         print(f"{said}, {over} more than the baseline of {held}, inside its margin of {room}")
     elif over == 0:
-        print(f"{said}, {held} allowed: at the baseline")
+        print(f"{said}, as many as the baseline of {held}")
     else:
         print(
             f"{said}, {-over} fewer than the baseline of {held}: to lower it, write "
