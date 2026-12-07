@@ -405,8 +405,12 @@ def test_a_part_of_the_nightly_run_with_nothing_to_mutate_fails_rather_than_pass
     done = _run(git_repo.path, "--all", "--shard", "2/2", "--baseline", _BASELINE)
 
     assert done.returncode == 1, done.stdout + done.stderr
-    said = "part 2 of 2 has nothing to mutate, where the baseline holds 2 survivors"
-    assert said in done.stdout + done.stderr
+    # It says that and nothing else: not that the files hold no function, which is another
+    # part's doing, and would send whoever reads it looking in the wrong place.
+    assert done.stdout == "", done.stdout
+    assert done.stderr.strip() == (
+        "mutation: ratchet: part 2 of 2 has nothing to mutate, where the baseline holds 2 survivors"
+    ), done.stderr
 
 
 def test_a_baseline_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
@@ -421,6 +425,32 @@ def test_a_baseline_that_cannot_be_read_fails_the_run_and_says_which(git_repo: G
     assert done.stderr.strip() == (
         "mutation: cannot read the baseline 'no-such-baseline.json': "
         "[Errno 2] No such file or directory: 'no-such-baseline.json'"
+    ), done.stderr
+
+
+def test_a_result_whose_directory_is_not_there_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # A part of the nightly run is hours of work. Where its result is to go is to be
+    # asked of the disk at the start, and not found unwritable when the work is over.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+
+    done = _run(
+        git_repo.path,
+        "--all",
+        "--shard",
+        "1/1",
+        "--baseline",
+        _BASELINE,
+        "--result",
+        "no-such-dir/result.json",
+    )
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot write the result 'no-such-dir/result.json': no directory 'no-such-dir'"
     ), done.stderr
 
 
@@ -440,15 +470,19 @@ _SECOND = dict(mutants=4615, killed=3836, survived=764)
 
 
 def test_a_part_that_reported_nothing_fails_the_check_and_is_named() -> None:
-    # A part is cancelled, or times out, or its result is lost: the run has no verdict for
-    # it, and is not to pass as if it had.
+    # A part's job is cancelled, or runs out of its time, or fails before the driver writes
+    # a result: the run has no verdict for the part, and is not to pass as if it had.
     baseline = mutation.read_baseline(_TWO_PARTS)
     first = _result(1, 2, **_FIRST)
-    said = "part 2 of 2 reported nothing: it was cancelled, or timed out, or its result was lost"
+    said = (
+        "part 2 of 2 reported nothing: it was cancelled, ran out of time, or failed before "
+        "it wrote a result"
+    )
 
     assert mutation.check(baseline, [first]) == [said]
     assert mutation.check(baseline, []) == [
-        "part 1 of 2 reported nothing: it was cancelled, or timed out, or its result was lost",
+        "part 1 of 2 reported nothing: it was cancelled, ran out of time, or failed before "
+        "it wrote a result",
         said,
     ]
     assert mutation.check(baseline, [first, _result(2, 2, **_SECOND)]) == []
@@ -475,6 +509,40 @@ def test_a_result_from_a_run_of_another_number_of_parts_fails_the_check() -> Non
     )
 
     assert problems == ["part 2 of 2 reported as part 2 of 5: the baseline is of 2 parts"]
+
+
+def test_a_result_for_a_part_the_baseline_does_not_hold_fails_the_check() -> None:
+    # A result that says it is the seventh of seven sits beside a night of two parts. It is
+    # of another run, and is not to lie there unremarked while the run passes.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    night = [_result(1, 2, **_FIRST), _result(2, 2, **_SECOND)]
+
+    stray = mutation.check(baseline, [*night, _result(7, 7, mutants=1, killed=0, survived=0)])
+
+    assert stray == ["part 7 of 7 reported, and the baseline is of 2 parts"]
+
+
+def test_two_results_for_one_part_fail_the_check_and_neither_is_the_part_s_verdict() -> None:
+    # Which of the two is the night's is not for the check to guess, by name or by order:
+    # the second says fewer survivors than the baseline, and would let the part pass.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    twice = [
+        _result(1, 2, **_FIRST),
+        _result(2, 2, **_SECOND),
+        _result(2, 2, **{**_SECOND, "survived": 1}),
+    ]
+
+    assert mutation.check(baseline, twice) == [
+        "part 2 of 2 reported twice: one result is to say what it found"
+    ]
+    # And the table sums neither: the part has a row that says it has no verdict.
+    assert mutation.table(baseline, twice) == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 0 |\n"
+        "| 2 of 2 | - | - | - | 764 | no result |\n"
+        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 0 |"
+    )
 
 
 def test_the_table_says_of_each_part_what_it_found_and_how_far_it_is_from_its_baseline() -> None:
