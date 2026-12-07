@@ -304,19 +304,21 @@ def _baseline(counts: dict[int, int], run: str = "https://example.com/runs/1") -
     return f'{{"run": "{run}", "parts": {len(counts)}, "survived": {json.dumps(said)}}}'
 
 
-def test_a_part_may_leave_as_many_survivors_as_its_baseline_holds_and_not_one_more(
+def test_a_part_may_leave_its_baseline_and_the_margin_on_it_and_not_one_more(
     git_repo: GitRepo,
 ) -> None:
     # The nightly run fails every night on the mutants that survive it, so its red says
-    # nothing. As a ratchet it fails only when a part leaves more alive than the baseline
-    # holds for it: as many passes, and so does fewer.
+    # nothing. As a ratchet it fails only when a part leaves more alive than its baseline
+    # holds for it, and a margin over that: as many passes, so does fewer, and so does what
+    # is inside the margin.
     _project(git_repo)
-    for allowed, code, said in (
+    for held, code, said in (
         (2, 0, "2 survived, 2 allowed: at the baseline"),
-        (1, 1, "2 survived, 1 more than the baseline of 1"),
+        (1, 0, "2 survived, 1 more than the baseline of 1, inside its margin of 1"),
+        (0, 1, "2 survived, 2 more than the baseline of 0, over its margin of 0"),
         (3, 0, '2 survived, 1 fewer than the baseline of 3: to lower it, write "1": 2'),
     ):
-        git_repo.commit({_BASELINE: _baseline({1: allowed})})
+        git_repo.commit({_BASELINE: _baseline({1: held})})
 
         done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", _BASELINE)
 
@@ -326,6 +328,41 @@ def test_a_part_may_leave_as_many_survivors_as_its_baseline_holds_and_not_one_mo
     # pull request's run is failed.
     plain = _run(git_repo.path, "--all")
     assert plain.returncode == 1, plain.stdout + plain.stderr
+
+
+@pytest.mark.parametrize(
+    "held, limit",
+    [
+        (0, 0),
+        (1, 1),
+        (49, 50),
+        (50, 51),
+        (51, 53),
+        (100, 102),
+        (764, 780),
+        (926, 945),
+        (1136, 1159),
+        (1358, 1386),
+        (1839, 1876),
+    ],
+)
+def test_the_margin_is_two_per_cent_of_the_baseline_rounded_up(
+    tmp_path: Path, held: int, limit: int
+) -> None:
+    # The count of a part's survivors is not the same from one run to the next: of two runs
+    # of one code, each had parts some survivors over the other's, with nothing changed. So a
+    # part passes at its baseline, and at the baseline with two per cent over it, and fails
+    # one survivor past that.
+    baseline = mutation.read_baseline(_baseline({1: held}))
+
+    def verdict_of(alive: int) -> int:
+        ratchet = mutation.Ratchet(baseline, 1, 1, tmp_path / "mutation-result-1.json")
+        mutants = [mutation.Mutant(f"m{n}", "survived") for n in range(alive)]
+        return mutation.verdict(mutants, mutants, {}, ratchet)
+
+    assert verdict_of(held) == 0
+    assert verdict_of(limit) == 0
+    assert verdict_of(limit + 1) == 1
 
 
 def test_a_run_of_another_number_of_parts_than_the_baseline_is_refused(git_repo: GitRepo) -> None:
@@ -651,17 +688,22 @@ def test_a_part_that_reported_nothing_fails_the_check_and_is_named() -> None:
     assert mutation.check(baseline, [first, _result(2, 2, **_SECOND)]) == []
 
 
-def test_the_check_fails_a_part_that_left_more_survivors_than_its_baseline() -> None:
+def test_the_check_fails_a_part_past_its_baseline_and_margin() -> None:
     # The part's own run said so, and the whole run says it again: the table is read by
     # whoever looks at the night, and is not to disagree with the verdict.
     baseline = mutation.read_baseline(_TWO_PARTS)
     first = _result(1, 2, **_FIRST)
 
-    over = mutation.check(baseline, [first, _result(2, 2, **{**_SECOND, "survived": 765})])
-    under = mutation.check(baseline, [first, _result(2, 2, **{**_SECOND, "survived": 762})])
+    def night(second: int) -> list[str]:
+        return mutation.check(baseline, [first, _result(2, 2, **{**_SECOND, "survived": second})])
 
-    assert over == ["part 2 of 2: 765 survived, 1 more than its baseline of 764"]
-    assert under == []
+    # 764 is held for the second part, and 16 over it: two per cent, rounded up.
+    assert night(762) == []
+    assert night(765) == []
+    assert night(780) == []
+    assert night(781) == [
+        "part 2 of 2: 781 survived, 17 more than its baseline of 764, over its margin of 16"
+    ]
 
 
 def test_a_result_from_a_run_of_another_number_of_parts_fails_the_check() -> None:
@@ -700,11 +742,11 @@ def test_two_results_for_one_part_fail_the_check_and_neither_is_the_part_s_verdi
     ]
     # And the table sums neither: the part has a row that says it has no verdict.
     assert mutation.table(baseline, twice) == (
-        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
-        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
-        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 0 |\n"
-        "| 2 of 2 | - | - | - | 764 | no result |\n"
-        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 0 |"
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |\n"
+        "| 2 of 2 | - | - | - | 764 | 780 | no result |\n"
+        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |"
     )
 
 
@@ -729,28 +771,28 @@ def test_the_table_says_of_each_part_what_it_found_and_how_far_it_is_from_its_ba
     second = _result(2, 2, **{**_SECOND, "survived": 761})
 
     assert mutation.table(baseline, [first, second]) == (
-        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
-        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
-        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 0 |\n"
-        "| 2 of 2 | 4615 | 3836 | 761 | 764 | -3 |\n"
-        "| all | 9564 | 7452 | 1897 | 1900 | -3 |"
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |\n"
+        "| 2 of 2 | 4615 | 3836 | 761 | 764 | 780 | -3 |\n"
+        "| all | 9564 | 7452 | 1897 | 1900 | 1939 | -3 |"
     )
     # A part that reported nothing is a row of its own, and the last row is of what did.
     assert mutation.table(baseline, [first]) == (
-        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
-        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
-        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 0 |\n"
-        "| 2 of 2 | - | - | - | 764 | no result |\n"
-        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 0 |"
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |\n"
+        "| 2 of 2 | - | - | - | 764 | 780 | no result |\n"
+        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |"
     )
     # A result from a run of another number of parts says nothing of a part here, and is
     # shown as no result, not summed as if it were one.
     assert mutation.table(baseline, [first, _result(2, 5, mutants=1, killed=0, survived=0)]) == (
-        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
-        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
-        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 0 |\n"
-        "| 2 of 2 | - | - | - | 764 | no result |\n"
-        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 0 |"
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |\n"
+        "| 2 of 2 | - | - | - | 764 | 780 | no result |\n"
+        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |"
     )
 
 
@@ -816,11 +858,11 @@ def test_the_check_reads_what_the_parts_wrote_and_shows_the_night(a_night: Path)
 
     assert whole.returncode == 0, whole.stdout + whole.stderr
     assert whole.stdout == (
-        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
-        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
-        "| 1 of 2 | 1 | 1 | 0 | 0 | 0 |\n"
-        "| 2 of 2 | 2 | 0 | 2 | 2 | 0 |\n"
-        "| all | 3 | 1 | 2 | 2 | 0 |\n"
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 1 | 1 | 0 | 0 | 0 | 0 |\n"
+        "| 2 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |\n"
+        "| all | 3 | 1 | 2 | 2 | 3 | 0 |\n"
     )
 
 
@@ -833,7 +875,7 @@ def test_the_check_fails_on_a_part_whose_result_is_missing(a_night: Path) -> Non
 
     assert done.returncode == 1, done.stdout + done.stderr
     assert "mutation: part 2 of 2 reported nothing" in done.stderr
-    assert "| 2 of 2 | - | - | - | 2 | no result |" in done.stdout
+    assert "| 2 of 2 | - | - | - | 2 | 3 | no result |" in done.stdout
 
 
 def test_the_check_fails_on_a_result_that_is_not_one_and_names_the_file(a_night: Path) -> None:
@@ -870,11 +912,11 @@ def test_the_check_passes_over_what_is_no_json_file(a_night: Path) -> None:
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout == (
-        "| Part | Mutants | Killed | Survivors | Baseline | Delta |\n"
-        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
-        "| 1 of 2 | 1 | 1 | 0 | 0 | 0 |\n"
-        "| 2 of 2 | 2 | 0 | 2 | 2 | 0 |\n"
-        "| all | 3 | 1 | 2 | 2 | 0 |\n"
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 1 | 1 | 0 | 0 | 0 | 0 |\n"
+        "| 2 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |\n"
+        "| all | 3 | 1 | 2 | 2 | 3 | 0 |\n"
     )
 
 
