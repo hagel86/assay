@@ -349,7 +349,9 @@ def verdict(
     if ratchet.result is not None:
         ratchet.result.write_text(json.dumps(asdict(found)) + "\n", encoding="utf-8")
     held = ratchet.baseline.survived[ratchet.part]
-    room = margin(held)
+    # What the part may leave alive is asked of the check's own rule, so that the part's
+    # verdict and the whole run's cannot be two rules.
+    room = limit(ratchet.baseline, ratchet.part) - held
     over = found.survived - held
     said = f"mutation: ratchet: part {found.part} of {found.parts}: {found.survived} survived"
     if over > room:
