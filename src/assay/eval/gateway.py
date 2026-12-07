@@ -143,9 +143,8 @@ class GatewaySession:
         call away for the trial's budget: every call after that is turned away too, so
         nothing from the upstream comes later. ``provider_limit`` only while the last
         upstream reply was a 429, and ``provider_error`` only while it was a 5xx, or the
-        model API could not be reached at all: a later success on the same session clears
-        either, and the trial layer is the one that decides whether there was a patch all
-        the same.
+        model API could not be reached at all: the upstream's next reply replaces it, and
+        the trial layer is the one that decides whether there was a patch all the same.
         """
         if self._credential_rejected:
             return "credential_rejected"

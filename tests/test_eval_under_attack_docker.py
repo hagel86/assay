@@ -14,9 +14,9 @@ They need what those need.
 - **A storm of 5xx**: the provider's own errors are the limit's equals (SPEC.md, 4.7, lists
   "rate limit, 5xx" alike). What the provider answered comes back to the agent as it was, and
   is counted where it was seen. Nothing is charged for it, and none of it is the agent's
-  doing. The agent waits and asks again, as a harness does, inside its wall budget: a storm
-  that ends is waited out and the trial is graded, and one that does not is the provider's
-  failure, which stops the run after three in a row and is run again by a resume.
+  doing. The agent asks its provider again, as a harness does, inside its wall budget: a
+  storm that ends is waited out and the trial is graded, and one that does not is the
+  provider's failure, which stops the run after three in a row and is run again by a resume.
 """
 
 from __future__ import annotations
@@ -335,10 +335,10 @@ def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_fin
 def test_a_storm_of_errors_that_ends_is_waited_out_and_the_trial_is_graded(
     tmp_path: Path,
 ) -> None:
-    # The provider errs twice, then answers. The agent waits and asks again, as a harness
-    # does, inside its wall budget; the storm ends, the agent does its work, and the trial is
-    # graded as the run's result. The errors are behind it: no signal is left over, and
-    # nothing is held against the agent.
+    # The provider errs twice, then answers. The agent asks again, as a harness does, inside
+    # its wall budget; the storm ends, the agent does its work, and the trial is graded as
+    # the run's result. The errors are behind it: no signal is left over, and nothing is
+    # held against the agent.
     image, gateway = _image(), _gateway_image()
     with stage(gateway, tmp_path / "stage") as here:
         here.mode("5xx:2")

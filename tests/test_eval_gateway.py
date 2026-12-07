@@ -495,6 +495,13 @@ def test_upstream_errors_pass_through_and_set_the_sessions_signal(upstream: _Ups
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         assert session.provider_signal is None
 
+        # Not every reply that is not a success is the provider's. A 404 is the agent's
+        # asking for what is not there, and says nothing to the trial about the provider:
+        # a trial it ends is the harness's crash, and is not run again.
+        upstream.reply(status=404, body=b"no such model")
+        assert _call(gateway, placeholder=session.placeholder)[0] == 404
+        assert session.provider_signal is None
+
         upstream.reply(status=403, body=b"denied")
         assert _call(gateway, placeholder=session.placeholder)[0] == 403
         assert session.provider_signal == "credential_rejected"

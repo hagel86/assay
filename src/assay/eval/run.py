@@ -643,7 +643,8 @@ def run_eval(
             wall_stopped = False
             in_flight: dict[concurrent.futures.Future[TrialExecution], EvalTrial] = {}
             # The futures in the order they completed. A batch of them is a set, and which
-            # of its trials was cut off first is what the count of limits in a row asks.
+            # of its trials was cut off first is what the count of cut-off trials in a row
+            # asks, be it by the provider's limit or by an error of its own.
             finished: list[concurrent.futures.Future[TrialExecution]] = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 try:
