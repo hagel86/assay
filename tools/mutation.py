@@ -603,14 +603,14 @@ def read_result(text: str) -> ShardResult:
 
 def _verdicts(baseline: Baseline, results: Sequence[ShardResult]) -> dict[int, ShardResult]:
     """The result that is a part's verdict, by part. A part that reported nothing, or more
-    than once, or for a run of another number of parts, has none."""
+    than once, or for a run of another number of parts, has none. Its number is within the
+    baseline's parts without being asked: a result's number is within its own parts, as
+    `read_result` reads it."""
     times = Counter(result.part for result in results)
     return {
         result.part: result
         for result in results
-        if times[result.part] == 1
-        and result.parts == baseline.parts
-        and 1 <= result.part <= baseline.parts
+        if times[result.part] == 1 and result.parts == baseline.parts
     }
 
 
