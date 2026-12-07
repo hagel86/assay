@@ -472,6 +472,20 @@ def test_what_a_part_wrote_counts_as_killed_only_what_a_test_killed(tmp_path: Pa
     }
 
 
+def test_a_part_s_result_names_its_survivors_in_order(tmp_path: Path) -> None:
+    # The names are what one night is read against another by. The same survivors are the
+    # same file, whatever order the run listed them in.
+    mutants = [mutation.Mutant(name, "survived") for name in ("d", "b", "c", "a")]
+    result = tmp_path / "mutation-result-1.json"
+    ratchet = mutation.Ratchet(mutation.read_baseline(_baseline({1: 4})), 1, 1, result)
+
+    assert (
+        mutation.verdict(mutants, [mutants[2], mutants[0], mutants[3], mutants[1]], {}, ratchet)
+        == 0
+    )
+    assert json.loads(result.read_text(encoding="utf-8"))["names"] == ["a", "b", "c", "d"]
+
+
 def test_a_mutant_mutmut_left_out_fails_no_run() -> None:
     # Caught is caught, by whichever way it came. A mutant mutmut skipped was left alive by
     # no test, and counted with the survivors it would raise a part's count by as many as
