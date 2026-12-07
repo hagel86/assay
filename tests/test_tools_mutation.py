@@ -749,6 +749,21 @@ def test_a_check_that_cannot_read_the_baseline_fails_and_checks_nothing(a_night:
     )
 
 
+def test_a_check_whose_baseline_is_not_text_fails_and_checks_nothing(a_night: Path) -> None:
+    # As one that cannot be read. A file that is not text holds no counts, and is not to
+    # stand for a baseline of any size.
+    (a_night / _BASELINE).write_bytes(b"\xff\xfe\x00")
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout == "", done.stdout
+    assert done.stderr.startswith(
+        f"mutation: cannot read the baseline '{_BASELINE}': not text ("
+    ), done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+
+
 def test_the_arguments_are_refused_that_would_say_one_thing_and_do_another(
     git_repo: GitRepo,
 ) -> None:
@@ -823,6 +838,22 @@ def test_an_allowlist_entry_needs_a_fingerprint_and_a_reason() -> None:
             mutation.read_allowlist(bad)
     with pytest.raises(mutation.MutationError, match="listed twice"):
         mutation.read_allowlist(good + "\n" + good + "\n")
+
+
+def test_an_allowlist_that_is_not_text_fails_the_run_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The allowlist is what the run is held to, and is read at the start, as a part's result
+    # path is asked for: a run of an hour or two is not to end in finding it cannot be read.
+    _project(git_repo)
+    (git_repo.path / mutation.ALLOWLIST).write_bytes(b"\xff\xfe\x00")
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stderr.startswith(f"mutation: {mutation.ALLOWLIST}: not text ("), done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
 
 
 def test_an_entry_that_names_no_mutant_made_in_the_run_is_refused() -> None:
