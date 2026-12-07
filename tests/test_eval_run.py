@@ -761,7 +761,7 @@ def test_a_resume_runs_again_a_trial_that_ran_out_of_time_in_a_storm_and_no_othe
         grader=grader,
         docker_process=docker_process,
     )
-    assert len(sb.calls) == 1
+    assert [name for name, _ in sb.calls].count("create") == 1
     with FileCatalog(cfg.catalog_path()) as cat:
         rows = EvalStore(cat).trials(first.run_id)
     assert sorted((r.outcome, r.error_code) for r in rows) == [

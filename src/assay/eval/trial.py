@@ -400,11 +400,15 @@ def execute_trial(
                     trial.trial_id, Outcome.TIMEOUT, "token_budget_exceeded", patch=kept_patch
                 )
 
-            if cut_off is not None and not patch.strip():
-                # Cut off by the provider, by its limit or by an error of its own, before it
-                # produced anything: the platform's doing, which a resume retries, and not
-                # the harness's crash.
-                return run.ended(trial.trial_id, Outcome.INFRA_ERROR, cut_off)
+            if cut_off is not None and (exec_res.timed_out or not patch.strip()):
+                # Cut off by the provider, by its limit or by an error of its own: before it
+                # produced anything, or with its time spent on the provider's refusals, which
+                # is not time spent working (SPEC.md, 4.5). The platform's doing, which a
+                # resume retries, and not the harness's crash or a timeout of the agent's. A
+                # patch is kept to look at, and is not graded.
+                return run.ended(
+                    trial.trial_id, Outcome.INFRA_ERROR, cut_off, patch=kept_patch or None
+                )
 
             if isinstance(extracted, Rejected):
                 return run.ended(trial.trial_id, Outcome.INVALID, extracted.code)
