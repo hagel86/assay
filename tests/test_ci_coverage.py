@@ -16,7 +16,7 @@ import yaml
 
 _ROOT = Path(__file__).resolve().parents[1]
 # How a command narrows the tests it runs.
-_NARROWING = (" -k ", " -m ", "--deselect", " -x ", "--lf", "--ff", "--maxfail")
+_NARROWING = (" -k ", " -m ", "--deselect", "--ignore", " -x ", "--lf", "--ff", "--maxfail")
 
 
 def _pyproject() -> dict[str, object]:
@@ -24,6 +24,10 @@ def _pyproject() -> dict[str, object]:
         loaded = tomllib.load(held)
     assert isinstance(loaded, dict)
     return loaded
+
+
+def _workflow_text() -> str:
+    return (_ROOT / ".github" / "workflows" / "ci.yml").read_text()
 
 
 def _jobs() -> dict[str, dict[str, object]]:
@@ -77,6 +81,9 @@ def test_the_coverage_is_measured_with_its_branches_by_a_development_dependency(
     groups = pyproject.get("dependency-groups", {})
     assert isinstance(groups, dict)
     assert _measures(groups.get("dev", [])), "coverage is a dependency of development only"
+    report = coverage.get("report", {})
+    assert isinstance(report, dict)
+    assert "fail_under" not in report, "no floor is written in the coverage's own config either"
     project = pyproject.get("project", {})
     assert isinstance(project, dict)
     assert not _measures(project.get("dependencies", []))
@@ -95,6 +102,14 @@ def test_the_coverage_is_no_gate() -> None:
     assert job.get("continue-on-error") is True, "nothing may wait on the report"
     for command in _commands(job, "coverage"):
         assert "fail-under" not in command and "fail_under" not in command
+    # No other job waits on it, and it hands nothing on.
+    name, job = _named("coverage")
+    for other, other_job in _jobs().items():
+        if other != name:
+            needs = other_job.get("needs", [])
+            needs = needs if isinstance(needs, list) else [needs]
+            assert name not in needs, f"{other} waits on the coverage"
+    assert not job.get("outputs"), "nothing is handed on from the report"
     # The tests stay where they were, and are the gate themselves.
     _, tests = _named("test (")
     assert tests.get("continue-on-error") is not True
@@ -111,4 +126,8 @@ def test_the_coverage_job_runs_every_test_the_test_job_runs() -> None:
         after_module = command.split("pytest", 1)[1]
         for narrowing in _NARROWING:
             assert narrowing not in after_module, command
-    assert "--timeout" not in "".join(under)
+    assert "--timeout" not in "".join(under), (
+        "a test that hangs is left to fail as it does elsewhere"
+    )
+    # What pytest reads from its environment is narrowed by nothing, anywhere in the file.
+    assert "PYTEST_ADDOPTS" not in _workflow_text()
