@@ -969,7 +969,7 @@ def test_a_result_that_names_no_survivors_is_not_compared_and_says_so(git_repo: 
         (
             {1: 1, 2: 1},
             {1: [_ADD_1], 2: [_ADD_1], 3: [_ADD_1]},
-            "it names survivors for part 3, and is of 2",
+            "it names survivors for part '3', and is of 2",
         ),
     ],
 )
