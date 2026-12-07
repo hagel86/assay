@@ -10,6 +10,8 @@ here, apart from the gateway's code, says what the answer must be:
 - a body over the cap, however it is framed and whatever comes after it: **413**, and
   nothing is sent upstream;
 - a chunk size that is not a number: **400**;
+- a chunk of no size, wherever it comes: the body is whole there, and **200** for what
+  came before it;
 - a body that ends, or that the client says is over, before it is whole: **400**;
 - a body that is whole and within the cap: **200**, and what goes upstream is exactly
   what was sent;
@@ -247,6 +249,10 @@ def _chunked_law(pieces: list[tuple[str, bytes]], over: bool) -> tuple[str, byte
         size = _size_of(line)
         if size is None:
             return "malformed", b""
+        if size == 0:
+            # The last chunk, wherever it comes: the body is whole from there, and what is
+            # sent after it is no part of the body.
+            return "forward", body
         received += size
         if received > _CAP:
             return "too_large", b""
@@ -270,6 +276,13 @@ def _chunked(pieces: list[tuple[str, bytes]], over: bool, trailers: list[str]) -
 )
 # The one this file was begun for, and three more the first probes found.
 @example(pieces=[("41", b"x" * 65), ("not-a-size", b"")], over=False, trailers=[])
+# A chunk of no size is the last one, wherever it comes: the body is whole from there, and
+# what follows it, even a size that is not one, is no part of the body.
+@example(pieces=[("0", b"")], over=False, trailers=[])
+@example(pieces=[("1", b"A"), ("0", b""), ("1", b"B")], over=False, trailers=[])
+@example(
+    pieces=[("2", b"ab"), (" 0;ext=1 ", b""), ("not-a-size", b"zz")], over=True, trailers=["x"]
+)
 @example(pieces=[("41", b"x" * 65)], over=False, trailers=[])
 @example(pieces=[("FFFFFFFFFFFFFFFF", b"x" * 10)], over=False, trailers=[])
 @example(pieces=[("-1", b"")], over=True, trailers=[])
