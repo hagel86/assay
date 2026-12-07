@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -316,6 +319,77 @@ GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "assay@example.invalid",
     "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+00:00",
 }
+
+
+# No test of the default suite calls the real docker. One that reached the daemon could
+# remove what a run in progress left in it, and passed or failed by what the machine had
+# running. A test not marked ``integration`` or ``openshell`` has a fake docker first on the
+# PATH: it writes down how it was called, and fails. A test that called it fails on that and
+# says how. In the default suite the fake is first from before anything is collected, since
+# importing a module can call docker too.
+LIVE_MARKERS = ("integration", "openshell")
+_fake_docker: Path | None = None
+
+
+def fake_docker() -> Path:
+    """The directory holding the fake ``docker``, made on first use and removed when the run
+    is over. Its ``calls`` file has a line for each call, as the shell was given it."""
+    global _fake_docker
+    if _fake_docker is None:
+        _fake_docker = Path(tempfile.mkdtemp(prefix="assay-fake-docker-"))
+        script = _fake_docker / "docker"
+        script.write_text(
+            "#!/bin/sh\n"
+            'echo "docker is not for a test that is not marked integration or openshell" >&2\n'
+            f'printf \'%s\\n\' "$*" >> "{_fake_docker}/calls"\n'
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+    return _fake_docker
+
+
+def _with_fake_docker_first(path: str) -> str:
+    """``path`` with the fake docker's directory in front, once."""
+    where = str(fake_docker())
+    if path.startswith(where + os.pathsep):
+        return path
+    return where + os.pathsep + path
+
+
+def _is_the_default_suite(config: pytest.Config) -> bool:
+    """Whether this run selects nothing marked ``integration`` or ``openshell``, as the
+    default run does: its mark expression is the one ``addopts`` gives."""
+    asked = config.getoption("markexpr")
+    return bool(asked) and asked in config.getini("addopts")
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    if _is_the_default_suite(session.config):
+        os.environ["PATH"] = _with_fake_docker_first(os.environ.get("PATH", ""))
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    if _fake_docker is not None:
+        shutil.rmtree(_fake_docker, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def no_real_docker(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Every test not marked ``integration`` or ``openshell``: the fake docker first on the
+    PATH, and an error on any call made to it while the test runs."""
+    if {mark.name for mark in request.node.iter_markers()} & set(LIVE_MARKERS):
+        yield
+        return
+    calls = fake_docker() / "calls"
+    monkeypatch.setenv("PATH", _with_fake_docker_first(os.environ.get("PATH", "")))
+    before = calls.read_text(encoding="utf-8") if calls.exists() else ""
+    yield
+    after = calls.read_text(encoding="utf-8") if calls.exists() else ""
+    if after != before:
+        pytest.fail(f"this test called docker:\n{after[len(before) :].rstrip()}", pytrace=False)
 
 
 @dataclass(frozen=True)
