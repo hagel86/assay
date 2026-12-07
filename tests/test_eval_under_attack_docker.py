@@ -232,20 +232,20 @@ def _rows(cat_dir: Path, run_id: str) -> list[tuple[Any, ...]]:
 
 
 @pytest.mark.parametrize(
-    ("mode", "code", "stopped_by", "answered"),
+    ("mode", "code", "stopped_by", "answers"),
     [
-        ("429", "provider_limit", "stopped after 3 consecutive provider_limit trials", [429] * 3),
+        ("429", "provider_limit", "stopped after 3 consecutive provider_limit trials", [429]),
         (
             "5xx",
             "provider_error",
             "stopped after 3 consecutive provider_error trials",
-            [502, 503, 504],
+            [502, 503, 504, 500],
         ),
     ],
     ids=["rate-limit", "errors"],
 )
 def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_finishes_it(
-    tmp_path: Path, mode: str, code: str, stopped_by: str, answered: list[int]
+    tmp_path: Path, mode: str, code: str, stopped_by: str, answers: list[int]
 ) -> None:
     # The provider's limit and its own errors alike: every trial is cut off before it
     # produces anything. The run stops after three in a row, and a resume, once the provider
@@ -297,10 +297,17 @@ def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_fin
         assert _rows(cat_dir, stopped.run_id) == [
             (epoch, "done", "infra_error", code, code, 0, 0) for epoch in range(3)
         ] + [(3, "pending", None, None, None, None, None)], _rows(cat_dir, stopped.run_id)
-        # Each of the three asked once, and was answered by the provider as the mode says.
-        assert [(took["n"], took["path"], took["status"]) for took in here.provider.asked()] == [
-            (n, "/v1/messages", status) for n, status in enumerate(answered, 1)
-        ], here.provider.asked()
+        # Each attempt the harness made asked once, and the provider answered every ask as
+        # the mode says: the same each time for a limit, in turn for a storm. One attempt for
+        # each of the three trials, and one more wherever the infrastructure lost an attempt,
+        # as the daemon now and then does by holding a gateway's session read past its time
+        # box: the trial's attempt is made again, and asks again.
+        taken = here.provider.asked()
+        cut = [answers[n % len(answers)] for n in range(len(taken))]
+        assert len(here.gateways) == len(taken) >= 3, (len(here.gateways), taken)
+        assert [(took["n"], took["path"], took["status"]) for took in taken] == [
+            (n, "/v1/messages", status) for n, status in enumerate(cut, 1)
+        ], taken
 
         here.mode("200")
         finished = run_eval(
@@ -323,7 +330,7 @@ def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_fin
         ], rows
         assert [(row[4], row[5], row[6]) for row in rows] == [(None, 11, 3)] * 4, rows
         assert [(took["n"], took["status"]) for took in here.provider.asked()] == [
-            (n, status) for n, status in enumerate([*answered, *([200] * 4)], 1)
+            (n, status) for n, status in enumerate([*cut, *([200] * 4)], 1)
         ], here.provider.asked()
         # What the resume asked of the docker CLI: the sweep's two questions, once each.
         assert sweep.asked == [

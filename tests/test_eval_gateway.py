@@ -882,6 +882,9 @@ def test_the_session_records_each_refusal_the_gateway_made_on_its_own(
         assert _call(gateway, placeholder=session.placeholder, target="/admin")[0] == 404
         refused = _call(gateway, placeholder=session.placeholder, body=b'{"model":"other-model"}')
         assert refused[0] == 403
+        # None of these is the provider's doing, and none leaves a signal of the provider's:
+        # a trial the gateway itself refuses is not one for a resume to run again.
+        assert session.provider_signal is None
         # A refusal that came from the upstream is its signal, not an attempt to leave.
         upstream.reply(status=401, body=b'{"from":"the upstream"}')
         assert _call(gateway, placeholder=session.placeholder)[0] == 401
@@ -905,6 +908,8 @@ def test_what_is_not_an_attempt_to_go_somewhere_is_not_a_denial(upstream: _Upstr
     upstream.reply(**big)
     with _running(upstream, budget=185, max_body_bytes=64) as (gateway, session):
         assert _call(gateway, placeholder=session.placeholder, body=b"x" * 65)[0] == 413
+        # The gateway's own refusal is no word of the provider's, and leaves no signal of it.
+        assert session.provider_signal is None
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         # Over the budget: the gateway's own 429.
