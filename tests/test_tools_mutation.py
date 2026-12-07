@@ -973,6 +973,17 @@ def test_the_arguments_are_refused_that_would_say_one_thing_and_do_another(
         assert "mutation: mutating" not in done.stdout, (argv, done.stdout)
 
 
+def test_the_help_says_what_the_check_fails_a_part_for(git_repo: GitRepo) -> None:
+    # The help is where whoever runs the check by hand reads the rule. It is the rule the
+    # check applies: a part fails past its baseline and the margin on that. The help folds
+    # its lines to the terminal's width, so the words are read with the breaks out.
+    done = _run(git_repo.path, "--help")
+    said = " ".join(done.stdout.split())
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "fail on a part over its baseline and margin, or without a result" in said, said
+
+
 def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
     _project(git_repo)
 
