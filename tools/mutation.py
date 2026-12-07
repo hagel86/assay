@@ -605,7 +605,7 @@ def _verdicts(baseline: Baseline, results: Sequence[ShardResult]) -> dict[int, S
     """The result that is a part's verdict, by part. A part that reported nothing, or more
     than once, or for a run of another number of parts, has none. Its number is within the
     baseline's parts without being asked: a result's number is within its own parts, as
-    `read_result` reads it."""
+    ``read_result`` reads it."""
     times = Counter(result.part for result in results)
     return {
         result.part: result
