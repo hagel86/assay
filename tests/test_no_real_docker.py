@@ -98,11 +98,18 @@ def _run_inner(where: Path, source: str, *args: str) -> subprocess.CompletedProc
     guard = str(fake_docker())
     path = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if p != guard)
     pythonpath = os.pathsep.join([str(_ROOT / "tests"), os.environ.get("PYTHONPATH", "")])
+    # Nothing of the environment's own word on how pytest is to run: with a mark expression
+    # in PYTEST_ADDOPTS, an inner run would not be the default suite.
+    kept = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")
+    }
     return subprocess.run(
         [sys.executable, *_INNER_PYTEST, str(where / "test_inner.py"), *args],
         cwd=where,
         env={
-            **os.environ,
+            **kept,
             "PATH": f"{behind}{os.pathsep}{path}",
             "PYTHONPATH": pythonpath,
             "INNER_DOCKER": str(behind / "docker"),
