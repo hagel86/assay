@@ -251,6 +251,24 @@ def test_a_run_stops_after_three_provider_errors_in_a_row(tmp_path: Path) -> Non
     ] * 3 + [("pending", None, None)]
 
 
+def test_a_run_stops_after_three_trials_in_a_row_that_ran_out_of_time_in_a_storm(
+    tmp_path: Path,
+) -> None:
+    # The clock ran out while the provider was refusing, in trial after trial, each with a
+    # patch on disk. Each is the provider's doing and not the agent's timeout, so the third
+    # in a row stops the run, as a third trial cut off before it produced anything does.
+    cfg, trees = _seed_env(tmp_path, n_tasks=4)
+    stormed = FakeExecStep(
+        ExecResult(None, True, "", "503", False, 30.0, provider_signal="provider_error"),
+        mutate=_fix,
+    )
+
+    out = _run(cfg, trees, [stormed] * 4)
+
+    assert (out.exit_code, out.status, out.completed_trials) == (2, "interrupted", 3), out
+    assert out.message == _ERRORED
+
+
 def test_a_run_stops_at_its_token_cap_and_a_resume_with_a_larger_cap_goes_on(
     tmp_path: Path,
 ) -> None:
