@@ -188,3 +188,22 @@ def test_a_run_is_cancelled_by_the_next_one_on_the_same_pull_request_or_branch()
         "group": "mutation-${{ github.event.pull_request.number || github.ref }}",
         "cancel-in-progress": True,
     }
+
+
+def test_every_condition_is_one_that_github_evaluates_and_not_a_string_that_is_true() -> None:
+    # An `if:` with characters around an expression is a string to GitHub, and a string that
+    # says anything is true. `always() && hashFiles('x-${{ matrix.part }}')` is one: the part
+    # in the quotes is not evaluated, and the step always runs. actionlint says so, and is not
+    # in this branch's CI; so this is.
+    workflow = _workflow()
+    jobs = workflow["jobs"].values()
+    conditions = [job["if"] for job in jobs if "if" in job]
+    conditions += [step["if"] for job in jobs for step in job["steps"] if "if" in step]
+
+    # The four there are: a pull request's job, the nightly's, the upload's and the last job's.
+    assert len(conditions) == 4, conditions
+    for condition in conditions:
+        assert isinstance(condition, str) and condition.strip(), condition
+        if "${{" in condition:
+            assert condition.startswith("${{") and condition.endswith("}}"), condition
+            assert condition.count("${{") == 1, condition
