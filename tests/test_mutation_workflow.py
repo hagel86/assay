@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -177,6 +178,20 @@ def test_the_committed_baseline_is_for_as_many_parts_as_the_nightly_run_has() ->
     assert sorted(baseline.survived) == parts
     # The run its counts came from is named, for whoever lowers one next.
     assert baseline.run.startswith("https://github.com/hagel86/assay/actions/runs/")
+
+
+def test_the_committed_baseline_names_as_many_survivors_as_it_counts() -> None:
+    # A count says how many survived, and no more: one survivor gone and another new leaves it
+    # where it was. The baseline names each one that survived the run it was cut from, as many
+    # as it counts, so that a night can say which verdicts are not that run's.
+    held = json.loads((_ROOT / mutation.BASELINE).read_text(encoding="utf-8"))
+    counted = {int(part): count for part, count in held["survived"].items()}
+    named = {int(part): names for part, names in (held.get("names") or {}).items()}
+
+    assert sorted(named) == sorted(counted)
+    assert [len(named[part]) for part in sorted(counted)] == [
+        counted[part] for part in sorted(counted)
+    ]
 
 
 def test_the_nightly_job_s_name_is_one_github_shows_as_written_where_it_skips_the_job() -> None:

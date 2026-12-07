@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -298,10 +299,19 @@ def test_a_shard_that_is_not_one_part_of_the_whole_is_refused(git_repo: GitRepo)
 # --- The nightly run as a ratchet ---
 
 
-def _baseline(counts: dict[int, int], run: str = "https://example.com/runs/1") -> str:
-    """A baseline as it is committed, for parts 1 to ``len(counts)``."""
+def _baseline(
+    counts: dict[int, int],
+    run: str = "https://example.com/runs/1",
+    names: Mapping[int, Sequence[object]] | None = None,
+) -> str:
+    """A baseline as it is committed, for parts 1 to ``len(counts)``, naming the survivors of
+    each part's run as ``names`` gives them, in its order."""
     said = {str(part): count for part, count in sorted(counts.items())}
-    return f'{{"run": "{run}", "parts": {len(counts)}, "survived": {json.dumps(said)}}}'
+    held = f'{{"run": "{run}", "parts": {len(counts)}, "survived": {json.dumps(said)}'
+    if names is not None:
+        named = {str(part): list(found) for part, found in sorted(names.items())}
+        held += f', "names": {json.dumps(named)}'
+    return held + "}"
 
 
 def test_a_part_may_leave_its_baseline_and_the_margin_on_it_and_not_one_more(
@@ -401,6 +411,7 @@ def test_a_baseline_that_is_not_one_fails_the_run_and_says_what_is_wrong_with_it
         (json.dumps({**good, "parts": "2"}), "parts: '2' is not a number"),
         (json.dumps({**good, "parts": 0}), "parts: 0 is not a number of parts"),
         (json.dumps({**good, "extra": 1}), "extra"),
+        (json.dumps({**good, "names": []}), r"names: \[\] is not an object"),
     ):
         with pytest.raises(mutation.MutationError, match=said):
             mutation.read_baseline(broken)
@@ -427,7 +438,14 @@ def test_a_part_writes_what_it_found_for_the_ratchet_to_read(git_repo: GitRepo) 
     assert done.returncode == 1, done.stdout + done.stderr
     assert (git_repo.path / result).is_file(), done.stdout + done.stderr
     written = json.loads((git_repo.path / result).read_text(encoding="utf-8"))
-    assert written == {"part": 1, "parts": 1, "mutants": 3, "killed": 1, "survived": 2}
+    assert written == {
+        "part": 1,
+        "parts": 1,
+        "mutants": 3,
+        "killed": 1,
+        "survived": 2,
+        "names": ["calc.other.x_twice__mutmut_1", "calc.other.x_twice__mutmut_2"],
+    }
 
 
 def test_what_a_part_wrote_counts_as_killed_only_what_a_test_killed(tmp_path: Path) -> None:
@@ -796,6 +814,183 @@ def test_the_table_says_of_each_part_what_it_found_and_how_far_it_is_from_its_ba
     )
 
 
+def _written(part: int, parts: int, *, mutants: int, killed: int, names: Sequence[str]) -> str:
+    """What a part wrote to its result, as text: it names the survivors it counts."""
+    found = {
+        "part": part,
+        "parts": parts,
+        "mutants": mutants,
+        "killed": killed,
+        "survived": len(names),
+        "names": list(names),
+    }
+    return json.dumps(found)
+
+
+_TWICE_1 = "calc.other.x_twice__mutmut_1"
+_TWICE_2 = "calc.other.x_twice__mutmut_2"
+_TWICE_3 = "calc.other.x_twice__mutmut_3"
+_ADD_1 = "calc.calc.x_add__mutmut_1"
+_SUB_1 = "calc.calc.x_sub__mutmut_1"
+_NAMED = _baseline({1: 3, 2: 1}, names={1: [_ADD_1, _TWICE_2, _TWICE_1], 2: [_ADD_1]})
+
+
+def _night_naming_its_mutants(git_repo: GitRepo) -> Path:
+    """A project with a baseline that names its survivors and two results that name theirs,
+    not in order. In the first part one survivor of the baseline's run is gone and two are
+    new; in the second none is gone and one is new."""
+    git_repo.commit({_BASELINE: _NAMED})
+    (git_repo.path / "results").mkdir()
+    found = {1: [_TWICE_3, _ADD_1, _SUB_1, _TWICE_2], 2: [_TWICE_2]}
+    for part, names in found.items():
+        text = _written(part, 2, mutants=len(names) + 1, killed=1, names=names)
+        (git_repo.path / "results" / f"part-{part}.json").write_text(text, encoding="utf-8")
+    return git_repo.path
+
+
+def test_the_check_names_the_mutants_whose_verdict_is_not_the_baseline_run_s(
+    git_repo: GitRepo,
+) -> None:
+    # A part's count of survivors is not the same from one run to the next. The table says by
+    # how many it moved. The names say which mutants did: those that survived this run and
+    # not the one the baseline was cut from, and those the other way round. The names are in
+    # code spans: a name has two underscores in a row, which Markdown would read as emphasis.
+    a_night = _night_naming_its_mutants(git_repo)
+
+    whole = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 5 | 1 | 4 | 3 | 4 | 1 |\n"
+        "| 2 of 2 | 2 | 1 | 1 | 1 | 2 | 0 |\n"
+        "| all | 7 | 2 | 5 | 4 | 6 | 1 |\n"
+        "\n"
+        + _HOW_READ.format(in_all=5)
+        + "\n"
+        + f"- Part 1 of 2, this run only: `{_SUB_1}`, `{_TWICE_3}`\n"
+        + f"- Part 1 of 2, the baseline's run only: `{_TWICE_1}`\n"
+        + f"- Part 2 of 2, this run only: `{_TWICE_2}`\n"
+        + f"- Part 2 of 2, the baseline's run only: `{_ADD_1}`\n"
+    )
+
+
+def test_a_part_where_no_verdict_moved_names_nothing(git_repo: GitRepo) -> None:
+    # The same count can hide a move: one survivor gone and another new. Where none moved,
+    # no name is under the paragraph, and the count in all says none did.
+    git_repo.commit({_BASELINE: _baseline({1: 1}, names={1: [_ADD_1]})})
+    (git_repo.path / "results").mkdir()
+    (git_repo.path / "results" / "part-1.json").write_text(
+        _written(1, 1, mutants=1, killed=0, names=[_ADD_1]), encoding="utf-8"
+    )
+
+    whole = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout.endswith(_HOW_READ.format(in_all=0) + "\n"), whole.stdout
+
+
+@pytest.mark.parametrize("how", ["reported nothing", "reported twice", "is of another run"])
+def test_a_part_with_no_verdict_of_its_own_is_not_compared(git_repo: GitRepo, how: str) -> None:
+    # What the table gives no verdict is not compared, whatever its file says of its names.
+    git_repo.commit({_BASELINE: _NAMED})
+    (git_repo.path / "results").mkdir()
+    if how != "reported nothing":
+        (git_repo.path / "results" / "part-1.json").write_text(
+            _written(
+                1, 1 if how == "is of another run" else 2, mutants=2, killed=1, names=[_SUB_1]
+            ),
+            encoding="utf-8",
+        )
+    if how == "reported twice":
+        (git_repo.path / "results" / "again-1.json").write_text(
+            _written(1, 2, mutants=2, killed=1, names=[_SUB_1]), encoding="utf-8"
+        )
+    (git_repo.path / "results" / "part-2.json").write_text(
+        _written(2, 2, mutants=1, killed=0, names=[_ADD_1]), encoding="utf-8"
+    )
+
+    whole = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.stdout.endswith(_HOW_READ.format(in_all=0) + "\n"), whole.stdout
+
+
+def test_a_result_that_names_no_survivors_is_not_compared_and_says_so(git_repo: GitRepo) -> None:
+    # A result written before a part named its survivors says how many survived and no more.
+    # Its verdicts cannot be set against the baseline's run, and the part says so.
+    git_repo.commit({_BASELINE: _baseline({1: 2}, names={1: [_TWICE_1, _TWICE_2]})})
+    (git_repo.path / "results").mkdir()
+    (git_repo.path / "results" / "part-1.json").write_text(
+        '{"part": 1, "parts": 1, "mutants": 3, "killed": 1, "survived": 2}', encoding="utf-8"
+    )
+
+    whole = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout.endswith(
+        _HOW_READ.format(in_all=0)
+        + "\n"
+        + "- Part 1 of 1 named no survivors, so its verdicts are not compared.\n"
+    ), whole.stdout
+
+
+@pytest.mark.parametrize(
+    ("names", "wrong"),
+    [
+        ({1: [_ADD_1], 2: []}, "part 2: names: 0 where 1 survived"),
+        (
+            {1: [_ADD_1], 2: [_ADD_1, _ADD_1]},
+            "part 2: names: 'calc.calc.x_add__mutmut_1' is named twice",
+        ),
+        ({1: [_ADD_1], 2: [5]}, "part 2: names: 5 is not a name"),
+        ({1: [_ADD_1]}, "it names no survivors for part 2 of 2"),
+        ({1: [_ADD_1], 2: [_ADD_1], 3: [_ADD_1]}, "it names survivors for part 3, and is of 2"),
+    ],
+)
+def test_a_baseline_that_names_other_than_its_counts_say_is_refused(
+    git_repo: GitRepo, names: dict[int, list[object]], wrong: str
+) -> None:
+    # The names are read once a night, with the counts. A baseline that names two where it
+    # counts one would say a verdict moved where none did.
+    git_repo.commit({_BASELINE: _baseline({1: 1, 2: 1}, names=names)})
+    (git_repo.path / "results").mkdir()
+
+    done = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"mutation: {_BASELINE}: {wrong}" in done.stderr, done.stderr
+    assert done.stdout == "", done.stdout
+
+
+@pytest.mark.parametrize(
+    ("names", "wrong"),
+    [
+        (["a"], "names: 1 where 2 survived"),
+        (["a", "a"], "names: 'a' is named twice"),
+        ([1, 2], "names: 1 is not a name"),
+        ("ab", "names: 'ab' is not a list of names"),
+    ],
+)
+def test_a_result_that_names_other_than_its_survivors_is_refused(
+    git_repo: GitRepo, names: object, wrong: str
+) -> None:
+    git_repo.commit({_BASELINE: _baseline({1: 2}, names={1: [_TWICE_1, _TWICE_2]})})
+    (git_repo.path / "results").mkdir()
+    (git_repo.path / "results" / "part-1.json").write_text(
+        json.dumps(
+            {"part": 1, "parts": 1, "mutants": 3, "killed": 1, "survived": 2, "names": names}
+        ),
+        encoding="utf-8",
+    )
+
+    done = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"mutation: results/part-1.json: {wrong}" in done.stderr, done.stderr
+    assert "| 1 of 1 | - | - | - | 2 | 3 | no result |" in done.stdout, done.stdout
+
+
 _GOOD_RESULT = '{"part": 2, "parts": 2, "mutants": 4615, "killed": 3836, "survived": 764}'
 
 
@@ -820,6 +1015,19 @@ def test_a_result_that_is_not_one_is_refused_and_says_what_is_wrong_with_it() ->
     ):
         with pytest.raises(mutation.MutationError, match=said):
             mutation.read_result(broken)
+
+
+_HOW_READ = (
+    "**Mutants whose verdict is not the baseline run's: {in_all} in all.** *This run only* is a "
+    "mutant that survived this run and not the run the baseline was cut from; *the baseline's "
+    "run only*, one that survived there and not here.\n"
+)
+# Said by a baseline that names no survivors, as one written before it could: no verdict of
+# the night can be set against the run the baseline was cut from.
+_NOT_NAMED = (
+    "**Mutants whose verdict is not the baseline run's.** The baseline names no survivors, so "
+    "the verdicts of this run are not compared with the run it was cut from.\n"
+)
 
 
 @pytest.fixture
@@ -863,6 +1071,7 @@ def test_the_check_reads_what_the_parts_wrote_and_shows_the_night(a_night: Path)
         "| 1 of 2 | 1 | 1 | 0 | 0 | 0 | 0 |\n"
         "| 2 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |\n"
         "| all | 3 | 1 | 2 | 2 | 3 | 0 |\n"
+        "\n" + _NOT_NAMED
     )
 
 
@@ -917,6 +1126,7 @@ def test_the_check_passes_over_what_is_no_json_file(a_night: Path) -> None:
         "| 1 of 2 | 1 | 1 | 0 | 0 | 0 | 0 |\n"
         "| 2 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |\n"
         "| all | 3 | 1 | 2 | 2 | 3 | 0 |\n"
+        "\n" + _NOT_NAMED
     )
 
 
