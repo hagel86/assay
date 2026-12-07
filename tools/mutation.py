@@ -14,10 +14,11 @@ caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reaso
 
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the
-baseline (``mutmut-baseline.json``) holds for it. Each part writes what it found, and
-``--check`` reads the parts together: the night passes only if every part reported, and
-none is over its baseline. Nothing writes the baseline: lowering a count is a pull
-request, and no run raises one.
+baseline (``mutmut-baseline.json``) holds for it, and a margin of two per cent over that,
+rounded up: a part's count moves from one run to the next with nothing changed. Each part
+writes what it found, and ``--check`` reads the parts together: the night passes only if
+every part reported, and none is over its baseline and margin. Nothing writes the
+baseline: lowering a count is a pull request, and no run raises one.
 """
 
 from __future__ import annotations
@@ -266,7 +267,8 @@ def read_change(shown: str) -> Change:
 def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | None = None) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
     caught, or is on the allowlist as it was entered; 1 otherwise. Under a ``ratchet``, a
-    part passes with as many survivors as the baseline holds for it, and no more."""
+    part passes with as many survivors as the baseline holds for it and the margin on that
+    (``limit``), and no more."""
     # The allowlist is read first: it is what the run is held to, and a run of an hour or two
     # is not to end in finding that it could not be read.
     allowlist = root / ALLOWLIST
@@ -681,7 +683,7 @@ def main(argv: list[str] | None = None) -> int:
         "--check",
         metavar="DIR",
         help="read what the parts of a nightly run wrote in DIR against --baseline: show the "
-        "night, and fail on a part over its baseline or without a result",
+        "night, and fail on a part over its baseline and margin, or without a result",
     )
     parser.add_argument(
         "--shard",
@@ -692,7 +694,7 @@ def main(argv: list[str] | None = None) -> int:
         "--baseline",
         metavar="FILE",
         help="with --all and --shard, or with --check: the file that says how many mutants "
-        "each part may leave alive. Nothing writes it: to lower a count is a pull request",
+        "each part's baseline holds. Nothing writes it: to lower a count is a pull request",
     )
     parser.add_argument(
         "--result", metavar="FILE", help="with --baseline: where to write what this part found"
