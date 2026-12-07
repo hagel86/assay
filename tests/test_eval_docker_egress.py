@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import socket
+import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -636,20 +637,23 @@ def test_a_gateway_that_will_not_say_what_it_saw_after_the_run_is_the_infrastruc
 
 
 class _Held:
-    """How many reads of a session's state the daemon is to hold past their time box. A test
-    sets ``left`` to what it wants, right before the read is made."""
+    """What the daemon is to do with a call to the session. While ``left`` is above zero, a
+    call of ``method`` comes back as ``said``, or raises it. A test sets ``left`` to what it
+    wants, right before the call is made."""
 
-    def __init__(self, count: int = 0) -> None:
+    def __init__(self, count: int = 0, method: str = "GET") -> None:
         self.left = count
+        self.method = method
+        # As the real runner brings back a call that ran out of its time box: no exit code,
+        # and nothing said.
+        self.said: tuple[int | None, str, str, bool] | Exception = (None, "", "", False)
 
 
 def _holding_the_daemon(
     docker: FakeGatewayDocker, held: _Held, monkeypatch: pytest.MonkeyPatch
 ) -> list[list[str]]:
-    """Have the daemon hold session reads: while ``held.left`` is above zero, a GET of the
-    session comes back as the real runner brings one back that ran out of its time box, with
-    no exit code and nothing said. Every other call goes to the double. What is returned is
-    every control call asked for, held or answered."""
+    """Have the daemon do what ``held`` says with calls to the session. Every other call goes
+    to the double. What is returned is every control call asked for, held or answered."""
     answer = docker.stream
     asked: list[list[str]] = []
 
@@ -662,9 +666,11 @@ def _holding_the_daemon(
     ) -> tuple[int | None, str, str, bool]:
         argv = list(argv)
         asked.append(argv)
-        if held.left and argv[-3:-1] == ["GET", "/session"]:
+        if held.left and argv[-3:-1] == [held.method, "/session"]:
             held.left -= 1
-            return (None, "", "", False)
+            if isinstance(held.said, Exception):
+                raise held.said
+            return held.said
         return answer(argv, env, timeout, stdin, max_output_bytes)
 
     monkeypatch.setattr(docker, "stream", stream)
@@ -675,14 +681,30 @@ def _session_reads(asked: list[list[str]]) -> list[list[str]]:
     return [call for call in asked if call[-3:-1] == ["GET", "/session"]]
 
 
+def _said_of_the_read(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """What the harness warned of a read it could not make. The gateway's own lines come
+    into the same log, and are not the harness's."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if "could not be read" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("runner_says", ["no exit code", "a raised time box"])
 def test_a_session_read_the_daemon_holds_past_its_time_box_is_asked_for_again(
-    docker: FakeGatewayDocker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    docker: FakeGatewayDocker,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    runner_says: str,
 ) -> None:
     # On OrbStack, about once in eighty, the docker exec by which the harness reads a
     # session is held past the harness's time box when it comes right after a container has
     # left the gateway's network. Reading a session changes nothing on the gateway, so it is
     # asked for again, each ask with a time box of its own.
     held = _Held()
+    if runner_says == "a raised time box":
+        held.said = subprocess.TimeoutExpired(["docker", "exec"], 10.0)
     asked = _holding_the_daemon(docker, held, monkeypatch)
     gateway = ContainerGateway(
         image=_GATEWAY_IMAGE,
@@ -709,12 +731,84 @@ def test_a_session_read_the_daemon_holds_past_its_time_box_is_asked_for_again(
         assert read is True
         assert len(_session_reads(asked)) == 2, asked
         assert [call[-1] for call in _session_reads(asked)] == ["10.0", "10.0"]
-        said = [
-            record.getMessage()
-            for record in caplog.records
-            if "could not be read" in record.getMessage()
-        ]
+        said = _said_of_the_read(caplog)
         assert len(said) == 1 and "time box" in said[0], said
+    finally:
+        gateway.close()
+
+
+def test_a_call_that_opens_the_session_and_the_daemon_holds_is_made_once(
+    docker: FakeGatewayDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Made again is a read only. A call that opens a session changes the gateway, and one
+    # that was held may have been made: asked again, it would find the session open.
+    held = _Held(method="POST")
+    asked = _holding_the_daemon(docker, held, monkeypatch)
+    gateway = ContainerGateway(
+        image=_GATEWAY_IMAGE,
+        credential=CredentialSpec(
+            name=_BINDING.name,
+            env_var=_BINDING.env_var,
+            hosts=_BINDING.hosts,
+            source_env=_BINDING.source_env,
+        ),
+        upstream=_UPSTREAM,
+        network="assay-eval-net-1",
+        process=docker,
+        stream=docker.stream,
+    )
+    try:
+        gateway.start()
+        held.left = 3
+        with pytest.raises(SandboxError, match="time box"):
+            gateway.open_session(allowed_models=("m1",), environ={_TOKEN_ENV: _CANARY})
+
+        opens = [call for call in asked if call[-3:-1] == ["POST", "/session"]]
+        assert len(opens) == 1, asked
+        assert gateway.session is None
+    finally:
+        gateway.close()
+
+
+def test_a_read_that_comes_back_refused_is_asked_for_once_and_no_more(
+    docker: FakeGatewayDocker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Told from a call that ran out of its time box is one that came back and could not
+    # reach the endpoint. It is answered as it was, once: nothing says a second ask would
+    # reach it.
+    held = _Held()
+    held.said = (
+        3,
+        "",
+        "cannot reach the gateway's control endpoint: ConnectionRefusedError\n",
+        False,
+    )
+    asked = _holding_the_daemon(docker, held, monkeypatch)
+    gateway = ContainerGateway(
+        image=_GATEWAY_IMAGE,
+        credential=CredentialSpec(
+            name=_BINDING.name,
+            env_var=_BINDING.env_var,
+            hosts=_BINDING.hosts,
+            source_env=_BINDING.source_env,
+        ),
+        upstream=_UPSTREAM,
+        network="assay-eval-net-1",
+        process=docker,
+        stream=docker.stream,
+    )
+    try:
+        gateway.start()
+        session = gateway.open_session(allowed_models=("m1",), environ={_TOKEN_ENV: _CANARY})
+        asked.clear()
+        held.left = 3
+        with caplog.at_level(logging.WARNING, logger="assay.eval.sandbox.gateway_container"):
+            read = session.refresh()
+
+        assert read is False
+        assert len(_session_reads(asked)) == 1, asked
+        said = _said_of_the_read(caplog)
+        assert len(said) == 1 and "exit 3" in said[0] and "time box" not in said[0], said
     finally:
         gateway.close()
 
@@ -769,12 +863,12 @@ def test_a_trial_whose_every_session_read_the_daemon_holds_is_the_infrastructure
         assert len(reads) == 4, reads
         assert [call[-1] for call in reads] == ["10.0"] * 4
         assert held.left == 0
-        said = [
-            record.getMessage()
-            for record in caplog.records
-            if "could not be read" in record.getMessage()
-        ]
-        assert len(said) == 3, said
+        said = _said_of_the_read(caplog)
+        assert [line.split(": ")[0] for line in said] == [
+            "the trial's gateway state could not be read, asked 1 of 3 times",
+            "the trial's gateway state could not be read, asked 2 of 3 times",
+            "the trial's gateway state could not be read, asked 3 of 3 times",
+        ], said
         assert all("time box" in line for line in said), said
         assert isinstance(handle, DockerHandle) and handle.torn_down is True
     finally:
