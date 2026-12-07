@@ -484,8 +484,15 @@ def test_upstream_errors_pass_through_and_set_the_sessions_signal(upstream: _Ups
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         assert session.provider_signal is None
 
+        # An error of the provider's own is said the same way, and cleared the same way.
         upstream.reply(status=500, body=b"boom")
         assert _call(gateway, placeholder=session.placeholder)[:1] == (500,)
+        assert session.provider_signal == "provider_error"
+        upstream.reply(status=503, body=b"busy")
+        assert _call(gateway, placeholder=session.placeholder)[:1] == (503,)
+        assert session.provider_signal == "provider_error"
+        upstream.reply(status=200, body=b"{}")
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
         assert session.provider_signal is None
 
         upstream.reply(status=403, body=b"denied")
@@ -494,6 +501,25 @@ def test_upstream_errors_pass_through_and_set_the_sessions_signal(upstream: _Ups
         upstream.reply(status=200, body=b"{}")
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         assert session.provider_signal == "credential_rejected"
+
+
+def test_a_provider_that_cannot_be_reached_is_the_providers_failure_to_the_trial(
+    upstream: _Upstream,
+) -> None:
+    # The gateway answers a 502 of its own when the model API cannot be reached. To the
+    # agent that is one more error of the provider's, and to the trial it is the same: the
+    # provider is down, and the harness did not crash.
+    with _running(upstream) as (gateway, session):
+        upstream.reply(close=True)
+        status, _, body = _call(gateway, placeholder=session.placeholder)
+        assert status == 502
+        error = json.loads(body)["error"]
+        assert error["message"] == "the gateway could not reach the model API"
+        assert session.provider_signal == "provider_error"
+
+        upstream.reply(status=200, body=b"{}")
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.provider_signal is None
 
 
 def test_the_real_token_is_in_no_log_line_and_a_request_line_holds_only_its_numbers(

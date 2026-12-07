@@ -4,8 +4,8 @@ Each request is one line on stdout, a record in JSON: which request it was, whic
 had (``real`` or ``other``, by the hash of the real token, which it is told, and never the
 token), and what it answered. What it answers is whatever ``/tmp/mode`` holds when the
 request comes (it writes ``200`` there first): a status; ``5xx``, for a storm of them in
-turn; or ``hold``, which keeps the request
-open and answers nothing.
+turn; ``5xx:N``, for a storm of N answers more and then a clear sky, which it counts down
+in the file itself; or ``hold``, which keeps the request open and answers nothing.
 
 Run as ``python -u -c <this file> <port> <certificate> <key> <hash of the real token>``.
 It speaks TLS, as a provider does: the gateway forwards to an ``https`` address and to
@@ -16,6 +16,7 @@ import hashlib
 import http.server
 import json
 import pathlib
+import re
 import ssl
 import sys
 import threading
@@ -26,6 +27,8 @@ _PORT, _CERT, _KEY, _REAL = sys.argv[1:5]
 _count = 0
 _lock = threading.Lock()
 _STORM = (500, 502, 503, 504)
+# A storm with an end in sight: how many answers are still the storm's.
+_ENDING = re.compile(r"5xx:(\d+)")
 # What to answer, as text: where the container's user may write.
 _MODE = pathlib.Path("/tmp/mode")
 
@@ -38,10 +41,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with _lock:
             _count += 1
             nth = _count
+            mode = _MODE.read_text().strip()
+            ending = _ENDING.fullmatch(mode)
+            if ending is not None:
+                # Said back where the next request reads it, under the same lock.
+                _MODE.write_text(f"5xx:{max(int(ending[1]) - 1, 0)}")
         bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
         which = "real" if hashlib.sha256(bearer.encode()).hexdigest() == _REAL else "other"
-        mode = _MODE.read_text().strip()
-        status = int(mode) if mode.isdigit() else _STORM[nth % 4]
+        if ending is not None:
+            status = _STORM[nth % 4] if int(ending[1]) else 200
+        else:
+            status = int(mode) if mode.isdigit() else _STORM[nth % 4]
         try:
             found = json.loads(body)
             model = found.get("model") if isinstance(found, dict) else None

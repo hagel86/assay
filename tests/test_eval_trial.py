@@ -699,6 +699,32 @@ def test_a_provider_limit_is_infra_without_a_patch_and_only_a_flag_with_one(
     assert "provider_limit_seen" in something.trial.flags
 
 
+def test_a_provider_error_is_infra_without_a_patch_and_only_a_flag_with_one(
+    tmp_path: Path,
+) -> None:
+    # The provider's own errors are the limit's equals (SPEC.md, 4.7, lists "rate limit,
+    # 5xx" alike). With nothing produced: the platform's doing, which a resume retries, and
+    # not the harness's crash. With a patch, the work is graded as it is.
+    errored = ExecResult(1, False, "", "503", False, 1.0, provider_signal="provider_error")
+    with FileCatalog(tmp_path / "cat") as cat:
+        nothing, _, runner_none = _egress_trial(
+            tmp_path, cat, "r-error-none", FakeExecStep(result=errored)
+        )
+        something, _, runner_some = _egress_trial(
+            tmp_path, cat, "r-error-some", FakeExecStep(result=errored, mutate=_fix_add)
+        )
+    assert (nothing.outcome, nothing.error_code, nothing.score) == (
+        Outcome.INFRA_ERROR,
+        "provider_error",
+        None,
+    )
+    assert runner_none.calls == []
+    assert (something.outcome, something.error_code, something.score) == (Outcome.PASSED, None, 1)
+    assert len(runner_some.calls) == 1
+    assert "provider_error_seen" in nothing.trial.flags
+    assert "provider_error_seen" in something.trial.flags
+
+
 def test_a_spent_token_budget_is_a_timeout_without_a_patch_and_only_a_flag_with_one(
     tmp_path: Path,
 ) -> None:

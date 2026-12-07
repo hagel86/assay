@@ -38,6 +38,8 @@ from assay.types import Outcome
 _X, _P = Outcome.INFRA_ERROR, Outcome.PASSED
 _AT_CAP = "stopped at budget.max_tokens"
 _LIMITED = "stopped after 3 consecutive provider_limit trials"
+_ERRORED = "stopped after 3 consecutive provider_error trials"
+_CUT_OFF = "stopped after 3 consecutive trials cut off by the provider"
 
 
 def _spent(tokens: int) -> FakeExecStep:
@@ -50,6 +52,11 @@ def _spent(tokens: int) -> FakeExecStep:
 def _limited() -> FakeExecStep:
     """A trial the provider cut off before it produced anything."""
     return FakeExecStep(ExecResult(1, False, "", "", False, 0.1, provider_signal="provider_limit"))
+
+
+def _errored() -> FakeExecStep:
+    """A trial the provider answered with its own errors until the agent gave up."""
+    return FakeExecStep(ExecResult(1, False, "", "", False, 0.1, provider_signal="provider_error"))
 
 
 def _fix(work: Path) -> None:
@@ -201,6 +208,47 @@ def test_three_limits_in_a_row_stop_the_run_and_any_other_trial_resets_the_count
     guard.record(_finished(None, None, **limited))
     assert guard.may_start() == _LIMITED
     assert guard.status().consecutive_limits == 3
+
+
+def test_three_provider_errors_in_a_row_stop_the_run_and_a_mix_with_limits_does_too() -> None:
+    # The provider's own errors are counted with its limits (SPEC.md, 4.7, lists "rate
+    # limit, 5xx" alike): three trials in a row cut off by either stop the run, and the
+    # message says by which.
+    guard = BudgetGuard(BudgetSpec(max_trials=10, max_wall_hours=1.0))
+    limited: dict[str, Any] = {"outcome": Outcome.INFRA_ERROR, "error_code": "provider_limit"}
+    errored: dict[str, Any] = {"outcome": Outcome.INFRA_ERROR, "error_code": "provider_error"}
+    for _ in range(2):
+        guard.record(_finished(None, None, **errored))
+        assert guard.may_start() is None
+    guard.record(_finished(None, None, **errored))
+    assert guard.may_start() == _ERRORED
+    assert guard.status().consecutive_limits == 3
+
+    # A graded trial is one that got through, flagged as having weathered an error or not.
+    guard.record(_finished(10, 5, flags=("provider_error_seen",), provider_signal="provider_error"))
+    assert guard.status().consecutive_limits == 0
+    # Neither kind of being cut off is "any other trial" to the other: they are one row.
+    guard.record(_finished(None, None, **limited))
+    guard.record(_finished(None, None, **errored))
+    assert guard.may_start() is None
+    guard.record(_finished(None, None, **limited))
+    assert guard.may_start() == _CUT_OFF
+
+
+def test_a_run_stops_after_three_provider_errors_in_a_row(tmp_path: Path) -> None:
+    # Through the trial layer: the agent is answered with the provider's own errors until
+    # it gives up. Each such trial is the provider's failure and not the harness's crash,
+    # so the third in a row stops the run, as a third limit does.
+    cfg, trees = _seed_env(tmp_path, n_tasks=4)
+    out = _run(cfg, trees, [_errored()] * 4)
+    assert (out.exit_code, out.status, out.completed_trials) == (2, "interrupted", 3), out
+    assert out.message == _ERRORED
+    assert out.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        rows = EvalStore(cat).trials(out.run_id, "arm-a")
+    assert [(row.status, row.outcome, row.error_code) for row in rows] == [
+        ("done", Outcome.INFRA_ERROR, "provider_error")
+    ] * 3 + [("pending", None, None)]
 
 
 def test_a_run_stops_at_its_token_cap_and_a_resume_with_a_larger_cap_goes_on(
