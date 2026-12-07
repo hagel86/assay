@@ -13,6 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from conftest import fake_docker
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -163,5 +164,17 @@ def test_a_test_with_no_marker_gets_the_fake_docker_where_marked_tests_are_selec
     # Not the default suite: the marked tests are to run, with the docker of the machine. In
     # such a run the guard is put in front for each unmarked test alone, and taken away after.
     done = _run_inner(tmp_path, _UNMARKED, "-m", "not openshell")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_inner_run_is_the_default_suite_whatever_the_environment_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Whoever runs the suite may have PYTEST_ADDOPTS set, with a mark expression in it. The
+    # runs that test the guard are to be the default suite whatever it says.
+    monkeypatch.setenv("PYTEST_ADDOPTS", '-m "not integration"')
+
+    done = _run_inner(tmp_path, _AT_IMPORT)
 
     assert done.returncode == 0, done.stdout + done.stderr
