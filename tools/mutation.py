@@ -537,7 +537,7 @@ def read_baseline(text: str) -> Baseline:
         names[part] = _names(named[str(part)], counts[part], f"{BASELINE}: part {part}: ")
     stray = sorted(set(named) - {str(part) for part in names})
     if stray:
-        raise MutationError(f"{where} it names survivors for part {stray[0]}, and is of {parts}")
+        raise MutationError(f"{where} it names survivors for part {stray[0]!r}, and is of {parts}")
     return Baseline(run, parts, counts, names)
 
 
