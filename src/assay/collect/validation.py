@@ -156,8 +156,11 @@ def validate(
 ) -> Validated | Rejected:
     """Run A once, B and C ``flake_runs`` times, then compare the statuses into the lists.
 
-    A is a smoke run whose log is never read. Every B/C log is parsed; a rejection of
-    any kind stops the validation at once, with no further runner call. A B run that
+    An unknown ``log_parser`` rejects at step A as ``unsupported_log_parser`` before any
+    runner call. A is a smoke run whose log is never read. Every B/C log is parsed with
+    the registered parser — repeated test ids reject as ``duplicate_tests``, unreadable
+    logs as ``unparseable_log`` — and a rejection of any kind stops the validation at
+    once, with no further runner call. A B run that
     fails to collect rejects as ``tests_reference_new_symbols``; a C run that fails to
     collect rejects as ``unstable_test_ids``. An import skip in B is judged after C:
     one that no C run repeats rejects as ``tests_reference_new_symbols``, one every C
