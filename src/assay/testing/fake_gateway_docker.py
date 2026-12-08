@@ -12,6 +12,11 @@ host's own loopback, and the networks are names in a set. So where two container
 the same port, which on a real host each has on a network of its own, the second is given
 ports of its own here, and the calls naming the configured ones are made on them.
 
+``docker start`` answers once the entry point has said it listens. Tests run side by side
+on one host, as the nightly's workers do, and between the look at the ports and the entry
+point's bind another process can take one: a container that stopped for that is started
+again on ports of its own, three times at most.
+
 With ``live=False`` nothing is started: the control endpoint is answered from
 ``state_reply`` to a GET and with a fixed reply to a POST. With ``deaf=True`` every
 control call fails as it would against an endpoint that is not there.
