@@ -296,4 +296,3 @@ def test_sequential_pytest_sessions_keep_fake_docker_aligned_and_clean(tmp_path:
     for d in result["dirs"]:
         assert not Path(d).exists(), f"fake-docker dir still exists: {d}"
         assert d not in final_path_entries, f"fake-docker dir still on PATH: {d}"
-
