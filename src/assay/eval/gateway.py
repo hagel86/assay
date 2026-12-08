@@ -141,7 +141,8 @@ class GatewaySession:
     @property
     def denials(self) -> tuple[GatewayDenial, ...]:
         """The first ``DENIALS_KEPT`` the gateway refused on its own, in order: a wrong
-        placeholder, a model the trial may not ask for, a path it does not serve."""
+        placeholder, a model the trial may not ask for, a path it does not serve, a tunnel
+        it does not make."""
         return tuple(self._denials)
 
     @property
@@ -642,6 +643,11 @@ class _Handler(BaseHTTPRequestHandler):
     do_DELETE = _handle
 
     def do_CONNECT(self) -> None:
+        # A tunnel would take the trial out through its gateway to any host at all. It is
+        # refused before its target is looked at, and kept with the trial's other refusals.
+        session = self.gateway.session
+        if session is not None:
+            session.note_denial(403, "tunnel")
         self._log_request(403)
         self._send_error(403, "permission_error", "the gateway does not tunnel")
 

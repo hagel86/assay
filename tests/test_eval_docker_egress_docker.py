@@ -3,31 +3,44 @@
 Deselected unless ``-m integration``, and skipped one by one, saying why, unless the host
 has what they need:
 
-- Docker, ``ASSAY_TEST_BASE_IMAGE``: a digest-pinned image with ``python3`` in it.
+- Docker, ``ASSAY_TEST_BASE_IMAGE``: a digest-pinned image with ``python3`` in it, as
+  ``python@sha256:<digest>`` or as the bare digest.
 - For every test that runs a trial, ``ASSAY_TEST_GATEWAY_IMAGE``: a digest-pinned stock Python
   image, which the gateway runs in its own container from.
-- For the test of the host rule: ``iptables``, and the right to change it. (The test of one
-  trial against another's gateway tries the rule too, and needs neither: what it saw without
-  it is what it reports.)
+- For the test of the host rule: ``iptables``, and the right to change it, which is root's or
+  sudo's without a password. (The test of one trial against another's gateway tries the rule
+  too, and needs neither: what it saw without it is what it reports.)
+- For the test of the gateway container's DNS: a host closed to its containers, as one is
+  with the line of ``docs/DOCKER-EGRESS.md`` 2.1 installed.
 - For the real-harness check: ``ASSAY_TEST_HARNESS_BUNDLE``, ``ASSAY_TEST_HARNESS_COMMAND``,
   ``ASSAY_TEST_HARNESS_ENV``, ``ASSAY_TEST_MODEL`` and ``ASSAY_TEST_MODEL_TOKEN``.
 - For the one request that leaves the host, with a token that is good for nothing:
   ``ASSAY_TEST_UPSTREAM_BASE_URL``. Without it that test skips and none leaves the host.
 
-**Run on OrbStack (5 Dec 2026), with the gateway in its container and the upstream named**
-(option B): five pass and two skip. A trial reaches its gateway and nothing else; one trial's
-container cannot reach another trial's gateway; the agent's requests are answered as the gateway
-answers them, and the CLI's run goes through a real sandbox and its gateway end to end. The host
-rule has nothing to close there (the daemon runs in a virtual machine, which already drops a
-container's packets to the host's own services), and the real-harness check needs a harness:
-those two skip, and say why. **They have not been run on a Linux host.** The first run there is a
-test of these tests as much as of the isolation.
+With ``ASSAY_TEST_MUST_RUN=1`` (``tests/conftest.py``) a test that skips fails the run. CI's
+Docker job sets it: there everything above is to be had but a harness, and the real-harness
+check and the opt-in request are left out by ``--deselect`` (``docs/DOCKER-EGRESS.md``, 3.4).
+
+**Run on OrbStack (6 Dec 2026)**, with the gateway in its container: five pass and three
+skip. A trial reaches its gateway and nothing else; one trial's container cannot reach another
+trial's gateway; the agent's requests are answered as the gateway answers them; the CLI's run
+goes through a real sandbox and its gateway end to end; the gateway container resolves its
+provider's name. The second service of the host is refused there without any rule (the daemon
+runs in a virtual machine, and the listener is not in it), so the host rule has nothing to
+close; the real-harness check needs a harness, and the request to the provider a variable:
+those three skip, and say why.
+
+**On GitHub's ``ubuntu-latest`` runner (6 Dec 2026)**, in CI, with the line of
+``docs/DOCKER-EGRESS.md`` 2.1 installed first: all pass but the real-harness check and the
+opt-in request, the rule of one trial among them. What that run established is written up
+there (section 5.3).
 
 What the tests establish is written up in ``docs/DOCKER-EGRESS.md``.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -62,6 +75,7 @@ from assay.eval.sandbox.base import (
     SandboxSpec,
 )
 from assay.eval.sandbox.docker_backend import DockerBackend, DockerHandle
+from assay.eval.sandbox.gateway_container import ContainerGateway
 from assay.eval.store import EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import SourceTarget, TreeCache
@@ -213,15 +227,29 @@ def _subnet(network: str) -> str:
     ).strip()
 
 
+def _host_address(network: str) -> str:
+    """The host's own address on ``network``: its bridge's, which is where the host's services
+    are. Asked of docker as the preflight probe asks it."""
+    return _docker(
+        ["network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", network]
+    ).strip()
+
+
+def _firewall(args: Sequence[str]) -> list[str]:
+    """The call that changes the host's firewall: ``iptables`` by itself with root, and through
+    ``sudo`` without a password otherwise, which is the right a CI runner's user has."""
+    if os.geteuid() != 0 and shutil.which("sudo") is not None:
+        return ["sudo", "-n", "iptables", *args]
+    return ["iptables", *args]
+
+
 def _iptables(args: Sequence[str], *, must: bool = True) -> None:
     """Change the host's firewall. Without the right to, the test skips and says so."""
     if shutil.which("iptables") is None:
         if must:
             pytest.skip("iptables is not installed: the host rule cannot be set here")
         return
-    done = subprocess.run(
-        ["iptables", *args], capture_output=True, text=True, timeout=30, check=False
-    )
+    done = subprocess.run(_firewall(args), capture_output=True, text=True, timeout=30, check=False)
     if done.returncode != 0 and must:
         pytest.skip(f"cannot change the host's firewall (needs root): {done.stderr.strip()[:200]}")
 
@@ -310,7 +338,12 @@ def test_the_host_rule_closes_the_host_to_a_trial_and_leaves_its_own_gateway_ope
     image = _image()
     monkeypatch.setenv(_TOKEN_ENV, "not-a-real-token")
     with _host_listener() as second_port, _trial(image, tmp_path / "w", "ev14c-rule") as handle:
-        bridge, gateway_port = _bridge_and_port(handle)
+        # The network's bridge address, which is the host. The gateway's address is not it: that
+        # was the bridge's when the gateway ran on the host, and is another container's now. The
+        # second service was asked there until 6 Dec 2026, refused by that container on every
+        # host, and the test skipped everywhere.
+        bridge = _host_address(_network(handle))
+        gateway_port = _bridge_and_port(handle)[1]
         target = ("second_listener", bridge, second_port)
 
         def reach() -> dict[str, str]:
@@ -319,7 +352,7 @@ def test_the_host_rule_closes_the_host_to_a_trial_and_leaves_its_own_gateway_ope
         without = reach()
         if without["second_listener"] != "reached":
             pytest.skip(
-                "this host already drops a container's packets to the host's own services, "
+                "without any rule a trial's container cannot reach a service of this host, "
                 f"so the rule has nothing left to close here. What the container saw: "
                 f"{without['second_listener']}"
             )
@@ -361,6 +394,58 @@ def test_one_trials_container_cannot_reach_another_trials_gateway(
             )
         else:
             assert without["own_gateway"] == "reached", without
+
+
+# ---- The gateway container's DNS, with the host closed to its containers ----------------
+
+
+# Run in the gateway's container: the addresses its provider's name resolves to, or why none did.
+_LOOKUP = """\
+import json, socket, sys
+try:
+    print(json.dumps(sorted({answer[4][0] for answer in socket.getaddrinfo(sys.argv[1], 443)})))
+except OSError as error:
+    print(json.dumps({"failed": f"{type(error).__name__}: {error}"}))
+"""
+
+
+def test_with_the_host_closed_to_its_containers_the_gateway_container_still_resolves_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The one line a Linux host needs (docs/DOCKER-EGRESS.md, 2.1) drops every packet a Docker
+    # bridge sends to the host. The gateway reaches its provider by name, so the line closes the
+    # host and gives away nothing if the gateway's DNS survives it; if it does not, no request
+    # of a trial's ever reaches a provider. Where the host is open to its containers no such
+    # line is in place, and there is nothing here for the DNS to survive.
+    image, _gateway = _image(), _gateway_image()
+    monkeypatch.setenv(_TOKEN_ENV, "not-a-real-token")
+    if not DockerBackend().probe_host_isolation(image):
+        pytest.skip(
+            "this host is open to its containers, so no rule closes it: nothing for the "
+            "gateway's DNS to survive"
+        )
+    with _trial(image, tmp_path / "w", "ev14c-dns") as handle:
+        assert isinstance(handle.gateway, ContainerGateway)
+        said = _docker(
+            [
+                "exec",
+                "--user",
+                "65534:65534",
+                handle.gateway.name,
+                "python",
+                "-P",
+                "-s",
+                "-B",
+                "-c",
+                _LOOKUP,
+                _HOST,
+            ]
+        )
+    seen = json.loads(said)
+
+    assert "failed" not in seen, seen
+    assert seen, seen
+    assert all(ipaddress.ip_address(address) for address in seen), seen
 
 
 # ---- The real harness, skipped unless all of it is configured ---------------------------
@@ -798,9 +883,14 @@ def test_eval_run_from_the_cli_goes_through_a_real_sandbox_and_its_gateway(
     cat_dir = tmp_path / "cat"
     with FileCatalog(cat_dir) as cat:
         _seed(cat, base_sha, test_patch, gold_patch)
+        # The catalog keeps the bare digest, however the variable names the image: it has no
+        # room for a repository's name, which a Dockerfile's FROM needs.
         for record in cat.list_records(RecordFilter()):
             cat.upsert_record(
-                replace(record, environment=replace(record.environment, image_digest=image))
+                replace(
+                    record,
+                    environment=replace(record.environment, image_digest=image.rpartition("@")[2]),
+                )
             )
     document = _asks_document(tmp_path, gateway, _UPSTREAM.base_url, {})
     document["tasks"] = {"ids": ["github:org/repo:1"]}

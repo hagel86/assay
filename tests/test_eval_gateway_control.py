@@ -192,3 +192,20 @@ def test_read_control_believes_only_a_script_that_finished_and_said_a_status() -
         with pytest.raises(ControlError, match=why) as caught:
             read_control(code, out, err)
         assert placeholder not in str(caught.value)
+
+
+def test_a_call_that_ran_out_of_its_time_box_is_raised_as_a_class_of_its_own() -> None:
+    # The harness asks again for a read that ran out of its time box, and for nothing else
+    # that came back wrongly. So that one is raised as a class of its own, under the rest: a
+    # container that is not running, or a reply that cannot be read, is final.
+    with pytest.raises(ControlError, match="time box") as over:
+        read_control(None, "", "")
+    assert type(over.value) is not ControlError, type(over.value)
+    for code, out, err in [
+        (125, "", "docker: Error response from daemon: container is not running"),
+        (0, "not a status\n", ""),
+        (0, "200\nnot json", ""),
+    ]:
+        with pytest.raises(ControlError) as caught:
+            read_control(code, out, err)
+        assert type(caught.value) is ControlError, (code, out, type(caught.value))

@@ -291,6 +291,20 @@ def test_the_upstream_is_taken_from_config_never_from_the_request(upstream: _Ups
         assert len(upstream.requests) == 1
 
 
+def test_a_tunnel_asked_of_the_gateway_is_refused_and_kept_as_a_denial(upstream: _Upstream) -> None:
+    # CONNECT is the one request that would take a trial out through its gateway to any host
+    # at all. It is refused before its target is looked at, nothing reaches the upstream, and
+    # the refusal is kept and counted with the trial's, as each of the gateway's is.
+    with _running(upstream) as (gateway, session):
+        status, _, _ = _call(
+            gateway, placeholder=session.placeholder, method="CONNECT", target="evil.example:443"
+        )
+        assert status == 403
+    assert upstream.requests == []
+    assert session.denials_counted == ((403, "tunnel", 1),)
+    assert [refusal.reason for refusal in session.denials] == ["tunnel"]
+
+
 def test_a_streamed_response_reaches_the_client_intact_and_as_it_arrives(
     upstream: _Upstream,
 ) -> None:
