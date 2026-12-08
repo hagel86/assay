@@ -1446,6 +1446,22 @@ def test_a_source_file_that_cannot_be_read_fails_the_run_and_names_the_file(
     )
 
 
+def test_a_source_file_that_is_not_text_fails_the_run_and_names_the_file(
+    git_repo: GitRepo,
+) -> None:
+    # One whose bytes are not text is named as one the disk refuses to give is, and is not
+    # shown in a traceback.
+    _project(git_repo)
+    (git_repo.path / "src" / "calc" / "consts.py").write_bytes(b"\xff\xfe\x00\x00")
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert "Traceback" not in done.stderr, done.stderr
+    assert done.stderr.strip().startswith("mutation: src/calc/consts.py: not text ("), done.stderr
+
+
 def test_a_change_that_touches_no_source_file_mutates_nothing_and_passes(git_repo: GitRepo) -> None:
     _project(git_repo)
     base = git_repo.git("rev-parse", "HEAD").strip()
