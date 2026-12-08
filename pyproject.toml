@@ -54,8 +54,9 @@ python_classes = ""
 markers = [
     "integration: needs docker or network; opt-in",
     "openshell: needs a live OpenShell; opt-in",
+    "nightly: a whole run over many seeds; on the schedule, not with the suite",
 ]
-addopts = '-m "not integration and not openshell"'
+addopts = '-m "not integration and not openshell and not nightly"'
 # A test that hangs — a poll loop whose exit is gone, a listener nobody answers —
 # fails at two minutes instead of hanging the whole suite.
 timeout = 120.0
