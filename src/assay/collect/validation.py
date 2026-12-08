@@ -148,6 +148,7 @@ def validate(
     timeout: timedelta,
     flake_runs: int,
     flake_policy: str = "instance",
+    log_parser: str = "pytest_json",
 ) -> Validated | Rejected:
     """Run A once, B and C ``flake_runs`` times, then compare the statuses into the lists.
 
@@ -171,6 +172,7 @@ def validate(
         raise ValueError(f"unsupported flake policy: {flake_policy!r} (only 'instance' or 'test')")
     if flake_runs < 1:
         raise ValueError(f"flake_runs must be at least 1, got {flake_runs}")
+    _ = log_parser
 
     # Step A is a smoke run: its exceptions and exit code reject, its log is never parsed.
     try:
