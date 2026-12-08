@@ -68,6 +68,15 @@ def test_every_workflow_and_job_has_a_clear_display_name() -> None:
                 "boundary": "Formal boundary proof",
             },
         ),
+        "release.yml": (
+            "Release",
+            {
+                "build": "Build sdist and wheel",
+                "attest": "Attest build provenance",
+                "publish-pypi": "Publish to PyPI",
+                "publish-testpypi": "Dry-run publish to TestPyPI",
+            },
+        ),
         "simulation.yml": (
             "Eval Simulation",
             {
