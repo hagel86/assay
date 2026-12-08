@@ -74,6 +74,12 @@ def test_every_workflow_and_job_has_a_clear_display_name() -> None:
                 "seeds": "340-seed fake-harness sweep",
             },
         ),
+        "links.yml": (
+            "Links",
+            {
+                "links": "Local links in README.md and docs/",
+            },
+        ),
     }
 
     workflows = _all_workflows()

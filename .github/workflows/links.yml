@@ -1,0 +1,27 @@
+# The local links of README.md and docs/, and only those. Offline mode excludes the
+# remote http(s) links and badge images, so the network can never fail the job; a local
+# link whose target does not exist does. Fragments are checked too: a #heading link is
+# read against the headings of the file it names, in the same file or another local one,
+# and lychee's anchors are GitHub's.
+name: Links
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    name: Local links in README.md and docs/
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The local links in README.md and docs/, as lychee reads them
+        run: >
+          docker run --rm --volume "$PWD:/repo:ro" --workdir /repo
+          lycheeverse/lychee:0.24.2 --offline --include-fragments README.md docs/
