@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+import assay
 from assay.eval.gateway_serve import CONTROL_HOST
 from assay.eval.gateway_service import CONFIG_ENV
 from assay.eval.sandbox.gateway_payload import (
@@ -105,6 +106,23 @@ def test_the_payload_is_this_package_and_what_it_imports_as_source(tmp_path: Pat
     assert not list(payload.rglob("*.pyc"))
     assert not list(payload.rglob("*.so"))
     assert not list(payload.rglob("*.pyd"))
+
+
+def test_the_payload_is_staged_from_where_the_package_says_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `assay.__file__` is the one place staging looks for the package. conftest leans on
+    # that under mutmut (see serve_the_unmutated_package), so it is said here.
+    elsewhere = tmp_path / "elsewhere" / "assay" / "__init__.py"
+    elsewhere.parent.mkdir(parents=True)
+    elsewhere.write_text("VERSION = 'elsewhere'\n", encoding="utf-8")
+    monkeypatch.setattr(assay, "__file__", str(elsewhere))
+
+    payload = stage_gateway_payload(tmp_path / "stage")
+
+    assert (payload / "assay" / "__init__.py").read_text(encoding="utf-8") == (
+        "VERSION = 'elsewhere'\n"
+    )
 
 
 def test_staging_never_merges_into_a_payload_that_is_already_there(tmp_path: Path) -> None:

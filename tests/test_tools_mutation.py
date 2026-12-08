@@ -1,0 +1,1513 @@
+"""The mutation run's driver, ``tools/mutation.py``, on a small project of its own.
+
+mutmut makes the mutants and runs the tests on each. The driver says which files to mutate,
+reads what came out, and fails the run on a mutant no test could tell from the original.
+"""
+
+from __future__ import annotations
+
+import configparser
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import pytest
+from conftest import GitRepo
+
+from tools import mutation
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+_ADD = "def add(a, b):\n    return a + b\n"
+_TWICE = "def twice(x):\n    return x * 2\n"
+# A test that can tell `a - b` from `a + b`, and one that cannot (0 - 0 is 0 too).
+_STRONG_TEST = (
+    "from calc.calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+    "    assert add(-1, 1) == 0\n"
+)
+_WEAK_TEST = "from calc.calc import add\n\n\ndef test_add():\n    assert add(0, 0) == 0\n"
+# `x / 2` and `x * 2` agree on 0, so this one leaves that mutant alive.
+_WEAK_TOO = "from calc.other import twice\n\n\ndef test_twice():\n    assert twice(0) == 0\n"
+_ALLOWLIST = "mutmut-allowlist.txt"
+# What each part's baseline holds for it: a count of survivors.
+_BASELINE = "mutmut-baseline.json"
+# What `mutmut show` says of calc.py's one mutant.
+_ADD_DIFF = "-    return a + b\n+    return a - b"
+
+
+def _project(git_repo: GitRepo, *, test: str = _STRONG_TEST, other: str | None = _WEAK_TOO) -> None:
+    """A project of two modules, each with a test. ``HEAD`` holds all of it."""
+    files = {
+        "pyproject.toml": '[tool.pytest.ini_options]\naddopts = "-p no:cacheprovider"\n',
+        "src/calc/__init__.py": "",
+        "src/calc/calc.py": _ADD,
+        "tests/test_calc.py": test,
+    }
+    if other is not None:
+        files["src/calc/other.py"] = _TWICE
+        files["tests/test_other.py"] = other
+    git_repo.commit(files)
+
+
+def _run(project: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """The driver, run in ``project`` as CI runs it in the repository."""
+    return subprocess.run(
+        [sys.executable, "-m", "tools.mutation", *args],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+        env={**os.environ, "PYTHONPATH": str(_ROOT)},
+    )
+
+
+def test_a_mutant_no_test_can_tell_from_the_original_fails_the_run_and_is_shown(
+    git_repo: GitRepo,
+) -> None:
+    _project(git_repo, test=_WEAK_TEST)
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    # Each one by name, with where it is and what it does differently.
+    for name, where, before, after in (
+        ("calc.calc.x_add__mutmut_1", "src/calc/calc.py:2", "return a + b", "return a - b"),
+        ("calc.other.x_twice__mutmut_1", "src/calc/other.py:2", "return x * 2", "return x / 2"),
+        ("calc.other.x_twice__mutmut_2", "src/calc/other.py:2", "return x * 2", "return x * 3"),
+    ):
+        assert f"survived  {name}  {where}" in done.stdout, done.stdout
+        assert f"-    {before}\n+    {after}" in done.stdout
+    assert "3 mutants: 0 killed, 3 survived" in done.stdout, done.stdout
+
+
+def test_a_test_that_can_tell_the_mutant_from_the_original_passes_the_run(
+    git_repo: GitRepo,
+) -> None:
+    _project(git_repo, test=_STRONG_TEST, other=None)
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "1 killed" in done.stdout and "0 survived" in done.stdout, done.stdout
+
+
+def test_a_mutant_no_test_reaches_is_counted_and_does_not_fail_the_run(git_repo: GitRepo) -> None:
+    # What fails a run is a mutant that survived. One no test reached is a gap in the tests,
+    # said here and in the nightly report, not a change that broke anything.
+    _project(git_repo, test=_STRONG_TEST, other=None)
+    git_repo.commit({"src/calc/other.py": _TWICE})
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "3 mutants: 1 killed, 0 survived, 2 no tests" in done.stdout, done.stdout
+
+
+def test_a_source_file_with_nothing_to_mutate_passes_without_running_mutmut(
+    git_repo: GitRepo,
+) -> None:
+    git_repo.commit(
+        {
+            "src/calc/__init__.py": "",
+            "src/calc/consts.py": "TWO = 2\n",
+            "tests/test_consts.py": "from calc.consts import TWO\n\n\ndef test_two():\n"
+            "    assert TWO == 2\n",
+        }
+    )
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "nothing to mutate" in done.stdout, done.stdout
+
+
+def test_only_the_files_changed_since_the_base_are_mutated(git_repo: GitRepo) -> None:
+    # calc.py is well tested and other.py is not. A change to calc.py alone must not fail on
+    # other.py's surviving mutant; every file at once must.
+    _project(git_repo)
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.commit({"src/calc/calc.py": '"""Sums."""\n\n' + _ADD, "README.md": "words\n"})
+
+    changed = _run(git_repo.path, "--base", base)
+
+    assert changed.returncode == 0, changed.stdout + changed.stderr
+    assert "mutation: mutating 1 file(s): src/calc/calc.py" in changed.stdout, changed.stdout
+    every = _run(git_repo.path, "--all")
+    assert every.returncode == 1 and "calc.other.x_twice__mutmut_1" in every.stdout
+
+
+def test_a_verdict_from_an_earlier_run_does_not_stand_once_a_test_is_weakened(
+    git_repo: GitRepo,
+) -> None:
+    # A passing run first, so that a cached "killed" would be there to be reused.
+    _project(git_repo, test=_STRONG_TEST, other=None)
+    assert _run(git_repo.path, "--all").returncode == 0
+    git_repo.commit({"tests/test_calc.py": _WEAK_TEST})
+
+    again = _run(git_repo.path, "--all")
+
+    assert again.returncode == 1, again.stdout + again.stderr
+    assert "calc.calc.x_add__mutmut_1" in again.stdout
+
+
+def test_what_an_earlier_run_left_behind_does_not_stand_in_a_later_one(git_repo: GitRepo) -> None:
+    # A run on calc.py alone has mutmut copy other.py aside unmutated, and mutmut keeps what
+    # it copied for its later runs. The next run, on everything, must mutate it all the same:
+    # its surviving mutants are this run's to report.
+    _project(git_repo)
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.commit({"src/calc/calc.py": '"""Sums."""\n\n' + _ADD})
+    assert _run(git_repo.path, "--base", base).returncode == 0
+
+    every = _run(git_repo.path, "--all")
+
+    assert every.returncode == 1, every.stdout + every.stderr
+    assert "survived  calc.other.x_twice__mutmut_1" in every.stdout, every.stdout
+
+
+def test_a_stale_bytecode_file_masks_what_the_source_says_now_until_the_cache_is_cleared(
+    tmp_path: Path,
+) -> None:
+    # A mutation run puts a mutated line into a source file and the original back afterwards.
+    # Where the two are the same size and the file keeps its mtime, a .pyc compiled from one
+    # is taken for the other's: Python checks nothing else.
+    package = tmp_path / "pkg"
+    package.mkdir()
+    source = package / "mod.py"
+    source.write_text("def answer():\n    return 1\n")
+    env = {**os.environ, "PYTHONPATH": str(package)}
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+
+    def what_python_says() -> str:
+        done = subprocess.run(
+            [sys.executable, "-c", "import mod; print(mod.answer())"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.strip()
+
+    assert what_python_says() == "1"  # which compiles the source and leaves its .pyc behind
+    assert list((package / "__pycache__").glob("mod.*.pyc"))
+    before = source.stat()
+    source.write_text("def answer():\n    return 2\n")  # the same size
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))  # and the same mtime
+    assert what_python_says() == "1"  # not what the source says
+    # What the interpreter is installed with is nobody's source, and is left alone.
+    installed = tmp_path / ".venv" / "lib" / "__pycache__" / "x.pyc"
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(b"")
+
+    assert mutation.clear_pycache(tmp_path) == 1
+
+    assert installed.exists()
+    assert what_python_says() == "2"
+
+
+def test_the_run_clears_every_bytecode_cache_before_it_copies_the_tree(git_repo: GitRepo) -> None:
+    # mutmut copies src/ and tests/ into its own directory; what is compiled in either is
+    # copied with it.
+    _project(git_repo, test=_STRONG_TEST, other=None)
+    stale = [
+        git_repo.path / "src" / "calc" / "__pycache__" / "calc.cpython-312.pyc",
+        git_repo.path / "tests" / "__pycache__" / "test_calc.cpython-312.pyc",
+    ]
+    for path in stale:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"stale")
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not [path.parent for path in stale if path.parent.exists()]
+
+
+def test_whatever_else_is_at_the_root_goes_along_for_the_tests_to_read(tmp_path: Path) -> None:
+    # The tests read README.md, docs/, policies/ and .github/ from the repository's root.
+    # mutmut runs them from its own copy of the tree, so each has to be in it: everything at
+    # the root goes, but for the checkout, the environment and mutmut's own directories.
+    for name in ("docs", ".github", "policies", "tools", ".venv", ".git", "src", "mutants"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "README.md").write_text("# a repository\n", encoding="utf-8")
+    (tmp_path / ".venv" / "lib").mkdir()
+
+    config = mutation.write_config(tmp_path, None)
+
+    read = configparser.ConfigParser()
+    read.read(config)
+    assert [name for name in read.get("mutmut", "also_copy").split("\n") if name] == [
+        ".github/",
+        "README.md",
+        "docs/",
+        "policies/",
+        "tools/",
+    ]
+
+
+def test_a_shard_is_its_share_of_the_files_and_no_more(tmp_path: Path) -> None:
+    # The nightly run is cut into parts that each fit a job. Every file is in one part,
+    # and the source is spread as evenly as the files allow: 240 bytes over two parts, and
+    # neither has more than half.
+    sizes = {"a.py": 100, "b.py": 90, "c.py": 20, "d.py": 15, "e.py": 10, "f.py": 5}
+    for name, size in sizes.items():
+        (tmp_path / name).write_bytes(b" " * size)
+
+    parts = [mutation.shard(tmp_path, sorted(sizes), index, 2) for index in (1, 2)]
+
+    assert sorted(name for part in parts for name in part) == sorted(sizes)
+    assert not set(parts[0]) & set(parts[1])
+    assert [sum(sizes[name] for name in part) for part in parts] == [120, 120]
+
+
+def test_a_shard_of_the_full_run_mutates_its_own_files_alone(git_repo: GitRepo) -> None:
+    _project(git_repo)
+    files = ("src/calc/calc.py", "src/calc/other.py")
+
+    runs = [_run(git_repo.path, "--all", "--shard", f"{index}/2") for index in (1, 2)]
+
+    by_file = {}
+    for done in runs:
+        (said,) = [
+            line for line in done.stdout.splitlines() if line.startswith("mutation: mutating")
+        ]
+        (name,) = [name for name in files if name in said]
+        by_file[name] = done
+    assert set(by_file) == set(files), [done.stdout for done in runs]
+    assert by_file[files[0]].returncode == 0, by_file[files[0]].stdout
+    assert by_file[files[1]].returncode == 1, by_file[files[1]].stdout + by_file[files[1]].stderr
+    assert "survived  calc.other.x_twice__mutmut_1" in by_file[files[1]].stdout
+
+
+def test_a_shard_that_is_not_one_part_of_the_whole_is_refused(git_repo: GitRepo) -> None:
+    _project(git_repo)
+    for scope, shard in (
+        (("--base", "HEAD"), "1/2"),
+        (("--all",), "0/2"),
+        (("--all",), "3/2"),
+        (("--all",), "2"),
+    ):
+        done = _run(git_repo.path, *scope, "--shard", shard)
+
+        assert done.returncode == 2 and "usage:" in done.stderr, done.stdout + done.stderr
+
+
+# --- The nightly run as a ratchet ---
+
+
+def _baseline(
+    counts: dict[int, int],
+    run: str = "https://example.com/runs/1",
+    names: Mapping[int, Sequence[object]] | None = None,
+) -> str:
+    """A baseline as it is committed, for parts 1 to ``len(counts)``, naming the survivors of
+    each part's run as ``names`` gives them, in its order."""
+    said = {str(part): count for part, count in sorted(counts.items())}
+    held = f'{{"run": "{run}", "parts": {len(counts)}, "survived": {json.dumps(said)}'
+    if names is not None:
+        named = {str(part): list(found) for part, found in sorted(names.items())}
+        held += f', "names": {json.dumps(named)}'
+    return held + "}"
+
+
+def test_a_part_may_leave_its_baseline_and_the_margin_on_it_and_not_one_more(
+    git_repo: GitRepo,
+) -> None:
+    # The nightly run fails every night on the mutants that survive it, so its red says
+    # nothing. As a ratchet it fails only when a part leaves more alive than its baseline
+    # holds for it, and a margin over that: as many passes, so does fewer, and so does what
+    # is inside the margin.
+    _project(git_repo)
+    for held, code, said in (
+        (2, 0, "2 survived, as many as the baseline of 2"),
+        (1, 0, "2 survived, 1 more than the baseline of 1, inside its margin of 1"),
+        (0, 1, "2 survived, 2 more than the baseline of 0, over its margin of 0"),
+        (3, 0, '2 survived, 1 fewer than the baseline of 3: to lower it, write "1": 2'),
+    ):
+        git_repo.commit({_BASELINE: _baseline({1: held})})
+
+        done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", _BASELINE)
+
+        assert done.returncode == code, done.stdout + done.stderr
+        assert said in done.stdout, done.stdout
+    # A run that is not given the baseline is not a ratchet: one survivor fails it, as a
+    # pull request's run is failed.
+    plain = _run(git_repo.path, "--all")
+    assert plain.returncode == 1, plain.stdout + plain.stderr
+
+
+@pytest.mark.parametrize(
+    "held, limit",
+    [
+        (0, 0),
+        (1, 2),
+        (49, 50),
+        (50, 51),
+        (51, 53),
+        (100, 102),
+        (764, 780),
+        (926, 945),
+        (1136, 1159),
+        (1358, 1386),
+        (1839, 1876),
+    ],
+)
+def test_the_margin_is_two_per_cent_of_the_baseline_rounded_up(
+    tmp_path: Path, held: int, limit: int
+) -> None:
+    # The count of a part's survivors is not the same from one run to the next: of two runs
+    # of one code, each had parts some survivors over the other's, with nothing changed. So a
+    # part passes at its baseline, and at the baseline with two per cent over it, and fails
+    # one survivor past that.
+    baseline = mutation.read_baseline(_baseline({1: held}))
+
+    def verdict_of(alive: int) -> int:
+        ratchet = mutation.Ratchet(baseline, 1, 1, tmp_path / "mutation-result-1.json")
+        mutants = [mutation.Mutant(f"m{n}", "survived") for n in range(alive)]
+        return mutation.verdict(mutants, mutants, {}, ratchet)
+
+    assert verdict_of(held) == 0
+    assert verdict_of(limit) == 0
+    assert verdict_of(limit + 1) == 1
+
+
+def test_a_run_of_another_number_of_parts_than_the_baseline_is_refused(git_repo: GitRepo) -> None:
+    # The baseline is of parts: what the first of six left alive says nothing of the first
+    # of five. A run cut otherwise is not the run the baseline is for.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+
+    done = _run(git_repo.path, "--all", "--shard", "1/2", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "the baseline is of 1 part, and this run is of 2" in done.stdout + done.stderr
+
+
+def test_a_baseline_that_is_not_one_fails_the_run_and_says_what_is_wrong_with_it() -> None:
+    # The file is read once a night and by nothing else, so what is wrong with it is said
+    # then, or it would pass for a baseline.
+    good = json.loads(_baseline({1: 1136, 2: 764}))
+    baseline = mutation.read_baseline(_baseline({1: 1136, 2: 764}))
+    assert (baseline.run, baseline.parts, baseline.survived) == (
+        "https://example.com/runs/1",
+        2,
+        {1: 1136, 2: 764},
+    )
+    for broken, said in (
+        ("", "not JSON"),
+        ("[]", "not an object"),
+        (json.dumps({**good, "survived": {"1": 1136}}), "holds nothing for part 2 of 2"),
+        (json.dumps({**good, "survived": {"1": -1, "2": 764}}), "part 1: -1 is not a count"),
+        (
+            json.dumps({**good, "survived": {"1": "1136", "2": 764}}),
+            "part 1: '1136' is not a count",
+        ),
+        (json.dumps({**good, "survived": {"1": True, "2": 764}}), "part 1: True is not a count"),
+        (json.dumps({key: value for key, value in good.items() if key != "run"}), "names no run"),
+        (json.dumps({**good, "parts": "2"}), "parts: '2' is not a number"),
+        (json.dumps({**good, "parts": 0}), "parts: 0 is not a number of parts"),
+        (json.dumps({**good, "extra": 1}), "extra"),
+        (json.dumps({**good, "names": []}), r"names: \[\] is not an object"),
+    ):
+        with pytest.raises(mutation.MutationError, match=said):
+            mutation.read_baseline(broken)
+
+
+def test_a_part_writes_what_it_found_for_the_ratchet_to_read(git_repo: GitRepo) -> None:
+    # Written whatever the verdict: a part past what it is allowed fails, and the run's
+    # table is to say by how much.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 0})})
+    result = "mutation-result-1.json"
+
+    done = _run(
+        git_repo.path,
+        "--all",
+        "--shard",
+        "1/1",
+        "--baseline",
+        _BASELINE,
+        "--result",
+        result,
+    )
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert (git_repo.path / result).is_file(), done.stdout + done.stderr
+    written = json.loads((git_repo.path / result).read_text(encoding="utf-8"))
+    assert written == {
+        "part": 1,
+        "parts": 1,
+        "mutants": 3,
+        "killed": 1,
+        "survived": 2,
+        "names": ["calc.other.x_twice__mutmut_1", "calc.other.x_twice__mutmut_2"],
+    }
+
+
+def test_what_a_part_wrote_counts_as_killed_only_what_a_test_killed(tmp_path: Path) -> None:
+    # A mutant whose tests ran out of their time was caught, but by no test that could tell
+    # it from the original: the night's table is not to count it among the killed.
+    mutants = [
+        mutation.Mutant("a", "killed"),
+        mutation.Mutant("b", "timeout"),
+        mutation.Mutant("c", "no tests"),
+        mutation.Mutant("d", "survived"),
+        mutation.Mutant("e", "skipped"),
+    ]
+    result = tmp_path / "mutation-result-1.json"
+    ratchet = mutation.Ratchet(mutation.read_baseline(_baseline({1: 1})), 1, 1, result)
+
+    assert mutation.verdict(mutants, [mutants[3]], {}, ratchet) == 0
+    assert json.loads(result.read_text(encoding="utf-8")) == {
+        "part": 1,
+        "parts": 1,
+        "mutants": 5,
+        "killed": 1,
+        "survived": 1,
+        "names": ["d"],
+    }
+
+
+def test_a_part_s_result_names_its_survivors_in_order(tmp_path: Path) -> None:
+    # The names are what one night is read against another by. The same survivors are the
+    # same file, whatever order the run listed them in.
+    mutants = [mutation.Mutant(name, "survived") for name in ("d", "b", "c", "a")]
+    result = tmp_path / "mutation-result-1.json"
+    ratchet = mutation.Ratchet(mutation.read_baseline(_baseline({1: 4})), 1, 1, result)
+
+    assert (
+        mutation.verdict(mutants, [mutants[2], mutants[0], mutants[3], mutants[1]], {}, ratchet)
+        == 0
+    )
+    assert json.loads(result.read_text(encoding="utf-8"))["names"] == ["a", "b", "c", "d"]
+
+
+def test_a_mutant_mutmut_left_out_fails_no_run() -> None:
+    # Caught is caught, by whichever way it came. A mutant mutmut skipped was left alive by
+    # no test, and counted with the survivors it would raise a part's count by as many as
+    # mutmut left out.
+    for caught in ("killed", "timeout", "skipped", "caught by type check", "no tests"):
+        assert not mutation.fails_the_run(mutation.Mutant("a", caught)), caught
+    assert mutation.fails_the_run(mutation.Mutant("a", "survived"))
+
+
+def test_a_refused_allowlist_entry_fails_a_part_however_few_survivors_it_left(
+    tmp_path: Path,
+) -> None:
+    # An entry that no longer holds is refused, and the mutant it named is one that survived.
+    # The baseline is not to let that through: at its count or under it, the part fails.
+    survived = mutation.Mutant("d", "survived")
+    at = mutation.Ratchet(mutation.read_baseline(_baseline({1: 1})), 1, 1, None)
+    under = mutation.Ratchet(mutation.read_baseline(_baseline({1: 5})), 1, 1, None)
+
+    assert mutation.verdict([survived], [survived], {}, at) == 0
+    assert mutation.verdict([survived], [survived], {"x": "stale"}, at) == 1
+    assert mutation.verdict([survived], [survived], {"x": "stale"}, under) == 1
+
+
+def test_a_part_of_the_nightly_run_with_nothing_to_mutate_fails_rather_than_pass(
+    git_repo: GitRepo,
+) -> None:
+    # A run with nothing to mutate passes. Not a part of the nightly run: the baseline
+    # holds survivors for that part, so files are missing, and it is not to pass as if
+    # it had killed them.
+    _project(git_repo, test=_STRONG_TEST, other=None)
+    git_repo.commit({_BASELINE: _baseline({1: 0, 2: 2})})
+
+    done = _run(git_repo.path, "--all", "--shard", "2/2", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    # It says that and nothing else: not that the files hold no function, which is another
+    # part's doing, and would send whoever reads it looking in the wrong place.
+    assert done.stdout == "", done.stdout
+    assert done.stderr.strip() == (
+        "mutation: ratchet: part 2 of 2 has nothing to mutate, where the baseline holds 2 survivors"
+    ), done.stderr
+
+
+def test_a_baseline_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
+    _project(git_repo, test=_STRONG_TEST, other=None)
+
+    done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", "no-such-baseline.json")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    # It says that and nothing else, and mutates nothing: the run ends there, and is not to
+    # go on, to crash on a baseline it has not.
+    assert done.stdout == "", done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot read the baseline 'no-such-baseline.json': "
+        "[Errno 2] No such file or directory: 'no-such-baseline.json'"
+    ), done.stderr
+
+
+def test_a_result_whose_directory_is_not_there_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # A part of the nightly run is hours of work. Where its result is to go is to be
+    # asked of the disk at the start, and not found unwritable when the work is over.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+
+    done = _run(
+        git_repo.path,
+        "--all",
+        "--shard",
+        "1/1",
+        "--baseline",
+        _BASELINE,
+        "--result",
+        "no-such-dir/result.json",
+    )
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot write the result 'no-such-dir/result.json': no directory 'no-such-dir'"
+    ), done.stderr
+
+
+def test_a_result_that_is_a_directory_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The same question, asked at the same time: a directory is there, and nothing can be
+    # written into it as a file. Found at the end, it would cost the part its whole run.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+
+    done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", _BASELINE, "--result", ".")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip() == ("mutation: cannot write the result '.': it is a directory"), (
+        done.stderr
+    )
+
+
+def test_a_result_in_a_directory_nothing_can_be_written_into_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The same question a third way: the directory is there and is not a file's place, and
+    # the run has no leave to write in it.
+    if os.geteuid() == 0:  # root writes anywhere, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+    kept = git_repo.path / "kept"
+    kept.mkdir()
+    kept.chmod(0o555)
+    try:
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            "1/1",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            "kept/result.json",
+        )
+    finally:
+        kept.chmod(0o755)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot write the result 'kept/result.json': no permission"
+    ), done.stderr
+
+
+def test_a_result_file_nothing_can_be_written_over_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # A result of the night before is there, and is to be written over. Its directory lets
+    # that be written; the file does not.
+    if os.geteuid() == 0:  # root writes anywhere, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+    result = git_repo.path / "mutation-result-1.json"
+    result.write_text("{}", encoding="utf-8")
+    result.chmod(0o444)
+    try:
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            "1/1",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            result.name,
+        )
+    finally:
+        result.chmod(0o644)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot write the result 'mutation-result-1.json': no permission"
+    ), done.stderr
+    assert result.read_text(encoding="utf-8") == "{}"
+
+
+def test_a_result_in_a_directory_that_cannot_be_looked_in_is_refused_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # A directory with no leave to look inside it: the question itself is refused, and the
+    # answer is to be the same.
+    if os.geteuid() == 0:  # root goes anywhere, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _baseline({1: 2})})
+    kept = git_repo.path / "kept"
+    kept.mkdir()
+    kept.chmod(0o000)
+    try:
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            "1/1",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            "kept/result.json",
+        )
+    finally:
+        kept.chmod(0o755)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip().startswith(
+        "mutation: cannot write the result 'kept/result.json': no permission ("
+    ), done.stderr
+
+
+# --- The whole nightly run, read against the baseline ---
+
+
+def _result(
+    part: int, parts: int, *, mutants: int, killed: int, survived: int
+) -> mutation.ShardResult:
+    """What one part wrote, as if it had run."""
+    return mutation.ShardResult(part, parts, mutants, killed, survived)
+
+
+_TWO_PARTS = _baseline({1: 1136, 2: 764})
+_FIRST = dict(mutants=4949, killed=3616, survived=1136)
+_SECOND = dict(mutants=4615, killed=3836, survived=764)
+
+
+def test_a_part_that_reported_nothing_fails_the_check_and_is_named() -> None:
+    # A part's job is cancelled, or runs out of its time, or fails before the driver writes
+    # a result: the run has no verdict for the part, and is not to pass as if it had.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    first = _result(1, 2, **_FIRST)
+    said = (
+        "part 2 of 2 reported nothing: it was cancelled, ran out of time, or failed before "
+        "it wrote a result"
+    )
+
+    assert mutation.check(baseline, [first]) == [said]
+    assert mutation.check(baseline, []) == [
+        "part 1 of 2 reported nothing: it was cancelled, ran out of time, or failed before "
+        "it wrote a result",
+        said,
+    ]
+    assert mutation.check(baseline, [first, _result(2, 2, **_SECOND)]) == []
+
+
+def test_the_check_fails_a_part_past_its_baseline_and_margin() -> None:
+    # The part's own run said so, and the whole run says it again: the table is read by
+    # whoever looks at the night, and is not to disagree with the verdict.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    first = _result(1, 2, **_FIRST)
+
+    def night(second: int) -> list[str]:
+        return mutation.check(baseline, [first, _result(2, 2, **{**_SECOND, "survived": second})])
+
+    # 764 is held for the second part, and 16 over it: two per cent, rounded up.
+    assert night(762) == []
+    assert night(765) == []
+    assert night(780) == []
+    assert night(781) == [
+        "part 2 of 2: 781 survived, 17 more than its baseline of 764, over its margin of 16"
+    ]
+
+
+def test_a_result_from_a_run_of_another_number_of_parts_fails_the_check() -> None:
+    baseline = mutation.read_baseline(_TWO_PARTS)
+
+    problems = mutation.check(
+        baseline, [_result(1, 2, **_FIRST), _result(2, 5, mutants=1, killed=0, survived=0)]
+    )
+
+    assert problems == ["part 2 of 2 reported as part 2 of 5: the baseline is of 2 parts"]
+
+
+def test_a_result_for_a_part_the_baseline_does_not_hold_fails_the_check() -> None:
+    # A result that says it is the seventh of seven sits beside a night of two parts. It is
+    # of another run, and is not to lie there unremarked while the run passes.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    night = [_result(1, 2, **_FIRST), _result(2, 2, **_SECOND)]
+
+    stray = mutation.check(baseline, [*night, _result(7, 7, mutants=1, killed=0, survived=0)])
+
+    assert stray == ["part 7 of 7 reported, and the baseline is of 2 parts"]
+
+
+def test_two_results_for_one_part_fail_the_check_and_neither_is_the_part_s_verdict() -> None:
+    # Which of the two is the night's is not for the check to guess, by name or by order:
+    # the second says fewer survivors than the baseline, and would let the part pass.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    twice = [
+        _result(1, 2, **_FIRST),
+        _result(2, 2, **_SECOND),
+        _result(2, 2, **{**_SECOND, "survived": 1}),
+    ]
+
+    assert mutation.check(baseline, twice) == [
+        "part 2 of 2 reported twice: one result is to say what it found"
+    ]
+    # And the table sums neither: the part has a row that says it has no verdict.
+    assert mutation.table(baseline, twice) == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |\n"
+        "| 2 of 2 | - | - | - | 764 | 780 | no result |\n"
+        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |"
+    )
+
+
+def test_a_part_that_reported_three_times_is_not_said_to_have_reported_twice() -> None:
+    # The count is in the message, and is to be the count.
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    thrice = [
+        _result(1, 2, **_FIRST),
+        _result(2, 2, **_SECOND),
+        _result(2, 2, **{**_SECOND, "survived": 1}),
+        _result(2, 2, **{**_SECOND, "survived": 765}),
+    ]
+
+    assert mutation.check(baseline, thrice) == [
+        "part 2 of 2 reported 3 times: one result is to say what it found"
+    ]
+
+
+def test_the_table_says_of_each_part_what_it_found_and_how_far_it_is_from_its_baseline() -> None:
+    baseline = mutation.read_baseline(_TWO_PARTS)
+    first = _result(1, 2, **_FIRST)
+    second = _result(2, 2, **{**_SECOND, "survived": 761})
+
+    assert mutation.table(baseline, [first, second]) == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |\n"
+        "| 2 of 2 | 4615 | 3836 | 761 | 764 | 780 | -3 |\n"
+        "| all | 9564 | 7452 | 1897 | 1900 | 1939 | -3 |"
+    )
+    # A part that reported nothing is a row of its own, and the last row is of what did.
+    assert mutation.table(baseline, [first]) == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |\n"
+        "| 2 of 2 | - | - | - | 764 | 780 | no result |\n"
+        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |"
+    )
+    # A result from a run of another number of parts says nothing of a part here, and is
+    # shown as no result, not summed as if it were one.
+    assert mutation.table(baseline, [first, _result(2, 5, mutants=1, killed=0, survived=0)]) == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |\n"
+        "| 2 of 2 | - | - | - | 764 | 780 | no result |\n"
+        "| the 1 of 2 parts that reported | 4949 | 3616 | 1136 | 1136 | 1159 | 0 |"
+    )
+
+
+def _written(part: int, parts: int, *, mutants: int, killed: int, names: Sequence[str]) -> str:
+    """What a part wrote to its result, as text: it names the survivors it counts."""
+    found = {
+        "part": part,
+        "parts": parts,
+        "mutants": mutants,
+        "killed": killed,
+        "survived": len(names),
+        "names": list(names),
+    }
+    return json.dumps(found)
+
+
+_TWICE_1 = "calc.other.x_twice__mutmut_1"
+_TWICE_2 = "calc.other.x_twice__mutmut_2"
+_TWICE_3 = "calc.other.x_twice__mutmut_3"
+_ADD_1 = "calc.calc.x_add__mutmut_1"
+_SUB_1 = "calc.calc.x_sub__mutmut_1"
+_NAMED = _baseline({1: 3, 2: 1}, names={1: [_ADD_1, _TWICE_2, _TWICE_1], 2: [_ADD_1]})
+
+
+def _night_naming_its_mutants(git_repo: GitRepo) -> Path:
+    """A project with a baseline that names its survivors and two results that name theirs,
+    not in order. In the first part one survivor of the baseline's run is gone and two are
+    new; in the second none is gone and one is new."""
+    git_repo.commit({_BASELINE: _NAMED})
+    (git_repo.path / "results").mkdir()
+    found = {1: [_TWICE_3, _ADD_1, _SUB_1, _TWICE_2], 2: [_TWICE_2]}
+    for part, names in found.items():
+        text = _written(part, 2, mutants=len(names) + 1, killed=1, names=names)
+        (git_repo.path / "results" / f"part-{part}.json").write_text(text, encoding="utf-8")
+    return git_repo.path
+
+
+def test_the_check_names_the_mutants_whose_verdict_is_not_the_baseline_run_s(
+    git_repo: GitRepo,
+) -> None:
+    # A part's count of survivors is not the same from one run to the next. The table says by
+    # how many it moved. The names say which mutants did: those that survived this run and
+    # not the one the baseline was cut from, and those the other way round. The names are in
+    # code spans: a name has two underscores in a row, which Markdown would read as emphasis.
+    a_night = _night_naming_its_mutants(git_repo)
+
+    whole = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 5 | 1 | 4 | 3 | 4 | 1 |\n"
+        "| 2 of 2 | 2 | 1 | 1 | 1 | 2 | 0 |\n"
+        "| all | 7 | 2 | 5 | 4 | 6 | 1 |\n"
+        "\n"
+        + _HOW_READ.format(in_all=5)
+        + "\n"
+        + f"- Part 1 of 2, this run only: `{_SUB_1}`, `{_TWICE_3}`\n"
+        + f"- Part 1 of 2, the baseline's run only: `{_TWICE_1}`\n"
+        + f"- Part 2 of 2, this run only: `{_TWICE_2}`\n"
+        + f"- Part 2 of 2, the baseline's run only: `{_ADD_1}`\n"
+    )
+
+
+def test_a_part_where_no_verdict_moved_names_nothing(git_repo: GitRepo) -> None:
+    # The same count can hide a move: one survivor gone and another new. Where none moved,
+    # no name is under the paragraph, and the count in all says none did.
+    git_repo.commit({_BASELINE: _baseline({1: 1}, names={1: [_ADD_1]})})
+    (git_repo.path / "results").mkdir()
+    (git_repo.path / "results" / "part-1.json").write_text(
+        _written(1, 1, mutants=1, killed=0, names=[_ADD_1]), encoding="utf-8"
+    )
+
+    whole = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout.endswith(_HOW_READ.format(in_all=0)), whole.stdout
+
+
+def test_the_list_goes_by_part_however_the_results_are_given() -> None:
+    # The check hands the results to the list in the order of their files' names. The list
+    # goes by part all the same.
+    baseline = mutation.read_baseline(_NAMED)
+    found = {1: [_TWICE_3, _ADD_1, _SUB_1, _TWICE_2], 2: [_TWICE_2]}
+    last_first = [
+        mutation.read_result(_written(part, 2, mutants=len(names) + 1, killed=1, names=names))
+        for part, names in reversed(list(found.items()))
+    ]
+
+    listed = mutation.moved(baseline, last_first)
+
+    assert listed == mutation.moved(baseline, last_first[::-1])
+    assert listed.index("- Part 1 of 2,") < listed.index("- Part 2 of 2,")
+
+
+@pytest.mark.parametrize("how", ["reported nothing", "reported twice", "is of another run"])
+def test_a_part_with_no_verdict_of_its_own_is_not_compared(git_repo: GitRepo, how: str) -> None:
+    # What the table gives no verdict is not compared, whatever its file says of its names.
+    git_repo.commit({_BASELINE: _NAMED})
+    (git_repo.path / "results").mkdir()
+    if how != "reported nothing":
+        (git_repo.path / "results" / "part-1.json").write_text(
+            _written(
+                1, 1 if how == "is of another run" else 2, mutants=2, killed=1, names=[_SUB_1]
+            ),
+            encoding="utf-8",
+        )
+    if how == "reported twice":
+        (git_repo.path / "results" / "again-1.json").write_text(
+            _written(1, 2, mutants=2, killed=1, names=[_SUB_1]), encoding="utf-8"
+        )
+    (git_repo.path / "results" / "part-2.json").write_text(
+        _written(2, 2, mutants=1, killed=0, names=[_ADD_1]), encoding="utf-8"
+    )
+
+    whole = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.stdout.endswith(_HOW_READ.format(in_all=0)), whole.stdout
+
+
+def test_a_result_that_names_no_survivors_is_not_compared_and_says_so(git_repo: GitRepo) -> None:
+    # A result written before a part named its survivors says how many survived and no more.
+    # Its verdicts cannot be set against the baseline's run, and the part says so.
+    git_repo.commit({_BASELINE: _baseline({1: 2}, names={1: [_TWICE_1, _TWICE_2]})})
+    (git_repo.path / "results").mkdir()
+    (git_repo.path / "results" / "part-1.json").write_text(
+        '{"part": 1, "parts": 1, "mutants": 3, "killed": 1, "survived": 2}', encoding="utf-8"
+    )
+
+    whole = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout.endswith(
+        _HOW_READ.format(in_all=0)
+        + "\n"
+        + "- Part 1 of 1 named no survivors, so its verdicts are not compared.\n"
+    ), whole.stdout
+
+
+def test_a_part_that_names_no_survivors_does_not_end_the_list(git_repo: GitRepo) -> None:
+    # Such a part has its line where it comes, and the parts after it keep theirs.
+    git_repo.commit({_BASELINE: _NAMED})
+    (git_repo.path / "results").mkdir()
+    (git_repo.path / "results" / "part-1.json").write_text(
+        '{"part": 1, "parts": 2, "mutants": 3, "killed": 1, "survived": 2}', encoding="utf-8"
+    )
+    (git_repo.path / "results" / "part-2.json").write_text(
+        _written(2, 2, mutants=1, killed=0, names=[_TWICE_2]), encoding="utf-8"
+    )
+
+    whole = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout.endswith(
+        _HOW_READ.format(in_all=2)
+        + "\n"
+        + "- Part 1 of 2 named no survivors, so its verdicts are not compared.\n"
+        + f"- Part 2 of 2, this run only: `{_TWICE_2}`\n"
+        + f"- Part 2 of 2, the baseline's run only: `{_ADD_1}`\n"
+    ), whole.stdout
+
+
+@pytest.mark.parametrize(
+    ("counts", "names", "wrong"),
+    [
+        ({1: 1, 2: 1}, {1: [_ADD_1], 2: []}, "part 2: names: 0 where 1 survived"),
+        ({1: 1, 2: 1}, {1: [_ADD_1], 2: [_ADD_1, _TWICE_1]}, "part 2: names: 2 where 1 survived"),
+        (
+            {1: 1, 2: 2},
+            {1: [_ADD_1], 2: [_ADD_1, _ADD_1]},
+            "part 2: names: 'calc.calc.x_add__mutmut_1' is named twice",
+        ),
+        (
+            {1: 1, 2: 4},
+            {1: [_ADD_1], 2: [_TWICE_1, _TWICE_1, _ADD_1, _ADD_1]},
+            "part 2: names: 'calc.calc.x_add__mutmut_1' is named twice",
+        ),
+        (
+            {1: 1, 2: 3},
+            {1: [_ADD_1], 2: [_ADD_1, _TWICE_1, _TWICE_1]},
+            "part 2: names: 'calc.other.x_twice__mutmut_1' is named twice",
+        ),
+        ({1: 1, 2: 1}, {1: [_ADD_1], 2: [5]}, "part 2: names: 5 is not a name"),
+        ({1: 1, 2: 1}, {1: [_ADD_1], 2: [" "]}, "part 2: names: ' ' is not a name"),
+        ({1: 1, 2: 1}, {1: [_ADD_1]}, "it names no survivors for part 2 of 2"),
+        (
+            {1: 1, 2: 1},
+            {1: [_ADD_1], 2: [_ADD_1], 3: [_ADD_1]},
+            "it names survivors for part '3', and is of 2",
+        ),
+        (
+            {1: 1},
+            {1: [_ADD_1], 2: [_ADD_1], 3: [_ADD_1]},
+            "it names survivors for part '2', and is of 1",
+        ),
+    ],
+)
+def test_a_baseline_that_names_other_than_its_counts_say_is_refused(
+    git_repo: GitRepo, counts: dict[int, int], names: dict[int, list[object]], wrong: str
+) -> None:
+    # The names are read once a night, with the counts. A baseline that names two where it
+    # counts one would say a verdict moved where none did, and one that counts two and names
+    # one survivor twice says the second is not its own. Of those named twice, it names the
+    # first, and passes over one named once even where that one comes first of all. Of parts
+    # it names that the run does not have, it names the first.
+    git_repo.commit({_BASELINE: _baseline(counts, names=names)})
+    (git_repo.path / "results").mkdir()
+
+    done = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"mutation: {_BASELINE}: {wrong}" in done.stderr, done.stderr
+    assert done.stdout == "", done.stdout
+
+
+@pytest.mark.parametrize(
+    ("names", "wrong"),
+    [
+        (["a"], "names: 1 where 2 survived"),
+        (["a", "b", "c"], "names: 3 where 2 survived"),
+        (["a", "a"], "names: 'a' is named twice"),
+        ([1, 2], "names: 1 is not a name"),
+        ("ab", "names: 'ab' is not a list of names"),
+    ],
+)
+def test_a_result_that_names_other_than_its_survivors_is_refused(
+    git_repo: GitRepo, names: object, wrong: str
+) -> None:
+    git_repo.commit({_BASELINE: _baseline({1: 2}, names={1: [_TWICE_1, _TWICE_2]})})
+    (git_repo.path / "results").mkdir()
+    (git_repo.path / "results" / "part-1.json").write_text(
+        json.dumps(
+            {"part": 1, "parts": 1, "mutants": 3, "killed": 1, "survived": 2, "names": names}
+        ),
+        encoding="utf-8",
+    )
+
+    done = _run(git_repo.path, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"mutation: results/part-1.json: {wrong}" in done.stderr, done.stderr
+    assert "| 1 of 1 | - | - | - | 2 | 3 | no result |" in done.stdout, done.stdout
+
+
+_GOOD_RESULT = '{"part": 2, "parts": 2, "mutants": 4615, "killed": 3836, "survived": 764}'
+
+
+def test_a_result_that_is_not_one_is_refused_and_says_what_is_wrong_with_it() -> None:
+    # What a part wrote is read once more by the whole run's check, and is to be refused
+    # there if it is not a result: a file that says nothing is not a pass either.
+    assert mutation.read_result(_GOOD_RESULT) == _result(2, 2, **_SECOND)
+    good = json.loads(_GOOD_RESULT)
+    for broken, said in (
+        ("", "not JSON"),
+        ("[]", "not an object"),
+        (
+            json.dumps({key: value for key, value in good.items() if key != "survived"}),
+            "no survived",
+        ),
+        (json.dumps({**good, "survived": "764"}), "survived: '764' is not a count"),
+        (json.dumps({**good, "survived": -1}), "survived: -1 is not a count"),
+        (json.dumps({**good, "survived": False}), "survived: False is not a count"),
+        (json.dumps({**good, "part": 0}), "part 0 of 2 is not one of them"),
+        (json.dumps({**good, "part": 3}), "part 3 of 2 is not one of them"),
+        (json.dumps({**good, "extra": 1}), "extra"),
+    ):
+        with pytest.raises(mutation.MutationError, match=said):
+            mutation.read_result(broken)
+
+
+_HOW_READ = (
+    "**Mutants whose verdict is not the baseline run's: {in_all} in all.** *This run only* is a "
+    "mutant that survived this run and not the run the baseline was cut from; *the baseline's "
+    "run only*, one that survived there and not here.\n"
+)
+# Said by a baseline that names no survivors, as one written before it could: no verdict of
+# the night can be set against the run the baseline was cut from.
+_NOT_NAMED = (
+    "**Mutants whose verdict is not the baseline run's.** The baseline names no survivors, so "
+    "the verdicts of this run are not compared with the run it was cut from.\n"
+)
+
+
+@pytest.fixture
+def a_night(git_repo: GitRepo) -> Path:
+    """A project after a nightly run of two parts that both passed: what each found is in
+    ``results/``, as the run's jobs keep it."""
+    _project(git_repo)
+    files = ["src/calc/calc.py", "src/calc/other.py"]
+    # The second module's test is weak: whichever part has it is the one with survivors.
+    weak = "src/calc/other.py"
+    held = {
+        index: 2 if weak in mutation.shard(git_repo.path, files, index, 2) else 0
+        for index in (1, 2)
+    }
+    git_repo.commit({_BASELINE: _baseline(held)})
+    (git_repo.path / "results").mkdir()
+    for index in (1, 2):
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            f"{index}/2",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            f"results/part-{index}.json",
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+    return git_repo.path
+
+
+def test_the_check_reads_what_the_parts_wrote_and_shows_the_night(a_night: Path) -> None:
+    # The parts run as jobs of their own and keep what they found; one last job reads them
+    # all and says of the night what they found.
+    whole = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 1 | 1 | 0 | 0 | 0 | 0 |\n"
+        "| 2 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |\n"
+        "| all | 3 | 1 | 2 | 2 | 3 | 0 |\n"
+        "\n" + _NOT_NAMED
+    )
+
+
+def test_the_check_fails_on_a_part_whose_result_is_missing(a_night: Path) -> None:
+    # A part that was cancelled, or timed out, or lost its result on the way, is not to
+    # pass for a part that killed everything.
+    (a_night / "results" / "part-2.json").unlink()
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: part 2 of 2 reported nothing" in done.stderr
+    assert "| 2 of 2 | - | - | - | 2 | 3 | no result |" in done.stdout
+
+
+def test_the_check_fails_on_a_result_that_is_not_one_and_names_the_file(a_night: Path) -> None:
+    lost = a_night / "results" / "part-1.json"
+    lost.write_text("{", encoding="utf-8")
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: results/part-1.json: not JSON" in done.stderr, done.stderr
+
+
+def test_the_check_fails_on_a_result_that_is_not_text_and_names_the_file(a_night: Path) -> None:
+    # As one that is not JSON: a file that is not text says nothing of its part. The check is
+    # to name the file and show the night's table, with the part as one that reported
+    # nothing, and not to end the job in a traceback.
+    (a_night / "results" / "part-1.json").write_bytes(b"\xff\xfe\x00")
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: results/part-1.json: not text" in done.stderr, done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+    assert "| 1 of 2 | - | - | - | 0 | 0 | no result |" in done.stdout, done.stdout
+    assert "| 2 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |" in done.stdout, done.stdout
+
+
+def test_the_check_passes_over_what_is_no_json_file(a_night: Path) -> None:
+    # Each part keeps a result of its own name. Anything else in the directory was put there
+    # by something else, and is not read as a result. A `.json` file that is not one is.
+    (a_night / "results" / "notes.txt").write_text("kept by hand", encoding="utf-8")
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 1 | 1 | 0 | 0 | 0 | 0 |\n"
+        "| 2 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |\n"
+        "| all | 3 | 1 | 2 | 2 | 3 | 0 |\n"
+        "\n" + _NOT_NAMED
+    )
+
+
+def test_a_check_that_cannot_read_the_baseline_fails_and_checks_nothing(a_night: Path) -> None:
+    # Held by no baseline, it has nothing to read the parts against, and is to say only that.
+    done = _run(a_night, "--check", "results", "--baseline", "no-such-baseline.json")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout == "", done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot read the baseline 'no-such-baseline.json': "
+        "[Errno 2] No such file or directory: 'no-such-baseline.json'"
+    )
+
+
+def test_a_check_whose_baseline_is_not_text_fails_and_checks_nothing(a_night: Path) -> None:
+    # As one that cannot be read. A file that is not text holds no counts, and is not to
+    # stand for a baseline of any size.
+    (a_night / _BASELINE).write_bytes(b"\xff\xfe\x00")
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout == "", done.stdout
+    assert done.stderr.startswith(
+        f"mutation: cannot read the baseline '{_BASELINE}': not text ("
+    ), done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+
+
+def test_the_arguments_are_refused_that_would_say_one_thing_and_do_another(
+    git_repo: GitRepo,
+) -> None:
+    # A usage error says what was wrong and runs nothing. Each of these would have the run
+    # stand for something other than what it was asked.
+    _project(git_repo)
+    for argv, said in (
+        (("--check", "results"), "--check needs --baseline"),
+        (
+            ("--check", "results", "--baseline", _BASELINE, "--result", "r.json"),
+            "--result is for --all with --shard",
+        ),
+        (
+            ("--all", "--baseline", _BASELINE),
+            "--baseline is for --all with --shard, or for --check",
+        ),
+        (("--all", "--result", "r.json"), "--result is for --baseline"),
+        (("--all", "--shard", "3/2"), "--shard takes I/N"),
+    ):
+        done = _run(git_repo.path, *argv)
+
+        assert done.returncode == 2, (argv, done.stdout, done.stderr)
+        assert said in done.stderr, (argv, done.stderr)
+        assert "mutation: mutating" not in done.stdout, (argv, done.stdout)
+
+
+def test_the_help_says_what_the_check_fails_a_part_for(git_repo: GitRepo) -> None:
+    # The help is where whoever runs the check by hand reads the rule. It is the rule the
+    # check applies: a part fails past its baseline and the margin on that. The help folds
+    # its lines to the terminal's width, so the words are read with the breaks out.
+    done = _run(git_repo.path, "--help")
+    said = " ".join(done.stdout.split())
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "fail on a part over its baseline and margin, or without a result" in said, said
+
+
+def test_the_help_says_what_the_check_names_and_what_the_baseline_holds(git_repo: GitRepo) -> None:
+    # The help of --check says that the names of the mutants whose verdict moved are printed,
+    # and the help of --baseline that the file holds those names.
+    done = _run(git_repo.path, "--help")
+    said = " ".join(done.stdout.split())
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (
+        "show the night, name the mutants whose verdict is not the baseline run's, and fail" in said
+    ), said
+    assert "--check DIR" in said, said
+    assert "how many mutants each part's baseline holds, and their names" in said, said
+    assert "Nothing writes it: to lower a count is a pull request" in said, said
+    assert "--baseline FILE" in said, said
+
+
+def test_a_base_that_cannot_be_read_fails_the_run_and_says_which(git_repo: GitRepo) -> None:
+    _project(git_repo)
+
+    done = _run(git_repo.path, "--base", "origin/no-such-branch")
+
+    assert done.returncode == 1
+    assert "origin/no-such-branch" in done.stdout + done.stderr
+
+
+def test_a_source_file_that_cannot_be_read_fails_the_run_and_names_the_file(
+    git_repo: GitRepo,
+) -> None:
+    # Each file to be mutated is read first, to see whether anything in it can be. One that
+    # does not parse is named; one the disk refuses to give is named the same way.
+    if os.geteuid() == 0:  # root reads anything, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    source = git_repo.path / "src" / "calc" / "calc.py"
+    source.chmod(0o000)
+    try:
+        done = _run(git_repo.path, "--all")
+    finally:
+        source.chmod(0o644)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+    assert done.stderr.strip().startswith("mutation: src/calc/calc.py: cannot be read ("), (
+        done.stderr
+    )
+
+
+def test_a_change_that_touches_no_source_file_mutates_nothing_and_passes(git_repo: GitRepo) -> None:
+    _project(git_repo)
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.commit({"README.md": "words\n", "tests/test_calc.py": _WEAK_TEST + "\n"})
+
+    done = _run(git_repo.path, "--base", base)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "nothing to mutate" in done.stdout, done.stdout
+
+
+def _add_fingerprint() -> str:
+    """The fingerprint the driver gives the one mutant of ``add``."""
+    return mutation.fingerprint(mutation.read_change(_ADD_DIFF))
+
+
+def test_an_allowlist_entry_needs_a_fingerprint_and_a_reason() -> None:
+    # The name alone says which mutant; the fingerprint says which change, so that the name
+    # cannot be carried over to another mutant of the same function once it is edited; and
+    # the reason is for whoever reads the file a year from now.
+    good = "calc.calc.x_add__mutmut_1@1a2b3c4d: why no test can tell it from the original"
+    for text in ("# a comment and a blank line are fine\n\n" + good + "\n",):
+        (entry,) = mutation.read_allowlist(text).values()
+        assert (entry.name, entry.fingerprint, entry.reason, entry.line) == (
+            "calc.calc.x_add__mutmut_1",
+            "1a2b3c4d",
+            "why no test can tell it from the original",
+            3,
+        )
+    for bad in (
+        "calc.calc.x_add__mutmut_1@1a2b3c4d\n",
+        "calc.calc.x_add__mutmut_1@1a2b3c4d:   \n",
+        "calc.calc.x_add__mutmut_1: the reason\n",
+        "calc.calc.x_add__mutmut_1@not-hex: the reason\n",
+    ):
+        with pytest.raises(mutation.MutationError, match=r"mutmut-allowlist.txt:1: expected"):
+            mutation.read_allowlist(bad)
+    with pytest.raises(mutation.MutationError, match="listed twice"):
+        mutation.read_allowlist(good + "\n" + good + "\n")
+
+
+def test_an_allowlist_that_is_not_text_fails_the_run_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The allowlist is what the run is held to, and is read at the start, as a part's result
+    # path is asked for: a run of an hour or two is not to end in finding it cannot be read.
+    _project(git_repo)
+    (git_repo.path / mutation.ALLOWLIST).write_bytes(b"\xff\xfe\x00")
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stderr.startswith(f"mutation: {mutation.ALLOWLIST}: not text ("), done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+
+
+def test_an_allowlist_with_a_line_that_is_no_entry_fails_the_run_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The same, for an allowlist that is text and is not one: the line is named, and the
+    # run is over before it began.
+    _project(git_repo)
+    (git_repo.path / mutation.ALLOWLIST).write_text(
+        "calc.calc.x_add__mutmut_1: a reason\n", encoding="utf-8"
+    )
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stderr.startswith(
+        f"mutation: {mutation.ALLOWLIST}:1: expected `<mutant>@<fingerprint>: <reason>`, not "
+    ), done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+
+
+def test_an_allowlist_that_cannot_be_read_fails_the_run_before_anything_is_mutated(
+    git_repo: GitRepo,
+) -> None:
+    # The disk can refuse a file that is text and is an allowlist. The refusal is named as
+    # the others are.
+    if os.geteuid() == 0:  # root reads anything, whatever the mode bits say
+        pytest.skip("running as root")
+    _project(git_repo)
+    allowlist = git_repo.path / mutation.ALLOWLIST
+    allowlist.write_text("", encoding="utf-8")
+    allowlist.chmod(0o000)
+    try:
+        done = _run(git_repo.path, "--all")
+    finally:
+        allowlist.chmod(0o644)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stderr.startswith(f"mutation: {mutation.ALLOWLIST}: cannot be read ("), done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+
+
+def test_an_entry_that_names_no_mutant_made_in_the_run_is_refused() -> None:
+    entry = mutation.Entry("calc.calc.x_add__mutmut_9", "1a2b3c4d", "why", 3)
+    made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "survived")]
+
+    assert mutation.allowlist_problems([entry], made, {}) == {
+        "calc.calc.x_add__mutmut_9": "no mutant of that name was made; the entry is stale"
+    }
+
+
+def test_an_entry_whose_mutant_changed_since_it_was_written_is_refused() -> None:
+    # The same name, another change: as when a line was added above and the mutants of the
+    # function were numbered again.
+    entry = mutation.Entry("calc.calc.x_add__mutmut_1", "00000000", "why", 1)
+    made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "survived")]
+    changes = {"calc.calc.x_add__mutmut_1": _ADD_DIFF}
+
+    stale = f"it changes other lines now (00000000, not {_add_fingerprint()})"
+    assert mutation.allowlist_problems([entry], made, changes) == {
+        "calc.calc.x_add__mutmut_1": stale
+    }
+    right = mutation.Entry("calc.calc.x_add__mutmut_1", _add_fingerprint(), "why", 1)
+    assert mutation.allowlist_problems([right], made, changes) == {}
+
+
+def test_an_entry_for_a_mutant_that_is_killed_now_is_refused() -> None:
+    # The tests were strengthened since: the entry is not needed, and the file is to say so.
+    entry = mutation.Entry("calc.calc.x_add__mutmut_1", _add_fingerprint(), "why", 1)
+    made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "killed")]
+
+    assert mutation.allowlist_problems([entry], made, {"calc.calc.x_add__mutmut_1": _ADD_DIFF}) == {
+        "calc.calc.x_add__mutmut_1": "it is killed now, so the entry is not needed"
+    }
+
+
+def test_an_entry_for_a_file_this_run_did_not_mutate_is_another_run_s_to_judge() -> None:
+    # A pull request's run mutates the files it changed alone. Nothing in it says whether an
+    # entry for any other file is still right, so it is left alone there, and judged by the
+    # nightly run, which mutates everything.
+    entry = mutation.Entry("calc.other.x_twice__mutmut_1", "deadbeef", "why", 1)
+    made = [mutation.Mutant("calc.calc.x_add__mutmut_1", "survived")]
+
+    assert mutation.allowlist_problems([entry], made, {}) == {}
+
+
+def test_an_equivalent_mutant_on_the_allowlist_passes_the_run_only_as_it_was_entered(
+    git_repo: GitRepo,
+) -> None:
+    _project(git_repo, test=_WEAK_TEST, other=None)
+    failing = _run(git_repo.path, "--all")
+    # The run hands over the line to write, up to the reason, which is the author's to give.
+    (line,) = [text for text in failing.stdout.splitlines() if text.startswith("calc.calc.x_add")]
+    assert line == f"calc.calc.x_add__mutmut_1@{_add_fingerprint()}: ", failing.stdout
+    git_repo.commit({_ALLOWLIST: line + "0 - 0 is 0 too, so this input cannot tell them apart\n"})
+
+    passed = _run(git_repo.path, "--all")
+
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    assert "1 survived, 1 on the allowlist" in passed.stdout, passed.stdout
+    # Not any line with the name in it will do. One whose fingerprint is not eight hex digits
+    # is no entry; one with another fingerprint is an entry for another change.
+    git_repo.commit({_ALLOWLIST: line.replace("@", "@0", 1) + "the reason\n"})
+    malformed = _run(git_repo.path, "--all")
+    assert malformed.returncode == 1 and "expected" in malformed.stderr, malformed.stderr
+    git_repo.commit({_ALLOWLIST: line.replace(_add_fingerprint(), "00000000") + "the reason\n"})
+    changed = _run(git_repo.path, "--all")
+    assert changed.returncode == 1, changed.stdout + changed.stderr
+    assert "it changes other lines now" in changed.stdout, changed.stdout
+
+
+def test_an_entry_does_not_carry_over_to_another_mutant_of_the_same_name(
+    git_repo: GitRepo,
+) -> None:
+    # The function is edited (`b - a` is now the first mutant made of it, where `a - b` was),
+    # and the name an entry was written for is another mutant's: one that survives. Without
+    # the fingerprint the entry would let it through.
+    _project(git_repo, test=_WEAK_TEST, other=None)
+    failing = _run(git_repo.path, "--all")
+    (line,) = [text for text in failing.stdout.splitlines() if text.startswith("calc.calc.x_add")]
+    git_repo.commit({_ALLOWLIST: line + "0 - 0 is 0 too\n"})
+    git_repo.commit({"src/calc/calc.py": "def add(a, b):\n    return b + a\n"})
+
+    renumbered = _run(git_repo.path, "--all")
+
+    assert renumbered.returncode == 1, renumbered.stdout + renumbered.stderr
+    assert "calc.calc.x_add__mutmut_1: it changes other lines now" in renumbered.stdout
+    assert "survived  calc.calc.x_add__mutmut_1" in renumbered.stdout, renumbered.stdout
+
+
+def test_the_fingerprint_is_of_the_lines_a_mutant_changes() -> None:
+    other = mutation.fingerprint(mutation.read_change("-    return a + b\n+    return a * b"))
+
+    assert _add_fingerprint() != other
+    assert _add_fingerprint() == mutation.fingerprint(mutation.read_change(_ADD_DIFF))
