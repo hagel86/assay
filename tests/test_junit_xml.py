@@ -523,6 +523,42 @@ def test_blank_name_in_any_document_refuses_combined_report(log: str) -> None:
     assert str(error) == "a test case has a missing or blank 'name'"
 
 
+def test_failed_candidate_does_not_enable_same_line_continuation() -> None:
+    log = '<? <testsuite><testcase name="ghost"/></testsuite>'
+
+    error = raised(lambda: parse(log), UnparseableLog)
+    assert str(error) == "no JUnit XML report was found in the log"
+    assert count_reports(log) == 0
+
+
+def test_empty_report_and_missing_report_raise_distinct_messages() -> None:
+    no_report = raised(lambda: parse(""), UnparseableLog)
+    assert str(no_report) == "no JUnit XML report was found in the log"
+
+    empty_report = raised(lambda: parse("<testsuite/>"), UnparseableLog)
+    assert str(empty_report) == "the JUnit XML report holds no test cases"
+
+
+def test_final_expat_flush_handles_small_chunks_without_appending_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(junit_xml, "_CHUNK_SIZE", 8)
+
+    # Self-closing root deferred across 8-byte chunks until `Parse(b"", True)` uses `end_pos=total`.
+    empty_err = raised(lambda: parse("<testsuite/>"), UnparseableLog)
+    assert str(empty_err) == "the JUnit XML report holds no test cases"
+
+    # Trailing bare DOCTYPE deferred across 8-byte chunks must still refuse the whole log.
+    dtd_log = '<testsuite><testcase name="ok"/></testsuite>\n<!DOCTYPE foo>'
+    dtd_err = raised(lambda: parse(dtd_log), UnparseableLog)
+    assert str(dtd_err) == "XML document type and entity declarations are not allowed"
+
+    # Exact budget equal to unclosed `<testsuite>` length (11 bytes) must not fail on budget.
+    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 11)
+    error = raised(lambda: parse("<testsuite>"), UnparseableLog)
+    assert str(error) == "no JUnit XML report was found in the log"
+
+
 def test_scan_budget_bounds_failed_candidates_without_charging_valid_reports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -557,6 +593,10 @@ def test_scan_budget_bounds_failed_candidates_without_charging_valid_reports(
     exact_comment = "<!-- " + ("x" * 24) + " -->"  # 33 bytes -> depth 0 at 48 == budget, 1 at 64
     monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 48)
     assert dict(parse(f"{exact_comment}\n{report}").statuses) == {"ok": P}
+
+    # Prior spent bytes (2 bytes from `<?\n`) reduce remaining mid-candidate budget (49 - 2 = 47).
+    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 49)
+    raised(lambda: parse(f"<?\n{exact_comment}\n{report}"), UnparseableLog)
 
     # Mid-chunk syntax error charges ErrorByteIndex even before a full chunk completes.
     monkeypatch.setattr(junit_xml, "_CHUNK_SIZE", 200)

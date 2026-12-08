@@ -13,3 +13,13 @@
 # The name says which mutant, in mutmut's own words. The eight digits after the @ are a
 # fingerprint of the lines it changes: once the function is edited and its mutants are
 # numbered again, the name may be another mutant's, and the entry is then refused.
+
+assay.parsers.junit_xml.x__new_parser__mutmut_4@749f5ddf: expat matches encoding names ASCII case-insensitively ("UTF-8" and "utf-8" are identical)
+assay.parsers.junit_xml.x__parse_candidate__mutmut_4@b6782bbf: is_report is always overwritten on depth == 1 before any read
+assay.parsers.junit_xml.x__parse_candidate__mutmut_5@f029624c: is_report is always overwritten on depth == 1 before any read
+assay.parsers.junit_xml.x__parse_candidate__mutmut_10@397fcf93: blank_name is only tested by truthiness; False and None are indistinguishable
+assay.parsers.junit_xml.x__parse_candidate__mutmut_12@64cc18e7: closed is only tested by truthiness; False and None are indistinguishable
+assay.parsers.junit_xml.x__scan_documents__mutmut_7@5637264a: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+assay.parsers.junit_xml.x__scan_documents__mutmut_14@30f8fcd5: at_root_end is only tested by truthiness; False and None are indistinguishable
+assay.parsers.junit_xml.x__scan_documents__mutmut_15@e8552ef3: at pos == 0 (start of line 1) continuation matching and line-start search match identically
+assay.parsers.junit_xml.x__scan_documents__mutmut_57@0b976b8b: at_root_end is only tested by truthiness; False and None are indistinguishable
