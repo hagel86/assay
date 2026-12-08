@@ -805,6 +805,8 @@ def test_tokens_that_begin_or_end_with_x_are_judged_as_written() -> None:
     assert found == (), found
     found = findings(f"FROM python@{PIN}\nRUN cargo Xinstall ripgrep\n")
     assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN dotnet Xadd package Serilog\n")
+    assert found == (), found
     found = findings(f"FROM python@{PIN}\nRUN dotnet tool Xinstall Foo\n")
     assert found == (), found
     found = findings(f"FROM python@{PIN}\nRUN ;npm install\n")
