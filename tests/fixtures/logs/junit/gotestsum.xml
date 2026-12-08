@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Measured 2026-12-08 with gotestsum v1.13.0 (`--junitfile`), go 1.27.4. -->
+<testsuites tests="9" failures="4" errors="0" time="0.006677">
+	<testsuite tests="7" failures="4" skipped="1" time="0.007000" name="example.com/shapes/pkga" timestamp="2026-01-01T00:00:00Z">
+		<properties>
+			<property name="go.version" value="go1.27.4 linux/arm64"></property>
+		</properties>
+		<testcase classname="example.com/shapes/pkga" name="TestAssertionFails" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestAssertionFails&#xA;    pkga_test.go:16: wrong assertion: got 4, want 5&#xA;--- FAIL: TestAssertionFails (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/shapes/pkga" name="TestParent/sub_case_two" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestParent/sub_case_two&#xA;    pkga_test.go:31: sub case two fails on purpose&#xA;--- FAIL: TestParent/sub_case_two (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/shapes/pkga" name="TestParent" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestParent&#xA;--- FAIL: TestParent (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/shapes/pkga" name="TestErrorsAtRuntime" time="0.000000">
+			<failure message="Failed" type="">--- FAIL: TestErrorsAtRuntime (0.00s)&#xA;panic: uncaught runtime panic from test body [recovered, repanicked]&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/shapes/pkga" name="TestSkipped" time="0.000000">
+			<skipped message="=== RUN   TestSkipped&#xA;    pkga_test.go:21: not today&#xA;--- SKIP: TestSkipped (0.00s)&#xA;"></skipped>
+		</testcase>
+		<testcase classname="example.com/shapes/pkga" name="TestPlainPasses" time="0.000000"></testcase>
+		<testcase classname="example.com/shapes/pkga" name="TestParent/sub_case_one" time="0.000000"></testcase>
+	</testsuite>
+	<testsuite tests="2" failures="0" skipped="1" time="0.002000" name="example.com/shapes/pkgb" timestamp="2026-01-01T00:00:00Z">
+		<properties>
+			<property name="go.version" value="go1.27.4 linux/arm64"></property>
+		</properties>
+		<testcase classname="example.com/shapes/pkgb" name="TestAlsoSkipped" time="0.000000">
+			<skipped message="=== RUN   TestAlsoSkipped&#xA;    pkgb_test.go:12: skipped in pkgb&#xA;--- SKIP: TestAlsoSkipped (0.00s)&#xA;"></skipped>
+		</testcase>
+		<testcase classname="example.com/shapes/pkgb" name="TestAnotherPlainPass" time="0.000000"></testcase>
+	</testsuite>
+</testsuites>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Measured 2026-12-08 with Vitest 5.1.2 on a test file that fails to import. -->
+<testsuites name="vitest tests" tests="2" failures="1" errors="0" time="0.000983167">
+    <testsuite name="src/gamma.test.js" timestamp="2026-01-01T00:00:00.000Z" hostname="ci-runner" tests="1" failures="1" errors="0" skipped="0" time="0">
+        <testcase classname="src/gamma.test.js" name="src/gamma.test.js" time="0">
+            <failure message="Cannot find module &apos;./does-not-exist.js&apos;" type="Error">
+Error: Cannot find module &apos;./does-not-exist.js&apos;
+ ❯ src/gamma.test.js:2:1
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+            </failure>
+        </testcase>
+    </testsuite>
+    <testsuite name="src/ok.test.js" timestamp="2026-01-01T00:00:00.000Z" hostname="ci-runner" tests="1" failures="0" errors="0" skipped="0" time="0.000983167">
+        <testcase classname="src/ok.test.js" name="passing sibling test" time="0.000551958">
+        </testcase>
+    </testsuite>
+</testsuites>

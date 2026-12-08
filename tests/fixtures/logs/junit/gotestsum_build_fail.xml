@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Measured 2026-12-08 with gotestsum v1.13.0 on a package that fails to build. -->
+<testsuites tests="1" failures="1" errors="1" time="0.052315">
+	<testsuite tests="0" failures="0" time="0.000000" name="" timestamp="0001-01-01T00:00:00Z">
+		<properties>
+			<property name="go.version" value="go1.27.4 linux/arm64"></property>
+		</properties>
+	</testsuite>
+	<testsuite tests="0" failures="0" time="0.000000" name="example.com/shapes/broken" timestamp="2026-01-01T00:00:00Z">
+		<testcase classname="" name="TestMain" time="0.000000">
+			<failure message="Failed" type="">FAIL&#x9;example.com/shapes/broken [build failed]&#xA;</failure>
+		</testcase>
+	</testsuite>
+	<testsuite tests="1" failures="0" time="0.001000" name="example.com/shapes/pkgb" timestamp="2026-01-01T00:00:00Z">
+		<testcase classname="example.com/shapes/pkgb" name="TestAnotherPlainPass" time="0.000000"></testcase>
+	</testsuite>
+</testsuites>
