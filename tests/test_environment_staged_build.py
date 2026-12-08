@@ -73,7 +73,7 @@ def test_build_recipe_writes_staged_dockerfile_as_utf8_under_c_locale(tmp_path: 
         "assert digest == DIGEST, digest\n"
         "assert seen == [text.encode('utf-8')], seen\n"
     )
-    src_root = str(Path(environment.__file__).resolve().parents[3])
+    src_root = str(Path(environment.__file__).resolve().parents[2])
     existing_pp = os.environ.get("PYTHONPATH", "")
     env = {
         **os.environ,
