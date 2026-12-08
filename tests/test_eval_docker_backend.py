@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -155,3 +156,16 @@ def test_docker_test_runner_hardening_and_limits_are_opt_in(tmp_path: Path) -> N
     assert _flag_values(h_argv, "--cpus") == ["2.0"]
     assert _flag_values(h_argv, "--memory") == ["2048m"]
     assert _flag_values(h_argv, "--memory-swap") == ["2048m"]
+
+
+def test_agent_argv_limits_the_tree_to_its_size_in_mebibytes_and_removes_its_container(
+    tmp_path: Path,
+) -> None:
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    argv, _ = agent_argv(
+        _spec(tmp_path, limits=replace(_LIMITS, max_tree_mb=3)), in_dir, "assay-eval-test"
+    )
+
+    assert _flag_values(argv, "--ulimit")[-1] == f"fsize={3 * 1024 * 1024}"
+    assert "--rm" in argv
