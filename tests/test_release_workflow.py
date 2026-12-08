@@ -45,6 +45,13 @@ def _steps(job: dict[str, Any]) -> list[dict[str, Any]]:
     return [step for step in steps if isinstance(step, dict)]
 
 
+def _step_using(job: dict[str, Any], action: str) -> dict[str, Any]:
+    """Return the single step in *job* invoking *action*."""
+    matches = [step for step in _steps(job) if step.get("uses") == action]
+    assert len(matches) == 1, f"expected one step using {action!r}, got {len(matches)}"
+    return matches[0]
+
+
 # ---------------------------------------------------------------------------
 # tools/check_release_tag.py: module API and CLI
 # ---------------------------------------------------------------------------
@@ -210,9 +217,7 @@ def test_permissions_are_narrow_and_id_token_write_is_only_on_attest_and_publish
         "actions/download-artifact@v4",
         "actions/attest-build-provenance@v4",
     ]
-    (attest_step,) = [
-        step for step in attest_steps if step.get("uses") == "actions/attest-build-provenance@v4"
-    ]
+    attest_step = _step_using(attest, "actions/attest-build-provenance@v4")
     assert attest_step.get("with") == {"subject-path": "dist/*"}
 
     # Both publish jobs depend on attestation and grant only id-token: write.
@@ -236,9 +241,7 @@ def test_publish_steps_use_trusted_publishing_without_token_or_password() -> Non
             "actions/download-artifact@v4",
             "pypa/gh-action-pypi-publish@release/v1",
         ]
-        (publish_step,) = [
-            step for step in steps if step.get("uses") == "pypa/gh-action-pypi-publish@release/v1"
-        ]
+        publish_step = _step_using(jobs[job_id], "pypa/gh-action-pypi-publish@release/v1")
         step_with = publish_step.get("with")
         assert isinstance(step_with, dict)
         for forbidden in ("password", "user", "token"):
@@ -254,11 +257,7 @@ def test_dispatch_publishes_only_to_testpypi_and_tag_push_publishes_to_pypi() ->
     pypi = jobs["publish-pypi"]
     assert pypi.get("if") == "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
     assert pypi.get("environment") == "pypi"
-    (pypi_step,) = [
-        step
-        for step in _steps(pypi)
-        if step.get("uses") == "pypa/gh-action-pypi-publish@release/v1"
-    ]
+    pypi_step = _step_using(pypi, "pypa/gh-action-pypi-publish@release/v1")
     pypi_with = pypi_step.get("with") or {}
     assert "repository-url" not in pypi_with
     assert "repository_url" not in pypi_with
@@ -266,11 +265,7 @@ def test_dispatch_publishes_only_to_testpypi_and_tag_push_publishes_to_pypi() ->
     testpypi = jobs["publish-testpypi"]
     assert testpypi.get("if") == "github.event_name == 'workflow_dispatch'"
     assert testpypi.get("environment") == "testpypi"
-    (testpypi_step,) = [
-        step
-        for step in _steps(testpypi)
-        if step.get("uses") == "pypa/gh-action-pypi-publish@release/v1"
-    ]
+    testpypi_step = _step_using(testpypi, "pypa/gh-action-pypi-publish@release/v1")
     testpypi_with = testpypi_step.get("with")
     assert isinstance(testpypi_with, dict)
     assert testpypi_with.get("repository-url") == "https://test.pypi.org/legacy/"

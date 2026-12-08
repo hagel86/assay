@@ -35,8 +35,7 @@ def check_tag(tag: str, version: str) -> str | None:
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point: exit 0 on match, 1 with a diagnostic on mismatch."""
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="check_release_tag",
         description="Verify that a release tag matches 'v' + [project].version in pyproject.toml.",
@@ -48,8 +47,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_PYPROJECT,
         help="path to pyproject.toml (default: repository root)",
     )
-    args = parser.parse_args(argv)
-    version = read_project_version(args.pyproject)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point: exit 0 on match, 1 with a diagnostic on mismatch."""
+    args = _build_parser().parse_args(argv)
+    try:
+        version = read_project_version(args.pyproject)
+    except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     error = check_tag(args.tag, version)
     if error is not None:
         print(error, file=sys.stderr)
