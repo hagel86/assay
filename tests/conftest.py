@@ -382,6 +382,17 @@ _active_sessions = 0
 def fake_docker() -> Path:
     """The directory holding the fake ``docker``, made on first use and removed when the run
     is over. Its ``calls`` file has a line for each call, as the shell was given it."""
+    active = sys.modules.get(__name__)
+    if (
+        active is not None
+        and active.__dict__ is not globals()
+        and getattr(active, "__file__", None) == __file__
+    ):
+        active_fn = getattr(active, "fake_docker", None)
+        if callable(active_fn):
+            res = active_fn()
+            if isinstance(res, Path):
+                return res
     global _fake_docker
     if _fake_docker is None:
         _fake_docker = Path(tempfile.mkdtemp(prefix="assay-fake-docker-"))
@@ -423,6 +434,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     global _active_sessions, _fake_docker
     _active_sessions = max(0, _active_sessions - 1)
     if _active_sessions == 0 and _fake_docker is not None:
+        if "PATH" in os.environ:
+            where = str(_fake_docker)
+            os.environ["PATH"] = os.pathsep.join(
+                p for p in os.environ["PATH"].split(os.pathsep) if p != where
+            )
         shutil.rmtree(_fake_docker, ignore_errors=True)
         _fake_docker = None
 
