@@ -184,6 +184,12 @@ def test_contract_check_fails_for_nondeterministic_and_credential_leaking_adapte
         check_adapter_contract(_Leaker(spec), _ctx())
 
 
+def test_fake_adapter_keeps_the_spec_it_was_given_and_has_one_of_its_own() -> None:
+    spec = HarnessSpec(name="mine", adapter="cli")
+    assert FakeAdapter(spec).spec == spec
+    assert FakeAdapter().spec == HarnessSpec(name="fake", adapter="fake")
+
+
 def test_fake_adapter_scripts_invocations_records_calls_and_fails_on_unscripted() -> None:
     inv = Invocation(argv=("/bin/fake",), env={}, stdin=None, files={})
     rep = AgentReport(usage=Usage(10, 5), events=(), crashed=False)
