@@ -208,6 +208,33 @@ def test_a_gateway_container_it_starts_is_the_real_entry_point() -> None:
         docker.shutdown()
 
 
+def test_docker_start_answers_once_the_entry_point_listens() -> None:
+    # The launcher takes `docker start` answering for a container that serves, and asks its
+    # control endpoint at once. A double that answered while the entry point was still
+    # starting would have it ask one that is not there yet.
+    docker = FakeGatewayDocker()
+    proxy_port, control_port = _free_port(), _free_port()
+    config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
+    try:
+        _create(docker, config)
+        with tempfile.TemporaryDirectory() as scratch:
+            payload = stage_gateway_payload(Path(scratch))
+            docker(["docker", "cp", str(payload), f"{_NAME}:/"], _ENV, 30.0)
+        docker(["docker", "start", _NAME], _ENV, 30.0)
+        # Nobody can bind either port now: the entry point has.
+        with socket.socket() as probe:
+            for port in (proxy_port, control_port):
+                with pytest.raises(OSError, match="already in use"):
+                    probe.bind((CONTROL_HOST, port))
+        # So the first control call is answered, not refused and asked again.
+        code, out, err, _ = docker.stream(
+            control_argv(_NAME, control_port, "GET"), _ENV, 10.0, None, 65536
+        )
+        assert read_control(code, out, err) == (200, {"open": False})
+    finally:
+        docker.shutdown()
+
+
 def test_it_refuses_what_docker_would_and_fails_where_it_is_told() -> None:
     docker = FakeGatewayDocker(fail=("create", "network connect"))
     try:
