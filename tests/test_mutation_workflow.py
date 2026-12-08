@@ -115,6 +115,9 @@ def test_the_time_boxes_are_inside_what_github_allows_and_cover_the_slowest_part
     # GitHub ends a job at six hours whatever the workflow says, so a box written past that
     # is not the one in force. The slowest part of the run the baseline was cut from took
     # 299 minutes (run 47663527316, part 6); the nightly's box leaves it half an hour more.
+    # The parts are cut by the mutants in their files since, so that they share the mutants
+    # and not the time: the slowest part of the first night on that cut took 261 minutes
+    # (run 48003966382, part 1), and the box stays where it was.
     workflow = _workflow()
     boxes = {name: workflow["jobs"][name]["timeout-minutes"] for name in ("changed", "nightly")}
 
@@ -166,7 +169,9 @@ def test_the_parts_are_read_against_the_baseline_by_one_more_job_once_every_part
 
 def test_the_committed_baseline_is_for_as_many_parts_as_the_nightly_run_has() -> None:
     # A baseline of another number of parts fails every part on the first night, and says so
-    # once for each. The two are read together here, where both are.
+    # once for each. The two are read together here, where both are. And what it holds, it
+    # holds for files: each is one the checkout has, or the night would hold nothing to the
+    # survivors of a file that was renamed.
     workflow = _workflow()
     parts = workflow["jobs"]["nightly"]["strategy"]["matrix"]["part"]
     committed = _ROOT / mutation.BASELINE
@@ -175,7 +180,10 @@ def test_the_committed_baseline_is_for_as_many_parts_as_the_nightly_run_has() ->
     assert committed.is_file(), f"{mutation.BASELINE} is not committed"
     baseline = mutation.read_baseline(committed.read_text(encoding="utf-8"))
 
-    assert sorted(baseline.survived) == parts
+    assert baseline.parts == len(parts)
+    assert baseline.survived
+    gone = sorted(file for file in baseline.survived if not (_ROOT / file).is_file())
+    assert gone == [], f"the baseline holds survivors of files the checkout does not have: {gone}"
     # The run its counts came from is named, for whoever lowers one next.
     assert baseline.run.startswith("https://github.com/hagel86/assay/actions/runs/")
 
@@ -185,12 +193,12 @@ def test_the_committed_baseline_names_as_many_survivors_as_it_counts() -> None:
     # where it was. The baseline names each one that survived the run it was cut from, as many
     # as it counts, so that a night can say which verdicts are not that run's.
     held = json.loads((_ROOT / mutation.BASELINE).read_text(encoding="utf-8"))
-    counted = {int(part): count for part, count in held["survived"].items()}
-    named = {int(part): names for part, names in (held.get("names") or {}).items()}
+    counted = held["survived"]
+    named = held.get("names") or {}
 
     assert sorted(named) == sorted(counted)
-    assert [len(named[part]) for part in sorted(counted)] == [
-        counted[part] for part in sorted(counted)
+    assert [len(named[file]) for file in sorted(counted)] == [
+        counted[file] for file in sorted(counted)
     ]
 
 
