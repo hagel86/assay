@@ -34,6 +34,4 @@ assay.collect.environment.xǁ_Instructionǁline_at__mutmut_5@8fffeb46: zip(..., 
 assay.collect.environment.xǁ_Instructionǁline_at__mutmut_8@4d4741af: strict=False is the default of zip()
 assay.collect.environment.x__instructions__mutmut_30@dce0b1ac: segment comes from raw[index].strip() and has neither leading nor trailing whitespace, so lstrip() equals rstrip()
 assay.collect.environment.x__exec_form__mutmut_11@a1ff1ae9: str.find(item, None) searches from index 0, identical to str.find(item, 0)
-assay.collect.environment.x__args_offset__mutmut_6@9026ecfe: offset > 0 and offset >= 0 both return 0 when offset == 0
-assay.collect.environment.x__args_offset__mutmut_7@b721e349: offset is an int, so offset >= 1 is identical to offset > 0 and returns 0 when offset == 0
 assay.collect.environment.x__copy_sources__mutmut_30@79b1dd36: elements is only checked with isinstance(elements, list), which is False for both "" and None
