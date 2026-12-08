@@ -20,6 +20,7 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _EXPRESSION = "License-Expression: Apache-2.0"
+_LICENSE_FILE_FIELD = "License-File: LICENSE"
 
 
 def _uv() -> str:
@@ -47,6 +48,8 @@ def dist(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """Both archives, built into a temporary directory that never touches the tree."""
     out = tmp_path_factory.mktemp("dist")
     before = _repository_status()
+    # A dist/ left from earlier work is not the build's doing; only a new one counts.
+    dist_existed = (_REPO_ROOT / "dist").exists()
     done = subprocess.run(
         [_uv(), "build", "--out-dir", str(out)],
         cwd=_REPO_ROOT,
@@ -56,7 +59,9 @@ def dist(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     assert done.returncode == 0, f"uv build failed:\n{done.stdout}\n{done.stderr}"
     yield out
     assert _repository_status() == before, "the build wrote into the repository tree"
-    assert not (_REPO_ROOT / "dist").exists(), "the build wrote a dist/ into the repository"
+    assert dist_existed or not (_REPO_ROOT / "dist").exists(), (
+        "the build wrote a dist/ into the repository"
+    )
 
 
 def _archive(dist: Path, pattern: str) -> Path:
@@ -74,14 +79,17 @@ def _wheel_text(dist: Path, suffix: str) -> str:
 
 
 def _tar_text(tar: tarfile.TarFile, full_name: str) -> str:
-    """One sdist member's text, named in full."""
+    """One sdist member's text, named in full; the member must be in the archive."""
+    assert full_name in tar.getnames(), f"{full_name} is missing from the sdist"
     member = tar.extractfile(full_name)
-    assert member is not None, f"{full_name} is missing from the sdist"
+    assert member is not None
     return member.read().decode()
 
 
 def test_wheel_metadata_and_licenses_dir_carry_the_license(dist: Path) -> None:
-    assert _EXPRESSION in _wheel_text(dist, ".dist-info/METADATA")
+    metadata = _wheel_text(dist, ".dist-info/METADATA")
+    assert _EXPRESSION in metadata
+    assert _LICENSE_FILE_FIELD in metadata
     license_text = _wheel_text(dist, ".dist-info/licenses/LICENSE")
     assert "Apache License" in license_text
     assert "Copyright 2026 Sheldon Hagel" in license_text
@@ -93,4 +101,5 @@ def test_sdist_top_level_license_and_pkg_info_carry_the_license(dist: Path) -> N
         pkg_info = _tar_text(tar, f"{top}/PKG-INFO")
         license_text = _tar_text(tar, f"{top}/LICENSE")
     assert _EXPRESSION in pkg_info
+    assert _LICENSE_FILE_FIELD in pkg_info
     assert "Sheldon Hagel" in license_text
