@@ -1,0 +1,40 @@
+# Whole runs on the fakes over the seeds the suite does not run: the tests marked nightly
+# (tests/test_eval_simulation.py). The suite runs 40 seeds on every change; this runs all
+# 340, each a whole run of its own. A failure names its seed, and `-k seed-17` runs it alone.
+#
+# A pull request that changes the simulation, the marker's registration or this file runs the
+# whole set too: a change to the scenarios moves every seed, and the suite's 40 cannot say
+# what the other 300 do.
+name: simulation
+
+on:
+  schedule:
+    - cron: "41 3 * * *" # 03:41 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/simulation.yml
+      - pyproject.toml
+      - tests/test_eval_simulation.py
+
+permissions:
+  contents: read
+
+jobs:
+  seeds:
+    name: whole runs over the nightly seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - name: Run every test marked nightly
+        run: uv run pytest -m nightly -v

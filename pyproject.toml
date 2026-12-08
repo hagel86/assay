@@ -16,9 +16,11 @@ assay = "assay.cli:main"
 [dependency-groups]
 dev = [
     "coverage>=7.6",
+    "hypothesis>=6.170.29",
     "mutmut>=3.10.0,<4",
     "mypy>=2.4.1",
     "pytest>=8.3",
+    "pytest-randomly>=5.0",
     "pytest-timeout>=2.4.0",
     "ruff>=0.8",
     "types-pyyaml>=6.0.12.20261122",
@@ -60,8 +62,9 @@ python_classes = ""
 markers = [
     "integration: needs docker or network; opt-in",
     "openshell: needs a live OpenShell; opt-in",
+    "nightly: a whole run over many seeds; on the schedule, not with the suite",
 ]
-addopts = '-m "not integration and not openshell"'
+addopts = '-m "not integration and not openshell and not nightly"'
 # A test that hangs — a poll loop whose exit is gone, a listener nobody answers —
 # fails at two minutes instead of hanging the whole suite.
 timeout = 120.0

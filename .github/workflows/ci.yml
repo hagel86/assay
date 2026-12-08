@@ -67,6 +67,36 @@ jobs:
             cat /tmp/coverage.md
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # What the tests do not look at: the workflows as actionlint reads them, and the commits a
+  # change adds as gitleaks reads them.
+  hygiene:
+    name: hygiene (actionlint on the workflows, gitleaks on the commits)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the whole history: the commits before the change are diffed against
+
+      - name: The workflows, as actionlint reads them
+        # Every file under .github/workflows/, with shellcheck on what its steps run.
+        run: docker run --rm --volume "$PWD:/repo:ro" --workdir /repo rhysd/actionlint:1.7.12 -no-color
+
+      - name: The commits this change adds, as gitleaks reads them
+        # A pull request's are those since the tip of its base, a push's those it added. A
+        # branch's first push names no commit before it: the whole history is read then.
+        # A finding is told by its file, line and commit, and what was found is redacted.
+        # .gitleaks.toml says what is passed over.
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$BEFORE"
+          git rev-parse --verify --quiet "${base}^{commit}" >/dev/null || base=""
+          echo "commits to be read: $(git rev-list --count "${base:+$base..}HEAD")"
+          docker run --rm --volume "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git \
+            --config /repo/.gitleaks.toml --log-opts="${base:+$base..}HEAD" \
+            --redact --verbose --no-banner --no-color /repo
+
   # The Docker integration tests, which skip in the job above. On GitHub's runner, with the
   # host rule of docs/DOCKER-EGRESS.md (2.1) installed first: a trial's container can reach
   # nothing of the host, and its gateway's DNS still works. A test that skips fails this job.
