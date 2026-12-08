@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -10,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    name: test (py${{ matrix.python-version }})
+    name: Unit tests & lint (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -40,7 +41,7 @@ jobs:
         run: uv run pytest -v -rA
 
   coverage:
-    name: coverage (reported in the summary, not a gate)
+    name: Branch coverage report (informational)
     runs-on: ubuntu-latest
     # A report is for whoever looks: nothing waits on it, and it fails nothing.
     continue-on-error: true
@@ -70,7 +71,7 @@ jobs:
   # What the tests do not look at: the workflows as actionlint reads them, and the commits a
   # change adds as gitleaks reads them.
   hygiene:
-    name: hygiene (actionlint on the workflows, gitleaks on the commits)
+    name: Workflow lint & secret scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -101,7 +102,7 @@ jobs:
   # host rule of docs/DOCKER-EGRESS.md (2.1) installed first: a trial's container can reach
   # nothing of the host, and its gateway's DNS still works. A test that skips fails this job.
   docker:
-    name: docker (the integration tests, the host rule in place)
+    name: Docker egress & hostile-agent tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

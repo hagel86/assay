@@ -1,7 +1,7 @@
 # The strict OpenShell policy, held against its boundary by the standalone prover (EV20). The
 # prover is pinned in policies/openshell-prover.lock: this file names the same download and the
 # same hash, and a test holds the two together.
-name: openshell-prover
+name: OpenShell Policy
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   boundary:
-    name: policy within its boundary
+    name: Formal boundary proof
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
