@@ -115,8 +115,9 @@ def test_the_time_boxes_are_inside_what_github_allows_and_cover_the_slowest_part
     # GitHub ends a job at six hours whatever the workflow says, so a box written past that
     # is not the one in force. The slowest part of the run the baseline was cut from took
     # 299 minutes (run 47663527316, part 6); the nightly's box leaves it half an hour more.
-    # The parts are cut by the mutants in their files since, so that none is hours longer
-    # than another; the box stays where it was.
+    # The parts are cut by the mutants in their files since, so that they share the mutants
+    # and not the time: the slowest part of the first night on that cut took 261 minutes
+    # (run 48003966382, part 1), and the box stays where it was.
     workflow = _workflow()
     boxes = {name: workflow["jobs"][name]["timeout-minutes"] for name in ("changed", "nightly")}
 
