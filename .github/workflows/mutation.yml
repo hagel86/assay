@@ -72,9 +72,9 @@ jobs:
         run: uv sync --all-groups --locked
 
       - name: Mutate one part of the files under src/, against the baseline
-        # The part may leave alive what the baseline holds for it and the margin on that, and
-        # writes what it found, its survivors by name as well as by count, for the job that
-        # reads the parts together.
+        # The part may leave alive what the baseline holds for the files in it and the margin
+        # on that, and writes what it found, its survivors by name as well as by count and the
+        # files it mutated, for the job that reads the parts together.
         run: uv run python -m tools.mutation --all --shard ${{ matrix.part }}/6 --baseline mutmut-baseline.json --result mutation-result-${{ matrix.part }}.json
 
       - name: Keep what this part found
