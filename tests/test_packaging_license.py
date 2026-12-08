@@ -59,31 +59,38 @@ def dist(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     assert not (_REPO_ROOT / "dist").exists(), "the build wrote a dist/ into the repository"
 
 
+def _archive(dist: Path, pattern: str) -> Path:
+    """The one built archive of the build that matches the pattern."""
+    (found,) = dist.glob(pattern)
+    return found
+
+
+def _wheel_text(dist: Path, suffix: str) -> str:
+    """One wheel member's text, found by the suffix of its full name."""
+    with zipfile.ZipFile(_archive(dist, "*.whl")) as wheel:
+        name = next((member for member in wheel.namelist() if member.endswith(suffix)), None)
+        assert name is not None, f"no wheel member ends in {suffix!r}"
+        return wheel.read(name).decode()
+
+
+def _tar_text(tar: tarfile.TarFile, full_name: str) -> str:
+    """One sdist member's text, named in full."""
+    member = tar.extractfile(full_name)
+    assert member is not None, f"{full_name} is missing from the sdist"
+    return member.read().decode()
+
+
 def test_wheel_metadata_and_licenses_dir_carry_the_license(dist: Path) -> None:
-    (wheel_path,) = dist.glob("*.whl")
-    with zipfile.ZipFile(wheel_path) as wheel:
-        names = wheel.namelist()
-        metadata_name = next(
-            name for name in names if name.endswith(".dist-info/METADATA")
-        )
-        metadata = wheel.read(metadata_name).decode()
-        assert _EXPRESSION in metadata
-        license_name = metadata_name[: -len("METADATA")] + "licenses/LICENSE"
-        assert license_name in names, f"{license_name} is missing from the wheel"
-        licenses = wheel.read(license_name).decode()
-    assert "Apache License" in licenses
-    assert "Copyright 2026 Sheldon Hagel" in licenses
+    assert _EXPRESSION in _wheel_text(dist, ".dist-info/METADATA")
+    license_text = _wheel_text(dist, ".dist-info/licenses/LICENSE")
+    assert "Apache License" in license_text
+    assert "Copyright 2026 Sheldon Hagel" in license_text
 
 
 def test_sdist_top_level_license_and_pkg_info_carry_the_license(dist: Path) -> None:
-    (sdist_path,) = dist.glob("*.tar.gz")
-    with tarfile.open(sdist_path) as tar:
-        names = tar.getnames()
-        top = next(name for name in names if name.endswith("/PKG-INFO")).split("/")[0]
-        assert f"{top}/LICENSE" in names, f"{top}/LICENSE is missing from the sdist"
-        pkg_info = tar.extractfile(f"{top}/PKG-INFO")
-        assert pkg_info is not None
-        assert _EXPRESSION in pkg_info.read().decode()
-        license_text = tar.extractfile(f"{top}/LICENSE")
-        assert license_text is not None
-        assert "Sheldon Hagel" in license_text.read().decode()
+    with tarfile.open(_archive(dist, "*.tar.gz")) as tar:
+        top = next(name for name in tar.getnames() if name.endswith("/PKG-INFO")).split("/")[0]
+        pkg_info = _tar_text(tar, f"{top}/PKG-INFO")
+        license_text = _tar_text(tar, f"{top}/LICENSE")
+    assert _EXPRESSION in pkg_info
+    assert "Sheldon Hagel" in license_text
