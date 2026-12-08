@@ -68,10 +68,23 @@ def test_an_unpinned_package_immediately_after_a_value_flag_is_refused() -> None
     for cmd in (
         "RUN pip install --require-hashes -r requirements.txt requests\n",
         "RUN pip install --index-url https://pypi.invalid/simple requests\n",
+        "RUN pip install --index-url=https://pypi.org/simple requests\n",
     ):
         found = findings(f"FROM python@{PIN}\n{cmd}")
         assert [(f.rule, f.line) for f in found] == [("unpinned_pip", 2)], (cmd, found)
-        assert "'requests'" in found[0].message, (cmd, found)
+        assert found[0].message == "'requests' is not pinned exactly (name==version)", (cmd, found)
+    pinned_index = (
+        f"FROM python@{PIN}\nRUN pip install --index-url=https://pypi.org/simple requests==2.31.0\n"
+    )
+    assert findings(pinned_index) == ()
+    assert findings(f"FROM python@{PIN}\nRUN pip install --requirement=requirements.txt\n") == ()
+
+
+def test_an_unpinned_requirement_after_a_pinned_one_is_still_refused() -> None:
+    """Matching a pinned requirement continues scanning the rest of the install arguments."""
+    found = findings(f"FROM python@{PIN}\nRUN pip install a==1.0 requests\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_pip", 2)], found
+    assert found[0].message == "'requests' is not pinned exactly (name==version)", found
 
 
 def test_an_onbuild_with_a_line_continuation_reports_the_inner_line() -> None:
