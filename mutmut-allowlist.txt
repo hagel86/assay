@@ -29,6 +29,4 @@ assay.collect.environment.x__stage_tree__mutmut_23@bab7e371: staged is a fresh e
 assay.collect.environment.x__stage_tree__mutmut_47@04f968c9: destination.parent is already created by the top-down walk, so mkdir(parents=None) behaves identically
 assay.collect.environment.x__stage_tree__mutmut_49@783d8b12: destination.parent is already created by the top-down walk, so omitting parents=True behaves identically
 assay.collect.environment.x__stage_tree__mutmut_51@16e94047: destination.parent is already created by the top-down walk, so mkdir(parents=False) behaves identically
-assay.collect.environment.x_build_recipe__mutmut_10@64f82dd0: Path.write_text(encoding=None) uses C-level locale encoding (UTF-8 on Linux/macOS), untestable via Python monkeypatch
-assay.collect.environment.x_build_recipe__mutmut_12@6e60dbc5: Path.write_text() without encoding uses C-level locale encoding (UTF-8 on Linux/macOS), untestable via Python monkeypatch
 assay.collect.environment.x_build_recipe__mutmut_14@54d98eaa: Python codec names are case-insensitive ("utf-8" and "UTF-8" resolve to the same codec)

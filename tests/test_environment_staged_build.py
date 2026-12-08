@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from test_environment import RECIPE_TEXT, TAG, a_recipe, listing, recipe
 
+from assay.collect import environment
 from assay.collect.environment import build_recipe, staged_context
 from assay.testing.fake_docker import DIGEST, FakeDocker
 
@@ -47,3 +51,44 @@ def test_build_recipe_forwards_exclude_entries_to_the_staged_context(tmp_path: P
 
     assert built == DIGEST
     assert seen == ["a.Dockerfile", "keep.txt"], seen
+
+
+def test_build_recipe_writes_staged_dockerfile_as_utf8_under_c_locale(tmp_path: Path) -> None:
+    """The staged Dockerfile is written as UTF-8 even under a C/ASCII locale."""
+    recipe_path = recipe(tmp_path)
+    text = RECIPE_TEXT + "# café\n"
+    script = (
+        "from pathlib import Path\n"
+        "from assay.collect.environment import Recipe, build_recipe\n"
+        "from assay.testing.fake_docker import DIGEST, FakeDocker\n"
+        "fake = FakeDocker()\n"
+        "seen = []\n"
+        "def spy(argv, env, timeout):\n"
+        "    if argv[1:2] == ['build']:\n"
+        "        seen.append(Path(argv[argv.index('--file') + 1]).read_bytes())\n"
+        "    return fake(argv, env, timeout)\n"
+        f"text = {text!r}\n"
+        f"r = Recipe(path=Path({str(recipe_path)!r}), content_ref='sha256:' + '0'*64, text=text)\n"
+        f"digest = build_recipe(r, {TAG!r}, process=spy)\n"
+        "assert digest == DIGEST, digest\n"
+        "assert seen == [text.encode('utf-8')], seen\n"
+    )
+    src_root = str(Path(environment.__file__).resolve().parents[3])
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONPATH": f"{src_root}{os.pathsep}{existing_pp}" if existing_pp else src_root,
+    }
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
