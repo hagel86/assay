@@ -122,6 +122,10 @@ def _run(
         epochs=None if resume is not None else 1,
         workers=workers,
         resume=resume,
+        # A resume sweeps what an earlier run left in the daemon. It asks this runner and
+        # not the docker of the machine, which no test of this suite is to call: nothing
+        # is left.
+        docker_process=lambda argv, env, timeout: (0, "", ""),
         adapter_factory=lambda _spec: _ThreadSafe([step] * 8),
         sandbox=FakeBackend(script=steps),
         trees=trees,
