@@ -100,6 +100,35 @@ def _new_parser() -> expat.XMLParserType:
     return parser
 
 
+def _test_id(attrs: Mapping[str, str], suite_stack: list[tuple[int, str]]) -> str | None:
+    """Build a test case's raw id, or ``None`` when ``name`` is missing or blank."""
+    name = attrs.get("name", "")
+    if not name.strip():
+        return None
+    prefix = attrs.get("classname") or (suite_stack[-1][1] if suite_stack else "")
+    return f"{prefix}::{name}" if prefix else name
+
+
+def _feed_candidate(parser: expat.XMLParserType, view: memoryview, start: int) -> tuple[bool, int]:
+    """Feed ``view[start:]`` to ``parser`` in chunks; return ``(closed, consumed_bytes)``."""
+    closed = False
+    fed = 0
+    total = len(view)
+    try:
+        for offset in range(start, total, _CHUNK_SIZE):
+            chunk = view[offset : offset + _CHUNK_SIZE]
+            parser.Parse(chunk, False)
+            fed += len(chunk)
+        parser.Parse(b"", True)
+    except _RootClosed:
+        closed = True
+    except expat.ExpatError:
+        pass
+    if closed:
+        return True, 0
+    return False, max(parser.ErrorByteIndex, fed)
+
+
 def _parse_candidate(view: memoryview, start: int) -> tuple[_Document | None, int]:
     """Try to parse one XML document starting at byte offset ``start`` in ``view``."""
     parser = _new_parser()
@@ -134,12 +163,11 @@ def _parse_candidate(view: memoryview, start: int) -> tuple[_Document | None, in
         if tag == "testsuite":
             suite_stack.append((depth, attrs.get("name", "")))
         elif tag == "testcase":
-            name = attrs.get("name", "")
-            if not name.strip():
+            built_id = _test_id(attrs, suite_stack)
+            if built_id is None:
                 blank_name = True
                 return
-            prefix = attrs.get("classname") or (suite_stack[-1][1] if suite_stack else "")
-            case_id = f"{prefix}::{name}" if prefix else name
+            case_id = built_id
             case_depth = depth
             case_status = TestStatus.PASSED
 
@@ -160,22 +188,10 @@ def _parse_candidate(view: memoryview, start: int) -> tuple[_Document | None, in
     parser.StartElementHandler = start_element
     parser.EndElementHandler = end_element
 
-    closed = False
-    fed = 0
-    total = len(view)
-    try:
-        for offset in range(start, total, _CHUNK_SIZE):
-            chunk = view[offset : offset + _CHUNK_SIZE]
-            parser.Parse(chunk, False)
-            fed += len(chunk)
-        parser.Parse(b"", True)
-    except _RootClosed:
-        closed = True
-    except expat.ExpatError:
-        pass
+    closed, consumed = _feed_candidate(parser, view, start)
     if closed:
         return _Document(is_report, tuple(cases), blank_name, start + root_end), 0
-    return None, max(parser.ErrorByteIndex, fed)
+    return None, consumed
 
 
 def _scan_documents(log: str) -> Iterator[_Document]:
