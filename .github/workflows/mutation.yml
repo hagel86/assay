@@ -4,7 +4,7 @@
 # mutants in their files so that each fits a job, and is a ratchet: a part fails only on
 # more survivors than mutmut-baseline.json holds for the files in it and a margin of two per
 # cent over that, and the run fails on a part that never reports.
-name: mutation
+name: Mutation Testing
 
 on:
   pull_request:
@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   changed:
-    name: mutants of the files a change touched
+    name: Changed files (PR gate)
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     # A mutant runs the tests that cover its function, and one function has hundreds of
@@ -53,7 +53,7 @@ jobs:
     # No part's number in the name by an expression: a pull request's run skips this job
     # before its matrix is expanded, and a skipped job's name is shown as written. Where the
     # job runs, GitHub puts the part's number after the name itself.
-    name: mutants of everything
+    name: Nightly full suite
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 330
@@ -93,7 +93,7 @@ jobs:
           path: mutation-result-${{ matrix.part }}.json
 
   ratchet:
-    name: the parts against the baseline
+    name: Nightly ratchet check
     needs: nightly
     # After the parts whatever came of them: a part that failed, or ran out of its time, is
     # one the table is to show and the run is to name.

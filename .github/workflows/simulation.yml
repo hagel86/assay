@@ -5,7 +5,7 @@
 # A pull request that changes the simulation, the marker's registration or this file runs the
 # whole set too: a change to the scenarios moves every seed, and the suite's 40 cannot say
 # what the other 300 do.
-name: simulation
+name: Eval Simulation
 
 on:
   schedule:
@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   seeds:
-    name: whole runs over the nightly seeds
+    name: 340-seed fake-harness sweep
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
