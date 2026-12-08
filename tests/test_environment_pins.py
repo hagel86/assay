@@ -723,11 +723,6 @@ def test_a_script_first_command_names_its_own_line() -> None:
     assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 2)], found
 
 
-def test_a_script_whose_first_command_comes_first_is_read_from_its_own_line() -> None:
-    found = findings(f'FROM python@{PIN}\nRUN sh -c "mvn test && \\\n    npm ci"\n')
-    assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 2)], found
-
-
 def test_a_one_word_script_and_a_bare_sh_c_are_answered() -> None:
     found = findings(f'FROM python@{PIN}\nRUN sh -c "mvn"\n')
     assert [(f.rule, f.severity) for f in found] == [("unpinned_maven", "error")], found
@@ -962,6 +957,44 @@ def test_an_inline_npm_value_flag_does_not_eat_the_package() -> None:
     )
     assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 3, "error")], found
     assert found[0].message == "'left-pad' is not pinned exactly (name@version)", found
+
+
+def test_a_continued_sh_c_script_keeps_its_start_and_token_offsets() -> None:
+    """``sh -c`` continued onto the next line maps both a quoted and a bare single-word
+    script to the physical line the script sits on, and a run starts scanning at offset 0."""
+    found = findings(f'FROM node@{PIN}\nRUN sh -c \\\n    "mvn test"\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_maven", 3, "error")], found
+    found = findings(f"FROM node@{PIN}\nRUN sh -c \\\n    mvn\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_maven", 3, "error")], found
+    found = findings(f'FROM node@{PIN}\nRUN sh -c "x &&\\\nmvn test"\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_maven", 2, "error")], found
+
+
+def test_a_trailing_version_flag_with_no_value_is_refused_without_crashing() -> None:
+    """A bare ``--version`` at the end of a ``cargo install`` or ``dotnet add package``
+    command refuses the install instead of indexing past the end."""
+    found = findings(f"FROM node@{PIN}\nRUN cargo install --locked --version\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_cargo", 2, "error")], found
+    found = findings(f"FROM node@{PIN}\nRUN dotnet add package Serilog --version\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+
+
+def test_copy_normalization_and_directory_prefix_globs_are_exact() -> None:
+    """Normalization strips only trailing slashes (never trailing letters such as ``X``),
+    and a prefix glob carrying a directory segment (``.mvn/wrap*``) puts the wrapper in
+    evidence."""
+    found = findings(f"FROM node@{PIN}\nCOPY package-lock.jsonX .\nRUN npm install\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 3, "error")], found
+    assert findings(f"FROM node@{PIN}\nCOPY .mvn/wrap* .mvn/\nRUN mvn test\n") == ()
+
+
+def test_ordinary_letters_and_empty_quoted_strings_do_not_swallow_following_commands() -> None:
+    """An unquoted ``X`` is not a quote delimiter, and an empty quoted string ``""``
+    closes immediately so the following ``&&`` boundary is still read."""
+    found = findings(f"FROM node@{PIN}\nRUN echo X && npm install\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 2, "error")], found
+    found = findings(f'FROM node@{PIN}\nRUN echo "" && npm install\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 2, "error")], found
 
 
 # --- one refusal and one warning through the CLI ------------------------------------
