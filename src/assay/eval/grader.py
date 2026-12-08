@@ -26,7 +26,8 @@ from assay.docker import (
 )
 from assay.eval.tasks import EvalTask
 from assay.eval.types import GradingSpec
-from assay.parsers import pytest_json
+from assay.parsers import parser_for
+from assay.parsers.junit_xml import DuplicateTestIds
 from assay.parsers.pytest_json import TestStatus, UnparseableLog, normalize_test_id
 from assay.types import Outcome
 
@@ -294,7 +295,17 @@ def _evaluate_run(
 ) -> tuple[Outcome, str | None, int, int, tuple[str, ...], tuple[str, ...]]:
     f2p_total = len(task.fail_to_pass)
     p2p_total = len(task.pass_to_pass)
-    count = pytest_json.count_reports(log)
+    parser = parser_for(task.log_parser)
+    if parser is None:
+        return (
+            Outcome.INVALID,
+            "unsupported_log_parser",
+            0,
+            0,
+            (),
+            task.fail_to_pass + task.pass_to_pass,
+        )
+    count = parser.count_reports(log)
     if count == 0:
         return (
             Outcome.INVALID,
@@ -315,7 +326,16 @@ def _evaluate_run(
         )
 
     try:
-        parsed = pytest_json.parse(log)
+        parsed = parser.parse(log)
+    except DuplicateTestIds:
+        return (
+            Outcome.INVALID,
+            "duplicate_tests",
+            0,
+            0,
+            (),
+            task.fail_to_pass + task.pass_to_pass,
+        )
     except UnparseableLog:
         return (
             Outcome.INVALID,
@@ -326,7 +346,7 @@ def _evaluate_run(
             task.fail_to_pass + task.pass_to_pass,
         )
 
-    doc = pytest_json.raw_report(log)
+    doc = parser.raw_report(log)
     if doc is not None:
         rep_ec = doc.get("exitcode")
         if isinstance(rep_ec, int) and not isinstance(rep_ec, bool) and rep_ec != exit_code:

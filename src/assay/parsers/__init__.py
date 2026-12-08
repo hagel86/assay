@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Protocol
 
+from assay.parsers import junit_xml, pytest_json
 from assay.parsers.pytest_json import ParsedLog
 
 
@@ -16,15 +17,17 @@ class LogParser(Protocol):
     def raw_report(self, log: str) -> Mapping[str, object] | None: ...
 
 
-PARSERS: Mapping[str, LogParser] = {}
+PARSERS: Mapping[str, LogParser] = {
+    "pytest_json": pytest_json,
+    "junit_xml": junit_xml,
+}
 
 
 def parser_for(name: str) -> LogParser | None:
     """Return the registered parser for ``name``, or ``None`` if unknown."""
-    _ = name
-    return None
+    return PARSERS.get(name)
 
 
 def known_parsers() -> tuple[str, ...]:
     """Return the names of all registered log parsers."""
-    return ()
+    return tuple(PARSERS)
