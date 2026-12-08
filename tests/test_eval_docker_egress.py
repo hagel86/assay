@@ -28,6 +28,7 @@ from assay.eval.gateway import GatewayDenial, TokenUsage
 from assay.eval.gateway import (
     UsageMeter as GatewayMeter,
 )
+from assay.eval.sandbox import docker_backend
 from assay.eval.sandbox.base import (
     BackendUnsupported,
     CredentialBinding,
@@ -980,3 +981,63 @@ def test_the_environment_given_to_exec_is_the_agents_except_under_the_credential
     # Under the credential's name it is the session's placeholder, whatever was passed.
     assert env.get("CLAUDE_CODE_OAUTH_TOKEN") == handle.vars["credential"]
     assert "what-the-harness-said" not in run
+
+
+def test_the_gateway_is_given_the_credentials_provider_and_shape(
+    tmp_path: Path, docker: FakeGatewayDocker
+) -> None:
+    made: list[_FakeGateway] = []
+
+    def factory(credential: CredentialSpec, upstream: UpstreamSpec, network: str) -> _FakeGateway:
+        made.append(_FakeGateway(credential, upstream, network))
+        return made[-1]
+
+    binding = CredentialBinding(
+        name="sub",
+        env_var="TOKEN",
+        hosts=(_HOST,),
+        source_env=_TOKEN_ENV,
+        openshell_provider="prov-one",
+        shape="openai",
+    )
+    backend = _backend(docker, gateway_factory=factory)
+
+    try:
+        handle = backend.create(_spec(tmp_path / "w", credentials=(binding,)))
+
+        (gateway,) = made
+        assert (gateway.credential.openshell_provider, gateway.credential.shape) == (
+            "prov-one",
+            "openai",
+        )
+    finally:
+        backend.destroy(handle)
+
+
+def test_the_gateway_container_is_given_the_ports_the_backend_was_made_with(
+    tmp_path: Path, docker: FakeGatewayDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: dict[str, Any] = {}
+
+    def started(**kwargs: Any) -> _FakeGateway:
+        given.update(kwargs)
+        return _FakeGateway(kwargs["credential"], kwargs["upstream"], kwargs["network"])
+
+    monkeypatch.setattr(docker_backend, "ContainerGateway", started)
+    backend = DockerBackend(
+        stream=_stream(docker),
+        process=docker,
+        upstreams=(_UPSTREAM,),
+        environ={_TOKEN_ENV: _CANARY},
+        gateway_image=_GATEWAY_IMAGE,
+        gateway_proxy_port=18081,
+        gateway_control_port=18082,
+    )
+
+    try:
+        handle = backend.create(_spec(tmp_path / "w"))
+
+        assert (given["proxy_port"], given["control_port"]) == (18081, 18082)
+        assert given["image"] == _GATEWAY_IMAGE
+    finally:
+        backend.destroy(handle)
