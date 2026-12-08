@@ -911,7 +911,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         files = every_file(root) if args.all else changed_files(root, args.base)
         if not files:
-            return _nothing_to_mutate(None, f"no file under {SOURCE}/ changed since {args.base}")
+            return _nothing_to_mutate(ratchet, f"no file under {SOURCE}/ changed since {args.base}")
         files = with_something_to_mutate(root, files)
         if part is not None:
             files = shard(root, files, *part)
@@ -922,7 +922,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
     if not files:
-        return _nothing_to_mutate(ratchet, "no function in the files under src()")
+        return _nothing_to_mutate(ratchet, f"no function in the files under {SOURCE}/")
     try:
         return run(root, files, everything=args.all and part is None, ratchet=ratchet)
     except MutationError as error:
