@@ -15,6 +15,7 @@ assay = "assay.cli:main"
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.170.29",
     "mutmut>=3.10.0,<4",
     "mypy>=2.4.1",
     "pytest>=8.3",

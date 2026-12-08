@@ -95,7 +95,13 @@ def wilson(x: int, n: int, *, z: float = _Z_95) -> tuple[float, float]:
     denom = 1.0 + z2 / n
     center = (p + z2 / (2.0 * n)) / denom
     half = (z / denom) * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)
-    return (max(0.0, center - half), min(1.0, center + half))
+    # At no passes the interval starts at 0, and at all of them it ends at 1. The clamps
+    # are for that, but center and half are equal there in exact arithmetic, and their
+    # difference is a rounding's worth off the bound: 2.8e-17 above 0 for n of 12.
+    return (
+        0.0 if x == 0 else max(0.0, center - half),
+        1.0 if x == n else min(1.0, center + half),
+    )
 
 
 def _quantile(sorted_vals: Sequence[float], q: float) -> float:
