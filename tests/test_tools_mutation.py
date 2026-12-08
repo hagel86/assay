@@ -669,10 +669,14 @@ def test_a_part_of_the_nightly_run_with_nothing_to_mutate_fails_rather_than_pass
 def test_a_part_of_the_nightly_run_with_no_file_to_mutate_fails_rather_than_pass(
     git_repo: GitRepo,
 ) -> None:
-    # As one whose files hold no function: with nothing under src/ at all, the part is no
-    # verdict on the files it should have had, and is not to pass as if it had killed them.
+    # As one whose files hold no function: with no Python file under src/ at all, the part is
+    # no verdict on the files it should have had, and is not to pass as if it had killed them.
     git_repo.commit(
-        {"tests/test_calc.py": _STRONG_TEST, _BASELINE: _baseline({_OTHER: 2}, parts=2)}
+        {
+            "src/README.txt": "no python files\n",
+            "tests/test_calc.py": _STRONG_TEST,
+            _BASELINE: _baseline({_OTHER: 2}, parts=2),
+        }
     )
 
     done = _run(git_repo.path, "--all", "--shard", "1/2", "--baseline", _BASELINE)
