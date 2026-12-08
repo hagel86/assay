@@ -13,3 +13,4 @@
 # The name says which mutant, in mutmut's own words. The eight digits after the @ are a
 # fingerprint of the lines it changes: once the function is edited and its mutants are
 # numbered again, the name may be another mutant's, and the entry is then refused.
+assay.eval.grader.x__evaluate_run__mutmut_75@d811681c: norm_statuses[norm_id] = None instead of TestStatus.NONE after a folded-id dispute; the value is only ever read as `is TestStatus.PASSED` (false for both) or as `prev` at the next entry with the same norm id, where the id is already in disputed_norm, so the required-check answer cannot change
