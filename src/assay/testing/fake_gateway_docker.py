@@ -85,19 +85,18 @@ def _said(container: _Container) -> str:
     return container.output.read_text(encoding="utf-8", errors="replace")
 
 
-def _listening(container: _Container) -> bool:
-    """Whether a started entry point has said it listens on the port it was given. Waits
-    for that until it stops or ``_LISTEN_SECONDS`` have passed."""
+def _listen_for(container: _Container) -> None:
+    """Wait until the started entry point has said it listens on the port it was given,
+    or has stopped, or ``_LISTEN_SECONDS`` have passed."""
     assert container.process is not None
     said = f"{_LISTENING} {_LOCAL}:{container.control_port}"
     deadline = time.monotonic() + _LISTEN_SECONDS
     while container.process.poll() is None:
         if said in _said(container):
-            return True
+            return
         if time.monotonic() >= deadline:
-            break
+            return
         time.sleep(0.01)
-    return False
 
 
 def _lost_its_port(container: _Container) -> bool:
@@ -326,7 +325,8 @@ class FakeGatewayDocker:
             # ports is.
             for _ in range(_STARTS):
                 self._launch(name, container, config)
-                if _listening(container) or not _lost_its_port(container):
+                _listen_for(container)
+                if not _lost_its_port(container):
                     break
                 proxy_port, control_port = _free_ports()
                 config = {**config, "proxy_port": proxy_port, "control_port": control_port}
