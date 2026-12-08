@@ -15,6 +15,7 @@ assay = "assay.cli:main"
 
 [dependency-groups]
 dev = [
+    "mutmut>=3.10.0,<4",
     "mypy>=2.4.1",
     "pytest>=8.3",
     "pytest-timeout>=2.4.0",
@@ -41,9 +42,9 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
-# The tests are type-checked too: a scripted fake that no longer matches the seam it
-# stands in for must fail CI, not hide behind a src-only gate.
-files = ["src", "tests"]
+# The tests and the repository's own scripts are type-checked too: a scripted fake that no
+# longer matches the seam it stands in for must fail CI, not hide behind a src-only gate.
+files = ["src", "tests", "tools"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
