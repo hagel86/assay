@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from uuid import UUID
 
 import pytest
 
+import assay
 from assay.catalog.records import (
     AdmissionStatus,
     Difficulty,
@@ -428,3 +430,40 @@ def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitRepo:
     path.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
     return GitRepo(path)
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def serve_the_unmutated_package() -> None:
+    """Under ``mutmut``, make ``assay.__file__`` name the package mutmut did not mutate.
+
+    mutmut runs the tests from ``mutants/``, a copy of the tree in which every function is
+    wrapped so that a call can be sent to a mutant, and the wrapped files import mutmut.
+    The gateway's entry point runs by a bare ``python -S``, out of a copy of the package
+    that ``stage_gateway_payload`` makes beside ``assay.__file__``, and a bare interpreter
+    has no mutmut to import. So from here on that copy is made from the original package,
+    which stands beside the copy of the tree, and the gateway's side of those tests is the
+    unmutated one. The harness's side, in this process, is still mutated and still traced.
+
+    Anywhere else, and in a copy with no original beside it, the package is left as it is.
+    """
+    imported_from = Path(assay.__file__).resolve()
+    cwd = Path.cwd().resolve()
+    if cwd.name != _MUTMUT_COPY or not imported_from.is_relative_to(cwd):
+        return
+    original = cwd.parent / imported_from.relative_to(cwd)
+    if original.is_file():
+        assay.__file__ = str(original)
+
+
+_MUTMUT_COPY = "mutants"  # the directory mutmut copies the tree to, and runs the tests in
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Make the repository's own scripts (``tools/``) importable by name from the tests, and,
+    under mutmut, the gateway's payload one that can be imported by a bare interpreter."""
+    _ = config
+    if str(_ROOT) not in sys.path:
+        sys.path.insert(0, str(_ROOT))
+    serve_the_unmutated_package()
