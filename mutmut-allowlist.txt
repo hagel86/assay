@@ -44,7 +44,6 @@ assay.collect.pins.xǁ_Scanǁshell__mutmut_31@98b8ec3d: only a one-token script 
 assay.collect.pins.xǁ_Scanǁshell__mutmut_33@955a32fb: only the empty script takes the other branch, whose tokens are empty either way
 assay.collect.pins.xǁ_Scanǁnpm__mutmut_28@6e1a2496: the guard differs only when the value flag is the last token: there is no next token to consume and the index is dead afterwards
 assay.collect.pins.xǁ_Scanǁgo__mutmut_40@448bdf32: the guard differs only when the value flag is the last token: there is no next token to consume and the index is dead afterwards
-assay.collect.pins.xǁ_Scanǁgo__mutmut_67@34e87be8: a Go module path never carries @, so rpartition and partition split at the same one
 assay.collect.pins.xǁ_Scanǁcargo__mutmut_7@4fda7009: locked=None is falsy like False; only ever assigned True afterwards
 assay.collect.pins.xǁ_Scanǁcargo__mutmut_9@8dd8e7a4: from_path=None is falsy like False; only ever assigned True afterwards
 assay.collect.pins.xǁ_Scanǁcargo__mutmut_44@7b3f7482: the guard differs only when the version flag is the last token: there is no next token to consume and the index is dead afterwards

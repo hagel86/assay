@@ -848,6 +848,32 @@ def test_go_local_paths_in_every_spelling_are_not_judged() -> None:
     assert findings(f"FROM python@{PIN}\nRUN go install .\n") == ()
     assert findings(f"FROM python@{PIN}\nRUN go install ..\n") == ()
     assert findings(f"FROM python@{PIN}\nRUN go install ../sibling\n") == ()
+    assert findings(f"FROM python@{PIN}\nRUN go install cmd/vet\n") == ()
+    assert findings(f"FROM python@{PIN}\nRUN go install pkg/a.b/c\n") == ()
+
+
+def test_malformed_version_and_package_spellings_are_refused() -> None:
+    """Version-only npm arguments, empty names before ``@``, Go tokens lacking ``@``
+    with a dotted first segment, missing-hyphen pseudo-versions, and half-bracketed
+    .NET versions are not exact pins."""
+    cases = [
+        ("RUN npm install 1.2.3\n", "unpinned_npm"),
+        ("RUN npm install @1.2.3\n", "unpinned_npm"),
+        ("RUN go install v1.2.3\n", "unpinned_go"),
+        ("RUN go install example.com/x@v0.0.00.20260101000000-abcdefabcdef\n", "unpinned_go"),
+        ("RUN dotnet add package Serilog --version [1.2.3\n", "unpinned_dotnet"),
+        ("RUN dotnet add package Serilog --version 1.2.3]\n", "unpinned_dotnet"),
+    ]
+    for cmd, rule in cases:
+        found = findings(f"FROM python@{PIN}\n{cmd}")
+        assert [(f.rule, f.line, f.severity) for f in found] == [(rule, 2, "error")], (cmd, found)
+    assert (
+        findings(
+            f"FROM python@{PIN}\n"
+            "RUN go install example.com/x@v0.0.0-alpha.0.20260101000000-abcdefabcdef\n"
+        )
+        == ()
+    )
 
 
 def test_a_whole_context_copy_downgrades_the_gradle_refusal_despite_a_foreign_manifest() -> None:

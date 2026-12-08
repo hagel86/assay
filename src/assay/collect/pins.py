@@ -45,12 +45,13 @@ UNLOCKED_DOTNET_RESTORE = "unlocked_dotnet_restore"
 # wildcard or a missing part. npm tolerates a leading ``v``; cargo a leading ``=``;
 # .NET a bracketed ``[...]`` spelling and a fourth part; Go needs the ``v``, or a
 # pseudo-version, or a 7--40 hex commit hash.
-_NPM_EXACT = re.compile(r"v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
-_GO_SEMVER = re.compile(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
-_GO_PSEUDO = re.compile(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+\.)?0\.\d{14}-[0-9a-f]{12}")
+_NPM_EXACT = re.compile(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+_GO_SEMVER = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+_GO_PSEUDO = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-(?:[0-9A-Za-z-]+\.)?0\.[0-9]{14}-[0-9a-f]{12}")
 _GO_COMMIT = re.compile(r"[0-9a-f]{7,40}")
-_CARGO_EXACT = re.compile(r"=?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?")
-_DOTNET_EXACT = re.compile(r"\[?\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?\]?")
+_CARGO_EXACT = re.compile(r"=?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
+_DOTNET_CORE = r"[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?"
+_DOTNET_EXACT = re.compile(rf"(?:\[{_DOTNET_CORE}\]|{_DOTNET_CORE})")
 
 # The lockfile names and wrapper directories whose copy puts a lock in evidence, and
 # the manifest whose copy without its lockfile keeps the refusal.
@@ -305,7 +306,8 @@ class _Scan:
             packages.append((token_offset, bare))
         if packages:
             for package_offset, package in packages:
-                if not _NPM_EXACT.fullmatch(package.rpartition("@")[2]):
+                name, sep, version = package.rpartition("@")
+                if not (sep and name and _NPM_EXACT.fullmatch(version)):
                     self._report(
                         UNPINNED_NPM,
                         line_at(package_offset),
@@ -357,7 +359,8 @@ class _Scan:
                 UNPINNED_GO, line_at(upgrade[0]), _GO_NOT_EXACT.format(upgrade[1]), base, "error"
             )
         for package_offset, package in packages:
-            if _local(package) or _go_exact(package.rpartition("@")[2]):
+            path, _sep, version = package.partition("@")
+            if not _is_remote_go(path) or _go_exact(version):
                 continue
             self._report(
                 UNPINNED_GO, line_at(package_offset), _GO_NOT_EXACT.format(package), base, "error"
@@ -625,9 +628,11 @@ def _tokens(segment: str, offset: int) -> list[tuple[int, str]]:
     return [(offset + match.start(), match.group()) for match in re.finditer(r"\S+", segment)]
 
 
-def _local(package: str) -> bool:
-    """A local package path: ``.``, ``..`` and anything under them."""
-    return package in (".", "..") or package.startswith(("./", "../"))
+def _is_remote_go(path: str) -> bool:
+    """A remote Go import path: its first path element carries a dot, excluding local
+    paths ``.``, ``..``, ``./...`` and ``../...``."""
+    first = path.partition("/")[0]
+    return "." in first and first not in (".", "..")
 
 
 def _go_exact(version: str) -> bool:
