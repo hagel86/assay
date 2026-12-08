@@ -562,18 +562,22 @@ def test_a_container_whose_run_could_not_start_is_taken_away_by_its_name(
 
     backend = DockerBackend(stream=stream, process=_recording_docker(calls))
     handle = backend.create(_spec(tmp_path / "w"))
+    try:
+        with pytest.raises(SandboxError, match="failed to start docker"):
+            backend.exec(
+                handle,
+                ["/bin/agent"],
+                stdin=None,
+                timeout=timedelta(seconds=5),
+                max_output_bytes=1024,
+            )
 
-    with pytest.raises(SandboxError, match="failed to start docker"):
-        backend.exec(
-            handle,
-            ["/bin/agent"],
-            stdin=None,
-            timeout=timedelta(seconds=5),
-            max_output_bytes=1024,
-        )
-
-    assert isinstance(handle, DockerHandle)
-    removed = [(argv, env) for argv, env in calls if argv[1:3] == ["rm", "-f"]]
-    assert [argv for argv, _ in removed] == [["docker", "rm", "-f", handle.container_name]]
-    # With the environment the run was given, and no other.
-    assert [env for _, env in removed] == run_env
+        assert isinstance(handle, DockerHandle)
+        removed = [(argv, env) for argv, env in calls if argv[1:3] == ["rm", "-f"]]
+        assert [argv for argv, _ in removed] == [["docker", "rm", "-f", handle.container_name]]
+        # With the environment the run was given, and no other.
+        assert [env for _, env in removed] == run_env
+    finally:
+        # The handle's input directory is the backend's, outside pytest's own, and only
+        # taking the handle away removes it.
+        backend.destroy(handle)
