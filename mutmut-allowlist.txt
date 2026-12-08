@@ -24,7 +24,7 @@ assay.parsers.junit_xml.x__scan_documents__mutmut_14@30f8fcd5: at_root_end is on
 assay.parsers.junit_xml.x__scan_documents__mutmut_15@e8552ef3: at pos == 0 (start of line 1) continuation matching and line-start search match identically
 assay.parsers.junit_xml.x__scan_documents__mutmut_57@0b976b8b: at_root_end is only tested by truthiness; False and None are indistinguishable
 
-assay.collect.validation.x_validate__mutmut_248@53984e87: line 296 returns before pruned is read whenever flake_policy != "test" and flaky is non-empty, and tuple(flaky) is () when flaky is empty
+assay.collect.validation.x_validate__mutmut_267@53984e87: line 296 returns before pruned is read whenever flake_policy != "test" and flaky is non-empty, and tuple(flaky) is () when flaky is empty
 assay.eval.tasks.x_load_task__mutmut_6@917c1c24: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
 assay.eval.tasks.x_load_task__mutmut_11@61569ec1: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
 assay.eval.tasks.x_load_task__mutmut_19@7813ffff: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
@@ -54,7 +54,7 @@ assay.eval.grader.xǁGraderǁgrade__mutmut_195@60871c64: run_results is local an
 assay.eval.grader.xǁGraderǁgrade__mutmut_196@ee80a101: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate evaluated Grade has no observable effect
 assay.eval.grader.xǁGraderǁgrade__mutmut_197@2ea38996: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate evaluated Grade has no observable effect
 
-assay.eval.grader.x__evaluate_run__mutmut_75@d811681c: norm_statuses[norm_id] = None instead of TestStatus.NONE after a folded-id dispute; the value is only ever read as `is TestStatus.PASSED` (false for both) or as `prev` at the next entry with the same norm id, where the id is already in disputed_norm, so the required-check answer cannot change
+assay.eval.grader.x__evaluate_run__mutmut_97@d811681c: norm_statuses[norm_id] = None instead of TestStatus.NONE after a folded-id dispute; the value is only ever read as `is TestStatus.PASSED` (false for both) or as `prev` at the next entry with the same norm id, where the id is already in disputed_norm, so the required-check answer cannot change
 
 assay.eval.grader.x__unquote_git_path__mutmut_20@423038ee: a codec's name in another case: the registry is looked up by a normalized name, so "UTF-8" decodes every byte as "utf-8" does, with the same replacement for an undecodable one
 assay.eval.grader.x__unquote_git_path__mutmut_69@5d24059e: a codec's name in another case: the registry is looked up by a normalized name, so an unknown escape encodes to the same bytes as "UTF-8" as with "utf-8"
@@ -67,7 +67,9 @@ assay.eval.grader.x__parse_diff_header__mutmut_125@5629c3ef: find and rfind agre
 assay.eval.grader.x__parse_diff_header__mutmut_129@4d3e28bf: two ` b/` cannot begin one or two positions apart (where one has b the other needs a space, where one has / the other needs a space), so searching from idx + 2 finds what searching from idx + 1 finds, for every rest
 assay.eval.grader.x__parse_diff_header__mutmut_155@7571a3e2: two ` b/` cannot begin one or two positions apart (where one has b the other needs a space, where one has / the other needs a space), so the loop's search from idx + 2 visits every cut the search from idx + 1 visits, for every rest
 assay.eval.grader.x__plain_header_candidates__mutmut_26@7571a3e2: two ` b/` cannot begin one or two positions apart (where one has b the other needs a space, where one has / the other needs a space), so the walk's search from idx + 2 visits every cut the search from idx + 1 visits, for every rest
+assay.eval.grader.x__split_diff_sections__mutmut_21@e7768d5a: parsed is a (str, str) pair; when parsed[0] == parsed[1], (parsed[0],) and (parsed[1],) are equal for every patch
 assay.eval.grader.x__filter_patch__mutmut_7@a6614ee0: a section the splitter returns is never empty (each holds at least its header line), so `section` is always true and the `or True` cannot reach the else branch that answers "", for every patch
+assay.eval.grader.x__filter_patch__mutmut_15@2762b289: a section the splitter returns is never empty (each holds at least its header line), so `section` is always true and the unreachable else branch ("XXXX") cannot be taken, for every patch
 assay.eval.grader.x__apply_patch__mutmut_35@24f68c4a: a codec's name in another case: the registry is looked up by a normalized name, so the patch is encoded to the same bytes as "UTF-8" as with "utf-8"
 assay.eval.grader.x__apply_patch__mutmut_45@0f42ced8: a codec's name in another case: the registry is looked up by a normalized name, so git's stderr decodes with the same replacements as "UTF-8" as with "utf-8"
 

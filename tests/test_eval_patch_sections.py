@@ -188,6 +188,36 @@ def test_an_uncertain_header_is_said_just_as_its_line_was_written() -> None:
     ), ending_x
 
 
+def test_a_header_ending_in_x_or_space_keeps_its_trailing_character() -> None:
+    ending_x = "diff --git a/appX b/appX\n--- a/appX\n+++ b/appX\n@@ -1 +1 @@\n-a\n+b\n"
+    assert _split_diff_sections(ending_x) == [(("appX",), ending_x, False)], ending_x
+
+    ending_space = "diff --git a/app  b/app \n--- a/app \n+++ b/app \n@@ -1 +1 @@\n-a\n+b\n"
+    assert _split_diff_sections(ending_space) == [(("app ",), ending_space, False)], ending_space
+
+
+def test_an_uncertain_header_keeps_trailing_space_and_respects_custom_test_paths() -> None:
+    trailing_space = (
+        "diff --git a/x b/y.py b/other.py \n"
+        "similarity index 100%\nrename from x\nrename to other.py \n"
+    )
+    assert _filter_patch(trailing_space, test_paths=(), protected_globs=("**/conftest.py",)) == (
+        "",
+        (),
+        ("diff --git a/x b/y.py b/other.py ",),
+    ), trailing_space
+
+    custom_test = (
+        "diff --git a/specs/x b/y.py b/other.py\n"
+        "similarity index 100%\nrename from specs/x\nrename to other.py\n"
+    )
+    assert _filter_patch(custom_test, test_paths=("specs/**",), protected_globs=()) == (
+        "",
+        ("diff --git a/specs/x b/y.py b/other.py",),
+        (),
+    ), custom_test
+
+
 def test_what_the_filter_keeps_is_what_was_there_where_it_was() -> None:
     assert _filter_patch("lead\n" + _EDIT + _EDIT, test_paths=(), protected_globs=()) == (
         "lead\n" + _EDIT + _EDIT,
