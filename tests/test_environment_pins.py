@@ -647,6 +647,220 @@ def test_findings_on_one_line_keep_the_instruction_s_own_first() -> None:
     assert [(f.rule, f.line) for f in found] == [("unpinned_pip", 2), ("unpinned_npm", 2)], found
 
 
+# --- quoted and hostile token spellings (the first mutation pass's survivors) -------
+
+
+def test_quoted_tokens_are_judged_as_the_words_they_spell() -> None:
+    """Quoted command words, subcommands, flags, version values and package names
+    read as the words they spell: a quoted ``npm install`` without evidence is
+    refused, a quoted ``--locked``/``--offline``/``--locked-mode`` keeps its command
+    clean, quoted exact versions are exact, and a finding names the package stripped
+    of the quotes."""
+    found = findings(f'FROM python@{PIN}\nRUN "npm" "install"\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 2, "error")], found
+    found = findings(f'FROM python@{PIN}\nRUN npm install "left-pad"\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 2, "error")], found
+    assert found[0].message == "'left-pad' is not pinned exactly (name@version)", found
+    found = findings(f'FROM python@{PIN}\nRUN "go" "get" "-u"\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_go", 2, "error")], found
+    found = findings(f'FROM python@{PIN}\nRUN "go" "install" "example.com/x"\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_go", 2, "error")], found
+    assert found[0].message == GO_NOT_PINNED.format("example.com/x"), found
+    found = findings(f'FROM python@{PIN}\nRUN "cargo" "install" ripgrep\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_cargo", 2, "error")], found
+    clean = [
+        'RUN cargo install ripgrep "--locked" --version 14.1.0\n',
+        'RUN cargo install ripgrep --version "14.1.0" --frozen\n',
+        'RUN cargo install ripgrep --locked --version "14.1.0"\n',
+        'RUN cargo install ripgrep --locked --vers="14.1.0"\n',
+        'RUN mvn "-o" test\n',
+        'RUN gradle "--offline" test\n',
+        'RUN "dotnet" add package Serilog --version 8.0.0\n',
+        'RUN dotnet add package Serilog "--version" 8.0.0\n',
+        'RUN dotnet add package Serilog --version "8.0.0"\n',
+        'RUN dotnet add package Serilog -v="8.0.0"\n',
+    ]
+    for cmd in clean:
+        assert findings(f"FROM python@{PIN}\n{cmd}") == (), cmd
+    found = findings(
+        f'FROM python@{PIN}\nCOPY packages.lock.json .\nRUN dotnet restore "--locked-mode"\n'
+    )
+    assert [(f.rule, f.severity) for f in found] == [], found
+    found = findings(f'FROM python@{PIN}\nRUN dotnet add package Serilog --version "8.0"\n')
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_dotnet", "error")], found
+
+
+def test_quoted_sh_and_bash_scripts_are_split_into_their_commands() -> None:
+    """``sh``/``bash`` with a quoted ``-c`` flag, ``bash`` itself, flags before
+    ``-c``, a single-quoted script, and a script with a trailing quote all get their
+    commands read; a script whose last word ends in a quote spells no subcommand and
+    is passed over."""
+    found = findings(f'FROM python@{PIN}\nRUN sh "-c" "npm install"\n')
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+    found = findings(f'FROM python@{PIN}\nRUN bash -c "npm install"\n')
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+    found = findings(f'FROM python@{PIN}\nRUN sh -e -c "npm install"\n')
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+    found = findings(f"FROM python@{PIN}\nRUN sh -c 'npm install'\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+    found = findings(f'FROM python@{PIN}\nRUN sh -cX "npm install"\n')
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN sh -c : npm install'\n")
+    assert found == (), found
+
+
+def test_a_quoted_script_spanning_a_continuation_names_the_inner_line() -> None:
+    """A quoted ``sh -c`` script written across a continuation maps its commands to
+    the lines they were written on."""
+    found = findings(f'FROM python@{PIN}\nRUN sh -c "npm ci \\\n&& mvn test"\n')
+    assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 3)], found
+
+
+def test_a_script_whose_first_command_comes_first_is_read_from_its_own_line() -> None:
+    found = findings(f'FROM python@{PIN}\nRUN sh -c "mvn test && \\\n    npm ci"\n')
+    assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 2)], found
+
+
+def test_a_one_word_script_and_a_bare_sh_c_are_answered() -> None:
+    found = findings(f'FROM python@{PIN}\nRUN sh -c "mvn"\n')
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_maven", "error")], found
+    assert findings("RUN sh -c\n") == (), "RUN sh -c\n"
+
+
+def test_boundaries_inside_then_after_a_closed_quote_are_both_seen() -> None:
+    found = findings(f'FROM python@{PIN}\nRUN echo "done" && npm install\n')
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+    found = findings(f'FROM python@{PIN}\nRUN echo "a";npm install\n')
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+
+
+def test_a_boundary_in_the_first_character_is_still_a_boundary() -> None:
+    found = findings(f"FROM python@{PIN}\nRUN && npm install\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+
+
+def test_two_adjacent_boundary_characters_are_two_boundaries() -> None:
+    found = findings(f"FROM python@{PIN}\nRUN npm ci;npm install\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+
+
+def test_three_leading_env_assignments_are_all_skipped() -> None:
+    found = findings(f"FROM python@{PIN}\nRUN A=1 B=2 C=3 npm install\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+    found = findings(f"FROM python@{PIN}\nRUN A=b=c npm install\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+
+
+def test_tokens_that_begin_or_end_with_x_are_judged_as_written() -> None:
+    found = findings(f"FROM python@{PIN}\nRUN Xnpm install\n")
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN npm install Xtypescript\n")
+    assert found[0].message == "'Xtypescript' is not pinned exactly (name@version)", found
+    found = findings(f"FROM python@{PIN}\nRUN Xgo install example.com/x\n")
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN go install Xexample.com/x\n")
+    assert found[0].message == GO_NOT_PINNED.format("Xexample.com/x"), found
+    found = findings(f"FROM python@{PIN}\nRUN Xcargo install ripgrep\n")
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN Xdotnet add package Serilog --version 8.0.0\n")
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN mvn -oX test\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_maven", "error")], found
+    found = findings(f"FROM python@{PIN}\nRUN gradle --offlineX test\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_gradle", "error")], found
+    found = findings(f"FROM python@{PIN}\nRUN dotnet add packagex Serilog\n")
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN dotnet add package Serilog X--version 8.0.0\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_dotnet", "error")], found
+    found = findings(f"FROM python@{PIN}\nRUN dotnet add package Serilog -v=X8.0.0\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_dotnet", "error")], found
+    found = findings(f"FROM python@{PIN}\nRUN cargo install ripgrep --locked --version X14.1.0\n")
+    assert found[0].message == "'--version X14.1.0' is not pinned exactly (X.Y.Z)", found
+
+
+# --- the remaining copy-tracking and command-reading edges ---------------------------
+
+
+def test_a_from_with_a_flag_still_inherits_the_stage() -> None:
+    text = (
+        f"FROM python@{PIN} AS b\n"
+        "COPY package-lock.json ./\n"
+        "FROM --platform=linux/amd64 b\n"
+        "RUN npm install\n"
+    )
+    found = findings(text)
+    assert [(f.rule, f.line, f.severity) for f in found] == [
+        ("unlocked_npm_install", 4, "warning")
+    ], found
+
+
+def test_an_onbuild_continuation_reports_the_inner_line() -> None:
+    found = findings(f"FROM python@{PIN}\nONBUILD \\\nRUN npm install\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 3, "error")], found
+
+
+def test_an_add_putting_the_lockfile_in_evidence_downgrades_to_the_warning() -> None:
+    found = findings(f"FROM python@{PIN}\nADD package-lock.json ./\nRUN npm install\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [
+        ("unlocked_npm_install", 3, "warning")
+    ], found
+
+
+def test_copy_spellings_that_name_the_wrapper_directory() -> None:
+    assert findings(f"FROM python@{PIN}\nCOPY ./gradle .\nRUN gradle test\n") == ()
+    assert findings(f"FROM python@{PIN}\nCOPY gradle/ .\nRUN gradle test\n") == ()
+    found = findings(f"FROM python@{PIN}\nCOPY /gradle .\nRUN gradle test\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_gradle", "error")], found
+
+
+def test_a_glob_in_a_directory_puts_the_lockfile_in_evidence() -> None:
+    found = findings(f"FROM python@{PIN}\nCOPY app/package*.json ./\nRUN npm install\n")
+    assert [(f.rule, f.severity) for f in found] == [("unlocked_npm_install", "warning")], found
+
+
+def test_a_copy_before_any_from_is_still_tracked() -> None:
+    found = findings("COPY a b\nFROM python:3.11-slim\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_base", 2)], found
+
+
+def test_a_recipe_without_a_from_is_judged_from_a_clean_stage() -> None:
+    found = findings("RUN npm install\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 1, "error")], found
+
+
+def test_go_consumes_one_value_flag_value_only() -> None:
+    found = findings(f"FROM python@{PIN}\nRUN go install -o /out/x example.com/x/cmd\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_go", 2)], found
+    found = findings(f"FROM python@{PIN}\nRUN go install ./cmd example.com/x\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_go", 2)], found
+
+
+def test_an_inline_cargo_path_or_vers_spelling_is_the_same_flag() -> None:
+    assert findings(f"FROM python@{PIN}\nRUN cargo install --path=crates/x --locked\n") == ()
+    assert findings(f"FROM python@{PIN}\nRUN cargo install ripgrep --locked --vers=14.1.0\n") == ()
+    found = findings(f"FROM python@{PIN}\nRUN cargo install ripgrep --version 14.1.0 --frozen\n")
+    assert [(f.rule, f.severity) for f in found] == [], found
+
+
+def test_dotnet_dispatch_edges_are_answered() -> None:
+    assert findings(f"FROM python@{PIN}\nRUN dotnet tool uninstall dotnet-format\n") == ()
+    assert findings(f"FROM python@{PIN}\nRUN dotnet tool\n") == ()
+    assert findings(f"FROM python@{PIN}\nRUN dotnet tool install -g\n") == ()
+    assert findings(f"FROM python@{PIN}\nRUN dotnet add package\n") == ()
+    assert findings(f"FROM python@{PIN}\nRUN dotnet add proj package Foo --version 1.2.3\n") == ()
+    found = findings(f"FROM python@{PIN}\nRUN dotnet tool install Foo\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+    assert found[0].message == "'Foo' is not pinned exactly (--version N.N.N)", found
+
+
+def test_an_inline_npm_value_flag_does_not_eat_the_package() -> None:
+    found = findings(
+        f"FROM python@{PIN}\nCOPY package-lock.json ./\nRUN npm install --prefix=/app left-pad\n"
+    )
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 3, "error")], found
+    assert found[0].message == "'left-pad' is not pinned exactly (name@version)", found
+
+
 # --- one refusal and one warning through the CLI ------------------------------------
 
 

@@ -249,7 +249,7 @@ class _Scan:
         elif name == "npm":
             self.npm(rest, line_at, base, offset)
         elif name == "go":
-            self.go(rest, line_at, base, offset)
+            self.go(rest, line_at, base)
         elif name == "cargo":
             self.cargo(rest, line_at, base, offset)
         elif name == "mvn":
@@ -299,7 +299,7 @@ class _Scan:
             bare = token.strip("\"'")
             index += 1
             if bare.startswith("-"):
-                if "=" not in bare and bare in _NPM_VALUE_FLAGS and index < len(rest):
+                if bare in _NPM_VALUE_FLAGS and index < len(rest):
                     index += 1
                 continue
             packages.append((token_offset, bare))
@@ -329,7 +329,6 @@ class _Scan:
         rest: list[tuple[int, str]],
         line_at: Callable[[int], int],
         base: int,
-        offset: int,
     ) -> None:
         """The Go rule over one command: ``go get -u`` upgrades whatever it names and
         is refused whatever the paths; a remote import path is refused unless its
@@ -349,7 +348,7 @@ class _Scan:
             if bare.startswith("-"):
                 if sub == "get" and (bare == "-u" or bare.startswith("-u=")):
                     upgrade = (token_offset, bare)
-                elif "=" not in bare and bare in _GO_VALUE_FLAGS and index < len(rest):
+                elif bare in _GO_VALUE_FLAGS and index < len(rest):
                     index += 1
                 continue
             packages.append((token_offset, bare))
@@ -507,7 +506,7 @@ class _Scan:
             package_offset, package_token = rest[index + 1]
             package = package_token.strip("\"'")
             version = _version_after(rest[index + 2 :])
-            if version is None or not _DOTNET_EXACT.fullmatch(version[1]):
+            if version is None or not _DOTNET_EXACT.fullmatch(version):
                 self._report(
                     UNPINNED_DOTNET,
                     line_at(package_offset),
@@ -535,7 +534,7 @@ class _Scan:
         if tool is None:
             return
         version = _version_after(rest)
-        if version is None or not _DOTNET_EXACT.fullmatch(version[1]):
+        if version is None or not _DOTNET_EXACT.fullmatch(version):
             self._report(
                 UNPINNED_DOTNET,
                 line_at(tool[0]),
@@ -644,16 +643,16 @@ def _go_exact(version: str) -> bool:
     )
 
 
-def _version_after(tokens: list[tuple[int, str]]) -> tuple[int, str] | None:
-    """The first ``--version``/``-v`` value in ``tokens``, with its offset."""
+def _version_after(tokens: list[tuple[int, str]]) -> str | None:
+    """The first ``--version``/``-v`` value in ``tokens``, as written."""
     index = 0
     while index < len(tokens):
-        token_offset, token = tokens[index]
+        token = tokens[index][1]
         bare = token.strip("\"'")
         index += 1
         if bare in ("-v", "--version") and index < len(tokens):
-            return (tokens[index][0], tokens[index][1].strip("\"'"))
+            return tokens[index][1].strip("\"'")
         for flag in ("-v=", "--version="):
             if bare.startswith(flag):
-                return (token_offset, bare[len(flag) :].strip("\"'"))
+                return bare[len(flag) :].strip("\"'")
     return None
