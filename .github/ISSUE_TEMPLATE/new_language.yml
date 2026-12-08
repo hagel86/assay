@@ -32,8 +32,9 @@ body:
     attributes:
       label: Environment Dockerfile
       description: >
-        A Dockerfile for the environment, with a pinned base image and pinned installs
-        — the recipe lint refuses an unpinned one.
+        A Dockerfile for the environment, with a digest-pinned base image
+        (`name@sha256:...`) and pinned installs — the recipe lint refuses an unpinned
+        one.
     validations:
       required: true
   - type: input

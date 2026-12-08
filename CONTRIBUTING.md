@@ -26,8 +26,9 @@ uv sync --all-groups --locked
 | `make test-linux` | The unit suite in a Linux container, as CI runs it. Needs Docker, and a checkout rather than a git worktree: the tests that run git in the repository read its `.git` directory, which a worktree has as a file naming one outside it. |
 
 The tests run in a random order, and the first lines of a run name the seed
-(`Using --randomly-seed=N`; run it again with `pytest -p randomly --randomly-seed=N`).
-A test that passes only in one place in the order is a test to fix, not a seed to pin.
+(`Using --randomly-seed=N`; run it again with
+`uv run pytest -p randomly --randomly-seed=N`). A test that passes only in one place
+in the order is a test to fix, not a seed to pin.
 
 ## How a change is made here
 
@@ -103,7 +104,10 @@ git config user.email "you@example.com"
 
 Every pull request runs the unit-and-lint matrix, the Docker job (the integration
 tests, with the host rule installed first), actionlint over the workflows, gitleaks
-over the commits the change adds, the coverage report (a report, not a gate), and the
-mutation gate over the changed `src/` files. On the schedule, the nightly run mutates
+over the commits the change adds, the coverage report (a report, not a gate), the
+mutation gate over the changed `src/` files, `OpenShell Policy`
+(`.github/workflows/openshell-prover.yml`, the formal boundary proof for generated
+OpenShell policies), and `Links` (`.github/workflows/links.yml`, offline local-link
+checks across `README.md` and `docs/`). On the schedule, the nightly run mutates
 everything under `src/` against `mutmut-baseline.json` and runs the simulation over all
 340 seeds. README's Development section holds the details of the mutation ratchet.
