@@ -954,6 +954,21 @@ def test_a_git_command_that_runs_too_long_is_a_git_error_and_is_cut_off(
     assert error.returncode == 124
 
 
+def test_a_git_command_that_timed_out_brings_back_no_stderr(
+    git_repo: GitRepo,
+    tmp_path: Path,
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_git("exec sleep 5")
+    monkeypatch.setattr(git, "_TIMEOUT_SECONDS", 0.3)
+
+    error = raised(lambda: git.clone(str(git_repo.path), tmp_path / "clone"), GitError)
+
+    assert isinstance(error, GitError)
+    assert (error.returncode, error.stderr) == (124, "")
+
+
 def test_apply_check_that_runs_too_long_is_a_git_error_not_a_false(
     git_repo: GitRepo, fake_git: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
