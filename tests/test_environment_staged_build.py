@@ -67,7 +67,7 @@ def test_build_recipe_writes_staged_dockerfile_as_utf8_under_c_locale(tmp_path: 
         "    if argv[1:2] == ['build']:\n"
         "        seen.append(Path(argv[argv.index('--file') + 1]).read_bytes())\n"
         "    return fake(argv, env, timeout)\n"
-        f"text = {text!r}\n"
+        f"text = {ascii(text)}\n"
         f"r = Recipe(path=Path({str(recipe_path)!r}), content_ref='sha256:' + '0'*64, text=text)\n"
         f"digest = build_recipe(r, {TAG!r}, process=spy)\n"
         "assert digest == DIGEST, digest\n"
