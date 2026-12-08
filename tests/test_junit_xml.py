@@ -527,7 +527,7 @@ def test_scan_budget_bounds_failed_candidates_without_charging_valid_reports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bad_pi = "<?pi " + ("x" * 35)
-    report = '<testsuite name="s"><testcase name="ok"/></testsuite>'
+    report = '<testsuite><testcase name="ok"/></testsuite>'
     log = f"{bad_pi}\n{report}\n"
 
     # Unclosed PI reads to EOF with ErrorByteIndex == 0; actual bytes fed are charged.
@@ -535,7 +535,7 @@ def test_scan_budget_bounds_failed_candidates_without_charging_valid_reports(
     exact = len(log.encode("utf-8"))
     monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", exact)
     assert count_reports(log) == 1
-    assert dict(parse(log).statuses) == {"s::ok": P}
+    assert dict(parse(log).statuses) == {"ok": P}
 
     monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", exact - 1)
     assert count_reports(log) == 0
@@ -549,20 +549,20 @@ def test_scan_budget_bounds_failed_candidates_without_charging_valid_reports(
     raised(lambda: parse(repeated_pi), UnparseableLog)
 
     # Long unrooted comment before root aborts mid-candidate once spent + fed > budget.
-    long_comment = "<!-- " + ("x" * 24) + " -->"  # 33 bytes -> exceeds 32 at chunk 3 (48 bytes)
+    long_comment = "<!-- " + ("x" * 52) + " -->"  # 61 bytes -> depth still 0 at chunk 4 (64 > 48)
     comment_log = f"{long_comment}\n{report}"
-    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 32)
+    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 48)
     raised(lambda: parse(comment_log), UnparseableLog)
 
-    exact_comment = "<!-- " + ("x" * 23) + " -->"  # 32 bytes -> chunk 2 ends at 32 == budget
-    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 32)
-    assert dict(parse(f"{exact_comment}\n{report}").statuses) == {"s::ok": P}
+    exact_comment = "<!-- " + ("x" * 24) + " -->"  # 33 bytes -> depth 0 at 48 == budget, 1 at 64
+    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 48)
+    assert dict(parse(f"{exact_comment}\n{report}").statuses) == {"ok": P}
 
     # Mid-chunk syntax error charges ErrorByteIndex even before a full chunk completes.
     monkeypatch.setattr(junit_xml, "_CHUNK_SIZE", 200)
     bad_mid = f"<testsuite><bad!>\n{report}"
     monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 15)
-    assert dict(parse(bad_mid).statuses) == {"s::ok": P}
+    assert dict(parse(bad_mid).statuses) == {"ok": P}
     monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 14)
     raised(lambda: parse(bad_mid), UnparseableLog)
 
@@ -570,4 +570,4 @@ def test_scan_budget_bounds_failed_candidates_without_charging_valid_reports(
     monkeypatch.setattr(junit_xml, "_CHUNK_SIZE", 16)
     monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 0)
     assert count_reports(report) == 1
-    assert dict(parse(report).statuses) == {"s::ok": P}
+    assert dict(parse(report).statuses) == {"ok": P}

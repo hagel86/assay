@@ -2,20 +2,21 @@
 
 A log is the runner's text output with one or more JUnit XML documents somewhere in it:
 a single ``<testsuites>`` document, or one ``<testsuite>`` document per class (as Maven
-Surefire and Gradle emit). Every line whose first non-blank characters start an XML
-prolog, processing instruction, comment, document type declaration, or
-``<testsuite>``/``<testsuites>`` tag is tried as a document start. Once a document's root
-element closes, everything inside that span is skipped so inner suites are never read a
-second time; trailing text after the root is ignored.
+Surefire and Gradle emit, including concatenated files with no trailing newline). Every
+line whose first non-blank characters start an XML prolog, processing instruction,
+comment, document type declaration, or ``<testsuite>``/``<testsuites>`` tag — as well as
+any such candidate immediately following a closed root element — is tried as a document
+start. Once a document's root element closes, everything inside that span is skipped so
+inner suites are never read a second time; trailing text after the root is ignored.
 
 All JUnit documents in a log are read in order as one report. Every test case's id is
-``classname::name`` when ``classname`` is non-empty, else ``<innermost testsuite
-name>::name``, else ``name`` alone, kept verbatim without stripping or case-folding.
-``<failure>`` and ``<error>`` map to ``FAILED``, ``<skipped>`` to ``SKIPPED``, and a case
-without any of those to ``PASSED``, with ``FAILED`` beating ``SKIPPED`` beating
-``PASSED``. A repeated id anywhere in the log raises ``DuplicateTestIds``; a document
-type or entity declaration anywhere in the log refuses the whole log with
-``UnparseableLog``.
+``classname::name`` when ``classname`` is non-blank, else ``<innermost non-blank
+testsuite name>::name``, else ``name`` alone, kept verbatim without stripping or
+case-folding. ``<failure>`` and ``<error>`` map to ``FAILED``, ``<skipped>`` to
+``SKIPPED``, and a case without any of those to ``PASSED``, with ``FAILED`` beating
+``SKIPPED`` beating ``PASSED``. A repeated id anywhere in the log raises
+``DuplicateTestIds``; a document type or entity declaration anywhere in the log refuses
+the whole log with ``UnparseableLog``.
 """
 
 from __future__ import annotations
@@ -40,20 +41,23 @@ __all__ = [
 
 # How many bytes of a log may be read, in all, by candidate starts that fail to parse as
 # XML documents before the log is refused. Valid documents cost nothing against this
-# budget; failed starts (such as thousands of unclosed ``<testsuite>`` or ``<!--`` lines)
-# are bounded so scanning cannot grow quadratically in the length of the log.
+# budget; failed starts (such as thousands of unclosed ``<testsuite>``, ``<!--``, or
+# ``<?pi`` lines) are bounded so scanning cannot grow quadratically in the length of the
+# log.
 _SCAN_BUDGET = 1024 * 1024
 _CHUNK_SIZE = 65_536
 _DUPLICATE_MESSAGE_LIMIT = 10
 _REPORT_ROOTS = frozenset({"testsuite", "testsuites"})
 
-# Line-starting candidates in UTF-8 bytes: optional leading BOM (only at column 0) and/or
-# horizontal blanks, followed by an XML declaration / PI, comment, DOCTYPE, or
-# ``<testsuite`` / ``<testsuites`` with a tag-name boundary.
-_CANDIDATE = re.compile(
-    rb"^(?:\xef\xbb\xbf[ \t]*|[ \t]*)(<\?|<!--|<!DOCTYPE|<testsuites?(?=[ \t\r\n/>]))",
-    re.MULTILINE,
+# Candidate prefixes in UTF-8 bytes: optional BOM (at column 0 / post-root) and/or
+# horizontal blanks (never ``\s*``, which backtracks across blank lines), followed by an
+# XML declaration / PI, comment, DOCTYPE, or ``<testsuite``/``<testsuites`` with a tag
+# boundary.
+_CANDIDATE_PREFIX = (
+    rb"(?:\xef\xbb\xbf[ \t]*|[ \t]*)(<\?|<!--|<!DOCTYPE|<testsuites?(?=[ \t\r\n/>]))"
 )
+_LINE_CANDIDATE = re.compile(rb"^" + _CANDIDATE_PREFIX, re.MULTILINE)
+_CONT_CANDIDATE = re.compile(_CANDIDATE_PREFIX)
 
 
 class DuplicateTestIds(UnparseableLog):
@@ -70,7 +74,7 @@ class DuplicateTestIds(UnparseableLog):
 
 
 class _RootClosed(Exception):
-    """Raised from ``EndElementHandler`` when a document's root element closes."""
+    """Raised from the post-root handler once a document's root element has closed."""
 
 
 class _ForbiddenXml(Exception):
@@ -92,10 +96,12 @@ def _refuse_dtd(*_args: object) -> NoReturn:
 
 
 def _new_parser() -> expat.XMLParserType:
-    """Create an expat parser locked to UTF-8 with DTD and entity declarations refused."""
+    """Create an expat parser locked to UTF-8 with all DTD and entity handlers refusing."""
     parser = expat.ParserCreate("UTF-8")
     parser.StartDoctypeDeclHandler = _refuse_dtd
     parser.EntityDeclHandler = _refuse_dtd
+    parser.UnparsedEntityDeclHandler = _refuse_dtd
+    parser.NotationDeclHandler = _refuse_dtd
     parser.ExternalEntityRefHandler = _refuse_dtd
     return parser
 
@@ -105,31 +111,14 @@ def _test_id(attrs: Mapping[str, str], suite_stack: list[tuple[int, str]]) -> st
     name = attrs.get("name", "")
     if not name.strip():
         return None
-    prefix = attrs.get("classname") or (suite_stack[-1][1] if suite_stack else "")
+    classname = attrs.get("classname", "")
+    prefix = classname if classname.strip() else (suite_stack[-1][1] if suite_stack else "")
     return f"{prefix}::{name}" if prefix else name
 
 
-def _feed_candidate(parser: expat.XMLParserType, view: memoryview, start: int) -> tuple[bool, int]:
-    """Feed ``view[start:]`` to ``parser`` in chunks; return ``(closed, consumed_bytes)``."""
-    closed = False
-    fed = 0
-    total = len(view)
-    try:
-        for offset in range(start, total, _CHUNK_SIZE):
-            chunk = view[offset : offset + _CHUNK_SIZE]
-            parser.Parse(chunk, False)
-            fed += len(chunk)
-        parser.Parse(b"", True)
-    except _RootClosed:
-        closed = True
-    except expat.ExpatError:
-        pass
-    if closed:
-        return True, 0
-    return False, max(parser.ErrorByteIndex, fed)
-
-
-def _parse_candidate(view: memoryview, start: int) -> tuple[_Document | None, int]:
+def _parse_candidate(
+    view: memoryview, start: int, remaining_budget: int
+) -> tuple[_Document | None, int]:
     """Try to parse one XML document starting at byte offset ``start`` in ``view``."""
     parser = _new_parser()
     depth = 0
@@ -141,7 +130,13 @@ def _parse_candidate(view: memoryview, start: int) -> tuple[_Document | None, in
     case_status = TestStatus.PASSED
     cases: list[tuple[str, TestStatus]] = []
     blank_name = False
-    root_end = 0
+    closed = False
+    after_end = 0
+
+    def after_root(_data: str) -> None:
+        nonlocal after_end
+        after_end = parser.CurrentByteIndex
+        raise _RootClosed
 
     def start_element(tag: str, attrs: dict[str, str]) -> None:
         nonlocal depth, is_report, properties_depth, case_depth, case_id, case_status, blank_name
@@ -161,7 +156,9 @@ def _parse_candidate(view: memoryview, start: int) -> tuple[_Document | None, in
                     case_status = TestStatus.SKIPPED
             return
         if tag == "testsuite":
-            suite_stack.append((depth, attrs.get("name", "")))
+            suite_name = attrs.get("name", "")
+            if suite_name.strip():
+                suite_stack.append((depth, suite_name))
         elif tag == "testcase":
             built_id = _test_id(attrs, suite_stack)
             if built_id is None:
@@ -172,7 +169,7 @@ def _parse_candidate(view: memoryview, start: int) -> tuple[_Document | None, in
             case_status = TestStatus.PASSED
 
     def end_element(_tag: str) -> None:
-        nonlocal depth, properties_depth, case_depth, root_end
+        nonlocal depth, properties_depth, case_depth, closed
         if properties_depth == depth:
             properties_depth = None
         elif case_depth == depth:
@@ -182,48 +179,76 @@ def _parse_candidate(view: memoryview, start: int) -> tuple[_Document | None, in
             suite_stack.pop()
         depth -= 1
         if depth == 0:
-            root_end = parser.CurrentByteIndex
-            raise _RootClosed
+            closed = True
+            parser.DefaultHandler = after_root
 
     parser.StartElementHandler = start_element
     parser.EndElementHandler = end_element
 
-    closed, consumed = _feed_candidate(parser, view, start)
+    fed = 0
+    total = len(view)
+    try:
+        for offset in range(start, total, _CHUNK_SIZE):
+            chunk = view[offset : offset + _CHUNK_SIZE]
+            parser.Parse(chunk, False)
+            fed += len(chunk)
+            if closed:
+                after_end = parser.CurrentByteIndex
+                break
+            if depth == 0 and fed > remaining_budget:
+                return None, fed
+        if not closed:
+            parser.Parse(b"", True)
+            if closed:
+                after_end = total - start
+    except _RootClosed:
+        pass
+    except expat.ExpatError:
+        if closed:
+            after_end = parser.ErrorByteIndex
     if closed:
-        return _Document(is_report, tuple(cases), blank_name, start + root_end), 0
-    return None, consumed
+        return _Document(is_report, tuple(cases), blank_name, start + after_end), 0
+    return None, max(parser.ErrorByteIndex, fed)
 
 
 def _scan_documents(log: str) -> Iterator[_Document]:
     """Yield every closed JUnit XML report document in ``log`` in order."""
     raw = log.encode("utf-8", "surrogatepass")
     view = memoryview(raw)
-    last_end = 0
+    pos = 0
+    at_root_end = False
     spent = 0
-    for match in _CANDIDATE.finditer(raw):
+    while True:
+        match = _CONT_CANDIDATE.match(raw, pos) if at_root_end else None
+        if match is None:
+            match = _LINE_CANDIDATE.search(raw, pos)
+        if match is None:
+            return
         start = match.start(1)
-        if start < last_end:
-            continue
         try:
-            document, consumed = _parse_candidate(view, start)
+            document, consumed = _parse_candidate(view, start, _SCAN_BUDGET - spent)
         except _ForbiddenXml as error:
             raise UnparseableLog(str(error)) from error
         if document is not None:
-            last_end = document.end
+            pos = document.end
+            at_root_end = True
             if document.is_report:
                 yield document
         else:
             spent += consumed
             if spent > _SCAN_BUDGET:
                 raise UnparseableLog("scan budget exceeded while reading failed XML candidates")
+            pos = match.end()
+            at_root_end = False
 
 
 def count_reports(log: str) -> int:
-    """Return 1 when ``log`` holds at least one JUnit XML report document, else 0."""
+    """Return 1 when ``log`` holds at least one JUnit XML report with a test case, else 0."""
     found = False
     try:
-        for _ in _scan_documents(log):
-            found = True
+        for document in _scan_documents(log):
+            if document.cases:
+                found = True
     except UnparseableLog:
         return 0
     return 1 if found else 0
@@ -238,12 +263,13 @@ def parse(log: str) -> ParsedLog:
     """Parse every JUnit XML document in ``log`` into one ``ParsedLog``.
 
     All JUnit documents in the log are combined in order. Each test case's id is
-    ``classname::name`` when ``classname`` is non-empty, else ``<innermost testsuite
-    name>::name``, else ``name`` alone, kept verbatim. ``<failure>`` and ``<error>``
-    map to ``FAILED``, ``<skipped>`` to ``SKIPPED``, and neither to ``PASSED``, with
-    ``FAILED`` beating ``SKIPPED`` beating ``PASSED``. Any repeated id raises
-    ``DuplicateTestIds``; a log with no JUnit report, no test cases, a blank test name,
-    a DOCTYPE/entity declaration, or an exceeded scan budget raises ``UnparseableLog``.
+    ``classname::name`` when ``classname`` is non-blank, else ``<innermost non-blank
+    testsuite name>::name``, else ``name`` alone, kept verbatim. ``<failure>`` and
+    ``<error>`` map to ``FAILED``, ``<skipped>`` to ``SKIPPED``, and neither to
+    ``PASSED``, with ``FAILED`` beating ``SKIPPED`` beating ``PASSED``. Any repeated id
+    raises ``DuplicateTestIds``; a log with no JUnit report, no test cases, a blank test
+    name, a DOCTYPE/entity declaration, or an exceeded scan budget raises
+    ``UnparseableLog``.
     """
     has_report = False
     has_blank_name = False
