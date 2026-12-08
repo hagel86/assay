@@ -716,6 +716,11 @@ def test_a_quoted_script_spanning_a_continuation_names_the_inner_line() -> None:
     assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 3)], found
 
 
+def test_a_script_first_command_names_its_own_line() -> None:
+    found = findings(f'FROM python@{PIN}\nRUN sh -c "mvn test && \\\n    npm ci"\n')
+    assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 2)], found
+
+
 def test_a_script_whose_first_command_comes_first_is_read_from_its_own_line() -> None:
     found = findings(f'FROM python@{PIN}\nRUN sh -c "mvn test && \\\n    npm ci"\n')
     assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 2)], found
@@ -768,14 +773,77 @@ def test_tokens_that_begin_or_end_with_x_are_judged_as_written() -> None:
     assert [(f.rule, f.severity) for f in found] == [("unpinned_maven", "error")], found
     found = findings(f"FROM python@{PIN}\nRUN gradle --offlineX test\n")
     assert [(f.rule, f.severity) for f in found] == [("unpinned_gradle", "error")], found
-    found = findings(f"FROM python@{PIN}\nRUN dotnet add packagex Serilog\n")
+    found = findings(f"FROM python@{PIN}\nRUN dotnet add packageX Serilog\n")
     assert found == (), found
     found = findings(f"FROM python@{PIN}\nRUN dotnet add package Serilog X--version 8.0.0\n")
     assert [(f.rule, f.severity) for f in found] == [("unpinned_dotnet", "error")], found
     found = findings(f"FROM python@{PIN}\nRUN dotnet add package Serilog -v=X8.0.0\n")
     assert [(f.rule, f.severity) for f in found] == [("unpinned_dotnet", "error")], found
+    found = findings(f"FROM python@{PIN}\nRUN dotnet add package Serilog --version X8.0.0\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_dotnet", "error")], found
+    found = findings(f"FROM python@{PIN}\nRUN dotnet add package Serilog -V=8.0.0\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_dotnet", "error")], found
     found = findings(f"FROM python@{PIN}\nRUN cargo install ripgrep --locked --version X14.1.0\n")
     assert found[0].message == "'--version X14.1.0' is not pinned exactly (X.Y.Z)", found
+    found = findings(f"FROM python@{PIN}\nRUN cargo install ripgrep X--version 14.1.0 --locked\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_cargo", "error")], found
+    found = findings(f"FROM python@{PIN}\nRUN cargo install ripgrep --locked --vers=X14.1.0\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_cargo", "error")], found
+    assert (
+        findings(f'FROM python@{PIN}\nRUN cargo install ripgrep --locked --version="14.1.0"\n')
+        == ()
+    )
+    found = findings(f"FROM python@{PIN}\nRUN cargo install ripgrep --locked --version=X14.1.0\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_cargo", "error")], found
+    found = findings(f"FROM python@{PIN}\nRUN go install -tags=prod example.com/x/cmd\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_go", "error")], found
+    found = findings(f"FROM python@{PIN}\nRUN npm Xinstall\n")
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN go Xinstall example.com/x\n")
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN cargo Xinstall ripgrep\n")
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN dotnet tool Xinstall Foo\n")
+    assert found == (), found
+    found = findings(f"FROM python@{PIN}\nRUN ;npm install\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+
+
+def test_a_quoted_dotnet_command_is_judged_as_the_word_it_spells() -> None:
+    found = findings(f'FROM python@{PIN}\nRUN "dotnet" add package Serilog\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+    assert found[0].message == "'Serilog' is not pinned exactly (--version N.N.N)", found
+
+
+def test_quoted_and_x_led_dotnet_words_are_judged_as_written() -> None:
+    found = findings(f'FROM python@{PIN}\nRUN dotnet tool "install" Foo\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+    found = findings(f'FROM python@{PIN}\nRUN dotnet add "package" Serilog\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+    found = findings(f'FROM python@{PIN}\nRUN dotnet tool install "dotnet-format"\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+    assert found[0].message == "'dotnet-format' is not pinned exactly (--version N.N.N)", found
+    found = findings(f"FROM python@{PIN}\nRUN dotnet tool install Xdotnet-format\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+    assert found[0].message == "'Xdotnet-format' is not pinned exactly (--version N.N.N)", found
+    found = findings(f"FROM python@{PIN}\nRUN dotnet add package SerilogX\n")
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+    assert found[0].message == "'SerilogX' is not pinned exactly (--version N.N.N)", found
+    found = findings(
+        f"FROM python@{PIN}\nCOPY packages.lock.json .\nRUN dotnet restore X--locked-mode\n"
+    )
+    assert [(f.rule, f.severity) for f in found] == [("unlocked_dotnet_restore", "warning")], found
+
+
+def test_go_local_paths_in_every_spelling_are_not_judged() -> None:
+    assert findings(f"FROM python@{PIN}\nRUN go install .\n") == ()
+    assert findings(f"FROM python@{PIN}\nRUN go install ..\n") == ()
+    assert findings(f"FROM python@{PIN}\nRUN go install ../sibling\n") == ()
+
+
+def test_a_whole_context_copy_downgrades_the_gradle_refusal_despite_a_foreign_manifest() -> None:
+    found = findings(f"FROM python@{PIN}\nCOPY . .\nCOPY pom.xml .\nRUN gradle test\n")
+    assert [(f.rule, f.severity) for f in found] == [("unpinned_gradle", "warning")], found
 
 
 # --- the remaining copy-tracking and command-reading edges ---------------------------
