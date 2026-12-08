@@ -12,6 +12,10 @@ mutmut makes the mutants and runs the tests on each. This says which files to mu
 from a clean slate every time, reads what came out, and exits 1 unless every mutant was
 caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reason.
 
+The nightly run's parts are cut by the number of mutants in their files, as mutmut's own
+generator counts them, so that no part is hours longer than another. A file's bytes say
+little of the work it is: one that is mostly docstrings has a mutant to a page.
+
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the
 baseline (``mutmut-baseline.json``) holds for the files in it, and a margin of two per cent
