@@ -1,0 +1,129 @@
+# Mutation testing with mutmut, through tools/mutation.py. A pull request, and a push to
+# main, mutate the files under src/ that the change touched, and fail on a mutant that
+# survives. The nightly run mutates every file under src/, in parts, so that each fits a job,
+# and is a ratchet: a part fails only on more survivors than mutmut-baseline.json holds for it
+# and a margin of two per cent over that, and the run fails on a part that never reports.
+name: mutation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * *" # 05:17 UTC, after the day's merges
+  workflow_dispatch:
+
+# Each pull request's runs are a group of their own, and so are a branch's: a run cancels the
+# one before it there, and none other. A mutation run is an hour or more on some files, and
+# its verdict on a commit that is no longer the head of its pull request is worth nothing.
+concurrency:
+  group: mutation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changed:
+    name: mutants of the files a change touched
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # A mutant runs the tests that cover its function, and one function has hundreds of
+    # mutants: a change to cli.py or eval/run.py is an hour or two.
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the whole history: the base is diffed against
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - name: Mutate the files under src/ that changed
+        # A pull request is diffed against its base branch, a push against the commit before.
+        run: uv run python -m tools.mutation ${{ github.event_name == 'pull_request' && format('--base origin/{0}', github.event.pull_request.base.ref) || format('--base {0}', github.event.before) }}
+
+  nightly:
+    # No part's number in the name by an expression: a pull request's run skips this job
+    # before its matrix is expanded, and a skipped job's name is shown as written. Where the
+    # job runs, GitHub puts the part's number after the name itself.
+    name: mutants of everything
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - name: Mutate one part of the files under src/, against the baseline
+        # The part may leave alive what the baseline holds for it and the margin on that, and
+        # writes what it found, its survivors by name as well as by count, for the job that
+        # reads the parts together.
+        run: uv run python -m tools.mutation --all --shard ${{ matrix.part }}/6 --baseline mutmut-baseline.json --result mutation-result-${{ matrix.part }}.json
+
+      - name: Keep what this part found
+        # Only when there is a result to keep. With no file the upload makes no artifact
+        # (measured: run 47770944491); a part that wrote nothing keeps nothing, and the job
+        # that reads the parts together names it as one that never reported.
+        #
+        # The name carries the run's attempt. On a re-run, an upload of the name from the
+        # attempt before conflicts with nothing, but a job that then looks for the name is
+        # given the older artifact (measured on 7 Dec 2026: runs 47740627513, 47741789936).
+        if: always() && hashFiles(format('mutation-result-{0}.json', matrix.part)) != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-result-${{ matrix.part }}-attempt-${{ github.run_attempt }}
+          path: mutation-result-${{ matrix.part }}.json
+
+  ratchet:
+    name: the parts against the baseline
+    needs: nightly
+    # After the parts whatever came of them: a part that failed, or ran out of its time, is
+    # one the table is to show and the run is to name.
+    #
+    # It reads what this attempt's parts kept, and no other attempt's. So a re-run of all
+    # the jobs is read as a night of its own; and a re-run of the failed jobs alone gives it
+    # nothing for the parts that were not run again, and it names each of them.
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutation-result-*-attempt-${{ github.run_attempt }}
+          path: mutation-results
+          merge-multiple: true
+
+      - name: Read the parts against the baseline
+        # The table of the night goes to the run's summary, and under it the mutants whose
+        # verdict is not the baseline run's. bash runs the script with pipefail, so the step
+        # fails as the check did and not as tee did.
+        shell: bash
+        run: |
+          echo "## Mutants of everything, against the baseline" >> "$GITHUB_STEP_SUMMARY"
+          uv run python -m tools.mutation --check mutation-results --baseline mutmut-baseline.json | tee -a "$GITHUB_STEP_SUMMARY"
