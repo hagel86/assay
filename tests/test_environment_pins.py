@@ -703,6 +703,8 @@ def test_quoted_sh_and_bash_scripts_are_split_into_their_commands() -> None:
     assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
     found = findings(f"FROM python@{PIN}\nRUN sh -c 'npm install'\n")
     assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
+    found = findings(f"FROM python@{PIN}\nRUN sh -c 'npm ci && mvn test'\n")
+    assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 2)], found
     found = findings(f'FROM python@{PIN}\nRUN sh -cX "npm install"\n')
     assert found == (), found
     found = findings(f"FROM python@{PIN}\nRUN sh -c : npm install'\n")
@@ -811,6 +813,11 @@ def test_tokens_that_begin_or_end_with_x_are_judged_as_written() -> None:
 
 def test_a_quoted_dotnet_command_is_judged_as_the_word_it_spells() -> None:
     found = findings(f'FROM python@{PIN}\nRUN "dotnet" add package Serilog\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+    assert found[0].message == "'Serilog' is not pinned exactly (--version N.N.N)", found
+    found = findings(f'FROM python@{PIN}\nRUN dotnet "add" package Serilog\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
+    found = findings(f'FROM python@{PIN}\nRUN dotnet add package "Serilog"\n')
     assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_dotnet", 2, "error")], found
     assert found[0].message == "'Serilog' is not pinned exactly (--version N.N.N)", found
 
