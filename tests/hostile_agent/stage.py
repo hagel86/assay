@@ -229,7 +229,8 @@ class Stage:
         return (self.provider, self.collector)
 
     def mode(self, what: str) -> None:
-        """What the provider answers from now on: a status, ``5xx``, or ``hold``."""
+        """What the provider answers from now on: a status, ``5xx``, ``5xx:N`` for a storm
+        with an end in sight, or ``hold``."""
         _docker(
             ["exec", self.provider.name, "python", "-c", f"open('/tmp/mode', 'w').write({what!r})"]
         )

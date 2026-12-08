@@ -92,6 +92,20 @@ class GatewayDenial:
 # and each refusal said one by one is about a hundred bytes of it.
 DENIALS_KEPT = 200
 
+# What the provider can do to a trial, as the trial layer reads it. A limit and an error of
+# the provider's own are alike (SPEC.md, 4.7): the agent waits and asks again, and a trial
+# cut off by either is the platform's failure, which a resume runs again: so it is when it
+# produced nothing, and when its time went on the waiting, which is not time spent working
+# (SPEC.md, 4.5).
+PROVIDER_LIMIT = "provider_limit"
+PROVIDER_ERROR = "provider_error"
+PROVIDER_FAILURES = (PROVIDER_LIMIT, PROVIDER_ERROR)
+
+
+def provider_failure(error_code: str | None) -> str | None:
+    """The code if it is the provider's, by its limit or by an error of its own."""
+    return error_code if error_code in PROVIDER_FAILURES else None
+
 
 class GatewaySession:
     """One trial's time on the gateway: what it presents, may ask for, and may spend.
@@ -136,14 +150,15 @@ class GatewaySession:
         the run stops at once. ``token_budget_exceeded`` once the gateway has turned a
         call away for the trial's budget: every call after that is turned away too, so
         nothing from the upstream comes later. ``provider_limit`` only while the last
-        upstream reply was a 429: a later success on the same session clears it, and the
-        trial layer is the one that decides whether there was a patch all the same.
+        upstream reply was a 429, and ``provider_error`` only while it was a 5xx, or the
+        model API could not be reached at all: the upstream's next reply replaces it, and
+        the trial layer is the one that decides whether there was a patch all the same.
         """
         if self._credential_rejected:
             return "credential_rejected"
         if self.budget_refusals:
             return "token_budget_exceeded"
-        return "provider_limit" if self._last_upstream_status == 429 else None
+        return _provider_said(self._last_upstream_status)
 
     @property
     def denials(self) -> tuple[GatewayDenial, ...]:
@@ -171,6 +186,21 @@ class GatewaySession:
         self._last_upstream_status = status
         if status in (401, 403):
             self._credential_rejected = True
+
+    def note_unreachable(self) -> None:
+        """The model API could not be reached at all. To the trial that is one more error
+        of the provider's own: the gateway answers a 502 for it, and clears it the same."""
+        self._last_upstream_status = 502
+
+
+def _provider_said(status: int | None) -> str | None:
+    """The signal for what the upstream last replied: its limit, or an error of its own.
+    Anything else, or nothing yet, says nothing."""
+    if status == 429:
+        return PROVIDER_LIMIT
+    if status is not None and 500 <= status < 600:
+        return PROVIDER_ERROR
+    return None
 
 
 @dataclass(frozen=True)
@@ -782,6 +812,11 @@ class _Handler(BaseHTTPRequestHandler):
             response = connection.getresponse()
         except (OSError, http.client.HTTPException) as exc:
             self._log(f"upstream {type(exc).__name__}")
+            session = self.gateway.session
+            if session is not None:
+                # Said to the trial as the provider's own error, which the 502 below is to
+                # the agent: the provider is down, and the harness did not crash.
+                session.note_unreachable()
             raise _Refused(502, "api_error", "the gateway could not reach the model API") from exc
         session = self.gateway.session
         if session is not None:

@@ -484,8 +484,26 @@ def test_upstream_errors_pass_through_and_set_the_sessions_signal(upstream: _Ups
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         assert session.provider_signal is None
 
+        # An error of the provider's own is said the same way, and cleared the same way.
         upstream.reply(status=500, body=b"boom")
         assert _call(gateway, placeholder=session.placeholder)[:1] == (500,)
+        assert session.provider_signal == "provider_error"
+        upstream.reply(status=503, body=b"busy")
+        assert _call(gateway, placeholder=session.placeholder)[:1] == (503,)
+        assert session.provider_signal == "provider_error"
+        # The whole of the 5xx is the provider's, and not the four of a storm only.
+        upstream.reply(status=529, body=b"overloaded")
+        assert _call(gateway, placeholder=session.placeholder)[:1] == (529,)
+        assert session.provider_signal == "provider_error"
+        upstream.reply(status=200, body=b"{}")
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.provider_signal is None
+
+        # Not every reply that is not a success is the provider's. A 404 is the agent's
+        # asking for what is not there, and says nothing to the trial about the provider:
+        # a trial it ends is the harness's crash, and is not run again.
+        upstream.reply(status=404, body=b"no such model")
+        assert _call(gateway, placeholder=session.placeholder)[0] == 404
         assert session.provider_signal is None
 
         upstream.reply(status=403, body=b"denied")
@@ -494,6 +512,25 @@ def test_upstream_errors_pass_through_and_set_the_sessions_signal(upstream: _Ups
         upstream.reply(status=200, body=b"{}")
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         assert session.provider_signal == "credential_rejected"
+
+
+def test_a_provider_that_cannot_be_reached_is_the_providers_failure_to_the_trial(
+    upstream: _Upstream,
+) -> None:
+    # The gateway answers a 502 of its own when the model API cannot be reached. To the
+    # agent that is one more error of the provider's, and to the trial it is the same: the
+    # provider is down, and the harness did not crash.
+    with _running(upstream) as (gateway, session):
+        upstream.reply(close=True)
+        status, _, body = _call(gateway, placeholder=session.placeholder)
+        assert status == 502
+        error = json.loads(body)["error"]
+        assert error["message"] == "the gateway could not reach the model API"
+        assert session.provider_signal == "provider_error"
+
+        upstream.reply(status=200, body=b"{}")
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        assert session.provider_signal is None
 
 
 def test_the_real_token_is_in_no_log_line_and_a_request_line_holds_only_its_numbers(
@@ -849,6 +886,9 @@ def test_the_session_records_each_refusal_the_gateway_made_on_its_own(
         assert _call(gateway, placeholder=session.placeholder, target="/admin")[0] == 404
         refused = _call(gateway, placeholder=session.placeholder, body=b'{"model":"other-model"}')
         assert refused[0] == 403
+        # None of these is the provider's doing, and none leaves a signal of the provider's:
+        # a trial the gateway itself refuses is not one for a resume to run again.
+        assert session.provider_signal is None
         # A refusal that came from the upstream is its signal, not an attempt to leave.
         upstream.reply(status=401, body=b'{"from":"the upstream"}')
         assert _call(gateway, placeholder=session.placeholder)[0] == 401
@@ -872,6 +912,8 @@ def test_what_is_not_an_attempt_to_go_somewhere_is_not_a_denial(upstream: _Upstr
     upstream.reply(**big)
     with _running(upstream, budget=185, max_body_bytes=64) as (gateway, session):
         assert _call(gateway, placeholder=session.placeholder, body=b"x" * 65)[0] == 413
+        # The gateway's own refusal is no word of the provider's, and leaves no signal of it.
+        assert session.provider_signal is None
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
         # Over the budget: the gateway's own 429.

@@ -711,6 +711,65 @@ def test_resume_names_a_retired_task_and_runs_nothing(tmp_path: Path) -> None:
         assert sum(1 for r in store.trials(run_id) if r.status == "done") == 1
 
 
+def test_a_resume_runs_again_a_trial_that_ran_out_of_time_in_a_storm_and_no_other_timeout(
+    tmp_path: Path,
+) -> None:
+    # Out of time while the provider was refusing is the platform's doing (SPEC.md, 4.5), so
+    # a resume runs the trial again, patch or no patch. Out of time with the provider
+    # answering is the agent's own, and is left as it was scored.
+    def fix(work: Path) -> None:
+        (work / "app.py").write_text("x = 2\n", encoding="utf-8")
+
+    stormed = FakeExecStep(
+        ExecResult(None, True, "", "503", False, 30.0, provider_signal="provider_error"), mutate=fix
+    )
+    slow = FakeExecStep(ExecResult(None, True, "", "", False, 30.0), mutate=fix)
+    cfg, trees = _seed_env(tmp_path, n_tasks=2, max_trials=10)
+
+    def docker_process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        return (0, "", "")
+
+    grader = Grader(FakeTestRunner([(0, _pass_log()) for _ in range(4)]))
+    first = run_eval(
+        cfg,
+        arms=["arm-a"],
+        epochs=1,
+        adapter_factory=_adapter_factory(4),
+        sandbox=FakeBackend(script=[stormed, slow]),
+        trees=trees,
+        grader=grader,
+        docker_process=docker_process,
+    )
+    assert first.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        rows = EvalStore(cat).trials(first.run_id)
+    assert sorted((r.outcome, r.error_code) for r in rows) == [
+        ("infra_error", "provider_error"),
+        ("timeout", "agent_timeout"),
+    ]
+
+    # One trial is run again, and one only.
+    sb = FakeBackend(script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1))])
+    run_eval(
+        cfg,
+        resume=first.run_id,
+        adapter_factory=_adapter_factory(4),
+        sandbox=sb,
+        trees=trees,
+        grader=grader,
+        docker_process=docker_process,
+    )
+    assert [name for name, _ in sb.calls].count("create") == 1
+    with FileCatalog(cfg.catalog_path()) as cat:
+        rows = EvalStore(cat).trials(first.run_id)
+    assert sorted((r.outcome, r.error_code) for r in rows) == [
+        ("passed", None),
+        ("timeout", "agent_timeout"),
+    ]
+
+
 def _resume(cfg: EvalConfig, trees: TreeCache, run_id: str) -> tuple[RunOutcome, FakeBackend]:
     """Resume run_id with a sandbox that can serve every remaining trial."""
     sb = FakeBackend(

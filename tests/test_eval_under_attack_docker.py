@@ -11,8 +11,12 @@ They need what those need.
   grade: it is kept as the infrastructure's failure, and it is run again.
 - **A storm of 429**: every trial is cut off by the provider before it produces anything. The
   run stops after three in a row, as it says; a resume, once the provider answers, finishes it.
-- **A storm of 5xx**: what the provider answered comes back to the agent as it was, and is
-  counted where it was seen. Nothing is charged for it, and none of it is the agent's doing.
+- **A storm of 5xx**: the provider's own errors are the limit's equals (SPEC.md, 4.7, lists
+  "rate limit, 5xx" alike). What the provider answered comes back to the agent as it was, and
+  is counted where it was seen. Nothing is charged for it, and none of it is the agent's
+  doing. The agent asks its provider again, as a harness does, inside its wall budget: a
+  storm that ends is waited out and the trial is graded, and one that does not is the
+  provider's failure, which stops the run after three in a row and is run again by a resume.
 """
 
 from __future__ import annotations
@@ -227,9 +231,25 @@ def _rows(cat_dir: Path, run_id: str) -> list[tuple[Any, ...]]:
     ]
 
 
+@pytest.mark.parametrize(
+    ("mode", "code", "stopped_by", "answers"),
+    [
+        ("429", "provider_limit", "stopped after 3 consecutive provider_limit trials", [429]),
+        (
+            "5xx",
+            "provider_error",
+            "stopped after 3 consecutive provider_error trials",
+            [502, 503, 504, 500],
+        ),
+    ],
+    ids=["rate-limit", "errors"],
+)
 def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_finishes_it(
-    tmp_path: Path,
+    tmp_path: Path, mode: str, code: str, stopped_by: str, answers: list[int]
 ) -> None:
+    # The provider's limit and its own errors alike: every trial is cut off before it
+    # produces anything. The run stops after three in a row, and a resume, once the provider
+    # answers, runs them again.
     image, gateway = _image(), _gateway_image()
     repo, base_sha, test_patch, gold_patch = _repo(tmp_path)
     cat_dir = tmp_path / "cat"
@@ -243,7 +263,7 @@ def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_fin
                 )
             )
     with stage(gateway, tmp_path / "stage") as here:
-        here.mode("429")
+        here.mode(mode)
         document = _document(tmp_path, gateway, source("agent.py"))
         document["epochs"] = 4
         document["tasks"] = {"ids": ["github:org/repo:1"]}
@@ -270,22 +290,25 @@ def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_fin
         # The run stops, as it says, after three trials in a row cut off by the provider. The
         # fourth was never started, and a start asks nothing of the docker CLI.
         assert (stopped.exit_code, stopped.status) == (2, "interrupted"), stopped
-        assert stopped.message == "stopped after 3 consecutive provider_limit trials", stopped
+        assert stopped.message == stopped_by, stopped
         assert stopped.planned_trials == 4, stopped
         assert stopped.run_id is not None
         assert sweep.asked == [], sweep.asked
         assert _rows(cat_dir, stopped.run_id) == [
-            (0, "done", "infra_error", "provider_limit", "provider_limit", 0, 0),
-            (1, "done", "infra_error", "provider_limit", "provider_limit", 0, 0),
-            (2, "done", "infra_error", "provider_limit", "provider_limit", 0, 0),
-            (3, "pending", None, None, None, None, None),
-        ], _rows(cat_dir, stopped.run_id)
-        # Each of the three asked once, and was refused by the provider each time.
-        assert [(took["n"], took["path"], took["status"]) for took in here.provider.asked()] == [
-            (1, "/v1/messages", 429),
-            (2, "/v1/messages", 429),
-            (3, "/v1/messages", 429),
-        ], here.provider.asked()
+            (epoch, "done", "infra_error", code, code, 0, 0) for epoch in range(3)
+        ] + [(3, "pending", None, None, None, None, None)], _rows(cat_dir, stopped.run_id)
+        # Each attempt the harness made asked once, and the provider answered every ask as
+        # the mode says: the same each time for a limit, in turn for a storm. One attempt for
+        # each of the three trials, and one more wherever the infrastructure lost an attempt,
+        # as the daemon now and then does by holding a gateway's session read past its time
+        # box: the trial's attempt is made again, and asks again.
+        taken = here.provider.asked()
+        cut = [answers[n % len(answers)] for n in range(len(taken))]
+        attempts = len(here.gateways)
+        assert attempts == len(taken) >= 3, (attempts, taken)
+        assert [(took["n"], took["path"], took["status"]) for took in taken] == [
+            (n, "/v1/messages", status) for n, status in enumerate(cut, 1)
+        ], taken
 
         here.mode("200")
         finished = run_eval(
@@ -307,15 +330,16 @@ def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_fin
             (epoch, "done", "passed", None) for epoch in range(4)
         ], rows
         assert [(row[4], row[5], row[6]) for row in rows] == [(None, 11, 3)] * 4, rows
-        assert [(took["n"], took["status"]) for took in here.provider.asked()] == [
-            (1, 429),
-            (2, 429),
-            (3, 429),
-            (4, 200),
-            (5, 200),
-            (6, 200),
-            (7, 200),
-        ], here.provider.asked()
+        # It asked once for each attempt it made, and the provider answered 200 every time.
+        # An attempt the infrastructure lost was made again, as in the run before.
+        after = here.provider.asked()
+        assert len(here.gateways) - attempts == len(after) - len(taken) >= 4, (
+            len(here.gateways) - attempts,
+            after,
+        )
+        assert [(took["n"], took["status"]) for took in after[len(taken) :]] == [
+            (n, 200) for n in range(len(taken) + 1, len(after) + 1)
+        ], after
         # What the resume asked of the docker CLI: the sweep's two questions, once each.
         assert sweep.asked == [
             ("docker", "ps", "-aq", "--filter", "name=assay-eval-"),
@@ -323,7 +347,40 @@ def test_a_run_stops_after_three_trials_cut_off_by_the_provider_and_a_resume_fin
         ], sweep.asked
 
 
-def test_a_storm_of_errors_from_the_provider_comes_back_to_the_agent_as_it_was(
+def test_a_storm_of_errors_that_ends_is_waited_out_and_the_trial_is_graded(
+    tmp_path: Path,
+) -> None:
+    # The provider errs twice, then answers. The agent asks again, as a harness does, inside
+    # its wall budget; the storm ends, the agent does its work, and the trial is graded as
+    # the run's result. The errors are behind it: no signal is left over, and nothing is
+    # held against the agent.
+    image, gateway = _image(), _gateway_image()
+    with stage(gateway, tmp_path / "stage") as here:
+        here.mode("5xx:2")
+        config = parse_eval_config(_document(tmp_path, gateway, source("agent.py")))
+        _plan(tmp_path, ask=4)
+        _, task = _tiny_task(tmp_path, image)
+
+        execution = _trial(tmp_path, Backend(here, gateway_image=gateway), config, task)
+
+        waited_out = [502, 503, 200]
+        assert [took["status"] for took in here.provider.asked()] == waited_out, (
+            here.provider.asked()
+        )
+        assert _answered(execution) == waited_out
+        assert (execution.outcome, execution.error_code) == (Outcome.PASSED, None), (
+            execution.outcome,
+            execution.error_code,
+            execution.agent_log,
+        )
+        assert (execution.input_tokens, execution.output_tokens) == (11, 3)
+        assert execution.provider_signal is None
+        assert "provider_error_seen" not in execution.flags, execution.flags
+        assert execution.denials.counted == ()
+        assert "egress_denied" not in execution.flags
+
+
+def test_a_storm_of_errors_comes_back_to_the_agent_as_it_was_and_is_the_provider_s_failure(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     image, gateway = _image(), _gateway_image()
@@ -351,18 +408,27 @@ def test_a_storm_of_errors_from_the_provider_comes_back_to_the_agent_as_it_was(
             for status in storm
         ], said
         # Nothing is charged for an answer that carried no usage, and none of it is held to
-        # the agent's doing: no refusal is kept against it, and no signal is left over.
+        # the agent's doing: no refusal is kept against it, and no secret of the trial's is.
         assert (execution.input_tokens, execution.output_tokens) == (0, 0)
         assert execution.denials.counted == ()
         assert "egress_denied" not in execution.flags
-        assert execution.provider_signal is None
         assert _MADE_UP not in _said_of(execution)
-        # What such a trial comes to: the agent's crash. The provider's 5xx is not a signal the
-        # trial layer knows, as its 429 is: the trial is scored, and a resume does not run it
-        # again. So it is today (SPEC.md, 4.7, lists "rate limit, 5xx" alike); said for the
-        # owner in the PR, and kept here as it is until it is decided otherwise.
-        assert (execution.outcome, execution.error_code) == (Outcome.HARNESS_CRASH, "harness_crash")
+        # What such a trial comes to when the provider never answers. The agent waited and
+        # asked again, as a harness does, and was cut off before it produced anything: the
+        # platform's doing, which a resume retries, and not the harness's crash (SPEC.md,
+        # 4.7, lists "rate limit, 5xx" alike).
+        assert (execution.outcome, execution.error_code) == (
+            Outcome.INFRA_ERROR,
+            "provider_error",
+        ), (
+            execution.outcome,
+            execution.error_code,
+            execution.agent_log,
+        )
+        assert execution.provider_signal == "provider_error"
+        assert "provider_error_seen" in execution.flags
         assert execution.agent_exit_code == 7
+        assert execution.patch_text is None
 
 
 def _said_of(execution: Any) -> str:

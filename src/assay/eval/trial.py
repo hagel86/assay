@@ -17,6 +17,7 @@ from assay.eval.adapters.base import (
     ReplayEvent,
     TrialContext,
 )
+from assay.eval.gateway import provider_failure
 from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, Rejected, extract_patch
 from assay.eval.replay import store_transcript
@@ -327,12 +328,14 @@ def execute_trial(
             in_tok: int | None = None
             out_tok: int | None = None
             flags: list[str] = []
+            # The provider's limit, or an error of its own, is what the trial ended on.
+            cut_off = provider_failure(exec_res.provider_signal)
             if exec_res.truncated:
                 flags.append("log_truncated")
             if denials:
                 flags.append("egress_denied")
-            if exec_res.provider_signal == "provider_limit":
-                flags.append("provider_limit_seen")
+            if cut_off is not None:
+                flags.append(f"{cut_off}_seen")
             if exec_res.usage is not None:
                 if exec_res.usage.known:
                     in_tok = exec_res.usage.input_tokens
@@ -397,10 +400,15 @@ def execute_trial(
                     trial.trial_id, Outcome.TIMEOUT, "token_budget_exceeded", patch=kept_patch
                 )
 
-            if exec_res.provider_signal == "provider_limit" and not patch.strip():
-                # Cut off by the provider before it produced anything: the platform's
-                # doing, which a resume retries, and not the harness's crash.
-                return run.ended(trial.trial_id, Outcome.INFRA_ERROR, "provider_limit")
+            if cut_off is not None and (exec_res.timed_out or not patch.strip()):
+                # Cut off by the provider, by its limit or by an error of its own: before it
+                # produced anything, or with its time spent on the provider's refusals, which
+                # is not time spent working (SPEC.md, 4.5). The platform's doing, which a
+                # resume retries, and not the harness's crash or a timeout of the agent's. A
+                # patch is kept to look at, and is not graded.
+                return run.ended(
+                    trial.trial_id, Outcome.INFRA_ERROR, cut_off, patch=kept_patch or None
+                )
 
             if isinstance(extracted, Rejected):
                 return run.ended(trial.trial_id, Outcome.INVALID, extracted.code)
