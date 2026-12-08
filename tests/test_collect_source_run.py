@@ -286,6 +286,32 @@ def test_collect_source_cleans_leftover_workdir_directories_and_ignores_unremova
         assert result.stopped == "done", result
         assert not stale.exists(), f"stale directory {stale} was not cleaned up"
         assert locked.is_dir(), "locked directory should have triggered an ignored permission error"
-        assert not cache.exists() or (cache / "keep.txt").is_file()
+        # A run with candidates to take drops the stale cache first: a cache clone left
+        # by an earlier run lacks the newest merges, so it must not survive the run.
+        assert not cache.exists(), f"the stale cache clone {cache} survived the run"
     finally:
         locked.chmod(0o755)
+
+
+def test_a_run_drops_a_stale_cache_clone_before_its_first_candidate(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A cache clone left by an earlier run lacks the newest merges: the run removes it
+    # up front, so the first candidate's pull 2 is built from a clone that holds it.
+    history.land(1)
+    history.land(2)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    stale_cache = workdir / "cache"
+    stale_cache.mkdir()
+    (stale_cache / "marker.txt").write_text("stale\n", encoding="utf-8")
+
+    result = run_once(history, catalog, FakeTestRunner([*good(1), *good(2)]), tmp_path)
+
+    assert result.records == (
+        "github:acme/payments-core:1",
+        "github:acme/payments-core:2",
+    ), result.records
+    assert not (stale_cache / "marker.txt").exists(), (
+        "the run kept the stale cache clone left in the work directory"
+    )
