@@ -229,6 +229,43 @@ def test_missing_base_commit_raises_typed_error(tmp_path: Path) -> None:
         cache.base_tree(_task("f" * 40))
 
 
+def test_a_history_mode_that_is_not_known_is_refused_by_its_name(tmp_path: Path) -> None:
+    with pytest.raises(ValueError) as refused:
+        TreeCache(
+            tmp_path / "cache",
+            provider_for=lambda _: SourceTarget("unused"),
+            history="full",
+        )
+    assert str(refused.value) == "unsupported tree history mode: 'full'"
+
+
+def test_each_source_is_cloned_under_the_cache_root_and_the_second_after_the_first(
+    tmp_path: Path,
+) -> None:
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    repo_a, base_a, _ = _init_repo(tmp_path / "a")
+    repo_b, base_b, _ = _init_repo(tmp_path / "b")
+    repos = {"src-a": repo_a, "src-b": repo_b}
+    staged: list[Path] = []
+
+    def noting_clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
+        staged.append(dest)
+        git.clone(url, dest, credential_env=credential_env)
+
+    root = tmp_path / "cache"
+    cache = TreeCache(root, provider_for=lambda s: SourceTarget(str(repos[s])), clone=noting_clone)
+
+    tree_a = cache.base_tree(_task(base_a, source_id="src-a"))
+    tree_b = cache.base_tree(_task(base_b, content_seed="b", source_id="src-b"))
+
+    assert (tree_a / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert (tree_b / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    # Each clone is made beside where it stays, under the cache root's `clones`, and stays.
+    assert [dest.parent.parent for dest in staged] == [root / "clones"] * 2
+    assert len(list((root / "clones").iterdir())) == 2
+
+
 def test_same_source_different_content_hash_reuses_single_clone(tmp_path: Path) -> None:
     repo, base_sha, merge_sha = _init_repo(tmp_path)
     clone_calls: list[tuple[str, Path, str | None]] = []
