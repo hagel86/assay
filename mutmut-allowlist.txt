@@ -38,27 +38,17 @@ assay.collect.environment.x__args_offset__mutmut_6@9026ecfe: offset > 0 and offs
 assay.collect.environment.x__args_offset__mutmut_7@b721e349: offset is an int, so offset >= 1 is identical to offset > 0 and returns 0 when offset == 0
 assay.collect.environment.x__copy_sources__mutmut_30@79b1dd36: elements is only checked with isinstance(elements, list), which is False for both "" and None
 assay.collect.pins.xǁ_Copiesǁ__init____mutmut_2@75c6be42: copied_all=None is falsy like False wherever it is read; track() and from_stage() assign it before any read
-assay.collect.pins.xǁ_Scanǁrun__mutmut_17@df91867e: the token offsets all shift by one; line_at maps whole piece ranges and a token never starts on a piece's last offset
-assay.collect.pins.xǁ_Scanǁshell__mutmut_25@aea19830: the script's token offsets all shift by one; line_at maps whole piece ranges
-assay.collect.pins.xǁ_Scanǁshell__mutmut_31@98b8ec3d: only a one-token script takes the other branch, whose start lands on the same line
 assay.collect.pins.xǁ_Scanǁshell__mutmut_33@955a32fb: only the empty script takes the other branch, whose tokens are empty either way
 assay.collect.pins.xǁ_Scanǁnpm__mutmut_28@6e1a2496: the guard differs only when the value flag is the last token: there is no next token to consume and the index is dead afterwards
 assay.collect.pins.xǁ_Scanǁgo__mutmut_40@448bdf32: the guard differs only when the value flag is the last token: there is no next token to consume and the index is dead afterwards
 assay.collect.pins.xǁ_Scanǁcargo__mutmut_7@4fda7009: locked=None is falsy like False; only ever assigned True afterwards
 assay.collect.pins.xǁ_Scanǁcargo__mutmut_9@8dd8e7a4: from_path=None is falsy like False; only ever assigned True afterwards
-assay.collect.pins.xǁ_Scanǁcargo__mutmut_44@7b3f7482: the guard differs only when the version flag is the last token: there is no next token to consume and the index is dead afterwards
-assay.collect.pins.xǁ_Scanǁdotnet__mutmut_23@40e22ce6: len(rest)==2 is `dotnet tool` with no install, which neither branch judges
-assay.collect.pins.x__normalize__mutmut_10@10fac712: XX/XX still contains the slash, so the strip is unchanged
+assay.collect.pins.xǁ_Scanǁdotnet__mutmut_23@40e22ce6: rest excludes dotnet, so len(rest) == 2 is `dotnet tool install` with no tool name (dotnet_tool([]) returns immediately when tool is None)
 assay.collect.pins.x__named__mutmut_5@8b33e227: rsplit takes [-1], which is the same element for any maxsplit
 assay.collect.pins.x__named__mutmut_8@e679834e: rsplit takes [-1], which is the same element for any maxsplit
-assay.collect.pins.x__named__mutmut_21@82d5d658: the copied glob's basename branch already answers for it: a glob matching a slashless lockfile name matches by its basename too
-assay.collect.pins.x__named__mutmut_22@c7ab05d3: the copied glob's basename branch already answers for it: a glob matching a slashless lockfile name matches by its basename too
-assay.collect.pins.x__named__mutmut_26@a762e674: the copied glob's basename branch already answers for it: a glob matching a slashless lockfile name matches by its basename too
-assay.collect.pins.x__named__mutmut_29@39173705: the copied glob's basename branch already answers for it: a glob matching a slashless lockfile name matches by its basename too
+assay.collect.pins.x__named__mutmut_26@a762e674: source.split("*", maxsplit)[0] returns the prefix before the first * for any maxsplit >= 1 or omitted
+assay.collect.pins.x__named__mutmut_29@39173705: source.split("*", maxsplit)[0] returns the prefix before the first * for any maxsplit >= 1 or omitted
 assay.collect.pins.x__named__mutmut_43@d6bcfdc2: split takes [0], which is the same prefix for any maxsplit
 assay.collect.pins.x__named__mutmut_46@a942c146: split takes [0], which is the same prefix for any maxsplit
 assay.collect.pins.x__segments__mutmut_4@6b9d885b: None and the empty string are both falsy quote sentinels
 assay.collect.pins.x__segments__mutmut_11@684696a4: None and the empty string are both falsy quote sentinels
-assay.collect.pins.x__segments__mutmut_18@79268fda: XX"'XX still contains the quote characters, so the membership test is unchanged
-assay.collect.pins.x__segments__mutmut_22@536167d3: the skipped character sits inside the quotes, where no boundary is seen anyway
-assay.collect.pins.x__version_after__mutmut_18@d0d2de12: the guard differs only when the version flag is the last token: there is no next token to consume and the index is dead afterwards
