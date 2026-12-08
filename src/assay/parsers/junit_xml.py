@@ -81,6 +81,15 @@ class _ForbiddenXml(Exception):
     """Raised from expat's DTD/entity handlers to refuse the whole log."""
 
 
+@dataclass
+class _OpenCase:
+    """State of the currently open ``<testcase>`` element."""
+
+    depth: int
+    test_id: str
+    status: TestStatus = TestStatus.PASSED
+
+
 @dataclass(frozen=True)
 class _Document:
     """One closed XML document in a log: report flag, cases, blank-name flag, end offset."""
@@ -116,30 +125,31 @@ def _test_id(attrs: Mapping[str, str], suite_stack: list[tuple[int, str]]) -> st
     return f"{prefix}::{name}" if prefix else name
 
 
-def _parse_candidate(
-    view: memoryview, start: int, remaining_budget: int
-) -> tuple[_Document | None, int]:
-    """Try to parse one XML document starting at byte offset ``start`` in ``view``."""
+def _parse_candidate(view: memoryview, start: int, remaining_budget: int) -> _Document | int:
+    """Try to parse one XML document starting at byte offset ``start`` in ``view``.
+
+    Returns the closed ``_Document`` on success, or the number of bytes consumed when
+    the candidate fails to close as a valid XML document.
+    """
     parser = _new_parser()
     depth = 0
     is_report = False
     suite_stack: list[tuple[int, str]] = []
     properties_depth: int | None = None
-    case_depth: int | None = None
-    case_id = ""
-    case_status = TestStatus.PASSED
+    open_case: _OpenCase | None = None
     cases: list[tuple[str, TestStatus]] = []
     blank_name = False
     closed = False
-    after_end = 0
+    total = len(view)
+    end_pos = total
 
     def after_root(_data: str) -> None:
-        nonlocal after_end
-        after_end = parser.CurrentByteIndex
+        nonlocal end_pos
+        end_pos = start + parser.CurrentByteIndex
         raise _RootClosed
 
     def start_element(tag: str, attrs: dict[str, str]) -> None:
-        nonlocal depth, is_report, properties_depth, case_depth, case_id, case_status, blank_name
+        nonlocal depth, is_report, properties_depth, open_case, blank_name
         depth += 1
         if depth == 1:
             is_report = tag in _REPORT_ROOTS
@@ -148,12 +158,12 @@ def _parse_candidate(
         if tag == "properties":
             properties_depth = depth
             return
-        if case_depth is not None:
-            if depth == case_depth + 1:
+        if open_case is not None:
+            if depth == open_case.depth + 1:
                 if tag in ("failure", "error"):
-                    case_status = TestStatus.FAILED
-                elif tag == "skipped" and case_status is TestStatus.PASSED:
-                    case_status = TestStatus.SKIPPED
+                    open_case.status = TestStatus.FAILED
+                elif tag == "skipped" and open_case.status is TestStatus.PASSED:
+                    open_case.status = TestStatus.SKIPPED
             return
         if tag == "testsuite":
             suite_name = attrs.get("name", "")
@@ -164,17 +174,15 @@ def _parse_candidate(
             if built_id is None:
                 blank_name = True
                 return
-            case_id = built_id
-            case_depth = depth
-            case_status = TestStatus.PASSED
+            open_case = _OpenCase(depth, built_id)
 
     def end_element(_tag: str) -> None:
-        nonlocal depth, properties_depth, case_depth, closed
+        nonlocal depth, properties_depth, open_case, closed
         if properties_depth == depth:
             properties_depth = None
-        elif case_depth == depth:
-            cases.append((case_id, case_status))
-            case_depth = None
+        elif open_case is not None and open_case.depth == depth:
+            cases.append((open_case.test_id, open_case.status))
+            open_case = None
         elif suite_stack and suite_stack[-1][0] == depth:
             suite_stack.pop()
         depth -= 1
@@ -186,29 +194,26 @@ def _parse_candidate(
     parser.EndElementHandler = end_element
 
     fed = 0
-    total = len(view)
     try:
         for offset in range(start, total, _CHUNK_SIZE):
             chunk = view[offset : offset + _CHUNK_SIZE]
-            parser.Parse(chunk, False)
+            parser.Parse(chunk)
             fed += len(chunk)
             if closed:
-                after_end = parser.CurrentByteIndex
+                end_pos = start + parser.CurrentByteIndex
                 break
             if depth == 0 and fed > remaining_budget:
-                return None, fed
+                return fed
         if not closed:
             parser.Parse(b"", True)
-            if closed:
-                after_end = total - start
     except _RootClosed:
         pass
     except expat.ExpatError:
         if closed:
-            after_end = parser.ErrorByteIndex
+            end_pos = start + parser.ErrorByteIndex
     if closed:
-        return _Document(is_report, tuple(cases), blank_name, start + after_end), 0
-    return None, max(parser.ErrorByteIndex, fed)
+        return _Document(is_report, tuple(cases), blank_name, end_pos)
+    return max(parser.ErrorByteIndex, fed)
 
 
 def _scan_documents(log: str) -> Iterator[_Document]:
@@ -226,16 +231,16 @@ def _scan_documents(log: str) -> Iterator[_Document]:
             return
         start = match.start(1)
         try:
-            document, consumed = _parse_candidate(view, start, _SCAN_BUDGET - spent)
+            result = _parse_candidate(view, start, _SCAN_BUDGET - spent)
         except _ForbiddenXml as error:
             raise UnparseableLog(str(error)) from error
-        if document is not None:
-            pos = document.end
+        if isinstance(result, _Document):
+            pos = result.end
             at_root_end = True
-            if document.is_report:
-                yield document
+            if result.is_report:
+                yield result
         else:
-            spent += consumed
+            spent += result
             if spent > _SCAN_BUDGET:
                 raise UnparseableLog("scan budget exceeded while reading failed XML candidates")
             pos = match.end()
@@ -244,14 +249,14 @@ def _scan_documents(log: str) -> Iterator[_Document]:
 
 def count_reports(log: str) -> int:
     """Return 1 when ``log`` holds at least one JUnit XML report with a test case, else 0."""
-    found = False
+    found = 0
     try:
         for document in _scan_documents(log):
             if document.cases:
-                found = True
+                found = 1
     except UnparseableLog:
         return 0
-    return 1 if found else 0
+    return found
 
 
 def raw_report(log: str) -> Mapping[str, object] | None:
@@ -271,25 +276,21 @@ def parse(log: str) -> ParsedLog:
     name, a DOCTYPE/entity declaration, or an exceeded scan budget raises
     ``UnparseableLog``.
     """
-    has_report = False
-    has_blank_name = False
+    documents = list(_scan_documents(log))
+    if not documents:
+        raise UnparseableLog("no JUnit XML report was found in the log")
     statuses: dict[str, TestStatus] = {}
     duplicates: set[str] = set()
-    for document in _scan_documents(log):
-        has_report = True
+    for document in documents:
         if document.blank_name:
-            has_blank_name = True
+            raise UnparseableLog("a test case has a missing or blank 'name'")
         for test_id, status in document.cases:
             if test_id in statuses:
                 duplicates.add(test_id)
             else:
                 statuses[test_id] = status
-    if not has_report:
-        raise UnparseableLog("no JUnit XML report was found in the log")
-    if has_blank_name:
-        raise UnparseableLog("a test case has a missing or blank 'name'")
     if duplicates:
         raise DuplicateTestIds(duplicates)
     if not statuses:
         raise UnparseableLog("the JUnit XML report holds no test cases")
-    return ParsedLog(statuses, (), (), ())
+    return ParsedLog(statuses, (), ())
