@@ -7,6 +7,7 @@ the guard's own tests.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -221,3 +222,77 @@ def test_an_inprocess_pytest_session_does_not_remove_the_outer_guard_until_the_o
     assert done.returncode == 0, done.stdout + done.stderr
     guard_dir = Path((tmp_path / "guard_dir.txt").read_text(encoding="utf-8"))
     assert not guard_dir.exists(), f"outer session left {guard_dir} behind"
+
+
+_SEQUENTIAL = """\
+import json
+import os
+import sys
+
+import pytest
+
+dirs: list[str] = []
+
+
+class _Record:
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionstart(self, session: pytest.Session) -> None:
+        _ = session
+        dirs.append(str(sys.modules["conftest"].fake_docker()))
+
+
+args = [
+    "tests/test_no_real_docker.py::test_a_test_of_the_default_suite_finds_the_fake_docker_first",
+    "-x",
+    "-q",
+    "-p",
+    "no:randomly",
+    "-p",
+    "no:cacheprovider",
+]
+rc1 = int(pytest.main(args, plugins=[_Record()]))
+rc2 = int(pytest.main(args, plugins=[_Record()]))
+print(
+    "RESULT:"
+    + json.dumps({"rc1": rc1, "rc2": rc2, "dirs": dirs, "path": os.environ.get("PATH", "")})
+)
+"""
+
+
+def test_sequential_pytest_sessions_keep_fake_docker_aligned_and_clean(tmp_path: Path) -> None:
+    # mutmut runs pytest.main() sequentially in one Python process (run_stats, then
+    # run_clean_tests). Each session reloads tests/conftest.py while test modules stay cached in
+    # sys.modules; fake_docker() must stay aligned with the active session, and each session's
+    # finish must remove its temp dir and strip it from PATH.
+    inner_tmp = tmp_path / "tmp"
+    inner_tmp.mkdir()
+    guard = str(fake_docker())
+    path = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if p != guard)
+    kept = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", _SEQUENTIAL],
+        cwd=_ROOT,
+        env={**kept, "PATH": path, "TMPDIR": str(inner_tmp)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    result_lines = [line for line in done.stdout.splitlines() if line.startswith("RESULT:")]
+    assert len(result_lines) == 1, done.stdout + done.stderr
+    result = json.loads(result_lines[0].removeprefix("RESULT:"))
+
+    assert result["rc1"] == 0, done.stdout + done.stderr
+    assert result["rc2"] == 0, done.stdout + done.stderr
+    assert len(result["dirs"]) == 2
+    assert list(inner_tmp.glob("assay-fake-docker-*")) == []
+    final_path_entries = result["path"].split(os.pathsep)
+    for d in result["dirs"]:
+        assert not Path(d).exists(), f"fake-docker dir still exists: {d}"
+        assert d not in final_path_entries, f"fake-docker dir still on PATH: {d}"
