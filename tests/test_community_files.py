@@ -27,6 +27,11 @@ def _yaml_file(path: Path) -> dict[str, Any]:
     return loaded
 
 
+def _said_to_the_reporter(item: dict[str, Any]) -> str:
+    """What a form item says to the person filling it in, as one lower-case string."""
+    return str(item.get("attributes", {}).get("description", "")).lower()
+
+
 def test_dependabot_watches_pip_and_github_actions_weekly() -> None:
     config = _yaml_file(_DEPENDABOT)
     assert config.get("version") == 2
@@ -71,9 +76,9 @@ def test_the_new_language_form_asks_for_what_a_parser_needs() -> None:
     assert isinstance(body, list)
     asked = {item.get("id"): item for item in body if isinstance(item, dict) and "id" in item}
     assert set(asked) == {"language", "runner-report", "dockerfile", "test-command"}
-    runner = str(asked["runner-report"].get("attributes", {}).get("description", "")).lower()
+    runner = _said_to_the_reporter(asked["runner-report"])
     assert "junit xml" in runner and "sample" in runner
-    dockerfile = str(asked["dockerfile"].get("attributes", {}).get("description", "")).lower()
+    dockerfile = _said_to_the_reporter(asked["dockerfile"])
     assert "pinned" in dockerfile
     for item in asked.values():
         assert item.get("validations", {}).get("required") is True, item.get("id")
