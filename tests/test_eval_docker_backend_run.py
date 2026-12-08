@@ -23,7 +23,7 @@ from assay.eval.sandbox.base import (
     SandboxSpec,
     check_backend_contract,
 )
-from assay.eval.sandbox.docker_backend import DockerBackend
+from assay.eval.sandbox.docker_backend import DockerBackend, DockerHandle
 
 _DIGEST = "sha256:" + "a" * 64
 _LIMITS = SandboxLimits(cpus=1.0, memory_mb=512, pids=128, tmp_mb=64, max_tree_mb=50)
@@ -502,3 +502,89 @@ def test_streaming_runner_caps_output_echoes_stdin_and_kills_process_group(tmp_p
         if alive:
             os.kill(gpid, signal.SIGKILL)
         assert not alive, f"grandchild {gpid} survived timeout kill"
+
+
+def _recording_docker(
+    calls: list[tuple[list[str], Mapping[str, str] | None]],
+) -> ProcessRunner:
+    """A docker CLI that fails at nothing and remembers each call with its environment."""
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str] | None, timeout: float
+    ) -> tuple[int, str, str]:
+        _ = timeout
+        calls.append((list(argv), env))
+        return (0, "[]" if argv[:3] == ["docker", "image", "inspect"] else "", "")
+
+    return process
+
+
+def test_an_images_environment_is_read_by_its_pinned_reference_and_not_its_bare_digest(
+    tmp_path: Path,
+) -> None:
+    seen: list[list[str]] = []
+    backend = _docker_backend([], seen, [])
+    digest = "sha256:" + "b" * 64
+    image = "python@" + digest
+
+    backend.destroy(backend.create(replace(_spec(tmp_path / "w"), image=image)))
+
+    inspects = [argv for argv in seen if argv[:3] == ["docker", "image", "inspect"]]
+    assert [argv[-1] for argv in inspects] == [image]
+
+
+def test_a_sandbox_that_needs_no_egress_is_given_no_network_and_no_gateway(
+    tmp_path: Path,
+) -> None:
+    backend = _docker_backend([], [], [])
+    try:
+        handle = backend.create(_spec(tmp_path / "w"))
+
+        assert isinstance(handle, DockerHandle)
+        assert (handle.network_name, handle.network_enabled, handle.gateway) == (
+            None,
+            False,
+            None,
+        )
+    finally:
+        backend.destroy(handle)
+
+
+def test_a_container_whose_run_could_not_start_is_taken_away_by_its_name(
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[list[str], Mapping[str, str] | None]] = []
+    run_env: list[Mapping[str, str]] = []
+
+    def stream(
+        argv: Sequence[str],
+        env: Mapping[str, str],
+        timeout: float,
+        stdin: str | None,
+        max_output_bytes: int,
+    ) -> tuple[int | None, str, str, bool]:
+        _ = argv, timeout, stdin, max_output_bytes
+        run_env.append(env)
+        raise OSError("docker: command not found")
+
+    backend = DockerBackend(stream=stream, process=_recording_docker(calls))
+    handle = backend.create(_spec(tmp_path / "w"))
+    try:
+        with pytest.raises(SandboxError, match="failed to start docker"):
+            backend.exec(
+                handle,
+                ["/bin/agent"],
+                stdin=None,
+                timeout=timedelta(seconds=5),
+                max_output_bytes=1024,
+            )
+
+        assert isinstance(handle, DockerHandle)
+        removed = [(argv, env) for argv, env in calls if argv[1:3] == ["rm", "-f"]]
+        assert [argv for argv, _ in removed] == [["docker", "rm", "-f", handle.container_name]]
+        # With the environment the run was given, and no other.
+        assert [env for _, env in removed] == run_env
+    finally:
+        # The handle's input directory is the backend's, outside pytest's own, and only
+        # taking the handle away removes it.
+        backend.destroy(handle)
