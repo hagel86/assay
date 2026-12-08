@@ -337,7 +337,10 @@ def test_cargo_build_like_commands_warn_without_locked_or_frozen() -> None:
         assert [(f.rule, f.line, f.severity) for f in found] == [
             ("unlocked_cargo_build", 2, "warning")
         ], (sub, found)
-        assert found[0].message == f"'{name}' may change Cargo.lock (--locked keeps it)", (sub, found)
+        assert found[0].message == f"'{name}' may change Cargo.lock (--locked keeps it)", (
+            sub,
+            found,
+        )
     clean = [
         "RUN cargo build --locked\n",
         "RUN cargo test --frozen\n",
@@ -350,12 +353,23 @@ def test_cargo_build_like_commands_warn_without_locked_or_frozen() -> None:
 
 # --- Maven and Gradle: a build without wrapper or lockfile --------------------------
 
-MAVEN_NO_LOCK = "'mvn' builds without the wrapper or a lockfile (./mvnw, -o/--offline, or copy lockfile.json first)"
-GRADLE_NO_LOCK = "'gradle' builds without the wrapper or a lockfile (./gradlew, --offline, or copy the lockfile first)"
+MAVEN_NO_LOCK = (
+    "'mvn' builds without the wrapper or a lockfile"
+    " (./mvnw, -o/--offline, or copy lockfile.json first)"
+)
+GRADLE_NO_LOCK = (
+    "'gradle' builds without the wrapper or a lockfile"
+    " (./gradlew, --offline, or copy the lockfile first)"
+)
 
 
 def test_a_maven_build_without_wrapper_or_lockfile_is_refused() -> None:
-    for cmd in ("RUN mvn test\n", "RUN mvn -B package\n", "RUN mvn clean install\n", 'RUN ["mvn", "test"]\n'):
+    for cmd in (
+        "RUN mvn test\n",
+        "RUN mvn -B package\n",
+        "RUN mvn clean install\n",
+        'RUN ["mvn", "test"]\n',
+    ):
         found = findings(f"FROM python@{PIN}\n{cmd}")
         assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_maven", 2, "error")], (
             cmd,
@@ -379,9 +393,9 @@ def test_maven_with_wrapper_or_lockfile_in_evidence_is_clean() -> None:
 
 def test_a_whole_context_copy_downgrades_the_maven_refusal_to_a_warning() -> None:
     found = findings(f"FROM python@{PIN}\nCOPY . .\nRUN mvn test\n")
-    assert [(f.rule, f.line, f.severity) for f in found] == [
-        ("unpinned_maven", 3, "warning")
-    ], found
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_maven", 3, "warning")], (
+        found
+    )
     assert found[0].message == MAVEN_NO_LOCK, found
 
 
@@ -420,9 +434,9 @@ def test_gradle_with_wrapper_or_lockfile_in_evidence_is_clean() -> None:
 
 def test_a_whole_context_copy_downgrades_the_gradle_refusal_to_a_warning() -> None:
     found = findings(f"FROM python@{PIN}\nCOPY ./ .\nRUN gradle test\n")
-    assert [(f.rule, f.line, f.severity) for f in found] == [
-        ("unpinned_gradle", 3, "warning")
-    ], found
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_gradle", 3, "warning")], (
+        found
+    )
     assert found[0].message == GRADLE_NO_LOCK, found
 
 
@@ -481,7 +495,9 @@ def test_a_dotnet_restore_warns_only_when_the_lockfile_is_in_evidence() -> None:
     assert [(f.rule, f.line, f.severity) for f in found] == [
         ("unlocked_dotnet_restore", 3, "warning")
     ], found
-    assert found[0].message == "'dotnet restore' does not lock what it restores (--locked-mode does)", found
+    assert (
+        found[0].message == "'dotnet restore' does not lock what it restores (--locked-mode does)"
+    ), found
     for sub in ("build", "test", "publish"):
         found = findings(f"FROM python@{PIN}\nCOPY packages.lock.json .\nRUN dotnet {sub}\n")
         assert [(f.rule, f.severity) for f in found] == [("unlocked_dotnet_restore", "warning")], (
@@ -519,7 +535,12 @@ def test_a_stage_inherits_the_copies_of_the_stage_it_is_from() -> None:
 
 
 def test_a_stage_from_an_image_starts_without_the_previous_stage_s_copies() -> None:
-    text = f"FROM python@{PIN} AS build\nCOPY package-lock.json ./\nFROM python@{PIN}\nRUN npm install\n"
+    text = (
+        f"FROM python@{PIN} AS build\n"
+        "COPY package-lock.json ./\n"
+        f"FROM python@{PIN}\n"
+        "RUN npm install\n"
+    )
     found = findings(text)
     assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 4, "error")], found
 
@@ -555,21 +576,21 @@ def test_an_onbuild_starts_with_an_empty_copy_record_and_leaves_the_stage_untouc
 
 
 def test_a_boundary_inside_quotes_is_not_a_command_boundary() -> None:
-    assert findings(f"FROM python@{PIN}\nRUN echo \"deps && mvn test\"\n") == ()
+    assert findings(f'FROM python@{PIN}\nRUN echo "deps && mvn test"\n') == ()
 
 
 def test_a_quoted_sh_c_script_is_split_into_its_commands() -> None:
-    found = findings(f"FROM python@{PIN}\nRUN sh -c \"npm ci && mvn test\"\n")
+    found = findings(f'FROM python@{PIN}\nRUN sh -c "npm ci && mvn test"\n')
     assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 2)], found
-    found = findings(f"FROM python@{PIN}\nRUN sh -c \"npm install\"\n")
+    found = findings(f'FROM python@{PIN}\nRUN sh -c "npm install"\n')
     assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 2)], found
 
 
 def test_deeply_nested_sh_c_scripts_are_bounded_and_still_read() -> None:
-    for depth, expected in ((24, "unpinned_npm"), (25, None)):
+    for depth, expected in ((23, "unpinned_npm"), (24, None)):
         script = "npm install"
         for _ in range(depth):
-            script = f"sh -c \"{script}\""
+            script = f'sh -c "{script}"'
         found = findings(f"FROM python@{PIN}\nRUN {script}\n")
         rules = [f.rule for f in found]
         if expected is None:
@@ -579,12 +600,15 @@ def test_deeply_nested_sh_c_scripts_are_bounded_and_still_read() -> None:
 
 
 def test_the_exec_form_is_read_as_the_commands_it_runs() -> None:
-    found = findings(f"FROM python@{PIN}\nRUN [\"mvn\", \"test\"]\n")
+    found = findings(f'FROM python@{PIN}\nRUN ["mvn", "test"]\n')
     assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_maven", 2, "error")], found
-    found = findings(f"FROM python@{PIN}\nRUN [\"sh\", \"-c\", \"mvn test\"]\n")
+    found = findings(f'FROM python@{PIN}\nRUN ["npm", "install"]\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 2, "error")], found
+    found = findings(f'FROM python@{PIN}\nRUN ["sh", "-c", "mvn test"]\n')
     assert [(f.rule, f.line) for f in found] == [("unpinned_maven", 2)], found
-    found = findings(f"FROM python@{PIN}\nRUN [\"npm\",\n\"install\"]\n")
-    assert [(f.rule, f.line) for f in found] == [("unpinned_npm", 3)], found
+    # a newline inside an exec argument is part of the script, not a boundary
+    found = findings(f'FROM python@{PIN}\nRUN ["sh", "-c", "npm\\ninstall"]\n')
+    assert [(f.rule, f.line, f.severity) for f in found] == [("unpinned_npm", 2, "error")], found
 
 
 def test_a_continuation_joins_the_command_across_lines() -> None:

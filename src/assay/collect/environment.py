@@ -63,7 +63,7 @@ UNPINNED_BASE = "unpinned_base"
 UNPINNED_PIP = "unpinned_pip"
 NETWORK_FETCH = "network_fetch"
 WARNING = "warning"
-from assay.collect.pins import (  # noqa: E402  (beside the rule ids it names)
+from assay.collect.pins import (  # noqa: E402, I001  (beside the rule ids it names)
     UNLOCKED_CARGO_BUILD as UNLOCKED_CARGO_BUILD,
     UNLOCKED_DOTNET_RESTORE as UNLOCKED_DOTNET_RESTORE,
     UNLOCKED_NPM_INSTALL as UNLOCKED_NPM_INSTALL,
@@ -256,7 +256,7 @@ def lint_dockerfile(text: str) -> tuple[DockerfileFinding, ...]:
             stages.update(_stage_names(instruction.args))
         else:
             findings.extend(_instruction_findings(instruction))
-    return tuple(findings)
+    return tuple(sorted((*findings, *pin_findings(text)), key=lambda f: f.line))
 
 
 def _instruction_findings(instruction: _Instruction) -> list[DockerfileFinding]:
