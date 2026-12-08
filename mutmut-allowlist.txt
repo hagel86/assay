@@ -56,6 +56,8 @@ assay.eval.grader.xǁGraderǁgrade__mutmut_197@2ea38996: run_results is local an
 
 assay.eval.grader.x__evaluate_run__mutmut_97@d811681c: norm_statuses[norm_id] = None instead of TestStatus.NONE after a folded-id dispute; the value is only ever read as `is TestStatus.PASSED` (false for both) or as `prev` at the next entry with the same norm id, where the id is already in disputed_norm, so the required-check answer cannot change
 
+assay.eval.grader.x__parse_diff_header__mutmut_107@eeaacca5: p2 is None is unreachable on that line: the branch is reached only after rest.rfind(" \"b/") matched, so the token _unquote_git_path reads at idx + 1 starts with "b/" and _strip_prefix never answers None
+assay.eval.grader.x__parse_diff_header__mutmut_109@4f28fc7d: the same unreachable branch as _107: it answers (None, True) only when p2 is None, and the token read from a ` "b/` match always starts "b/", so p2 is never None for every rest
 assay.eval.grader.x__unquote_git_path__mutmut_20@423038ee: a codec's name in another case: the registry is looked up by a normalized name, so "UTF-8" decodes every byte as "utf-8" does, with the same replacement for an undecodable one
 assay.eval.grader.x__unquote_git_path__mutmut_69@5d24059e: a codec's name in another case: the registry is looked up by a normalized name, so an unknown escape encodes to the same bytes as "UTF-8" as with "utf-8"
 assay.eval.grader.x__unquote_git_path__mutmut_76@21f4558e: a codec's name in another case: the registry is looked up by a normalized name, so a plain character encodes to the same bytes as "UTF-8" as with "utf-8"
