@@ -18,7 +18,6 @@ assay.collect.validation.x_validate__mutmut_248@53984e87: line 296 returns befor
 assay.eval.tasks.x_load_task__mutmut_6@917c1c24: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
 assay.eval.tasks.x_load_task__mutmut_11@61569ec1: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
 assay.eval.tasks.x_load_task__mutmut_19@7813ffff: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
-assay.eval.tasks.x_select_tasks__mutmut_4@6f1a6b06: TaskCatalog accepts RecordFilter | None = None and FileCatalog.list_records normalizes None to RecordFilter()
 assay.eval.tasks.x_select_tasks__mutmut_26@44d6113f: when len(eligible) == sample.n, local rng.sample(eligible, n) picks every item so chosen preserves eligible in order with nothing excluded
 assay.eval.tasks.x_task_set_hash__mutmut_9@9e802650: ensure_ascii defaults to True in json.dumps, so omitting ensure_ascii=True produces identical output for every input
 assay.eval.tasks.x_task_set_hash__mutmut_11@013a5da7: pairs is a list of (str, str) tuples with no dict, so json.dumps never uses the key separator in separators=(",", ":")

@@ -8,10 +8,35 @@ from pathlib import Path
 
 from test_eval_tasks import _add_record, _cfg
 
+from assay.catalog.records import RecordFilter, TaskRecord
 from assay.catalog.store import FileCatalog
 from assay.eval.tasks import select_tasks
 
 _AFTER_COLLECTION = datetime(2026, 12, 2, tzinfo=UTC)
+
+
+class _RecordingCatalog:
+    """A task catalog that keeps the record filter every list_records call was handed."""
+
+    def __init__(self) -> None:
+        self.filters: list[RecordFilter | None] = []
+
+    def list_records(self, record_filter: RecordFilter | None = None) -> tuple[TaskRecord, ...]:
+        self.filters.append(record_filter)
+        return ()
+
+    def get_blob(self, ref: str) -> bytes:
+        raise AssertionError(f"no blob was to be fetched: {ref}")
+
+
+def test_select_tasks_hands_the_catalog_an_empty_record_filter() -> None:
+    catalog = _RecordingCatalog()
+
+    selection = select_tasks(catalog, _cfg())
+
+    assert catalog.filters == [RecordFilter()], (catalog.filters, selection)
+    assert selection.tasks == (), selection.tasks
+    assert selection.excluded == (), selection.excluded
 
 
 def test_a_record_from_another_tenant_is_excluded_as_wrong_tenant(tmp_path: Path) -> None:
