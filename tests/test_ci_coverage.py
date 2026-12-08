@@ -90,7 +90,7 @@ def test_the_coverage_is_measured_with_its_branches_by_a_development_dependency(
 
 
 def test_the_coverage_is_reported_in_the_summary() -> None:
-    _, job = _named("coverage")
+    _, job = _named("Branch coverage report")
     assert _commands(job, "coverage run", "pytest"), "the tests run under coverage"
     reported = _commands(job, "coverage report", "$GITHUB_STEP_SUMMARY")
     assert reported, "the report goes to the job's summary"
@@ -98,12 +98,12 @@ def test_the_coverage_is_reported_in_the_summary() -> None:
 
 
 def test_the_coverage_is_no_gate() -> None:
-    _, job = _named("coverage")
+    _, job = _named("Branch coverage report")
     assert job.get("continue-on-error") is True, "nothing may wait on the report"
     for command in _commands(job, "coverage"):
         assert "fail-under" not in command and "fail_under" not in command
     # No other job waits on it, and it hands nothing on.
-    name, job = _named("coverage")
+    name, job = _named("Branch coverage report")
     for other, other_job in _jobs().items():
         if other != name:
             needs = other_job.get("needs", [])
@@ -111,14 +111,14 @@ def test_the_coverage_is_no_gate() -> None:
             assert name not in needs, f"{other} waits on the coverage"
     assert not job.get("outputs"), "nothing is handed on from the report"
     # The tests stay where they were, and are the gate themselves.
-    _, tests = _named("test (")
+    _, tests = _named("Unit tests & lint (")
     assert tests.get("continue-on-error") is not True
     ran = _commands(tests, "pytest")
     assert ran and all("coverage" not in command for command in ran)
 
 
 def test_the_coverage_job_runs_every_test_the_test_job_runs() -> None:
-    _, job = _named("coverage")
+    _, job = _named("Branch coverage report")
     under = _commands(job, "coverage run", "pytest")
     assert under
     for command in under:

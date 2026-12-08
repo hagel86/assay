@@ -205,12 +205,12 @@ def test_the_committed_baseline_names_as_many_survivors_as_it_counts() -> None:
 def test_the_nightly_job_s_name_is_one_github_shows_as_written_where_it_skips_the_job() -> None:
     # A pull request's run skips the nightly job before its matrix is expanded, and GitHub
     # shows a skipped job's name as written. With the part's number in the name by an
-    # expression, every pull request listed `mutants of everything (${{ matrix.part }} of 6)`
+    # expression, every pull request listed `Nightly full suite (${{ matrix.part }} of 6)`
     # among its checks. When the job runs, GitHub puts the part's number after the name
-    # itself (`mutants of everything (1)`).
+    # itself (`Nightly full suite (1)`).
     job = _workflow()["jobs"]["nightly"]
 
-    assert job["name"] == "mutants of everything"
+    assert job["name"] == "Nightly full suite"
 
 
 def test_a_run_is_cancelled_by_the_next_one_on_the_same_pull_request_or_branch() -> None:
