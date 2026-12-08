@@ -21,16 +21,17 @@ from dataclasses import replace
 from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
-from assay.eval.budget import AT_TOKEN_CAP, LIMITED_IN_A_ROW, BudgetGuard
+from assay.eval.budget import AT_TOKEN_CAP, MAX_CUT_OFF_IN_A_ROW, BudgetGuard
 from assay.eval.config import budget_is_no_stricter
 from assay.eval.trial import TrialExecution
 from assay.eval.types import BudgetSpec
 from assay.types import Outcome
 
-# A trial: what it used, input and output (``None``: it gave no count), and whether the
-# provider cut it off.
+# A trial: what it used, input and output (``None``: it gave no count), and what cut it off
+# (``None`` when it was not cut off by the provider).
 _TOKENS = st.none() | st.integers(min_value=0, max_value=5000)
-_TRIAL = st.tuples(_TOKENS, _TOKENS, st.booleans())
+_CUT_OFF = st.sampled_from((None, "provider_limit", "provider_error"))
+_TRIAL = st.tuples(_TOKENS, _TOKENS, _CUT_OFF)
 _RUN = st.lists(_TRIAL, max_size=12)
 _CAP = st.none() | st.integers(min_value=1, max_value=20_000)
 
@@ -42,15 +43,15 @@ _BUDGET = st.builds(
     max_tokens_per_trial=st.integers(min_value=1, max_value=10**6),
 )
 _NAMED = ("max_trials", "max_wall_hours", "max_tokens", "max_tokens_per_trial")
-_A_TRIAL = tuple[int | None, int | None, bool]
+_A_TRIAL = tuple[int | None, int | None, str | None]
 
 
 def _execution(trial: _A_TRIAL) -> TrialExecution:
-    measured, limited = trial[0] is not None and trial[1] is not None, trial[2]
+    measured, cut_off = trial[0] is not None and trial[1] is not None, trial[2]
     return TrialExecution(
         trial_id="t",
-        outcome=Outcome.INFRA_ERROR if limited else Outcome.PASSED,
-        error_code="provider_limit" if limited else None,
+        outcome=Outcome.INFRA_ERROR if cut_off is not None else Outcome.PASSED,
+        error_code=cut_off,
         input_tokens=trial[0] if measured else None,
         output_tokens=trial[1] if measured else None,
     )
@@ -58,23 +59,30 @@ def _execution(trial: _A_TRIAL) -> TrialExecution:
 
 def _graded(used_in: int | None, used_out: int | None) -> _A_TRIAL:
     """A trial that used so much and was not cut off."""
-    return (used_in, used_out, False)
+    return (used_in, used_out, None)
 
 
 def _guard(cap: int | None) -> BudgetGuard:
     return BudgetGuard(BudgetSpec(max_trials=50, max_wall_hours=1.0, max_tokens=cap))
 
 
-def _why(cap: int | None, counted: int | None, in_a_row: int) -> str | None:
+def _why(cap: int | None, counted: int | None, row: list[str]) -> str | None:
     """Why no trial may start, from what the run spent: the cap comes before the limits."""
     if cap is not None and counted is not None and counted >= cap:
         return AT_TOKEN_CAP
-    return LIMITED_IN_A_ROW if in_a_row >= 3 else None
+    if len(row) < MAX_CUT_OFF_IN_A_ROW:
+        return None
+    if len(set(row)) == 1:
+        return f"stopped after {len(row)} consecutive {row[0]} trials"
+    return f"stopped after {len(row)} consecutive trials cut off by the provider"
 
 
 # The cap met and three cut off in a row at once: only then does it show which of the two
 # the guard says first. Drawn at random, that came in three runs of four.
-@example(cap=5, run=[(3, 2, True), (3, 2, True), (3, 2, True)])
+@example(
+    cap=5,
+    run=[(3, 2, "provider_limit"), (3, 2, "provider_limit"), (3, 2, "provider_limit")],
+)
 @given(cap=_CAP, run=_RUN)
 def test_the_guard_counts_what_it_was_given_and_says_why_no_trial_may_start(
     cap: int | None, run: list[_A_TRIAL]
@@ -82,21 +90,24 @@ def test_the_guard_counts_what_it_was_given_and_says_why_no_trial_may_start(
     guard = _guard(cap)
     counted: int | None = None
     gaps = 0
-    in_a_row = 0
+    row: list[str] = []
     for trial in run:
         # Before it, what the guard says follows from what it was given before.
-        assert guard.may_start() == _why(cap, counted, in_a_row)
+        assert guard.may_start() == _why(cap, counted, row)
         guard.record(_execution(trial))
         if trial[0] is None or trial[1] is None:
             gaps += 1
         else:
             counted = (counted or 0) + trial[0] + trial[1]
-        in_a_row = in_a_row + 1 if trial[2] else 0
+        if trial[2] is not None:
+            row.append(trial[2])
+        else:
+            row = []
         status = guard.status()
         assert (status.tokens_used, status.unmeasured_trials) == (counted, gaps)
         assert (status.consecutive_limits, status.stopped_for) == (
-            in_a_row,
-            _why(cap, counted, in_a_row),
+            len(row),
+            _why(cap, counted, row),
         )
         # With no cap set, no count can reach one.
         if cap is None:
