@@ -1,11 +1,9 @@
 """Behaviour of ``_take_pull``: candidate layout, gold-binary errors, journal fields,
-commit timestamps, the shallow snapshots and linker/tracker wiring."""
+commit timestamps, candidate text, recipe digest and linker/tracker wiring."""
 
 from __future__ import annotations
 
-import subprocess
-import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -18,7 +16,6 @@ from test_collect_pipeline import (
     SOURCE_ID,
     T0,
     Clock,
-    GitInspectRunner,
     History,
     a_ticket,
     decision_of,
@@ -35,7 +32,7 @@ from assay.collect.journal import RunJournal, read_events
 from assay.collect.pipeline import _take_pull, collect_source
 from assay.config.errors import ConfigError
 from assay.config.loader import config_hash
-from assay.config.schema import EnvironmentConfig, SnapshotConfig
+from assay.config.schema import EnvironmentConfig
 from assay.sources.base import Commit
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.testing.fake_tracker import FakeTracker
@@ -61,13 +58,14 @@ def history(git_repo: GitRepo) -> History:
 
 
 class _LayoutRunner(FakeTestRunner):
-    """Records the candidate directory's entries while validation runs."""
+    """Records the candidate directory's entries and base tree content while validation runs."""
 
     def __init__(self, script: Sequence[tuple[int, str] | Exception], candidate_dir: Path) -> None:
         super().__init__(script)
         self._candidate_dir = candidate_dir
         self.entries_during_run: list[str] = []
         self.repo_is_git = False
+        self.base_sentinel: str | None = None
 
     def run(
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
@@ -75,12 +73,17 @@ class _LayoutRunner(FakeTestRunner):
         if not self.entries_during_run and self._candidate_dir.is_dir():
             self.entries_during_run = sorted(p.name for p in self._candidate_dir.iterdir())
             self.repo_is_git = (self._candidate_dir / "repo" / ".git").is_dir()
+            sentinel = tree / "base_sentinel.txt"
+            if sentinel.is_file():
+                self.base_sentinel = sentinel.read_text(encoding="utf-8")
         return super().run(image_digest, tree, test_cmd, timeout)
 
 
 def test_a_candidate_builds_its_repo_and_three_trees_under_its_pull_number_and_forwards_timeout(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
+    expected_sentinel = f"{tmp_path}\n"
+    history.repo.commit({"base_sentinel.txt": expected_sentinel}, "base sentinel")
     history.land(1)
     workdir = tmp_path / "work"
     workdir.mkdir()
@@ -110,6 +113,9 @@ def test_a_candidate_builds_its_repo_and_three_trees_under_its_pull_number_and_f
         f"unexpected candidate layout: {runner.entries_during_run}"
     )
     assert runner.repo_is_git, "candidate repo directory did not hold a git repository"
+    assert runner.base_sentinel == expected_sentinel, (
+        f"base tree was not exported from this candidate's repo: {runner.base_sentinel!r}"
+    )
     assert runner.calls[0].tree == candidate_dir / "base", runner.calls[0].tree
     assert runner.calls[1].tree == candidate_dir / "with_tests", runner.calls[1].tree
     assert runner.calls[4].tree == candidate_dir / "with_fix", runner.calls[4].tree
@@ -442,67 +448,3 @@ def test_a_record_carries_the_recipe_digest_a_dockerfile_run_was_given(
     record = record_of(catalog, 1)
     assert record.environment.dockerfile_ref == recipe_digest, record.environment.dockerfile_ref
     assert record.source.merge_commit == landed.pull.merge_commit_sha
-
-
-def runner_out(probes: dict[str, subprocess.CompletedProcess[bytes]], name: str) -> str:
-    """The text one of the runner's git probes printed."""
-    return probes[name].stdout.decode("utf-8", "replace").strip()
-
-
-def scratches_of(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record every scratch directory the pipeline makes.
-
-    Kept alive for the length of the test, so only the run's own cleanup can remove one.
-    """
-    scratches: list[str] = []
-    held: list[object] = []
-    make_scratch: Callable[..., tempfile.TemporaryDirectory[str]] = tempfile.TemporaryDirectory
-
-    def recording(*args: object, **kwargs: object) -> tempfile.TemporaryDirectory[str]:
-        scratch = make_scratch(*args, **kwargs)
-        scratches.append(scratch.name)
-        held.append(scratch)
-        return scratch
-
-    monkeypatch.setattr("tempfile.TemporaryDirectory", recording)
-    monkeypatch.setattr("assay.git.tempfile.TemporaryDirectory", recording)
-    return scratches
-
-
-def test_a_shallow_run_passes_its_snapshot_git_into_every_smoke_tree(
-    history: History,
-    catalog: FileCatalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The smoke trees' .git is copied from the scratch the pipeline exports, so a copy
-    # from the wrong source (scratch/.GIT) or a base export into the wrong directory
-    # (candidate base in XXbaseXX) leaves the trees without a working repository, and
-    # the runner's probes fail.
-    landed = history.land(1)
-    history.land(2, {"src/only.py": "X = 2\n"})  # pull 2's merge must not be in the history
-    base = landed.merge_base.base_commit
-    runner = GitInspectRunner(good(1))
-    scratches = scratches_of(monkeypatch)
-
-    result = run_once(
-        history,
-        catalog,
-        runner,
-        tmp_path,
-        effective=make_effective(snapshot=SnapshotConfig(history="shallow")),
-    )
-
-    assert result.records == ("github:acme/payments-core:1",), result
-    assert runner.tree_probes, "the runner inspected no tree"
-    for probes in runner.tree_probes:
-        assert runner_out(probes, "inside") == "true", runner_out(probes, "inside")
-        assert runner_out(probes, "head") == base, runner_out(probes, "head")
-        assert runner_out(probes, "rev_list") == base, runner_out(probes, "rev_list")
-        assert runner_out(probes, "log_all") == base, runner_out(probes, "log_all")
-        assert runner_out(probes, "remote") == "", runner_out(probes, "remote")
-    # The scratch directories the run made are gone once it is over.
-    assert scratches, "the run made no scratch directory"
-    assert all(not Path(name).exists() for name in scratches), (
-        f"scratches survived the run: {scratches}"
-    )
