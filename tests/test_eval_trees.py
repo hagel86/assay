@@ -261,8 +261,12 @@ def test_each_source_is_cloned_under_the_cache_root_and_the_second_after_the_fir
 
     assert (tree_a / "app.py").read_text(encoding="utf-8") == "x = 1\n"
     assert (tree_b / "app.py").read_text(encoding="utf-8") == "x = 1\n"
-    # Each clone is made beside where it stays, under the cache root's `clones`, and stays.
+    # Each clone is made beside where it stays, under the cache root's `clones`, in a staging
+    # directory of its own, and stays. The path a clone is given is said in full: a clone
+    # given another path is told so here.
     assert [dest.parent.parent for dest in staged] == [root / "clones"] * 2
+    assert [dest.name for dest in staged] == ["repo", "repo"]
+    assert [dest.parent.name[:6] for dest in staged] == ["clone-", "clone-"]
     assert len(list((root / "clones").iterdir())) == 2
 
 
