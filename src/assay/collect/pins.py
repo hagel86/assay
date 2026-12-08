@@ -316,10 +316,7 @@ class _Scan:
             return
         if _named(self.copies.copied, _NPM_LOCKS) or (
             self.copies.copied_all
-            and not (
-                _named(self.copies.copied, (_NPM_MANIFEST,))
-                and not _named(self.copies.copied, _NPM_LOCKS)
-            )
+            and not _without_lock(self.copies.copied, _NPM_MANIFEST, _NPM_LOCKS)
         ):
             self._report(
                 UNLOCKED_NPM_INSTALL, line_at(offset), _NPM_UNLOCKED_MESSAGE, base, self._warning
@@ -436,7 +433,9 @@ class _Scan:
             return
         if _named(self.copies.copied, _MAVEN_LOCKS) or _named(self.copies.copied, _MAVEN_WRAPPERS):
             return
-        if self.copies.copied_all and not _named(self.copies.copied, (_MAVEN_MANIFEST,)):
+        if self.copies.copied_all and not _without_lock(
+            self.copies.copied, _MAVEN_MANIFEST, _MAVEN_LOCKS
+        ):
             self._report(UNPINNED_MAVEN, line_at(offset), _MAVEN_MESSAGE, base, self._warning)
         else:
             self._report(UNPINNED_MAVEN, line_at(offset), _MAVEN_MESSAGE, base, "error")
@@ -458,7 +457,9 @@ class _Scan:
             self.copies.copied, _GRADLE_WRAPPERS
         ):
             return
-        if self.copies.copied_all and not _named(self.copies.copied, (_GRADLE_MANIFEST,)):
+        if self.copies.copied_all and not _without_lock(
+            self.copies.copied, _GRADLE_MANIFEST, _GRADLE_LOCKS
+        ):
             self._report(UNPINNED_GRADLE, line_at(offset), _GRADLE_MESSAGE, base, self._warning)
         else:
             self._report(UNPINNED_GRADLE, line_at(offset), _GRADLE_MESSAGE, base, "error")
