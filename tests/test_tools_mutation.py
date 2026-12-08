@@ -346,6 +346,34 @@ def test_each_part_of_the_full_run_is_given_about_as_many_mutants_as_the_others(
     assert made == [(6, 6), (5, 5)], made
 
 
+def test_a_file_mutmut_s_generator_refuses_fails_the_cut_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The count of a file's mutants is what a part is cut by. A file Python reads and
+    # mutmut's generator does not, as one with syntax newer than its parser, is to fail the
+    # run by name, and not in a traceback out of the generator.
+    (tmp_path / "m.py").write_text(_ADD, encoding="utf-8")
+
+    def refuses(*args: object) -> None:
+        raise RuntimeError("no mutant of this")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("mutmut.mutation.file_mutation.mutate_file_contents", refuses)
+        with pytest.raises(
+            mutation.MutationError, match=r"m\.py: mutmut makes no mutant of it "
+        ) as failed:
+            mutation.shard(tmp_path, ["m.py"], 1, 1)
+
+    assert str(failed.value).startswith("m.py: mutmut makes no mutant of it (no mutant of this)")
+
+
+def test_a_file_that_is_not_text_fails_the_cut_and_is_named(tmp_path: Path) -> None:
+    (tmp_path / "m.py").write_bytes(b"\xff\xfe\x00")
+
+    with pytest.raises(mutation.MutationError, match=r"m\.py: not text "):
+        mutation.shard(tmp_path, ["m.py"], 1, 1)
+
+
 def test_a_shard_that_is_not_one_part_of_the_whole_is_refused(git_repo: GitRepo) -> None:
     _project(git_repo)
     for scope, shard in (

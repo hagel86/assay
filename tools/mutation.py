@@ -147,18 +147,40 @@ def clear_pycache(root: Path) -> int:
     return cleared
 
 
+def mutants_in(root: Path, name: str) -> int:
+    """How many mutants mutmut makes of the source file ``name`` under ``root``, by the
+    generator mutmut runs itself: the count a run reports for the file. A file that cannot
+    be read, or that mutmut refuses, fails the run and is named, as one that does not parse
+    is. The generator is asked for when the parts are cut, and is not needed before."""
+    try:
+        text = (root / name).read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise MutationError(f"{name}: not text ({error})") from error
+    except OSError as error:
+        raise MutationError(f"{name}: cannot be read ({error})") from error
+    try:
+        from mutmut.mutation.file_mutation import mutate_file_contents
+    except ImportError as error:
+        raise MutationError("mutmut is not installed: uv sync --all-groups") from error
+    try:
+        return len(mutate_file_contents(name, text).mutant_names)
+    except Exception as error:  # mutmut's ways of refusing a file are its own
+        raise MutationError(f"{name}: mutmut makes no mutant of it ({error})") from error
+
+
 def shard(root: Path, files: list[str], index: int, count: int) -> list[str]:
     """Part ``index`` (of ``count``, from 1) of ``files``: every file is in one part, and
-    the parts hold about as many bytes of source each as the files allow. The largest file
-    goes into the emptiest part, then the next, so no part is out of line by more than one
-    file. The part is given back sorted, as ``files`` are."""
-    by_size = sorted(files, key=lambda name: (-(root / name).stat().st_size, name))
+    the parts hold about as many mutants each as the files allow. The file with the most
+    mutants goes into the emptiest part, then the next, so no part is out of line by more
+    than one file. The part is given back sorted, as ``files`` are."""
+    made = {name: mutants_in(root, name) for name in files}
+    by_mutants = sorted(files, key=lambda name: (-made[name], name))
     loads = [0] * count
     parts: list[list[str]] = [[] for _ in range(count)]
-    for name in by_size:
+    for name in by_mutants:
         emptiest = min(range(count), key=lambda part: (loads[part], part))
         parts[emptiest].append(name)
-        loads[emptiest] += (root / name).stat().st_size
+        loads[emptiest] += made[name]
     return sorted(parts[index - 1])
 
 
@@ -831,7 +853,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--shard",
         metavar="I/N",
-        help="with --all: mutate the part I of N that the files are cut into",
+        help="with --all: mutate the part I of N that the files are cut into, each about as "
+        "many mutants as the others",
     )
     parser.add_argument(
         "--baseline",
