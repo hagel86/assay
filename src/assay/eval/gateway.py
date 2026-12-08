@@ -7,6 +7,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import threading
@@ -42,6 +43,12 @@ _CLIENT_CREDENTIALS = frozenset({"authorization", "x-api-key"})
 _PLACEHOLDER_BYTES = 32
 _DRAIN_LIMIT = 16 * 1024 * 1024
 _STREAM_CHUNK = 65536
+# How long a chunk's size line may be, and what one holds: hexadecimal digits, and after
+# a semicolon whatever else the client likes.
+_CHUNK_LINE = 1024
+_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]+")
+# How long the socket waits for each piece of a body that is being thrown away.
+_DRAIN_SECONDS = 1.0
 # How much of a client-supplied model name or path a log line will carry.
 _MODEL_LOG_CHARS = 80
 _LOG_PATH_CHARS = 200
@@ -715,11 +722,16 @@ class _Handler(BaseHTTPRequestHandler):
         encoding = (self.headers.get("Transfer-Encoding") or "").lower()
         too_large = _Refused(413, "request_too_large", "request body over the size cap")
         if "chunked" not in encoding:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = self._content_length()
             if length > limit:
                 self._drain()
                 raise too_large
-            return self.rfile.read(length) if length > 0 else b""
+            body = self.rfile.read(length) if length > 0 else b""
+            if len(body) < length:
+                # The client's side closed before it had said all it would. That is not
+                # the message it framed, and it is not one to send on.
+                raise _Refused(400, "invalid_request_error", "request body shorter than its length")
+            return body
         chunks: list[bytes] = []
         received = 0
         while (size := self._chunk_size()) > 0:
@@ -727,18 +739,31 @@ class _Handler(BaseHTTPRequestHandler):
             if received > limit:
                 self._discard_rest(size)
                 raise too_large
+            # A client whose side closes inside a chunk is refused by the size line that
+            # follows it, at which nothing is left.
             chunks.append(self.rfile.read(size))
             self.rfile.read(2)
         self._skip_trailers()
         return b"".join(chunks)
 
+    def _content_length(self) -> int:
+        """The body's length as the request says it: digits, and the same each time it is
+        said. Anything else is the client's doing, and a 400 says so before a byte is read."""
+        said = [value.strip() for value in self.headers.get_all("Content-Length", [])]
+        if any(not (value.isascii() and value.isdigit()) for value in said):
+            raise _Refused(400, "invalid_request_error", "malformed Content-Length")
+        lengths = {int(value) for value in said}
+        if len(lengths) > 1:
+            raise _Refused(400, "invalid_request_error", "Content-Length said twice, differently")
+        return next(iter(lengths), 0)
+
     def _chunk_size(self) -> int:
-        line = self.rfile.readline(1024).split(b";")[0].strip()
-        try:
-            return int(line or b"0", 16)
-        except ValueError:
-            # A body that says chunked and is not: the client's fault, and a 400 says so.
-            raise _Refused(400, "invalid_request_error", "malformed chunked body") from None
+        """How many bytes the next chunk has; zero for the last one. A line that is not a
+        size, or no line at all, is the client's fault, and a 400 says so."""
+        line = self.rfile.readline(_CHUNK_LINE).split(b";")[0].strip()
+        if not _CHUNK_SIZE.fullmatch(line):
+            raise _Refused(400, "invalid_request_error", "malformed chunked body")
+        return int(line, 16)
 
     def _skip_trailers(self) -> None:
         while self.rfile.readline(65536) not in (b"\r\n", b"\n", b""):
@@ -824,22 +849,35 @@ class _Handler(BaseHTTPRequestHandler):
 
         That chunk's own bytes are still unread when the cap is crossed. Without this
         the client's 413 would be lost to the reset that follows unread data.
+
+        The verdict is made before this is called, and nothing read here changes it.
+        So no more than ``_DRAIN_LIMIT`` is thrown away, the socket waits
+        ``_DRAIN_SECONDS`` for each piece and no longer, and a remainder that is not a
+        chunked body any more is left where it is: the 413 is answered all the same.
         """
+        self.connection.settimeout(_DRAIN_SECONDS)
         thrown = 0
-        while size > 0 and thrown <= _DRAIN_LIMIT:
-            self.rfile.read(size + 2)
-            thrown += size
-            size = self._chunk_size()
-        if size == 0:
-            self._skip_trailers()
+        try:
+            while size > 0 and thrown <= _DRAIN_LIMIT:
+                piece = min(size + 2, _DRAIN_LIMIT + 2 - thrown)
+                self.rfile.read(piece)
+                thrown += piece
+                size = self._chunk_size()
+            if size == 0:
+                self._skip_trailers()
+        except (_Refused, OSError):
+            # The remainder is not a chunked body, or it stopped coming. Nothing more to
+            # throw away.
+            pass
 
     def _drain(self) -> None:
         """Read what the client is still sending, so its refusal is not lost to a reset."""
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
+            length = self._content_length()
+        except _Refused:
+            # Said in a shape that says nothing of how long the body is: nothing to read.
             return
         if 0 < length <= _DRAIN_LIMIT:
             self.rfile.read(length)
