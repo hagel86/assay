@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -227,6 +228,72 @@ def test_missing_base_commit_raises_typed_error(tmp_path: Path) -> None:
     )
     with pytest.raises(MissingCommitError):
         cache.base_tree(_task("f" * 40))
+
+
+def test_the_error_of_a_tree_that_cannot_be_moved_into_the_cache_says_from_where_and_to_where(
+    tmp_path: Path,
+) -> None:
+    repo, base_sha, _ = _init_repo(tmp_path)
+    root = tmp_path / "cache"
+    cache = TreeCache(root, provider_for=lambda _: SourceTarget(str(repo)))
+    # A file sits where the tree is moved to, so the move fails once the tree is built.
+    cached = root / "trees" / "none" / ("a" * 64)
+    cached.parent.mkdir(parents=True)
+    cached.write_text("not a directory", encoding="utf-8")
+
+    with pytest.raises(TreeBuildError) as refused:
+        cache.base_tree(_task(base_sha))
+
+    # It says what could not be moved, the tree staged in a directory of its own beside the
+    # cache's trees, and where it was to go.
+    said = str(refused.value)
+    staged = re.escape(str(cached.parent)) + r"/tree-[^/']+"
+    assert re.fullmatch(
+        rf"failed to build base tree for github:org/repo:1: "
+        rf"\[Errno \d+\] [^:]+: '{staged}/work' -> '{re.escape(str(cached))}'",
+        said,
+    ), said
+
+
+def test_a_history_mode_that_is_not_known_is_refused_by_its_name(tmp_path: Path) -> None:
+    with pytest.raises(ValueError) as refused:
+        TreeCache(
+            tmp_path / "cache",
+            provider_for=lambda _: SourceTarget("unused"),
+            history="full",
+        )
+    assert str(refused.value) == "unsupported tree history mode: 'full'"
+
+
+def test_each_source_is_cloned_under_the_cache_root_and_the_second_after_the_first(
+    tmp_path: Path,
+) -> None:
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    repo_a, base_a, _ = _init_repo(tmp_path / "a")
+    repo_b, base_b, _ = _init_repo(tmp_path / "b")
+    repos = {"src-a": repo_a, "src-b": repo_b}
+    staged: list[Path] = []
+
+    def noting_clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
+        staged.append(dest)
+        git.clone(url, dest, credential_env=credential_env)
+
+    root = tmp_path / "cache"
+    cache = TreeCache(root, provider_for=lambda s: SourceTarget(str(repos[s])), clone=noting_clone)
+
+    tree_a = cache.base_tree(_task(base_a, source_id="src-a"))
+    tree_b = cache.base_tree(_task(base_b, content_seed="b", source_id="src-b"))
+
+    assert (tree_a / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert (tree_b / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    # Each clone is made beside where it stays, under the cache root's `clones`, in a staging
+    # directory of its own, and stays. The path a clone is given is said in full: a clone
+    # given another path is told so here.
+    assert [dest.parent.parent for dest in staged] == [root / "clones"] * 2
+    assert [dest.name for dest in staged] == ["repo", "repo"]
+    assert [dest.parent.name[:6] for dest in staged] == ["clone-", "clone-"]
+    assert len(list((root / "clones").iterdir())) == 2
 
 
 def test_same_source_different_content_hash_reuses_single_clone(tmp_path: Path) -> None:
