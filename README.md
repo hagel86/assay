@@ -299,6 +299,13 @@ CI also reads what the tests do not: the workflows with [actionlint](https://git
 and the commits a change adds with [gitleaks](https://github.com/gitleaks/gitleaks). Its
 config, `.gitleaks.toml`, passes the tests' made-up tokens over for the generic rule alone.
 
+CI reports the coverage of the tests, with their branches, in the summary of its `coverage`
+job. It is a report, not a gate. To see it here:
+
+```bash
+uv run coverage run -m pytest && uv run coverage report --sort=cover
+```
+
 Run the CLI locally with `uv run assay --version`.
 
 **Mutation testing.** Every pull request has its changed `src/` files mutated with

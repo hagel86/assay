@@ -39,6 +39,34 @@ jobs:
       - name: Run tests
         run: uv run pytest -v -rA
 
+  coverage:
+    name: coverage (reported in the summary, not a gate)
+    runs-on: ubuntu-latest
+    # A report is for whoever looks: nothing waits on it, and it fails nothing.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - name: Run the tests under coverage
+        run: uv run coverage run -m pytest -q
+
+      - name: Report the coverage in the summary
+        run: |
+          uv run coverage report --format=markdown --sort=cover --skip-covered > /tmp/coverage.md
+          {
+            echo "## Coverage, with its branches (a report, not a gate)"
+            echo
+            cat /tmp/coverage.md
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   # What the tests do not look at: the workflows as actionlint reads them, and the commits a
   # change adds as gitleaks reads them.
   hygiene:
