@@ -30,6 +30,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -45,6 +46,8 @@ _ENTRY = ("-P", "-s", "-S", "-B", "-u", "-m", "assay.eval.gateway_serve")
 _STATE_FORMAT = "{{.State.Status}} {{.State.ExitCode}}"
 _SCRIPTED_PLACEHOLDER = "fake-placeholder-0123456789abcdefghijklmnop"
 _LOCAL = "127.0.0.1"
+# How long `docker start` waits for the entry point to listen before it answers anyway.
+_LISTEN_SECONDS = 10.0
 
 
 def _free_ports() -> tuple[int, int]:
@@ -64,6 +67,19 @@ def _bindable(*ports: int) -> bool:
         except OSError:
             return False
     return True
+
+
+def _listening(process: subprocess.Popen[bytes], port: int) -> bool:
+    """Whether a started entry point listens on ``port``: it is running, and the port cannot
+    be bound. Waits for that until it stops or ``_LISTEN_SECONDS`` have passed."""
+    deadline = time.monotonic() + _LISTEN_SECONDS
+    while process.poll() is None:
+        if not _bindable(port):
+            return True
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    return False
 
 
 @dataclass
@@ -293,6 +309,10 @@ class FakeGatewayDocker:
             container.process = subprocess.Popen(
                 command, env=env, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT
             )
+        if self.die_with is None:
+            # `docker start` answers for a container that serves: the entry point has
+            # bound its ports, or has stopped.
+            _listening(container.process, container.control_port)
         return (0, name, "")
 
     def _ports_free(self, container: _Container, *ports: int) -> bool:
