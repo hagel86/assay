@@ -114,11 +114,14 @@ def every_file(root: Path) -> list[str]:
 def with_something_to_mutate(root: Path, files: list[str]) -> list[str]:
     """Those of ``files`` that define a function or a method, which is all mutmut mutates.
     A file that does not parse fails the run: its tests cannot have run either. A file the
-    disk refuses to give fails it too, and is named as the other is."""
+    disk refuses to give, or gives in bytes that are not text, fails it too, and is named
+    as the other is."""
     kept = []
     for name in files:
         try:
             text = (root / name).read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            raise MutationError(f"{name}: not text ({error})") from error
         except OSError as error:
             raise MutationError(f"{name}: cannot be read ({error})") from error
         try:
