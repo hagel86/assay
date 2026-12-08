@@ -533,14 +533,21 @@ def test_an_images_environment_is_read_by_its_pinned_reference_and_not_its_bare_
     assert [argv[-1] for argv in inspects] == [image]
 
 
-def test_a_sandbox_that_needs_no_egress_has_no_network_and_says_so(tmp_path: Path) -> None:
+def test_a_sandbox_that_needs_no_egress_is_given_no_network_and_no_gateway(
+    tmp_path: Path,
+) -> None:
     backend = _docker_backend([], [], [])
+    try:
+        handle = backend.create(_spec(tmp_path / "w"))
 
-    handle = backend.create(_spec(tmp_path / "w"))
-
-    assert isinstance(handle, DockerHandle)
-    assert (handle.network_name, handle.network_enabled) == (None, False)
-    backend.destroy(handle)
+        assert isinstance(handle, DockerHandle)
+        assert (handle.network_name, handle.network_enabled, handle.gateway) == (
+            None,
+            False,
+            None,
+        )
+    finally:
+        backend.destroy(handle)
 
 
 def test_a_container_whose_run_could_not_start_is_taken_away_by_its_name(

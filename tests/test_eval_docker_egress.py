@@ -716,14 +716,16 @@ def test_the_gateway_is_given_the_credentials_provider_and_shape(
     )
     backend = _backend(docker, gateway_factory=factory)
 
-    handle = backend.create(_spec(tmp_path / "w", credentials=(binding,)))
+    try:
+        handle = backend.create(_spec(tmp_path / "w", credentials=(binding,)))
 
-    (gateway,) = made
-    assert (gateway.credential.openshell_provider, gateway.credential.shape) == (
-        "prov-one",
-        "openai",
-    )
-    backend.destroy(handle)
+        (gateway,) = made
+        assert (gateway.credential.openshell_provider, gateway.credential.shape) == (
+            "prov-one",
+            "openai",
+        )
+    finally:
+        backend.destroy(handle)
 
 
 def test_the_gateway_container_is_given_the_ports_the_backend_was_made_with(
@@ -746,8 +748,10 @@ def test_the_gateway_container_is_given_the_ports_the_backend_was_made_with(
         gateway_control_port=18082,
     )
 
-    handle = backend.create(_spec(tmp_path / "w"))
+    try:
+        handle = backend.create(_spec(tmp_path / "w"))
 
-    assert (given["proxy_port"], given["control_port"]) == (18081, 18082)
-    assert given["image"] == _GATEWAY_IMAGE
-    backend.destroy(handle)
+        assert (given["proxy_port"], given["control_port"]) == (18081, 18082)
+        assert given["image"] == _GATEWAY_IMAGE
+    finally:
+        backend.destroy(handle)
