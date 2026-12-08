@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -227,6 +228,31 @@ def test_missing_base_commit_raises_typed_error(tmp_path: Path) -> None:
     )
     with pytest.raises(MissingCommitError):
         cache.base_tree(_task("f" * 40))
+
+
+def test_the_error_of_a_tree_that_cannot_be_moved_into_the_cache_says_from_where_and_to_where(
+    tmp_path: Path,
+) -> None:
+    repo, base_sha, _ = _init_repo(tmp_path)
+    root = tmp_path / "cache"
+    cache = TreeCache(root, provider_for=lambda _: SourceTarget(str(repo)))
+    # A file sits where the tree is moved to, so the move fails once the tree is built.
+    cached = root / "trees" / "none" / ("a" * 64)
+    cached.parent.mkdir(parents=True)
+    cached.write_text("not a directory", encoding="utf-8")
+
+    with pytest.raises(TreeBuildError) as refused:
+        cache.base_tree(_task(base_sha))
+
+    # It says what could not be moved, the tree staged in a directory of its own beside the
+    # cache's trees, and where it was to go.
+    said = str(refused.value)
+    staged = re.escape(str(cached.parent)) + r"/tree-[^/']+"
+    assert re.fullmatch(
+        rf"failed to build base tree for github:org/repo:1: "
+        rf"\[Errno \d+\] [^:]+: '{staged}/work' -> '{re.escape(str(cached))}'",
+        said,
+    ), said
 
 
 def test_a_history_mode_that_is_not_known_is_refused_by_its_name(tmp_path: Path) -> None:
