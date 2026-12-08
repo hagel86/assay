@@ -89,7 +89,9 @@ import pytest
 
 
 def test_runs_pytest_inprocess(pytester: pytest.Pytester) -> None:
-    Path("guard_dir.txt").write_text(str(conftest.fake_docker()), encoding="utf-8")
+    Path(__file__).with_name("guard_dir.txt").write_text(
+        str(conftest.fake_docker()), encoding="utf-8"
+    )
     pytester.makepyfile(test_inner_one="def test_ok():\\n    assert True\\n")
     run = pytester.runpytest_inprocess(plugins=[conftest])
     run.assert_outcomes(passed=1)

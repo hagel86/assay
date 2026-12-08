@@ -376,6 +376,7 @@ GIT_ENV = {
 # importing a module can call docker too.
 LIVE_MARKERS = ("integration", "openshell")
 _fake_docker: Path | None = None
+_active_sessions = 0
 
 
 def fake_docker() -> Path:
@@ -412,13 +413,18 @@ def _is_the_default_suite(config: pytest.Config) -> bool:
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
+    global _active_sessions
+    _active_sessions += 1
     if _is_the_default_suite(session.config):
         os.environ["PATH"] = _with_fake_docker_first(os.environ.get("PATH", ""))
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    if _fake_docker is not None:
+    global _active_sessions, _fake_docker
+    _active_sessions = max(0, _active_sessions - 1)
+    if _active_sessions == 0 and _fake_docker is not None:
         shutil.rmtree(_fake_docker, ignore_errors=True)
+        _fake_docker = None
 
 
 @pytest.fixture(autouse=True)
