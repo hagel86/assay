@@ -80,6 +80,27 @@ def test_gets_the_guard_s_docker() -> None:
     assert shutil.which("docker") not in (None, os.environ["INNER_DOCKER"])
 """
 
+_NESTED = """\
+import shutil
+from pathlib import Path
+
+import conftest
+import pytest
+
+
+def test_runs_pytest_inprocess(pytester: pytest.Pytester) -> None:
+    Path("guard_dir.txt").write_text(str(conftest.fake_docker()), encoding="utf-8")
+    pytester.makepyfile(test_inner_one="def test_ok():\\n    assert True\\n")
+    run = pytester.runpytest_inprocess(plugins=[conftest])
+    run.assert_outcomes(passed=1)
+
+
+def test_still_sees_the_guard_after_an_inprocess_session() -> None:
+    guard = conftest.fake_docker()
+    assert (guard / "docker").is_file()
+    assert shutil.which("docker") == str(guard / "docker")
+"""
+
 
 def _run_inner(where: Path, source: str, *args: str) -> subprocess.CompletedProcess[str]:
     """Run pytest on one test module written under ``where``, with the guard active from
@@ -185,3 +206,16 @@ def test_the_inner_run_is_the_default_suite_whatever_the_environment_says(
     done = _run_inner(tmp_path, _AT_IMPORT)
 
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_an_inprocess_pytest_session_does_not_remove_the_outer_guard_until_the_outer_ends(
+    tmp_path: Path,
+) -> None:
+    # Tests such as tests/test_must_run.py run pytest in-process with conftest as a plugin.
+    # That inner session's pytest_sessionfinish must not delete the outer run's fake docker
+    # while later tests still rely on it; the outer session's finish removes it.
+    done = _run_inner(tmp_path, _NESTED)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    guard_dir = Path((tmp_path / "guard_dir.txt").read_text(encoding="utf-8"))
+    assert not guard_dir.exists(), f"outer session left {guard_dir} behind"
