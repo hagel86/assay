@@ -1,0 +1,15 @@
+# Mutants the tests may leave alive, because no test can tell them from the original.
+#
+# A mutant is equivalent when the changed code behaves as the original does for every input,
+# so no test could fail on it. A mutant that is merely untested is not equivalent: write the
+# test. An entry names a mutant that is killed now, that was not made in the run, or that
+# changes other lines than it did when the entry was written, fails the run, as does one
+# without a reason.
+#
+# One mutant per line, as the failing run prints it, with the reason at the end:
+#
+#   assay.eval.stats.x_wilson__mutmut_45@9f3c21ab: <why no test can tell it from the original>
+#
+# The name says which mutant, in mutmut's own words. The eight digits after the @ are a
+# fingerprint of the lines it changes: once the function is edited and its mutants are
+# numbered again, the name may be another mutant's, and the entry is then refused.
