@@ -123,7 +123,10 @@ def test_a_source_file_with_nothing_to_mutate_passes_without_running_mutmut(
     done = _run(git_repo.path, "--all")
 
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "nothing to mutate" in done.stdout, done.stdout
+    # It says why, and where to look.
+    assert (
+        done.stdout.strip() == "mutation: nothing to mutate: no function in the files under src/"
+    ), done.stdout
 
 
 def test_only_the_files_changed_since_the_base_are_mutated(git_repo: GitRepo) -> None:
@@ -626,6 +629,24 @@ def test_a_part_of_the_nightly_run_with_nothing_to_mutate_fails_rather_than_pass
     # part's doing, and would send whoever reads it looking in the wrong place.
     assert done.stdout == "", done.stdout
     assert done.stderr.strip() == ("mutation: ratchet: part 2 of 2 has nothing to mutate"), (
+        done.stderr
+    )
+
+
+def test_a_part_of_the_nightly_run_with_no_file_to_mutate_fails_rather_than_pass(
+    git_repo: GitRepo,
+) -> None:
+    # As one whose files hold no function: with nothing under src/ at all, the part is no
+    # verdict on the files it should have had, and is not to pass as if it had killed them.
+    git_repo.commit(
+        {"tests/test_calc.py": _STRONG_TEST, _BASELINE: _baseline({_OTHER: 2}, parts=2)}
+    )
+
+    done = _run(git_repo.path, "--all", "--shard", "1/2", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout == "", done.stdout
+    assert done.stderr.strip() == ("mutation: ratchet: part 1 of 2 has nothing to mutate"), (
         done.stderr
     )
 
