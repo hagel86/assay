@@ -327,8 +327,9 @@ def _exact_dotnet(version: str) -> bool:
 @example("latest")
 @example("v1.2.3-beta.1+build.1")
 def test_an_npm_package_is_pinned_exactly_iff_its_version_matches_the_law(token: str) -> None:
-    """``npm install left-pad@<token>`` is refused iff the version part fails
-    ``_exact_npm``.
+    """``npm install left-pad@<token>`` is refused iff the version part after the
+    last ``@`` fails ``_exact_npm``. The package name is the literal non-empty
+    ``left-pad``, so the law is over the version part only.
 
     Kills ``pins.py`` ``_NPM_EXACT`` or ``_Scan.npm`` exact-match mutations."""
     found = lint_dockerfile(
@@ -346,6 +347,8 @@ def test_an_npm_package_is_pinned_exactly_iff_its_version_matches_the_law(token:
 @example("v0.0.0-alpha.0.20260101000000-abcdefabcdef")
 def test_a_go_version_is_pinned_exactly_iff_it_matches_the_law(token: str) -> None:
     """``go get example.com/x@<token>`` is refused iff ``token`` fails ``_exact_go``.
+    The import path is the remote ``example.com/x`` (dotted first element), so the
+    law is over the version part only.
 
     Kills ``pins.py`` ``_go_exact`` / ``_GO_SEMVER`` / ``_GO_PSEUDO`` / ``_GO_COMMIT``
     mutations."""
