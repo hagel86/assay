@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
 import pytest
@@ -367,3 +368,84 @@ def test_every_missing_required_key_is_named() -> None:
         from_json_dict(TaskSpec, doc)
     for key in ("image", "budget", "tier"):
         assert repr(key) in str(excinfo.value)
+
+
+# --- What a refusal and a failure to write say ----------------------------------------
+
+
+@dataclass(frozen=True)
+class _Shape:
+    """A field of each kind whose refusal is a message of its own."""
+
+    colour: Literal["red", "blue"] = "red"
+    share: float = 0.0
+    name: str = ""
+    made_at: datetime = datetime(2026, 11, 14, 9, 12, tzinfo=UTC)
+    day: date = date(2026, 11, 14)
+    labels: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _Note:
+    nothing: None = None
+
+
+@dataclass(frozen=True)
+class _Tags:
+    tags: set[str] = field(default_factory=set)
+
+
+@pytest.mark.parametrize(
+    ("where", "value", "message"),
+    [
+        ("colour", "green", "must be one of 'red', 'blue'"),
+        ("share", "half", "must be a number"),
+        ("name", 5, "must be a string"),
+        ("made_at", 5, "must be an ISO-8601 datetime string"),
+        ("day", 5, "must be an ISO-8601 date string"),
+        ("labels", ["a"], "must be an object"),
+    ],
+)
+def test_a_value_of_the_wrong_type_is_refused_by_its_field_and_what_it_had_to_be(
+    where: str, value: object, message: str
+) -> None:
+    with pytest.raises(ValueError) as refused:
+        from_json_dict(_Shape, {where: value})
+    assert str(refused.value) == f"_Shape.{where} {message}, got {value!r}"
+
+
+def test_a_document_that_is_no_object_is_refused_by_the_class_and_what_it_was() -> None:
+    with pytest.raises(ValueError) as refused:
+        from_json_dict(_Shape, 5)  # type: ignore[arg-type]
+    assert str(refused.value) == "_Shape must be an object, got 5"
+
+
+def test_a_mapping_key_that_is_not_a_string_is_refused_by_that_key() -> None:
+    with pytest.raises(ValueError) as refused:
+        from_json_dict(_Shape, {"labels": {1: 2}})
+    assert str(refused.value) == "_Shape.labels[1] must have a string key, got 1"
+
+
+def test_a_field_that_holds_only_null_takes_null_and_refuses_anything_else() -> None:
+    assert from_json_dict(_Note, {"nothing": None}) == _Note()
+    with pytest.raises(ValueError) as refused:
+        from_json_dict(_Note, {"nothing": 5})
+    assert str(refused.value) == "_Note.nothing must be null, got 5"
+
+
+def test_a_value_that_cannot_be_written_as_json_is_named_by_its_field_and_its_type() -> None:
+    with pytest.raises(TypeError) as refused:
+        to_json_dict(_Tags(tags={"a"}))
+    assert str(refused.value) == "_Tags.tags is not JSON-serializable: set"
+
+
+def test_a_mapping_key_that_is_not_a_string_is_named_as_it_is_written() -> None:
+    with pytest.raises(ValueError) as refused:
+        to_json_dict(_Shape(labels={1: 2}))  # type: ignore[dict-item]
+    assert str(refused.value) == "_Shape.labels[1] must have a string key, got 1"
+
+
+def test_a_class_is_refused_as_no_instance() -> None:
+    with pytest.raises(TypeError) as refused:
+        to_json_dict(_Shape)
+    assert str(refused.value) == "to_json_dict expects a dataclass instance, got type"

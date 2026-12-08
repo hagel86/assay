@@ -17,6 +17,9 @@ venv/
 .coverage
 htmlcov/
 
+# mutmut's copy of the tree and what it found there (tools/mutation.py starts without it)
+mutants/
+
 # uv
 uv.lock.bak
 

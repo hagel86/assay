@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
-from collections.abc import Mapping
+import sys
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -11,6 +13,7 @@ from uuid import UUID
 
 import pytest
 
+import assay
 from assay.catalog.records import (
     AdmissionStatus,
     Difficulty,
@@ -50,6 +53,51 @@ RUN_ID = UUID("0f2d9c1e-6b3a-4c5d-8e7f-9a0b1c2d3e4f")
 IMAGE_DIGEST = "sha256:" + "5c9d" * 16
 BLOB_A = "sha256:" + "41ab" * 16
 BLOB_B = "sha256:" + "0b31" * 16
+
+# The tests of a run in which every test is to run (tests/test_must_run.py) run pytest again.
+pytest_plugins = ["pytester"]
+
+# Whether this run is one in which every test is to run, as CI's Docker job is: what a Docker
+# test needs is there for it, so a test that skipped would be one that did not run, said as
+# nothing. Set to 1, it fails the run instead (the two hooks below).
+MUST_RUN = "ASSAY_TEST_MUST_RUN"
+
+
+def _skipped_where_every_test_is_to_run(
+    report: pytest.TestReport | pytest.CollectReport,
+) -> str | None:
+    """Why ``report`` is a skip that fails this run, or None when it is none: the run is not
+    one in which every test is to run, the report is no skip, or the failure was expected,
+    which is a test that ran."""
+    if os.environ.get(MUST_RUN) != "1" or not report.skipped or hasattr(report, "wasxfail"):
+        return None
+    said = report.longrepr
+    if isinstance(said, (tuple, list)):
+        said = said[-1]
+    # pytest's own word for it comes before the reason; the message has its own.
+    return str(said).removeprefix("Skipped: ")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport | None, pytest.TestReport | None]:
+    """A test that skipped fails the run where every test is to run, saying why it skipped."""
+    report = yield
+    if report is not None and (why := _skipped_where_every_test_is_to_run(report)) is not None:
+        report.outcome = "failed"
+        report.longrepr = f"it skipped, and every test was to run in this one: {why}"
+    return report
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collectreport(report: pytest.CollectReport) -> Generator[None, object, object]:
+    """A file given up whole is an error of collection where every test is to run: counted as
+    one skipped, it would pass for a file of tests that had run."""
+    if (why := _skipped_where_every_test_is_to_run(report)) is not None:
+        report.outcome = "failed"
+        report.longrepr = f"it was given up whole, and every test was to run in this one: {why}"
+    return (yield)
 
 
 def make_task_spec(**overrides: object) -> TaskSpec:
@@ -354,3 +402,40 @@ def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitRepo:
     path.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
     return GitRepo(path)
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def serve_the_unmutated_package() -> None:
+    """Under ``mutmut``, make ``assay.__file__`` name the package mutmut did not mutate.
+
+    mutmut runs the tests from ``mutants/``, a copy of the tree in which every function is
+    wrapped so that a call can be sent to a mutant, and the wrapped files import mutmut.
+    The gateway's entry point runs by a bare ``python -S``, out of a copy of the package
+    that ``stage_gateway_payload`` makes beside ``assay.__file__``, and a bare interpreter
+    has no mutmut to import. So from here on that copy is made from the original package,
+    which stands beside the copy of the tree, and the gateway's side of those tests is the
+    unmutated one. The harness's side, in this process, is still mutated and still traced.
+
+    Anywhere else, and in a copy with no original beside it, the package is left as it is.
+    """
+    imported_from = Path(assay.__file__).resolve()
+    cwd = Path.cwd().resolve()
+    if cwd.name != _MUTMUT_COPY or not imported_from.is_relative_to(cwd):
+        return
+    original = cwd.parent / imported_from.relative_to(cwd)
+    if original.is_file():
+        assay.__file__ = str(original)
+
+
+_MUTMUT_COPY = "mutants"  # the directory mutmut copies the tree to, and runs the tests in
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Make the repository's own scripts (``tools/``) importable by name from the tests, and,
+    under mutmut, the gateway's payload one that can be imported by a bare interpreter."""
+    _ = config
+    if str(_ROOT) not in sys.path:
+        sys.path.insert(0, str(_ROOT))
+    serve_the_unmutated_package()

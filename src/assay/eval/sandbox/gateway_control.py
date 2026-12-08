@@ -44,6 +44,12 @@ class ControlError(Exception):
     """A control call that came back with nothing the harness can read."""
 
 
+class ControlTimedOut(ControlError):
+    """A control call that ran over its time box: it was killed before it came back. Of all
+    the ways a call can come to nothing, the one worth making again, when it changes
+    nothing on the gateway."""
+
+
 def control_argv(
     container: str, port: int, method: str, *, path: str = "/session", timeout: float = 10.0
 ) -> list[str]:
@@ -85,7 +91,7 @@ def read_control(code: int | None, stdout: str, stderr: str) -> tuple[int, Any]:
             f"the gateway's control call did not finish (exit {code}): {said or 'nothing said'}"
         )
     if code is None:
-        raise ControlError("the gateway's control call went over its time box")
+        raise ControlTimedOut("the gateway's control call went over its time box")
     if not status.isdigit():
         raise ControlError("the gateway's control call printed no status")
     try:

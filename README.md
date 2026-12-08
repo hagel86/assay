@@ -300,3 +300,29 @@ and the commits a change adds with [gitleaks](https://github.com/gitleaks/gitlea
 config, `.gitleaks.toml`, passes the tests' made-up tokens over for the generic rule alone.
 
 Run the CLI locally with `uv run assay --version`.
+
+**Mutation testing.** Every pull request has its changed `src/` files mutated with
+[mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can tell from the
+original. To run it by hand on a branch:
+
+```bash
+uv run python -m tools.mutation --base origin/main   # what the branch changed under src/
+uv run python -m tools.mutation --all                 # everything under src/, with no baseline
+```
+
+A run names each surviving mutant with the lines it changes, and prints the line to add to
+`mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every
+input, so no test could fail on it), with the reason. A mutant that is merely untested is not
+equivalent: write the test.
+
+**The nightly run is a ratchet.** It goes over all of `src/` in six parts, and thousands of
+mutants survive it, so held to the same rule it would be red every night and say nothing.
+`mutmut-baseline.json` holds, for each part, how many mutants survived in the run it was cut
+from, and which they were. A part's count of survivors is not the same from one run to the
+next, so a part fails only above that and a margin of two per cent, rounded up. The run's
+summary has a table of each part's killed, survivors, baseline, what it is allowed and
+difference from the baseline, and under it the mutants whose verdict is not the baseline
+run's: those that survived this run and not the one the baseline was cut from, and those the
+other way round. The run fails when a part is missing, cancelled or out of time, as well. To
+lower a count, change the file in a pull request and name the run that showed it, and take
+the names out with it: a part's names are to be as many as its count. Nothing raises one.
