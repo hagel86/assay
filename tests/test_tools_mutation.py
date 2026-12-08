@@ -319,16 +319,21 @@ def test_a_part_may_leave_its_baseline_and_the_margin_on_it_and_not_one_more(
 ) -> None:
     # The nightly run fails every night on the mutants that survive it, so its red says
     # nothing. As a ratchet it fails only when a part leaves more alive than its baseline
-    # holds for it, and a margin over that: as many passes, so does fewer, and so does what
-    # is inside the margin.
+    # holds for the files in it, and a margin over that: as many passes, so does fewer, and
+    # so does what is inside the margin.
     _project(git_repo)
     for held, code, said in (
         (2, 0, "2 survived, as many as the baseline of 2"),
         (1, 0, "2 survived, 1 more than the baseline of 1, inside its margin of 1"),
         (0, 1, "2 survived, 2 more than the baseline of 0, over its margin of 0"),
-        (3, 0, '2 survived, 1 fewer than the baseline of 3: to lower it, write "1": 2'),
+        (
+            3,
+            0,
+            "2 survived, 1 fewer than the baseline of 3: to lower it, lower what "
+            f"{_BASELINE} holds for the files of this part",
+        ),
     ):
-        git_repo.commit({_BASELINE: _baseline({1: held})})
+        git_repo.commit({_BASELINE: _by_file({_OTHER: held}, parts=1)})
 
         done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", _BASELINE)
 
@@ -1511,3 +1516,322 @@ def test_the_fingerprint_is_of_the_lines_a_mutant_changes() -> None:
 
     assert _add_fingerprint() != other
     assert _add_fingerprint() == mutation.fingerprint(mutation.read_change(_ADD_DIFF))
+
+
+# --- The baseline by file ---
+
+
+_CALC = "src/calc/calc.py"
+_OTHER = "src/calc/other.py"
+
+
+def _by_file(
+    survived: dict[str, int],
+    parts: int = 2,
+    names: dict[str, Sequence[str]] | None = None,
+    run: str = "https://example.com/runs/1",
+) -> str:
+    """A baseline as it is committed: for each file under ``src/``, how many of its mutants
+    survived in the run the baseline was cut from, a nightly of ``parts`` parts, and, as
+    ``names`` gives them, which mutants those were."""
+    held: dict[str, object] = {"run": run, "parts": parts, "survived": survived}
+    if names is not None:
+        held["names"] = names
+    return json.dumps(held)
+
+
+def _wrote(
+    part: int,
+    parts: int,
+    files: Sequence[str],
+    *,
+    mutants: int,
+    killed: int,
+    names: Sequence[str] = (),
+) -> str:
+    """What a part wrote to its result: the files it mutated, and the survivors it counts."""
+    return json.dumps(
+        {
+            "part": part,
+            "parts": parts,
+            "mutants": mutants,
+            "killed": killed,
+            "survived": len(names),
+            "names": list(names),
+            "files": list(files),
+        }
+    )
+
+
+def _found(part: int, name: str) -> str:
+    """What the part of the small project that mutated ``name`` alone wrote: the weak module's
+    two mutants survive it, the strong module's one is killed."""
+    if name == _OTHER:
+        return _wrote(part, 2, [name], mutants=2, killed=0, names=[_TWICE_1, _TWICE_2])
+    return _wrote(part, 2, [name], mutants=1, killed=1)
+
+
+def _kept(git_repo: GitRepo, results: Mapping[str, str]) -> Path:
+    """A project with what the parts of a nightly run kept, by the file each kept it in."""
+    (git_repo.path / "results").mkdir(exist_ok=True)
+    for name, text in results.items():
+        (git_repo.path / "results" / name).write_text(text, encoding="utf-8")
+    return git_repo.path
+
+
+def test_a_part_is_held_to_the_survivors_of_the_files_in_it_whichever_part_they_are_in(
+    git_repo: GitRepo,
+) -> None:
+    # The parts are cut to share the work between jobs, and a change to one file moves others
+    # from one part to another. So what a part is held to is what the baseline holds for the
+    # files in it, and not a number kept for the part's own number: the two cuts of the same
+    # two files are read the same way.
+    git_repo.commit({_BASELINE: _by_file({_OTHER: 2})})
+    header = (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+    )
+    for first, second, rows in (
+        (
+            _OTHER,
+            _CALC,
+            (
+                "| 1 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |",
+                "| 2 of 2 | 1 | 1 | 0 | 0 | 0 | 0 |",
+            ),
+        ),
+        (
+            _CALC,
+            _OTHER,
+            (
+                "| 1 of 2 | 1 | 1 | 0 | 0 | 0 | 0 |",
+                "| 2 of 2 | 2 | 0 | 2 | 2 | 3 | 0 |",
+            ),
+        ),
+    ):
+        found = {"part-1.json": _found(1, first), "part-2.json": _found(2, second)}
+
+        whole = _run(_kept(git_repo, found), "--check", "results", "--baseline", _BASELINE)
+
+        assert whole.returncode == 0, whole.stdout + whole.stderr
+        assert whole.stdout == (
+            header
+            + rows[0]
+            + "\n"
+            + rows[1]
+            + "\n"
+            + "| all | 3 | 1 | 2 | 2 | 3 | 0 |\n"
+            + "\n"
+            + _NOT_NAMED
+        ), whole.stdout
+
+
+def test_the_verdicts_that_moved_are_named_by_the_files_of_each_part(git_repo: GitRepo) -> None:
+    # A survivor is the file's it is in. The mutants a night's verdicts moved from are set
+    # against the names the baseline holds for the files of the part that found them, and a
+    # file the baseline holds nothing for is nothing to set against.
+    git_repo.commit(
+        {_BASELINE: _by_file({_CALC: 1, _OTHER: 1}, names={_CALC: [_ADD_1], _OTHER: [_TWICE_1]})}
+    )
+    a_night = _kept(
+        git_repo,
+        {
+            "part-1.json": _wrote(1, 2, [_CALC], mutants=2, killed=1, names=[_ADD_1]),
+            "part-2.json": _wrote(
+                2, 2, [_OTHER, "src/calc/third.py"], mutants=2, killed=0, names=[_TWICE_2]
+            ),
+        },
+    )
+
+    whole = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert whole.stdout == (
+        "| Part | Mutants | Killed | Survivors | Baseline | Allowed | Delta |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| 1 of 2 | 2 | 1 | 1 | 1 | 2 | 0 |\n"
+        "| 2 of 2 | 2 | 0 | 1 | 1 | 2 | 0 |\n"
+        "| all | 4 | 1 | 2 | 2 | 4 | 0 |\n"
+        "\n"
+        + _HOW_READ.format(in_all=2)
+        + "\n"
+        + f"- Part 2 of 2, this run only: `{_TWICE_2}`\n"
+        + f"- Part 2 of 2, the baseline's run only: `{_TWICE_1}`\n"
+    ), whole.stdout
+
+
+def test_a_part_writes_which_files_it_mutated_with_what_it_found(git_repo: GitRepo) -> None:
+    # The job that reads the parts together knows a part by what it kept. The files it mutated
+    # are kept with the rest, so that what it is held to can be read off them.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _by_file({_CALC: 0, _OTHER: 2}, parts=1)})
+    result = "mutation-result-1.json"
+
+    done = _run(
+        git_repo.path,
+        "--all",
+        "--shard",
+        "1/1",
+        "--baseline",
+        _BASELINE,
+        "--result",
+        result,
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads((git_repo.path / result).read_text(encoding="utf-8")) == {
+        "part": 1,
+        "parts": 1,
+        "mutants": 3,
+        "killed": 1,
+        "survived": 2,
+        "names": [_TWICE_1, _TWICE_2],
+        "files": [_CALC, _OTHER],
+    }, done.stdout
+
+
+def test_each_part_is_held_to_its_own_files_alone(git_repo: GitRepo) -> None:
+    # The same run, cut in two: a part's verdict is read against the files it has alone, and
+    # its margin is on what the baseline holds for them. The weak module's two survivors are
+    # one over what is held for its file, and inside the margin on that, whichever part has
+    # the file; the other part is held to nothing, and leaves nothing.
+    _project(git_repo)
+    git_repo.commit({_BASELINE: _by_file({_OTHER: 1})})
+    (git_repo.path / "results").mkdir()
+
+    runs = {}
+    for index in (1, 2):
+        kept = git_repo.path / "results" / f"part-{index}.json"
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            f"{index}/2",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            f"results/part-{index}.json",
+        )
+
+        assert kept.is_file(), done.stdout + done.stderr
+        files = json.loads(kept.read_text(encoding="utf-8"))["files"]
+        runs[tuple(files)] = (index, done)
+
+    assert sorted(runs) == [(_CALC,), (_OTHER,)], sorted(runs)
+    weak, strong = runs[(_OTHER,)], runs[(_CALC,)]
+    assert weak[1].returncode == 0, weak[1].stdout + weak[1].stderr
+    assert (
+        f"mutation: ratchet: part {weak[0]} of 2: 2 survived, 1 more than the baseline of 1, "
+        "inside its margin of 1"
+    ) in weak[1].stdout, weak[1].stdout
+    assert strong[1].returncode == 0, strong[1].stdout + strong[1].stderr
+    assert (
+        f"mutation: ratchet: part {strong[0]} of 2: 0 survived, as many as the baseline of 0"
+    ) in strong[1].stdout, strong[1].stdout
+
+
+def test_a_baseline_by_file_is_read_with_its_files_and_names() -> None:
+    # What the file holds for a file is a count of its mutants' survivors and their names; a
+    # file it says nothing of has none.
+    named = {_CALC: [_ADD_1], _OTHER: [_TWICE_1, _TWICE_2]}
+    try:
+        bare = mutation.read_baseline(_by_file({_OTHER: 2}))
+        read = mutation.read_baseline(_by_file({_CALC: 1, _OTHER: 2}, names=named))
+    except mutation.MutationError as error:
+        pytest.fail(f"a baseline by file was refused: {error}")
+
+    assert (bare.run, bare.parts, bare.survived, bare.names) == (
+        "https://example.com/runs/1",
+        2,
+        {_OTHER: 2},
+        {},
+    )
+    assert (read.survived, read.names) == (
+        {_CALC: 1, _OTHER: 2},
+        {_CALC: (_ADD_1,), _OTHER: (_TWICE_1, _TWICE_2)},
+    )
+
+
+@pytest.mark.parametrize(
+    ("broken", "wrong"),
+    [
+        # A baseline by a part's number, as this file was cut before it was cut by file.
+        (
+            {"survived": {"1": 1136, "2": 764}},
+            "survived: '1' is not a file under src/",
+        ),
+        (
+            {"survived": "src/calc/other.py: 2"},
+            "survived: 'src/calc/other.py: 2' is not an object",
+        ),
+        ({"survived": {_CALC: 1, _OTHER: -1}}, f"{_OTHER}: -1 is not a count"),
+        ({"survived": {_CALC: 1, _OTHER: "2"}}, f"{_OTHER}: '2' is not a count"),
+        ({"survived": {_CALC: 1, _OTHER: True}}, f"{_OTHER}: True is not a count"),
+        # The names are read to say which verdicts moved. Ones filed under a file the file
+        # holds no count for, a file it counts and does not name, and fewer names than a
+        # count are each refused.
+        (
+            {"names": {_CALC: [_ADD_1], _OTHER: [_TWICE_1, _TWICE_2], "src/calc/gone.py": []}},
+            "it names survivors for 'src/calc/gone.py', where it holds no count",
+        ),
+        ({"names": {_CALC: [_ADD_1]}}, f"it names no survivors for {_OTHER}"),
+        (
+            {"names": {_CALC: [_ADD_1], _OTHER: [_TWICE_1]}},
+            f"{_OTHER}: names: 1 where 2 survived",
+        ),
+        (
+            {"names": {_CALC: [_ADD_1], _OTHER: [_TWICE_1, _TWICE_1]}},
+            f"{_OTHER}: names: '{_TWICE_1}' is named twice",
+        ),
+        ({"names": {_CALC: [_ADD_1], _OTHER: [5]}}, f"{_OTHER}: names: 5 is not a name"),
+    ],
+)
+def test_a_baseline_by_file_that_is_not_one_is_refused_and_says_what_is_wrong_with_it(
+    git_repo: GitRepo, broken: dict[str, object], wrong: str
+) -> None:
+    # The file is read once a night and by nothing else, so what is wrong with it is said
+    # then, or it would pass for a baseline.
+    good = json.loads(_by_file({_CALC: 1, _OTHER: 2}, names={_CALC: [_ADD_1]}))
+    git_repo.commit({_BASELINE: json.dumps({**good, **broken})})
+    a_night = _kept(git_repo, {"part-1.json": _found(1, _OTHER)})
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"mutation: {_BASELINE}: {wrong}" in done.stderr, done.stderr
+    assert done.stdout == "", done.stdout
+
+
+@pytest.mark.parametrize(
+    ("files", "wrong"),
+    [
+        (None, "it names no files"),
+        ([], "it names no files"),
+        (_OTHER, f"files: '{_OTHER}' is not a list of files"),
+        ([5], "files: 5 is not a file"),
+        ([" "], "files: ' ' is not a file"),
+    ],
+)
+def test_a_result_that_names_no_files_is_refused_and_says_so(
+    git_repo: GitRepo, files: object, wrong: str
+) -> None:
+    # A part is held to what the baseline holds for the files it mutated. A result that does
+    # not say which files those are cannot be held to anything, and is no verdict.
+    git_repo.commit({_BASELINE: _by_file({_OTHER: 2})})
+    found: dict[str, object] = {
+        "part": 1,
+        "parts": 2,
+        "mutants": 2,
+        "killed": 0,
+        "survived": 2,
+        "names": [_TWICE_1, _TWICE_2],
+    }
+    if files is not None:
+        found["files"] = files
+    a_night = _kept(git_repo, {"part-1.json": json.dumps(found)})
+
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"mutation: results/part-1.json: {wrong}" in done.stderr, done.stderr
+    assert "| 1 of 2 | - | - | - | - | - | no result |" in done.stdout, done.stdout
