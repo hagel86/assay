@@ -13,8 +13,8 @@ from a clean slate every time, reads what came out, and exits 1 unless every mut
 caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reason.
 
 The nightly run's parts are cut by the number of mutants in their files, as mutmut's own
-generator counts them, so that no part is hours longer than another. A file's bytes say
-little of the work it is: one that is mostly docstrings has a mutant to a page.
+generator counts them, so that the parts share the mutants and not the bytes. A file's bytes
+say little of the work it is: one has a mutant to a dozen bytes of it, another to fifty.
 
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the
