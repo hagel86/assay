@@ -5,14 +5,26 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
+import pytest
 from test_environment import RECIPE_TEXT, TAG, a_recipe, listing, recipe
 
 from assay.collect import environment
 from assay.collect.environment import build_recipe, staged_context
 from assay.testing.fake_docker import DIGEST, FakeDocker
+
+
+@pytest.fixture(autouse=True)
+def _build_recipe_in_process(tmp_path: Path) -> Iterator[None]:
+    """Build once in process before each test here, so every test in this file is
+    held to ``build_recipe``'s mutants: the mutation run selects the tests whose
+    coverage it can see in this process, and the C-locale test's own build runs in
+    a subprocess, invisible to that selection."""
+    built = build_recipe(a_recipe(recipe(tmp_path), RECIPE_TEXT), TAG, process=FakeDocker())
+    assert built == DIGEST
+    yield
 
 
 def test_staging_continues_copying_files_after_skipping_an_excluded_or_test_file(
