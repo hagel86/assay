@@ -177,19 +177,23 @@ def test_measured_producer_fixtures_give_expected_ids_and_statuses(
 # --- test ids, nesting, and statuses ----------------------------------------------------------
 
 
-def test_test_id_prefers_classname_then_innermost_suite_name_then_bare_name() -> None:
+def test_test_id_prefers_classname_then_innermost_nonblank_suite_then_bare_name() -> None:
     xml = (
         '<testsuites name="root">'
         '<testcase name="bare_root"/>'
         '<testsuite name="outer">'
         '<testcase classname="pkg.Cls" name="explicit"/>'
         '<testcase classname="" name="empty_cls"/>'
+        '<testcase classname="   " name="blank_cls"/>'
         '<testsuite name="inner">'
         '<testcase name="from_inner"/>'
         "</testsuite>"
         '<testsuite><testcase name="unnamed_inner"/></testsuite>'
+        '<testsuite name="  "><testcase name="blank_inner"/></testsuite>'
+        "<system-out>noise</system-out>"
         '<testcase name="back_to_outer"/>'
         "</testsuite>"
+        '<testsuite name=" padded "><testcase name="raw_suite"/></testsuite>'
         "</testsuites>"
     )
 
@@ -197,9 +201,12 @@ def test_test_id_prefers_classname_then_innermost_suite_name_then_bare_name() ->
         "bare_root": P,
         "pkg.Cls::explicit": P,
         "outer::empty_cls": P,
+        "outer::blank_cls": P,
         "inner::from_inner": P,
-        "unnamed_inner": P,
+        "outer::unnamed_inner": P,
+        "outer::blank_inner": P,
         "outer::back_to_outer": P,
+        " padded ::raw_suite": P,
     }
 
 
@@ -296,6 +303,47 @@ def test_a_lone_surrogate_in_noise_before_a_report_still_parses_the_report() -> 
     assert dict(parse(log).statuses) == {"ok": P}
 
 
+def test_bom_inside_element_text_and_attribute_is_accepted() -> None:
+    xml = (
+        '<testsuite name="s">'
+        '<testcase name="a\ufeffb"><failure>\ufeffdetail</failure></testcase>'
+        "</testsuite>"
+    )
+
+    assert dict(parse(xml).statuses) == {"s::a\ufeffb": F}
+
+
+def test_concatenated_documents_without_trailing_newline_all_parse() -> None:
+    log = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<testsuite name="s1"><testcase name="one"/></testsuite>'
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<testsuite name="s2"><testcase name="two"/></testsuite>'
+        '<testsuite name="s3"><testcase name="three"/></testsuite>'
+        '  <?xml version="1.0"?><testsuite name="s4"><testcase name="four"/></testsuite>'
+        '<testsuite name="empty"/>'
+        '<testsuite name="s5"><testcase name="five"/></testsuite>'
+        '<!-- ignore --><other/><testsuite name="s6"><testcase name="six"/></testsuite>'
+    )
+
+    assert count_reports(log) == 1
+    assert dict(parse(log).statuses) == {
+        "s1::one": P,
+        "s2::two": P,
+        "s3::three": P,
+        "s4::four": P,
+        "s5::five": P,
+        "s6::six": P,
+    }
+
+
+def test_doctype_immediately_after_closed_root_refuses_whole_log() -> None:
+    log = '<testsuite name="s1"><testcase name="one"/></testsuite><!DOCTYPE foo><testsuite/>'
+
+    raised(lambda: parse(log), UnparseableLog)
+    assert count_reports(log) == 0
+
+
 # --- refusals (spec 2.5) ----------------------------------------------------------------------
 
 
@@ -333,6 +381,9 @@ def test_unparseable_logs_are_refused(log: str) -> None:
         '<?xml version="1.0"?><html></html>',
         '<j:testsuite xmlns:j="urn:x"><j:testcase name="a"/></j:testsuite>',
         "<testsuite><testcase name='unclosed'/>",
+        "<testsuite/>",
+        "<testsuites><testsuite/></testsuites>",
+        '<testsuite><testcase name=""/></testsuite>',
     ],
 )
 def test_count_reports_is_zero_when_no_junit_document_is_present(log: str) -> None:
@@ -342,6 +393,7 @@ def test_count_reports_is_zero_when_no_junit_document_is_present(log: str) -> No
 @pytest.mark.parametrize(
     "log",
     [
+        "<!DOCTYPE foo>",
         '<!DOCTYPE testsuite><testsuite><testcase name="a"/></testsuite>',
         '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY x "y">]>'
         '<testsuite><testcase name="&x;"/></testsuite>',
@@ -355,8 +407,57 @@ def test_count_reports_is_zero_when_no_junit_document_is_present(log: str) -> No
 )
 def test_doctype_and_entity_declarations_refuse_the_whole_log(log: str) -> None:
     error = raised(lambda: parse(log), UnparseableLog)
-    assert "doctype" in str(error).lower() or "entity" in str(error).lower()
+    assert str(error) == "XML document type and entity declarations are not allowed"
     assert count_reports(log) == 0
+
+
+def test_all_five_dtd_and_entity_handlers_refuse_independently() -> None:
+    # 1. StartDoctypeDeclHandler
+    p1 = junit_xml._new_parser()
+    raised(lambda: p1.Parse(b"<!DOCTYPE foo><testsuite/>", True), junit_xml._ForbiddenXml)
+
+    # 2. EntityDeclHandler
+    p2 = junit_xml._new_parser()
+    p2.StartDoctypeDeclHandler = None
+    raised(
+        lambda: p2.Parse(b'<!DOCTYPE a [<!ENTITY x "y">]><testsuite/>', True),
+        junit_xml._ForbiddenXml,
+    )
+
+    # 3. NotationDeclHandler
+    p3 = junit_xml._new_parser()
+    p3.StartDoctypeDeclHandler = None
+    raised(
+        lambda: p3.Parse(b'<!DOCTYPE a [<!NOTATION n SYSTEM "file:///x">]><testsuite/>', True),
+        junit_xml._ForbiddenXml,
+    )
+
+    # 4. UnparsedEntityDeclHandler
+    p4 = junit_xml._new_parser()
+    p4.StartDoctypeDeclHandler = None
+    p4.EntityDeclHandler = None
+    p4.NotationDeclHandler = None
+    raised(
+        lambda: p4.Parse(
+            b'<!DOCTYPE a [<!NOTATION n SYSTEM "x">'
+            b'<!ENTITY u SYSTEM "file:///x" NDATA n>]><testsuite/>',
+            True,
+        ),
+        junit_xml._ForbiddenXml,
+    )
+
+    # 5. ExternalEntityRefHandler
+    p5 = junit_xml._new_parser()
+    p5.StartDoctypeDeclHandler = None
+    p5.EntityDeclHandler = None
+    raised(
+        lambda: p5.Parse(
+            b'<!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
+            b'<testsuite><testcase name="a">&x;</testcase></testsuite>',
+            True,
+        ),
+        junit_xml._ForbiddenXml,
+    )
 
 
 def test_doctype_text_inside_cdata_is_not_a_doctype_declaration() -> None:
@@ -389,26 +490,47 @@ def test_duplicate_ids_within_suite_across_suites_across_docs_and_by_fallback() 
     assert str(err2).index("s::a") < str(err2).index("s::z")
 
 
-def test_many_duplicate_ids_cut_the_message_and_state_the_total() -> None:
-    cases = "".join(f'<testcase name="t{i:02d}"/>' * 2 for i in range(12))
-    xml = f'<testsuite name="s">{cases}</testsuite>'
+def test_duplicate_ids_deduplication_and_exact_truncation_boundary() -> None:
+    direct = DuplicateTestIds(["z", "a", "a"])
+    assert direct.ids == ("a", "z")
+    assert str(direct) == "duplicate test ids: a, z"
 
-    error = raised(lambda: parse(xml), DuplicateTestIds)
-    assert isinstance(error, DuplicateTestIds)
-    assert len(error.ids) == 12
-    assert "12" in str(error)
-    assert "s::t00" in str(error)
-    assert "s::t11" not in str(error)
+    ten = "".join(f'<testcase name="t{i:02d}"/>' * 2 for i in range(10))
+    err10 = raised(lambda: parse(f'<testsuite name="s">{ten}</testsuite>'), DuplicateTestIds)
+    assert isinstance(err10, DuplicateTestIds)
+    assert len(err10.ids) == 10
+    assert "total" not in str(err10)
+    assert "s::t09" in str(err10)
+
+    eleven = "".join(f'<testcase name="t{i:02d}"/>' * 2 for i in range(11))
+    err11 = raised(lambda: parse(f'<testsuite name="s">{eleven}</testsuite>'), DuplicateTestIds)
+    assert isinstance(err11, DuplicateTestIds)
+    assert len(err11.ids) == 11
+    assert "11 total" in str(err11)
+    assert "s::t00" in str(err11)
+    assert "s::t10" not in str(err11)
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        '<testsuite><testcase name=""/></testsuite>\n<testsuite><testcase name="ok"/></testsuite>',
+        '<testsuite><testcase name="ok"/></testsuite>\n<testsuite><testcase name=" "/></testsuite>',
+    ],
+)
+def test_blank_name_in_any_document_refuses_combined_report(log: str) -> None:
+    error = raised(lambda: parse(log), UnparseableLog)
+    assert str(error) == "a test case has a missing or blank 'name'"
 
 
 def test_scan_budget_bounds_failed_candidates_without_charging_valid_reports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    bad_comment = "<!-- " + ("x" * 40)
+    bad_pi = "<?pi " + ("x" * 35)
     report = '<testsuite name="s"><testcase name="ok"/></testsuite>'
-    log = f"{bad_comment}\n{report}\n"
+    log = f"{bad_pi}\n{report}\n"
 
-    # Unclosed comment reads to EOF across multiple chunks; exact budget passes, 1 byte less fails.
+    # Unclosed PI reads to EOF with ErrorByteIndex == 0; actual bytes fed are charged.
     monkeypatch.setattr(junit_xml, "_CHUNK_SIZE", 16)
     exact = len(log.encode("utf-8"))
     monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", exact)
@@ -417,9 +539,35 @@ def test_scan_budget_bounds_failed_candidates_without_charging_valid_reports(
 
     monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", exact - 1)
     assert count_reports(log) == 0
-    raised(lambda: parse(log), UnparseableLog)
+    error = raised(lambda: parse(log), UnparseableLog)
+    assert str(error) == "scan budget exceeded while reading failed XML candidates"
+
+    # Repeated unclosed PI lines accumulate actual bytes fed across candidates.
+    repeated_pi = ("<?pi \n" * 10) + report
+    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 200)
+    assert count_reports(repeated_pi) == 0
+    raised(lambda: parse(repeated_pi), UnparseableLog)
+
+    # Long unrooted comment before root aborts mid-candidate once spent + fed > budget.
+    long_comment = "<!-- " + ("x" * 24) + " -->"  # 33 bytes -> exceeds 32 at chunk 3 (48 bytes)
+    comment_log = f"{long_comment}\n{report}"
+    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 32)
+    raised(lambda: parse(comment_log), UnparseableLog)
+
+    exact_comment = "<!-- " + ("x" * 23) + " -->"  # 32 bytes -> chunk 2 ends at 32 == budget
+    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 32)
+    assert dict(parse(f"{exact_comment}\n{report}").statuses) == {"s::ok": P}
+
+    # Mid-chunk syntax error charges ErrorByteIndex even before a full chunk completes.
+    monkeypatch.setattr(junit_xml, "_CHUNK_SIZE", 200)
+    bad_mid = f"<testsuite><bad!>\n{report}"
+    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 15)
+    assert dict(parse(bad_mid).statuses) == {"s::ok": P}
+    monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 14)
+    raised(lambda: parse(bad_mid), UnparseableLog)
 
     # A valid report costs nothing against the budget even when larger than the budget.
+    monkeypatch.setattr(junit_xml, "_CHUNK_SIZE", 16)
     monkeypatch.setattr(junit_xml, "_SCAN_BUDGET", 0)
     assert count_reports(report) == 1
     assert dict(parse(report).statuses) == {"s::ok": P}
