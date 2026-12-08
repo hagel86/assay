@@ -215,6 +215,12 @@ _KEPT = [
     ),
     pytest.param({"sandbox": {"pids": 1}}, lambda c: c.sandbox.pids, 1, id="pids"),
     pytest.param(
+        {"sandbox": {"openshell": {"binary": "/usr/local/bin/oshell"}}},
+        lambda c: c.sandbox.openshell.binary,
+        "/usr/local/bin/oshell",
+        id="openshell-binary",
+    ),
+    pytest.param(
         {"sandbox": {"pids": 600}}, lambda c: c.sandbox.tmp_size_mb, 512, id="default-tmp-size"
     ),
     pytest.param({"sandbox": {"cpus": 1.5}}, lambda c: c.sandbox.cpus, 1.5, id="cpus"),
