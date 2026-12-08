@@ -250,19 +250,32 @@ def test_whatever_else_is_at_the_root_goes_along_for_the_tests_to_read(tmp_path:
     ]
 
 
-def test_a_shard_is_its_share_of_the_files_and_no_more(tmp_path: Path) -> None:
+# Four files of the small project, with what mutmut makes of each: a file is as long as its
+# comment, and one mutant is all it has.
+_FEW = "def add(a, b):\n    # " + "words and more words " * 20 + "\n    return a + b\n"
+_MANY = (
+    "def total(a, b, c, d, e):\n    return a + b + c + d + e\n\n\ndef twice(x):\n    return x * 2\n"
+)
+_SOME = "def tri(a, b, c):\n    return a + b + c\n"
+_PAIR = "def less(a, b, c):\n    return a - b - c\n"
+_MUTANTS = {"few.py": 1, "many.py": 6, "some.py": 2, "pair.py": 2}
+_SOURCES = {"few.py": _FEW, "many.py": _MANY, "some.py": _SOME, "pair.py": _PAIR}
+
+
+def test_a_shard_is_its_share_of_the_mutants_and_no_more(tmp_path: Path) -> None:
     # The nightly run is cut into parts that each fit a job. Every file is in one part,
-    # and the source is spread as evenly as the files allow: 240 bytes over two parts, and
-    # neither has more than half.
-    sizes = {"a.py": 100, "b.py": 90, "c.py": 20, "d.py": 15, "e.py": 10, "f.py": 5}
-    for name, size in sizes.items():
-        (tmp_path / name).write_bytes(b" " * size)
+    # and the mutants are spread as evenly as the files allow: 11 mutants over two parts,
+    # and neither has more than 6. The bytes of a file say nothing of the work it is: cut
+    # by them, the one file with a comment in it would be a part of one mutant on its own,
+    # against a part of ten.
+    for name, text in _SOURCES.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
 
-    parts = [mutation.shard(tmp_path, sorted(sizes), index, 2) for index in (1, 2)]
+    parts = [mutation.shard(tmp_path, sorted(_SOURCES), index, 2) for index in (1, 2)]
 
-    assert sorted(name for part in parts for name in part) == sorted(sizes)
+    assert sorted(name for part in parts for name in part) == sorted(_SOURCES)
     assert not set(parts[0]) & set(parts[1])
-    assert [sum(sizes[name] for name in part) for part in parts] == [120, 120]
+    assert [sum(_MUTANTS[name] for name in part) for part in parts] == [6, 5]
 
 
 def test_a_shard_of_the_full_run_mutates_its_own_files_alone(git_repo: GitRepo) -> None:
@@ -282,6 +295,55 @@ def test_a_shard_of_the_full_run_mutates_its_own_files_alone(git_repo: GitRepo) 
     assert by_file[files[0]].returncode == 0, by_file[files[0]].stdout
     assert by_file[files[1]].returncode == 1, by_file[files[1]].stdout + by_file[files[1]].stderr
     assert "survived  calc.other.x_twice__mutmut_1" in by_file[files[1]].stdout
+
+
+def test_each_part_of_the_full_run_is_given_about_as_many_mutants_as_the_others(
+    git_repo: GitRepo,
+) -> None:
+    # Through the driver: the four files above, in two parts, with what each part wrote.
+    git_repo.commit(
+        {
+            "pyproject.toml": '[tool.pytest.ini_options]\naddopts = "-p no:cacheprovider"\n',
+            "src/calc/__init__.py": "",
+            **{f"src/calc/{name}": text for name, text in _SOURCES.items()},
+            "tests/test_all.py": (
+                "from calc.few import add\nfrom calc.many import total\n"
+                "from calc.pair import less\nfrom calc.some import tri\n\n\n"
+                "def test_all():\n    assert add(1, 2) == 3\n    assert total(1, 1, 1, 1, 1) == 5\n"
+                "    assert tri(1, 1, 1) == 3\n    assert less(5, 1, 1) == 3\n"
+            ),
+        }
+    )
+    git_repo.commit(
+        {
+            _BASELINE: _baseline(
+                {f"src/calc/{name}": mutants for name, mutants in _MUTANTS.items()}, parts=2
+            )
+        }
+    )
+    (git_repo.path / "results").mkdir()
+    made = []
+    for index in (1, 2):
+        kept = f"results/part-{index}.json"
+
+        done = _run(
+            git_repo.path,
+            "--all",
+            "--shard",
+            f"{index}/2",
+            "--baseline",
+            _BASELINE,
+            "--result",
+            kept,
+        )
+
+        assert done.returncode == 0, done.stdout + done.stderr
+        found = json.loads((git_repo.path / kept).read_text(encoding="utf-8"))
+        made.append(
+            (found["mutants"], sum(_MUTANTS[file.split("/")[-1]] for file in found["files"]))
+        )
+
+    assert made == [(6, 6), (5, 5)], made
 
 
 def test_a_shard_that_is_not_one_part_of_the_whole_is_refused(git_repo: GitRepo) -> None:
@@ -1291,6 +1353,19 @@ def test_the_help_says_what_the_check_fails_a_part_for(git_repo: GitRepo) -> Non
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert "fail on a part over its baseline and margin, or without a result" in said, said
+
+
+def test_the_help_says_the_parts_are_cut_by_mutants(git_repo: GitRepo) -> None:
+    # The help is where whoever cuts the parts differently, or by hand, reads the rule.
+    done = _run(git_repo.path, "--help")
+    said = " ".join(done.stdout.split())
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (
+        "mutate the part I of N that the files are cut into, each about as many mutants as "
+        "the others"
+    ) in said, said
+    assert "--shard I/N" in said, said
 
 
 def test_the_help_says_what_the_check_names_and_what_the_baseline_holds(git_repo: GitRepo) -> None:
