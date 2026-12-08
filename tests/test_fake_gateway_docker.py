@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import socket
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -233,6 +234,52 @@ def test_docker_start_answers_once_the_entry_point_listens() -> None:
         assert read_control(code, out, err) == (200, {"open": False})
     finally:
         docker.shutdown()
+
+
+def test_a_container_whose_port_another_process_takes_as_it_starts_listens_on_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Tests run side by side on one host, each starting its gateway on the config's ports
+    # when they look free, and the look is not the bind: between the two another process
+    # can take a port, and the entry point then stops at once. That is not a container
+    # that cannot serve: it is one that lost a port, and like a second container given
+    # the same ports it is started on ports of its own.
+    docker = FakeGatewayDocker()
+    proxy_port, control_port = _free_port(), _free_port()
+    config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
+    # Another process on this host: from the moment the entry point is launched it serves
+    # the control port, and it stops only once the container is found to serve elsewhere.
+    holder = socket.socket()
+    launch = subprocess.Popen
+    taken = False
+
+    def launch_then_take(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        nonlocal taken
+        process = launch(*args, **kwargs)
+        if not taken:
+            holder.bind((CONTROL_HOST, control_port))
+            holder.listen(1)
+            taken = True
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch_then_take)
+    try:
+        _create(docker, config)
+        with tempfile.TemporaryDirectory() as scratch:
+            payload = stage_gateway_payload(Path(scratch))
+            docker(["docker", "cp", str(payload), f"{_NAME}:/"], _ENV, 30.0)
+        assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
+        assert docker.alive(_NAME)
+        container = docker.containers[_NAME]
+        assert {container.proxy_port, container.control_port}.isdisjoint({proxy_port, control_port})
+        assert _state_answer(docker, _NAME, container.control_port) == (200, {"open": False})
+        assert (
+            f"gateway control endpoint listening on {CONTROL_HOST}:{container.control_port}"
+            in docker.logs(_NAME)
+        )
+    finally:
+        docker.shutdown()
+        holder.close()
 
 
 def test_it_refuses_what_docker_would_and_fails_where_it_is_told() -> None:
