@@ -271,6 +271,8 @@ def _admitted(
         )
     kept = tuple(test for test in record.fail_to_pass if test not in set(pruned))
     review_pruned = tuple(sorted(set(record.review_pruned_tests) | set(pruned)))
+    # A test the approve removes is no longer one of the task's, excuse included.
+    excused = tuple(one for one in record.excused_tests if one.test_id not in set(pruned))
     pruned_somewhere = bool(review_pruned) or record.flake_pruned
     return replace(
         record,
@@ -283,6 +285,7 @@ def _admitted(
         ),
         fail_to_pass=kept,
         review_pruned_tests=review_pruned,
+        excused_tests=excused,
     )
 
 
