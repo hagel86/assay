@@ -1,0 +1,6 @@
+[package]
+name = "caldate"
+version = "0.1.0"
+edition = "2021"
+description = "Proleptic Gregorian calendar helpers: leap years and month lengths."
+license = "MIT OR Apache-2.0"

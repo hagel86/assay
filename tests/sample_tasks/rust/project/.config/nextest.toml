@@ -1,0 +1,9 @@
+# cargo-nextest is the sample's test runner. Its `ci` profile writes the JUnit report the
+# grader reads. Measured with cargo-nextest 0.9.152: a relative junit path lands under
+# the workspace's own target/ (target/nextest/ci/junit.xml here) even though the build
+# itself goes to CARGO_TARGET_DIR — so the task's test command removes target/ before the
+# run, so a report left in the tree by an earlier run or by the agent is never read.
+[profile.ci]
+
+[profile.ci.junit]
+path = "junit.xml"

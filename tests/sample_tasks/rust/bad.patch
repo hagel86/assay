@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 267446b..415a81e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,7 +5,7 @@
+ /// it is also divisible by 400, so 1900 is a common year and 2000 is a leap year.
+ #[must_use]
+ pub fn leap_year(year: i64) -> bool {
+-    year % 4 == 0 && year % 100 != 0
++    year % 4 == 0 && year % 100 != 0 && year % 400 != 0
+ }
+ 
+ /// The days in `month` (1-based) of `year`, or `None` when `month` is not a month.
