@@ -56,11 +56,25 @@ __all__ = [
 ]
 
 # Rules as the findings name them: the base-image rule, the pip rule and the network
-# advisory — plus the severity a warning is typed with.
+# advisory — plus the severity a warning is typed with. The six languages' install
+# rules are defined and answered in collect/pins.py; their ids are re-exported here
+# beside these, so every caller names the rules from this module.
 UNPINNED_BASE = "unpinned_base"
 UNPINNED_PIP = "unpinned_pip"
 NETWORK_FETCH = "network_fetch"
 WARNING = "warning"
+from assay.collect.pins import (  # noqa: E402, I001  (beside the rule ids it names)
+    UNLOCKED_CARGO_BUILD as UNLOCKED_CARGO_BUILD,
+    UNLOCKED_DOTNET_RESTORE as UNLOCKED_DOTNET_RESTORE,
+    UNLOCKED_NPM_INSTALL as UNLOCKED_NPM_INSTALL,
+    UNPINNED_CARGO as UNPINNED_CARGO,
+    UNPINNED_DOTNET as UNPINNED_DOTNET,
+    UNPINNED_GO as UNPINNED_GO,
+    UNPINNED_GRADLE as UNPINNED_GRADLE,
+    UNPINNED_MAVEN as UNPINNED_MAVEN,
+    UNPINNED_NPM as UNPINNED_NPM,
+    pin_findings as pin_findings,
+)
 
 # A digest-pinned image reference: ``name@sha256:<64 hex digits>`` or the bare digest —
 # the same shape ``assay.docker`` pins ``environment.image`` by.
@@ -242,7 +256,7 @@ def lint_dockerfile(text: str) -> tuple[DockerfileFinding, ...]:
             stages.update(_stage_names(instruction.args))
         else:
             findings.extend(_instruction_findings(instruction))
-    return tuple(findings)
+    return tuple(sorted((*findings, *pin_findings(text)), key=lambda f: f.line))
 
 
 def _instruction_findings(instruction: _Instruction) -> list[DockerfileFinding]:
