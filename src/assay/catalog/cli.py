@@ -194,6 +194,9 @@ def record_view(catalog: FileCatalog, record: TaskRecord) -> dict[str, object]:
         "pass_to_pass": list(record.pass_to_pass),
         "flake_pruned": record.flake_pruned,
         "flake_pruned_tests": list(record.flake_pruned_tests),
+        "excused_tests": [
+            {"test_id": one.test_id, "package": one.package} for one in record.excused_tests
+        ],
         "review_pruned_tests": list(record.review_pruned_tests),
         "verification_tier": _tier(record),
         "requirements_brief": record.requirements_brief,

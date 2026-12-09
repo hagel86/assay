@@ -392,6 +392,7 @@ def _take_pull(
             flake_policy=effective.flake_policy,
             log_parser=source.environment.log_parser or "pytest_json",
             report_path=source.environment.report_path,
+            build_failure_as_fail=source.build_failure_as_fail,
         )
     finally:
         shutil.rmtree(candidate_dir, ignore_errors=True)
@@ -424,9 +425,11 @@ def _take_pull(
         decisions.append((task_id, assembled.code))
         return None, decisions
     if journal is not None:
-        # A flake-pruned record (E7) never auto-admits: it waits for review, and the
-        # funnel counts it there rather than among the admitted.
-        outcome = "review" if validation.flake_pruned else "admitted"
+        # A flake-pruned record (E7), and one with a test excused from B by a build
+        # failure, never auto-admit: each waits for review, and the funnel counts it
+        # there rather than among the admitted.
+        waits = validation.flake_pruned or bool(validation.excused_tests)
+        outcome = "review" if waits else "admitted"
         journal.candidate_finished(source.id, assembled.task_id, outcome, None, None)
     return assembled.task_id, decisions
 

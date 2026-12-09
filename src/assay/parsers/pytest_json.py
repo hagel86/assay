@@ -49,7 +49,12 @@ class ParsedLog:
     collection_errors: tuple[str, ...]
     import_skips: tuple[str, ...]
     disputed: tuple[str, ...] = ()
+    # The name of the testsuite each test was reported in, by test id, where the report
+    # names one: a JUnit XML report does, a pytest JSON report has no such thing.
     suites: Mapping[str, str] = field(default_factory=dict)
+    # The ids of the cases the report gave no classname, so that a testsuite's name
+    # stands in for it: where such a report's build-failure markers are found.
+    named_by_suite: tuple[str, ...] = ()
 
 
 _LINE_START_BRACE = re.compile(r"^\{", re.MULTILINE)

@@ -57,12 +57,16 @@ BUCKET_MINUTES: dict[str, int] = {
 # leak because it silently dropped the rest of the statement's text.
 _LEAK_SEVERITY: dict[str, int] = {"html_comment": 1, "unclosed_html_comment": 2}
 _FLAKE_PRUNED_SEVERITY = 1
+# A test excused from B by a build failure (COLLECTOR 5.5): the reviewer checks that
+# the statement names the new API the test uses, which only a reader of the patch can.
+_BUILD_EXCUSED_SEVERITY = 1
 
 
 def item_severity(record: TaskRecord) -> int:
     """The item's severity on COLLECTOR's 0–3 scale (see the module docstring)."""
     from_flags = max((_LEAK_SEVERITY.get(flag, 0) for flag in record.gates.leak_flags), default=0)
-    return max(from_flags, _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0)
+    excused = _BUILD_EXCUSED_SEVERITY if record.excused_tests else 0
+    return max(from_flags, _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0, excused)
 
 
 def item_view(record: TaskRecord, verdicts: Sequence[ReviewVerdict]) -> dict[str, object]:
@@ -80,6 +84,9 @@ def item_view(record: TaskRecord, verdicts: Sequence[ReviewVerdict]) -> dict[str
         "flake_pruned": record.flake_pruned,
         "flake_pruned_tests": list(record.flake_pruned_tests),
         "review_pruned_tests": list(record.review_pruned_tests),
+        "excused_tests": [
+            {"test_id": one.test_id, "package": one.package} for one in record.excused_tests
+        ],
         "fail_to_pass": list(record.fail_to_pass),
         "pass_to_pass": list(record.pass_to_pass),
         "gates": {
@@ -363,9 +370,11 @@ def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) ->
         print(json.dumps(view, sort_keys=True))
     else:
         pruned = [*record.flake_pruned_tests, *record.review_pruned_tests]
+        excused = [f"{one.test_id} ({one.package})" for one in record.excused_tests]
         print(f"{task_id}: {record.admission_status.value}, severity {view['severity']}")
         print(f"leak flags: {', '.join(record.gates.leak_flags) or '-'}")
         print(f"pruned tests: {', '.join(pruned) or '-'}")
+        print(f"excused at base: {', '.join(excused) or '-'}")
         print(f"fail_to_pass: {len(record.fail_to_pass)} test(s)")
         print(f"pass_to_pass: {len(record.pass_to_pass)} test(s)")
     return 0

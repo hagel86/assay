@@ -182,22 +182,25 @@ def test_an_existing_test_of_that_package_passing_at_base_and_after_is_pass_to_p
 
 
 def test_an_excused_test_that_failed_at_base_is_fail_to_pass_from_failed() -> None:
-    at_base = _suite(PACKAGE, ("TestBurst", "failed")) + _suite(NEIGHBOUR, *_NEIGHBOUR_PASSING)
+    at_base = _suite(PACKAGE, ("TestBurst", "failed"), ("TestLimit", "passed")) + _suite(
+        NEIGHBOUR, *_NEIGHBOUR_PASSING
+    )
 
     result = validated(check(at_base, WITH_TESTS, AT_BASE_AND_AFTER)[0])
 
     assert result.fail_to_pass == (NEW,)
     assert result.f2p_from == {NEW: "failed"}
+    assert result.excused_tests == {NEW: PACKAGE, OLD: PACKAGE}
 
 
 def test_an_excused_test_passing_at_base_and_failing_after_the_fix_is_a_regression() -> None:
-    after = _suite(PACKAGE, ("TestBurst", "failed"), ("TestLimit", "passed")) + _suite(
+    after = _suite(PACKAGE, ("TestBurst", "passed"), ("TestLimit", "failed")) + _suite(
         NEIGHBOUR, *_NEIGHBOUR_PASSING
     )
 
     outcome, _ = check(AT_BASE, WITH_TESTS, after)
 
-    assert outcome == Rejected("regression", "compare", NEW)
+    assert outcome == Rejected("regression", "compare", OLD)
 
 
 def test_an_excused_test_absent_at_base_and_failing_after_the_fix_is_refused() -> None:
@@ -249,18 +252,25 @@ def test_a_build_marker_of_another_package_excuses_nothing() -> None:
     assert outcome == Rejected("unstable_test_ids", "compare", f"{NEW}, {OLD}")
 
 
-@pytest.mark.parametrize("fallback", [GO_FALLBACK, JEST_FALLBACK], ids=["go", "jest"])
-def test_the_whole_run_fallback_case_excuses_no_id(fallback: str) -> None:
-    fallback_id = (
-        "build::TestMain"
-        if fallback is GO_FALLBACK
-        else ("compile::the test command wrote no JUnit report")
-    )
-
+@pytest.mark.parametrize(
+    ("fallback", "left_in_the_comparison"),
+    [
+        # of an empty classname in a named suite: a marker, of a package no test of C is in
+        (GO_FALLBACK, ()),
+        # of a classname of its own: a test like any other, which C never reports
+        (JEST_FALLBACK, ("compile::the test command wrote no JUnit report",)),
+    ],
+    ids=["go", "jest"],
+)
+def test_the_whole_run_fallback_case_excuses_no_id(
+    fallback: str, left_in_the_comparison: tuple[str, ...]
+) -> None:
     outcome, _ = check(AT_BASE, fallback, AT_BASE_AND_AFTER)
 
     assert outcome == Rejected(
-        "unstable_test_ids", "compare", ", ".join(sorted([NEW, OLD, fallback_id]))
+        "unstable_test_ids",
+        "compare",
+        ", ".join(sorted([NEW, OLD, ADD, RATE, *left_in_the_comparison])),
     )
 
 
@@ -321,15 +331,38 @@ def test_a_flaky_id_across_b_runs_is_still_rejected() -> None:
 
 
 def test_the_parser_keeps_the_testsuite_name_of_each_case() -> None:
-    parsed = parse(AT_BASE_AND_AFTER)
+    parsed = parse(AT_BASE_AND_AFTER + _marker(PACKAGE))
 
-    assert parsed.suites == {NEW: PACKAGE, OLD: PACKAGE, ADD: NEIGHBOUR, RATE: NEIGHBOUR}
+    assert parsed.named_by_suite == (MARKER,)
+    assert parsed.suites == {
+        NEW: PACKAGE,
+        OLD: PACKAGE,
+        ADD: NEIGHBOUR,
+        RATE: NEIGHBOUR,
+        MARKER: PACKAGE,
+    }
     assert parsed.statuses == {
         NEW: TestStatus.PASSED,
         OLD: TestStatus.PASSED,
         ADD: TestStatus.PASSED,
         RATE: TestStatus.PASSED,
+        MARKER: TestStatus.FAILED,
     }
+
+
+def test_a_failing_test_that_the_report_gave_a_classname_is_no_marker_and_excuses_nothing() -> None:
+    # A package's own failed test carries the package as its classname, and gotestsum names
+    # the testsuite by the package too: the two are told apart by the classname alone.
+    nothing = "the base run printed no report at all\n"
+    before = _suite(PACKAGE, ("TestBurst", "failed"), ("TestLimit", "passed")) + _suite(
+        NEIGHBOUR, *_NEIGHBOUR_PASSING
+    )
+
+    result = validated(check(nothing, before, AT_BASE_AND_AFTER)[0])
+
+    assert result.fail_to_pass == (NEW,)
+    assert result.f2p_from == {NEW: "failed"}
+    assert result.excused_tests == {}
 
 
 def test_a_case_is_kept_under_its_innermost_suite_and_one_in_an_unnamed_suite_by_none() -> None:
@@ -345,6 +378,7 @@ def test_a_case_is_kept_under_its_innermost_suite_and_one_in_an_unnamed_suite_by
     parsed = parse(log)
 
     assert parsed.suites == {NEW: PACKAGE}
+    assert parsed.named_by_suite == ()
     assert parsed.statuses == {NEW: TestStatus.PASSED, ADD: TestStatus.PASSED}
 
 
@@ -449,10 +483,12 @@ def test_an_excused_candidate_waits_for_review_with_its_excused_tests_on_the_rec
         {"test_id": OLD, "package": PACKAGE},
     ]
 
-    refused = main(["review", "approve", TASK_ID, "--config", str(config), "--reviewer", "kim"])
+    approve = ["review", "approve", TASK_ID, "--config", str(config), "--reviewer", "kim"]
 
-    assert refused == 2
-    assert "write a requirements brief" in capsys.readouterr().err
+    assert main(approve) == 2
+    assert "at severity 1: pick a bucket" in capsys.readouterr().err
+    assert main([*approve, "--bucket", "under_15_min"]) == 2
+    assert "at severity 1: write a requirements brief" in capsys.readouterr().err
 
 
 def test_a_candidate_with_nothing_excused_is_admitted_as_before_and_shows_no_excuse(
@@ -475,7 +511,9 @@ def test_a_candidate_with_nothing_excused_is_admitted_as_before_and_shows_no_exc
     history = History(git_repo)
     history.land(1)
     fake_providers(monkeypatch, {"a": history.source})
-    before = _suite(PACKAGE, ("TestBurst", "failed")) + _suite(NEIGHBOUR, *_NEIGHBOUR_PASSING)
+    before = _suite(PACKAGE, ("TestBurst", "failed"), ("TestLimit", "passed")) + _suite(
+        NEIGHBOUR, *_NEIGHBOUR_PASSING
+    )
     runner = _ByTree(
         {"base": (0, AT_BASE), "with_tests": (1, before), "with_fix": (0, AT_BASE_AND_AFTER)}
     )
