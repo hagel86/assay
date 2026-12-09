@@ -33,7 +33,7 @@ ROWS: list[tuple[list[str], str, str | None, str]] = [
     (TOP, "--version", None, "show the assay version and exit"),
     (TOP, "collect", None, "run one collect pass over the configured sources"),
     (TOP, "review", None, "the sign-off queue: list, show and decide pending items (E8)"),
-    (COLLECT, "--config", "FILE", "the collector YAML"),
+    (COLLECT, "--config", "FILE", "the collector YAML; repeatable, and each may be a glob"),
     (COLLECT, "--source", "ID", "collect only this source; repeatable"),
     (
         COLLECT,
@@ -42,6 +42,12 @@ ROWS: list[tuple[list[str], str, str | None, str]] = [
         "list what would be processed and whether each credential resolves",
     ),
     (COLLECT, "--no-wait", None, "exit 0 at once when another run holds the catalog's lease"),
+    (
+        COLLECT,
+        "--jobs",
+        "N",
+        "collect this many configs at once (default: all of them, at most one a processor)",
+    ),
     (COLLECT, "status", None, "report a run's journal: its state and funnel counts (E4)"),
     (COLLECT, "resume", None, "re-enter an interrupted run from its journal (E4)"),
     (STATUS, "--config", "FILE", "the collector YAML"),
@@ -189,7 +195,7 @@ def test_a_repeated_source_reaches_the_collect_run_in_the_order_given(
     rc = main(["collect", "--config", "collector.yaml", "--source", "a", "--source", "b"])
 
     assert rc == 0, rc
-    assert [config for config, _ in calls] == ["collector.yaml"], calls
+    assert [config for config, _ in calls] == [Path("collector.yaml")], calls
     assert [kwargs.get("source_ids") for _, kwargs in calls] == [["a", "b"]], calls
 
 
