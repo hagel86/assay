@@ -22,7 +22,9 @@ rests on as passed. The collector design lives in [docs/COLLECTOR.md](docs/COLLE
   schema-only for now.)
 - **Private sources** via a host-bound credential helper: config stores token *names*
   only, never values.
-- **Dockerfile environments:** the recipe is linted (error findings — an unpinned base image or unpinned pip install — refuse the source; some findings, such as a network fetch, are advisory warnings) and built into a
+- **Dockerfile environments:** the recipe is linted (error findings — an unpinned base image or an
+  unpinned install of any language's package manager: pip, npm, Go, cargo, Maven, Gradle, .NET —
+  refuse the source; some findings, such as a network fetch, are advisory warnings) and built into a
   digest-pinned image; or name a prebuilt `environment.image`.
 - **Snapshots:** `snapshot.history: none` (tree only, no `.git`) or `shallow` (history
   stops at the base commit, no remotes).
@@ -173,7 +175,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `sources[].visibility` | `public` \| `private` \| `held_out` | `private` and `held_out` require auth. |
 | `sources[].auth` | `{method: token, token_env: NAME}` | `token` also accepts `token_file` or `token_secret` instead of `token_env`; `basic` needs `username_env` + `token_env`; `{method: none}` for public. |
 | `sources[].issue_tracker` | `{type: none}` \| `{type: github_issues, ...}` | Tracker auth may set `use_source_auth: true` to reuse the host credential. |
-| `sources[].environment` | `dockerfile` xor `image`, `test_cmd` | `test_cmd` must have at least one argument. The recipe is linted: error findings (unpinned base image, unpinned pip install) refuse the source; some findings (a network fetch) are advisory warnings. |
+| `sources[].environment` | `dockerfile` xor `image`, `test_cmd` | `test_cmd` must have at least one argument. The recipe is linted: error findings (unpinned base image, an unpinned install by any supported package manager — pip, npm, Go, cargo, Maven, Gradle, .NET) refuse the source; some findings (a network fetch) are advisory warnings. |
 | `sources[].snapshot.history` | `none` (default) \| `shallow` | Whether the snapshot carries git history. |
 | `sources[].retention.on_remove` | `keep` (default) \| `retire` \| `purge` | What `source remove` does by default; `purge` is refused. |
 

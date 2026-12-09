@@ -13,3 +13,42 @@
 # The name says which mutant, in mutmut's own words. The eight digits after the @ are a
 # fingerprint of the lines it changes: once the function is edited and its mutants are
 # numbered again, the name may be another mutant's, and the entry is then refused.
+assay.collect.environment.x__install_findings__mutmut_52@53b6891f: "=" is never in bare when bare.lower() is in ("-r", "--requirement")
+assay.collect.environment.x__install_findings__mutmut_63@c0c207ef: "=" is never in bare when bare.lower() is in _VALUE_FLAGS
+assay.collect.environment.x__install_findings__mutmut_65@917ae6fa: incrementing index when index == len(tokens) exits the while loop identically and index is unused afterwards
+assay.collect.environment.x_linted_dockerfile__mutmut_15@a1b455c1: Python codec names are case-insensitive ("utf-8-sig" and "UTF-8-SIG" resolve to the same codec)
+assay.collect.environment.x__stage_tree__mutmut_2@9cefe8f4: os.walk(followlinks=None) is falsy, identical to followlinks=False
+assay.collect.environment.x__stage_tree__mutmut_4@fef05413: os.walk defaults to followlinks=False
+assay.collect.environment.x__stage_tree__mutmut_5@9a07b824: symlinked directories are removed from directories[:] before os.walk descends, so followlinks=True changes nothing
+assay.collect.environment.x__stage_tree__mutmut_16@b4399039: top-down os.walk has already created every parent directory, so mkdir(parents=None) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_17@5face14c: staged is a fresh empty temporary directory and os.walk visits each directory once, so mkdir(exist_ok=None) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_18@d528da02: top-down os.walk has already created every parent directory, so omitting parents=True behaves identically
+assay.collect.environment.x__stage_tree__mutmut_19@8d88f526: staged is a fresh empty temporary directory and os.walk visits each directory once, so omitting exist_ok=True behaves identically
+assay.collect.environment.x__stage_tree__mutmut_22@308b5f71: top-down os.walk has already created every parent directory, so mkdir(parents=False) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_23@bab7e371: staged is a fresh empty temporary directory and os.walk visits each directory once, so mkdir(exist_ok=False) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_47@04f968c9: destination.parent is already created by the top-down walk, so mkdir(parents=None) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_49@783d8b12: destination.parent is already created by the top-down walk, so omitting parents=True behaves identically
+assay.collect.environment.x__stage_tree__mutmut_51@16e94047: destination.parent is already created by the top-down walk, so mkdir(parents=False) behaves identically
+assay.collect.environment.x_build_recipe__mutmut_14@54d98eaa: Python codec names are case-insensitive ("utf-8" and "UTF-8" resolve to the same codec)
+assay.collect.environment.xǁ_Instructionǁline_at__mutmut_5@8fffeb46: zip(..., strict=None) is falsy and behaves identically to strict=False
+assay.collect.environment.xǁ_Instructionǁline_at__mutmut_8@4d4741af: strict=False is the default of zip()
+assay.collect.environment.x__instructions__mutmut_30@dce0b1ac: segment comes from raw[index].strip() and has neither leading nor trailing whitespace, so lstrip() equals rstrip()
+assay.collect.environment.x__exec_form__mutmut_11@a1ff1ae9: str.find(item, None) searches from index 0, identical to str.find(item, 0)
+assay.collect.environment.x__args_offset__mutmut_6@9026ecfe: offset > 0 and offset >= 0 both return 0 when offset == 0
+assay.collect.environment.x__args_offset__mutmut_7@b721e349: offset is an int, so offset >= 1 is identical to offset > 0 and returns 0 when offset == 0
+assay.collect.environment.x__copy_sources__mutmut_30@79b1dd36: elements is only checked with isinstance(elements, list), which is False for both "" and None
+assay.collect.pins.xǁ_Copiesǁ__init____mutmut_2@75c6be42: copied_all=None is falsy like False wherever it is read; track() and from_stage() assign it before any read
+assay.collect.pins.xǁ_Scanǁshell__mutmut_33@955a32fb: only the empty script takes the other branch, whose tokens are empty either way
+assay.collect.pins.xǁ_Scanǁnpm__mutmut_28@6e1a2496: the guard differs only when the value flag is the last token: there is no next token to consume and the index is dead afterwards
+assay.collect.pins.xǁ_Scanǁgo__mutmut_40@448bdf32: the guard differs only when the value flag is the last token: there is no next token to consume and the index is dead afterwards
+assay.collect.pins.xǁ_Scanǁcargo__mutmut_7@4fda7009: locked=None is falsy like False; only ever assigned True afterwards
+assay.collect.pins.xǁ_Scanǁcargo__mutmut_9@8dd8e7a4: from_path=None is falsy like False; only ever assigned True afterwards
+assay.collect.pins.xǁ_Scanǁdotnet__mutmut_23@40e22ce6: rest excludes dotnet, so len(rest) == 2 is `dotnet tool install` with no tool name (dotnet_tool([]) returns immediately when tool is None)
+assay.collect.pins.x__named__mutmut_5@8b33e227: rsplit takes [-1], which is the same element for any maxsplit
+assay.collect.pins.x__named__mutmut_8@e679834e: rsplit takes [-1], which is the same element for any maxsplit
+assay.collect.pins.x__named__mutmut_26@a762e674: source.split("*", maxsplit)[0] returns the prefix before the first * for any maxsplit >= 1 or omitted
+assay.collect.pins.x__named__mutmut_29@39173705: source.split("*", maxsplit)[0] returns the prefix before the first * for any maxsplit >= 1 or omitted
+assay.collect.pins.x__named__mutmut_43@d6bcfdc2: split takes [0], which is the same prefix for any maxsplit
+assay.collect.pins.x__named__mutmut_46@a942c146: split takes [0], which is the same prefix for any maxsplit
+assay.collect.pins.x__segments__mutmut_4@6b9d885b: None and the empty string are both falsy quote sentinels
+assay.collect.pins.x__segments__mutmut_11@684696a4: None and the empty string are both falsy quote sentinels
