@@ -1031,7 +1031,9 @@ Listed so that tasks do not grow into them. All are in scope for v2 or v3 in SPE
 - Trackers: GitLab issues, Linear, Jira Cloud (E11, unstarted), Jira Data Center; `vault` and `file` secret kinds; Postgres and object-store catalog backends.
 - Automatic leak detectors for COLLECTOR §7 rows 3–9, and the LLM-judge gate (row 10). The MVP statement builder strips HTML comments (row 1) and applies the first-commit cutoff for hints (row 2); other leaks are caught on the review checklist.
 - The lockfile cheap path for environment builds (checkout plus `environment.setup` inside a cached image before a full rebuild).
-- The `mocha_json` log parser, and other multi-language log parsers (Go, Rust, Java, JUnit XML).
+- The `mocha_json` log parser, and log parsers for report formats neither implemented
+  parser reads (`pytest_json` and `junit_xml` are implemented; TypeScript, Go, Rust,
+  Java and .NET grade through the JUnit XML parser, see LANGUAGES.md).
 - `assay catalog --from` / `--to`, monthly named snapshots, and `assay catalog revalidate`.
 - The `split_ambiguous` heuristic (a gold file that also contains tests).
 - Repo-level shared images with checkout reuse across many commits, package mirrors, image-cache eviction, `assay env suggest`.
