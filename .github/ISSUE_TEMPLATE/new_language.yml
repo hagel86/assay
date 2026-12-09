@@ -1,0 +1,48 @@
+name: New language
+description: >
+  A language beyond pytest's JSON report: its runner, its report, its environment.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        The implemented log parser reads pytest's JSON report (`log_parser:
+        pytest_json`). A request for another language is a request for a parser of that
+        runner's report — JUnit XML among them is what docs/PLAN.md names — so the
+        report itself is the first thing to bring.
+  - type: input
+    id: language
+    attributes:
+      label: Language and toolchain
+      description: The language, the test runner, and the versions of both.
+    validations:
+      required: true
+  - type: textarea
+    id: runner-report
+    attributes:
+      label: Test runner and report
+      description: >
+        How the runner's JUnit XML (or its own machine-readable report) is produced:
+        the exact command and flags that write it, and a sample file it wrote — attach
+        the file, or paste its first lines.
+    validations:
+      required: true
+  - type: textarea
+    id: dockerfile
+    attributes:
+      label: Environment Dockerfile
+      description: >
+        A Dockerfile for the environment, with a digest-pinned base image
+        (`name@sha256:...`) and pinned installs — the recipe lint refuses an unpinned
+        one.
+    validations:
+      required: true
+  - type: input
+    id: test-command
+    attributes:
+      label: Test command
+      description: >
+        The command the harness runs in that environment (`environment.test_cmd`), the
+        one that writes the report above.
+    validations:
+      required: true

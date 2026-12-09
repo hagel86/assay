@@ -1,0 +1,113 @@
+# Contributing
+
+Thank you for looking at assay. This page is how the repository is developed: the
+setup, the commands, and the rules a change is held to.
+
+## Setup
+
+Python 3.11+ and [uv](https://docs.astral.sh/uv/):
+
+```bash
+git clone <this repository>
+cd assay
+uv sync --all-groups --locked
+```
+
+`uv lock` regenerates `uv.lock`; never hand-edit it.
+
+## The commands
+
+| Command | What it does |
+|---|---|
+| `uv run pytest` | The whole default suite. Integration tests are opt-in and left out. |
+| `uv run ruff check .` | Lint. |
+| `uv run ruff format --check .` | Formatting, checked (write with `uv run ruff format .`). |
+| `uv run mypy` | Type check, strict, over `src/`, `tests/` and `tools/` together — over one file it reports spurious errors, so always the whole tree. |
+| `make test-linux` | The unit suite in a Linux container, as CI runs it. Needs Docker, and a checkout rather than a git worktree: the tests that run git in the repository read its `.git` directory, which a worktree has as a file naming one outside it. |
+
+The tests run in a random order, and the first lines of a run name the seed
+(`Using --randomly-seed=N`; run it again with
+`uv run pytest -p randomly --randomly-seed=N`). A test that passes only in one place
+in the order is a test to fix, not a seed to pin.
+
+## How a change is made here
+
+Test first. A change starts with a failing test of the behaviour it adds:
+
+1. **Red.** A commit with the test — and, where new names are needed, stubs that raise
+   `NotImplementedError`. The test fails on its behaviour assertion, not on an import
+   or a collection error.
+2. **Green.** The change, so the test passes.
+3. **Refactor.** Its own commit, even a small one.
+
+Every new test is shown failing for the right reason: at the red commit, or against a
+named mutant — one specific change to a file under `src/`, applied and restored. A kill
+is a failing assertion; an import error is not one. No test is weakened or deleted. If
+a red commit's expectation was itself wrong, the green fixes it and the green's message
+says so.
+
+Which kinds of test a change needs — unit tests alone are not among them:
+
+- **Parses untrusted input** (logs, XML, archives, HTTP, diffs, config, Dockerfiles): a
+  Hypothesis fuzz test with malformed, huge and oddly encoded input, plus a pinned
+  example for each bug found.
+- **Pure logic with laws** (stats, normalization, ID mapping, ordering): Hypothesis
+  properties stating the law, written in the test apart from the code.
+- **Changes run, resume, budget or grading flow**: a seed or an invariant in the
+  whole-run simulation.
+- **Touches the sandbox, the gateway, egress or a container**: a real Docker test
+  (`@pytest.mark.integration`) in CI's Docker job, where a test that skips fails the
+  job.
+
+Don't add a fuzz or property test that cannot fail: name the mutant it kills.
+
+## Mutation testing
+
+Every pull request has the `src/` files it changed mutated, and fails on a mutant no
+test can tell from the original. By hand on a branch:
+
+```bash
+uv run python -m tools.mutation --base origin/main
+```
+
+A survivor is allowed only when it is *equivalent* — it behaves as the original does
+for every input, so no test could fail on it — and is then listed in
+`mutmut-allowlist.txt` with the reason. A mutant that is merely untested is not
+equivalent: write the test.
+
+## Pull requests
+
+The description follows `.github/pull_request_template.md`: Summary; Motivation;
+Changes; Testing, with the red and green commit shas and links to the CI runs;
+Breaking changes / migration; Stack.
+
+Work arrives in stacks. Each branch is based on its parent's branch, and its pull
+request is opened against that parent's. When the base moves and the branch conflicts
+with it, merge the base in (`git merge origin/<base>`). A branch that is pushed is
+never force-pushed and never rebased.
+
+## Commits
+
+Conventional Commits, with the TDD phase in them: `test(scope): red: …`,
+`feat(scope): green: …` (or `fix(scope): green: …`), `refactor(scope): …`, lower case
+after the prefix. The subject is one line of at most 72 characters and the second line
+is blank. No trailers of any kind — no `Co-Authored-By`, no `Signed-off-by`.
+
+Configure your own identity before the first commit:
+
+```bash
+git config user.name "Your Name"
+git config user.email "you@example.com"
+```
+
+## What CI runs
+
+Every pull request runs the unit-and-lint matrix, the Docker job (the integration
+tests, with the host rule installed first), actionlint over the workflows, gitleaks
+over the commits the change adds, the coverage report (a report, not a gate), the
+mutation gate over the changed `src/` files, `OpenShell Policy`
+(`.github/workflows/openshell-prover.yml`, the formal boundary proof for generated
+OpenShell policies), and `Links` (`.github/workflows/links.yml`, offline local-link
+checks across `README.md` and `docs/`). On the schedule, the nightly run mutates
+everything under `src/` against `mutmut-baseline.json` and runs the simulation over all
+340 seeds. README's Development section holds the details of the mutation ratchet.
