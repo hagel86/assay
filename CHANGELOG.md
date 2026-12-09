@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0]
+
+_Unreleased — initial release pending publication._
+
+### Added
+
+- Collector CLI (`assay collect`) with a persistent run journal, funnel status reporting
+  (`assay collect status`), resumption (`assay collect resume`), `--dry-run` config and
+  credential validation, and `--no-wait` lease handling.
+- GitHub sources (public and private repositories on github.com and GitHub Enterprise via
+  `host`), GitHub Issues support (`none` and `github_issues`), and source management
+  (`assay source add` and `assay source remove` with `keep` or `retire` retention policies).
+- Private-source authentication via a host-bound credential helper where configs store
+  credential names (`token_env`, `token_file`, `token_secret`, or `basic`) rather than values,
+  with resolved secrets scrubbed from logs, errors, and stored records.
+- Dockerfile environments with static recipe linting (refusing unpinned base images and
+  unpinned `pip install` requirements, warning on build-time network fetches), staged
+  test-free build contexts, digest-pinned built or prebuilt images, `pytest_json` log
+  parsing, configurable snapshot history (`none` or `shallow`), and configurable flake
+  policies (`instance` or `test`).
+- Review queue (`assay review list`, `show`, `approve`, `reject`, and `request-changes`) for
+  inspecting and deciding on candidate tasks.
+- Local `file://` SQLite task catalog (`assay catalog list`, `show`, and `retire`) with
+  metadata filters and immutable blob storage.
+- Evaluation harness (`assay eval tasks`, `run`, `status`, `report`, `compare`, and `replay`)
+  on the Docker backend, isolating each trial in its own container with a credential-holding
+  gateway container so agents reach only configured model API endpoints and never see real
+  tokens.
+- OpenShell sandbox backend (`sandbox.backend: openshell`) where OpenShell's gateway holds
+  model credentials, gated on passing recorded OpenShell readiness checks.
+
+[Unreleased]: https://github.com/hagel86/assay/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hagel86/assay/releases/tag/v0.1.0

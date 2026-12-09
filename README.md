@@ -1,5 +1,8 @@
 # Assay
 
+[![CI](https://github.com/hagel86/assay/actions/workflows/ci.yml/badge.svg)](https://github.com/hagel86/assay/actions/workflows/ci.yml)
+[![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 A task collector for coding-agent evaluation: it mines real, fresh tasks from configured git
 repositories into a reviewable catalog, so an eval harness always measures on work that
 recently mattered — not a frozen benchmark set.
@@ -62,7 +65,7 @@ Specified but not implemented yet — none of this runs today:
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone <this repository>
+git clone https://github.com/hagel86/assay.git
 cd assay
 uv sync --all-groups
 ```

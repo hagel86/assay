@@ -64,6 +64,11 @@ def test_a_carriage_return_ends_the_header_line_but_stays_in_the_section() -> No
     assert _split_diff_sections(crlf) == [(("app.py",), crlf, False)], crlf
 
 
+def test_a_header_ending_in_x_is_read_with_its_x() -> None:
+    x_ended = "diff --git a/xX b/yX\n"
+    assert _split_diff_sections(x_ended) == [(("xX", "yX"), x_ended, False)], x_ended
+
+
 def test_a_patch_of_nothing_makes_no_sections() -> None:
     assert _split_diff_sections("") == []
     assert _split_diff_sections("   \n  \n") == []
@@ -184,6 +189,36 @@ def test_an_uncertain_section_a_reading_of_which_names_a_test_path_is_a_test_dro
     ), "said as a test drop before a protected one"
 
 
+def test_a_configured_test_path_names_an_uncertain_header_a_test_drop() -> None:
+    ambiguous_spec = (
+        "diff --git a/spec/x b/y.py b/other.py\n"
+        "similarity index 100%\n"
+        "rename from spec/x\n"
+        "rename to other.py\n"
+    )
+    assert _filter_patch(ambiguous_spec + _EDIT, test_paths=("spec/**",), protected_globs=()) == (
+        _EDIT,
+        ("diff --git a/spec/x b/y.py b/other.py",),
+        (),
+    ), "the configured glob calls a reading of the header a test change"
+
+
+def test_a_configured_test_path_drops_a_section_the_name_heuristics_would_keep() -> None:
+    spec_section = (
+        "diff --git a/spec/x.py b/spec/x.py\n"
+        "--- a/spec/x.py\n"
+        "+++ b/spec/x.py\n"
+        "@@ -1 +1 @@\n"
+        "-a\n"
+        "+b\n"
+    )
+    assert _filter_patch(spec_section + _EDIT, test_paths=("spec/**",), protected_globs=()) == (
+        _EDIT,
+        ("spec/x.py",),
+        (),
+    ), "the configured glob calls spec/x.py a test even though its name is not one"
+
+
 def test_a_carriage_returned_uncertain_header_is_said_without_its_return() -> None:
     crlf = _AMBIGUOUS.replace("\n", "\r\n")
     assert _filter_patch(crlf, test_paths=(), protected_globs=("**/conftest.py",)) == (
@@ -232,6 +267,15 @@ def test_an_uncertain_header_keeps_trailing_space_and_respects_custom_test_paths
         ("diff --git a/specs/x b/y.py b/other.py",),
         (),
     ), custom_test
+
+
+def test_an_uncertain_header_is_said_with_a_trailing_space_it_holds() -> None:
+    spaced = "diff --git a/p b/q b/z \nsimilarity index 100%\nrename from p b/q\nrename to z \n"
+    assert _filter_patch(spaced, test_paths=(), protected_globs=("**/conftest.py",)) == (
+        "",
+        (),
+        ("diff --git a/p b/q b/z ",),
+    ), "the space before the newline is part of how the line was written"
 
 
 def test_what_the_filter_keeps_is_what_was_there_where_it_was() -> None:

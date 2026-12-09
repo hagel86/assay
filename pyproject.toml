@@ -1,5 +1,7 @@
 [build-system]
-requires = ["hatchling"]
+# 1.27 is the first hatchling with the final PEP 639: an SPDX `license` string becomes
+# `License-Expression` metadata, and `license-files` ships the text in the wheel.
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,6 +9,8 @@ name = "assay"
 version = "0.1.0"
 description = "Harness-agnostic evaluation harness for coding agents."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["pyyaml>=6.0"]
 
