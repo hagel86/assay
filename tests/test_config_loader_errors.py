@@ -164,8 +164,9 @@ def test_any_other_value_error_is_reported_as_it_came() -> None:
 # --- the file is read as UTF-8, whatever the process locale says -----------------
 
 
-LOCALE_REFUSAL_ENV = {
-    **os.environ,
+# An ASCII locale, forced: left alone, this interpreter would coerce C to UTF-8 or read
+# the file as UTF-8 by its own flag, and nothing would be proved.
+LOCALE_REFUSAL = {
     "LC_ALL": "C",
     "PYTHONCOERCECLOCALE": "0",
     "PYTHONUTF8": "0",
@@ -200,10 +201,13 @@ def test_a_file_is_read_as_utf8_whatever_the_process_locale(tmp_path: Path) -> N
     # would import the installed one instead and never see it. There the locale is
     # ASCII: a reader that left the encoding to the locale would refuse the file.
     package = str(Path(loader_module.__file__).resolve().parents[2])
+    # The child's environment is read as it is started. A mutation run writes the
+    # mutant's name into this process's environment after this module was imported,
+    # so a copy taken at import would hide the mutant from the child.
     done = subprocess.run(
         [sys.executable, "-X", "utf8=0", "-c", READ_AS_UTF8, str(path)],
         capture_output=True,
-        env={**LOCALE_REFUSAL_ENV, "PYTHONPATH": package},
+        env={**os.environ, **LOCALE_REFUSAL, "PYTHONPATH": package},
         timeout=25,
         check=False,
     )
