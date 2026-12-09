@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 
 from assay.collect.environment import lint_dockerfile
@@ -27,6 +28,15 @@ def _task_json() -> dict[str, object]:
     assert TASK_JSON.is_file(), f"the TypeScript sample has no task.json at {TASK_JSON}"
     task: dict[str, object] = json.loads(TASK_JSON.read_text(encoding="utf-8"))
     return task
+
+
+def _ids(task: Mapping[str, object], key: str) -> tuple[str, ...]:
+    ids = task.get(key)
+    assert isinstance(ids, list) and ids, f"{key} must be a non-empty list"
+    assert all(isinstance(test_id, str) and test_id for test_id in ids), (
+        f"{key} must hold non-empty strings"
+    )
+    return tuple(ids)
 
 
 def _test_command(task: dict[str, object]) -> str:
@@ -52,21 +62,15 @@ def test_the_sample_dockerfile_lints_without_an_error_finding() -> None:
 def test_the_sample_task_names_the_junit_parser_and_non_empty_test_ids() -> None:
     task = _task_json()
     assert task.get("log_parser") == "junit_xml"
-    for key in ("fail_to_pass", "pass_to_pass"):
-        ids = task.get(key)
-        assert isinstance(ids, list) and ids, f"{key} must be a non-empty list"
-        assert all(isinstance(test_id, str) and test_id for test_id in ids), (
-            f"{key} must hold non-empty strings"
-        )
+    assert _ids(task, "fail_to_pass")
+    assert _ids(task, "pass_to_pass")
 
 
 def test_every_test_id_names_a_file_the_test_patch_provides() -> None:
     task = _task_json()
     for key in ("fail_to_pass", "pass_to_pass"):
-        ids = task.get(key)
-        assert isinstance(ids, list), f"{key} must be a list"
-        for test_id in ids:
-            assert isinstance(test_id, str) and "::" in test_id, test_id
+        for test_id in _ids(task, key):
+            assert "::" in test_id, test_id
             path_part = test_id.split("::", 1)[0]
             provided = SAMPLE / "tests" / path_part
             assert provided.is_file(), f"{test_id} names no file the test patch provides"
@@ -84,9 +88,9 @@ def test_the_test_command_writes_a_fallback_case_when_no_testcase_was_written() 
     assert count_reports(log) == 1
     parsed = parse(log)
     assert dict(parsed.statuses) == {FALLBACK_ID: TestStatus.FAILED}
-    ids = task.get("fail_to_pass")
-    assert isinstance(ids, list), "fail_to_pass must be a list"
-    assert FALLBACK_ID not in ids, "the fallback's id must not collide with the task's ids"
+    assert FALLBACK_ID not in _ids(task, "fail_to_pass"), (
+        "the fallback's id must not collide with the task's ids"
+    )
 
 
 def test_the_arm_patches_are_the_diffs_the_arm_overlays_make(tmp_path: Path) -> None:
@@ -109,11 +113,12 @@ def test_the_arm_patches_are_the_diffs_the_arm_overlays_make(tmp_path: Path) -> 
 
 def test_the_sample_tree_holds_no_dependencies_and_no_reports() -> None:
     assert SAMPLE.is_dir(), f"the TypeScript sample is missing at {SAMPLE}"
-    found: list[str] = []
-    for path in sorted(SAMPLE.rglob("*")):
-        relative = path.relative_to(SAMPLE)
-        if "node_modules" in relative.parts or path.name in ("junit.xml", "package-lock.json.bak"):
-            found.append(relative.as_posix())
-        elif path.name.endswith(".tsbuildinfo"):
-            found.append(relative.as_posix())
+    leftovers = ("junit.xml", "package-lock.json.bak")
+    found = [
+        path.relative_to(SAMPLE).as_posix()
+        for path in sorted(SAMPLE.rglob("*"))
+        if "node_modules" in path.relative_to(SAMPLE).parts
+        or path.name in leftovers
+        or path.suffix == ".tsbuildinfo"
+    ]
     assert found == []

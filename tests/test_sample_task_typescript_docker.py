@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 import yaml
 from conftest import GIT_ENV
-from test_sample_task_typescript import FALLBACK_ID, SAMPLE, _task_json
+from test_sample_task_typescript import FALLBACK_ID, SAMPLE, _ids, _task_json
 
 from assay import cli
 from assay.catalog.records import (
@@ -64,13 +64,6 @@ def image_digest() -> Iterator[str]:
         yield digest
     finally:
         subprocess.run(["docker", "rmi", "-f", IMAGE_TAG], capture_output=True, check=False)
-
-
-def _ids(task: Mapping[str, object], key: str) -> tuple[str, ...]:
-    ids = task[key]
-    assert isinstance(ids, list) and all(isinstance(test_id, str) for test_id in ids), key
-    assert ids, f"{key} must be non-empty"
-    return tuple(ids)
 
 
 def _test_cmd(task: Mapping[str, object]) -> tuple[str, ...]:
