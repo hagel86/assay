@@ -1,0 +1,18 @@
+diff --git a/src/Assay.Sample/Stats.cs b/src/Assay.Sample/Stats.cs
+index 83ff017..7cee0e9 100644
+--- a/src/Assay.Sample/Stats.cs
++++ b/src/Assay.Sample/Stats.cs
+@@ -33,6 +33,12 @@ public static class Stats
+ 
+         int[] sorted = (int[])values.Clone();
+         Array.Sort(sorted);
+-        return sorted[sorted.Length / 2];
++        int middle = sorted.Length / 2;
++        if (sorted.Length % 2 == 1)
++        {
++            return sorted[middle];
++        }
++
++        return (sorted[middle - 1] + sorted[middle]) / 2.0;
+     }
+ }
