@@ -67,7 +67,7 @@ class SampleEnv:
     trees: TreeCache
 
 
-def _eval_config_doc(cat_dir: Path, workdir: Path) -> dict[str, Any]:
+def _eval_config_doc(cat_dir: Path, workdir: Path, bundle: Path) -> dict[str, Any]:
     """The eval config the sample runs under: one task, one epoch, one arm per patch."""
     return {
         "schema_version": 1,
@@ -80,6 +80,7 @@ def _eval_config_doc(cat_dir: Path, workdir: Path) -> dict[str, Any]:
         "harnesses": {
             "apply": {
                 "adapter": "cli",
+                "bundle": str(bundle),
                 "command": ["/bin/sh", "-eu", "-c", "cp -rf {bundle_dir}/{param.arm}/. /work/"],
             }
         },
@@ -194,7 +195,7 @@ def sample(tmp_path_factory: pytest.TempPathFactory, image_digest: str) -> Sampl
         )
 
     trees = TreeCache(tmp / "trees", provider_for=lambda _source: SourceTarget(str(repo)))
-    config = parse_eval_config(_eval_config_doc(cat_dir, tmp / "work"))
+    config = parse_eval_config(_eval_config_doc(cat_dir, tmp / "work", SAMPLE / "arms"))
     return SampleEnv(config=config, trees=trees)
 
 
