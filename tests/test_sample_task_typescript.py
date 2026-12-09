@@ -22,6 +22,8 @@ from assay.parsers.pytest_json import TestStatus
 SAMPLE = Path(__file__).resolve().parent / "sample_tasks" / "typescript"
 TASK_JSON = SAMPLE / "task.json"
 FALLBACK_ID = "compile::the test command wrote no JUnit report"
+# The same case as the log holds it, before any parser has read it.
+FALLBACK_CASE_NAME = 'name="the test command wrote no JUnit report"'
 
 
 def _task_json() -> dict[str, object]:

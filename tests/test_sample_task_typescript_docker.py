@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 import yaml
 from conftest import GIT_ENV
-from test_sample_task_typescript import FALLBACK_ID, SAMPLE, _ids, _task_json
+from test_sample_task_typescript import FALLBACK_CASE_NAME, SAMPLE, _ids, _task_json
 
 from assay import cli
 from assay.catalog.records import (
@@ -46,7 +46,7 @@ from assay.eval.trees import SourceTarget, TreeCache
 from assay.types import Outcome
 
 IMAGE_TAG = "assay-sample-typescript"
-TASK_ID = "sample:typescript-slugify"
+TASK_ID = "sample:typescript/slugify:1"
 STATEMENT = (
     "The docs site builds each page's URL from its title with slugify in src/slug.ts."
     " A title that ends in punctuation leaves a trailing dash in the URL segment:"
@@ -286,4 +286,7 @@ def test_a_compile_failure_grades_failed_tests_and_not_invalid(
     assert grade.exit_code == 1, grade.exit_code
     assert grade.f2p_total == len(eval_task.fail_to_pass), grade.f2p_total
     assert grade.f2p_passed == 0, grade.f2p_passed
-    assert FALLBACK_ID in grade.log, grade.log[-2000:]
+    # The one case the grader read is the command's fallback report, written because
+    # Jest's own XML held no testcase at all. The log holds the XML's own attributes;
+    # the ``::`` spelling of the id exists only once the parser has read it.
+    assert FALLBACK_CASE_NAME in grade.log, grade.log[-2000:]
