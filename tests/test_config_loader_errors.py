@@ -187,11 +187,18 @@ READ_AS_UTF8 = "\n".join(
 
 def test_a_file_is_read_as_utf8_whatever_the_process_locale(tmp_path: Path) -> None:
     path = tmp_path / "collector.yaml"
-    path.write_bytes("catalog: file:///var/lib/assay/caf\u00e9\n".encode("utf-8"))
+    text = "catalog: file:///var/lib/assay/caf\u00e9\n"
+    path.write_bytes(text.encode("utf-8"))
+
+    # Read here too, in the test's own process, so this test is one of the reader's:
+    # a mutation run chooses the tests of a function from those that called it where
+    # the run can see it, and a proof made only in a child process is never chosen.
+    assert read_config_text(path) == text
 
     # The child imports the package this process imported, and no other. Under a
     # mutation run that is the copy holding the mutant; an isolated interpreter (-I)
-    # would import the installed one instead and never see it.
+    # would import the installed one instead and never see it. There the locale is
+    # ASCII: a reader that left the encoding to the locale would refuse the file.
     package = str(Path(loader_module.__file__).resolve().parents[2])
     done = subprocess.run(
         [sys.executable, "-X", "utf8=0", "-c", READ_AS_UTF8, str(path)],
@@ -202,7 +209,7 @@ def test_a_file_is_read_as_utf8_whatever_the_process_locale(tmp_path: Path) -> N
     )
 
     assert done.returncode == 0, done.stderr
-    assert done.stdout == "catalog: file:///var/lib/assay/caf\u00e9\n".encode("utf-8")
+    assert done.stdout == text.encode("utf-8")
 
 
 def test_the_text_of_a_file_comes_back_whole(tmp_path: Path) -> None:
