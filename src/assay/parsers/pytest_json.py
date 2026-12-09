@@ -32,6 +32,10 @@ class UnparseableLog(ValueError):
     """The log holds no readable report."""
 
 
+class NoTestCases(UnparseableLog):
+    """The log reports no test case at all: no report, or a report that holds none."""
+
+
 @dataclass(frozen=True)
 class ParsedLog:
     statuses: Mapping[str, TestStatus]
