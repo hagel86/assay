@@ -1,15 +1,17 @@
 name: New language
 description: >
-  A language beyond pytest's JSON report: its runner, its report, its environment.
+  A language that neither implemented log parser reads: its runner, its report, its
+  environment.
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: >
-        The implemented log parser reads pytest's JSON report (`log_parser:
-        pytest_json`). A request for another language is a request for a parser of that
-        runner's report — JUnit XML among them is what docs/PLAN.md names — so the
-        report itself is the first thing to bring.
+        The implemented log parsers read pytest's JSON report (`log_parser:
+        pytest_json`) and JUnit XML (`log_parser: junit_xml` — the contract and the
+        five languages graded through it are in docs/LANGUAGES.md). A request for a
+        language whose runner writes neither is a request for a parser of that
+        runner's report, so the report itself is the first thing to bring.
   - type: input
     id: language
     attributes:

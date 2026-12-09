@@ -41,6 +41,12 @@ rests on as passed. The collector design lives in [docs/COLLECTOR.md](docs/COLLE
   `replay` on the Docker backend, with a gateway that holds a model subscription's token
   and lets an agent reach its model API and nothing else; and on OpenShell, where the
   gateway of OpenShell itself holds it.
+- **Log parsers:** `log_parser: pytest_json` (pytest's `--json-report`) and
+  `log_parser: junit_xml` (JUnit XML, from any producer that writes it). Five languages
+  grade end to end through JUnit XML, each as a sample task under `tests/sample_tasks/`
+  that a real Docker test grades: TypeScript (jest-junit 16.0.0 with Jest 29.7.0),
+  Go (gotestsum 1.13.0), Rust (cargo-nextest 0.9.152), Java (Maven Surefire 3.5.2) and
+  .NET (JunitXml.TestLogger 8.1.0). See [Adding a language](#adding-a-language).
 
 ## Planned
 
@@ -51,8 +57,8 @@ Specified but not implemented yet — none of this runs today:
   and the Overthinking Index.
 - The phased rollout (MVP / v2 / v3 task counts, scorecards, human baseline, drift alerts).
 - The unregistered providers and trackers above, `postgres://` catalogs, `s3://` blob
-  stores, `assay catalog revalidate`, other log parsers (mocha_json and other JS
-  reporters), and `source remove --policy purge`.
+  stores, `assay catalog revalidate`, log parsers for report formats neither
+  `pytest_json` nor `junit_xml` reads, and `source remove --policy purge`.
 
 ## Quickstart
 
@@ -147,7 +153,7 @@ sources:
     environment:
       image: registry.example.net/assay/demo@sha256:0000000000000000000000000000000000000000000000000000000000000000
       test_cmd: [python, -m, pytest, tests, --json-report]
-      log_parser: pytest_json   # the implemented parser
+      log_parser: pytest_json   # one of the two implemented parsers
     snapshot: {history: none}   # none (default) | shallow
     retention: {on_remove: keep}
 ```
@@ -264,7 +270,22 @@ about 15 to 26 points apart, depending on how alike the two arms' results are, a
 smaller. The table of what each sample size can detect is in
 [docs/SPEC.md](docs/SPEC.md), section 8.2.
 
+## Adding a language
+
+Any test runner that can emit JUnit XML grades without a new parser: its test command
+prints the XML to standard output and keeps the exit status, and the source's
+environment names `log_parser: junit_xml`. The id of a test is `classname::name` (with
+defined fallbacks), a repeated id is refused, and a patch that does not build still
+grades as a failure through a one-case fallback report the command writes. The
+contract, the id each producer writes, the pinned-install rules the Dockerfile must
+obey, the five sample tasks and the current limitations are in
+[docs/LANGUAGES.md](docs/LANGUAGES.md).
+
 ## Security
+
+Vulnerabilities are reported privately — see [SECURITY.md](SECURITY.md). How this
+repository is developed, and the rules a change is held to, is
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 - **Names, not values.** The config stores the *name* of a credential (`token_env`,
   `token_file`, `token_secret`), never the value itself. Inline secrets are refused by the
