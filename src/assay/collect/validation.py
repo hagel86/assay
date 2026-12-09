@@ -33,6 +33,8 @@ from assay.parsers.pytest_json import (
 )
 
 DETAIL_LIMIT = 1000
+# The rejection of a run that reported no test case at all, whatever its exit code.
+BUILD_FAILURE = "build_failure"
 _EXIT_125_DETAIL = "exit code 125: the environment could not be installed or started"
 _ABNORMAL_TRANSITIONS: frozenset[tuple[TestStatus, TestStatus]] = frozenset(
     {
@@ -133,7 +135,7 @@ def _run_parsed(
         return Rejected("duplicate_tests", step, str(error))
     except UnparseableLog as error:
         # Whatever the exit code: a run that reported no test case built nothing to test.
-        code = "build_failure" if error.no_test_cases else "unparseable_log"
+        code = BUILD_FAILURE if error.no_test_cases else "unparseable_log"
         return Rejected(code, step, str(error))
 
 
