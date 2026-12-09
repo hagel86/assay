@@ -182,7 +182,7 @@ def _eval_task(doc: dict[str, Any]) -> EvalTask:
 def _grade(tmp_path: Path, exit_code: int, log: str) -> Grade:
     task = _eval_task(_task_json())
     base = tmp_path / "base"
-    base.mkdir()
+    base.mkdir(exist_ok=True)
     (base / "go.mod").write_text("module example.com/assay/gosample\n", encoding="utf-8")
     grader = Grader(runner=FakeTestRunner([(exit_code, log)]))
     return grader.grade(task, base, "", workdir=tmp_path / "grade")

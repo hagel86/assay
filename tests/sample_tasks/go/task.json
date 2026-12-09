@@ -1,0 +1,28 @@
+{
+  "task_id": "sample:go:median",
+  "problem_statement": "In the package gosample, Median's documentation says that for an even number of values the median is the mean of the two middle values of the sorted slice, but Median returns the upper of the two middle values instead. Fix Median so that an even-sized slice gets the mean of its middle pair, while an odd-sized slice still gets its middle value and an empty slice still gets ErrEmpty. Mean needs no change.",
+  "environment": {
+    "dockerfile": "Dockerfile",
+    "test_cmd": [
+      "/bin/sh",
+      "-c",
+      "rm -f /tmp/junit.xml; HOME=/tmp GOPATH=/tmp/gopath GOCACHE=/tmp/go-build GOMODCACHE=/opt/gomodcache GOTOOLCHAIN=local GOMAXPROCS=2 gotestsum --junitfile /tmp/junit.xml -- -count=1 -p 2 ./...; r=$?; if [ ! -s /tmp/junit.xml ] || ! grep -q '<testcase' /tmp/junit.xml; then printf '%s\\n' '<?xml version=\"1.0\" encoding=\"UTF-8\"?>' '<testsuites>' '  <testsuite name=\"build\" tests=\"1\" failures=\"1\" errors=\"0\">' '    <testcase classname=\"\" name=\"TestMain\" time=\"0.000000\">' '      <failure message=\"Failed\" type=\"build\">the test build failed; no test report' '      was written</failure>' '    </testcase>' '  </testsuite>' '</testsuites>' > /tmp/junit.xml; fi; cat /tmp/junit.xml; exit $r"
+    ],
+    "log_parser": "junit_xml"
+  },
+  "fail_to_pass": [
+    "example.com/assay/gosample::TestMedianAveragesTheMiddlePairOnEvenSizedSlice",
+    "example.com/assay/gosample::TestMedianOfTwoValuesIsTheirMean"
+  ],
+  "pass_to_pass": [
+    "example.com/assay/gosample::TestMeanAveragesEveryValue",
+    "example.com/assay/gosample::TestMeanErrorsOnAnEmptySlice",
+    "example.com/assay/gosample::TestMedianErrorsOnAnEmptySlice",
+    "example.com/assay/gosample::TestMedianKeepsTheMiddlePairWhenItIsEqual",
+    "example.com/assay/gosample::TestMedianOfOddSizedSliceIsTheMiddleValue"
+  ],
+  "arms": {
+    "good": "arms/good",
+    "bad": "arms/bad"
+  }
+}
