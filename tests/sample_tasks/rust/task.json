@@ -1,0 +1,28 @@
+{
+  "task_id": "sample:rust/caldate:1",
+  "language": "rust",
+  "problem_statement": "caldate's leap_year() calls a year divisible by 400 a common year: the Gregorian rule is that a century year is a leap year exactly when it is divisible by 400, so 2000 and 2400 are leap years while 1900 and 2100 are not. Fix leap_year() in src/lib.rs so that the rule holds, keeping every year it already judged right.",
+  "test_cmd": [
+    "/bin/sh",
+    "-c",
+    "rm -rf target; HOME=/tmp CARGO_HOME=/opt/cargo CARGO_TARGET_DIR=/tmp/target CARGO_BUILD_JOBS=2 cargo nextest run --offline --locked --no-fail-fast --profile ci --test-threads=1; r=$?; x=target/nextest/ci/junit.xml; if [ -f \"$x\" ] && grep -q \"<testcase\" \"$x\"; then cat \"$x\"; else printf '%s\\n' '<testsuite name=\"build\" tests=\"1\" failures=\"1\" errors=\"0\"><testcase classname=\"build\" name=\"the_test_build_failed\"><failure message=\"the test build failed\" type=\"build-failure\"/></testcase></testsuite>'; fi; exit $r"
+  ],
+  "log_parser": "junit_xml",
+  "fail_to_pass": [
+    "caldate::it_leap_years::a_year_divisible_by_400_is_a_leap_year",
+    "caldate::it_leap_years::every_fourth_century_is_a_leap_year",
+    "caldate::it_leap_years::february_of_a_400th_year_has_29_days"
+  ],
+  "pass_to_pass": [
+    "caldate::it_leap_years::an_ordinary_leap_year_is_divisible_by_four",
+    "caldate::it_leap_years::a_common_year_is_not_a_leap_year",
+    "caldate::it_leap_years::a_century_year_not_divisible_by_400_is_common",
+    "caldate::it_leap_years::february_of_an_ordinary_leap_year_has_29_days",
+    "caldate::it_leap_years::february_of_a_century_common_year_has_28_days",
+    "caldate::it_leap_years::the_other_months_keep_their_lengths"
+  ],
+  "arms": {
+    "good": {"overlay": "arms/good", "patch": "good.patch"},
+    "bad": {"overlay": "arms/bad", "patch": "bad.patch"}
+  }
+}
