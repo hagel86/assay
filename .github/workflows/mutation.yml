@@ -114,7 +114,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-groups --locked
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: mutation-result-*-attempt-${{ github.run_attempt }}
           path: mutation-results
