@@ -24,6 +24,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from assay._validation import require_task_id
 from assay.collect.environment import lint_dockerfile
 from assay.eval.grader import Grade, Grader
 from assay.eval.patch import Extracted, extract_patch
@@ -234,6 +235,8 @@ def test_the_tests_overlay_only_adds_the_task_s_test_files(tmp_path: Path) -> No
 def test_the_task_json_grades_through_junit_xml() -> None:
     doc = _task_json()
     environment = doc["environment"]
+    # The id the catalog holds the task under: {provider}:{owner}/{repo}:{pull_number}.
+    require_task_id(doc["task_id"], "the sample task.json's task_id")
     assert environment["log_parser"] == "junit_xml", environment["log_parser"]
     test_cmd = environment["test_cmd"]
     assert isinstance(test_cmd, list), test_cmd
