@@ -1,0 +1,23 @@
+{
+  "task_id": "sample:assay/dotnet-median:1",
+  "problem_statement": "Stats.Median returns one middle element of an even-length list. Make it return the mean of the two middle values, as its documentation says.",
+  "log_parser": "junit_xml",
+  "test_cmd": [
+    "/bin/sh",
+    "-c",
+    "rm -rf /tmp/build /tmp/TestResults; cp -R /opt/build /tmp/build; cp -rf /work/. /tmp/build/; cd /tmp/build; dotnet test tests/Assay.Sample.Tests/Assay.Sample.Tests.csproj --no-restore -m:1 /p:UseSharedCompilation=false --results-directory /tmp/TestResults --logger 'junit;LogFileName=results.xml'; r=$?; if [ -f /tmp/TestResults/results.xml ] && grep -q '<testcase' /tmp/TestResults/results.xml; then cat /tmp/TestResults/results.xml; printf '\\n'; else printf '%s\\n' '<testsuite name=\"dotnet-run\" tests=\"1\" failures=\"1\" errors=\"0\" skipped=\"0\"><testcase classname=\"dotnet\" name=\"TestRun\"><failure message=\"the test run wrote no JUnit report (a compile or harness failure)\"/></testcase></testsuite>'; fi; exit $r"
+  ],
+  "fail_to_pass": [
+    "Assay.Sample.Tests.StatsTests::Median_OfEvenLengthList_ReturnsMeanOfMiddleTwo",
+    "Assay.Sample.Tests.StatsTests::Median_OfEvenLengthList_IsOrderIndependent"
+  ],
+  "pass_to_pass": [
+    "Assay.Sample.Tests.StatsTests::Mean_OfIntegers_ReturnsAverage",
+    "Assay.Sample.Tests.StatsTests::Mean_OfEmptyList_ReturnsZero",
+    "Assay.Sample.Tests.StatsTests::Median_OfOddLengthList_ReturnsMiddleValue"
+  ],
+  "arms": {
+    "good": "fixes Median to return the mean of the two middle values of an even-length list",
+    "bad": "compiles but takes the lower middle element instead, so the even-length tests stay red"
+  }
+}
