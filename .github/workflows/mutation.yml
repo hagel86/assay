@@ -87,7 +87,7 @@ jobs:
         # attempt before conflicts with nothing, but a job that then looks for the name is
         # given the older artifact (measured on 7 Dec 2026: runs 47740627513, 47741789936).
         if: always() && hashFiles(format('mutation-result-{0}.json', matrix.part)) != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mutation-result-${{ matrix.part }}-attempt-${{ github.run_attempt }}
           path: mutation-result-${{ matrix.part }}.json
