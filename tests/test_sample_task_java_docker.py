@@ -67,6 +67,35 @@ class SampleEnv:
     trees: TreeCache
 
 
+def _eval_config_doc(cat_dir: Path, workdir: Path) -> dict[str, Any]:
+    """The eval config the sample runs under: one task, one epoch, one arm per patch."""
+    return {
+        "schema_version": 1,
+        "catalog": f"file://{cat_dir}",
+        "workdir": str(workdir),
+        "epochs": 1,
+        "max_parallel": 1,
+        "stats": {"seed": 17},
+        "budget": {"max_trials": 10, "max_wall_hours": 2.0},
+        "harnesses": {
+            "apply": {
+                "adapter": "cli",
+                "command": ["/bin/sh", "-eu", "-c", "cp -rf {bundle_dir}/{param.arm}/. /work/"],
+            }
+        },
+        "arms": [
+            {"id": "good", "harness": "apply", "model": "sample", "params": {"arm": "good"}},
+            {"id": "bad", "harness": "apply", "model": "sample", "params": {"arm": "bad"}},
+            {
+                "id": "compile_error",
+                "harness": "apply",
+                "model": "sample",
+                "params": {"arm": "compile_error"},
+            },
+        ],
+    }
+
+
 def _git(repo: Path, *args: str) -> str:
     done = subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -164,33 +193,9 @@ def sample(tmp_path_factory: pytest.TempPathFactory, image_digest: str) -> Sampl
             )
         )
 
-    doc: dict[str, Any] = {
-        "schema_version": 1,
-        "catalog": f"file://{cat_dir}",
-        "workdir": str(tmp / "work"),
-        "epochs": 1,
-        "max_parallel": 1,
-        "stats": {"seed": 17},
-        "budget": {"max_trials": 10, "max_wall_hours": 2.0},
-        "harnesses": {
-            "apply": {
-                "adapter": "cli",
-                "command": ["/bin/sh", "-eu", "-c", "cp -rf {bundle_dir}/{param.arm}/. /work/"],
-            }
-        },
-        "arms": [
-            {"id": "good", "harness": "apply", "model": "sample", "params": {"arm": "good"}},
-            {"id": "bad", "harness": "apply", "model": "sample", "params": {"arm": "bad"}},
-            {
-                "id": "compile_error",
-                "harness": "apply",
-                "model": "sample",
-                "params": {"arm": "compile_error"},
-            },
-        ],
-    }
     trees = TreeCache(tmp / "trees", provider_for=lambda _source: SourceTarget(str(repo)))
-    return SampleEnv(config=parse_eval_config(doc), trees=trees)
+    config = parse_eval_config(_eval_config_doc(cat_dir, tmp / "work"))
+    return SampleEnv(config=config, trees=trees)
 
 
 def _single_trial(sample: SampleEnv, out: RunOutcome) -> EvalTrial:
