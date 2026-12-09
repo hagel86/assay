@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 
@@ -49,6 +49,7 @@ class ParsedLog:
     collection_errors: tuple[str, ...]
     import_skips: tuple[str, ...]
     disputed: tuple[str, ...] = ()
+    suites: Mapping[str, str] = field(default_factory=dict)
 
 
 _LINE_START_BRACE = re.compile(r"^\{", re.MULTILINE)

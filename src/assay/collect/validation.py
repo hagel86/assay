@@ -147,6 +147,7 @@ class Validated:
     g2_pre_fix_failure: bool
     g3_flakiness: bool
     f2p_from: Mapping[str, str] = field(default_factory=dict)
+    excused_tests: Mapping[str, str] = field(default_factory=dict)
     flake_pruned: bool = False
     flake_pruned_tests: tuple[str, ...] = ()
 
@@ -220,6 +221,7 @@ def validate(
     flake_policy: str = "instance",
     log_parser: str = "pytest_json",
     report_path: str | None = None,
+    build_failure_as_fail: bool = False,
 ) -> Validated | Rejected:
     """Run A once, B and C ``flake_runs`` times, then compare the statuses into the lists.
 

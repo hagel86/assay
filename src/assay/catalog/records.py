@@ -211,6 +211,12 @@ class GoldBinary:
 
 
 @dataclass(frozen=True)
+class ExcusedTest:
+    test_id: str
+    package: str
+
+
+@dataclass(frozen=True)
 class TaskRecord:
     task_id: str
     content_hash: str
@@ -242,6 +248,7 @@ class TaskRecord:
     gold_binaries: tuple[GoldBinary, ...] = ()  # the gold side's binary blobs; E5
     flake_pruned: bool = False  # a varying test was dropped from F2P and P2P; E7
     flake_pruned_tests: tuple[str, ...] = ()  # the dropped ids, sorted; empty unless pruned
+    excused_tests: tuple[ExcusedTest, ...] = ()
     verification_tier: VerificationTier | None = None  # how it came to be admitted; E8
     requirements_brief: str | None = None  # the reviewer's brief; None until a reviewer writes one
     review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted

@@ -151,6 +151,7 @@ class SourceConfig:
     raw_file_url: str | None = None
     commit_link_patterns: tuple[str, ...] = ()
     retention: SourceRetention = SourceRetention()
+    build_failure_as_fail: bool = False
 
 
 @dataclass(frozen=True)
@@ -668,6 +669,7 @@ _SOURCE_SPEC = (
     _Field("raw_file_url", _string),
     _Field("commit_link_patterns", _string_list, ()),
     _Field("retention", _block(SourceRetention, _SOURCE_RETENTION_SPEC), SourceRetention()),
+    _Field("build_failure_as_fail", _boolean, False),
     _Field("tenant", _raw, required=True),  # checked with acl.read, see _readers
     _Field("acl", _raw),
 )
