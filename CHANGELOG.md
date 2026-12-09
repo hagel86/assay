@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A collector config's `catalog` written as a path is read against the config file's
+  directory: a relative path names a directory beside the config and an absolute one is that
+  directory, each loading as the `file://` URI of the same place. Before, only a `file://`
+  URI with an absolute path was accepted, so a config kept outside the clone could not name
+  its store relatively.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._

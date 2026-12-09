@@ -263,7 +263,8 @@ def test_a_relative_catalog_is_read_against_the_config_file_s_directory(
     monkeypatch.chdir(configs)
     from_home = _loaded(config)
 
-    assert from_the_clone.catalog == _store(tmp_path, "widget")
+    # One level up from the config's own directory is ``assay-configs``.
+    assert from_the_clone.catalog == (configs.parent / "stores" / "widget").as_uri()
     assert from_home == from_the_clone
     assert config_hash(from_home) == config_hash(from_the_clone)
 
@@ -362,10 +363,21 @@ _PLAIN_SEGMENT = st.text(
 _PLAIN_PATH = st.builds("/".join, st.lists(_PLAIN_SEGMENT, min_size=1, max_size=3))
 _UTF8_TEXT = st.text(alphabet=st.characters(codec="utf-8"))
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
+_SPELLINGS = st.sampled_from(
+    [
+        "https://acme.example/catalog",
+        "file://catalog",
+        "file:catalog",
+        "file:///stores",
+        "/stores",
+        "a",
+    ]
+)
 _ANY_VALUE = st.one_of(
     st.none(),
     st.booleans(),
     st.integers(),
+    _SPELLINGS,
     _UTF8_TEXT,
     st.lists(_UTF8_TEXT, max_size=3),
     st.dictionaries(_UTF8_TEXT, _UTF8_TEXT, max_size=2),
@@ -373,14 +385,18 @@ _ANY_VALUE = st.one_of(
 _CONFIGS = Path("assay-configs") / "widget"
 
 
-def _written(room: Path, value: object, tenant: str) -> Path:
-    """A config under ``room`` holding ``value`` under ``catalog`` and ``tenant`` as the
-    source's tenant; a document YAML cannot give back as it was written is not used."""
+def _written(room: Path, value: object, tenant: str, whole: bool) -> Path:
+    """A config under ``room``: the document with ``value`` under ``catalog`` and
+    ``tenant`` as the source's tenant — or, with ``whole``, ``value`` as the whole
+    document. A document YAML cannot give back as it was written is not used."""
     configs = room / _CONFIGS
     configs.mkdir(parents=True)
     config = configs / "assay.yml"
-    document = _document(_prebuilt(), value)
-    document["sources"][0]["tenant"] = tenant
+    document: object = value
+    if not whole:
+        typed = _document(_prebuilt(), value)
+        typed["sources"][0]["tenant"] = tenant
+        document = typed
     config.write_text(yaml.safe_dump(document, allow_unicode=True), encoding="utf-8")
     assume(yaml.safe_load(config.read_text(encoding="utf-8")) == document)
     return config
@@ -400,37 +416,41 @@ def test_whatever_plain_path_the_catalog_names_it_is_read_against_the_config_dir
     """
     with tempfile.TemporaryDirectory() as room:
         root = Path(room)
-        loaded = _loaded(_written(root, path, tenant))
+        loaded = _loaded(_written(root, path, tenant, whole=False))
 
     assert loaded.catalog == "file://" + os.path.normpath(root / _CONFIGS / path)
 
 
-@settings(deadline=None, max_examples=200)
-@given(value=_ANY_VALUE, tenant=_UTF8_TEXT)
-def test_whatever_sits_under_catalog_the_load_refuses_it_or_reads_it_by_its_own_rule(
-    value: object, tenant: str
+@settings(deadline=None, max_examples=300)
+@given(value=_ANY_VALUE, tenant=_UTF8_TEXT, whole=st.booleans())
+def test_whatever_else_the_file_holds_the_load_refuses_it_or_leaves_the_value_alone(
+    value: object, tenant: str, whole: bool
 ) -> None:
     """Fuzz: nothing, a number, a list, a mapping, a short or a huge text, a ``scheme:``
-    spelling, under ``catalog``, beside any text: the load either refuses with its
-    problems named or answers a ``file://`` URI; no other exception leaves it. A plain
-    path is joined to the config file's directory; a value with a scheme is not touched.
+    spelling, under ``catalog`` — or as the whole document — beside any text: the load
+    either refuses with its problems named or answers the config with the value exactly
+    as written; no other exception leaves it, and nothing but a plain path is ever joined
+    to the config file's directory.
 
-    Kills, in ``config/loader.py``: the ``isinstance`` test of the value answering True
-    (a list or a mapping would be joined, and raise), and the scheme test answering
-    False (``https://…`` would be joined into a path instead of being refused).
+    Kills, in ``config/loader.py``: the test of the document answering that a list or a
+    scalar is a mapping (``.get`` would raise), the ``isinstance`` test of the value
+    answering True (a list or a mapping would be joined, and raise) and its emptiness
+    test dropped (``""`` would name the config's own directory as the store), and the
+    scheme test answering False (``https://…`` would be joined instead of refused).
     """
     plain = isinstance(value, str) and bool(value) and _SCHEME.match(value) is None
     with tempfile.TemporaryDirectory() as room:
-        config = _written(Path(room), value, tenant)
+        config = _written(Path(room), value, tenant, whole)
         try:
             loaded = load_config(config)
         except ConfigError as error:
-            assert not plain, f"a plain path was refused: {error.problems}"
+            assert whole or not plain, f"a plain path was refused: {error.problems}"
             assert error.problems, "a refusal names its problems"
             return
-        expected = "file://" + os.path.normpath(config.parent / str(value))
+        accepted = loaded.catalog
 
+    assert not whole, f"{value!r} as the whole document was loaded"
     if plain:
-        assert loaded.catalog == expected
+        assert accepted == "file://" + os.path.normpath(Path(room) / _CONFIGS / str(value))
     else:
-        assert loaded.catalog == value, "a value with a scheme was rewritten"
+        assert accepted == value, "a value that is not a plain path was rewritten"
