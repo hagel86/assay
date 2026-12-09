@@ -15,10 +15,11 @@ COPY project/ /opt/project/
 COPY .mvn/ /opt/project/.mvn/
 
 # Bake every pinned dependency and plugin (pom.xml) into /opt/m2, one thread at a time.
-# The two gets fetch what Surefire resolves for its JUnit Platform provider at execution
-# time, beyond the project's tree: the provider itself (whose graph holds the JUnit
-# Platform jars at the provider's build-time versions) and the commons jar of that same
-# line, which the provider's graph does not declare.
+# The two gets pin what Surefire resolves for its JUnit Platform provider at execution
+# time, beyond the project's tree: the provider itself, whose graph holds the JUnit
+# Platform jars at the provider's build-time versions, and the commons jar of that
+# line as a second, explicit pin — the provider's POM does not name it, but the engine
+# its graph declares does.
 RUN mvn -B -T 1 -Dmaven.repo.local=/opt/m2 -Duser.home=/tmp \
         org.apache.maven.plugins:maven-dependency-plugin:3.7.1:go-offline \
         org.apache.maven.plugins:maven-dependency-plugin:3.7.1:resolve-plugins \
