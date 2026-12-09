@@ -277,10 +277,12 @@ def validate(
     """Run A once, B and C ``flake_runs`` times, then compare the statuses into the lists.
 
     An unknown ``log_parser`` rejects at step A as ``unsupported_log_parser`` before any
-    runner call. A is a smoke run whose log is never read. With a ``report_path``, every
+    runner call. A is a smoke run whose log is read only for a test excused by a build
+    failure. With a ``report_path``, every
     B/C run's log is the text of that file in the container, which the runner reads back
-    (a run that left no file rejects as ``build_failure``, naming it), and A asks for no
-    file. Every B/C log is parsed with
+    (a run that left no file rejects as ``build_failure``, naming it); A asks for the file
+    when ``build_failure_as_fail`` is on, since its log is read then, and for none
+    otherwise. Every B/C log is parsed with
     the registered parser — a log with no test case rejects as ``build_failure`` whatever
     the exit code, repeated test ids as ``duplicate_tests``, a report that cannot be read
     as ``unparseable_log`` — and a rejection of any kind stops the validation at
@@ -313,13 +315,24 @@ def validate(
     if parser is None:
         return Rejected("unsupported_log_parser", "A", f"unsupported log parser: {log_parser!r}")
 
-    # Step A is a smoke run: its exceptions and exit code reject, its log is never parsed.
+    # Step A is a smoke run: its exceptions and exit code reject, and its log is read only
+    # for a test excused by a build failure. Asked for that, the base run's report comes
+    # from the file the other runs read theirs from, and a run that left none built nothing.
     try:
-        smoke_code, smoke_log = runner.run(image_digest, trees.base, test_cmd, timeout)
+        smoke_code, smoke_log = run_tests(
+            runner,
+            image_digest,
+            trees.base,
+            test_cmd,
+            timeout,
+            report_path if build_failure_as_fail else None,
+        )
     except RunnerTimeout as error:
         return Rejected("timeout", "A", str(error))
     except RunnerInstallError as error:
         return Rejected("env_install", "A", str(error))
+    except ReportFileMissing as error:
+        return Rejected(BUILD_FAILURE, "A", str(error))
     if smoke_code == 125:
         return Rejected("env_install", "A", _EXIT_125_DETAIL)
 
