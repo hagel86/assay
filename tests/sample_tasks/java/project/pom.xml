@@ -20,6 +20,21 @@
       <version>5.11.4</version>
       <scope>test</scope>
     </dependency>
+    <!-- Pinned as test dependencies so an offline run resolves from the baked cache what
+         Surefire would otherwise look up at execution time: the launcher it runs the
+         tests through, and the JUnit Platform provider itself. -->
+    <dependency>
+      <groupId>org.junit.platform</groupId>
+      <artifactId>junit-platform-launcher</artifactId>
+      <version>1.11.4</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.maven.surefire</groupId>
+      <artifactId>surefire-junit-platform</artifactId>
+      <version>3.5.2</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
@@ -33,15 +48,6 @@
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.5.2</version>
-        <dependencies>
-          <!-- Pinned so an offline run resolves the JUnit Platform provider from the
-               baked cache instead of looking it up at execution time. -->
-          <dependency>
-            <groupId>org.apache.maven.surefire</groupId>
-            <artifactId>surefire-junit-platform</artifactId>
-            <version>3.5.2</version>
-          </dependency>
-        </dependencies>
       </plugin>
     </plugins>
   </build>

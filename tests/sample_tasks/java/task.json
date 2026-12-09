@@ -5,7 +5,7 @@
   "test_cmd": [
     "/bin/sh",
     "-c",
-    "rm -rf /tmp/junit-out; mkdir -p /tmp/junit-out; HOME=/tmp mvn -B -o -T 1 -Dmaven.repo.local=/opt/m2 -Duser.home=/tmp -DforkCount=1 -Dsurefire.reportsDirectory=/tmp/junit-out test; r=$?; found=0; for f in /tmp/junit-out/TEST-*.xml; do if [ -f \"$f\" ]; then cat \"$f\"; printf '\\n'; found=1; fi; done; if [ \"$found\" -eq 0 ]; then printf '%s\\n' '<?xml version=\"1.0\" encoding=\"UTF-8\"?><testsuites tests=\"1\" failures=\"1\" errors=\"1\"><testsuite tests=\"1\" failures=\"1\" name=\"maven.build\"><testcase classname=\"maven.build\" name=\"mvn_test\"><failure message=\"Maven wrote no surefire report; the build or the test run failed\" type=\"MavenBuildFailure\"></failure></testcase></testsuite></testsuites>'; fi; exit $r"
+    "rm -rf /work/target/surefire-reports; HOME=/tmp mvn -B -o -T 1 -Dmaven.repo.local=/opt/m2 -Duser.home=/tmp -DforkCount=1 test; r=$?; found=0; for f in /work/target/surefire-reports/TEST-*.xml; do if [ -f \"$f\" ]; then cat \"$f\"; printf '\\n'; found=1; fi; done; if [ \"$found\" -eq 0 ]; then printf '%s\\n' '<?xml version=\"1.0\" encoding=\"UTF-8\"?><testsuites tests=\"1\" failures=\"1\" errors=\"1\"><testsuite tests=\"1\" failures=\"1\" name=\"maven.build\"><testcase classname=\"maven.build\" name=\"mvn_test\"><failure message=\"Maven wrote no surefire report; the build or the test run failed\" type=\"MavenBuildFailure\"></failure></testcase></testsuite></testsuites>'; fi; exit $r"
   ],
   "log_parser": "junit_xml",
   "fail_to_pass": [
