@@ -11,6 +11,7 @@ from typing import Protocol
 
 from assay.catalog.records import AdmissionStatus, RecordFilter, TaskRecord
 from assay.eval.types import EvalConfig
+from assay.parsers import parser_for
 
 
 class TaskCatalog(Protocol):
@@ -93,7 +94,7 @@ def _exclusion_reason(
             return "held_out_excluded"
     elif record.visibility not in config.tasks.visibility:
         return "visibility_excluded"
-    if record.environment.log_parser != "pytest_json":
+    if parser_for(record.environment.log_parser) is None:
         return "unsupported_log_parser"
     if config.tasks.tiers and record.difficulty.human_bucket not in config.tasks.tiers:
         return "tier_excluded"

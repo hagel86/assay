@@ -382,6 +382,17 @@ _active_sessions = 0
 def fake_docker() -> Path:
     """The directory holding the fake ``docker``, made on first use and removed when the run
     is over. Its ``calls`` file has a line for each call, as the shell was given it."""
+    active = sys.modules.get(__name__)
+    if (
+        active is not None
+        and active.__dict__ is not globals()
+        and getattr(active, "__file__", None) == __file__
+    ):
+        active_fn = getattr(active, "fake_docker", None)
+        if callable(active_fn):
+            res = active_fn()
+            if isinstance(res, Path):
+                return res
     global _fake_docker
     if _fake_docker is None:
         _fake_docker = Path(tempfile.mkdtemp(prefix="assay-fake-docker-"))
@@ -405,6 +416,11 @@ def _with_fake_docker_first(path: str) -> str:
     return where + os.pathsep + path
 
 
+def _without_path_entry(path: str, entry: str) -> str:
+    """``path`` with every exact ``entry`` segment removed."""
+    return os.pathsep.join(p for p in path.split(os.pathsep) if p != entry)
+
+
 def _is_the_default_suite(config: pytest.Config) -> bool:
     """Whether this run selects nothing marked ``integration`` or ``openshell``, as the
     default run does: its mark expression is the one ``addopts`` gives."""
@@ -423,6 +439,8 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     global _active_sessions, _fake_docker
     _active_sessions = max(0, _active_sessions - 1)
     if _active_sessions == 0 and _fake_docker is not None:
+        if "PATH" in os.environ:
+            os.environ["PATH"] = _without_path_entry(os.environ["PATH"], str(_fake_docker))
         shutil.rmtree(_fake_docker, ignore_errors=True)
         _fake_docker = None
 

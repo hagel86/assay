@@ -1,0 +1,22 @@
+<testsuites>
+  <!-- Measured 2026-12-08 with xUnit 2.5.3 + JunitXml.TestLogger 8.1.0 (no XML prolog). -->
+  <testsuite name="ShapesDotnet.dll" tests="8" skipped="1" failures="2" errors="0" time="0.0051531" timestamp="2026-01-01T00:00:00" hostname="ci-runner" id="0" package="ShapesDotnet.dll">
+    <properties />
+    <testcase classname="Example.Alpha.AlphaTests+InnerSuite" name="NestedPass" time="0.0010816" />
+    <testcase classname="Example.Beta.BetaTests" name="SecondSuitePass" time="0.0019249" />
+    <testcase classname="Example.Alpha.AlphaTests" name="ErrorTest" time="0.0004820">
+      <failure type="failure" message="System.InvalidOperationException : boom from error test">at Example.Alpha.AlphaTests.ErrorTest() in /work/AlphaTests.cs:line 29</failure>
+    </testcase>
+    <testcase classname="Example.Alpha.AlphaTests" name="ParameterizedTest(input: &quot;beta&quot;)" time="0.0000517" />
+    <testcase classname="Example.Alpha.AlphaTests" name="ParameterizedTest(input: &quot;alpha&quot;)" time="0.0000557" />
+    <testcase classname="Example.Alpha.AlphaTests" name="AssertionFail" time="0.0005320">
+      <failure type="failure" message="Assert.Equal() Failure: Values differ&#xA;Expected: 42&#xA;Actual:   41">at Example.Alpha.AlphaTests.AssertionFail() in /work/AlphaTests.cs:line 17</failure>
+    </testcase>
+    <testcase classname="Example.Alpha.AlphaTests" name="SkippedTest" time="0.0010000">
+      <skipped />
+    </testcase>
+    <testcase classname="Example.Alpha.AlphaTests" name="PlainPass" time="0.0000252" />
+    <system-out>[xUnit.net 00:00:00.05] Finished: ShapesDotnet</system-out>
+    <system-err>Error - Example.Alpha.AlphaTests.AssertionFail [FAIL]</system-err>
+  </testsuite>
+</testsuites>

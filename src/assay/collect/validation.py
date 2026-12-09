@@ -22,12 +22,13 @@ from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar, Protocol
 
+from assay.parsers import LogParser, parser_for
+from assay.parsers.junit_xml import DuplicateTestIds
 from assay.parsers.pytest_json import (
     ParsedLog,
     TestStatus,
     UnparseableLog,
     normalize_test_id,
-    parse,
 )
 
 DETAIL_LIMIT = 1000
@@ -114,6 +115,7 @@ def _run_parsed(
     test_cmd: Sequence[str],
     timeout: timedelta,
     step: str,
+    parser: LogParser,
 ) -> ParsedLog | Rejected:
     """One runner call and its parsed log, or the rejection the run earned."""
     try:
@@ -125,7 +127,9 @@ def _run_parsed(
     if exit_code == 125:
         return Rejected("env_install", step, _EXIT_125_DETAIL)
     try:
-        return parse(log)
+        return parser.parse(log)
+    except DuplicateTestIds as error:
+        return Rejected("duplicate_tests", step, str(error))
     except UnparseableLog as error:
         return Rejected("unparseable_log", step, str(error))
 
@@ -148,11 +152,15 @@ def validate(
     timeout: timedelta,
     flake_runs: int,
     flake_policy: str = "instance",
+    log_parser: str = "pytest_json",
 ) -> Validated | Rejected:
     """Run A once, B and C ``flake_runs`` times, then compare the statuses into the lists.
 
-    A is a smoke run whose log is never read. Every B/C log is parsed; a rejection of
-    any kind stops the validation at once, with no further runner call. A B run that
+    An unknown ``log_parser`` rejects at step A as ``unsupported_log_parser`` before any
+    runner call. A is a smoke run whose log is never read. Every B/C log is parsed with
+    the registered parser — repeated test ids reject as ``duplicate_tests``, unreadable
+    logs as ``unparseable_log`` — and a rejection of any kind stops the validation at
+    once, with no further runner call. A B run that
     fails to collect rejects as ``tests_reference_new_symbols``; a C run that fails to
     collect rejects as ``unstable_test_ids``. An import skip in B is judged after C:
     one that no C run repeats rejects as ``tests_reference_new_symbols``, one every C
@@ -171,6 +179,9 @@ def validate(
         raise ValueError(f"unsupported flake policy: {flake_policy!r} (only 'instance' or 'test')")
     if flake_runs < 1:
         raise ValueError(f"flake_runs must be at least 1, got {flake_runs}")
+    parser = parser_for(log_parser)
+    if parser is None:
+        return Rejected("unsupported_log_parser", "A", f"unsupported log parser: {log_parser!r}")
 
     # Step A is a smoke run: its exceptions and exit code reject, its log is never parsed.
     try:
@@ -184,7 +195,7 @@ def validate(
 
     before: list[ParsedLog] = []
     for _ in range(flake_runs):
-        parsed = _run_parsed(runner, image_digest, trees.with_tests, test_cmd, timeout, "B")
+        parsed = _run_parsed(runner, image_digest, trees.with_tests, test_cmd, timeout, "B", parser)
         if isinstance(parsed, Rejected):
             return parsed
         if parsed.collection_errors:
@@ -194,7 +205,7 @@ def validate(
 
     after: list[ParsedLog] = []
     for _ in range(flake_runs):
-        parsed = _run_parsed(runner, image_digest, trees.with_fix, test_cmd, timeout, "C")
+        parsed = _run_parsed(runner, image_digest, trees.with_fix, test_cmd, timeout, "C", parser)
         if isinstance(parsed, Rejected):
             return parsed
         if parsed.collection_errors:

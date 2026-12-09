@@ -384,6 +384,7 @@ def _take_pull(
             timeout=source.environment.test_timeout,
             flake_runs=effective.flake_runs,
             flake_policy=effective.flake_policy,
+            log_parser=source.environment.log_parser or "pytest_json",
         )
     finally:
         shutil.rmtree(candidate_dir, ignore_errors=True)

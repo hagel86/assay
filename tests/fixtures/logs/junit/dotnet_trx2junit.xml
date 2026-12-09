@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Measured 2026-12-08 with dotnet test --logger:trx + trx2junit 2.1.0. -->
+<testsuites>
+  <testsuite name="Example.Alpha.AlphaTests" hostname="ci-runner" package="not available" id="0" tests="6" failures="2" errors="0" skipped="1" time="0.002" timestamp="2026-01-01T00:00:00">
+    <properties />
+    <testcase name="ParameterizedTest(input: &quot;beta&quot;)" classname="Example.Alpha.AlphaTests" time="0.000" status="1" />
+    <testcase name="SkippedTest" classname="Example.Alpha.AlphaTests" time="0.001">
+      <skipped />
+    </testcase>
+    <testcase name="ErrorTest" classname="Example.Alpha.AlphaTests" time="0.000" status="0">
+      <failure message="System.InvalidOperationException : boom from error test" type="not specified"><![CDATA[at Example.Alpha.AlphaTests.ErrorTest() in /work/AlphaTests.cs:line 29]]></failure>
+    </testcase>
+    <testcase name="PlainPass" classname="Example.Alpha.AlphaTests" time="0.000" status="1" />
+    <testcase name="ParameterizedTest(input: &quot;alpha&quot;)" classname="Example.Alpha.AlphaTests" time="0.000" status="1" />
+    <testcase name="AssertionFail" classname="Example.Alpha.AlphaTests" time="0.001" status="0">
+      <failure message="Assert.Equal() Failure: Values differ&#xA;Expected: 42&#xA;Actual:   41" type="not specified"><![CDATA[at Example.Alpha.AlphaTests.AssertionFail() in /work/AlphaTests.cs:line 17]]></failure>
+    </testcase>
+    <system-out />
+    <system-err />
+  </testsuite>
+  <testsuite name="Example.Beta.BetaTests" hostname="ci-runner" package="not available" id="1" tests="1" failures="0" errors="0" skipped="0" time="0.001" timestamp="2026-01-01T00:00:00">
+    <properties />
+    <testcase name="SecondSuitePass" classname="Example.Beta.BetaTests" time="0.001" status="1" />
+    <system-out />
+    <system-err />
+  </testsuite>
+  <testsuite name="Example.Alpha.AlphaTests+InnerSuite" hostname="ci-runner" package="not available" id="2" tests="1" failures="0" errors="0" skipped="0" time="0.001" timestamp="2026-01-01T00:00:00">
+    <properties />
+    <testcase name="NestedPass" classname="Example.Alpha.AlphaTests+InnerSuite" time="0.001" status="1" />
+    <system-out />
+    <system-err />
+  </testsuite>
+</testsuites>
