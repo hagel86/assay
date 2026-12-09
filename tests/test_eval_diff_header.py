@@ -136,6 +136,13 @@ def test_a_quoted_old_path_with_a_new_one_without_the_b_prefix_is_no_header() ->
     ), "a quoted new path with a c/ prefix"
 
 
+def test_a_plain_old_path_with_a_quoted_new_one_without_the_b_prefix_is_no_header() -> None:
+    assert _parse_diff_header('diff --git a/x.py "c/y.py"') == (
+        None,
+        False,
+    ), "a quoted new path with a c/ prefix"
+
+
 def test_an_old_path_without_the_a_prefix_is_no_header() -> None:
     assert _parse_diff_header('diff --git "x.py" b/y.py') == (
         None,
