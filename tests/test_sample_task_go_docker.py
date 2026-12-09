@@ -44,7 +44,7 @@ from assay.docker import DockerLimits, build_image
 from assay.eval.config import parse_eval_config
 from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, extract_patch
-from assay.eval.run import RunOutcome, run_eval
+from assay.eval.run import run_eval
 from assay.eval.store import EvalStore, EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import SourceTarget, TreeCache
@@ -185,9 +185,7 @@ def _eval_task(doc: dict[str, Any], image_digest: str) -> EvalTask:
     )
 
 
-def _catalog(
-    tmp_path: Path, base_commit: str, image_digest: str, test_patch: str
-) -> tuple[Path, tuple[str, ...], tuple[str, ...]]:
+def _catalog(tmp_path: Path, base_commit: str, image_digest: str, test_patch: str) -> Path:
     """A catalog of one admitted task: the sample's record, with its blobs in it."""
     doc = _task_json()
     now = datetime(2026, 12, 8, tzinfo=UTC)
@@ -242,7 +240,7 @@ def _catalog(
                 updated_at=now,
             )
         )
-    return cat_dir, tuple(doc["fail_to_pass"]), tuple(doc["pass_to_pass"])
+    return cat_dir
 
 
 def _eval_config(tmp_path: Path, cat_dir: Path) -> Any:
@@ -285,17 +283,15 @@ def _eval_config(tmp_path: Path, cat_dir: Path) -> Any:
     )
 
 
-def _run_both_arms(tmp_path: Path) -> tuple[RunOutcome, Path]:
+def _run_both_arms(tmp_path: Path) -> dict[str, tuple[EvalTrial, str | None]]:
+    """The eval run over the sample, both arms; each arm's trial row and grade log."""
     repo, base_commit = _repo_from_project(tmp_path)
     image_digest = _built_image()
     test_patch = _test_patch(tmp_path, repo)
-    cat_dir, _f2p, _p2p = _catalog(tmp_path, base_commit, image_digest, test_patch)
+    cat_dir = _catalog(tmp_path, base_commit, image_digest, test_patch)
     cfg = _eval_config(tmp_path, cat_dir)
     trees = TreeCache(tmp_path / "trees", provider_for=lambda _source: SourceTarget(str(repo)))
-    return run_eval(cfg, trees=trees), cat_dir
-
-
-def _trials(outcome: RunOutcome, cat_dir: Path) -> dict[str, tuple[EvalTrial, str | None]]:
+    outcome = run_eval(cfg, trees=trees)
     assert outcome.exit_code == 0, (outcome.exit_code, outcome.status, outcome.message)
     assert outcome.run_id is not None
     with FileCatalog(cat_dir) as cat:
@@ -313,11 +309,9 @@ def _trials(outcome: RunOutcome, cat_dir: Path) -> dict[str, tuple[EvalTrial, st
 def test_the_good_arm_fixes_the_bug_and_the_bad_arm_leaves_it_red(
     tmp_path: Path, image_teardown: None
 ) -> None:
-    _task_json()
-    _require_docker()
-    outcome, cat_dir = _run_both_arms(tmp_path)
-    rows = _trials(outcome, cat_dir)
     doc = _task_json()
+    _require_docker()
+    rows = _run_both_arms(tmp_path)
     f2p, p2p = tuple(doc["fail_to_pass"]), tuple(doc["pass_to_pass"])
 
     good, good_log = rows["good"]
