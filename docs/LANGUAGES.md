@@ -73,8 +73,9 @@ Gradle, .NET, Jest) leaves the log without any `<testcase>` — and a report wit
 test case is no report: the trial grades `INVALID` (`unparseable_report`), not a test
 failure. So the command writes its own fallback when the reporter wrote none or wrote
 no test case: one `<testcase>` with a `<failure>` child, then exit non-zero. A tree
-whose patch does not build then grades `failed_tests`, the failed tests being the
-fallback's. The Go shape needs no fallback for a broken package — gotestsum writes a
+whose patch does not build then grades `failed_tests`: that outcome holds the task's
+own required ids that stayed red, and the report the command printed is what carries
+the fallback's one failed case. The Go shape needs no fallback for a broken package — gotestsum writes a
 `TestMain` case with the build failure — but the sample carries one anyway, and Jest
 needs it because jest-junit writes `tests="0"` on a total import failure.
 

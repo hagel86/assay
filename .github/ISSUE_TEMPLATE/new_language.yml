@@ -1,6 +1,6 @@
 name: New language
 description: >
-  A language neither implemented log parser reads yet: its runner, its report, its
+  A language that neither implemented log parser reads: its runner, its report, its
   environment.
 labels: ["enhancement"]
 body:
