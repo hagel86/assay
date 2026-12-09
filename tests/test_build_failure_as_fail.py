@@ -27,7 +27,13 @@ from assay.catalog.records import AdmissionStatus, ExcusedTest
 from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.collect import registry
-from assay.collect.validation import Rejected, Validated, validate
+from assay.collect.validation import (
+    Rejected,
+    ReportFileMissing,
+    Trees,
+    Validated,
+    validate,
+)
 from assay.config import ConfigError, load_config
 from assay.parsers.junit_xml import parse
 from assay.parsers.pytest_json import TestStatus
@@ -226,6 +232,108 @@ def test_the_base_run_s_log_is_read_only_when_an_excuse_is_asked_of_it() -> None
     assert outcome == Rejected(
         "unparseable_log", "A", "no JUnit XML report was found in the log"
     ), outcome
+
+
+# --- a report file: the base run's report is read from the file too -------------------------------
+
+REPORT_FILE = "report.xml"
+# What the test command prints while it writes the report to a file: no report of it.
+PRINTED = (
+    "=== RUN   TestLimit\n"
+    "--- PASS: TestLimit (0.00s)\n"
+    "ok  \texample.com/acme/widget/internal/rate\t0.010s\n"
+)
+FILE_TREES = Trees(Path("/trees/base"), Path("/trees/with_tests"), Path("/trees/with_fix"))
+
+
+class _ReportFiles:
+    """A runner by the contract of ``report_path``: asked for the file, it answers with the
+    file's text, or raises :class:`ReportFileMissing` for a tree in ``without_a_file``;
+    asked for the output alone, it answers with what the command printed. Every call notes
+    the path it was asked for, ``None`` included."""
+
+    __test__ = False
+
+    def __init__(self, files: Mapping[str, tuple[int, str]], *, without_a_file: str = "") -> None:
+        self._files = dict(files)
+        self._without_a_file = without_a_file
+        self.asked: dict[str, str | None] = {}
+
+    def run(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+    ) -> tuple[int, str]:
+        _ = (image_digest, test_cmd, timeout)
+        self.asked[tree.name] = report_path
+        code, text = self._files[tree.name]
+        if report_path is None:
+            return code, PRINTED
+        if tree.name == self._without_a_file:
+            raise ReportFileMissing(report_path, code, PRINTED)
+        return code, text
+
+
+def _files_runner(without_a_file: str = "") -> _ReportFiles:
+    """The fixture's three runs, each writing its report to a file and printing none."""
+    return _ReportFiles(
+        {"base": (0, AT_BASE), "with_tests": (1, WITH_TESTS), "with_fix": (0, AT_BASE_AND_AFTER)},
+        without_a_file=without_a_file,
+    )
+
+
+def _from_files(runner: _ReportFiles, *, on: bool = True) -> Validated | Rejected:
+    return validate(
+        runner,  # type: ignore[arg-type]  # a stand-in for the runner protocol
+        image_digest=DIGEST,
+        trees=FILE_TREES,
+        test_cmd=CMD,
+        timeout=TIMEOUT,
+        flake_runs=1,
+        log_parser="junit_xml",
+        report_path=REPORT_FILE,
+        build_failure_as_fail=on,
+    )
+
+
+def test_the_base_run_s_report_is_read_from_the_file_like_the_other_runs() -> None:
+    runner = _files_runner()
+
+    result = validated(_from_files(runner))
+
+    assert result.fail_to_pass == (NEW,)
+    assert result.excused_tests == {NEW: PACKAGE, OLD: PACKAGE}
+    assert runner.asked == {
+        "base": REPORT_FILE,
+        "with_tests": REPORT_FILE,
+        "with_fix": REPORT_FILE,
+    }
+
+
+def test_the_base_run_is_asked_for_no_file_while_nothing_can_be_excused() -> None:
+    # Unasked, the base run stays a smoke run: its file is not asked for, and a command
+    # that writes none is no refusal.
+    runner = _files_runner(without_a_file="base")
+
+    outcome = _from_files(runner, on=False)
+
+    assert outcome == Rejected("unstable_test_ids", "compare", f"{NEW}, {OLD}, {MARKER}")
+    assert runner.asked == {"base": None, "with_tests": REPORT_FILE, "with_fix": REPORT_FILE}
+
+
+def test_a_base_run_that_wrote_no_report_file_is_a_build_failure_once_its_report_is_read() -> None:
+    runner = _files_runner(without_a_file="base")
+
+    outcome = _from_files(runner)
+
+    assert outcome == Rejected(
+        "build_failure", "A", f"the test command wrote no report file at {REPORT_FILE}"
+    ), outcome
+    assert list(runner.asked) == ["base"]
 
 
 # --- still rejected ------------------------------------------------------------------------------
