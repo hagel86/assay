@@ -25,7 +25,7 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -122,11 +122,15 @@ def _make_repo(tmp_path: Path) -> tuple[Path, str]:
     return repo, sha
 
 
-def _patch_for(repo: Path, overlay: Path, tmp_path: Path, name: str) -> str:
-    """The unified diff from the repository to a copy of it with one overlay applied."""
+def _patch_for(repo: Path, overlay: Path, tmp_path: Path, name: str, dest: str = "") -> str:
+    """The unified diff from the repository to a copy of it with one overlay applied.
+
+    An arm's overlay is named from the repository's root; the test files are
+    named from ``tests/``, the xUnit project the repository already has.
+    """
     with_overlay = tmp_path / name
     shutil.copytree(repo, with_overlay)
-    shutil.copytree(overlay, with_overlay, dirs_exist_ok=True)
+    shutil.copytree(overlay, with_overlay / dest, dirs_exist_ok=True)
     extracted = extract_patch(repo, with_overlay)
     assert isinstance(extracted, Extracted), extracted
     return extracted.patch
@@ -246,7 +250,7 @@ def _run_arm(tmp_path: Path, image_ref: str, arm: str) -> _ArmResult:
     """One arm of the sample, run by ``assay eval run`` against the built image."""
     task = _task()
     repo, base_sha = _make_repo(tmp_path)
-    test_patch = _patch_for(repo, _SAMPLE / "tests", tmp_path, "repo-with-tests")
+    test_patch = _patch_for(repo, _SAMPLE / "tests", tmp_path, "repo-with-tests", dest="tests")
     cat_dir = tmp_path / "cat"
     _seed_catalog(cat_dir, task, base_sha, image_ref, test_patch)
     config = _eval_config(cat_dir, tmp_path / "eval", arm)
@@ -308,7 +312,7 @@ def _eval_task(task: dict[str, Any], base_sha: str, image_ref: str) -> EvalTask:
 
 
 @pytest.fixture(scope="module")
-def image() -> str:
+def image() -> Iterator[str]:
     """The sample's image, built once from its Dockerfile and removed on the way out.
 
     Everything about the sample's presence is asserted before the first docker
@@ -342,7 +346,7 @@ def image() -> str:
     image_ref = done.stdout.strip()
     assert image_ref.startswith("sha256:"), image_ref
     try:
-        return image_ref
+        yield image_ref
     finally:
         subprocess.run(["docker", "rmi", "-f", _IMAGE_TAG], capture_output=True, check=False)
 
@@ -400,7 +404,9 @@ def test_a_compile_failure_grades_failed_tests_and_not_invalid(image: str, tmp_p
     tree = tmp_path / "grade" / "work"
     shutil.copytree(repo, tree)
     (tree / "src" / "Assay.Sample" / "Stats.cs").write_text(_BROKEN_STATS, encoding="utf-8")
-    ok, err = _apply_patch(tree, _patch_for(repo, _SAMPLE / "tests", tmp_path, "with-tests"))
+    ok, err = _apply_patch(
+        tree, _patch_for(repo, _SAMPLE / "tests", tmp_path, "with-tests", dest="tests")
+    )
     assert ok, err
     runner = DockerTestRunner(harden=True)
     code, log = runner.run(image, tree, tuple(task["test_cmd"]), timedelta(seconds=240))
