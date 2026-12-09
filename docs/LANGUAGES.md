@@ -52,6 +52,8 @@ rm -f /tmp/junit.xml
 <the test command, writing /tmp/junit.xml>
 r=$?
 [ -f /tmp/junit.xml ] && grep -q '<testcase' /tmp/junit.xml && cat /tmp/junit.xml
+# ...else print the one-case fallback report instead: see
+# "What a build failure must produce" below
 exit $r
 ```
 

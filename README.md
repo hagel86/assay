@@ -150,7 +150,7 @@ sources:
     environment:
       image: registry.example.net/assay/demo@sha256:0000000000000000000000000000000000000000000000000000000000000000
       test_cmd: [python, -m, pytest, tests, --json-report]
-      log_parser: pytest_json   # the implemented parser
+      log_parser: pytest_json   # one of the two implemented parsers
     snapshot: {history: none}   # none (default) | shallow
     retention: {on_remove: keep}
 ```
