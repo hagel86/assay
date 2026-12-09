@@ -67,6 +67,7 @@ def load_task(catalog: TaskCatalog, record: TaskRecord, *, include_hints: bool =
         image=record.environment.image_digest,
         test_cmd=record.environment.test_cmd,
         log_parser=record.environment.log_parser,
+        report_path=record.environment.report_path,
         problem_statement=statement,
         test_patch=test_patch,
         fail_to_pass=record.fail_to_pass,

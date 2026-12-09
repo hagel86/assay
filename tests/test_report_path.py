@@ -214,8 +214,6 @@ def test_a_source_that_names_no_file_has_none(tmp_path: Path) -> None:
         "junit.xml",
         "tmp/junit.xml",
         "",
-        12,
-        ["/tmp/junit.xml"],
         "/work/junit.xml",
         "/work/target/surefire-reports/junit.xml",
         "/work",
@@ -225,6 +223,7 @@ def test_a_source_that_names_no_file_has_none(tmp_path: Path) -> None:
         "/reports/../junit.xml",
         "/tmp/\x00junit.xml",
         "/tmp/ju\nnit.xml",
+        "/tmp/ju\x7fnit.xml",
     ],
     ids=str,
 )
@@ -254,6 +253,15 @@ def test_each_way_of_naming_a_file_outside_the_tree_is_taken_as_written(
     assert _loaded(tmp_path, path).report_path == path, path
 
 
+@pytest.mark.parametrize("value", [12, ["/tmp/junit.xml"], {"path": "/tmp/junit.xml"}, True])
+def test_a_report_path_that_is_not_a_string_is_refused_as_such(
+    tmp_path: Path, value: object
+) -> None:
+    assert _refusal(tmp_path, value) == (
+        "sources[0].environment.report_path: expected a string",
+    ), value
+
+
 def _names_a_file_outside_the_tree(text: str) -> bool:
     """The law, apart from the code: absolute, printable, no climb, and its first
     directory is not the tree the runner mounts."""
@@ -262,18 +270,48 @@ def _names_a_file_outside_the_tree(text: str) -> bool:
     return text.startswith("/") and printable and ".." not in parts and parts[:1] != ["work"]
 
 
+# A report path built as one is written: pieces joined by slashes, behind no slash, one or
+# two, with the tree's own directory, a climb, an empty piece and control characters among
+# the pieces, so that both sides of the law are generated and not only the refusals.
+_PIECES = st.one_of(
+    st.sampled_from(
+        [
+            "work",
+            "WORK",
+            "..",
+            ".",
+            "tmp",
+            "reports",
+            "junit.xml",
+            "-x",
+            "a b",
+            "ju\x7fit",
+            "\x00",
+            "\n",
+        ]
+    ),
+    st.text(alphabet=st.characters(codec="utf-8"), max_size=6),
+)
+_PATHS = st.builds(
+    lambda lead, parts: lead + "/".join(parts),
+    st.sampled_from(["", "/", "//"]),
+    st.lists(_PIECES, min_size=1, max_size=5),
+)
+
+
 @settings(deadline=None, max_examples=300)
-@given(text=st.text(max_size=120))
+@given(text=_PATHS)
 def test_whatever_is_written_as_report_path_it_loads_by_the_rule_and_never_otherwise(
     text: str,
 ) -> None:
-    """Fuzz: any text as ``report_path``. It loads with exactly that path when it names
-    a file outside the mounted tree by the law above, and is refused with the one line
-    otherwise; no text is changed on the way and none crashes the loader.
+    """Fuzz: any path-like text as ``report_path``. It loads with exactly that path when
+    it names a file outside the mounted tree by the law above, and is refused with the
+    one line otherwise; no text is changed on the way and none crashes the loader.
 
-    Kills, in ``config/schema.py``, each by a failing assertion: the mutants of
-    ``_report_path_problem`` that drop or flip a test (absolute, control character,
-    ``..``, the first directory being ``work``).
+    Kills, in ``config/schema.py``, every one of the 22 mutants of
+    ``_names_a_file_outside_the_tree``, each by a failing assertion: a test dropped or
+    flipped (absolute, control character, ``..``, the first directory being ``work``), a
+    boundary moved, or a literal altered.
     """
     tmp_path = Path(tempfile.mkdtemp(prefix="report-path-"))
     try:
@@ -389,7 +427,7 @@ def test_an_empty_report_file_is_invalid_as_a_run_that_reported_no_test_case(
     assert grade.outcome is Outcome.INVALID, (grade.outcome, grade.error_code)
     assert grade.error_code == BUILD_FAILURE, grade.error_code
     assert grade.log == (
-        "assay: build failure (exit code 0): no JUnit XML report was found in the log\n"
+        f"assay: build failure (exit code 0): no JUnit XML report was found in the log\n{empty}"
     ), grade.log
 
 
@@ -415,11 +453,22 @@ def test_a_report_file_whose_report_is_refused_is_an_unparseable_report(tmp_path
     assert grade.log == refused, grade.log
 
 
-def test_the_exit_code_is_still_checked_against_a_report_read_from_a_file(tmp_path: Path) -> None:
-    # Exit 0 with a failing case in the file: the same disagreement as with the output.
-    grade = _graded(_FileRunner([(0, F2P_FAILING)]), _task_with(REPORT_PATH), tmp_path)
+@pytest.mark.parametrize(
+    ("exit_code", "file_text", "outcome", "error_code"),
+    [
+        (0, F2P_FAILING, Outcome.FAILED_TESTS, None),
+        (3, PASSING, Outcome.INVALID, "exit_status_disagrees"),
+    ],
+)
+def test_the_exit_code_plays_the_same_part_in_the_verdict_of_a_report_read_from_a_file(
+    tmp_path: Path, exit_code: int, file_text: str, outcome: Outcome, error_code: str | None
+) -> None:
+    grade = _graded(_FileRunner([(exit_code, file_text)]), _task_with(REPORT_PATH), tmp_path)
 
-    assert (grade.outcome, grade.error_code) == (Outcome.INVALID, "exit_status_disagrees")
+    assert (grade.outcome, grade.error_code) == (outcome, error_code), (
+        grade.outcome,
+        grade.error_code,
+    )
 
 
 def test_without_a_report_path_the_output_is_parsed_as_before(tmp_path: Path) -> None:

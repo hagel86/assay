@@ -25,7 +25,7 @@ from typing import Protocol
 
 from assay import git
 from assay.collect.paths import is_test_path
-from assay.collect.validation import RunnerInstallError, RunnerTimeout
+from assay.collect.validation import ReportFileMissing, RunnerInstallError, RunnerTimeout, run_tests
 from assay.config.redact import scrub
 from assay.docker import (
     DOCKER_EXIT,
@@ -464,12 +464,20 @@ class Grader:
     def _run_once(
         self, task: EvalTask, tree: Path, secrets: Sequence[str]
     ) -> tuple[int | None, str, str | None]:
+        """One test run: ``(exit_code, log, problem)``, the problem being an infra code
+        when the run could not be made, ``BUILD_FAILURE`` when the command wrote no
+        report file, and ``None`` when the log is there to grade."""
         attempts = 1 + self._config.infra_retries
         last_err = "runner_error"
         for _ in range(attempts):
             try:
-                code, raw_log = self._runner.run(
-                    task.image, tree, task.test_cmd, self._config.timeout
+                code, raw_log = run_tests(
+                    self._runner,
+                    task.image,
+                    tree,
+                    task.test_cmd,
+                    self._config.timeout,
+                    task.report_path,
                 )
             except RunnerTimeout as exc:
                 last_err = f"grade_timeout: {scrub(str(exc), secrets)}"
@@ -477,6 +485,15 @@ class Grader:
             except RunnerInstallError as exc:
                 last_err = f"grade_install: {scrub(str(exc), secrets)}"
                 continue
+            except ReportFileMissing as missing:
+                # Not an infra fault and not retried: the command answered, and wrote
+                # no report. The reason leads the log, as for any run with no test case.
+                reason = f"assay: build failure (exit code {missing.exit_code}): {missing}"
+                return (
+                    missing.exit_code,
+                    scrub(f"{reason}\n{missing.log}", secrets),
+                    BUILD_FAILURE,
+                )
             cleaned = scrub(raw_log, secrets)
             if code == DOCKER_EXIT:
                 last_err = "docker_exit_125"
@@ -546,7 +563,25 @@ class Grader:
 
             run_results: list[Grade] = []
             for _ in range(self._config.runs):
-                code, log, infra_code = self._run_once(task, grade_tree, secrets)
+                code, log, problem = self._run_once(task, grade_tree, secrets)
+                if problem == BUILD_FAILURE:
+                    run_results.append(
+                        Grade(
+                            outcome=Outcome.INVALID,
+                            error_code=BUILD_FAILURE,
+                            f2p_passed=0,
+                            f2p_total=f2p_total,
+                            p2p_passed=0,
+                            p2p_total=p2p_total,
+                            exit_code=code,
+                            log=log,
+                            flags=tuple(flags),
+                            dropped_test_paths=dropped_tests,
+                            dropped_protected_paths=dropped_protected,
+                        )
+                    )
+                    continue
+                infra_code = problem
                 if infra_code is not None or code is None:
                     run_results.append(
                         Grade(

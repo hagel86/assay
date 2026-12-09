@@ -37,32 +37,60 @@ end here.
 ### The test command
 
 A graded run is one command in one container: `docker run --network none -v
-<tree>:/work -w /work <image> <test_cmd>`. Nothing is read back from the container —
-the log is that command's standard output and standard error joined, and the parser
-reads the XML out of it. So the command must:
+<tree>:/work -w /work <image> <test_cmd>`. The command writes its JUnit XML to a file
+and the environment names that file in `report_path`: after the command exits, assay
+reads the file out of the container, and the log is the file's text. What the command
+printed on the way — progress, a compiler's errors, a reporter's own echo — is not
+parsed and cannot corrupt the report. So the command must:
 
 1. run the tests,
-2. print the JUnit XML to standard output (`cat` the file the reporter wrote),
+2. write the JUnit XML to the file `report_path` names,
 3. keep the test run's exit status.
 
 In the shape every sample uses (`/bin/sh -c`):
 
 ```sh
-rm -f /tmp/junit.xml
 <the test command, writing /tmp/junit.xml>
-r=$?
-[ -f /tmp/junit.xml ] && cat /tmp/junit.xml
+exit $?
+```
+
+A reporter that writes into the tree copies its file out at the end (the tree is
+mounted at `/work`, and the report file may not be under it), and one that writes a
+file per test class joins them:
+
+```sh
+HOME=/tmp cargo nextest run --offline --locked; r=$?
+cp target/nextest/ci/junit.xml /tmp/junit.xml
 exit $r
 ```
 
-Name the parser on the source's environment in the collect config — the key is
-`log_parser` under `environment`, spelled `junit_xml`:
+```sh
+HOME=/tmp mvn -B -o test; r=$?
+cat target/surefire-reports/TEST-*.xml > /tmp/junit.xml
+exit $r
+```
+
+Nothing has to be removed first: each run is a container of its own, and no file is
+there until this run writes it. A run that wrote none is a build failure
+(below), its reason naming the file.
+
+Name the parser and the file on the source's environment in the collect config:
 
 ```yaml
 environment:
   test_cmd: [/bin/sh, -c, "<the command above>"]
   log_parser: junit_xml
+  report_path: /tmp/junit.xml
 ```
+
+`report_path` is an absolute path in the container, outside `/work`: the tree is the one
+place a run shares with what came before it, and a report left in it would be read as
+this run's.
+
+Without `report_path` the log is the command's standard output and standard error
+joined, and the parser reads the XML out of that one text. The command then prints the
+file the reporter wrote (`cat /tmp/junit.xml`), and nothing else it prints may read as
+a document.
 
 ### What a build failure grades
 
@@ -71,7 +99,8 @@ Gradle, .NET) leaves the log without any `<testcase>`. That is not a test result
 the command does not make one: a run that reports no test case at all is a build
 failure, whatever its exit code. Assay says so itself. The trial grades `INVALID` with
 `build_failure`, and the first line of its grade log is the reason — no report was
-found, or the report holds no test case — ahead of the runner's own output. A command
+found, or the report holds no test case — ahead of what the runner printed. A command
+that wrote no report file is the same failure, and its reason names the file. A command
 in the shape above is all a source needs. Jest is the same case in another shape:
 jest-junit writes a `tests="0"` document on a compile failure, and a document with no
 test case is no report either.
@@ -176,9 +205,12 @@ is silently dropped or merged.
   still matches. But two distinct ids in one collect run that fold to the same key
   reject as a case collision, and in a graded run one id reported with two different
   statuses is disputed and grades `INVALID` if it is a required test.
-- The log is standard output and standard error joined into one text; the parser
-  reads XML documents out of that one text and has no way to tell which stream a
-  line came from.
+- Without `report_path`, the log is standard output and standard error joined into one
+  text; the parser reads XML documents out of that one text and has no way to tell
+  which stream a line came from.
+- A report file is decoded as UTF-8, like the output; one in another encoding is read
+  with its undecodable bytes replaced, and its test ids then hold the replacement
+  character.
 - There is no check of the report's own counts against the cases it lists (JUnit's
   `tests`, `failures` attributes are not compared); a producer that misreports its
   attributes is read by its `<testcase>` elements alone.

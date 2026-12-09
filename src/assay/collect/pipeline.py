@@ -53,7 +53,7 @@ from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
 from assay.collect.paths import check_globs, is_test_path
 from assay.collect.record import assemble
 from assay.collect.validation import Rejected as ValidationRejected
-from assay.collect.validation import TestRunner, Trees, validate
+from assay.collect.validation import TestRunner, Trees, run_tests, validate
 from assay.collect.window import window_since
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.git import GitError
@@ -170,10 +170,9 @@ class _RenewingRunner:
         *,
         report_path: str | None = None,
     ) -> tuple[int, str]:
-        _ = report_path
         if self._catalog.acquire_lease(self._holder, ttl=self._ttl) is LeaseStatus.UNAVAILABLE:
             raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
-        return self._runner.run(image_digest, tree, test_cmd, timeout)
+        return run_tests(self._runner, image_digest, tree, test_cmd, timeout, report_path)
 
 
 def _take_pull(
@@ -392,6 +391,7 @@ def _take_pull(
             flake_runs=effective.flake_runs,
             flake_policy=effective.flake_policy,
             log_parser=source.environment.log_parser or "pytest_json",
+            report_path=source.environment.report_path,
         )
     finally:
         shutil.rmtree(candidate_dir, ignore_errors=True)
