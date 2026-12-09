@@ -1,0 +1,94 @@
+"""Staged build context and build_recipe edge cases."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from test_environment import RECIPE_TEXT, TAG, a_recipe, listing, recipe
+
+from assay.collect import environment
+from assay.collect.environment import build_recipe, staged_context
+from assay.testing.fake_docker import DIGEST, FakeDocker
+
+
+def test_staging_continues_copying_files_after_skipping_an_excluded_or_test_file(
+    tmp_path: Path,
+) -> None:
+    """Skipping an excluded or test file does not stop copying later files in the same directory."""
+    root = tmp_path / "ctx"
+    root.mkdir()
+    (root / "a_test.py").write_text("def test_a(): ...\n", encoding="utf-8")
+    (root / "z_keep.py").write_text("keep = 1\n", encoding="utf-8")
+
+    with staged_context(root) as staged:
+        assert listing(staged) == ["z_keep.py"], listing(staged)
+
+
+def test_build_recipe_forwards_exclude_entries_to_the_staged_context(tmp_path: Path) -> None:
+    """Files named in build_recipe's exclude parameter are absent from the staged context."""
+    recipe_path = recipe(tmp_path)
+    (recipe_path.parent / "secret.txt").write_text("do-not-copy\n", encoding="utf-8")
+    (recipe_path.parent / "keep.txt").write_text("ok\n", encoding="utf-8")
+    fake = FakeDocker()
+    seen: list[str] = []
+
+    def spy(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        if argv[1:2] == ["build"]:
+            staged = Path(argv[-1])
+            seen.extend(listing(staged))
+        return fake(argv, env, timeout)
+
+    built = build_recipe(
+        a_recipe(recipe_path, RECIPE_TEXT),
+        TAG,
+        exclude=("secret.txt",),
+        process=spy,
+    )
+
+    assert built == DIGEST
+    assert seen == ["a.Dockerfile", "keep.txt"], seen
+
+
+def test_build_recipe_writes_staged_dockerfile_as_utf8_under_c_locale(tmp_path: Path) -> None:
+    """The staged Dockerfile is written as UTF-8 even under a C/ASCII locale."""
+    recipe_path = recipe(tmp_path)
+    text = RECIPE_TEXT + "# café\n"
+    script = (
+        "from pathlib import Path\n"
+        "from assay.collect.environment import Recipe, build_recipe\n"
+        "from assay.testing.fake_docker import DIGEST, FakeDocker\n"
+        "fake = FakeDocker()\n"
+        "seen = []\n"
+        "def spy(argv, env, timeout):\n"
+        "    if argv[1:2] == ['build']:\n"
+        "        seen.append(Path(argv[argv.index('--file') + 1]).read_bytes())\n"
+        "    return fake(argv, env, timeout)\n"
+        f"text = {ascii(text)}\n"
+        f"r = Recipe(path=Path({str(recipe_path)!r}), content_ref='sha256:' + '0'*64, text=text)\n"
+        f"digest = build_recipe(r, {TAG!r}, process=spy)\n"
+        "assert digest == DIGEST, digest\n"
+        "assert seen == [text.encode('utf-8')], seen\n"
+    )
+    src_root = str(Path(environment.__file__).resolve().parents[2])
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONPATH": f"{src_root}{os.pathsep}{existing_pp}" if existing_pp else src_root,
+    }
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
