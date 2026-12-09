@@ -281,6 +281,32 @@ def _statuses(log: str) -> dict[str, TestStatus]:
     return {normalize_test_id(test_id): status for test_id, status in parsed.statuses.items()}
 
 
+# What the compile-failure test writes over the library source: text the C#
+# compiler refuses, so the run answers with the fallback case and nothing else.
+_BROKEN_STATS = "this is not C# at all\n"
+
+
+def _eval_task(task: dict[str, Any], base_sha: str, image_ref: str) -> EvalTask:
+    """The sample as the grader's compare sees it, for a run graded by hand."""
+    return EvalTask(
+        task_id=_TASK_ID,
+        content_hash="sha256:" + "0" * 64,
+        source_id="sample-dotnet",
+        base_commit=base_sha,
+        image=image_ref,
+        test_cmd=tuple(task["test_cmd"]),
+        log_parser=task["log_parser"],
+        problem_statement="",
+        test_patch="",
+        fail_to_pass=tuple(task["fail_to_pass"]),
+        pass_to_pass=tuple(task["pass_to_pass"]),
+        human_minutes=None,
+        human_bucket=None,
+        hints=None,
+        visibility="public",
+    )
+
+
 @pytest.fixture(scope="module")
 def image() -> str:
     """The sample's image, built once from its Dockerfile and removed on the way out.
@@ -373,9 +399,7 @@ def test_a_compile_failure_grades_failed_tests_and_not_invalid(image: str, tmp_p
     repo, base_sha = _make_repo(tmp_path)
     tree = tmp_path / "grade" / "work"
     shutil.copytree(repo, tree)
-    (tree / "src" / "Assay.Sample" / "Stats.cs").write_text(
-        "this is not C# at all\n", encoding="utf-8"
-    )
+    (tree / "src" / "Assay.Sample" / "Stats.cs").write_text(_BROKEN_STATS, encoding="utf-8")
     ok, err = _apply_patch(tree, _patch_for(repo, _SAMPLE / "tests", tmp_path, "with-tests"))
     assert ok, err
     runner = DockerTestRunner(harden=True)
@@ -384,25 +408,5 @@ def test_a_compile_failure_grades_failed_tests_and_not_invalid(image: str, tmp_p
     statuses = _statuses(log)
     assert set(statuses) == {normalize_test_id(_FALLBACK_ID)}, sorted(statuses)
     assert statuses[normalize_test_id(_FALLBACK_ID)] is TestStatus.FAILED, statuses
-    graded = _evaluate_run(
-        EvalTask(
-            task_id=_TASK_ID,
-            content_hash="sha256:" + "0" * 64,
-            source_id="sample-dotnet",
-            base_commit=base_sha,
-            image=image,
-            test_cmd=tuple(task["test_cmd"]),
-            log_parser=task["log_parser"],
-            problem_statement="",
-            test_patch="",
-            fail_to_pass=tuple(task["fail_to_pass"]),
-            pass_to_pass=tuple(task["pass_to_pass"]),
-            human_minutes=None,
-            human_bucket=None,
-            hints=None,
-            visibility="public",
-        ),
-        code,
-        log,
-    )
+    graded = _evaluate_run(_eval_task(task, base_sha, image), code, log)
     assert graded[0] is Outcome.FAILED_TESTS and graded[1] is None, graded
