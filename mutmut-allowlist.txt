@@ -13,6 +13,30 @@
 # The name says which mutant, in mutmut's own words. The eight digits after the @ are a
 # fingerprint of the lines it changes: once the function is edited and its mutants are
 # numbered again, the name may be another mutant's, and the entry is then refused.
+assay.collect.environment.x__install_findings__mutmut_52@53b6891f: "=" is never in bare when bare.lower() is in ("-r", "--requirement")
+assay.collect.environment.x__install_findings__mutmut_63@c0c207ef: "=" is never in bare when bare.lower() is in _VALUE_FLAGS
+assay.collect.environment.x__install_findings__mutmut_65@917ae6fa: incrementing index when index == len(tokens) exits the while loop identically and index is unused afterwards
+assay.collect.environment.x_linted_dockerfile__mutmut_15@a1b455c1: Python codec names are case-insensitive ("utf-8-sig" and "UTF-8-SIG" resolve to the same codec)
+assay.collect.environment.x__stage_tree__mutmut_2@9cefe8f4: os.walk(followlinks=None) is falsy, identical to followlinks=False
+assay.collect.environment.x__stage_tree__mutmut_4@fef05413: os.walk defaults to followlinks=False
+assay.collect.environment.x__stage_tree__mutmut_5@9a07b824: symlinked directories are removed from directories[:] before os.walk descends, so followlinks=True changes nothing
+assay.collect.environment.x__stage_tree__mutmut_16@b4399039: top-down os.walk has already created every parent directory, so mkdir(parents=None) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_17@5face14c: staged is a fresh empty temporary directory and os.walk visits each directory once, so mkdir(exist_ok=None) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_18@d528da02: top-down os.walk has already created every parent directory, so omitting parents=True behaves identically
+assay.collect.environment.x__stage_tree__mutmut_19@8d88f526: staged is a fresh empty temporary directory and os.walk visits each directory once, so omitting exist_ok=True behaves identically
+assay.collect.environment.x__stage_tree__mutmut_22@308b5f71: top-down os.walk has already created every parent directory, so mkdir(parents=False) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_23@bab7e371: staged is a fresh empty temporary directory and os.walk visits each directory once, so mkdir(exist_ok=False) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_47@04f968c9: destination.parent is already created by the top-down walk, so mkdir(parents=None) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_49@783d8b12: destination.parent is already created by the top-down walk, so omitting parents=True behaves identically
+assay.collect.environment.x__stage_tree__mutmut_51@16e94047: destination.parent is already created by the top-down walk, so mkdir(parents=False) behaves identically
+assay.collect.environment.x_build_recipe__mutmut_14@54d98eaa: Python codec names are case-insensitive ("utf-8" and "UTF-8" resolve to the same codec)
+assay.collect.environment.xǁ_Instructionǁline_at__mutmut_5@8fffeb46: zip(..., strict=None) is falsy and behaves identically to strict=False
+assay.collect.environment.xǁ_Instructionǁline_at__mutmut_8@4d4741af: strict=False is the default of zip()
+assay.collect.environment.x__instructions__mutmut_30@dce0b1ac: segment comes from raw[index].strip() and has neither leading nor trailing whitespace, so lstrip() equals rstrip()
+assay.collect.environment.x__exec_form__mutmut_11@a1ff1ae9: str.find(item, None) searches from index 0, identical to str.find(item, 0)
+assay.collect.environment.x__args_offset__mutmut_6@9026ecfe: offset > 0 and offset >= 0 both return 0 when offset == 0
+assay.collect.environment.x__args_offset__mutmut_7@b721e349: offset is an int, so offset >= 1 is identical to offset > 0 and returns 0 when offset == 0
+assay.collect.environment.x__copy_sources__mutmut_30@79b1dd36: elements is only checked with isinstance(elements, list), which is False for both "" and None
 
 assay.collect.validation.x_validate__mutmut_248@53984e87: line 296 returns before pruned is read whenever flake_policy != "test" and flaky is non-empty, and tuple(flaky) is () when flaky is empty
 assay.eval.tasks.x_load_task__mutmut_6@917c1c24: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
