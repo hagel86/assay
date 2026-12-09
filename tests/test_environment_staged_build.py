@@ -5,14 +5,26 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
+import pytest
 from test_environment import RECIPE_TEXT, TAG, a_recipe, listing, recipe
 
 from assay.collect import environment
 from assay.collect.environment import build_recipe, staged_context
 from assay.testing.fake_docker import DIGEST, FakeDocker
+
+
+@pytest.fixture(autouse=True)
+def _build_recipe_in_process(tmp_path: Path) -> Iterator[None]:
+    """Build once in process before each test here, so every test in this file is
+    held to ``build_recipe``'s mutants: the mutation run selects the tests whose
+    coverage it can see in this process, and the C-locale test's own build runs in
+    a subprocess, invisible to that selection."""
+    built = build_recipe(a_recipe(recipe(tmp_path), RECIPE_TEXT), TAG, process=FakeDocker())
+    assert built == DIGEST
+    yield
 
 
 def test_staging_continues_copying_files_after_skipping_an_excluded_or_test_file(
@@ -92,3 +104,27 @@ def test_build_recipe_writes_staged_dockerfile_as_utf8_under_c_locale(tmp_path: 
     )
 
     assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def test_build_recipe_writes_the_staged_dockerfile_as_utf8_in_process(tmp_path: Path) -> None:
+    """The staged Dockerfile is the UTF-8 bytes of the recipe's text. Asserted in
+    process — where the mutation run's per-test coverage can see this test beside
+    ``build_recipe`` (the C-locale test beside this one only exercises it in a
+    subprocess, which that run's selection cannot see) — so a staged write that
+    leaned on the platform's default encoding fails or mojibakes the café comment
+    wherever the default is not UTF-8."""
+    recipe_path = recipe(tmp_path)
+    text = RECIPE_TEXT + "# café\n"
+    fake = FakeDocker()
+    seen: list[bytes] = []
+
+    def spy(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        if argv[1:2] == ["build"]:
+            staged = Path(argv[-1])
+            seen.append((staged / "a.Dockerfile").read_bytes())
+        return fake(argv, env, timeout)
+
+    built = build_recipe(a_recipe(recipe_path, text), TAG, process=spy)
+
+    assert built == DIGEST
+    assert seen == [text.encode("utf-8")], seen

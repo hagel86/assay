@@ -26,7 +26,10 @@ After every start and every resume, the same things are checked:
   the run ended, the message saying truly why;
 - no sandbox is left behind, and no trial started past the wall;
 - a start asks the docker CLI for nothing, and a resume that goes on asks it for the two
-  questions of its sweep of what a crashed start left, and for nothing else.
+  questions of its sweep of what a crashed start left, and for nothing else;
+- one task in every seed uses ``log_parser: junit_xml`` and its judge writes JUnit XML: that
+  task is selected and graded from that XML as ``passed`` or ``failed_tests``, never
+  ``invalid`` when a valid report was written.
 
 One worker, and clocks of the run's own, so a seed gives the same run every time. What is
 checked is checked of a serial run: with several workers two trials are in flight when a
@@ -70,7 +73,6 @@ from assay.eval.store import EvalStore, EvalTrial
 from assay.eval.types import BudgetSpec, HarnessSpec
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep, FakeHandle
-from assay.testing.fake_testrunner import FakeTestRunner
 from assay.types import Outcome
 
 # The seeds that run with the suite, and the set the nightly job runs: those, and 300 more.
@@ -419,11 +421,51 @@ def _log(passes: bool) -> str:
     )
 
 
-def _answer(draw: Draw) -> tuple[int, str]:
-    """What the judge answers a trial that asks it, once."""
-    if draw.kind == _NO_REPORT:
-        return 0, json.dumps({"exitcode": 0, "summary": {"total": 0}})
-    return (0 if draw.passes else 1, _log(draw.passes))
+_JUNIT_CMD = ("gotestsum", "--junitfile", "-")
+
+
+def _junit_log(passes: bool) -> str:
+    """What the judge's test run printed, in JUnit XML: the fix is in, or it is not."""
+    f2p = (
+        '<testcase classname="example.com/app" name="TestF2P"/>'
+        if passes
+        else '<testcase classname="example.com/app" name="TestF2P">'
+        '<failure message="Failed" type="">got 1, want 2</failure></testcase>'
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<testsuites tests="2" failures="{0 if passes else 1}" errors="0">\n'
+        '  <testsuite name="example.com/app" tests="2">\n'
+        f"    {f2p}\n"
+        '    <testcase classname="example.com/app" name="TestP2P"/>\n'
+        "  </testsuite>\n"
+        "</testsuites>\n"
+    )
+
+
+class _Judge:
+    """The scripted judge: answers JUnit XML for a ``junit_xml`` task and pytest JSON for the
+    rest, consuming one draw per graded trial in order."""
+
+    def __init__(self, draws: Sequence[Draw]) -> None:
+        self._draws = iter(draws)
+        self.calls: list[tuple[tuple[str, ...], Draw]] = []
+
+    def run(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+    ) -> tuple[int, str]:
+        _ = (image_digest, tree, timeout)
+        draw = next(self._draws)
+        cmd = tuple(test_cmd)
+        self.calls.append((cmd, draw))
+        if draw.kind == _NO_REPORT:
+            return 0, json.dumps({"exitcode": 0, "summary": {"total": 0}})
+        log = _junit_log(draw.passes) if cmd == _JUNIT_CMD else _log(draw.passes)
+        return (0 if draw.passes else 1, log)
 
 
 def _came_to(draw: Draw) -> tuple[str, str | None]:
@@ -472,6 +514,19 @@ def _simulate(seed: int, tmp_path: Path) -> None:
     cfg = replace(cfg, budget=replace(cfg.budget, max_tokens_per_trial=_PER_TRIAL))
     clock = _Clock()
     catalog = cfg.catalog_path()
+    # One task in every seed uses junit_xml so task selection and grading exercise both parsers.
+    junit_task = f"github:org/repo:{scenario.tasks}"
+    with FileCatalog(catalog) as cat:
+        rec = cat.get_record(junit_task)
+        assert rec is not None
+        cat.upsert_record(
+            replace(
+                rec,
+                environment=replace(rec.environment, test_cmd=_JUNIT_CMD, log_parser="junit_xml"),
+                fail_to_pass=("example.com/app::TestF2P",),
+                pass_to_pass=("example.com/app::TestP2P",),
+            )
+        )
     run_id: str | None = None
     for nth, (script, factor) in enumerate(scenario.runs):
         if run_id is None:
@@ -488,7 +543,7 @@ def _simulate(seed: int, tmp_path: Path) -> None:
         steps, draws = _staged(script, clock)
         backend = _Backend(steps, draws, clock)
         # Only a graded trial asks the judge, once. Any other call is refused.
-        judge = FakeTestRunner([_answer(draw) for draw in draws if draw.kind in _GRADED_KINDS])
+        judge = _Judge([draw for draw in draws if draw.kind in _GRADED_KINDS])
         deadline = clock.now + budget.max_wall_hours * 3600.0
         docker = _Docker()
         out = run_eval(
@@ -520,6 +575,8 @@ def _simulate(seed: int, tmp_path: Path) -> None:
             deadline,
             lowered,
             docker,
+            junit_task,
+            judge,
         )
         if out.run_id is None:
             return
@@ -538,6 +595,8 @@ def _check(
     deadline: float,
     lowered: str | None,
     docker: _Docker,
+    junit_task: str,
+    judge: _Judge,
 ) -> None:
     """Everything that holds of one start or resume. Every failure names its seed."""
 
@@ -614,8 +673,17 @@ def _check(
         )
 
     # Each trial's row says what its run came to: the outcome, the tokens, the time, the exit.
+    junit_graded = 0
     for row in finished:
         draw = [drawn for trial, drawn in backend.answered if trial == row.trial_id][-1]
+        if row.task_id == junit_task and draw.kind in _GRADED_KINDS:
+            junit_graded += 1
+            if draw.kind in (_GRADED, _PATCHED_LIMIT):
+                expected = _PASSED if draw.passes else _FAILED
+                assert row.outcome == expected and row.error_code is None, said(
+                    f"junit_xml trial {row.trial_id} graded from JUnit XML as "
+                    f"({row.outcome!r}, {row.error_code!r}), expected ({expected!r}, None)"
+                )
         ran = draw.kind != _SANDBOX
         measured = (draw.tokens - 20, 20) if ran and draw.tokens is not None else (None, None)
         assert (
@@ -631,6 +699,10 @@ def _check(
             draw.exit_code if ran else None,
             draw.seconds if ran else None,
         ), said(f"{row.trial_id} came to {draw}, and is on the books as {row}")
+    assert sum(1 for cmd, _ in judge.calls if cmd == _JUNIT_CMD) == junit_graded, said(
+        f"judge answered {sum(1 for cmd, _ in judge.calls if cmd == _JUNIT_CMD)} JUnit runs, "
+        f"expected {junit_graded}"
+    )
 
     # The token cap, across resumes. The run counts everything it ever spent, an attempt
     # run again keeping what its first one spent; no trial started once that stood at the cap.

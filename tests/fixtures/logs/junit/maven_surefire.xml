@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Measured 2026-12-08 with Maven Surefire 3.6.1 (JUnit Jupiter 5.14.5), two class reports. -->
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="com.example.alpha.AlphaTest" time="0.023" tests="7" errors="1" skipped="1" failures="1" flakes="0">
+  <properties>
+    <property name="user.name" value="ci"/>
+    <property name="user.home" value="/home/ci"/>
+    <property name="line.separator" value="&#10;"/>
+  </properties>
+  <testcase name="assertionFail" classname="com.example.alpha.AlphaTest" time="0.003">
+    <failure message="expected 42 ==&gt; expected: &lt;42&gt; but was: &lt;41&gt;" type="org.opentest4j.AssertionFailedError"><![CDATA[org.opentest4j.AssertionFailedError: expected 42 ==> expected: <42> but was: <41>]]></failure>
+  </testcase>
+  <testcase name="errorTest" classname="com.example.alpha.AlphaTest" time="0.001">
+    <error message="boom from error test" type="java.lang.IllegalStateException"><![CDATA[java.lang.IllegalStateException: boom from error test]]></error>
+  </testcase>
+  <testcase name="skippedTest" classname="com.example.alpha.AlphaTest" time="0.0">
+    <skipped message="skipped on purpose"/>
+  </testcase>
+  <testcase name="parameterizedTest(String)[1]" classname="com.example.alpha.AlphaTest" time="0.002"/>
+  <testcase name="parameterizedTest(String)[2]" classname="com.example.alpha.AlphaTest" time="0.001"/>
+  <testcase name="plainPass" classname="com.example.alpha.AlphaTest" time="0.0"/>
+  <testcase name="nestedPass" classname="com.example.alpha.AlphaTest$InnerSuite" time="0.0"/>
+</testsuite>
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="com.example.beta.BetaTest" time="0.015" tests="1" errors="0" skipped="0" failures="0" flakes="0">
+  <properties>
+    <property name="user.name" value="ci"/>
+  </properties>
+  <testcase name="secondSuitePass" classname="com.example.beta.BetaTest" time="0.01"/>
+</testsuite>

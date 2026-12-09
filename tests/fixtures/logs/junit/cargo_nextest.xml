@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Measured 2026-12-08 with cargo-nextest 0.9.152 (`report-skipped = "ignored"`). -->
+<testsuites name="nextest-run" tests="6" skipped="1" failures="2" errors="0" uuid="00000000-0000-0000-0000-000000000001" timestamp="2026-01-01T00:00:00.000+00:00" time="0.003">
+    <testsuite name="shapes" tests="4" skipped="1" errors="0" failures="1">
+        <testcase name="arithmetic::tests::ignored_test" classname="shapes" time="0.000">
+            <skipped message="Skipped: test does not match the run-ignored option"/>
+        </testcase>
+        <testcase name="arithmetic::tests::should_panic_test" classname="shapes" timestamp="2026-01-01T00:00:00.000+00:00" time="0.002"/>
+        <testcase name="arithmetic::tests::assertion_fails" classname="shapes" timestamp="2026-01-01T00:00:00.000+00:00" time="0.001">
+            <failure message="thread &apos;arithmetic::tests::assertion_fails&apos; (191) panicked at src/arithmetic.rs:16:9" type="test failure with exit code 101">assertion `left == right` failed</failure>
+            <system-out>test arithmetic::tests::assertion_fails ... FAILED</system-out>
+            <system-err>panicked at src/arithmetic.rs:16:9</system-err>
+        </testcase>
+        <testcase name="arithmetic::tests::plain_passes" classname="shapes" timestamp="2026-01-01T00:00:00.000+00:00" time="0.002"/>
+    </testsuite>
+    <testsuite name="shapes::it" tests="2" skipped="0" errors="0" failures="1">
+        <testcase name="integration_plain_passes" classname="shapes::it" timestamp="2026-01-01T00:00:00.000+00:00" time="0.001"/>
+        <testcase name="integration_assertion_fails" classname="shapes::it" timestamp="2026-01-01T00:00:00.000+00:00" time="0.002">
+            <failure message="thread &apos;integration_assertion_fails&apos; (196) panicked at tests/it.rs:8:5" type="test failure with exit code 101">assertion failed</failure>
+            <system-out>test integration_assertion_fails ... FAILED</system-out>
+            <system-err>panicked at tests/it.rs:8:5</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

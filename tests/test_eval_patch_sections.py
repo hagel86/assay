@@ -88,6 +88,22 @@ def test_a_last_line_without_its_newline_is_kept_as_it_is() -> None:
     assert _filter_patch(bare, test_paths=(), protected_globs=()) == (bare, (), ()), bare
 
 
+def test_a_plain_old_path_with_a_stray_quote_is_no_header_at_all() -> None:
+    stray = 'diff --git a/foo b"ar"\n@@ -1 +1 @@\n-a\n+b\n'
+    assert _split_diff_sections(stray) == [((), stray, False)], stray
+    assert _filter_patch(stray, test_paths=(), protected_globs=("**/conftest.py",)) == (
+        stray,
+        (),
+        (),
+    ), stray
+
+
+def test_a_quoted_old_path_with_a_second_path_not_under_b_is_no_header() -> None:
+    stray = 'diff --git "a/x" c/y\n@@ -1 +1 @@\n-a\n+b\n'
+    assert _split_diff_sections(stray) == [((), stray, False)], stray
+    assert _filter_patch(stray, test_paths=(), protected_globs=()) == (stray, (), ()), stray
+
+
 def test_a_test_path_at_the_top_level_and_one_nested_are_both_dropped() -> None:
     root = (
         "diff --git a/test_x.py b/test_x.py\n"
@@ -221,6 +237,36 @@ def test_an_uncertain_header_is_said_just_as_its_line_was_written() -> None:
         (),
         ("diff --git a/x b/y.py b/ENDX",),
     ), ending_x
+
+
+def test_a_header_ending_in_x_or_space_keeps_its_trailing_character() -> None:
+    ending_x = "diff --git a/appX b/appX\n--- a/appX\n+++ b/appX\n@@ -1 +1 @@\n-a\n+b\n"
+    assert _split_diff_sections(ending_x) == [(("appX",), ending_x, False)], ending_x
+
+    ending_space = "diff --git a/app  b/app \n--- a/app \n+++ b/app \n@@ -1 +1 @@\n-a\n+b\n"
+    assert _split_diff_sections(ending_space) == [(("app ",), ending_space, False)], ending_space
+
+
+def test_an_uncertain_header_keeps_trailing_space_and_respects_custom_test_paths() -> None:
+    trailing_space = (
+        "diff --git a/x b/y.py b/other.py \n"
+        "similarity index 100%\nrename from x\nrename to other.py \n"
+    )
+    assert _filter_patch(trailing_space, test_paths=(), protected_globs=("**/conftest.py",)) == (
+        "",
+        (),
+        ("diff --git a/x b/y.py b/other.py ",),
+    ), trailing_space
+
+    custom_test = (
+        "diff --git a/specs/x b/y.py b/other.py\n"
+        "similarity index 100%\nrename from specs/x\nrename to other.py\n"
+    )
+    assert _filter_patch(custom_test, test_paths=("specs/**",), protected_globs=()) == (
+        "",
+        ("diff --git a/specs/x b/y.py b/other.py",),
+        (),
+    ), custom_test
 
 
 def test_an_uncertain_header_is_said_with_a_trailing_space_it_holds() -> None:

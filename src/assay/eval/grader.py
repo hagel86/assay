@@ -26,7 +26,8 @@ from assay.docker import (
 )
 from assay.eval.tasks import EvalTask
 from assay.eval.types import GradingSpec
-from assay.parsers import pytest_json
+from assay.parsers import parser_for
+from assay.parsers.junit_xml import DuplicateTestIds
 from assay.parsers.pytest_json import TestStatus, UnparseableLog, normalize_test_id
 from assay.types import Outcome
 
@@ -289,68 +290,45 @@ def _apply_patch(tree: Path, patch: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _invalid_run(
+    code: str, required: tuple[str, ...]
+) -> tuple[Outcome, str | None, int, int, tuple[str, ...], tuple[str, ...]]:
+    return (Outcome.INVALID, code, 0, 0, (), required)
+
+
 def _evaluate_run(
     task: EvalTask, exit_code: int, log: str
 ) -> tuple[Outcome, str | None, int, int, tuple[str, ...], tuple[str, ...]]:
     f2p_total = len(task.fail_to_pass)
     p2p_total = len(task.pass_to_pass)
-    count = pytest_json.count_reports(log)
+    required = task.fail_to_pass + task.pass_to_pass
+    parser = parser_for(task.log_parser)
+    if parser is None:
+        return _invalid_run("unsupported_log_parser", required)
+    count = parser.count_reports(log)
     if count == 0:
-        return (
-            Outcome.INVALID,
-            "unparseable_report",
-            0,
-            0,
-            (),
-            task.fail_to_pass + task.pass_to_pass,
-        )
+        return _invalid_run("unparseable_report", required)
     if count > 1:
-        return (
-            Outcome.INVALID,
-            "multiple_reports",
-            0,
-            0,
-            (),
-            task.fail_to_pass + task.pass_to_pass,
-        )
+        return _invalid_run("multiple_reports", required)
 
     try:
-        parsed = pytest_json.parse(log)
+        parsed = parser.parse(log)
+    except DuplicateTestIds:
+        return _invalid_run("duplicate_tests", required)
     except UnparseableLog:
-        return (
-            Outcome.INVALID,
-            "unparseable_report",
-            0,
-            0,
-            (),
-            task.fail_to_pass + task.pass_to_pass,
-        )
+        return _invalid_run("unparseable_report", required)
 
-    doc = pytest_json.raw_report(log)
+    doc = parser.raw_report(log)
     if doc is not None:
         rep_ec = doc.get("exitcode")
         if isinstance(rep_ec, int) and not isinstance(rep_ec, bool) and rep_ec != exit_code:
-            return (
-                Outcome.INVALID,
-                "report_inconsistent",
-                0,
-                0,
-                (),
-                task.fail_to_pass + task.pass_to_pass,
-            )
+            return _invalid_run("report_inconsistent", required)
         summary = doc.get("summary")
         tests_list = doc.get("tests")
         if isinstance(summary, dict) and isinstance(tests_list, list):
             total = summary.get("total")
             if isinstance(total, int) and not isinstance(total, bool) and total != len(tests_list):
-                return (
-                    Outcome.INVALID,
-                    "report_inconsistent",
-                    0,
-                    0,
-                    (),
-                    task.fail_to_pass + task.pass_to_pass,
-                )
+                return _invalid_run("report_inconsistent", required)
 
     norm_statuses: dict[str, TestStatus] = {}
     disputed_norm = {normalize_test_id(d) for d in parsed.disputed}
@@ -363,9 +341,8 @@ def _evaluate_run(
         else:
             norm_statuses[norm_id] = status
 
-    required = task.fail_to_pass + task.pass_to_pass
     if any(normalize_test_id(req) in disputed_norm for req in required):
-        return (Outcome.INVALID, "disputed_test", 0, 0, (), required)
+        return _invalid_run("disputed_test", required)
 
     passed_list: list[str] = []
     failed_list: list[str] = []

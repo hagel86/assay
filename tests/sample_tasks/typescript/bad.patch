@@ -1,0 +1,12 @@
+diff --git a/src/slug.ts b/src/slug.ts
+index 535ea4c..7987aa0 100644
+--- a/src/slug.ts
++++ b/src/slug.ts
+@@ -9,5 +9,6 @@ export function slugify(title: string): string {
+     .trim()
+     .toLowerCase()
+     .replace(/[^a-z0-9]+/g, "-")
+-    .replace(/^-+/, "");
++    .replace(/^-+/, "")
++    .replace(/[.!]+$/, "");
+ }

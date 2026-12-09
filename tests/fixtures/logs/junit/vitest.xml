@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Measured 2026-12-08 with Vitest 5.1.2 (`--reporter=junit`); note the space before `?>`. -->
+<testsuites name="vitest tests" tests="7" failures="2" errors="0" time="0.005555376">
+    <testsuite name="src/alpha.test.js" timestamp="2026-01-01T00:00:00.000Z" hostname="ci-runner" tests="6" failures="2" errors="0" skipped="1" time="0.004422292">
+        <testcase classname="src/alpha.test.js" name="plain passing test" time="0.000577125">
+        </testcase>
+        <testcase classname="src/alpha.test.js" name="assertion failing test" time="0.002159">
+            <failure message="expected 4 to be 5 // Object.is equality" type="AssertionError">
+AssertionError: expected 4 to be 5
+            </failure>
+        </testcase>
+        <testcase classname="src/alpha.test.js" name="skipped test" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="src/alpha.test.js" name="thrown runtime error test" time="0.000206">
+            <failure message="uncaught runtime error from test body" type="TypeError">
+TypeError: uncaught runtime error from test body
+            </failure>
+        </testcase>
+        <testcase classname="src/alpha.test.js" name="outer describe &gt; inner describe &gt; nested passing test" time="0.000056667">
+        </testcase>
+        <testcase classname="src/alpha.test.js" name="adds 1 + 2 to equal 3" time="0.000051375">
+        </testcase>
+    </testsuite>
+    <testsuite name="src/beta.test.js" timestamp="2026-01-01T00:00:00.000Z" hostname="ci-runner" tests="1" failures="0" errors="0" skipped="0" time="0.001133084">
+        <testcase classname="src/beta.test.js" name="beta suite &gt; beta plain passing test" time="0.000572">
+        </testcase>
+    </testsuite>
+</testsuites>

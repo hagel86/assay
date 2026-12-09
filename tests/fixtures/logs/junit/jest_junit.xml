@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Measured 2026-12-08 with jest 30.5.2 and jest-junit 17.0.0 (default templates). -->
+<testsuites name="jest tests" tests="7" failures="3" errors="0" time="0.213">
+  <testsuite name="beta suite" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.071" tests="1">
+    <testcase classname="beta suite beta plain passing test" name="beta suite beta plain passing test" time="0.001">
+    </testcase>
+  </testsuite>
+  <testsuite name="undefined" errors="0" failures="3" skipped="1" timestamp="2026-01-01T00:00:00" time="0.082" tests="6">
+    <testcase classname=" plain passing test" name=" plain passing test" time="0.002">
+    </testcase>
+    <testcase classname=" assertion failing test" name=" assertion failing test" time="0">
+      <failure>Error: expect(received).toBe(expected)
+Expected: 5
+Received: 4
+    at new Promise (&lt;anonymous&gt;)</failure>
+    </testcase>
+    <testcase classname=" skipped test" name=" skipped test" time="0">
+      <skipped/>
+    </testcase>
+    <testcase classname=" thrown runtime error test" name=" thrown runtime error test" time="0">
+      <failure>TypeError: uncaught runtime error from test body</failure>
+    </testcase>
+    <testcase classname="outer describe inner describe nested passing test" name="outer describe inner describe nested passing test" time="0">
+    </testcase>
+    <testcase classname=" adds 2 + 3 to equal 6" name=" adds 2 + 3 to equal 6" time="0">
+      <failure>Error: expect(received).toBe(expected)
+Expected: &quot;6&quot;
+Received: &quot;5&quot;</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

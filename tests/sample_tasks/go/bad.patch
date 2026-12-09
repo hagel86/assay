@@ -1,0 +1,15 @@
+diff --git a/median.go b/median.go
+index f394e27..b52e02a 100644
+--- a/median.go
++++ b/median.go
+@@ -19,5 +19,9 @@ func Median(values []float64) (float64, error) {
+ 	sorted := make([]float64, len(values))
+ 	copy(sorted, values)
+ 	sort.Float64s(sorted)
+-	return sorted[len(sorted)/2], nil
++	mid := len(sorted) / 2
++	if len(sorted)%2 == 1 {
++		return sorted[mid], nil
++	}
++	return sorted[mid-1], nil
+ }

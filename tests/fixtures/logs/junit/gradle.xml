@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Measured 2026-12-08 with Gradle 8.14.8 (JUnit Jupiter 5.14.5), three class reports. -->
+<testsuite name="com.example.alpha.AlphaTest" tests="6" skipped="1" failures="2" errors="0" timestamp="2026-01-01T00:00:00.000Z" hostname="ci-runner" time="0.025">
+  <properties/>
+  <testcase name="assertionFail()" classname="com.example.alpha.AlphaTest" time="0.007">
+    <failure message="org.opentest4j.AssertionFailedError: expected 42 ==&gt; expected: &lt;42&gt; but was: &lt;41&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected 42</failure>
+  </testcase>
+  <testcase name="errorTest()" classname="com.example.alpha.AlphaTest" time="0.001">
+    <failure message="java.lang.IllegalStateException: boom from error test" type="java.lang.IllegalStateException">java.lang.IllegalStateException: boom from error test</failure>
+  </testcase>
+  <testcase name="skippedTest()" classname="com.example.alpha.AlphaTest" time="0.0">
+    <skipped/>
+  </testcase>
+  <testcase name="[1] alpha" classname="com.example.alpha.AlphaTest" time="0.003"/>
+  <testcase name="[2] beta" classname="com.example.alpha.AlphaTest" time="0.0"/>
+  <testcase name="plainPass()" classname="com.example.alpha.AlphaTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.alpha.AlphaTest$InnerSuite" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-01-01T00:00:00.000Z" hostname="ci-runner" time="0.0">
+  <properties/>
+  <testcase name="nestedPass()" classname="com.example.alpha.AlphaTest$InnerSuite" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.beta.BetaTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-01-01T00:00:00.000Z" hostname="ci-runner" time="0.0">
+  <properties/>
+  <testcase name="secondSuitePass()" classname="com.example.beta.BetaTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
