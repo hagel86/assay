@@ -599,6 +599,81 @@ def test_an_excused_candidate_waits_for_review_with_its_excused_tests_on_the_rec
     assert "at severity 1: write a requirements brief" in capsys.readouterr().err
 
 
+def _collected_for_review(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    after: str = AT_BASE_AND_AFTER,
+) -> Path:
+    """Collect the fixture's pull with the setting on, through the command: it waits."""
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a",
+                "acme/widget",
+                build_failure_as_fail=True,
+                environment={"test_cmd": ["gotestsum"], "log_parser": "junit_xml"},
+            )
+        ],
+    )
+    history = History(git_repo)
+    history.land(1)
+    fake_providers(monkeypatch, {"a": history.source})
+    runner = _ByTree({"base": (0, AT_BASE), "with_tests": (1, WITH_TESTS), "with_fix": (0, after)})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    assert main(["collect", "--config", str(config)]) == 0, capsys.readouterr().err
+    return config
+
+
+def test_a_reviewer_who_prunes_an_excused_test_leaves_no_excuse_for_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A reviewer who finds that the statement does not name what an excused test uses
+    # removes that test with a reason, as any other fail-to-pass test. The test patch
+    # adds two tests here, so one is left.
+    again = f"{PACKAGE}::TestBurstAgain"
+    after = _suite(
+        PACKAGE, ("TestBurst", "passed"), ("TestBurstAgain", "passed"), ("TestLimit", "passed")
+    ) + _suite(NEIGHBOUR, *_NEIGHBOUR_PASSING)
+    config = _collected_for_review(tmp_path, monkeypatch, git_repo, capsys, after)
+
+    approved = main(
+        [
+            "review",
+            "approve",
+            TASK_ID,
+            "--config",
+            str(config),
+            "--reviewer",
+            "kim",
+            "--bucket",
+            "under_15_min",
+            "--brief",
+            "Expected behaviour: a burst is limited to the rate of the package beside it.",
+            "--prune-f2p",
+            NEW,
+            "--reason",
+            "the test uses Burst.Limit, which the statement never names",
+        ]
+    )
+
+    assert approved == 0, capsys.readouterr().err
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record(TASK_ID)
+        assert record is not None
+    assert record.admission_status is AdmissionStatus.ADMITTED
+    assert record.fail_to_pass == (again,)
+    assert record.review_pruned_tests == (NEW,)
+    assert record.pass_to_pass == (OLD, ADD, RATE)
+    assert record.excused_tests == (ExcusedTest(again, PACKAGE), ExcusedTest(OLD, PACKAGE))
+
+
 def test_a_candidate_with_nothing_excused_is_admitted_as_before_and_shows_no_excuse(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
