@@ -18,7 +18,8 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 
@@ -112,31 +113,38 @@ def _overlay_tree(dest: Path, arm: str | None) -> Path:
     return dest
 
 
-def _extracted_arm_patch(arm: str) -> str:
-    """What ``extract_patch`` computes for one arm's overlay: the patch a trial keeps."""
-    base = SAMPLE_DIR / "project"
-    with_arm = _overlay_tree(_tree_dir("caldate-arm-"), arm)
+@contextmanager
+def _sample_tree(arm: str | None = None, *, task_tests: bool = False) -> Iterator[Path]:
+    """A throwaway tree of the sample's project, with the arm's overlay or the task's
+    tests copied over it, gone again when the block ends."""
+    tree = _overlay_tree(_tree_dir("caldate-sample-"), arm)
+    if task_tests:
+        shutil.copytree(SAMPLE_DIR / "tests", tree / "tests")
     try:
-        extracted = extract_patch(base, with_arm)
-        assert isinstance(extracted, Extracted), extracted
-        return extracted.patch
+        yield tree
     finally:
-        shutil.rmtree(with_arm.parent, ignore_errors=True)
+        shutil.rmtree(tree.parent, ignore_errors=True)
+
+
+def _extracted_arm(arm: str) -> Extracted:
+    """What ``extract_patch`` computes for one arm's overlay: the patch a trial keeps."""
+    with _sample_tree(arm) as with_arm:
+        extracted = extract_patch(SAMPLE_DIR / "project", with_arm)
+        assert isinstance(extracted, Extracted), extracted
+        return extracted
+
+
+def _extracted_arm_patch(arm: str) -> str:
+    return _extracted_arm(arm).patch
 
 
 def _extracted_test_patch() -> str:
     """What the sample's ``tests/`` tree is applied as: the grader's test patch."""
-    base = SAMPLE_DIR / "project"
-    with_tests = Path(tempfile.mkdtemp(prefix="caldate-tests-")) / "tree"
-    try:
-        shutil.copytree(base, with_tests)
-        shutil.copytree(SAMPLE_DIR / "tests", with_tests / "tests")
-        extracted = extract_patch(base, with_tests)
+    with _sample_tree(task_tests=True) as with_tests:
+        extracted = extract_patch(SAMPLE_DIR / "project", with_tests)
         assert isinstance(extracted, Extracted), extracted
         assert extracted.patch.strip(), "the sample's test patch is empty"
         return extracted.patch
-    finally:
-        shutil.rmtree(with_tests.parent, ignore_errors=True)
 
 
 def _junit_case(test_id: str, failed: bool) -> str:
@@ -323,12 +331,7 @@ def test_the_arm_patches_match_the_overlay_trees() -> None:
     """good.patch and bad.patch are what extract_patch computes from the overlays."""
     _require_sample()
     for arm in ("good", "bad"):
-        with_arm = _overlay_tree(_tree_dir("caldate-patch-"), arm)
-        try:
-            extracted = extract_patch(SAMPLE_DIR / "project", with_arm)
-        finally:
-            shutil.rmtree(with_arm.parent, ignore_errors=True)
-        assert isinstance(extracted, Extracted), extracted
+        extracted = _extracted_arm(arm)
         assert extracted.patch.strip(), f"the {arm} arm changes nothing"
         assert extracted.files == ("src/lib.rs",), extracted.files
         assert extracted.patch == (SAMPLE_DIR / f"{arm}.patch").read_text(encoding="utf-8"), (
