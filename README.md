@@ -165,8 +165,10 @@ Notes on this shape:
   `log_parser` is optional.
 - A `private` or `held_out` source must name auth (see Security below). A `public` source
   may omit auth or use `{auth: {method: none}}`.
-- `catalog` must be a `file://` URI with an absolute path and no host. `postgres://` and
-  `s3://` catalogs are not supported yet.
+- `catalog` is a `file://` URI with an absolute path and no host, or a path read against
+  the config file's directory: a relative one names a directory beside the config, an
+  absolute one is that directory. `postgres://` and `s3://` catalogs are not supported
+  yet.
 
 ## Config reference
 
@@ -176,7 +178,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 |---|---|---|
 | `schema_version` | `1` | Config schema version. |
 | `collector_version` | e.g. `0.1.0` | Minimum build that may load this config; a newer requirement refuses to load on an older build. |
-| `catalog` | `file:///abs/path` | SQLite catalog location. Absolute `file://` only for now. |
+| `catalog` | `file:///abs/path`, or a path | SQLite catalog location. A path is read against the config file's directory. |
 | `flake_policy` | `instance` \| `test` | What a test that passes and fails across replays does to the candidate. |
 | `sources[].id` | string | Unique per config. |
 | `sources[].provider` | `github` | `github` is the only provider with a registered implementation. |

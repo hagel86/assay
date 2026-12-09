@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, timedelta
@@ -24,6 +26,10 @@ from assay.config.schema import (
     build_config,
 )
 
+# How a config's ``catalog`` says it is not a path: a scheme and a colon (``file://``,
+# ``file:``, ``https:``). The schema judges such a value; anything else is a path.
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
+
 
 def parse_config(data: object, running_version: str = __version__) -> CollectorConfig:
     """Validate a document that has already been parsed from YAML."""
@@ -31,10 +37,46 @@ def parse_config(data: object, running_version: str = __version__) -> CollectorC
 
 
 def load_config(path: Path | str, running_version: str = __version__) -> CollectorConfig:
-    """Read and validate a YAML config file."""
-    name = Path(path).name
-    text = read_config_text(Path(path))
-    return build_config(parse_yaml(text, name), running_version=running_version, origin=name)
+    """Read and validate a YAML config file.
+
+    A ``catalog`` written as a path is read against the config file's directory, so a
+    config kept beside its store names the store relatively and loads the same from
+    any working directory: ``catalog: ../stores/acme`` is the ``file://`` URI of that
+    path under the config file's directory. An absolute path, and a ``file://`` URI,
+    name the same directory from anywhere.
+    """
+    file = Path(path)
+    data = parse_yaml(read_config_text(file), file.name)
+    return build_config(
+        _catalog_beside(data, file.absolute().parent),
+        running_version=running_version,
+        origin=file.name,
+    )
+
+
+def _catalog_beside(data: object, directory: Path) -> object:
+    """``data`` with a catalog written as a path made absolute against ``directory``.
+
+    A loaded config always carries a ``file://`` URI with an absolute path — the one
+    spelling the schema admits and every reader of the catalog expects — whichever way
+    it was written. Everything the value rule below leaves alone is left exactly as it
+    is for the schema to judge, and so is a document that is not a mapping.
+    """
+    if not isinstance(data, dict):
+        return data
+    return {**data, "catalog": _catalog_uri(data.get("catalog"), directory)}
+
+
+def _catalog_uri(value: object, directory: Path) -> object:
+    """A catalog's value as the loaded config carries it.
+
+    A plain path, relative to the config file's directory, becomes the ``file://`` URI
+    of that path under it. Everything else is given back as it is: a value with a scheme
+    (``file://…``, ``file:…``, ``https://…``), an empty string, and another type.
+    """
+    if isinstance(value, str) and value and not _SCHEME.match(value):
+        return "file://" + os.path.normpath(directory / value)
+    return value
 
 
 def read_config_text(path: Path, newline: str | None = None) -> str:

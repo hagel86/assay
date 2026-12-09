@@ -121,3 +121,6 @@ assay.collect.pins.x__named__mutmut_43@d6bcfdc2: split takes [0], which is the s
 assay.collect.pins.x__named__mutmut_46@a942c146: split takes [0], which is the same prefix for any maxsplit
 assay.collect.pins.x__segments__mutmut_4@6b9d885b: None and the empty string are both falsy quote sentinels
 assay.collect.pins.x__segments__mutmut_11@684696a4: None and the empty string are both falsy quote sentinels
+assay.config.loader.x_read_config_text__mutmut_7@c4a8be47: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.config.loader.x_config_hash__mutmut_9@91e81ab6: ensure_ascii is True by default in json.dumps, so dropping the argument changes nothing
+assay.config.loader.x_config_hash__mutmut_21@b3700b6f: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
