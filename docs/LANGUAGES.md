@@ -80,7 +80,8 @@ What a build failure is not: a report with some test cases in it, even where oth
 packages failed to build. gotestsum writes a broken package's failure as one case named
 `TestMain` with an empty `classname`, beside the cases of the packages that ran; the
 grade is then `failed_tests` on the task's own ids, not `INVALID`. During collect the
-same run rejects as `build_failure` with the reason as its detail
+report is compared like any other: B holds the broken package's case where C holds the
+package's tests, and the candidate is rejected as `unstable_test_ids`
 ([docs/COLLECTOR.md](COLLECTOR.md#55-validation)).
 
 A test command that writes its own fallback case — one `<testcase>` with a `<failure>`
