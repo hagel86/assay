@@ -1,7 +1,7 @@
 [build-system]
 # 1.27 is the first hatchling with the final PEP 639: an SPDX `license` string becomes
 # `License-Expression` metadata, and `license-files` ships the text in the wheel.
-requires = ["hatchling>=1.27"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
