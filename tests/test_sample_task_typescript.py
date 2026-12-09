@@ -9,21 +9,43 @@ here; the real grading is ``tests/test_sample_task_typescript_docker.py``.
 from __future__ import annotations
 
 import json
-import re
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
 from assay.collect.environment import lint_dockerfile
+from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, extract_patch
-from assay.parsers.junit_xml import count_reports, parse
-from assay.parsers.pytest_json import TestStatus
+from assay.eval.tasks import EvalTask
+from assay.testing.fake_testrunner import FakeTestRunner
+from assay.types import Outcome
 
 SAMPLE = Path(__file__).resolve().parent / "sample_tasks" / "typescript"
 TASK_JSON = SAMPLE / "task.json"
-FALLBACK_ID = "compile::the test command wrote no JUnit report"
-# The same case as the log holds it, before any parser has read it.
-FALLBACK_CASE_NAME = 'name="the test command wrote no JUnit report"'
+# What the sample's command answers for a tree that does not compile, measured in the
+# sample's image (jest-junit writes its XML with no testcase in it, and Jest then
+# prints the suite's failure). Its colour codes are left out here.
+JEST_COMPILE_FAILURE_LOG = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="0" failures="0" errors="0" time="0.466">
+</testsuites>
+FAIL src/slug.test.ts
+  ● Test suite failed to run
+
+    src/slug.ts:6:23 - error TS1005: ')' expected.
+
+    6     .replace(/^-+/, ""; // one paren short: the tree does not compile
+                            ~
+
+Test Suites: 1 failed, 1 total
+Tests:       0 total
+Snapshots:   0 total
+Time:        0.467 s
+Ran all test suites.
+
+"""
+# What the JUnit parser says of that report, and so the reason the grade keeps.
+BUILD_FAILURE_REASON = "the JUnit XML report holds no test cases"
 
 
 def _task_json() -> dict[str, object]:
@@ -41,13 +63,38 @@ def _ids(task: Mapping[str, object], key: str) -> tuple[str, ...]:
     return tuple(ids)
 
 
-def _test_command(task: dict[str, object]) -> str:
+def _cmd(task: dict[str, object]) -> tuple[str, ...]:
     cmd = task["test_cmd"]
     assert isinstance(cmd, list), "test_cmd must be a list of strings"
     assert all(isinstance(part, str) for part in cmd), "test_cmd must be a list of strings"
     assert cmd[:2] == ["/bin/sh", "-c"], "test_cmd must run its command through /bin/sh -c"
-    command: str = cmd[2]
+    return tuple(cmd)
+
+
+def _test_command(task: dict[str, object]) -> str:
+    command: str = _cmd(task)[2]
     return command
+
+
+def _eval_task(task: dict[str, object]) -> EvalTask:
+    """The task.json as the grader sees it: its command, its parser and its ids."""
+    return EvalTask(
+        task_id=str(task["task_id"]),
+        content_hash="sha256:" + "0" * 64,
+        source_id="sample-typescript",
+        base_commit="0" * 40,
+        image="sha256:" + "1" * 64,
+        test_cmd=_cmd(task),
+        log_parser=str(task["log_parser"]),
+        problem_statement="",
+        test_patch="",
+        fail_to_pass=_ids(task, "fail_to_pass"),
+        pass_to_pass=_ids(task, "pass_to_pass"),
+        human_minutes=None,
+        human_bucket=None,
+        hints=None,
+        visibility="public",
+    )
 
 
 def test_the_sample_dockerfile_lints_without_an_error_finding() -> None:
@@ -78,21 +125,33 @@ def test_every_test_id_names_a_file_the_test_patch_provides() -> None:
             assert provided.is_file(), f"{test_id} names no file the test patch provides"
 
 
-def test_the_test_command_writes_a_fallback_case_when_no_testcase_was_written() -> None:
-    """A compile or import failure makes Jest write an XML with ``tests="0"``: the command
-    must emit its own one-case failed report then, so the trial grades a failure."""
+def test_a_jest_report_with_no_test_case_is_a_build_failure_and_the_command_writes_none(
+    tmp_path: Path,
+) -> None:
+    """A compile or import failure makes Jest write an XML with ``tests="0"`` and no
+    testcase in it: nothing was tested. The command must not write a case of its own
+    over that, and the run is graded invalid as a build failure, whatever the exit code."""
     task = _task_json()
     command = _test_command(task)
-    assert "<testcase" in command, "the test command never checks that a testcase was written"
-    match = re.search(r"printf '%s\\n' '(.+?)'; r=1", command)
-    assert match is not None, "the test command carries no one-case failed fallback report"
-    log = f"the runner prints its own text here\n{match.group(1)}\n"
-    assert count_reports(log) == 1
-    parsed = parse(log)
-    assert dict(parsed.statuses) == {FALLBACK_ID: TestStatus.FAILED}
-    assert FALLBACK_ID not in _ids(task, "fail_to_pass"), (
-        "the fallback's id must not collide with the task's ids"
-    )
+    assert "<testcase" not in command, "the test command writes a report of its own"
+    assert "printf" not in command, "the test command writes text of its own"
+    assert "rm -f /tmp/junit.xml" in command, "a report of an earlier run is not removed first"
+    assert "cat /tmp/junit.xml" in command, "Jest's report never reaches standard output"
+
+    base = tmp_path / "base"
+    base.mkdir()
+    for exit_code in (0, 1):
+        grade = Grader(runner=FakeTestRunner([(exit_code, JEST_COMPILE_FAILURE_LOG)])).grade(
+            _eval_task(task), base, "", workdir=tmp_path / f"grade-{exit_code}"
+        )
+        assert grade.outcome is Outcome.INVALID, (exit_code, grade.outcome, grade.error_code)
+        assert grade.error_code == "build_failure", (exit_code, grade.error_code)
+        # The reason leads the kept log, with the exit code; the runner's output follows.
+        assert grade.log.startswith(
+            f"assay: build failure (exit code {exit_code}): {BUILD_FAILURE_REASON}\n"
+        ), grade.log[:300]
+        assert grade.log.partition("\n")[2] == JEST_COMPILE_FAILURE_LOG, grade.log[:300]
+        assert grade.passed_tests == (), grade.passed_tests
 
 
 def test_the_arm_patches_are_the_diffs_the_arm_overlays_make(tmp_path: Path) -> None:

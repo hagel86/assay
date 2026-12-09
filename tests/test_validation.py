@@ -512,6 +512,8 @@ def test_a_runner_install_error_rejects_as_env_install_with_no_further_call(
 
 NO_REPORT = "no pytest-json report was found in the log"
 EMPTY_REPORT = "the report holds no tests and no collection errors"
+# A report that is there and cannot be read: a test entry with no nodeid.
+REFUSED_REPORT = "a test entry has no string 'nodeid': {'outcome': 'passed'}"
 
 
 @pytest.mark.parametrize(
@@ -526,15 +528,33 @@ EMPTY_REPORT = "the report holds no tests and no collection errors"
 @pytest.mark.parametrize(
     ("index", "step", "calls"), [(1, "B", 2), (3, "B", 4), (4, "C", 5), (6, "C", 7)]
 )
-def test_an_unreadable_log_rejects_as_unparseable_log_with_no_further_call(
+def test_a_log_with_no_test_case_rejects_as_build_failure_with_no_further_call(
     bad: str, detail: str, index: int, step: str, calls: int
 ) -> None:
+    # Whatever the exit code: a run that reported no test case built nothing to test.
     results = with_run(script(ALL_PASS, TWO_FAIL, ALL_PASS), index, (1, bad))
 
     outcome, runner = check(results)
 
     result = rejected(outcome)
-    assert (result.code, result.step, result.detail) == ("unparseable_log", step, detail)
+    assert (result.code, result.step, result.detail) == ("build_failure", step, detail)
+    assert len(runner.calls) == calls
+
+
+@pytest.mark.parametrize("exit_code", [1, 0])
+@pytest.mark.parametrize(("index", "step", "calls"), [(1, "B", 2), (3, "B", 4), (4, "C", 5)])
+def test_a_report_that_cannot_be_read_rejects_as_unparseable_log_with_no_further_call(
+    exit_code: int, index: int, step: str, calls: int
+) -> None:
+    # A report is there and cannot be read: that is not a build failure, and the run
+    # is refused as before, whatever the exit code.
+    bad = json.dumps({"tests": [{"outcome": "passed"}]})
+    results = with_run(script(ALL_PASS, TWO_FAIL, ALL_PASS), index, (exit_code, bad))
+
+    outcome, runner = check(results)
+
+    result = rejected(outcome)
+    assert (result.code, result.step, result.detail) == ("unparseable_log", step, REFUSED_REPORT)
     assert len(runner.calls) == calls
 
 

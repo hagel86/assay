@@ -4,7 +4,8 @@
 then B (base + test patch) and C (base + both patches) ``flake_runs`` times each — and
 compares the parsed statuses into the fail-to-pass, pass-to-pass, fail-to-fail and
 varying lists. Test ids are compared by their folded key and published under the
-spelling of the first C run. Every runner failure, unreadable log, pre-fix collection
+spelling of the first C run. Every runner failure, a run that reports no test case
+(``build_failure``, whatever its exit code), unreadable report, pre-fix collection
 error, per-run collection error in C, pre-fix import skip that no C run repeats, or
 suspicious status transition rejects the candidate, naming the offending test ids;
 only a candidate whose C runs pass every former failure in every repeat without
@@ -131,7 +132,9 @@ def _run_parsed(
     except DuplicateTestIds as error:
         return Rejected("duplicate_tests", step, str(error))
     except UnparseableLog as error:
-        return Rejected("unparseable_log", step, str(error))
+        # Whatever the exit code: a run that reported no test case built nothing to test.
+        code = "build_failure" if error.no_test_cases else "unparseable_log"
+        return Rejected(code, step, str(error))
 
 
 def _first_spellings(runs: Sequence[ParsedLog]) -> dict[str, str]:
@@ -158,8 +161,9 @@ def validate(
 
     An unknown ``log_parser`` rejects at step A as ``unsupported_log_parser`` before any
     runner call. A is a smoke run whose log is never read. Every B/C log is parsed with
-    the registered parser — repeated test ids reject as ``duplicate_tests``, unreadable
-    logs as ``unparseable_log`` — and a rejection of any kind stops the validation at
+    the registered parser — a log with no test case rejects as ``build_failure`` whatever
+    the exit code, repeated test ids as ``duplicate_tests``, a report that cannot be read
+    as ``unparseable_log`` — and a rejection of any kind stops the validation at
     once, with no further runner call. A B run that
     fails to collect rejects as ``tests_reference_new_symbols``; a C run that fails to
     collect rejects as ``unstable_test_ids``. An import skip in B is judged after C:

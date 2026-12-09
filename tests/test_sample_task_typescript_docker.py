@@ -4,9 +4,10 @@ The image is built once from the sample's own Dockerfile and pinned by digest, a
 repository is made from ``project/``, the sample's Jest tests are applied as the
 test patch, and ``assay eval run`` grades both arms through ``log_parser:
 junit_xml``: the good arm passed, the bad arm failed on exactly the fail-to-pass
-ids with every pass-to-pass id passing. A tree that does not compile must grade
-``failed_tests`` and never ``invalid`` — the test command's fallback report is what
-makes that hold, and the last test proves it against the real image.
+ids with every pass-to-pass id passing. A tree that does not compile reports no test
+case at all: the last test proves, against the real image, that such a grade is
+``invalid`` with ``build_failure`` said and the reason kept ahead of the runner's
+output.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from pathlib import Path
 import pytest
 import yaml
 from conftest import GIT_ENV
-from test_sample_task_typescript import FALLBACK_CASE_NAME, SAMPLE, _ids, _task_json
+from test_sample_task_typescript import BUILD_FAILURE_REASON, SAMPLE, _ids, _task_json
 
 from assay import cli
 from assay.catalog.records import (
@@ -256,9 +257,11 @@ def test_assay_eval_run_grades_the_good_arm_passed_and_the_bad_arm_failed(
 
 @pytest.mark.integration
 @pytest.mark.timeout(300)
-def test_a_compile_failure_grades_failed_tests_and_not_invalid(
+def test_a_compile_failure_grades_invalid_as_a_build_failure(
     tmp_path: Path, image_digest: str
 ) -> None:
+    """A tree that does not compile: Jest's XML holds no testcase and the command writes
+    nothing over it, so nothing was tested. The grade says so whatever the exit code."""
     repo, base_commit = _repository(tmp_path)
     test_patch = _test_patch(repo, tmp_path)
     _cat_dir, eval_task = _seeded_catalog(tmp_path, image_digest, base_commit, test_patch)
@@ -281,12 +284,14 @@ def test_a_compile_failure_grades_failed_tests_and_not_invalid(
         eval_task, repo, extracted.patch, workdir=tmp_path / "grade"
     )
 
-    assert grade.outcome is Outcome.FAILED_TESTS, (grade.error_code, grade.log[-2000:])
-    assert grade.error_code is None, grade.error_code
+    assert grade.outcome is Outcome.INVALID, (grade.error_code, grade.log[-2000:])
+    assert grade.error_code == "build_failure", grade.error_code
     assert grade.exit_code == 1, grade.exit_code
     assert grade.f2p_total == len(eval_task.fail_to_pass), grade.f2p_total
     assert grade.f2p_passed == 0, grade.f2p_passed
-    # The one case the grader read is the command's fallback report, written because
-    # Jest's own XML held no testcase at all. The log holds the XML's own attributes;
-    # the ``::`` spelling of the id exists only once the parser has read it.
-    assert FALLBACK_CASE_NAME in grade.log, grade.log[-2000:]
+    # The reason leads the kept log, with the exit code; what follows is Jest's own
+    # output, whole, and no testcase in it: the command writes no report of its own.
+    reason, _, output = grade.log.partition("\n")
+    assert reason == f"assay: build failure (exit code {grade.exit_code}): {BUILD_FAILURE_REASON}"
+    assert "Test suite failed to run" in output, output[:1500]
+    assert "<testcase" not in output, output[-2000:]

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import types
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
@@ -33,16 +34,17 @@ from test_validation import ALL_PASS, TWO_FAIL, check, script
 
 import assay.cli as cli
 import assay.collect.registry as registry
+import assay.parsers as parsers
 from assay.catalog.store import FileCatalog
 from assay.collect.validation import Rejected, Trees, validate
 from assay.eval import run as eval_run
 from assay.eval.adapters.base import AgentReport, Invocation
-from assay.eval.grader import Grade, Grader
+from assay.eval.grader import Grade, Grader, _evaluate_run
 from assay.eval.sandbox.base import ExecResult
 from assay.eval.store import EvalStore
 from assay.eval.tasks import EvalTask
 from assay.parsers import junit_xml, pytest_json
-from assay.parsers.pytest_json import NoTestCases, ParsedLog, TestStatus, UnparseableLog
+from assay.parsers.pytest_json import ParsedLog, TestStatus, UnparseableLog
 from assay.testing.fake_adapter import FakeAdapter
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -217,6 +219,37 @@ def test_a_report_with_a_case_that_is_refused_is_still_an_unparseable_report(
     assert grade.log == DOCTYPE_WITH_A_CASE
 
 
+# A parser that reads a report where it counts none: neither built-in parser does (each
+# refuses such a log), so one is registered here to reach the rule that still applies.
+_EMPTY_REPORT = types.SimpleNamespace(
+    count_reports=lambda log: 0,
+    parse=lambda log: ParsedLog({}, (), ()),
+    raw_report=lambda log: None,
+)
+
+
+def test_a_parser_that_reads_a_report_holding_no_case_is_answered_a_build_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(parsers.PARSERS, "empty_report", _EMPTY_REPORT)
+    task = replace(_junit_task(), log_parser="empty_report")
+
+    assert _evaluate_run(task, 0, "anything") == (
+        Outcome.INVALID,
+        BUILD_FAILURE,
+        0,
+        0,
+        (),
+        (BURST_TEST, RATE_TEST),
+    )
+    grade = Grader(FakeTestRunner([(0, "anything")])).grade(
+        task, _base_tree(tmp_path), "", workdir=tmp_path / "grade"
+    )
+    assert grade.log == (
+        "assay: build failure (exit code 0): the report holds no test case\nanything"
+    ), grade.log
+
+
 # --- a candidate -------------------------------------------------------------------------------
 
 TREES = Trees(Path("/trees/a"), Path("/trees/b"), Path("/trees/c"))
@@ -248,14 +281,16 @@ def test_a_validation_run_that_reports_no_test_case_rejects_as_a_build_failure(
     assert len(runner.calls) == calls, "a rejection stops the validation with no further run"
 
 
-@pytest.mark.parametrize(("index", "step", "calls"), [(1, "B", 2), (4, "C", 5)])
+@pytest.mark.parametrize(
+    ("step", "calls", "before"), [("B", 2, []), ("C", 5, [(1, RATE_PASSING)] * 3)]
+)
 @pytest.mark.parametrize(
     ("answer", "words"), [((0, ""), NO_JUNIT), ((0, JEST_NOTHING_RUN), NO_JUNIT_CASE)]
 )
 def test_the_same_of_a_junit_log(
-    index: int, step: str, calls: int, answer: tuple[int, str], words: str
+    step: str, calls: int, before: list[tuple[int, str]], answer: tuple[int, str], words: str
 ) -> None:
-    runner = FakeTestRunner([(0, ""), *([answer] * 6)])
+    runner = FakeTestRunner([(0, ""), *before, answer])
 
     outcome = validate(
         runner,  # type: ignore[arg-type]
@@ -389,18 +424,18 @@ def test_the_whole_eval_run_through_the_cli_keeps_the_build_failure_on_the_trial
 Parse = Callable[[str], ParsedLog]
 
 
-def _no_test_cases(parse: Parse, log: str) -> NoTestCases:
-    """What ``parse`` says of ``log``, which reports no test case; anything else fails the test."""
+def _no_test_cases(parse: Parse, log: str) -> UnparseableLog:
+    """What ``parse`` says of ``log``, which reports no test case: its refusal, with the
+    flag that says so; a refusal for another reason, or a report read, fails the test."""
     try:
         parse(log)
-    except NoTestCases as error:
-        return error
     except UnparseableLog as error:
-        pytest.fail(f"{parse} said {type(error).__name__} of {log!r}: {error}")
+        assert error.no_test_cases is True, f"{parse} refused {log!r} for another reason: {error}"
+        return error
     pytest.fail(f"{parse} read {log!r} as a report")
 
 
-def test_the_parsers_say_no_test_cases_of_a_log_that_reports_none() -> None:
+def test_the_parsers_refuse_a_log_that_reports_no_test_case_saying_so() -> None:
     for parse, log, words in (
         (junit_xml.parse, "", NO_JUNIT),
         (junit_xml.parse, COMPILE_ERRORS, NO_JUNIT),
@@ -411,9 +446,11 @@ def test_the_parsers_say_no_test_cases_of_a_log_that_reports_none() -> None:
         assert str(_no_test_cases(parse, log)) == words, parse
 
 
-def test_no_test_cases_is_still_an_unparseable_log_for_who_catches_that() -> None:
-    with pytest.raises(UnparseableLog):
+def test_a_log_with_no_test_case_is_refused_by_the_class_every_caller_catches() -> None:
+    # The parsers' own tests hold the class of every refusal; it does not change.
+    with pytest.raises(UnparseableLog) as refused:
         junit_xml.parse("")
+    assert type(refused.value) is UnparseableLog, type(refused.value)
 
 
 @pytest.mark.parametrize(
@@ -423,13 +460,13 @@ def test_no_test_cases_is_still_an_unparseable_log_for_who_catches_that() -> Non
         (pytest_json.parse, json.dumps({"tests": [{"outcome": "passed"}]})),
     ],
 )
-def test_a_refused_report_that_holds_its_case_is_not_no_test_cases(
+def test_a_refused_report_that_holds_its_case_is_not_read_as_no_tests(
     parse: Parse, refused_log: str
 ) -> None:
     with pytest.raises(UnparseableLog) as refused:
         parse(refused_log)
 
-    assert not isinstance(refused.value, NoTestCases), refused.value
+    assert refused.value.no_test_cases is False, refused.value
 
 
 _JUNIT_REPORT = RATE_PASSING
@@ -445,15 +482,14 @@ def test_whatever_surrounds_a_junit_report_with_a_test_case_it_is_never_no_tests
     from its cases, or the log is refused for a reason of its own (a document type
     declaration in the text, a repeated id); it is never read as a log with no test case.
 
-    Kills, in ``parsers/junit_xml.py``: the emptiness test of the documents and of the
-    statuses dropped or flipped, and ``NoTestCases`` raised from the branch that refuses
-    a blank name.
+    Kills, in ``parsers/junit_xml.py``, each by a failing assertion: ``x_parse__mutmut_4``
+    (the emptiness of the documents flipped) and ``x_parse__mutmut_22`` (the emptiness of
+    the statuses flipped); either would refuse a report that holds a test case.
     """
     try:
         parsed = junit_xml.parse(f"{before}\n{_JUNIT_REPORT}\n{after}")
-    except NoTestCases:
-        pytest.fail("a report with a test case was read as no tests")
-    except UnparseableLog:
+    except UnparseableLog as error:
+        assert error.no_test_cases is False, f"a report with a test case: {error}"
         return
 
     assert parsed.statuses[RATE_TEST] is TestStatus.PASSED, parsed.statuses
@@ -467,30 +503,40 @@ def test_whatever_surrounds_a_pytest_report_with_a_test_it_is_never_no_tests(
     """Fuzz: any text before and after a pytest-json report that holds a test. The report
     is read, or the log is refused for a reason of its own; it is never read as no tests.
 
-    Kills, in ``parsers/pytest_json.py``: the test of there being no report and of the
-    report holding no test dropped or flipped.
+    Kills, in ``parsers/pytest_json.py``, each by a failing assertion: ``x_parse__mutmut_3``
+    (the test of there being a report flipped) and ``x_parse__mutmut_38``, ``_39`` and
+    ``_40`` (the test of the report holding nothing flipped).
     """
     try:
         parsed = pytest_json.parse(f"{before}\n{_PYTEST_REPORT}\n{after}")
-    except NoTestCases:
-        pytest.fail("a report with a test was read as no tests")
-    except UnparseableLog:
+    except UnparseableLog as error:
+        assert error.no_test_cases is False, f"a report with a test: {error}"
         return
 
     assert parsed.statuses[PYTEST_TEST] is TestStatus.PASSED, parsed.statuses
 
 
-@settings(deadline=None, max_examples=200)
-@given(text=st.text(max_size=300).filter(lambda text: "<testcase" not in text))
-def test_text_with_no_test_case_element_is_never_a_junit_report(text: str) -> None:
-    """Fuzz: a log with no ``<testcase`` in it is refused — as no test cases, or as an
-    unparseable log — and is never a report.
+def _no_declaration(text: str) -> bool:
+    """A log with no document type or entity declaration: one that holds such a
+    declaration is refused as unreadable whatever else it holds, which the parser's own
+    tests pin."""
+    return "<!DOCTYPE" not in text and "<!ENTITY" not in text
 
-    Kills, in ``parsers/junit_xml.py``: both ``raise NoTestCases`` of ``parse`` dropped
-    (the log would come back as an empty report).
+
+@settings(deadline=None, max_examples=200)
+@given(
+    text=st.text(max_size=300).filter(lambda text: "<testcase" not in text).filter(_no_declaration)
+)
+def test_text_with_no_test_case_element_is_never_a_junit_report(text: str) -> None:
+    """Fuzz: a log with no ``<testcase`` in it is never a report. It is refused as a log
+    that reports no test case, and the refusal says so.
+
+    Kills, in ``parsers/junit_xml.py``, each by a failing assertion: ``x_parse__mutmut_6``
+    and ``x_parse__mutmut_12``, the flag of the no-report refusal made None or False.
     """
-    with pytest.raises(UnparseableLog):
+    with pytest.raises(UnparseableLog) as refused:
         junit_xml.parse(text)
+    assert refused.value.no_test_cases is True, refused.value
     assert junit_xml.count_reports(text) == 0
 
 
@@ -499,11 +545,39 @@ def test_text_with_no_test_case_element_is_never_a_junit_report(text: str) -> No
     text=st.text(max_size=300).filter(lambda text: '"tests"' not in text and "'tests'" not in text)
 )
 def test_text_with_no_report_is_never_a_pytest_report(text: str) -> None:
-    """Fuzz: a log holding no ``tests`` key is refused — as no tests, or as an unparseable
-    log — and is never a report.
+    """Fuzz: a log holding no ``tests`` key is never a report. It is refused as a log that
+    reports no test case, and the refusal says so.
 
-    Kills, in ``parsers/pytest_json.py``: the ``raise`` of a missing report dropped.
+    Kills, in ``parsers/pytest_json.py``, each by a failing assertion: ``x_parse__mutmut_5``
+    and ``x_parse__mutmut_10``, the flag of the no-report refusal made None or False.
     """
-    with pytest.raises(UnparseableLog):
+    with pytest.raises(UnparseableLog) as refused:
         pytest_json.parse(text)
+    assert refused.value.no_test_cases is True, refused.value
     assert pytest_json.count_reports(text) == 0
+
+
+# --- huge logs: a report buried in a runner's output is read; noise is not a report ----
+
+
+@pytest.mark.parametrize("noise", ["x" * 1_100_000, "warning: attempt 7 of 9\n" * 50_000])
+@pytest.mark.parametrize(
+    ("parse", "report", "test_id"),
+    [(junit_xml.parse, _JUNIT_REPORT, RATE_TEST), (pytest_json.parse, _PYTEST_REPORT, PYTEST_TEST)],
+)
+def test_a_report_with_its_test_after_a_megabyte_of_noise_is_read(
+    noise: str, parse: Parse, report: str, test_id: str
+) -> None:
+    assert len(noise) > 1_000_000
+    parsed = parse(f"{noise}\n{report}\n{noise}")
+    assert parsed.statuses == {test_id: TestStatus.PASSED}, parsed.statuses
+
+
+def test_noise_that_exhausts_the_scan_budget_is_unreadable_not_no_tests() -> None:
+    # A million bytes of documents that never close: the parser stops reading and refuses
+    # the log as one it cannot read, which is not a run that reported no test case.
+    log = "<testsuite name='x'>\n" * 60_000 + _JUNIT_REPORT
+    with pytest.raises(UnparseableLog) as refused:
+        junit_xml.parse(log)
+    assert refused.value.no_test_cases is False, refused.value
+    assert "scan budget" in str(refused.value), refused.value

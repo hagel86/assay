@@ -16,7 +16,8 @@ case-folding. ``<failure>`` and ``<error>`` map to ``FAILED``, ``<skipped>`` to
 ``SKIPPED``, and a case without any of those to ``PASSED``, with ``FAILED`` beating
 ``SKIPPED`` beating ``PASSED``. A repeated id anywhere in the log raises
 ``DuplicateTestIds``; a document type or entity declaration anywhere in the log refuses
-the whole log with ``UnparseableLog``.
+the whole log with ``UnparseableLog``. A log with no JUnit document, or a document with
+no test case, raises it with ``no_test_cases`` set: the run reported no test at all.
 """
 
 from __future__ import annotations
@@ -272,13 +273,13 @@ def parse(log: str) -> ParsedLog:
     testsuite name>::name``, else ``name`` alone, kept verbatim. ``<failure>`` and
     ``<error>`` map to ``FAILED``, ``<skipped>`` to ``SKIPPED``, and neither to
     ``PASSED``, with ``FAILED`` beating ``SKIPPED`` beating ``PASSED``. Any repeated id
-    raises ``DuplicateTestIds``; a log with no JUnit report, no test cases, a blank test
-    name, a DOCTYPE/entity declaration, or an exceeded scan budget raises
-    ``UnparseableLog``.
+    raises ``DuplicateTestIds``; a log with no JUnit report or no test cases raises
+    ``UnparseableLog`` with ``no_test_cases`` set; a blank test name, a DOCTYPE/entity
+    declaration, or an exceeded scan budget raises it without.
     """
     documents = list(_scan_documents(log))
     if not documents:
-        raise UnparseableLog("no JUnit XML report was found in the log")
+        raise UnparseableLog("no JUnit XML report was found in the log", no_test_cases=True)
     statuses: dict[str, TestStatus] = {}
     duplicates: set[str] = set()
     for document in documents:
@@ -292,5 +293,5 @@ def parse(log: str) -> ParsedLog:
     if duplicates:
         raise DuplicateTestIds(duplicates)
     if not statuses:
-        raise UnparseableLog("the JUnit XML report holds no test cases")
+        raise UnparseableLog("the JUnit XML report holds no test cases", no_test_cases=True)
     return ParsedLog(statuses, (), ())

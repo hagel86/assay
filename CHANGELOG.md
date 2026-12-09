@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A test run that reports no test case at all is a build failure, whatever its exit code:
+  an empty log, output that is no report, or a report with no test in it. `assay eval` grades
+  such a trial `invalid` with `build_failure` and keeps the reason as the first line of its
+  grade log; `assay collect` rejects the candidate as `build_failure`. Before, a test command
+  had to write a one-case fallback report itself and force a non-zero exit, and one that
+  forgot the exit step let a run exit 0 with no tests graded as `unparseable_report` (eval) or
+  `unparseable_log` (collect). The five sample tasks no longer carry that fallback shell, so a
+  patch that does not build now grades `invalid` (`build_failure`) where it graded
+  `failed_tests` on the fallback's case. A report with at least one test case is never a build
+  failure, and a report that is present but cannot be read is still `unparseable_report` or
+  `unparseable_log`.
+
 ### Fixed
 
 - A collector config's `catalog` written as a path is read against the config file's

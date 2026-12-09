@@ -204,7 +204,7 @@ def test_grader_fails_and_detects_regression_on_maven_surefire_junit_xml_tasks(
     assert regressed.failed_tests == (_MVN_P2P,), regressed
 
 
-def test_grader_invalidates_unparseable_junit_logs_even_with_pytest_json_noise(
+def test_grader_invalidates_junit_logs_it_cannot_test_even_with_pytest_json_noise(
     tmp_path: Path,
 ) -> None:
     base = _base_tree(tmp_path)
@@ -222,18 +222,20 @@ def test_grader_invalidates_unparseable_junit_logs_even_with_pytest_json_noise(
         '<testcase classname="example.com/calc" name="TestSub"/>'
         "</testsuite>\n"
     )
-    for idx, log_text in enumerate(
+    # A log with no report at all is a build failure; one whose report is there and
+    # cannot be read is an unparseable report. Each is invalid, and nothing passed.
+    for idx, (log_text, error_code) in enumerate(
         (
-            pytest_noise,
-            f"{pytest_noise}\n{blank_case_xml}",
-            f"{pytest_noise}\n{doctype_xml}",
+            (pytest_noise, "build_failure"),
+            (f"{pytest_noise}\n{blank_case_xml}", "unparseable_report"),
+            (f"{pytest_noise}\n{doctype_xml}", "unparseable_report"),
         )
     ):
         grade = Grader(FakeTestRunner([(0, log_text)])).grade(
             task, base, "", workdir=tmp_path / f"work-{idx}"
         )
         assert grade.outcome is Outcome.INVALID, (idx, grade)
-        assert grade.error_code == "unparseable_report", (idx, grade)
+        assert grade.error_code == error_code, (idx, grade)
         assert (grade.f2p_passed, grade.p2p_passed) == (0, 0), (idx, grade)
         assert grade.passed_tests == (), (idx, grade)
         assert grade.failed_tests == (_GO_F2P, _GO_P2P), (idx, grade)
