@@ -1,0 +1,37 @@
+name: Bug report
+description: Something the documentation says works does not, or behaves against it.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        A config file and the exact command make a report fixable. Replace secret
+        values with their names before pasting: the loader refuses inline secrets
+        anyway, and the report is public.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: >
+        What you ran, what you expected, and what came out instead: the command, the
+        exit code, the error text, and the stack trace if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: config-and-command
+    attributes:
+      label: Config and command
+      description: >
+        The smallest assay.yaml (or assay-eval.yaml) that shows it, and the exact
+        command you ran, with every secret value replaced by its name.
+    validations:
+      required: true
+  - type: input
+    id: version-and-platform
+    attributes:
+      label: Version and platform
+      description: >
+        Output of `uv run assay --version`, your operating system, and `docker version`
+        if the eval harness was involved.
+    validations:
+      required: true

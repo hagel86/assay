@@ -1,0 +1,16 @@
+# Weekly version updates for the two ecosystems this repository is made of.
+#
+# The Python project is locked with uv (uv.lock): Dependabot's pip ecosystem reads
+# pyproject.toml, so its pull requests change the requirement there, and `uv lock`
+# regenerates uv.lock from the change (never a hand edit).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly

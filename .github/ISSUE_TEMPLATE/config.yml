@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/hagel86/assay/blob/main/SECURITY.md
+    about: >
+      How to report a vulnerability privately (GitHub security advisories and private
+      vulnerability reporting). Please do not open a public issue, here or anywhere
+      else, with the details.
