@@ -153,12 +153,9 @@ def _junit_case(test_id: str, failed: bool) -> str:
     classname, _sep, name = test_id.rpartition("::")
     if failed:
         return (
-            f'        <testcase name="{name}" classname="{classname}">\n'
-            '            <failure message="assertion failed"'
-            ' type="test failure with exit code 100">\n'
-            "            assertion failed\n"
-            "            </failure>\n"
-            "        </testcase>\n"
+            f'        <testcase name="{name}" classname="{classname}">'
+            '<failure message="assertion failed" type="test failure with exit code 100"/>'
+            "</testcase>\n"
         )
     return f'        <testcase name="{name}" classname="{classname}" time="0.001"/>\n'
 
@@ -194,6 +191,21 @@ def _fake_cargo_script() -> str:
     wrote it in the image, whatever CARGO_TARGET_DIR holds) and exits with what the run
     earned. A build failure writes no report, as a crate that fails to compile does
     not."""
+    scenarios = {
+        "good": (_junit_document(()), _SCENARIO_EXIT["good"]),
+        "bad": (_junit_document(MEASURED_FAIL_TO_PASS), _SCENARIO_EXIT["bad"]),
+        "build_failure": (None, _SCENARIO_EXIT["build_failure"]),
+    }
+    cases = "".join(
+        (
+            f"{scenario})\n"
+            f"    cat > \"$dir/junit.xml\" <<'XML'\n{report}XML\n"
+            f"    exit {exit_code} ;;\n"
+        )
+        if report is not None
+        else f"{scenario})\n    exit {exit_code} ;;\n"
+        for scenario, (report, exit_code) in scenarios.items()
+    )
     return (
         "#!/bin/sh\n"
         "# A stand-in for cargo + cargo-nextest, scripted by the test that runs it.\n"
@@ -203,20 +215,7 @@ def _fake_cargo_script() -> str:
         "fi\n"
         'dir="target/nextest/ci"\n'
         'mkdir -p "$dir"\n'
-        'case "$FAKE_CARGO_SCENARIO" in\n'
-        "good)\n"
-        "    cat > \"$dir/junit.xml\" <<'XML'\n"
-        f"{_junit_document(())}"
-        "XML\n"
-        f"    exit {_SCENARIO_EXIT['good']} ;;\n"
-        "bad)\n"
-        "    cat > \"$dir/junit.xml\" <<'XML'\n"
-        f"{_junit_document(MEASURED_FAIL_TO_PASS)}"
-        "XML\n"
-        f"    exit {_SCENARIO_EXIT['bad']} ;;\n"
-        "build_failure)\n"
-        f"    exit {_SCENARIO_EXIT['build_failure']} ;;\n"
-        "*)\n"
+        'case "$FAKE_CARGO_SCENARIO" in\n' + cases + "*)\n"
         '    echo "fake cargo: unknown scenario: $FAKE_CARGO_SCENARIO" >&2\n'
         "    exit 2 ;;\n"
         "esac\n"
