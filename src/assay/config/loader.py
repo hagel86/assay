@@ -59,17 +59,24 @@ def _catalog_beside(data: object, directory: Path) -> object:
 
     A loaded config always carries a ``file://`` URI with an absolute path — the one
     spelling the schema admits and every reader of the catalog expects — whichever way
-    it was written: a plain path, relative to the config file's directory, becomes that
-    URI. Everything else is left exactly as it is for the schema to judge: a value with
-    a scheme (``file://…``, ``file:…``, ``https://…``), another type, no catalog, and a
-    document that is not a mapping.
+    it was written. Everything the value rule below leaves alone is left exactly as it
+    is for the schema to judge, and so is a document that is not a mapping.
     """
     if not isinstance(data, dict):
         return data
-    catalog = data.get("catalog")
-    if not isinstance(catalog, str) or not catalog or _SCHEME.match(catalog):
-        return data
-    return {**data, "catalog": "file://" + os.path.normpath(directory / catalog)}
+    return {**data, "catalog": _catalog_uri(data.get("catalog"), directory)}
+
+
+def _catalog_uri(value: object, directory: Path) -> object:
+    """A catalog's value as the loaded config carries it.
+
+    A plain path, relative to the config file's directory, becomes the ``file://`` URI
+    of that path under it. Everything else is given back as it is: a value with a scheme
+    (``file://…``, ``file:…``, ``https://…``), an empty string, and another type.
+    """
+    if isinstance(value, str) and value and not _SCHEME.match(value):
+        return "file://" + os.path.normpath(directory / value)
+    return value
 
 
 def read_config_text(path: Path, newline: str | None = None) -> str:
