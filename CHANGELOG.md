@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An optional per-source `build_failure_as_fail`, `false` by default, for compiled languages.
+  On, a test that the fix's tree reports and no run of base + test patch reports is excused
+  when every such run reports its package as failed to build: a failed case of an empty
+  classname in a testsuite named for the package, as gotestsum writes one. The test is read
+  from the base run instead: absent there it is fail-to-pass, passing there it is
+  pass-to-pass. The record keeps the excused tests with their packages, the candidate always
+  waits for review at severity 1, and `assay review show` lists them. The JUnit XML parser
+  keeps each case's testsuite name to tell that case by. Off, nothing changes.
+
 - `assay collect` takes several `--config`, each a file or a glob the command expands itself
   (`assay collect --config '../assay-configs/*/assay.y*ml'`), and `--jobs N` to collect that many
   configs at once, by default every config and at most one a processor. Each config is collected
@@ -29,10 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Every collector config's digest changes once: each environment gained `report_path`, which
-  takes part in the digest as every field does. A run interrupted before this version cannot be
-  resumed after it, because `assay collect resume` refuses a config whose digest no longer
-  matches the run's.
+- Every collector config's digest changes twice: each environment gained `report_path` and each
+  source gained `build_failure_as_fail`, and both take part in the digest as every field does. A
+  run interrupted before this version cannot be resumed after it, because `assay collect resume`
+  refuses a config whose digest no longer matches the run's.
 - A test run that reports no test case at all is a build failure, whatever its exit code:
   an empty log, output that is no report, or a report with no test in it. `assay eval` grades
   such a trial `invalid` with `build_failure` and keeps the reason as the first line of its
