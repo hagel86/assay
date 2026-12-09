@@ -30,7 +30,7 @@ def _overlay_applied(arm: str, tmp_path: Path) -> Path:
     """The base project with one arm's overlay copied over it, the way the harness does."""
     overlay = SAMPLE / "arms" / arm
     assert overlay.is_dir(), f"the Java sample must ship the {arm} overlay under arms/{arm}"
-    work = tmp_path / "tree"
+    work = tmp_path / arm
     shutil.copytree(_project(), work)
     shutil.copytree(overlay, work, dirs_exist_ok=True)
     return work

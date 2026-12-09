@@ -1,0 +1,15 @@
+diff --git a/src/main/java/com/example/greet/GreetingService.java b/src/main/java/com/example/greet/GreetingService.java
+index b8e3e73..8003f05 100644
+--- a/src/main/java/com/example/greet/GreetingService.java
++++ b/src/main/java/com/example/greet/GreetingService.java
+@@ -3,6 +3,9 @@ package com.example.greet;
+ /** Greets people; a blank name is greeted as the anonymous visitor. */
+ public final class GreetingService {
+     public String greet(String name) {
+-        return "Hello, world!";
++        if (name == null || name.isBlank()) {
++            return "Hello, world!";
++        }
++        return "Hello, " + name + "!";
+     }
+ }
