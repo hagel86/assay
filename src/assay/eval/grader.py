@@ -581,12 +581,11 @@ class Grader:
                         )
                     )
                     continue
-                infra_code = problem
-                if infra_code is not None or code is None:
+                if problem is not None or code is None:
                     run_results.append(
                         Grade(
                             outcome=Outcome.INFRA_ERROR,
-                            error_code=infra_code or "grade_infra",
+                            error_code=problem or "grade_infra",
                             f2p_passed=0,
                             f2p_total=f2p_total,
                             p2p_passed=0,
