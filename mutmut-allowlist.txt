@@ -13,6 +13,102 @@
 # The name says which mutant, in mutmut's own words. The eight digits after the @ are a
 # fingerprint of the lines it changes: once the function is edited and its mutants are
 # numbered again, the name may be another mutant's, and the entry is then refused.
+assay.collect.environment.x__install_findings__mutmut_52@53b6891f: "=" is never in bare when bare.lower() is in ("-r", "--requirement")
+assay.collect.environment.x__install_findings__mutmut_63@c0c207ef: "=" is never in bare when bare.lower() is in _VALUE_FLAGS
+assay.collect.environment.x__install_findings__mutmut_65@917ae6fa: incrementing index when index == len(tokens) exits the while loop identically and index is unused afterwards
+assay.collect.environment.x_linted_dockerfile__mutmut_15@a1b455c1: Python codec names are case-insensitive ("utf-8-sig" and "UTF-8-SIG" resolve to the same codec)
+assay.collect.environment.x__stage_tree__mutmut_2@9cefe8f4: os.walk(followlinks=None) is falsy, identical to followlinks=False
+assay.collect.environment.x__stage_tree__mutmut_4@fef05413: os.walk defaults to followlinks=False
+assay.collect.environment.x__stage_tree__mutmut_5@9a07b824: symlinked directories are removed from directories[:] before os.walk descends, so followlinks=True changes nothing
+assay.collect.environment.x__stage_tree__mutmut_16@b4399039: top-down os.walk has already created every parent directory, so mkdir(parents=None) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_17@5face14c: staged is a fresh empty temporary directory and os.walk visits each directory once, so mkdir(exist_ok=None) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_18@d528da02: top-down os.walk has already created every parent directory, so omitting parents=True behaves identically
+assay.collect.environment.x__stage_tree__mutmut_19@8d88f526: staged is a fresh empty temporary directory and os.walk visits each directory once, so omitting exist_ok=True behaves identically
+assay.collect.environment.x__stage_tree__mutmut_22@308b5f71: top-down os.walk has already created every parent directory, so mkdir(parents=False) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_23@bab7e371: staged is a fresh empty temporary directory and os.walk visits each directory once, so mkdir(exist_ok=False) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_47@04f968c9: destination.parent is already created by the top-down walk, so mkdir(parents=None) behaves identically
+assay.collect.environment.x__stage_tree__mutmut_49@783d8b12: destination.parent is already created by the top-down walk, so omitting parents=True behaves identically
+assay.collect.environment.x__stage_tree__mutmut_51@16e94047: destination.parent is already created by the top-down walk, so mkdir(parents=False) behaves identically
+assay.collect.environment.x_build_recipe__mutmut_14@54d98eaa: Python codec names are case-insensitive ("utf-8" and "UTF-8" resolve to the same codec)
+assay.collect.environment.xǁ_Instructionǁline_at__mutmut_5@8fffeb46: zip(..., strict=None) is falsy and behaves identically to strict=False
+assay.collect.environment.xǁ_Instructionǁline_at__mutmut_8@4d4741af: strict=False is the default of zip()
+assay.collect.environment.x__instructions__mutmut_30@dce0b1ac: segment comes from raw[index].strip() and has neither leading nor trailing whitespace, so lstrip() equals rstrip()
+assay.collect.environment.x__exec_form__mutmut_11@a1ff1ae9: str.find(item, None) searches from index 0, identical to str.find(item, 0)
+assay.collect.environment.x__args_offset__mutmut_6@9026ecfe: offset > 0 and offset >= 0 both return 0 when offset == 0
+assay.collect.environment.x__args_offset__mutmut_7@b721e349: offset is an int, so offset >= 1 is identical to offset > 0 and returns 0 when offset == 0
+assay.collect.environment.x__copy_sources__mutmut_30@79b1dd36: elements is only checked with isinstance(elements, list), which is False for both "" and None
+
+assay.collect.validation.x_validate__mutmut_248@53984e87: line 296 returns before pruned is read whenever flake_policy != "test" and flaky is non-empty, and tuple(flaky) is () when flaky is empty
+assay.eval.tasks.x_load_task__mutmut_6@917c1c24: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
+assay.eval.tasks.x_load_task__mutmut_11@61569ec1: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
+assay.eval.tasks.x_load_task__mutmut_19@7813ffff: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
+assay.eval.tasks.x_select_tasks__mutmut_26@44d6113f: when len(eligible) == sample.n, local rng.sample(eligible, n) picks every item so chosen preserves eligible in order with nothing excluded
+assay.eval.tasks.x_task_set_hash__mutmut_9@9e802650: ensure_ascii defaults to True in json.dumps, so omitting ensure_ascii=True produces identical output for every input
+assay.eval.tasks.x_task_set_hash__mutmut_11@013a5da7: pairs is a list of (str, str) tuples with no dict, so json.dumps never uses the key separator in separators=(",", ":")
+assay.eval.tasks.x_task_set_hash__mutmut_19@b3700b6f: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all str inputs and errors
+assay.eval.grader.x__unquote_git_path__mutmut_20@423038ee: a codec's name in another case: the registry is looked up by a normalized name, so "UTF-8" decodes every byte as "utf-8" does, with the same replacement for an undecodable one
+assay.eval.grader.x__unquote_git_path__mutmut_69@5d24059e: a codec's name in another case: the registry is looked up by a normalized name, so an unknown escape encodes to the same bytes as "UTF-8" as with "utf-8"
+assay.eval.grader.x__unquote_git_path__mutmut_76@21f4558e: a codec's name in another case: the registry is looked up by a normalized name, so a plain character encodes to the same bytes as "UTF-8" as with "utf-8"
+assay.eval.grader.x__parse_diff_header__mutmut_13@d398d286: an argument dropped that equals the parameter's own default: _unquote_git_path's start is 0, so reading the first quoted path from 0 spelled out or left out is the same call for every text
+assay.eval.grader.x__parse_diff_header__mutmut_42@3a980bf5: an argument dropped that equals the parameter's own default: _unquote_git_path's start is 0, so reading the second quoted path from 0 spelled out or left out is the same call for every tail
+assay.eval.grader.x__parse_diff_header__mutmut_82@e26c1ba1: a boundary no input can reach and a miss that answers as before: rest starts "a/", so rest[1] is "/" and a ` "b/` can never begin at index 1; when the search misses, the fall-through reads a quoted token at rest[0], finds none, and returns (None, False) as the original does
+assay.eval.grader.x__parse_diff_header__mutmut_83@de5a2f00: a boundary no input can reach: str.rfind answers -1 or a real index, never -2, and an index of -1 falls through to the same (None, False) as the original returns
+assay.eval.grader.x__parse_diff_header__mutmut_107@eeaacca5: p2 is None is unreachable on that line: the branch is reached only after rest.rfind(" \"b/") matched, so the token _unquote_git_path reads at idx + 1 starts with "b/" and _strip_prefix never answers None
+assay.eval.grader.x__parse_diff_header__mutmut_109@4f28fc7d: the same unreachable branch as _107: it answers (None, True) only when p2 is None, and the token read from a ` "b/` match always starts "b/", so p2 is never None for every rest
+assay.eval.grader.x__parse_diff_header__mutmut_125@5629c3ef: find and rfind agree on -1: both return -1 exactly when nothing matches from idx + 1, and only that -1 is asked for, so the same cut is taken for every rest
+assay.eval.grader.x__parse_diff_header__mutmut_129@4d3e28bf: two ` b/` cannot begin one or two positions apart (where one has b the other needs a space, where one has / the other needs a space), so searching from idx + 2 finds what searching from idx + 1 finds, for every rest
+assay.eval.grader.x__parse_diff_header__mutmut_155@7571a3e2: two ` b/` cannot begin one or two positions apart (where one has b the other needs a space, where one has / the other needs a space), so the loop's search from idx + 2 visits every cut the search from idx + 1 visits, for every rest
+assay.eval.grader.x__plain_header_candidates__mutmut_26@7571a3e2: two ` b/` cannot begin one or two positions apart (where one has b the other needs a space, where one has / the other needs a space), so the walk's search from idx + 2 visits every cut the search from idx + 1 visits, for every rest
+assay.eval.grader.x__split_diff_sections__mutmut_21@e7768d5a: the same paths either way: the one-path form is taken only where parsed[0] == parsed[1], and there (parsed[0],) and (parsed[1],) are one and the same tuple, while the else hands over parsed in both, so the section's paths are the same for every header
+assay.eval.grader.x__filter_patch__mutmut_7@a6614ee0: a section the splitter returns is never empty (each holds at least its header line), so `section` is always true and the `or True` cannot reach the else branch that answers "", for every patch
+assay.eval.grader.x__filter_patch__mutmut_15@2762b289: a section the splitter returns is never empty (each holds at least its header line), so `section` is always true and the else branch answering "XXXX" is unreachable, for every patch
+assay.eval.grader.x__apply_patch__mutmut_35@24f68c4a: a codec's name in another case: the registry is looked up by a normalized name, so the patch is encoded to the same bytes as "UTF-8" as with "utf-8"
+assay.eval.grader.x__apply_patch__mutmut_45@0f42ced8: a codec's name in another case: the registry is looked up by a normalized name, so git's stderr decodes with the same replacements as "UTF-8" as with "utf-8"
+assay.eval.grader.x__evaluate_run__mutmut_75@d811681c: norm_statuses[norm_id] = None instead of TestStatus.NONE after a folded-id dispute; the value is only ever read as `is TestStatus.PASSED` (false for both) or as `prev` at the next entry with the same norm id, where the id is already in disputed_norm, so the required-check answer cannot change
+
+# Grader.grade: _run_once returns only (int, str, None) or (None, str, "grade_infra") under GradeRunner
+assay.eval.grader.xǁGraderǁgrade__mutmut_133@1591fc9f: _run_once only returns (int, str, None) or (None, str, "grade_infra") under the GradeRunner tuple[int, str] protocol, so infra_code is not None and code is None always have the same truth value
+assay.eval.grader.xǁGraderǁgrade__mutmut_143@55b44e0a: inside the INFRA_ERROR branch, _run_once always returns code=None, so exit_code=code is always None for every GradeRunner
+assay.eval.grader.xǁGraderǁgrade__mutmut_159@7d43c54a: inside the INFRA_ERROR branch, _run_once always returns infra_code="grade_infra" under the GradeRunner tuple[int, str] protocol, so "grade_infra" or "grade_infra" equals "grade_infra" and "grade_infra"
+assay.eval.grader.xǁGraderǁgrade__mutmut_160@f97881ae: inside the INFRA_ERROR branch, _run_once always returns truthy infra_code="grade_infra" under the GradeRunner tuple[int, str] protocol, so the right-hand fallback of infra_code or "grade_infra" is never evaluated
+assay.eval.grader.xǁGraderǁgrade__mutmut_161@a2de7af8: inside the INFRA_ERROR branch, _run_once always returns truthy infra_code="grade_infra" under the GradeRunner tuple[int, str] protocol, so the right-hand fallback of infra_code or "grade_infra" is never evaluated
+
+# Grader.grade: intermediate Grade objects in local run_results never have flags or dropped paths read
+assay.eval.grader.xǁGraderǁgrade__mutmut_145@5c6c5946: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so flags=None on the intermediate INFRA_ERROR Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_146@5d18417c: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so dropped_test_paths=None on the intermediate INFRA_ERROR Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_147@909df7d0: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so dropped_protected_paths=None on the intermediate INFRA_ERROR Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_156@17527ad5: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so omitting flags on the intermediate INFRA_ERROR Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_157@01d156ae: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate INFRA_ERROR Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_158@3e3f72a2: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate INFRA_ERROR Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_182@37e52355: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so flags=None on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_183@aafe1b81: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so dropped_test_paths=None on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_184@630d9252: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so dropped_protected_paths=None on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_195@60871c64: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so omitting flags on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_196@ee80a101: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_197@2ea38996: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate evaluated Grade has no observable effect
+
+assay.collect.pipeline.x__transient__mutmut_9@e20fd86a: none of the phrases in _TRANSIENT_STDERR appears in "xxxx" or "", and stderr is a local variable not returned or exposed
+assay.collect.pipeline.x__take_pull__mutmut_59@fd88b7e5: gate_linker is only bound when tracker is not None and tracker is never reassigned, so the tracker-is-None branch is unreachable
+assay.collect.pipeline.x__take_pull__mutmut_341@2f90fb48: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
+assay.collect.pipeline.x__take_pull__mutmut_342@643e6cfd: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
+assay.collect.pipeline.x__take_pull__mutmut_389@51feac4f: every real GitError has a non-empty message, str(None) is also truthy, and mismatch is only tested for truthiness and never stored or returned
+assay.collect.pipeline.x_collect_source__mutmut_67@7d6ff44e: cursor is only read in finish_page when listed > 0, and every increment of listed is immediately followed by assigning cursor
+
+assay.collect.pins.xǁ_Copiesǁ__init____mutmut_2@75c6be42: copied_all=None is falsy like False wherever it is read; track() and from_stage() assign it before any read
+assay.collect.pins.xǁ_Scanǁshell__mutmut_33@955a32fb: only the empty script takes the other branch, whose tokens are empty either way
+assay.collect.pins.xǁ_Scanǁnpm__mutmut_28@6e1a2496: the guard differs only when the value flag is the last token: there is no next token to consume and the index is dead afterwards
+assay.collect.pins.xǁ_Scanǁgo__mutmut_40@448bdf32: the guard differs only when the value flag is the last token: there is no next token to consume and the index is dead afterwards
+assay.collect.pins.xǁ_Scanǁcargo__mutmut_7@4fda7009: locked=None is falsy like False; only ever assigned True afterwards
+assay.collect.pins.xǁ_Scanǁcargo__mutmut_9@8dd8e7a4: from_path=None is falsy like False; only ever assigned True afterwards
+assay.collect.pins.xǁ_Scanǁdotnet__mutmut_23@40e22ce6: rest excludes dotnet, so len(rest) == 2 is `dotnet tool install` with no tool name (dotnet_tool([]) returns immediately when tool is None)
+assay.collect.pins.x__named__mutmut_5@8b33e227: rsplit takes [-1], which is the same element for any maxsplit
+assay.collect.pins.x__named__mutmut_8@e679834e: rsplit takes [-1], which is the same element for any maxsplit
+assay.collect.pins.x__named__mutmut_26@a762e674: source.split("*", maxsplit)[0] returns the prefix before the first * for any maxsplit >= 1 or omitted
+assay.collect.pins.x__named__mutmut_29@39173705: source.split("*", maxsplit)[0] returns the prefix before the first * for any maxsplit >= 1 or omitted
+assay.collect.pins.x__named__mutmut_43@d6bcfdc2: split takes [0], which is the same prefix for any maxsplit
+assay.collect.pins.x__named__mutmut_46@a942c146: split takes [0], which is the same prefix for any maxsplit
+assay.collect.pins.x__segments__mutmut_4@6b9d885b: None and the empty string are both falsy quote sentinels
+assay.collect.pins.x__segments__mutmut_11@684696a4: None and the empty string are both falsy quote sentinels
 
 assay.parsers.junit_xml.x__new_parser__mutmut_4@749f5ddf: expat matches encoding names ASCII case-insensitively ("UTF-8" and "utf-8" are identical)
 assay.parsers.junit_xml.x__parse_candidate__mutmut_4@b6782bbf: is_report is always overwritten on depth == 1 before any read
