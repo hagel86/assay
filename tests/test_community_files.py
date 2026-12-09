@@ -32,7 +32,13 @@ def _said_to_the_reporter(item: dict[str, Any]) -> str:
     return str(item.get("attributes", {}).get("description", "")).lower()
 
 
-def test_dependabot_watches_pip_and_github_actions_weekly() -> None:
+def test_dependabot_watches_uv_and_github_actions_weekly() -> None:
+    """The Python project is locked with uv, and CI installs it with `uv sync --locked`, which
+    refuses a pyproject.toml that uv.lock does not match. Dependabot's pip ecosystem would
+    change the requirement in pyproject.toml and leave uv.lock behind, so every job that
+    installs would fail on its pull request; the uv ecosystem makes the lockfile from the
+    change. No pip entry may return beside it."""
+    assert (_ROOT / "uv.lock").is_file()
     config = _yaml_file(_DEPENDABOT)
     assert config.get("version") == 2
     updates = config.get("updates")
@@ -46,8 +52,7 @@ def test_dependabot_watches_pip_and_github_actions_weekly() -> None:
         for entry in updates
         if isinstance(entry, dict)
     }
-    assert ("pip", "/", "weekly") in watched
-    assert ("github-actions", "/", "weekly") in watched
+    assert watched == {("uv", "/", "weekly"), ("github-actions", "/", "weekly")}
 
 
 def test_blank_issues_are_off_and_a_report_is_sent_to_security_md() -> None:
