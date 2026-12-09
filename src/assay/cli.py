@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
@@ -10,6 +11,7 @@ from assay import __version__
 from assay.catalog import cli as catalog_cli
 from assay.catalog import source_cli
 from assay.catalog.errors import CatalogError, RetireRefused, UnknownTask
+from assay.collect.batch import NoConfigMatch, collect_configs, expand_configs
 from assay.collect.journal import JournalError
 from assay.collect.run import run_collect, run_resume, run_status
 from assay.config import ConfigError, load_config
@@ -44,7 +46,12 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         "collect",
         help="run one collect pass over the configured sources",
     )
-    collect.add_argument("--config", metavar="FILE", help="the collector YAML")
+    collect.add_argument(
+        "--config",
+        action="append",
+        metavar="FILE",
+        help="the collector YAML; repeatable, and each may be a glob",
+    )
     collect.add_argument(
         "--source",
         action="append",
@@ -61,6 +68,12 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         "--no-wait",
         action="store_true",
         help="exit 0 at once when another run holds the catalog's lease",
+    )
+    collect.add_argument(
+        "--jobs",
+        type=int,
+        metavar="N",
+        help="collect this many configs at once (default: all of them, at most one a processor)",
     )
     subcommands = collect.add_subparsers(dest="collect_command", metavar="<command>")
     status = subcommands.add_parser(
@@ -343,6 +356,19 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     return parser, collect
 
 
+def _one_config(args: argparse.Namespace) -> Callable[[Path], int]:
+    """A collect of one config file under the command's other options: what each of
+    several configs in one command runs as."""
+    options = [flag for source_id in args.source for flag in ("--source", source_id)]
+    options += ["--dry-run"] if args.dry_run else []
+    options += ["--no-wait"] if args.no_wait else []
+
+    def collect(path: Path) -> int:
+        return main(["collect", "--config", str(path), *options])
+
+    return collect
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the assay CLI and return a process exit code."""
     parser, collect_parser = _build_parser()
@@ -481,13 +507,21 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if args.config is None:
                 collect_parser.error("the following arguments are required: --config")
-            config = load_config(args.config)
+            if args.jobs is not None and args.jobs < 1:
+                collect_parser.error("--jobs must be 1 or more")
+            try:
+                paths = expand_configs(args.config)
+            except NoConfigMatch as error:
+                collect_parser.error(str(error))
+            if len(paths) > 1:
+                return collect_configs(paths, run=_one_config(args), jobs=args.jobs)
+            config = load_config(paths[0])
             return run_collect(
                 config,
                 source_ids=args.source,
                 dry_run=args.dry_run,
                 no_wait=args.no_wait,
-                config_dir=Path(args.config).absolute().parent,
+                config_dir=paths[0].absolute().parent,
             )
         except ConfigError as error:
             for problem in error.problems:

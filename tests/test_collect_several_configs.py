@@ -8,8 +8,8 @@ and the lines of its run are printed under that directory's name.
 
 from __future__ import annotations
 
-import _thread
 import os
+import signal
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -72,7 +72,9 @@ def _admitting(
     repository.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(repository)], check=True)
     history = History(GitRepo(repository))
-    history.land(1)
+    # The pull's files name the source: two of these tasks in one catalog are two tasks,
+    # not one and its duplicate.
+    history.land(1, files={"tests/test_n1.py": f"# {source_id}\n", "src/mod.py": "N = 1\n"})
     path = _config(
         directory,
         filename,
@@ -138,14 +140,16 @@ class _Noted(SourceProvider):
 
 
 class _Interrupting(SourceProvider):
-    """A source whose listing signals the command's own thread, as Ctrl-C does, and then
-    holds its config's run until the test lets it go."""
+    """A source whose listing sends the command's own thread the signal Ctrl-C sends —
+    to that thread alone, where a signal to the process may land on any — then holds its
+    config's run until the test lets it go."""
 
     name = "fake"
+    main = threading.get_ident()  # the command's own thread: the one this class is defined in
     let_go = threading.Event()
 
     def list_merged_pulls(self, since: datetime | None) -> Iterator[Any]:
-        _thread.interrupt_main()
+        signal.pthread_kill(self.main, signal.SIGINT)
         assert self.let_go.wait(timeout=20)
         yield from gated_source().list_merged_pulls(since)
 
@@ -284,8 +288,8 @@ def test_configs_with_catalogs_of_their_own_run_side_by_side_and_no_line_is_mixe
     lines = capsys.readouterr().out.splitlines()
     assert lines[-2:] == [f"cats: {ZEROS}", f"dogs: {ZEROS}"], lines
     assert sorted(lines[:-2]) == [
-        "cats: a: done, 1 new record(s)",
-        "dogs: b: done, 1 new record(s)",
+        "cats: a: done, 0 new record(s)",
+        "dogs: b: done, 0 new record(s)",
     ], lines
 
 
@@ -463,6 +467,9 @@ def test_a_run_that_crashes_is_its_own_config_s_error_and_the_others_still_run(
     ], captured.out
 
 
+@pytest.mark.skipif(
+    not hasattr(signal, "pthread_kill"), reason="this platform cannot signal one thread"
+)
 def test_an_interrupt_starts_no_further_config_and_ends_with_3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -474,7 +481,10 @@ def test_an_interrupt_starts_no_further_config_and_ends_with_3(
     fake_providers(monkeypatch, {"a": _Interrupting(), "b": gated_source()})
     threading.Timer(0.5, _Interrupting.let_go.set).start()
 
-    rc = main(["collect", "--config", str(cats), "--config", str(dogs), "--jobs", "1"])
+    try:
+        rc = main(["collect", "--config", str(cats), "--config", str(dogs), "--jobs", "1"])
+    except KeyboardInterrupt:
+        pytest.fail("the interrupt escaped the collect command")
 
     captured = capsys.readouterr()
     assert rc == 3
@@ -482,6 +492,26 @@ def test_an_interrupt_starts_no_further_config_and_ends_with_3(
     assert captured.out.splitlines()[-2:] == [f"cats: {ZEROS}", "dogs: not run"], captured.out
     assert _watermark(tmp_path / "store", "a") == Watermark(T0, 1)
     assert _watermark(tmp_path / "store", "b") is None
+
+
+def test_an_interrupt_ending_a_config_starts_no_further_one_and_goes_on_to_the_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = f"file://{tmp_path / 'store'}"
+    # One catalog, so the second waits for the first; the interrupt ends the first.
+    paths = [_skipping(tmp_path / "a", source_id="a", catalog=store)]
+    paths.append(_skipping(tmp_path / "b", "assay.yaml", "b", catalog=store))
+    ran: list[Path] = []
+
+    def run(path: Path) -> int:
+        ran.append(path)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        collect_configs(paths, run=run, jobs=1)
+
+    assert ran == paths[:1]
+    assert capsys.readouterr().out.splitlines() == ["a: not run", "b: not run"]
 
 
 # --- the other options apply to every config ------------------------------------------------------
@@ -543,7 +573,7 @@ def test_no_wait_leaves_a_lease_another_run_holds_alone_in_every_config(
     lines = capsys.readouterr().out.splitlines()
     assert rc == 0
     assert lines[-2:] == [f"cats: {ZEROS}", f"dogs: {ZEROS}"], lines
-    assert sorted(lines[:-2]) == [f"cats: {HELD}", f"dogs: {HELD}"], lines
+    assert sorted(lines[:-2]) == [f"cats: a: {HELD}", f"dogs: b: {HELD}"], lines
     assert _watermark(tmp_path / "cats" / "catalog", "a") is None
     assert _watermark(tmp_path / "dogs" / "catalog", "b") is None
     for hold in holds:
@@ -688,7 +718,7 @@ def test_the_help_says_the_config_may_repeat_and_name_a_glob_and_describes_jobs(
     assert "--jobs N collect this many configs at once" in help_text
 
 
-def test_a_pattern_with_glob_characters_is_a_glob_even_where_it_names_a_file(
+def test_a_pattern_naming_an_existing_file_is_that_file_whatever_its_name_holds(
     tmp_path: Path,
 ) -> None:
     odd = _skipping(tmp_path / "odd", "assay[1].yml")
