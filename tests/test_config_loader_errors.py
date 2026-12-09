@@ -23,6 +23,7 @@ import pytest
 import yaml
 
 from assay.config import ConfigError, config_hash, parse_config
+from assay.config import loader as loader_module
 from assay.config.loader import parse_yaml, read_config_text
 from assay.config.schema import RateLimitConfig
 
@@ -188,10 +189,14 @@ def test_a_file_is_read_as_utf8_whatever_the_process_locale(tmp_path: Path) -> N
     path = tmp_path / "collector.yaml"
     path.write_bytes("catalog: file:///var/lib/assay/caf\u00e9\n".encode("utf-8"))
 
+    # The child imports the package this process imported, and no other. Under a
+    # mutation run that is the copy holding the mutant; an isolated interpreter (-I)
+    # would import the installed one instead and never see it.
+    package = str(Path(loader_module.__file__).resolve().parents[2])
     done = subprocess.run(
-        [sys.executable, "-X", "utf8=0", "-I", "-c", READ_AS_UTF8, str(path)],
+        [sys.executable, "-X", "utf8=0", "-c", READ_AS_UTF8, str(path)],
         capture_output=True,
-        env=LOCALE_REFUSAL_ENV,
+        env={**LOCALE_REFUSAL_ENV, "PYTHONPATH": package},
         timeout=25,
         check=False,
     )
