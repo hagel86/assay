@@ -201,9 +201,10 @@ def test_any_text_is_answered_with_the_twelve_rules_on_lines_of_the_text(text: s
     every rule is one of the twelve ids, severity is ``"error"`` or ``"warning"``,
     and every line is within ``1..len(text.split("\\n"))``.
 
-    Kills ``environment.py`` ``_Instruction.line_at`` off-by-one mutants
-    (``consumed += len(piece) + 1`` mutated to ``- 1`` or ``+ 2``) and any rule-id
-    constant mutation."""
+    Kills ``environment.py`` ``_instructions`` numbering mutants
+    (``piece_lines.append(index + 1)`` -> ``index + 2``, mutmut's
+    ``x__instructions__mutmut_42`` and ``_53``: a finding then lands one line past
+    the recipe's last line) and any rule-id constant mutation."""
     found = lint_dockerfile(text)
     assert isinstance(found, tuple)
     lines = len(text.split("\n"))
@@ -229,9 +230,9 @@ def test_blank_or_comment_lines_in_front_move_every_finding_down(
     """Putting ``count`` blank or comment lines before a recipe reports the exact
     same findings, each ``count`` lines lower.
 
-    Kills ``environment.py`` ``_instructions`` numbering mutants (``piece_lines.append
-    (index + 1)`` mutated to ``index + 2``) and ``lint_dockerfile`` omitting line-order
-    shifting."""
+    Kills ``environment.py`` ``lint_dockerfile`` dropping the line-order shift of
+    the merged ``pin_findings`` (with the pin findings' lines forced to ``1`` it
+    fails: ``('unpinned_go', 1, ...) != ('unpinned_go', 2, ...)``)."""
     body = text.lstrip("\ufeff")
     filler = "".join(("" if kind == "blank" else "# noise") + "\n" for _ in range(count))
     base = lint_dockerfile(body)
@@ -247,8 +248,7 @@ def test_crlf_line_ends_and_a_byte_order_mark_change_nothing(text: str) -> None:
     """CRLF endings read identically to LF, and a leading UTF-8 BOM before the first
     instruction changes nothing.
 
-    Kills ``environment.py`` ``lint_dockerfile`` dropping ``text.removeprefix("\\ufeff")``
-    and ``_instructions`` leaving ``\\r`` attached to instruction lines."""
+    Kills ``environment.py`` ``lint_dockerfile`` dropping ``text.removeprefix("\\ufeff")``."""
     body = text.lstrip("\ufeff")
     expected = lint_dockerfile(body)
     assert lint_dockerfile(body.replace("\n", "\r\n")) == expected, body
