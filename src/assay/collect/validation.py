@@ -54,6 +54,16 @@ class RunnerInstallError(Exception):
     """The runner could not install or start the environment for a run."""
 
 
+class ReportFileMissing(RuntimeError):
+    """The test command exited without writing the report file ``report_path`` names."""
+
+    def __init__(self, path: str, exit_code: int, log: str) -> None:
+        super().__init__(f"the test command wrote no report file at {path}")
+        self.path = path
+        self.exit_code = exit_code
+        self.log = log
+
+
 class TestRunner(Protocol):
     """Runs the test command on a tree in an image: ``(exit_code, log)``.
 
@@ -158,6 +168,7 @@ def validate(
     flake_runs: int,
     flake_policy: str = "instance",
     log_parser: str = "pytest_json",
+    report_path: str | None = None,
 ) -> Validated | Rejected:
     """Run A once, B and C ``flake_runs`` times, then compare the statuses into the lists.
 

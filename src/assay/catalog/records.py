@@ -110,6 +110,7 @@ class EnvironmentRef:
     dockerfile_ref: str | None
     test_cmd: tuple[str, ...]
     log_parser: str
+    report_path: str | None = None
 
     def __post_init__(self) -> None:
         require_sha256(self.image_digest, "EnvironmentRef.image_digest")

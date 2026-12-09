@@ -358,8 +358,15 @@ class DockerTestRunner:
         self._user = user
 
     def run(
-        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
     ) -> tuple[int, str]:
+        _ = report_path
         ref, _digest = _pinned(image_digest)
         if not tree.is_absolute() or ":" in str(tree):
             # A relative tree becomes a docker named volume; a ':' breaks the mount spec.

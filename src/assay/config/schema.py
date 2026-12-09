@@ -96,6 +96,7 @@ class EnvironmentConfig:
     resources: Resources = Resources()
     test_timeout: timedelta = timedelta(minutes=15)
     test_parallelism: int = 1
+    report_path: str | None = None
 
 
 @dataclass(frozen=True)

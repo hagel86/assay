@@ -38,6 +38,7 @@ class EvalTask:
     human_bucket: str | None
     hints: str | None
     visibility: str
+    report_path: str | None = None
 
 
 @dataclass(frozen=True)

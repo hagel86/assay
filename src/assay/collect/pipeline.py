@@ -162,8 +162,15 @@ class _RenewingRunner:
         self._holder = holder
 
     def run(
-        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
     ) -> tuple[int, str]:
+        _ = report_path
         if self._catalog.acquire_lease(self._holder, ttl=self._ttl) is LeaseStatus.UNAVAILABLE:
             raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
         return self._runner.run(image_digest, tree, test_cmd, timeout)
