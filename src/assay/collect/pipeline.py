@@ -50,7 +50,7 @@ from assay import git
 from assay.catalog.records import Decision, StatementRewriter, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.binary_gold import Fetched, Refused, fetch_gold_binaries, materialize
-from assay.collect.diffsplit import Rejected, split_diff
+from assay.collect.diffsplit import Rejected, Split, split_diff
 from assay.collect.gate import TicketLinker, diff_code, metadata_code, require_linker
 from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
 from assay.collect.paths import check_globs, is_test_path
@@ -150,6 +150,36 @@ def _transient(error: GitError) -> bool:
         return True
     stderr = (error.stderr or "").lower()
     return any(phrase in stderr for phrase in _TRANSIENT_STDERR)
+
+
+def _pull_statement(
+    catalog: FileCatalog,
+    pull: PullRequest,
+    rewrite: tuple[str, StatementRewriter] | None,
+    split: Split,
+    files: Sequence[PatchFile],
+    test_paths: Sequence[str],
+    base_tree: Path,
+) -> PullStatement:
+    """What became of a statement the pull's own text stands for, read against ``base_tree``.
+
+    What a solver reads is the rewrite when the source's rewriter made one, and the pull's
+    own title and body otherwise. It is read for the fix against the gold patch, the test
+    patch, the pull's files that are no tests and the base tree as it stands.
+    """
+    title, body = (rewrite[0], "") if rewrite else (pull.title, pull.body)
+    text = build_statement(title, body, catalog.canary_id)
+    return PullStatement(
+        text=text,
+        rewriter=None if rewrite is None else rewrite[1],
+        leaks=find_leaks(
+            text,
+            gold_patch=split.gold_patch,
+            test_patch=split.test_patch,
+            gold_paths=[file.path for file in files if not is_test_path(file.path, test_paths)],
+            base_tree=base_tree,
+        ),
+    )
 
 
 class _LeaseLost(Exception):
@@ -417,26 +447,13 @@ def _take_pull(
             decide("rejected", "git_error", "split")
             return None, decisions
         if pulled:
-            # What a solver reads: the rewrite when one was made, the pull's own text
-            # otherwise. It is read for the fix against the base tree as it stands.
-            title, body = (rewrite[0], "") if rewrite else (pull.title, pull.body)
-            text = build_statement(title, body, catalog.canary_id)
-            leaks = find_leaks(
-                text,
-                gold_patch=split.gold_patch,
-                test_patch=split.test_patch,
-                gold_paths=[
-                    file.path for file in files if not is_test_path(file.path, source.test_paths)
-                ],
-                base_tree=trees.base,
+            statement = _pull_statement(
+                catalog, pull, rewrite, split, files, source.test_paths, trees.base
             )
             threshold = source.leak_reject_threshold
-            if threshold is not None and len(leaks) > threshold:
+            if threshold is not None and len(statement.leaks) > threshold:
                 decide("rejected", "statement_leak", "statement")
                 return None, decisions
-            statement = PullStatement(
-                text=text, rewriter=None if rewrite is None else rewrite[1], leaks=leaks
-            )
         validation = validate(
             runner,
             image_digest=image_digest,
