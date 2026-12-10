@@ -373,8 +373,11 @@ def test_a_review_blob_error_prints_one_assay_line_on_stderr_and_exits_4(
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        ([], {"host": "127.0.0.1", "port": 8765}),
-        (["--port", "9000", "--host", "0.0.0.0"], {"host": "0.0.0.0", "port": 9000}),
+        ([], {"host": "127.0.0.1", "port": 8765, "eval_config": None}),
+        (
+            ["--port", "9000", "--host", "0.0.0.0"],
+            {"host": "0.0.0.0", "port": 9000, "eval_config": None},
+        ),
     ],
     ids=["defaults", "given"],
 )
@@ -392,6 +395,23 @@ def test_web_hands_the_config_the_address_and_the_port_to_run_web(
 
     assert rc == 0
     assert handled == [((_CONFIG,), expected)], handled
+
+
+def test_web_hands_the_eval_config_it_is_given_to_run_web(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_loaders(monkeypatch)
+    eval_config = _FakeConfig()
+    monkeypatch.setattr(cli, "load_eval_config", lambda _path: eval_config)
+    handled: _Handled = []
+    monkeypatch.setattr(cli, "run_web", _recorder(handled))
+
+    try:
+        rc = cli.main(["web", "--config", "collector.yaml", "--eval-config", "assay-eval.yaml"])
+    except SystemExit as error:
+        pytest.fail(f"--eval-config is no option of assay web: {error}")
+
+    assert rc == 0
+    handed = handled[0][1].get("eval_config", "not handed")
+    assert handed is eval_config, handed
 
 
 def test_a_web_refusal_prints_one_assay_line_on_stderr_and_exits_2(

@@ -119,9 +119,16 @@ def _untrusted_form(t: Pen, request: Request) -> Response | None:
 class WebApp:
     """The app over the catalog one collector config names."""
 
-    def __init__(self, config: CollectorConfig, *, token: str | None = None) -> None:
+    def __init__(
+        self,
+        config: CollectorConfig,
+        *,
+        token: str | None = None,
+        eval_config: object | None = None,
+    ) -> None:
         self.config = config
         self.token = token or secrets.token_urlsafe(32)
+        self.eval_config = eval_config
 
     def listen(self, port: int, address: str = "127.0.0.1") -> ThreadingHTTPServer:
         """A server of this app at ``address``; port 0 takes a free one."""
