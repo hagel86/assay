@@ -1,17 +1,22 @@
 """The test paths a source has when it names none, read by every side from one list.
 
-The collector's split of a pull and the grader's reading of a patch take the same list: the
-test directory and file names there always were, and the names JavaScript and TypeScript give
-their tests. A source's own ``test_paths`` replaces it for each of them alike.
+The collector's split of a pull, the grader's reading of a patch and the dry run's answer take
+the same list: the test directory and file names there always were, and the names JavaScript
+and TypeScript give their tests. A source's own ``test_paths`` replaces it for each of them
+alike, and the dry run says which a source has.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from test_collect_cli import source_entry, write_config
 from test_collect_diffsplit import make_file
 
+from assay.cli import main
 from assay.collect.diffsplit import Split, split_diff
-from assay.collect.paths import is_test_path
+from assay.collect.paths import DEFAULT_TEST_PATHS, is_test_path
 from assay.eval.grader import _filter_patch
 
 HUNK = "@@ -1 +1 @@\n-a\n+b\n"
@@ -93,3 +98,18 @@ def test_a_configured_list_replaces_the_default_for_the_collector_and_the_grader
     assert isinstance(result, Split), result
     assert result.test_patch == ""
     assert _section("src/widget.test.ts") in result.gold_patch
+
+
+def test_a_dry_run_prints_the_test_paths_of_each_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a"), source_entry("b", "acme/b", test_paths=["spec/**"])],
+    )
+
+    assert main(["collect", "--config", str(config), "--dry-run"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert f"a: test_paths: {', '.join(DEFAULT_TEST_PATHS)}" in lines, lines
+    assert "b: test_paths: spec/**" in lines, lines
