@@ -21,7 +21,8 @@ import json
 import os
 import secrets
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -151,9 +152,19 @@ class WebApp:
         """A server of this app at ``address``; port 0 takes a free one."""
         return _Server(self, address, port)
 
+    @contextmanager
+    def _open(self) -> Iterator[FileCatalog]:
+        """The config's catalog, opened for one request."""
+        with FileCatalog(queue._catalog_root(self.config)) as catalog:
+            yield catalog
+
+    def _credentials(self) -> tuple[str, ...]:
+        """The config's resolved credential values, read as the review commands read them."""
+        return queue._secrets(self.config, os.environ)
+
     def respond(self, request: Request) -> Response:
         """Answer one request. A refusal writes nothing and says nothing of the catalog."""
-        t = Pen(queue._secrets(self.config, os.environ))
+        t = Pen(self._credentials())
         if request.headers.get("host") not in _names(request.port):
             return _said(t, 403, "Refused", "This address does not serve the app.")
         pairs: list[tuple[str, str]] = []
@@ -208,7 +219,7 @@ class WebApp:
             source_id=source or None,
             statuses=() if status == "all" else (AdmissionStatus(status),),
         )
-        with FileCatalog(queue._catalog_root(self.config)) as catalog:
+        with self._open() as catalog:
             records = catalog.list_records(wanted)
             sources = sorted({record.source.source_id for record in catalog.list_records()})
         return _page(
@@ -217,7 +228,7 @@ class WebApp:
 
     def _item(self, task_id: str, t: Pen, done: str | None = None) -> Response:
         """An item's page; ``done`` is the verdict a redirect just recorded, if it names one."""
-        with FileCatalog(queue._catalog_root(self.config)) as catalog:
+        with self._open() as catalog:
             record = catalog.get_record(task_id)
             if record is None:
                 decision = catalog.get_decision(task_id)
@@ -232,7 +243,7 @@ class WebApp:
         """Record the verdict or the statement edit a form posted, then send the reviewer back
         to the item. What the queue refuses is said on the item's page, with the form as it
         was posted."""
-        with FileCatalog(queue._catalog_root(self.config)) as catalog:
+        with self._open() as catalog:
             record = catalog.get_record(task_id)
             if record is None:
                 return _not_found(t, task_id)
@@ -253,7 +264,7 @@ class WebApp:
             reviewer=form.get("reviewer"),
             text=form.get("text"),
             reason=form.get("reason"),
-            secrets=queue._secrets(self.config, os.environ),
+            secrets=self._credentials(),
         )
         saved = moved.problem_statement_ref != record.problem_statement_ref
         return "statement_saved" if saved else "statement_unchanged"
@@ -262,7 +273,7 @@ class WebApp:
         """What a draft would make, as one JSON object: its diff against the statement, where it
         shows the fix — a hint — and the flags and severity the item would then carry. Nothing
         is stored."""
-        with FileCatalog(queue._catalog_root(self.config)) as catalog:
+        with self._open() as catalog:
             record = catalog.get_record(task_id)
             if record is None:
                 return _json(404, {"error": f"No item is stored for {task_id}."})
@@ -271,7 +282,7 @@ class WebApp:
                     catalog,
                     task_id,
                     form.get("text"),
-                    secrets=queue._secrets(self.config, os.environ),
+                    secrets=self._credentials(),
                 )
             except ReviewError as error:
                 return _json(400, {"error": str(error)})
@@ -291,7 +302,7 @@ class WebApp:
 
     def _statement(self, task_id: str, ref: str, t: Pen) -> Response:
         """One text of an item's statement history; a ref the history does not name is no page."""
-        with FileCatalog(queue._catalog_root(self.config)) as catalog:
+        with self._open() as catalog:
             record = catalog.get_record(task_id)
             if record is None:
                 return _not_found(t, task_id)
@@ -304,7 +315,7 @@ class WebApp:
     def _verdict(self, catalog: FileCatalog, record: TaskRecord, action: str, form: Form) -> str:
         """The verdict through the queue's own function, and the word the item page says."""
         task_id, reviewer = record.task_id, form.get("reviewer")
-        secrets = queue._secrets(self.config, os.environ)
+        secrets = self._credentials()
         if action == "reject":
             queue.reject(
                 catalog, task_id, reviewer=reviewer, reason=form.get("reason"), secrets=secrets
