@@ -8,6 +8,7 @@ runs, no container starts, and nothing is written by a page.
 
 from __future__ import annotations
 
+import contextlib
 import html
 import io
 import json
@@ -614,3 +615,130 @@ def test_a_trial_that_is_not_stored_is_not_found(
 
     assert reply.status == 404
     assert "No such trial" in reply.text or "No such page." in reply.text
+
+
+# --- comparing arms ------------------------------------------------------------------------------
+
+PAIR = "pair-2026-12-07"  # two arms whose trials are valid on the same two tasks
+THREE = [f"{RUN}:{ARM_A}", f"{DAY}:{ARM_A}", f"{PAIR}:{ARM_A}"]
+
+
+@pytest.fixture
+def paired(site: Site, tmp_path: Path) -> Site:
+    """``site``, with a run older than the others whose two arms both passed or failed each of
+    TASK_ID and OTHER: arm-a passes TASK_ID, and nothing else is passed."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW - timedelta(days=2))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, PAIR, (ARM_A, ARM_B), status="finished")
+        make_trial(store, PAIR, ARM_A, TASK_ID, Outcome.PASSED, agent_wall_seconds=5.0)
+        make_trial(store, PAIR, ARM_A, OTHER, Outcome.FAILED_TESTS, agent_wall_seconds=6.0)
+        make_trial(store, PAIR, ARM_B, TASK_ID, Outcome.FAILED_TESTS, agent_wall_seconds=5.0)
+        make_trial(store, PAIR, ARM_B, OTHER, Outcome.FAILED_TESTS, agent_wall_seconds=6.0)
+    return site
+
+
+def _compare_path(*arms: str) -> str:
+    return "/eval/compare?" + "&".join(f"arm={quote(one, safe='')}" for one in arms)
+
+
+def _pvalue(value: float | None) -> str:
+    return "none" if value is None else f"{value:.3f}"
+
+
+def test_the_compare_page_offers_every_arm_of_every_run(paired: Site) -> None:
+    page = paired.get("/eval/compare")
+
+    assert page.status == 200
+    assert '<form method="get" action="/eval/compare">' in page.text
+    assert '<select name="arm" multiple size="8">' in page.text
+    assert re.findall(r"<option value=\"([^\"]*)\"", page.text) == [
+        f"{RUN}:{ARM_A}",
+        f"{RUN}:{ARM_B}",
+        f"{DAY}:{ARM_A}",
+        f"{PAIR}:{ARM_A}",
+        f"{PAIR}:{ARM_B}",
+    ]
+    assert 'id="compare-json"' not in page.text
+    assert "Compare needs two arms or more" not in page.text
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [[f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}"], THREE],
+    ids=["two arms", "three arms, adjusted"],
+)
+def test_the_arms_chosen_are_compared_as_eval_compare_compares_them(
+    paired: Site, tmp_path: Path, chosen: list[str]
+) -> None:
+    page = paired.get(_compare_path(*chosen))
+
+    assert page.status == 200
+    printed = reported(tmp_path / "assay-eval.yaml", "compare", *chosen)
+    assert _block(page.text, "compare-json") == printed
+    pairs = json.loads(printed)["comparisons"]
+    assert _cells(page.text, "<h2>Pairs</h2>") == [
+        [
+            one["a"],
+            one["b"],
+            one["verdict"],
+            one["better"] or "none",
+            str(one["n_tasks"]),
+            _pct(one["delta"]),
+            _interval(one["ci"]),
+            _pvalue(one["p_adjusted"]),
+            _pct(one["mde"]),
+            "incomplete" if one["incomplete"] else "complete",
+        ]
+        for one in pairs
+    ]
+    assert len(pairs) == (1 if len(chosen) == 2 else 3)
+    # the arms compared are the ones the form holds selected
+    assert re.findall(r'<option value="([^"]*)" selected', page.text) == chosen
+
+
+def test_compare_with_one_arm_is_the_form_and_says_it_needs_two(paired: Site) -> None:
+    page = paired.get(_compare_path(f"{PAIR}:{ARM_A}"))
+
+    assert page.status == 200
+    assert "Compare needs two arms or more." in page.text
+    assert 'id="compare-json"' not in page.text
+    assert re.findall(r'<option value="([^"]*)" selected', page.text) == [f"{PAIR}:{ARM_A}"]
+
+
+@pytest.mark.parametrize(
+    ("arm", "said"),
+    [
+        (RUN, "expected an arm as RUN:ARM, got 'night-2026-12-09'"),
+        ("no-such-run:arm-a", "unknown run: 'no-such-run'"),
+        (f"{RUN}:no-such-arm", "run 'night-2026-12-09' has no arm 'no-such-arm'"),
+    ],
+)
+def test_an_arm_that_is_no_arm_is_not_found_with_the_command_s_words(
+    paired: Site, arm: str, said: str
+) -> None:
+    reply = paired.get(_compare_path(f"{PAIR}:{ARM_A}", arm))
+
+    assert reply.status == 404
+    assert shown(said) in reply.text
+
+
+def test_arms_that_share_no_valid_task_are_compared_to_nothing_and_it_is_said(
+    paired: Site, tmp_path: Path
+) -> None:
+    arms = [f"{RUN}:{ARM_A}", f"{RUN}:{ARM_B}"]
+    page = paired.get(_compare_path(*arms))
+
+    assert page.status == 200
+    said = shown(str(_command_refuses(tmp_path, "compare", *arms)))
+    assert said in page.text
+    assert 'id="compare-json"' not in page.text
+
+
+def _command_refuses(config_path: Path, *arguments: str) -> Exception:
+    """What the eval command says on its stderr when it cannot do as asked."""
+    config = load_eval_config(config_path)
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        code = run_compare(config, list(arguments), as_json=True)
+    assert code == 1, "the command compared the arms"
+    return Exception(err.getvalue().strip().removeprefix("assay: "))
