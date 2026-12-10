@@ -89,6 +89,7 @@ class EvalTrial:
     grade_log_ref: str | None = None
     flags: tuple[str, ...] = ()
     provider_signal: str | None = None
+    statement_ref: str | None = None  # STUB: the statement the trial was planned with
 
 
 @dataclass(frozen=True)
