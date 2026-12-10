@@ -715,17 +715,63 @@ def run_edit_statement(
     text_file: str | None = None,
     stdin: bool = False,
 ) -> int:
-    """STUB: `assay review edit-statement TASK_ID`."""
-    del config, task_id, reviewer, reason, text, text_file, stdin
-    return 1
+    """`assay review edit-statement TASK_ID`: rewrite the item's statement (section 12).
+
+    The statement comes from ``text``, from the file ``text_file`` or from the standard input;
+    a file and the input are read as UTF-8 bytes, whatever the locale. One line says whether the
+    statement was edited — with the item's severity as it now stands — or was the one already
+    stored.
+    """
+    given = "" if text is None else text  # the command gives the statement in exactly one way
+    if text_file is not None:
+        try:
+            given = Path(text_file).read_bytes().decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ReviewError(
+                f"cannot record an {EDIT_STATEMENT} for {task_id}: text file {text_file} is not"
+                " UTF-8"
+            ) from error
+    elif stdin:
+        given = sys.stdin.buffer.read().decode("utf-8")
+    secrets = _secrets(config, os.environ)
+    with FileCatalog(_catalog_root(config)) as catalog:
+        before = catalog.get_record(task_id)
+        assert before is not None  # an item that is not the queue's is refused by the edit
+        after = edit_statement(
+            catalog, task_id, reviewer=reviewer, text=given, reason=reason, secrets=secrets
+        )
+    edited = before.problem_statement_ref != after.problem_statement_ref
+    print(
+        f"{task_id}: statement {'edited' if edited else 'unchanged'},"
+        f" severity {item_severity(after)}"
+    )
+    return 0
 
 
 def run_show_statement(
     config: CollectorConfig, task_id: str, *, original: bool = False, ref: str | None = None
 ) -> int:
-    """STUB: `assay review show-statement TASK_ID`."""
-    del config, task_id, original, ref
-    return 1
+    """`assay review show-statement TASK_ID`: the item's statement (section 12).
+
+    The statement as it stands; with ``original``, the text the first edit replaced, which is
+    the one standing when no edit was ever made; with ``ref``, the text that blob names. A
+    blob that cannot be read is the CLI's exit 4, as a catalog error is.
+    """
+    with FileCatalog(_catalog_root(config)) as catalog:
+        record = catalog.get_record(task_id)
+        if record is None:
+            print(f"assay: no record is stored for {task_id}", file=sys.stderr)
+            return 1
+        chosen = record.problem_statement_ref
+        if ref is not None:
+            chosen = ref
+        elif original:
+            edits = catalog.statement_edits(task_id)
+            if edits:
+                chosen = edits[0].old_ref
+        text = catalog.get_blob(chosen).decode("utf-8")
+    print(text)
+    return 0
 
 
 __all__ = [
