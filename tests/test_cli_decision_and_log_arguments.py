@@ -123,8 +123,11 @@ def test_show_decision_refuses_a_state_outside_a_b_c_and_a_run_that_is_no_number
 
     assert excinfo.value.code == 1, f"{flag} {value} did not exit 1: {out.out} {out.err}"
     if flag == "--state":
-        wanted = f"invalid choice: '{value}' (choose from A, B, C)"
-        assert wanted in out.err, out.err
+        # Python 3.11 quotes each choice it lists and 3.12 does not: the quotes are the
+        # interpreter's, the value and the three states are the parser's
+        assert f"invalid choice: '{value}'" in out.err, out.err
+        said = out.err.replace("'", "")
+        assert f"argument --state: invalid choice: {value} (choose from A, B, C)" in said, out.err
     else:
         assert f"invalid int value: '{value}'" in out.err, out.err
     assert seen == [], seen
