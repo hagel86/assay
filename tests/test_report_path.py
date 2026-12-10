@@ -709,8 +709,9 @@ class _Seen:
         timeout: timedelta,
         *,
         report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
-        self.calls.append((image_digest, tree, test_cmd, timeout, report_path))
+        self.calls.append((image_digest, tree, test_cmd, timeout, report_path, on_output))
         return (0, "")
 
 
@@ -720,9 +721,11 @@ def test_a_runner_asked_for_a_report_file_is_given_the_run_as_any_other_run() ->
     assert run_tests(seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH) == (0, "")
     assert run_tests(seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT) == (0, "")
 
+    # A runner asked for a report file is handed `on_output` beside the path, as a run
+    # without one hands the log to it: the log-keeping's contract with every runner.
     assert seen.calls == [
-        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH),
-        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, None),
+        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH, None),
+        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, None, None),
     ], seen.calls
 
 
