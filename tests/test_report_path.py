@@ -208,6 +208,10 @@ def test_a_source_that_names_no_file_has_none(tmp_path: Path) -> None:
     assert _loaded(tmp_path, None).report_path is None
 
 
+# The ids are spelled out, though the values could stand for themselves: three of them hold a
+# control character, and a node id holding one cannot be selected by name in a process that
+# collected the suite before, as a mutation worker does. The three are a NUL, a newline and
+# a delete, in that order.
 @pytest.mark.parametrize(
     "value",
     [
@@ -225,7 +229,21 @@ def test_a_source_that_names_no_file_has_none(tmp_path: Path) -> None:
         "/tmp/ju\nnit.xml",
         "/tmp/ju\x7fnit.xml",
     ],
-    ids=str,
+    ids=[
+        "bare",
+        "relative",
+        "empty",
+        "in-the-tree",
+        "in-a-directory-of-the-tree",
+        "the-tree",
+        "the-tree-with-a-slash",
+        "doubled-slash",
+        "climbing-into-the-tree",
+        "climbing-out-of-the-tree",
+        "with-a-nul",
+        "with-a-newline",
+        "with-a-delete",
+    ],
 )
 def test_a_report_path_that_is_no_file_outside_the_tree_is_refused_with_one_line(
     tmp_path: Path, value: object
