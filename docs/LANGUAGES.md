@@ -208,7 +208,8 @@ is silently dropped or merged.
   `sitecustomize.py`, `usercustomize.py`, `*.pth`). For a non-Python task, set
   `grading.protected_globs` and `grading.test_paths` in the eval config to name the
   build and test files the agent must not touch (a `pom.xml`, `Cargo.toml`,
-  `package.json`, `*.csproj`, `*.test.*`, `*Tests.cs` and the like).
+  `package.json`, `*.csproj`, `*Tests.cs` and the like). A `*.test.*` or `*.spec.*` file
+  in TypeScript or JavaScript, and a file under `__tests__/`, is a test path by default.
 - An id is stored as the XML spells it and compared after folding case and trimming:
   a task whose id list differs only in case or spacing from what the producer wrote
   still matches. But two distinct ids in one collect run that fold to the same key

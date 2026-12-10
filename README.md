@@ -200,7 +200,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `assay collect resume --config FILE [--run ID]` | Resume a run (defaults to the latest). |
 | `assay review list --config FILE [--json]` | List the review queue. |
 | `assay review show TASK_ID --config FILE [--json] [--log]` | Show one queued task; for a pull that earned no record, why it was refused and, with `--log`, what each of its test runs printed. |
-| `assay review approve TASK_ID --config FILE --reviewer ID [--bucket B] [--brief TEXT \| --brief-file F] [--prune-f2p ID] [--reason TEXT]` | Admit a task. Bucket and brief are required when severity > 0; `--prune-f2p` needs `--reason`; `--brief` and `--brief-file` are exclusive. |
+| `assay review approve TASK_ID --config FILE --reviewer ID [--bucket B] [--brief TEXT \| --brief-file F] [--prune-f2p ID] [--reason TEXT] [--force]` | Admit a task. Bucket and brief are required when severity > 0; `--prune-f2p` needs `--reason`; `--brief` and `--brief-file` are exclusive. A brief shorter than `review.min_brief_chars` (40 by default) or a placeholder is refused unless `--force` is given; the audit row then says so. |
 | `assay review reject TASK_ID --config FILE --reviewer ID --reason TEXT` | Reject a task. |
 | `assay review request-changes TASK_ID --config FILE --reviewer ID --note TEXT` | Send a task back for changes. |
 | `assay catalog list --config FILE [--tenant T] [--status S] [--visibility V] [--source ID] [--json]` | List the catalog. `--status` and `--visibility` are repeatable (OR within a flag). |

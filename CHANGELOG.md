@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   case. The path is carried on the catalog record's environment and on the task `assay eval`
   grades. Without `report_path` nothing changes.
 
+- `review.min_brief_chars` (default 40) and `--force` on `assay review approve`. A requirements brief shorter than the minimum, or a placeholder — it says TODO, TBD, FIXME, placeholder or lorem ipsum, is one character repeated, or is the bucket's own name — is refused with `brief_guardrail` and nothing is written. `--force` approves the brief as it is, and the audit row's reasons say that it was forced and what was refused. `assay collect --dry-run` prints the test paths each source is collected under.
+
 ### Changed
 
 - Every collector config's digest changes twice: each environment gained `report_path` and each
@@ -83,6 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failure, and a report that is present but cannot be read is still `unparseable_report` or
   `unparseable_log`.
 
+- The default `test_paths` takes the names JavaScript and TypeScript give their tests (`*.test.ts`, `*.spec.ts`, `*.test.tsx`, `*.spec.tsx`, `*.test.js`, `*.spec.js`, `*.test.jsx`, `*.spec.jsx`, `*.test.mjs`, `*.test.cjs`) and files under `__tests__/`, beside the test directories and file names there always were. The default is one list, read by the collector's split, the grader's reading of a patch and the dry run alike. Every collector config's digest moves again: `review` gained `min_brief_chars`, which takes part as every field does.
+
 ### Fixed
 
 - A collector config's `catalog` written as a path is read against the config file's
@@ -90,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory, each loading as the `file://` URI of the same place. Before, only a `file://`
   URI with an absolute path was accepted, so a config kept outside the clone could not name
   its store relatively.
+
+- A config error names the file it was found in and the key it is about: `assay: <file>: <key path>: <message>`, with the file as the command was given it. A run over several configs names the file of each one's own errors.
 
 ## [0.1.0]
 
