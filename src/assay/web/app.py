@@ -15,10 +15,13 @@ container. Three checks stand before any page is built:
 
 from __future__ import annotations
 
+import difflib
 import hmac
+import json
 import os
 import secrets
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -27,7 +30,7 @@ from urllib.parse import parse_qs, parse_qsl, unquote
 from assay.catalog.blobs import BlobStoreError
 from assay.catalog.decisions import decision_view
 from assay.catalog.errors import CatalogError
-from assay.catalog.records import AdmissionStatus, RecordFilter, TaskRecord
+from assay.catalog.records import AdmissionStatus, RecordFilter, StatementEdit, TaskRecord
 from assay.catalog.store import FileCatalog
 from assay.config.schema import CollectorConfig
 from assay.review import queue
@@ -58,6 +61,8 @@ DONE = {
     "approved": "Approved: the item is admitted.",
     "rejected": "Rejected: the item is review_rejected.",
     "request_changes": "Changes requested; the item still waits.",
+    "statement_saved": "Statement saved.",
+    "statement_unchanged": "The statement is the same; nothing was written.",
 }
 
 
@@ -114,6 +119,16 @@ def _page(t: Pen, status: int, title: str, body: str) -> Response:
     return Response(status, pages.LAYOUT.format(title=t(title), body=body).encode("utf-8"))
 
 
+def _json(status: int, view: dict[str, object]) -> Response:
+    return Response(
+        status, json.dumps(view, sort_keys=True).encode("utf-8"), "application/json; charset=utf-8"
+    )
+
+
+def _not_found(t: Pen, task_id: str) -> Response:
+    return _said(t, 404, "Not found", f"No item is stored for {task_id}.")
+
+
 def _untrusted_form(t: Pen, request: Request) -> Response | None:
     """Why a post is refused before it is read as a form, or ``None`` when it is not."""
     if request.length is None:
@@ -166,8 +181,10 @@ class WebApp:
         if request.method == "GET":
             return self._get(request, t)
         parts = request.path.split("/")
-        if len(parts) == 4 and parts[1] == "item" and parts[3] in ACTIONS:
+        if len(parts) == 4 and parts[1] == "item" and parts[3] in (*ACTIONS, "statement"):
             return self._act(unquote(parts[2]), parts[3], t, form)
+        if len(parts) == 5 and parts[1] == "item" and parts[3:] == ["statement", "preview"]:
+            return self._preview(unquote(parts[2]), t, form)
         return _said(t, 404, "Not found", "No such page.")
 
     def _get(self, request: Request, t: Pen) -> Response:
@@ -178,6 +195,8 @@ class WebApp:
         parts = request.path.split("/")
         if len(parts) == 3 and parts[1] == "item":
             return self._item(unquote(parts[2]), t, request.query.get("done"))
+        if len(parts) == 5 and parts[1] == "item" and parts[3] == "statement":
+            return self._statement(unquote(parts[2]), unquote(parts[4]), t)
         return _said(t, 404, "Not found", "No such page.")
 
     def _queue(self, request: Request, t: Pen) -> Response:
@@ -203,24 +222,84 @@ class WebApp:
             if record is None:
                 decision = catalog.get_decision(task_id)
                 if decision is None:
-                    return _said(t, 404, "Not found", f"No item is stored for {task_id}.")
+                    return _not_found(t, task_id)
                 body = pages.decision_page(t, decision_view(catalog, decision, log=True))
                 return _page(t, 200, task_id, body)
             note = None if done is None or done not in DONE else ("notice", DONE[done])
             return self._show(catalog, record, t, note)
 
     def _act(self, task_id: str, action: str, t: Pen, form: Form) -> Response:
-        """Record the verdict a form posted, then send the reviewer back to the item. What the
-        queue refuses is said on the item's page, with the form as it was posted."""
+        """Record the verdict or the statement edit a form posted, then send the reviewer back
+        to the item. What the queue refuses is said on the item's page, with the form as it
+        was posted."""
         with FileCatalog(queue._catalog_root(self.config)) as catalog:
             record = catalog.get_record(task_id)
             if record is None:
-                return _said(t, 404, "Not found", f"No item is stored for {task_id}.")
+                return _not_found(t, task_id)
             try:
-                done = self._verdict(catalog, record, action, form)
+                if action == "statement":
+                    done = self._edit(catalog, record, form)
+                else:
+                    done = self._verdict(catalog, record, action, form)
             except ReviewError as error:
                 return self._show(catalog, record, t, ("error", str(error)), form, status=400)
         return Response(303, b"", location=f"/item/{pages.item_href(task_id)}?done={done}")
+
+    def _edit(self, catalog: FileCatalog, record: TaskRecord, form: Form) -> str:
+        """The statement edit through the queue's own function, and the word the page says."""
+        moved = queue.edit_statement(
+            catalog,
+            record.task_id,
+            reviewer=form.get("reviewer"),
+            text=form.get("text"),
+            reason=form.get("reason"),
+            secrets=queue._secrets(self.config, os.environ),
+        )
+        saved = moved.problem_statement_ref != record.problem_statement_ref
+        return "statement_saved" if saved else "statement_unchanged"
+
+    def _preview(self, task_id: str, t: Pen, form: Form) -> Response:
+        """What a draft would make, as one JSON object: its diff against the statement, where it
+        shows the fix — a hint — and the flags and severity the item would then carry. Nothing
+        is stored."""
+        with FileCatalog(queue._catalog_root(self.config)) as catalog:
+            record = catalog.get_record(task_id)
+            if record is None:
+                return _json(404, {"error": f"No item is stored for {task_id}."})
+            try:
+                statement, moved = queue.reread_statement(
+                    catalog,
+                    task_id,
+                    form.get("text"),
+                    secrets=queue._secrets(self.config, os.environ),
+                )
+            except ReviewError as error:
+                return _json(400, {"error": str(error)})
+            current = catalog.get_blob(record.problem_statement_ref).decode("utf-8", "replace")
+        return _json(
+            200,
+            {
+                "diff": _diff(current, statement),
+                "hints": [
+                    {"kind": one.kind, "detail": one.detail} for one in moved.statement_leaks
+                ],
+                "flags": list(moved.gates.leak_flags),
+                "note": pages.HINT,
+                "severity": queue.item_severity(moved),
+            },
+        )
+
+    def _statement(self, task_id: str, ref: str, t: Pen) -> Response:
+        """One text of an item's statement history; a ref the history does not name is no page."""
+        with FileCatalog(queue._catalog_root(self.config)) as catalog:
+            record = catalog.get_record(task_id)
+            if record is None:
+                return _not_found(t, task_id)
+            said = _version(record, catalog.statement_edits(task_id), ref)
+            if said is None:
+                return _said(t, 404, "Not found", f"No statement of {task_id} is named {ref}.")
+            text = catalog.get_blob(ref).decode("utf-8", "replace")
+        return _page(t, 200, task_id, pages.version_page(t, task_id, said, text))
 
     def _verdict(self, catalog: FileCatalog, record: TaskRecord, action: str, form: Form) -> str:
         """The verdict through the queue's own function, and the word the item page says."""
@@ -278,11 +357,44 @@ class WebApp:
         }
         actions = ""
         if record.admission_status is AdmissionStatus.PENDING_REVIEW:
-            actions = pages.actions_block(t, record, self.token, form or Form(()))
+            typed = form or Form(())
+            actions = pages.actions_block(t, record, self.token, typed)
+            actions += pages.editor_block(
+                t,
+                record,
+                self.token,
+                texts[record.problem_statement_ref],
+                typed,
+            )
         elif record.admission_status is AdmissionStatus.ADMITTED:
             actions = pages.RETIRE_HINT
         body = pages.item_page(t, record, texts.__getitem__, verdicts, edits, note, actions)
         return _page(t, status, record.task_id, body)
+
+
+def _diff(current: str, draft: str) -> str:
+    """The draft against the statement as it stands, as ``diff -u`` writes it."""
+    return "".join(
+        difflib.unified_diff(
+            current.splitlines(keepends=True),
+            draft.splitlines(keepends=True),
+            fromfile="statement",
+            tofile="draft",
+        )
+    )
+
+
+def _version(record: TaskRecord, edits: Sequence[StatementEdit], ref: str) -> str | None:
+    """What ``ref`` is in an item's statement history — the text before an edit, after one, or
+    the statement as it stands — or ``None`` when the history does not name it."""
+    before = [number for number, one in enumerate(edits, start=1) if one.old_ref == ref]
+    after = [number for number, one in enumerate(edits, start=1) if one.new_ref == ref]
+    if ref == record.problem_statement_ref:
+        return "the statement as it stands" + "".join(f", after edit {n}" for n in after)
+    if not before and not after:
+        return None
+    places = [f"after edit {n}" for n in after] + [f"before edit {n}" for n in before]
+    return "the text " + ", ".join(places)
 
 
 def _static(name: str, t: Pen) -> Response:

@@ -375,3 +375,52 @@ def _run_block(t: Pen, run: dict[str, object]) -> str:
     if run["log"] is None:
         return _RUN_KEPT.format(heading=t(heading))
     return _RUN.format(heading=t(heading), size=t(run["size"]), log=t(run["log"]))
+
+
+HINT = "A hint, never a block: it says whether the draft shows the fix, and nothing more."
+_EDITOR = """<section id="editor"><h2>Edit the statement</h2>
+<p>The fail-to-pass tests a solver must pass from this text alone:<ul class="tests">{tests}</ul></p>
+<form method="post" action="/item/{href}/statement">
+<input type="hidden" name="csrf" value="{token}">
+<p><label>Reviewer <input name="reviewer"{reviewer} required></label></p>
+<p><label>Reason <input name="reason"{reason} required></label></p>
+<p><label>Statement<br>
+<textarea id="draft" name="text" rows="16" cols="80" required>{text}</textarea></label></p>
+<p><button type="button" id="preview">Preview</button>
+<button type="submit">Save statement</button></p>
+</form>
+<p class="hint">{hint}</p>
+<ul id="hints"></ul>
+<pre id="diff"></pre>
+</section>
+"""
+_VERSION = """<h1>{task}</h1>
+<p>{said}</p>
+<pre class="statement">{text}</pre>
+<p><a href="/item/{href}">Back to the item</a></p>
+"""
+
+
+def _typed(t: Pen, form: Form, name: str) -> str:
+    """The ``value`` attribute of an input a reviewer has typed into, or nothing."""
+    typed = form.get(name)
+    return f' value="{t(typed)}"' if typed else ""
+
+
+def editor_block(t: Pen, record: TaskRecord, token: str, statement: str, typed: Form) -> str:
+    """The statement editor of a pending item: the statement as it stands in its box, what the
+    reviewer has typed still in the form, and where the preview is written."""
+    return _EDITOR.format(
+        tests="".join(_ITEM.format(item=t(one)) for one in record.fail_to_pass),
+        href=t(item_href(record.task_id)),
+        token=t(token),
+        reviewer=_typed(t, typed, "reviewer"),
+        reason=_typed(t, typed, "reason"),
+        text=t(typed.get("text") or statement),
+        hint=t(HINT),
+    )
+
+
+def version_page(t: Pen, task_id: str, said: str, text: str) -> str:
+    """One text of an item's statement: which it is, and the text."""
+    return _VERSION.format(task=t(task_id), said=t(said), text=t(text), href=t(item_href(task_id)))

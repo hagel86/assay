@@ -1060,7 +1060,11 @@ def test_an_edit_through_the_web_writes_the_rows_the_command_writes(
         TASK_ID, "hana", "it showed the fix", before, web.problem_statement_ref, LATER
     )
     assert edits_of(tmp_path / SERVED, TASK_ID) == (row,)
-    assert edits_of(tmp_path / EXPECTED, TASK_ID) == edits_of(tmp_path / SERVED, TASK_ID)
+    # the twin's audit row: the same who, why and when; its refs are its own catalog's
+    said = [
+        (one.reviewer, one.reason, one.decided_at) for one in edits_of(tmp_path / EXPECTED, TASK_ID)
+    ]
+    assert said == [("hana", "it showed the fix", LATER)]
 
     page = site.get(reply.headers.get("location", "")).text
     assert "pending_review, severity 1" in page
