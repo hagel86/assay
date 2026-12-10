@@ -7,8 +7,10 @@ through ``assay.review.queue``.
 
 from __future__ import annotations
 
+import difflib
 import html
 import http.client
+import json
 import re
 import threading
 from collections.abc import Iterator
@@ -43,6 +45,7 @@ from assay.catalog.records import (
     AdmissionStatus,
     DecisionRun,
     ReviewVerdict,
+    StatementEdit,
     TaskRecord,
 )
 from assay.catalog.store import FileCatalog
@@ -933,7 +936,7 @@ def test_the_item_page_offers_the_three_verdicts_each_with_the_token(site: Site)
 
     for action in ("approve", "reject", "request-changes"):
         assert page.count(f'<form method="post" action="{item()}/{action}">') == 1
-    assert page.count(f'<input type="hidden" name="csrf" value="{site.app.token}">') == 3
+    assert page.count(f'<input type="hidden" name="csrf" value="{site.app.token}">') == 4
     assert '<section id="actions"><h2>Actions</h2>' in page
     assert '<input type="checkbox" name="prune" value="' + shown(F2P) + '">' in page
     assert '<input type="checkbox" name="prune" value="' + shown(KEPT) + '">' not in page
@@ -942,7 +945,7 @@ def test_the_item_page_offers_the_three_verdicts_each_with_the_token(site: Site)
     assert 'id="actions"' not in site.get(item(ADMITTED)).text
 
 
-def test_an_admitted_item_has_no_actions_and_a_verdict_posted_to_it_is_refused(
+def test_an_admitted_item_has_no_forms_and_a_verdict_or_an_edit_posted_to_it_is_refused(
     site: Site, tmp_path: Path
 ) -> None:
     page = site.get(item(ADMITTED)).text
@@ -962,4 +965,291 @@ def test_an_admitted_item_has_no_actions_and_a_verdict_posted_to_it_is_refused(
         expected = f"cannot record a verdict for {ADMITTED}: it is admitted, not pending_review"
         assert f'<p class="error">{expected}</p>' in reply.text, action
 
+    reply = site.post(
+        f"{item(ADMITTED)}/statement", {"reviewer": "hana", "reason": "no", "text": CLEAN}
+    )
+    assert reply.status == 400
+    expected = f"cannot edit the statement of {ADMITTED}: it is admitted, not pending_review"
+    assert f'<p class="error">{expected}</p>' in reply.text
     assert verdicts(tmp_path / SERVED, ADMITTED) == verdicts(tmp_path / EXPECTED, ADMITTED)
+    assert edits_of(tmp_path / SERVED, ADMITTED) == ()
+
+
+# --- the statement editor -------------------------------------------------------------------------
+
+
+HINT = "A hint, never a block: it says whether the draft shows the fix, and nothing more."
+LATER_TEXT = "Later: the limiter raises RateExceeded once a burst is over its limit."
+
+
+def statement_of(root: Path, task_id: str = TASK_ID) -> str:
+    """The statement stored for ``task_id`` in the catalog at ``root``."""
+    with FileCatalog(root) as catalog:
+        return catalog.get_blob(stored(root, task_id).problem_statement_ref).decode("utf-8")
+
+
+def edits_of(root: Path, task_id: str) -> tuple[StatementEdit, ...]:
+    with FileCatalog(root) as catalog:
+        return catalog.statement_edits(task_id)
+
+
+def editor_of(page: str) -> str:
+    """The editor section of an item's page."""
+    assert '<section id="editor">' in page, "the page offers no editor"
+    start = page.index('<section id="editor">')
+    return page[start : page.index("</section>", start)]
+
+
+def preview(site: Site, text: str) -> dict[str, Any]:
+    reply = site.post(f"{item()}/statement/preview", {"text": text})
+    assert reply.status == 200, reply.text
+    assert reply.headers.get("content-type") == "application/json; charset=utf-8"
+    return json.loads(reply.text)
+
+
+def test_the_editor_holds_the_statement_and_the_tests_beside_it_and_says_the_hint_is_one(
+    site: Site, tmp_path: Path
+) -> None:
+    editor = editor_of(site.get(item()).text)
+
+    assert "<h2>Edit the statement</h2>" in editor
+    assert (
+        '<textarea id="draft" name="text" rows="16" cols="80" required>'
+        f"{shown(statement_of(tmp_path / SERVED))}</textarea>"
+    ) in editor
+    assert f'<form method="post" action="{item()}/statement">' in editor
+    assert f'<input type="hidden" name="csrf" value="{site.app.token}">' in editor
+    assert '<p><label>Reviewer <input name="reviewer" required></label></p>' in editor
+    assert '<p><label>Reason <input name="reason" required></label></p>' in editor
+    assert f'<ul class="tests"><li>{F2P}</li></ul>' in editor
+    assert '<button type="button" id="preview">Preview</button>' in editor
+    assert '<pre id="diff"></pre>' in editor
+    assert '<ul id="hints"></ul>' in editor
+    assert f'<p class="hint">{HINT}</p>' in editor
+
+
+def test_an_edit_through_the_web_writes_the_rows_the_command_writes(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queue, "_now", lambda: LATER)
+    before = stored(tmp_path / SERVED, TASK_ID).problem_statement_ref
+
+    reply = site.post(
+        f"{item()}/statement", {"reviewer": "hana", "reason": "it showed the fix", "text": CLEAN}
+    )
+
+    assert (reply.status, reply.headers.get("location")) == (
+        303,
+        f"{item()}?done=statement_saved",
+    )
+    with FileCatalog(tmp_path / EXPECTED) as catalog:
+        queue.edit_statement(
+            catalog,
+            TASK_ID,
+            reviewer="hana",
+            reason="it showed the fix",
+            text=CLEAN,
+            decided_at=LATER,
+        )
+
+    web, same = stored(tmp_path / SERVED, TASK_ID), stored(tmp_path / EXPECTED, TASK_ID)
+    assert twin(web) == twin(same)
+    assert (web.gates.leak_flags, web.statement_leaks) == ((), ())
+    assert web.problem_statement_ref != before
+    row = StatementEdit(
+        TASK_ID, "hana", "it showed the fix", before, web.problem_statement_ref, LATER
+    )
+    assert edits_of(tmp_path / SERVED, TASK_ID) == (row,)
+    assert edits_of(tmp_path / EXPECTED, TASK_ID) == edits_of(tmp_path / SERVED, TASK_ID)
+
+    page = site.get(reply.headers.get("location", "")).text
+    assert "pending_review, severity 1" in page
+    assert '<p class="notice">Statement saved.</p>' in page
+    assert f'<pre class="statement">{shown(statement_of(tmp_path / SERVED))}</pre>' in page
+    history = (
+        '<h3>Statement history</h3><ol class="history">'
+        f"<li>{LATER.isoformat()} by hana: it showed the fix"
+        f' <a href="{item()}/statement/{before}">the text before</a>,'
+        f' <a href="{item()}/statement/{web.problem_statement_ref}">the text after</a></li></ol>'
+    )
+    assert history in flat(page)
+
+
+def test_the_same_statement_again_is_no_edit_and_the_page_says_so(
+    site: Site, tmp_path: Path
+) -> None:
+    reply = site.post(
+        f"{item()}/statement",
+        {"reviewer": "hana", "reason": "no change", "text": statement_of(tmp_path / SERVED)},
+    )
+
+    assert (reply.status, reply.headers.get("location")) == (
+        303,
+        f"{item()}?done=statement_unchanged",
+    )
+    assert edits_of(tmp_path / SERVED, TASK_ID) == ()
+    page = site.get(reply.headers.get("location", "")).text
+    assert '<p class="notice">The statement is the same; nothing was written.</p>' in page
+
+
+def test_what_an_edit_is_refused_for_is_said_with_the_draft_kept_and_nothing_is_written(
+    site: Site, tmp_path: Path
+) -> None:
+    before = stored(tmp_path / SERVED, TASK_ID).problem_statement_ref
+    said = "cannot record an edit_statement for "
+    refusals = [
+        (
+            {"reviewer": "hana", "reason": "why"},
+            f"{said}{TASK_ID}: say what the task asks, in one non-blank text",
+        ),
+        ({"reviewer": "hana", "text": CLEAN}, f"{said}{TASK_ID}: say why, in one non-blank reason"),
+        (
+            {"reviewer": "hana", "reason": "why", "text": "<!-- only a comment -->"},
+            f"{said}{TASK_ID}: nothing is left of the text once its HTML comments are gone",
+        ),
+        (
+            {"reviewer": "", "reason": "why", "text": CLEAN},
+            "a verdict needs a non-blank reviewer id",
+        ),
+    ]
+    for form, message in refusals:
+        reply = site.post(f"{item()}/statement", form)
+
+        assert reply.status == 400, form
+        assert f'<p class="error">{shown(message)}</p>' in reply.text, form
+        if "text" in form:
+            kept = '<textarea id="draft" name="text" rows="16" cols="80" required>'
+            assert kept + shown(form["text"]) + "</textarea>" in reply.text
+
+    assert stored(tmp_path / SERVED, TASK_ID).problem_statement_ref == before
+    assert edits_of(tmp_path / SERVED, TASK_ID) == ()
+
+
+def test_a_damaged_statement_is_said_and_nothing_is_written(site: Site, tmp_path: Path) -> None:
+    with FileCatalog(tmp_path / SERVED) as catalog:
+        record = stored(tmp_path / SERVED, TASK_ID)
+        bare = catalog.put_blob(b"no canary here")
+        catalog.upsert_record(replace(record, problem_statement_ref=bare))
+
+    reply = site.post(f"{item()}/statement", {"reviewer": "hana", "reason": "why", "text": CLEAN})
+
+    assert reply.status == 400
+    message = (
+        f"cannot edit the statement of {TASK_ID}: the stored statement carries no canary, "
+        "so the record is damaged"
+    )
+    assert f'<p class="error">{message}</p>' in reply.text
+    assert stored(tmp_path / SERVED, TASK_ID).problem_statement_ref == bare
+    assert edits_of(tmp_path / SERVED, TASK_ID) == ()
+
+
+def test_the_preview_shows_the_diff_and_hints_at_the_fix_and_writes_nothing(
+    site: Site, tmp_path: Path
+) -> None:
+    before = stored(tmp_path / SERVED, TASK_ID)
+    current = statement_of(tmp_path / SERVED)
+
+    def diff_to(text: str) -> str:
+        return "".join(
+            difflib.unified_diff(
+                current.splitlines(keepends=True),
+                text.splitlines(keepends=True),
+                fromfile="statement",
+                tofile="draft",
+            )
+        )
+
+    clean = preview(site, CLEAN)
+    assert list(clean) == ["diff", "flags", "hints", "note", "severity"]
+    assert clean["diff"] == diff_to(build_statement(CLEAN, "", before.canary_id))
+    assert (clean["hints"], clean["flags"], clean["severity"], clean["note"]) == (
+        [],
+        [],
+        1,
+        HINT,
+    )
+
+    leaky = preview(site, LEAKY)
+    assert leaky["hints"] == [
+        {"kind": "code_block", "detail": DRAIN},
+        {"kind": "gold_line", "detail": DRAIN},
+        {"kind": "gold_line", "detail": RAISE},
+        {"kind": "new_identifier", "detail": "_drain_queue"},
+    ]
+    assert (leaky["flags"], leaky["severity"], leaky["diff"]) == (
+        ["code_block", "gold_line", "new_identifier"],
+        2,
+        "",
+    )
+
+    # the names the tests hold are no leak, and a path only the gold patch changes is one
+    tested = preview(site, "BurstLimiter.allow(key) raises RateExceeded.")
+    assert (tested["hints"], tested["flags"]) == ([], [])
+    path = preview(site, f"Edit {GOLD_PATHS[0]} so that a burst is refused.")
+    assert path["hints"] == [{"kind": "gold_path", "detail": GOLD_PATHS[0]}]
+    assert (path["flags"], path["severity"]) == (["gold_path"], 1)
+
+    commented = preview(site, "Fix it. <!-- a note -->")
+    assert (commented["hints"], commented["flags"], commented["severity"]) == (
+        [],
+        ["html_comment"],
+        1,
+    )
+    assert commented["diff"] == diff_to("Fix it.\n\n" + build_statement("", "", before.canary_id))
+
+    assert stored(tmp_path / SERVED, TASK_ID) == before
+    assert edits_of(tmp_path / SERVED, TASK_ID) == ()
+
+
+def test_the_preview_says_what_it_cannot_read_and_refuses_what_it_must(
+    site: Site, tmp_path: Path
+) -> None:
+    blank = site.post(f"{item()}/statement/preview", {"text": "  "})
+    assert blank.status == 400
+    assert json.loads(blank.text) == {
+        "error": f"cannot record an edit_statement for {TASK_ID}: say what the task asks, in one "
+        "non-blank text"
+    }
+
+    admitted = site.post(f"{item(ADMITTED)}/statement/preview", {"text": CLEAN})
+    assert admitted.status == 400
+    assert json.loads(admitted.text) == {
+        "error": f"cannot edit the statement of {ADMITTED}: it is admitted, not pending_review"
+    }
+    assert site.post("/item/nope/statement/preview", {"text": CLEAN}).status == 404
+    foreign = site.post(
+        f"{item()}/statement/preview", {"text": CLEAN}, origin="http://evil.example"
+    )
+    assert foreign.status == 403
+    assert edits_of(tmp_path / SERVED, ADMITTED) == ()
+
+
+def test_every_text_of_the_history_is_readable_and_no_other_blob_is(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queue, "_now", lambda: LATER)
+    first = statement_of(tmp_path / SERVED)
+    canary = stored(tmp_path / SERVED, TASK_ID).canary_id
+    site.post(f"{item()}/statement", {"reviewer": "hana", "reason": "first", "text": CLEAN})
+    site.post(f"{item()}/statement", {"reviewer": "mio", "reason": "second", "text": LATER_TEXT})
+    history = edits_of(tmp_path / SERVED, TASK_ID)
+    assert len(history) == 2
+    one, two = history
+    assert (one.new_ref, two.old_ref, two.reviewer) == (one.new_ref, one.new_ref, "mio")
+
+    original = flat(site.get(f"{item()}/statement/{one.old_ref}").text)
+    assert f"<body><h1>{TASK_ID}</h1><p>the text before edit 1</p>" in original
+    assert f'<pre class="statement">{shown(first)}</pre>' in original
+    middle = flat(site.get(f"{item()}/statement/{one.new_ref}").text)
+    assert f"<body><h1>{TASK_ID}</h1><p>the text after edit 1, before edit 2</p>" in middle
+    assert f'<pre class="statement">{shown(build_statement(CLEAN, "", canary))}</pre>' in middle
+    last = flat(site.get(f"{item()}/statement/{two.new_ref}").text)
+    assert f"<body><h1>{TASK_ID}</h1><p>the statement as it stands, after edit 2</p>" in last
+    assert f'<pre class="statement">{shown(build_statement(LATER_TEXT, "", canary))}</pre>' in last
+    assert f'<p><a href="{item()}">Back to the item</a></p>' in last
+
+    other = stored(tmp_path / SERVED, OTHER).problem_statement_ref
+    stranger = site.get(f"{item()}/statement/{other}")
+    assert stranger.status == 404
+    assert f"No statement of {TASK_ID} is named {other}." in stranger.text
+    assert site.get(f"{item()}/statement/not-a-ref").status == 404
