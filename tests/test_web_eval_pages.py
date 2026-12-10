@@ -38,6 +38,7 @@ from assay.eval.run import run_compare, run_replay, run_report
 from assay.eval.store import EvalArm, EvalStore, EvalTrial
 from assay.eval.types import EvalConfig, ReplaySpec, canonical_json
 from assay.review import queue
+from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 from assay.types import Outcome
 from assay.web.app import POLICY, WebApp
 
@@ -61,33 +62,58 @@ GRADE_LOG = f"collected 12 items\n10 passed, 2 failed {SCRIPT}\n"
 GRADER_ERROR = f"no pytest-json report was found in the log {SCRIPT}\n"
 AGENT_ERROR = f"the sandbox could not be started: {SCRIPT}\n"
 STDOUT = f"cloned the tree {SCRIPT}\n"
+EVAL_TOKEN_ENV = "ASSAY_EVAL_TOKEN_OF_THE_WEB_TEST"  # the eval credential's variable
+EVAL_TOKEN = "sk-" + "0123456789abcdef" * 2
 EVENTS = (
     ReplayEvent(seq=1, kind="tool", text="cat src/pay.py"),
     ReplayEvent(seq=2, kind="assistant", text=f"The retry needs a cap. {SCRIPT}"),
 )
 
 
-def write_eval_config(root: Path) -> Path:
-    """An assay-eval.yaml whose catalog is the review catalog's."""
-    path = root / "assay-eval.yaml"
-    path.write_text(
-        yaml.safe_dump(
-            {
-                "schema_version": 1,
-                "catalog": f"file://{root / CATALOG}",
-                "workdir": str(root / "work"),
-                "epochs": 1,
-                "stats": {"bootstrap": 50},
-                "budget": {"max_trials": 20, "max_wall_hours": 1},
-                "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
-                "arms": [
-                    {"id": ARM_A, "harness": "fake", "model": "m1"},
-                    {"id": ARM_B, "harness": "fake", "model": "m2"},
-                ],
+def write_eval_config(root: Path, *, credential: bool = False, catalog: Path | None = None) -> Path:
+    """An assay-eval.yaml whose catalog is ``catalog``, the review catalog's by default; with
+    ``credential``, one arm behind a credential whose value the environment holds."""
+    document: dict[str, Any] = {
+        "schema_version": 1,
+        "catalog": f"file://{catalog or root / CATALOG}",
+        "workdir": str(root / "work"),
+        "epochs": 1,
+        "stats": {"bootstrap": 50},
+        "budget": {"max_trials": 20, "max_wall_hours": 1},
+        "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+        "arms": [
+            {"id": ARM_A, "harness": "fake", "model": "m1"},
+            {"id": ARM_B, "harness": "fake", "model": "m2"},
+        ],
+    }
+    if credential:
+        # Token caps are mandatory for an arm behind a gateway, and the gateway runs in a
+        # container: only the config says in which image.
+        document["budget"].update(max_tokens=1_000_000, max_tokens_per_trial=100_000)
+        document["credentials"] = {
+            "sub": {
+                "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                "hosts": ["api.example.com"],
+                "source_env": EVAL_TOKEN_ENV,
             }
-        ),
-        encoding="utf-8",
-    )
+        }
+        document["gateway"] = {
+            "upstreams": [
+                {
+                    "credential": "sub",
+                    "base_url": "https://api.example.com",
+                    "paths": ["/v1/messages"],
+                }
+            ]
+        }
+        document["sandbox"] = {"gateway_image": GATEWAY_IMAGE}
+        document["arms"][0]["credential"] = "sub"
+        document["harnesses"]["fake"]["env"] = {
+            "ANTHROPIC_BASE_URL": "{base_url}",
+            "CLAUDE_CODE_OAUTH_TOKEN": "{credential}",
+        }
+    path = root / "assay-eval.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
     return path
 
 
@@ -99,13 +125,15 @@ def make_run(
     arms: tuple[str, ...],
     *,
     status: str = "running",
+    task_set: str = HASH,
 ) -> None:
-    """A run with an arm for each of ``arms``, storing ``config`` as a run stores its own."""
+    """A run with an arm for each of ``arms``, storing ``config`` as a run stores its own,
+    over the tasks ``task_set`` hashed."""
     store.create_run(
         run_id=run_id,
         config_hash=HASH,
         config_blob=catalog.put_blob(canonical_json(config).encode("utf-8")),
-        task_set_hash=HASH,
+        task_set_hash=task_set,
         prompt_hash=HASH,
         seed=11,
         sandbox_backend="docker",
@@ -372,6 +400,12 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
     page = site.get(f"/eval/run/{RUN}")
 
     assert page.status == 200
+    for link in (
+        '<a href="/">Review queue</a>',
+        '<a href="/eval/">Eval runs</a>',
+        '<a href="/eval/compare">Compare arms</a>',
+    ):
+        assert link in page.text
     printed = reported(tmp_path / "assay-eval.yaml", "report", RUN)
     assert _block(page.text, "report-json") == printed
     report = json.loads(printed)
@@ -785,3 +819,191 @@ def test_whatever_an_eval_path_and_its_arms_hold_the_app_answers_and_writes_noth
     assert reply.headers.get("content-security-policy") == POLICY
     assert capfd.readouterr().err == "", "the server printed something"
     assert digest(tmp_path) == before
+
+
+# --- the rest of what the pages say --------------------------------------------------------------
+
+NO_REF_KEPT = "none: the trial was planned before the ref was kept"
+
+
+def _config_of(tmp_path: Path) -> EvalConfig:
+    return load_eval_config(tmp_path / "assay-eval.yaml")
+
+
+def test_a_run_with_no_trial_is_listed_as_having_none(site: Site, tmp_path: Path) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        make_run(EvalStore(catalog), catalog, _config_of(tmp_path), "bare-2026-12-10", (ARM_A,))
+    rows = {cells[0]: cells for cells in _cells(site.get("/eval/").text, "<h1>Eval runs</h1>")}
+
+    assert rows["bare-2026-12-10"] == ["bare-2026-12-10", "running", "arm-a (m1)", "0 trials"]
+
+
+def test_an_epoch_of_nine_digits_is_read_as_a_number_and_one_digit_more_is_no_page(
+    site: Site,
+) -> None:
+    nine = site.get(trial_path(RUN, ARM_A, TASK_ID, 123456789))
+    ten = site.get(trial_path(RUN, ARM_A, TASK_ID, 1234567890))
+
+    assert (nine.status, ten.status) == (404, 404)
+    assert "No such trial is stored for run" in nine.text
+    assert "<p>No such page.</p>" in ten.text
+
+
+def test_a_trial_planned_before_the_ref_was_kept_says_so_and_is_flagged_for_no_edit(
+    site: Site, tmp_path: Path
+) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, _config_of(tmp_path), "old-2026-11-01", (ARM_A,))
+        old = make_trial(store, "old-2026-11-01", ARM_A, TASK_ID, Outcome.PASSED)
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_trials SET statement_ref = NULL WHERE trial_id = ?", (old.trial_id,)
+            )
+    row = _cells(site.get("/eval/run/old-2026-11-01").text, "<h2>Trials</h2>")[0]
+    page = site.get(trial_path("old-2026-11-01")).text
+
+    assert row[5] == NO_REF_KEPT
+    assert NO_REF_KEPT in page
+    assert EDITED not in page
+
+
+def test_what_a_trial_did_not_measure_is_left_out_of_its_page_and_of_its_arm(
+    site: Site, tmp_path: Path
+) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, _config_of(tmp_path), "half-2026-12-10", (ARM_A, ARM_B))
+        make_trial(store, "half-2026-12-10", ARM_A, TASK_ID, Outcome.PASSED, input_tokens=100)
+        make_trial(store, "half-2026-12-10", ARM_B, TASK_ID, Outcome.FAILED_TESTS)
+    page = site.get("/eval/run/half-2026-12-10").text
+
+    names = [term for term, _ in _terms(site.get(trial_path("half-2026-12-10")).text)]
+    assert names == ["Run", "Arm", "Task", "Epoch", "Status", "Outcome", "Egress denied"]
+    arms = {cells[0]: cells for cells in _cells(page, "<h2>Arms</h2>")}
+    assert arms[ARM_A][10:12] == ["none", "0"]
+    assert arms[ARM_B][9] == "none"
+
+
+def test_what_the_agent_printed_is_shown_whether_or_not_a_transcript_was_kept(
+    site: Site, tmp_path: Path
+) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, _config_of(tmp_path), "quiet-2026-12-10", (ARM_A,))
+        quiet = make_trial(store, "quiet-2026-12-10", ARM_A, TASK_ID, Outcome.PASSED)
+        store_transcript(
+            store,
+            quiet.trial_id,
+            outcome=Outcome.PASSED,
+            stdout=STDOUT,
+            stderr="a warning\n",
+            replay=ReplaySpec(),
+        )
+    page = site.get(trial_path("quiet-2026-12-10")).text
+
+    assert NONE_TRANSCRIPT in page
+    assert _block(page, "stdout") == STDOUT
+    assert _block(page, "stderr") == "a warning\n"
+
+
+def test_a_transcript_or_a_stream_that_cannot_be_read_is_said_so(
+    site: Site, tmp_path: Path
+) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, _config_of(tmp_path), "torn-2026-12-10b", (ARM_A,))
+        torn = make_trial(store, "torn-2026-12-10b", ARM_A, TASK_ID, Outcome.PASSED)
+        store.put_artifact(torn.trial_id, "transcript", b"this line is no event\n")
+        store.put_artifact(torn.trial_id, "agent_stderr", b"kept once\n")
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_artifacts SET blob_ref = ? WHERE trial_id = ? AND kind = ?",
+                ("sha256:" + "0" * 64, torn.trial_id, "agent_stderr"),
+            )
+    page = site.get(trial_path("torn-2026-12-10b")).text
+
+    assert "<p>The transcript stored for this trial cannot be read.</p>" in page
+    assert "<h3>Standard error</h3>" in page
+    assert "<p>What was printed cannot be read.</p>" in page
+    assert "kept once" not in page
+
+
+def test_arms_of_runs_that_measured_another_task_set_are_unmatched_and_laid_out_as_such(
+    paired: Site, tmp_path: Path
+) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        config = _config_of(tmp_path)
+        make_run(
+            store, catalog, config, "elsewhere-2026-12-06", (ARM_A,), task_set="sha256:" + "b" * 64
+        )
+        make_trial(store, "elsewhere-2026-12-06", ARM_A, TASK_ID, Outcome.PASSED)
+    chosen = [f"{PAIR}:{ARM_A}", "elsewhere-2026-12-06:arm-a"]
+
+    page = paired.get(_compare_path(*chosen))
+
+    assert page.status == 200
+    printed = reported(tmp_path / "assay-eval.yaml", "compare", *chosen)
+    assert _block(page.text, "compare-json") == printed
+    (pair,) = json.loads(printed)["comparisons"]
+    assert pair["verdict"] == "unmatched"
+    assert _cells(page.text, "<h2>Pairs</h2>") == [
+        [
+            pair["a"],
+            pair["b"],
+            "unmatched",
+            "none",
+            "0",
+            "none",
+            "none",
+            "none",
+            "none",
+            "incomplete" if pair["incomplete"] else "complete",
+        ]
+    ]
+
+
+def test_an_eval_catalog_that_cannot_be_opened_is_one_page_saying_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    evaled = tmp_path / "evaled"
+    evaled.mkdir()
+    (evaled / "catalog.sqlite").write_bytes(b"not a database" * 100)
+    eval_config = load_eval_config(write_eval_config(tmp_path, catalog=evaled))
+    with served(review_app(tmp_path, eval_config)) as broken:
+        reply = broken.get(f"/eval/run/{RUN}")
+
+    assert reply.status == 500
+    assert "The eval catalog could not be read: " in reply.text
+    assert "file is not a database" in reply.text
+    assert "Traceback" not in reply.text
+
+
+@pytest.fixture
+def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
+    """The app over an eval config that names a credential the environment holds the value of,
+    and a log that holds it: no page may show it."""
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    monkeypatch.setenv(EVAL_TOKEN_ENV, EVAL_TOKEN)
+    build(tmp_path / CATALOG)
+    eval_config = load_eval_config(write_eval_config(tmp_path, credential=True))
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, eval_config, RUN, (ARM_A,))
+        leak = f"the key is {EVAL_TOKEN} <script>x</script>\n".encode()
+        make_trial(
+            store, RUN, ARM_A, TASK_ID, Outcome.FAILED_TESTS, grade_log_ref=catalog.put_blob(leak)
+        )
+    with served(review_app(tmp_path, eval_config)) as running:
+        yield running
+
+
+def test_the_value_of_the_eval_config_s_credential_is_shown_on_no_page(vault: Site) -> None:
+    for path in ("/eval/", f"/eval/run/{RUN}", trial_path(), "/eval/compare"):
+        page = vault.get(path)
+
+        assert page.status == 200, path
+        assert EVAL_TOKEN not in page.text, path
+    assert "the key is *** " in vault.get(trial_path()).text
