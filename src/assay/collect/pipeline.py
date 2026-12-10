@@ -180,6 +180,8 @@ def _pull_statement(
         text=text,
         rewriter=None if rewrite is None else rewrite[1],
         leaks=find_leaks(text, facts),
+        gold_paths=facts.gold_paths,
+        fix_identifiers=facts.new_identifiers,
     )
 
 

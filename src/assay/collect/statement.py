@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
-from assay.catalog.records import StatementLeak, StatementRewriter
+from assay.catalog.records import IDENTIFIER, StatementLeak, StatementRewriter
 
 # How long a rewriter may take with one statement, and with the version it is asked for.
 REWRITE_TIMEOUT = timedelta(minutes=5)
@@ -33,7 +33,6 @@ _DETAIL_LENGTH = 120
 # A fence: at most three spaces, then three or more backticks or tildes, then the rest.
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _HUNK = re.compile(r"^\s*@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # What of a line is no code: a string in any of the usual quotes, or a comment in one of
 # the usual three ways. One left open runs to the end, of its line for a string of one
 # quote or of backticks and of the whole text for the others, so that each is read once,
@@ -58,12 +57,17 @@ class PullStatement:
 
     ``text`` is what a solver reads: the rewrite when a rewriter made one, the pull's own
     text otherwise. ``rewriter`` is that rewriter and the version it reports, None when none
-    ran. ``leaks`` is where ``text`` shows the fix, sorted.
+    ran. ``leaks`` is where ``text`` shows the fix, sorted. ``gold_paths`` and
+    ``fix_identifiers`` are what only the collector could find of the fix, for reading an
+    edited statement again: the paths only the gold patch changes, and the identifiers it adds
+    that neither the test patch nor the base tree holds, sorted.
     """
 
     text: str
     rewriter: StatementRewriter | None
     leaks: tuple[StatementLeak, ...]
+    gold_paths: tuple[str, ...] = ()
+    fix_identifiers: tuple[str, ...] = ()
 
 
 def rewrite_statement(
@@ -174,7 +178,7 @@ def fix_facts(
     patch and no file of ``base_tree`` hold, sorted."""
     added = _lines(gold_patch, "+")
     new = _identifiers(added) - _identifiers(_lines(gold_patch, "- "))
-    new -= set(_IDENTIFIER.findall(test_patch))
+    new -= set(IDENTIFIER.findall(test_patch))
     new = _named_in_tree(base_tree, {name for name in new if len(name) >= _MIN_IDENTIFIER})
     return FixFacts(gold_patch, test_patch, tuple(gold_paths), tuple(sorted(new)))
 
@@ -199,7 +203,7 @@ def find_leaks(statement: str, facts: FixFacts) -> tuple[StatementLeak, ...]:
         for text in map(_normalize, added)
         if len(text) >= _MIN_LINE and text in flat
     ]
-    words = set(_IDENTIFIER.findall(statement))
+    words = set(IDENTIFIER.findall(statement))
     found += [("new_identifier", name) for name in facts.new_identifiers if name in words]
     found += [("gold_path", path) for path in facts.gold_paths if path in statement]
     return tuple(sorted({StatementLeak(kind, _short(text)) for kind, text in found}))
@@ -255,7 +259,7 @@ def _short(text: str) -> str:
 
 def _identifiers(lines: Sequence[str]) -> set[str]:
     """The identifiers of ``lines``: what is left once strings and comments are taken out."""
-    return set(_IDENTIFIER.findall(_NOT_CODE.sub(" ", "\n".join(lines))))
+    return set(IDENTIFIER.findall(_NOT_CODE.sub(" ", "\n".join(lines))))
 
 
 def _named_in_tree(tree: Path, names: set[str]) -> set[str]:
@@ -266,7 +270,7 @@ def _named_in_tree(tree: Path, names: set[str]) -> set[str]:
             path = Path(root, name)
             if path.is_symlink() or not path.is_file():
                 continue
-            names -= set(_IDENTIFIER.findall(path.read_bytes().decode("utf-8", "replace")))
+            names -= set(IDENTIFIER.findall(path.read_bytes().decode("utf-8", "replace")))
             if not names:
                 return names
     return names

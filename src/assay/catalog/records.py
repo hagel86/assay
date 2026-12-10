@@ -6,6 +6,7 @@ These are the record shapes only. Storing, querying and loading records into a
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -70,6 +71,10 @@ LEAK_KINDS: tuple[str, ...] = (
     "new_identifier",  # an identifier the gold patch adds and nothing else names
     "gold_path",  # a file path only the gold patch changes
 )
+
+# An identifier, as the leak detector reads one (section 7): a letter or an underscore, then
+# letters, digits and underscores. A record's ``fix_identifiers`` holds nothing else.
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 @dataclass(frozen=True)
@@ -412,14 +417,43 @@ class TaskRecord:
             "be set exactly when original_statement_ref is",
             self.statement_rewriter,
         )
-        # A leak is found, and a rewrite is made, only by a collector that read the statement.
+        # A leak is found, a rewrite is made, and the fix's paths and names are found, only by a
+        # collector that read the statement.
         require(
             self.tracker.statement_checked
-            or not (self.statement_leaks or self.statement_rewriter is not None),
+            or not (
+                self.statement_leaks
+                or self.statement_rewriter is not None
+                or self.gold_paths
+                or self.fix_identifiers
+            ),
             f"{where}.statement_leaks",
             "be kept only on a record whose statement was checked for the fix",
             self.statement_leaks,
         )
+        # What an edited statement is read against (section 7) is kept sorted and named once;
+        # a path is one that is not blank, and a name is an identifier.
+        for listed in ("gold_paths", "fix_identifiers"):
+            require(
+                list(getattr(self, listed)) == sorted(set(getattr(self, listed))),
+                f"{where}.{listed}",
+                "be sorted, without repeats",
+                getattr(self, listed),
+            )
+        for path in self.gold_paths:
+            require(
+                isinstance(path, str) and path.strip() != "",
+                f"{where}.gold_paths",
+                "hold no path that is blank",
+                path,
+            )
+        for name in self.fix_identifiers:
+            require(
+                isinstance(name, str) and IDENTIFIER.fullmatch(name) is not None,
+                f"{where}.fix_identifiers",
+                "hold identifiers: a letter or an underscore, then letters, digits and underscores",
+                name,
+            )
         if self.review_pruned_tests:
             # A reviewer-pruned F2P id is no longer an F2P id: the kept list and the
             # pruned list cannot overlap, and the pruned list stays sorted.
@@ -472,6 +506,7 @@ __all__ = [
     "EnvironmentRef",
     "GateResults",
     "GoldBinary",
+    "IDENTIFIER",
     "LEAK_KINDS",
     "RecordFilter",
     "ReviewVerdict",
