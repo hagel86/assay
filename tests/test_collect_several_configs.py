@@ -41,6 +41,7 @@ from assay.testing.fake_testrunner import FakeTestRunner
 ZEROS = "admitted 0, review 0, rejected 0, errored 0"
 ONE_ADMITTED = "admitted 1, review 0, rejected 0, errored 0"
 HELD = "the catalog's lease is held by another run"
+_A_SECOND = 1.0
 # How long a run holds its processor for a run that should not come. A wrong count of
 # processors shows itself in far less; a slow machine is given this much to bring one.
 GRACE = 0.5
@@ -291,6 +292,49 @@ def test_configs_naming_one_catalog_all_run_under_no_wait(
     assert HELD not in capsys.readouterr().out
     assert _watermark(tmp_path / "store", "a") == Watermark(T0, 1)
     assert _watermark(tmp_path / "store", "b") == Watermark(T0, 1)
+
+
+def test_a_config_of_one_catalog_started_beside_another_would_find_the_lease_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The same, made to show itself. The first config's listing, the lease held, waits a
+    # second for the second's run to start, and that run having started, until it has ended;
+    # the second's run, started, first waits for that listing to have begun. So a run started
+    # beside the first always asks for the lease while the first holds it — and only the
+    # turns keep it from being started there.
+    store = f"file://{tmp_path / 'store'}"
+    cats = _skipping(tmp_path / "cats", catalog=store)
+    dogs = _skipping(tmp_path / "dogs", "assay.yaml", "b", catalog=store)
+    first_listing, second_started, second_ended = (threading.Event() for _ in range(3))
+
+    class _Held(_Noted):
+        """The first config's source: its listing waits, as said above."""
+
+        def list_merged_pulls(self, since: datetime | None) -> Iterator[Any]:
+            first_listing.set()
+            if second_started.wait(timeout=_A_SECOND):
+                assert second_ended.wait(timeout=20), "the second config's run never ended"
+            yield from self._inner.list_merged_pulls(since)
+
+    fake_providers(monkeypatch, {"a": _Held(gated_source(), [], "cats", None), "b": gated_source()})
+
+    def run(path: Path) -> int:
+        if path != dogs:
+            return main(["collect", "--config", str(path), "--no-wait"])
+        second_started.set()
+        assert first_listing.wait(timeout=20), "the first config's listing never began"
+        try:
+            return main(["collect", "--config", str(path), "--no-wait"])
+        finally:
+            second_ended.set()
+
+    rc = collect_configs([cats, dogs], run=run)
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert HELD not in out, out
+    assert _watermark(tmp_path / "store", "a") == Watermark(T0, 1), out
+    assert _watermark(tmp_path / "store", "b") == Watermark(T0, 1), out
 
 
 def test_configs_with_catalogs_of_their_own_run_side_by_side_and_no_line_is_mixed(
