@@ -98,11 +98,13 @@ def rewrite_statement(
         raise RewriteFailed from None
     if code != 0 or not text:
         raise RewriteFailed
+    rewriter = " ".join(command)
     try:
         code, out = _run([*command, "--version"], b"", timeout)
-    except RewriteFailed:  # a rewriter that wrote a statement is kept, whatever it answers
-        code, out = 1, b""
-    return text, StatementRewriter(" ".join(command), _version(code, out))
+    except RewriteFailed:
+        # a rewriter that wrote a statement is kept, whatever it answers for its version
+        return text, StatementRewriter(rewriter, "unknown")
+    return text, StatementRewriter(rewriter, _version(code, out))
 
 
 def _version(code: int, out: bytes) -> str:
