@@ -730,7 +730,8 @@ def test_arms_that_share_no_valid_task_are_compared_to_nothing_and_it_is_said(
     page = paired.get(_compare_path(*arms))
 
     assert page.status == 200
-    said = shown(str(_command_refuses(tmp_path, "compare", *arms)))
+    refused = _command_refuses(tmp_path / "assay-eval.yaml", "compare", *arms)
+    said = shown(str(refused))
     assert said in page.text
     assert 'id="compare-json"' not in page.text
 
@@ -739,6 +740,6 @@ def _command_refuses(config_path: Path, *arguments: str) -> Exception:
     """What the eval command says on its stderr when it cannot do as asked."""
     config = load_eval_config(config_path)
     with contextlib.redirect_stderr(io.StringIO()) as err:
-        code = run_compare(config, list(arguments), as_json=True)
+        code = run_compare(config, list(arguments[1:]), as_json=True)
     assert code == 1, "the command compared the arms"
     return Exception(err.getvalue().strip().removeprefix("assay: "))

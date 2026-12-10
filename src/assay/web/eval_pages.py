@@ -13,6 +13,12 @@ from urllib.parse import quote, unquote
 from assay.catalog.blobs import BlobStoreError
 from assay.catalog.errors import CatalogError
 from assay.catalog.store import FileCatalog
+from assay.eval.compare import (
+    Comparison,
+    EmptyComparisonError,
+    compare,
+)
+from assay.eval.compare import render_json as render_compare_json
 from assay.eval.replay import (
     STDERR,
     STDOUT,
@@ -23,7 +29,14 @@ from assay.eval.replay import (
     render_timeline,
 )
 from assay.eval.report import ArmReport, EmptyReportError, build_report, render_json
-from assay.eval.store import EvalArtifact, EvalRun, EvalStore, EvalTrial, RunStatus
+from assay.eval.store import (
+    EvalArtifact,
+    EvalRun,
+    EvalStore,
+    EvalStoreError,
+    EvalTrial,
+    RunStatus,
+)
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
 from assay.web import pages
@@ -101,6 +114,29 @@ _TRIAL = """{head}<dl>
 <h2>Statement</h2>
 <p>This trial was planned against {statement}.</p>
 {kept}"""
+_COMPARE = """{head}<form method="get" action="/eval/compare">
+<p><label>Arms <select name="arm" multiple size="8">
+{options}
+</select></label> <button type="submit">Compare</button></p>
+</form>
+{note}{result}"""
+_OPTION = '<option value="{arm}"{selected}>{run}: {arm_id} ({model})</option>\n'
+_PAIRS = """<h2>Pairs</h2>
+<table>
+<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
+<th>CI</th><th>p (adjusted)</th><th>MDE</th><th>Status</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+<h2>Comparison</h2>
+<p>What <code>assay eval compare --json</code> prints:</p>
+<pre id="compare-json">{json}</pre>
+"""
+_PAIR_ROW = (
+    "<tr><td>{a}</td><td>{b}</td><td>{verdict}</td><td>{better}</td><td>{tasks}</td>"
+    "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td></tr>\n"
+)
 _FACT = "<dt>{name}</dt><dd>{value}</dd>\n"
 _KEPT = '<h2>{title}</h2>\n<pre id="{name}">{text}</pre>\n'
 _KEPT_NONE = "<h2>{title}</h2>\n<p>No {what} is stored for this trial.</p>\n"
@@ -122,6 +158,8 @@ def answer(
         return runs_page(store, t)
     if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
         return _run_page(store, catalog, config, unquote(parts[3]), t)
+    if path == "/eval/compare":
+        return _compare_page(store, catalog, config, asked[1].get("arm", ()), t)
     if len(parts) == 8 and parts[:3] == ["", "eval", "run"] and all(parts[3:]):
         if parts[4] == "trial":
             run_id, _, arm_id, task_id, epoch = (unquote(one) for one in parts[3:8])
@@ -179,7 +217,7 @@ def _run_page(
             flags=flags,
             arms="".join(_arm_row(t, one) for one in report.arms),
             trials=listed,
-            json=t(render_json(report) + "\n"),
+            json=t(_as_printed(render_json(report))),
         ),
     )
 
@@ -240,6 +278,74 @@ def _trial_page(
             kept="".join(kept),
         ),
     )
+
+
+def _compare_page(
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    arms: tuple[str, ...],
+    t: Pen,
+) -> Response:
+    """The compare page: every arm to choose from and, for two arms or more, what
+    ``assay eval compare --json`` prints with each pair laid out."""
+    options = ""
+    for run in store.list_runs():
+        for arm in store.arms(run.run_id):
+            ref = f"{run.run_id}:{arm.arm_id}"
+            options += _OPTION.format(
+                arm=t(ref),
+                selected=" selected" if ref in arms else "",
+                run=t(run.run_id),
+                arm_id=t(arm.arm_id),
+                model=t(arm.model),
+            )
+    note = result = ""
+    if arms and len(arms) < 2:
+        note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
+    if len(arms) >= 2:
+        try:
+            compared = compare(store, *arms, catalog=catalog, config=config)
+        # EmptyComparisonError is a ValueError too, so it is read before the other
+        except EmptyComparisonError as error:
+            note = f'<p class="note">{t(str(error))}.</p>\n'
+        except EvalStoreError as error:  # a run that is no run, or an arm it does not have
+            return pages.said(t, 404, "Not found", str(error))
+        except ValueError as error:  # an arm written some other way than RUN:ARM
+            return pages.said(t, 404, "Not found", str(error))
+        else:
+            rows = "".join(_pair_row(t, one) for one in compared.comparisons)
+            result = _PAIRS.format(rows=rows, json=t(_as_printed(render_compare_json(compared))))
+    return pages.page(
+        t,
+        200,
+        "Compare arms",
+        _COMPARE.format(head=_head(t, "Compare arms"), options=options, note=note, result=result),
+    )
+
+
+def _pair_row(t: Pen, one: Comparison) -> str:
+    return _PAIR_ROW.format(
+        a=t(str(one.a)),
+        b=t(str(one.b)),
+        verdict=t(one.verdict),
+        better=t(str(one.better) if one.better is not None else "none"),
+        tasks=t(one.n_tasks),
+        delta=t(_pct(one.delta)),
+        ci=t(_interval(one.ci)),
+        p=t(_pvalue(one.p_adjusted)),
+        mde=t(_pct(one.mde)),
+        status=t("incomplete" if one.incomplete else "complete"),
+    )
+
+
+def _as_printed(text: str) -> str:
+    """``text`` as a command prints it: ending in one newline."""
+    return text if text.endswith("\n") else text + "\n"
+
+
+def _pvalue(value: float | None) -> str:
+    return "none" if value is None else f"{value:.3f}"
 
 
 def _facts(trial: EvalTrial, t: Pen) -> str:
