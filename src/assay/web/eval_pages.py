@@ -160,10 +160,14 @@ def answer(
         return _run_page(store, catalog, config, unquote(parts[3]), t)
     if path == "/eval/compare":
         return _compare_page(store, catalog, config, asked[1].get("arm", ()), t)
-    if len(parts) == 8 and parts[:3] == ["", "eval", "run"] and all(parts[3:]):
-        if parts[4] == "trial":
-            run_id, _, arm_id, task_id, epoch = (unquote(one) for one in parts[3:8])
-            return _trial_page(store, catalog, run_id, arm_id, task_id, epoch, t)
+    if (
+        len(parts) == 8
+        and parts[:3] == ["", "eval", "run"]
+        and parts[4] == "trial"
+        and all(parts[3:])
+    ):
+        run_id, _, arm_id, task_id, epoch = (unquote(one) for one in parts[3:8])
+        return _trial_page(store, catalog, run_id, arm_id, task_id, epoch, t)
     return pages.said(t, 404, "Not found", "No such page.")
 
 
@@ -189,14 +193,15 @@ def _run_page(
     trials with the statement each ran against."""
     if store.get_run(run_id) is None:
         return pages.said(t, 404, "Not found", f"No eval run is stored for {run_id}.")
-    head = _head(t, f"Run {run_id}", ("Compare arms", "/eval/compare"))
+    title = f"Run {run_id}"
+    head = _head(t, title, ("Compare arms", "/eval/compare"))
     trials = "".join(_trial_row(t, catalog, one) for one in store.trials(run_id))
     listed = _TRIALS.format(rows=trials) if trials else _NO_TRIALS
     try:
         report = build_report(store, run_id, catalog=catalog, config=config)
     except EmptyReportError as error:
         note = f'<p class="note">No report: {t(str(error))}.</p>\n'
-        return pages.page(t, 200, f"Run {run_id}", head + note + listed)
+        return pages.page(t, 200, title, head + note + listed)
     flags = ""
     if report.incomplete:
         flags += _INCOMPLETE
@@ -205,7 +210,7 @@ def _run_page(
     return pages.page(
         t,
         200,
-        f"Run {run_id}",
+        title,
         _RUN.format(
             head=head,
             status=t(report.status),
@@ -232,19 +237,19 @@ def _trial_page(
     t: Pen,
 ) -> Response:
     """One trial: its facts, the statement it was planned against, and what the run kept."""
-    said = f"No such trial is stored for run {run_id}: arm {arm_id}, task {task_id}, epoch {epoch}"
-    # an epoch is a number small enough for int(): anything else names no page
-    if not (epoch.isascii() and epoch.isdigit() and len(epoch) <= 9):
+    if not _is_epoch(epoch):
         return pages.said(t, 404, "Not found", "No such page.")
+    said = f"No such trial is stored for run {run_id}: arm {arm_id}, task {task_id}, epoch {epoch}."
     if store.get_run(run_id) is None:
-        return pages.said(t, 404, "Not found", f"{said}.")
+        return pages.said(t, 404, "Not found", said)
+    wanted = int(epoch)
     stored = [
         one
         for one in store.trials(run_id, arm_id=arm_id)
-        if one.task_id == task_id and one.epoch == int(epoch)
+        if one.task_id == task_id and one.epoch == wanted
     ]
     if not stored:
-        return pages.said(t, 404, "Not found", f"{said}.")
+        return pages.said(t, 404, "Not found", said)
     (trial,) = stored
     task = t(trial.task_id)
     if catalog.get_record(trial.task_id) is not None:
@@ -256,16 +261,14 @@ def _trial_page(
         agent = "The error" if trial.outcome == Outcome.INFRA_ERROR.value else "Agent log"
         kept.append(_kept(t, catalog, trial.agent_log_ref, agent, "agent-log", "agent log"))
     kept.append(_transcript(t, store, catalog, trial))
+    title = f"Trial {trial.arm_id} of {trial.task_id} at epoch {trial.epoch}"
+    head = _head(t, title, (trial.run_id, f"/eval/run/{quote(trial.run_id, safe='')}"))
     return pages.page(
         t,
         200,
-        f"Trial {arm_id} of {task_id} at epoch {epoch}",
+        title,
         _TRIAL.format(
-            head=_head(
-                t,
-                f"Trial {trial.arm_id} of {trial.task_id} at epoch {trial.epoch}",
-                (trial.run_id, f"/eval/run/{quote(trial.run_id, safe='')}"),
-            ),
+            head=head,
             run_href=t(quote(trial.run_id, safe="")),
             run=t(trial.run_id),
             arm=t(trial.arm_id),
@@ -346,6 +349,12 @@ def _as_printed(text: str) -> str:
 
 def _pvalue(value: float | None) -> str:
     return "none" if value is None else f"{value:.3f}"
+
+
+def _is_epoch(text: str) -> bool:
+    """Whether ``text`` is an epoch as a path segment carries it: a number small enough for
+    ``int`` to read, since anything longer names no page."""
+    return text.isascii() and text.isdigit() and len(text) <= 9
 
 
 def _facts(trial: EvalTrial, t: Pen) -> str:
