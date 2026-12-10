@@ -36,7 +36,7 @@ from test_review import write_config
 from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, item, served
 
 from assay.config import load_config
-from assay.web.app import BODY_CAP, FORM, POLICY, _declared
+from assay.web.app import BODY_CAP, FORM, POLICY, WebApp, _declared
 
 ROUTED = (200, 400, 404)  # what the app answers a request it takes to a page
 HEADERS = (  # every answer carries these, the server's own refusals included
@@ -58,7 +58,8 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
     entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     build(tmp_path / "catalog")
-    with served(load_config(str(write_config(tmp_path, [entry])))) as running:
+    config = load_config(str(write_config(tmp_path, [entry])))
+    with served(WebApp(config)) as running:
         yield running
 
 

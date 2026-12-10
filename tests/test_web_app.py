@@ -54,7 +54,6 @@ from assay.collect.record import build_statement
 from assay.collect.runlog import SETUP_FAILED
 from assay.collect.statement import FixFacts, find_leaks
 from assay.config import load_config
-from assay.config.schema import CollectorConfig
 from assay.review import queue
 from assay.web.app import (
     BODY_CAP,
@@ -276,14 +275,13 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     build(tmp_path / SERVED)
     build(tmp_path / EXPECTED)
-    with served(load_config(str(config))) as running:
+    with served(WebApp(load_config(str(config)))) as running:
         yield running
 
 
 @contextmanager
-def served(config: CollectorConfig) -> Iterator[Site]:
-    """The app over ``config``, serving on a free loopback port until the block ends."""
-    app = WebApp(config)
+def served(app: WebApp) -> Iterator[Site]:
+    """``app``, serving on a free loopback port until the block ends."""
     server = app.listen(0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
