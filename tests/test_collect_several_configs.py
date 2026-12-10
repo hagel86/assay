@@ -29,6 +29,7 @@ from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
 from assay.collect import registry
 from assay.collect.batch import NoConfigMatch, collect_configs, expand_configs
+from assay.collect.paths import DEFAULT_TEST_PATHS
 from assay.git import GitError
 from assay.sources.base import SourceProvider
 from assay.testing.fake_source import FakeSource
@@ -37,6 +38,11 @@ from assay.testing.fake_testrunner import FakeTestRunner
 ZEROS = "admitted 0, review 0, rejected 0, errored 0"
 ONE_ADMITTED = "admitted 1, review 0, rejected 0, errored 0"
 HELD = "the catalog's lease is held by another run"
+
+
+# What the dry run prints of one config whose source names no test paths of its own.
+DEFAULTS = ", ".join(DEFAULT_TEST_PATHS)
+_DRY_RUN = f"would process 1 source(s)\na: credentials: none needed\na: test_paths: {DEFAULTS}\n"
 
 
 def _config(directory: Path, filename: str, sources: list[dict[str, Any]], **extra: Any) -> Path:
@@ -550,8 +556,10 @@ def test_a_dry_run_is_a_dry_run_of_every_config(
     assert lines[-2:] == [f"cats: {ZEROS}", f"dogs: {ZEROS}"], lines
     assert sorted(lines[:-2]) == [
         "cats: a: credentials: none needed",
+        f"cats: a: test_paths: {DEFAULTS}",
         "cats: would process 1 source(s)",
         "dogs: b: credentials: none needed",
+        f"dogs: b: test_paths: {DEFAULTS}",
         "dogs: would process 1 source(s)",
     ], lines
     assert not (tmp_path / "cats" / "catalog").exists()
@@ -653,7 +661,7 @@ def test_a_config_named_twice_or_found_by_a_glob_is_one_config(
     again = main(["collect", "--config", str(tmp_path / "cats" / "*.yml"), "--dry-run"])
 
     assert (first, again) == (0, 0)
-    assert capsys.readouterr().out == 2 * "would process 1 source(s)\na: credentials: none needed\n"
+    assert capsys.readouterr().out == 2 * _DRY_RUN
 
 
 def test_one_config_prints_what_it_always_printed(
@@ -669,7 +677,7 @@ def test_one_config_prints_what_it_always_printed(
     interrupted = main(["collect", "--config", str(cats), "--source", "nope"])
 
     assert (dry, real, interrupted) == (0, 0, 1)
-    assert dry_out == "would process 1 source(s)\na: credentials: none needed\n"
+    assert dry_out == _DRY_RUN
     assert real_out == "a: done, 0 new record(s)\n"
 
 
