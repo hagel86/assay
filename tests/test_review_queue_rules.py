@@ -10,6 +10,7 @@ the stored verdict rows.
 from __future__ import annotations
 
 import json
+import locale
 import os
 import subprocess
 import sys
@@ -637,6 +638,39 @@ def test_the_brief_file_is_decoded_as_utf_8_even_where_the_locale_is_not(
 
     assert done.returncode == 0, (done.returncode, done.stdout, done.stderr)
     assert "approved" in done.stdout, done.stdout
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        admitted = catalog.get_record(task_id)
+        assert admitted is not None
+        assert admitted.requirements_brief == "café — the exposant élever"
+
+
+def test_the_brief_file_is_read_as_utf_8_by_this_process_too_when_its_locale_is_not(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same, called in this process: a mutation gate changes only the code a test
+    runs in the process, so a child process's run cannot stand for this one."""
+    config = load_config(str(write_config(tmp_path)))
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = store_pending(catalog, 1)
+    brief_path = tmp_path / "brief.txt"
+    brief_path.write_text("café — the exposant élever", encoding="utf-8")
+    own = locale.setlocale(locale.LC_CTYPE)
+    locale.setlocale(locale.LC_CTYPE, "C")
+    try:
+        rc = queue.run_approve(
+            config,
+            task_id,
+            reviewer=REVIEWER,
+            bucket=None,
+            brief=None,
+            brief_file=str(brief_path),
+            prune_f2p=(),
+            reason=None,
+        )
+    finally:
+        locale.setlocale(locale.LC_CTYPE, own)
+
+    assert rc == 0, capsys.readouterr().err
     with FileCatalog(tmp_path / "catalog") as catalog:
         admitted = catalog.get_record(task_id)
         assert admitted is not None

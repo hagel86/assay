@@ -17,14 +17,16 @@
 assay.parsers.junit_xml.x__new_parser__mutmut_4@749f5ddf: expat matches encoding names ASCII case-insensitively ("UTF-8" and "utf-8" are identical)
 assay.parsers.junit_xml.x__parse_candidate__mutmut_4@b6782bbf: is_report is always overwritten on depth == 1 before any read
 assay.parsers.junit_xml.x__parse_candidate__mutmut_5@f029624c: is_report is always overwritten on depth == 1 before any read
-assay.parsers.junit_xml.x__parse_candidate__mutmut_10@397fcf93: blank_name is only tested by truthiness; False and None are indistinguishable
-assay.parsers.junit_xml.x__parse_candidate__mutmut_12@64cc18e7: closed is only tested by truthiness; False and None are indistinguishable
+assay.parsers.junit_xml.x__parse_candidate__mutmut_12@397fcf93: blank_name is only tested by truthiness; False and None are indistinguishable
+assay.parsers.junit_xml.x_parse__mutmut_24@7ebbf846: cases, suites and by_suite gain one entry each per closed case, so zip stops at the same place whatever strict is
+assay.parsers.junit_xml.x_parse__mutmut_28@cf35403f: cases, suites and by_suite gain one entry each per closed case, so zip stops at the same place whatever strict is
+assay.parsers.junit_xml.x_parse__mutmut_29@62525d95: cases, suites and by_suite gain one entry each per closed case, so zip stops at the same place whatever strict is
 assay.parsers.junit_xml.x__scan_documents__mutmut_7@5637264a: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
 assay.parsers.junit_xml.x__scan_documents__mutmut_14@30f8fcd5: at_root_end is only tested by truthiness; False and None are indistinguishable
 assay.parsers.junit_xml.x__scan_documents__mutmut_15@e8552ef3: at pos == 0 (start of line 1) continuation matching and line-start search match identically
 assay.parsers.junit_xml.x__scan_documents__mutmut_57@0b976b8b: at_root_end is only tested by truthiness; False and None are indistinguishable
 
-assay.collect.validation.x_validate__mutmut_267@53984e87: line 296 returns before pruned is read whenever flake_policy != "test" and flaky is non-empty, and tuple(flaky) is () when flaky is empty
+assay.collect.validation.x_validate__mutmut_332@53984e87: the flaky refusal returns before pruned is read whenever flake_policy != "test" and flaky is non-empty, and tuple(flaky) is () when flaky is empty
 assay.eval.tasks.x_load_task__mutmut_6@917c1c24: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
 assay.eval.tasks.x_load_task__mutmut_11@61569ec1: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
 assay.eval.tasks.x_load_task__mutmut_19@7813ffff: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
@@ -33,12 +35,9 @@ assay.eval.tasks.x_task_set_hash__mutmut_9@9e802650: ensure_ascii defaults to Tr
 assay.eval.tasks.x_task_set_hash__mutmut_11@013a5da7: pairs is a list of (str, str) tuples with no dict, so json.dumps never uses the key separator in separators=(",", ":")
 assay.eval.tasks.x_task_set_hash__mutmut_19@b3700b6f: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all str inputs and errors
 
-# Grader.grade: _run_once returns only (int, str, None) or (None, str, "grade_infra") under GradeRunner
-assay.eval.grader.xǁGraderǁgrade__mutmut_133@1591fc9f: _run_once only returns (int, str, None) or (None, str, "grade_infra") under the GradeRunner tuple[int, str] protocol, so infra_code is not None and code is None always have the same truth value
-assay.eval.grader.xǁGraderǁgrade__mutmut_143@55b44e0a: inside the INFRA_ERROR branch, _run_once always returns code=None, so exit_code=code is always None for every GradeRunner
-assay.eval.grader.xǁGraderǁgrade__mutmut_159@7d43c54a: inside the INFRA_ERROR branch, _run_once always returns infra_code="grade_infra" under the GradeRunner tuple[int, str] protocol, so "grade_infra" or "grade_infra" equals "grade_infra" and "grade_infra"
-assay.eval.grader.xǁGraderǁgrade__mutmut_160@f97881ae: inside the INFRA_ERROR branch, _run_once always returns truthy infra_code="grade_infra" under the GradeRunner tuple[int, str] protocol, so the right-hand fallback of infra_code or "grade_infra" is never evaluated
-assay.eval.grader.xǁGraderǁgrade__mutmut_161@a2de7af8: inside the INFRA_ERROR branch, _run_once always returns truthy infra_code="grade_infra" under the GradeRunner tuple[int, str] protocol, so the right-hand fallback of infra_code or "grade_infra" is never evaluated
+# Grader.grade: the grade_infra fallback is never read in the branch that could not grade a run
+assay.eval.grader.xǁGraderǁgrade__mutmut_163@ee296a0f: _run_once returns (None, log, "grade_infra") whenever it answers code None, so problem is None never inside this branch, and the fallback of `problem or "grade_infra"` is never read
+assay.eval.grader.xǁGraderǁgrade__mutmut_164@f99029a7: the same fallback, never read: _run_once names a problem whenever it answers code None
 
 # Grader.grade: intermediate Grade objects in local run_results never have flags or dropped paths read
 assay.eval.grader.xǁGraderǁgrade__mutmut_145@5c6c5946: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so flags=None on the intermediate INFRA_ERROR Grade has no observable effect
@@ -47,12 +46,12 @@ assay.eval.grader.xǁGraderǁgrade__mutmut_147@909df7d0: run_results is local an
 assay.eval.grader.xǁGraderǁgrade__mutmut_156@17527ad5: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so omitting flags on the intermediate INFRA_ERROR Grade has no observable effect
 assay.eval.grader.xǁGraderǁgrade__mutmut_157@01d156ae: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate INFRA_ERROR Grade has no observable effect
 assay.eval.grader.xǁGraderǁgrade__mutmut_158@3e3f72a2: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate INFRA_ERROR Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_182@37e52355: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so flags=None on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_183@aafe1b81: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so dropped_test_paths=None on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_184@630d9252: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so dropped_protected_paths=None on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_195@60871c64: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so omitting flags on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_196@ee80a101: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_197@2ea38996: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_185@37e52355: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so flags=None on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_186@aafe1b81: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so dropped_test_paths=None on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_187@630d9252: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so dropped_protected_paths=None on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_198@60871c64: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so omitting flags on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_199@ee80a101: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_200@2ea38996: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate evaluated Grade has no observable effect
 
 assay.eval.grader.x__evaluate_run__mutmut_99@d811681c: norm_statuses[norm_id] = None instead of TestStatus.NONE after a folded-id dispute; the value is only ever read as `is TestStatus.PASSED` (false for both) or as `prev` at the next entry with the same norm id, where the id is already in disputed_norm, so the required-check answer cannot change
 
@@ -129,3 +128,126 @@ assay.parsers.pytest_json.x__last_report__mutmut_1@ace38e8b: parse asks of the r
 assay.parsers.pytest_json.x_parse__mutmut_16@d2f90833: unreachable: _last_report returns only a dict whose 'tests' is a list, so this refusal is never raised
 assay.parsers.pytest_json.x_parse__mutmut_17@8f638240: unreachable: _last_report returns only a dict whose 'tests' is a list, so this refusal is never raised
 assay.parsers.pytest_json.x_parse__mutmut_18@65d1b125: unreachable: _last_report returns only a dict whose 'tests' is a list, so this refusal is never raised
+
+# docker: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.docker.x_subprocess_runner__mutmut_30@cce927dc: a codec's name is case-insensitive
+assay.docker.x_subprocess_runner__mutmut_38@87c46f2b: a codec's name is case-insensitive
+assay.docker.x_streaming_runner__mutmut_17@4fcc1e45: a codec's name is case-insensitive
+assay.docker.x_streaming_runner__mutmut_23@43b772c1: a codec's name is case-insensitive
+assay.docker.x_streaming_runner__mutmut_31@273491c2: a codec's name is case-insensitive
+
+# docker: the streaming runner's cleanups and threads, where no caller can tell
+assay.docker.x_streaming_runner_bytes__mutmut_19@b80f7e0a: the drain ends at the end of its stream and nothing follows the loop, so return and break end it alike
+assay.docker.x_streaming_runner_bytes__mutmut_22@ea2f126a: at a spent budget the mutant appends an empty read and flags the truncation, as the original's else branch flags it; an empty read joins to nothing
+assay.docker.x_streaming_runner_bytes__mutmut_74@fc8a99d4: Popen opens a stdin pipe exactly when a payload was asked for, so the two conditions are one
+assay.docker.x_streaming_runner_bytes__mutmut_85@096f20b5: None is as false as False where timed_out is read
+assay.docker.x_streaming_runner_bytes__mutmut_92@a4880f46: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named, so the third never meets the error that passes
+assay.docker.x_streaming_runner_bytes__mutmut_93@e217bcc0: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_94@4c0ea1ec: PermissionError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_95@06881147: killpg(pid, SIGKILL) raises only ESRCH (ProcessLookupError) or EPERM (PermissionError), and both stay named
+assay.docker.x_streaming_runner_bytes__mutmut_104@a4880f46: the interrupt's kill: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named
+assay.docker.x_streaming_runner_bytes__mutmut_105@e217bcc0: the interrupt's kill: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_106@4c0ea1ec: the interrupt's kill: PermissionError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_107@06881147: the interrupt's kill: killpg(pid, SIGKILL) raises only ESRCH or EPERM, and both stay named
+
+# docker: _report_lines
+assay.docker.x__report_lines__mutmut_8@e2988301: str.find reads a start of None as 0
+assay.docker.x__report_lines__mutmut_9@e6b30eff: starting at 1 skips index 0 alone: a brace there is a line start, which is never cut, and the decode of it sets start to 1 either way
+assay.docker.x__report_lines__mutmut_37@ea045da2: after a brace that decodes, the next brace is not at index + 1 (an object is two characters at least), so starting at index + 2 finds what index + 1 finds
+
+# collect.record: _has_unclosed_comment answers whether any comment is left open, and nothing else
+assay.collect.record.x__has_unclosed_comment__mutmut_4@f1387762: the last opener has no closer exactly when some opener that stays has none; the first one only decides how many closed comments are cut first
+assay.collect.record.x__has_unclosed_comment__mutmut_12@caedcbb6: a closer found before the opener is cut away with the same text left after it, where the opener with no closer is found again
+assay.collect.record.x__has_unclosed_comment__mutmut_14@f5c93f05: no start is the start 0: the closer before the opener is cut away and the opener is found again in what remains
+assay.collect.record.x__has_unclosed_comment__mutmut_15@f6472cce: the last closer after the opener stands at or after the first, and every opener the longer cut removes was closed by it
+assay.collect.record.x__has_unclosed_comment__mutmut_24@9ea76764: a cut three characters short keeps the closer in the text, which holds no opener, so the next opener looked for is the same
+
+# collect.record
+assay.collect.record.x_content_hash__mutmut_5@6d79c1ac: a codec's name is case-insensitive
+assay.collect.record.x_content_hash__mutmut_11@836502e5: to_bytes writes big-endian by default
+assay.collect.record.x__patch_lines__mutmut_8@4ee54ef1: _patch_lines has one caller, _count_patch, where a line counts only inside a hunk; the empty element left at the end arrives once the last hunk is spent, and the counts are not read again
+assay.collect.record.x_assemble__mutmut_2@6aa62c97: PullRequest refuses merged_at set while is_merged is false, so `not is_merged` already means `merged_at is None`, and the regrouped condition refuses the same pulls
+assay.collect.record.x_assemble__mutmut_92@96b720e6: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_123@ae184b03: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_135@0e96839e: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_161@fa8aca6d: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_166@da924ace: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_201@d2a61801: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_343@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_347@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_348@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_349@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_350@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_351@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_352@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+
+# catalog.records: a rule's message shows the value it refuses, which in these branches is None
+assay.catalog.records.xǁDifficultyǁ__post_init____mutmut_30@e106bc13: this require fails only when human_origin is None, which is the value its message shows
+assay.catalog.records.xǁDifficultyǁ__post_init____mutmut_59@75db696a: this fail runs in the branch where human_minutes is None, the value its message shows
+assay.catalog.records.xǁGoldBinaryǁ__post_init____mutmut_80@de949754: this fail runs inside the branch where sha256 is None, the value its message shows
+assay.catalog.records.xǁDecisionǁ__post_init____mutmut_58@b7aa608c: this require fails only when duplicate_of is None, which is the value its message shows
+
+# config.schema
+assay.config.schema.x__auth__mutmut_170@5785de7f: data always holds "method" beside the two keys, so the two are a proper subset whenever they are a subset
+assay.config.schema.x__auth__mutmut_197@04dd1c4f: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_198@bd7359df: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__auth__mutmut_202@be48dc71: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_203@cad2cac8: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__auth__mutmut_208@8ffc8c3e: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_209@ec63883e: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_210@547211b1: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_211@8696e28e: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__auth__mutmut_212@05242176: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__auth__mutmut_213@8927f543: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__host_auth__mutmut_4@30dda5ee: tracker is read only for its truth, and None is as false as False
+assay.config.schema.x__host_identity__mutmut_22@8529687f: the text is lower-cased first, so no capital X is left for the strip to take
+assay.config.schema.x__api_base_host__mutmut_16@8529687f: the text is lower-cased first, so no capital X is left for the strip to take
+assay.config.schema.x__readers__mutmut_55@18623df2: an absent read and a None one are refused alike, as neither "*" nor a list
+assay.config.schema.x__readers__mutmut_57@a3415b96: get with no default is None: the same refusal as above by another spelling
+assay.config.schema.x_build_config__mutmut_12@4670b69e: a path of "" and one of None spell the same in _at: the key alone
+
+# collect.validation
+assay.collect.validation.x_run_tests__mutmut_20@261a98b0: typing.cast returns its second argument whatever its first is
+assay.collect.validation.x__build_markers__mutmut_6@67293950: the default is asked only by its truthiness, a case no named suite encloses being no marker, and a marker keeps the value the dict gave
+assay.collect.validation.x__build_markers__mutmut_8@f13ba351: the same without a default: asked only by its truthiness
+assay.collect.validation.x_validate__mutmut_251@79689c0d: at_base is read only for an excused key, and an excuse means the base run's statuses have replaced the empty mapping first
+
+# review.queue
+assay.review.queue.x__secrets__mutmut_3@4b2a2dd7: the path is read only in the text of an error _secrets skips
+assay.review.queue.x_run_approve__mutmut_7@191ac5d2: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+
+# catalog.cli
+assay.catalog.cli.x__round_trips_utf8__mutmut_3@eccec2ca: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.catalog.cli.x_run_retire__mutmut_10@1dac206b: the fallback feeds only _round_trips_utf8, whose answer alone is read; "" and "XXXX" both encode, and the message names value
+
+# cli
+assay.cli.x__build_parser__mutmut_404@92a5132a: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_408@c8352bbb: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_805@69a23c1f: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_809@2025d279: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_868@4274c59b: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_872@03076413: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_982@65519933: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_986@6136c0a3: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1091@091191e3: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1104@86135e17: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1115@5be2071c: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1124@10b66855: None is the default argparse gives an argument told no default
+
+# collect.batch
+assay.collect.batch.x_collect_configs__mutmut_28@c7b9301e: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x_collect_configs__mutmut_32@4ef62bfd: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__names__mutmut_16@b6fdf282: names has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_19@0876030b: names has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_20@86708401: names has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_27@93ebaddf: files has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_30@8bb9d2f0: files has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_31@8c64cdd2: files has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__take_turns__mutmut_7@9b59e689: print_exc(file=None) writes to sys.stderr, the stream the line names
+assay.collect.batch.x__counts__mutmut_13@5d53145a: run_id would only change the state of a source left unfinished, which _counts does not read
+assay.collect.batch.x__counts__mutmut_22@da15ffee: run_id would only change the state of a source left unfinished, which _counts does not read
+assay.collect.batch.x__counts__mutmut_24@4075dfd7: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_30@12ca5765: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_36@38552e04: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_42@f185c4d2: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_48@f6399aa2: typing.cast returns its second argument whatever its first is

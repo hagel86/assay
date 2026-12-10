@@ -15,7 +15,9 @@ contract laws:
 - non-candidate noise around documents and trailing text after closed roots change
   nothing;
 - suites with no test cases anywhere are always unparseable (``count_reports == 0``);
-- ids differing only in case or surrounding whitespace stay distinct keys.
+- ids differing only in case or surrounding whitespace stay distinct keys;
+- beside the cases, the parse keeps the name of each case's innermost testsuite that has
+  one, and the ids of the cases whose classname was blank, which that testsuite named.
 """
 
 from __future__ import annotations

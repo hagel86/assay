@@ -167,9 +167,10 @@ class _Lines:
         self.stream.flush()
 
     def _write_held(self) -> None:
+        """The line the config's run left unfinished, under its name; a run that ended on
+        a newline has none."""
         with self._lock:
-            held, self._thread.held = self._thread.held, ""
-            if held:
+            if held := self._thread.held:
                 self.stream.write(f"{self._thread.prefix}{held}\n")
 
 

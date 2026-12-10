@@ -11,7 +11,9 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import threading
+import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from itertools import product
@@ -20,15 +22,17 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import GitRepo
+from conftest import GIT_ENV, GitRepo
 from test_collect_cli import T0, _FailingSource, fake_providers, gated_source, source_entry
 from test_collect_pipeline import History, good
 
+from assay import cli
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
 from assay.collect import registry
-from assay.collect.batch import NoConfigMatch, collect_configs, expand_configs
+from assay.collect.batch import NoConfigMatch, _counts, collect_configs, expand_configs
+from assay.collect.journal import RunJournal
 from assay.git import GitError
 from assay.sources.base import SourceProvider
 from assay.testing.fake_source import FakeSource
@@ -37,6 +41,10 @@ from assay.testing.fake_testrunner import FakeTestRunner
 ZEROS = "admitted 0, review 0, rejected 0, errored 0"
 ONE_ADMITTED = "admitted 1, review 0, rejected 0, errored 0"
 HELD = "the catalog's lease is held by another run"
+_A_SECOND = 1.0
+# How long a run holds its processor for a run that should not come. A wrong count of
+# processors shows itself in far less; a slow machine is given this much to bring one.
+GRACE = 0.5
 
 
 def _config(directory: Path, filename: str, sources: list[dict[str, Any]], **extra: Any) -> Path:
@@ -53,6 +61,15 @@ def _config(directory: Path, filename: str, sources: list[dict[str, Any]], **ext
     path = directory / filename
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
     return path
+
+
+@pytest.fixture
+def git_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fixed author and committer the ``git_repo`` fixture gives a repository, for the
+    repositories the configs here build beside themselves: with no identity of the
+    machine's to fall back on, as a fresh runner has none."""
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
 
 
 def _skipping(
@@ -212,7 +229,10 @@ def _watermark(catalog: Path, source_id: str) -> Watermark | None:
 
 
 def test_two_configs_with_catalogs_of_their_own_are_both_collected_and_the_summary_names_both(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_identity: None,
 ) -> None:
     cats, cats_source = _admitting(tmp_path / "cats", "assay.yml", "a")
     dogs, dogs_source = _admitting(tmp_path / "dogs", "assay.yaml", "b")
@@ -233,7 +253,7 @@ def test_two_configs_with_catalogs_of_their_own_are_both_collected_and_the_summa
 
 
 def test_configs_naming_one_catalog_take_turns_and_the_catalog_is_whole_afterwards(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_identity: None
 ) -> None:
     store = f"file://{tmp_path / 'store'}"
     cats, cats_source = _admitting(tmp_path / "cats", "assay.yml", "a", catalog=store)
@@ -272,6 +292,49 @@ def test_configs_naming_one_catalog_all_run_under_no_wait(
     assert HELD not in capsys.readouterr().out
     assert _watermark(tmp_path / "store", "a") == Watermark(T0, 1)
     assert _watermark(tmp_path / "store", "b") == Watermark(T0, 1)
+
+
+def test_a_config_of_one_catalog_started_beside_another_would_find_the_lease_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The same, made to show itself. The first config's listing, the lease held, waits a
+    # second for the second's run to start, and that run having started, until it has ended;
+    # the second's run, started, first waits for that listing to have begun. So a run started
+    # beside the first always asks for the lease while the first holds it — and only the
+    # turns keep it from being started there.
+    store = f"file://{tmp_path / 'store'}"
+    cats = _skipping(tmp_path / "cats", catalog=store)
+    dogs = _skipping(tmp_path / "dogs", "assay.yaml", "b", catalog=store)
+    first_listing, second_started, second_ended = (threading.Event() for _ in range(3))
+
+    class _Held(_Noted):
+        """The first config's source: its listing waits, as said above."""
+
+        def list_merged_pulls(self, since: datetime | None) -> Iterator[Any]:
+            first_listing.set()
+            if second_started.wait(timeout=_A_SECOND):
+                assert second_ended.wait(timeout=20), "the second config's run never ended"
+            yield from self._inner.list_merged_pulls(since)
+
+    fake_providers(monkeypatch, {"a": _Held(gated_source(), [], "cats", None), "b": gated_source()})
+
+    def run(path: Path) -> int:
+        if path != dogs:
+            return main(["collect", "--config", str(path), "--no-wait"])
+        second_started.set()
+        assert first_listing.wait(timeout=20), "the first config's listing never began"
+        try:
+            return main(["collect", "--config", str(path), "--no-wait"])
+        finally:
+            second_ended.set()
+
+    rc = collect_configs([cats, dogs], run=run)
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert HELD not in out, out
+    assert _watermark(tmp_path / "store", "a") == Watermark(T0, 1), out
+    assert _watermark(tmp_path / "store", "b") == Watermark(T0, 1), out
 
 
 def test_configs_with_catalogs_of_their_own_run_side_by_side_and_no_line_is_mixed(
@@ -343,7 +406,7 @@ def test_jobs_below_one_is_a_usage_error(
     assert stopped.value.code == 1
     err = capsys.readouterr().err
     assert "usage: assay collect" in err
-    assert "--jobs must be 1 or more" in err
+    assert err.splitlines()[-1] == "assay collect: error: --jobs must be 1 or more"
     assert not (tmp_path / "cats" / "catalog").exists()
 
 
@@ -351,7 +414,10 @@ def test_jobs_below_one_is_a_usage_error(
 
 
 def test_a_config_that_cannot_be_read_fails_alone_and_the_other_still_finishes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_identity: None,
 ) -> None:
     cats, cats_source = _admitting(tmp_path / "cats", "assay.yml", "a")
     dogs = _config(
@@ -727,3 +793,219 @@ def test_a_pattern_naming_an_existing_file_is_that_file_whatever_its_name_holds(
     with pytest.raises(NoConfigMatch) as unmatched:
         expand_configs([str(tmp_path / "*" / "assay[2].yml")])
     assert str(unmatched.value) == f"no config file matches '{tmp_path / '*' / 'assay[2].yml'}'"
+
+
+# --- what one config is run with, and how many run at once ------------------------------------
+
+
+def test_a_config_is_collected_under_the_command_s_own_options_and_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[list[str]] = []
+
+    def noting_main(argv: list[str]) -> int:
+        seen.append(argv)
+        return 0
+
+    monkeypatch.setattr(cli, "main", noting_main)
+    parser, _ = cli._build_parser()
+
+    for flags in ([], ["--no-wait"], ["--dry-run"], ["--source", "a", "--no-wait", "--dry-run"]):
+        args = parser.parse_args(["collect", "--config", "any", *flags])
+        cli._one_config(args)(Path("cats/assay.yml"))
+
+    assert seen == [
+        ["collect", "--config", "cats/assay.yml"],
+        ["collect", "--config", "cats/assay.yml", "--no-wait"],
+        ["collect", "--config", "cats/assay.yml", "--dry-run"],
+        ["collect", "--config", "cats/assay.yml", "--source", "a", "--dry-run", "--no-wait"],
+    ]
+
+
+def _begun(tag: str, note: list[str], hold: threading.Lock) -> None:
+    with hold:
+        note.append(f"{tag} in")
+
+
+def _ended(tag: str, note: list[str], hold: threading.Lock) -> None:
+    with hold:
+        note.append(f"{tag} out")
+
+
+def test_without_jobs_as_many_configs_run_at_once_as_there_are_processors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = [_skipping(tmp_path / name) for name in ("cats", "dogs", "fish")]
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    note: list[str] = []
+    pair = threading.Barrier(2)
+    hold = threading.Lock()
+
+    def run(path: Path) -> int:
+        tag = path.parent.name
+        _begun(tag, note, hold)
+        if tag != "fish":
+            # The first two meet, and hold their two processors a moment: with a third
+            # one free, the last config would begin in that time.
+            pair.wait(timeout=20)
+            time.sleep(GRACE)
+        _ended(tag, note, hold)
+        return 0
+
+    rc = collect_configs(paths, run=run)
+
+    assert rc == 0
+    assert sorted(note[:2]) == ["cats in", "dogs in"], note
+    assert sorted(note) == sorted(
+        f"{tag} {end}" for tag in ("cats", "dogs", "fish") for end in ("in", "out")
+    ), note
+    # The third began once one of the first two had ended.
+    assert note.index("fish in") > min(note.index("cats out"), note.index("dogs out")), note
+
+
+def test_a_machine_that_reports_no_processor_count_collects_one_config_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = [_skipping(tmp_path / name) for name in ("cats", "dogs")]
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    note: list[str] = []
+    pair = threading.Barrier(2)
+    hold = threading.Lock()
+
+    def run(path: Path) -> int:
+        tag = path.parent.name
+        _begun(tag, note, hold)
+        # A run alone holds its processor a moment, the time in which a second one free
+        # would begin the other config.
+        try:
+            pair.wait(timeout=GRACE)
+        except threading.BrokenBarrierError:
+            pass
+        _ended(tag, note, hold)
+        return 0
+
+    rc = collect_configs(paths, run=run)
+
+    assert rc == 0
+    assert note == ["cats in", "cats out", "dogs in", "dogs out"], note
+
+
+# --- the lines of a run -------------------------------------------------------------------------
+
+
+def test_a_line_a_config_s_run_leaves_unfinished_is_written_under_its_name_at_the_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cats = _skipping(tmp_path / "cats")
+
+    def run(path: Path) -> int:
+        print("first")
+        sys.stdout.write("and the start of another")
+        return 0
+
+    rc = collect_configs([cats], run=run)
+
+    assert rc == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "cats: first",
+        "cats: and the start of another",
+        f"cats: {ZEROS}",
+    ]
+
+
+def test_a_line_another_thread_prints_while_a_config_runs_is_written_as_it_is(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cats = _skipping(tmp_path / "cats")
+
+    def run(path: Path) -> int:
+        helper = threading.Thread(target=lambda: print("from a thread of the run's own"))
+        helper.start()
+        helper.join()
+        print("from the run")
+        return 0
+
+    rc = collect_configs([cats], run=run)
+
+    assert rc == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "from a thread of the run's own",
+        "cats: from the run",
+        f"cats: {ZEROS}",
+    ]
+
+
+# --- what a run added to the catalog -------------------------------------------------------------
+
+
+def test_a_dry_run_after_a_real_one_counts_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_identity: None,
+) -> None:
+    cats, cats_source = _admitting(tmp_path / "cats", "assay.yml", "a")
+    dogs, dogs_source = _admitting(tmp_path / "dogs", "assay.yaml", "b")
+    fake_providers(monkeypatch, {"a": cats_source, "b": dogs_source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: _ByCommand("a", "b"))
+    configs = ["--config", str(cats), "--config", str(dogs)]
+
+    assert main(["collect", *configs]) == 0
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        f"cats: {ONE_ADMITTED}",
+        f"dogs: {ONE_ADMITTED}",
+    ]
+    assert main(["collect", *configs, "--dry-run"]) == 0
+
+    assert capsys.readouterr().out.splitlines()[-2:] == [f"cats: {ZEROS}", f"dogs: {ZEROS}"]
+
+
+def test_when_more_than_one_journal_was_added_the_one_that_started_last_is_read(
+    tmp_path: Path,
+) -> None:
+    catalog = tmp_path / "catalog"
+    # The run that started last is the one whose file sorts first.
+    for run_id, started, outcome in (
+        ("aaa", "2026-12-01T00:00:09+00:00", "admitted"),
+        ("zzz", "2026-12-01T00:00:01+00:00", "rejected"),
+    ):
+        journal = RunJournal(catalog, run_id)
+        journal.append(
+            {
+                "ts": started,
+                "kind": "candidate_finished",
+                "source": "a",
+                "task_id": "github:acme/a:1",
+                "outcome": outcome,
+            }
+        )
+
+    assert _counts(catalog, set(), 0) == (1, 0, 0, 0)
+
+
+# --- which files, and their names -----------------------------------------------------------------
+
+
+def test_a_double_star_reaches_configs_at_any_depth(tmp_path: Path) -> None:
+    shallow = _skipping(tmp_path / "teams" / "cats")
+    deep = _skipping(tmp_path / "teams" / "pets" / "dogs", "assay.yaml", "b")
+
+    found = expand_configs([str(tmp_path / "teams" / "**" / "assay.y*ml")])
+
+    assert found == [shallow, deep]
+
+
+def test_configs_at_different_depths_are_named_by_their_own_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shallow = _skipping(tmp_path / "teams" / "cats", "assay.yml", "a")
+    deep = _skipping(tmp_path / "teams" / "pets" / "dogs", "assay.yaml", "b")
+    fake_providers(monkeypatch, {"a": gated_source(), "b": gated_source()})
+
+    rc = main(["collect", "--config", str(shallow), "--config", str(deep), "--dry-run"])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert rc == 0
+    assert lines[-2:] == [f"cats: {ZEROS}", f"dogs: {ZEROS}"], lines
+    assert "dogs: would process 1 source(s)" in lines, lines
+    assert all("pets" not in line for line in lines), lines
