@@ -15,6 +15,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -575,3 +576,145 @@ def test_a_ctrl_c_mid_run_kills_the_group_and_surfaces_the_interrupt(tmp_path: P
             return
         time.sleep(0.05)
     pytest.fail(f"the child {child_pid} survived the interrupt's group kill")
+
+
+# --- what the runners wait for after a kill, and the threads they leave --------------------
+
+
+class _Stream:
+    """A pipe that is at its end: nothing more to read."""
+
+    def read(self, _size: int) -> bytes:
+        return b""
+
+
+class _ClosedStdin:
+    """A stdin the child has closed: writing to it, and closing it, both fail."""
+
+    def write(self, _payload: bytes) -> int:
+        raise BrokenPipeError
+
+    def close(self) -> None:
+        raise OSError("already closed")
+
+
+class _Stuck:
+    """A process that outlives its kill: every wait made on it raises what it was given
+    to raise, in order. Every communicate and wait on it is noted with its time box."""
+
+    pid = 2_000_000_000
+    returncode: int | None = None
+
+    def __init__(self, *waits: BaseException) -> None:
+        self.communicates: list[float | None] = []
+        self.waits_given: list[float | None] = []
+        self._waits = list(waits)
+        self.stdout: _Stream | None = None
+        self.stderr: _Stream | None = None
+        self.stdin: _ClosedStdin | None = None
+
+    def __enter__(self) -> _Stuck:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+        self.communicates.append(timeout)
+        if len(self.communicates) == 1:
+            raise subprocess.TimeoutExpired("cmd", 0.0 if timeout is None else timeout)
+        return (b"", b"")
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waits_given.append(timeout)
+        raise self._waits.pop(0)
+
+
+class _InlineThread:
+    """A thread that runs where it is started, so what it raises reaches the caller. The
+    time box of each join is noted."""
+
+    made: list[_InlineThread] = []
+
+    def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool = False) -> None:
+        self.daemon = daemon
+        self.joined: float | None = None
+        _InlineThread.made.append(self)
+        target(*args)  # type: ignore[operator]
+
+    def start(self) -> None:
+        pass
+
+    def join(self, timeout: float | None = None) -> None:
+        self.joined = timeout
+
+
+def _stuck(
+    monkeypatch: pytest.MonkeyPatch, stuck: _Stuck, refusal: type[OSError]
+) -> list[tuple[int, int]]:
+    """Make both runners start ``stuck`` and script the kill of its group: each kill is
+    noted, and refused as ``refusal`` says, as the kill of a group that is gone already
+    or not the caller's is. The kills made."""
+    kills: list[tuple[int, int]] = []
+
+    def killpg(pid: int, sig: int) -> None:
+        kills.append((pid, sig))
+        raise refusal
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: stuck)
+    monkeypatch.setattr(os, "killpg", killpg)
+    _InlineThread.made.clear()
+    monkeypatch.setattr(threading, "Thread", _InlineThread)
+    return kills
+
+
+def test_the_default_runner_waits_a_bounded_time_for_a_group_that_outlives_its_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stuck = _Stuck()
+    kills = _stuck(monkeypatch, stuck, ProcessLookupError)
+
+    error = raised(lambda: subprocess_runner(["docker", "run"], {}, 1.5), subprocess.TimeoutExpired)
+
+    # A group that is gone by the time the kill lands is no error, and the caller gets
+    # its own time box back after a bounded wait on the pipes.
+    assert isinstance(error, subprocess.TimeoutExpired), error
+    assert stuck.communicates == [1.5, 5.0], stuck.communicates
+    assert kills == [(stuck.pid, signal.SIGKILL)]
+
+
+@pytest.mark.parametrize("refusal", [ProcessLookupError, PermissionError])
+@pytest.mark.parametrize(
+    ("first", "joins"),
+    [
+        (subprocess.TimeoutExpired("cmd", 3.0), [5.0, 5.0, 1.0]),
+        # An interrupt goes straight back to the caller once the group is killed.
+        (KeyboardInterrupt(), [None, None, None]),
+    ],
+    ids=["box", "ctrl-c"],
+)
+def test_the_streaming_runner_waits_a_bounded_time_after_the_kill_and_leaves_daemons(
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: type[OSError],
+    first: BaseException,
+    joins: list[float | None],
+) -> None:
+    stuck = _Stuck(first, subprocess.TimeoutExpired("cmd", 5.0))
+    stuck.stdout, stuck.stderr, stuck.stdin = _Stream(), _Stream(), _ClosedStdin()
+    kills = _stuck(monkeypatch, stuck, refusal)
+
+    def call() -> tuple[int | None, bytes, bytes, bool]:
+        return streaming_runner_bytes(["docker", "run"], {}, 3.0, b"payload", 4096)
+
+    if isinstance(first, KeyboardInterrupt):
+        assert isinstance(raised(call, KeyboardInterrupt), KeyboardInterrupt)
+    else:
+        assert call() == (None, b"", b"", False)
+
+    assert kills == [(stuck.pid, signal.SIGKILL)]
+    # Every wait after the kill is bounded, and gives up quietly when the time is up.
+    assert stuck.waits_given == [3.0, 5.0], stuck.waits_given
+    out_thread, err_thread, in_thread = _InlineThread.made
+    # The threads are daemons: a process that outlives its kill cannot keep assay alive.
+    assert [t.daemon for t in (out_thread, err_thread, in_thread)] == [True, True, True]
+    assert [t.joined for t in (out_thread, err_thread, in_thread)] == joins

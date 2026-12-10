@@ -769,6 +769,31 @@ def test_a_run_leaves_only_its_cache_in_the_work_directory(
     assert sorted(path.name for path in (tmp_path / "work").iterdir()) == ["cache"]
 
 
+def test_a_cache_clone_left_by_an_earlier_run_is_dropped_before_the_pulls_are_listed(
+    history: History, catalog: FileCatalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    three_kinds(history)
+    stale = tmp_path / "work" / "cache" / "left-by-an-earlier-run"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale\n", encoding="utf-8")
+    seen_when_listed: list[bool] = []
+    list_merged_pulls = history.source.list_merged_pulls
+
+    def listing(since: datetime) -> object:
+        seen_when_listed.append(stale.exists())
+        return list_merged_pulls(since)
+
+    monkeypatch.setattr(history.source, "list_merged_pulls", listing)
+
+    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+
+    # A clone another run left lacks the newest merges: it is gone before a pull is
+    # listed, and the cache that remains afterwards is this run's own.
+    assert seen_when_listed == [False]
+    assert not stale.exists()
+    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == ["cache"]
+
+
 def test_a_run_with_nothing_to_validate_never_clones(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:

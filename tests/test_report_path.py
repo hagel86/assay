@@ -47,6 +47,7 @@ from assay.collect.validation import (
     RunnerTimeout,
     Trees,
     Validated,
+    run_tests,
     validate,
 )
 from assay.config import ConfigError
@@ -58,6 +59,7 @@ from assay.eval.grader import BUILD_FAILURE, Grade, Grader
 from assay.eval.sandbox.base import ExecResult
 from assay.eval.store import EvalStore
 from assay.eval.tasks import EvalTask, load_task
+from assay.eval.types import GradingSpec
 from assay.serde import from_json_dict, to_json_dict
 from assay.testing.fake_adapter import FakeAdapter
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
@@ -208,6 +210,10 @@ def test_a_source_that_names_no_file_has_none(tmp_path: Path) -> None:
     assert _loaded(tmp_path, None).report_path is None
 
 
+# The ids are spelled out, though the values could stand for themselves: three of them hold a
+# control character, and a node id holding one cannot be selected by name in a process that
+# collected the suite before, as a mutation worker does. The three are a NUL, a newline and
+# a delete, in that order.
 @pytest.mark.parametrize(
     "value",
     [
@@ -225,7 +231,21 @@ def test_a_source_that_names_no_file_has_none(tmp_path: Path) -> None:
         "/tmp/ju\nnit.xml",
         "/tmp/ju\x7fnit.xml",
     ],
-    ids=str,
+    ids=[
+        "bare",
+        "relative",
+        "empty",
+        "in-the-tree",
+        "in-a-directory-of-the-tree",
+        "the-tree",
+        "the-tree-with-a-slash",
+        "doubled-slash",
+        "climbing-into-the-tree",
+        "climbing-out-of-the-tree",
+        "with-a-nul",
+        "with-a-newline",
+        "with-a-delete",
+    ],
 )
 def test_a_report_path_that_is_no_file_outside_the_tree_is_refused_with_one_line(
     tmp_path: Path, value: object
@@ -416,6 +436,34 @@ def test_a_command_that_wrote_no_report_file_is_invalid_with_the_path_in_the_rea
         f"assay: build failure (exit code {exit_code}): "
         f"the test command wrote no report file at {REPORT_PATH}\n{NOISY_OUTPUT}"
     ), grade.log
+
+
+def test_a_grade_for_a_missing_report_file_carries_the_task_s_counts_and_no_tests(
+    tmp_path: Path,
+) -> None:
+    task = _task_with(REPORT_PATH)
+    grade = _graded(_FileRunner([(1, None)]), task, tmp_path)
+
+    assert (grade.f2p_passed, grade.f2p_total) == (0, len(task.fail_to_pass)), grade
+    assert (grade.p2p_passed, grade.p2p_total) == (0, len(task.pass_to_pass)), grade
+    assert (grade.passed_tests, grade.failed_tests) == ((), ()), grade
+
+
+def test_a_missing_report_file_in_one_run_leaves_the_runs_after_it_made(tmp_path: Path) -> None:
+    # A run that wrote no report is graded invalid and is not retried. The next run of the
+    # patch is made all the same, and its verdict stands beside that one.
+    runner = _FileRunner([(1, None), (0, PASSING)])
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "README.md").write_text("readme\n", encoding="utf-8")
+
+    grade = Grader(runner, config=GradingSpec(runs=2, infra_retries=0)).grade(
+        _task_with(REPORT_PATH), base, "", workdir=tmp_path / "g"
+    )
+
+    assert runner.paths == [REPORT_PATH, REPORT_PATH], runner.paths
+    assert grade.outcome is Outcome.INVALID, (grade.outcome, grade.error_code)
+    assert grade.flags == ("grade_unstable",), grade.flags
 
 
 @pytest.mark.parametrize("empty", ["", "  \n"])
@@ -642,6 +690,39 @@ def test_without_a_report_path_a_validation_reads_the_output_as_before() -> None
     assert len(runner.calls) == 7
 
 
+class _Seen:
+    """A runner that notes every argument of a call and answers nothing of note."""
+
+    __test__ = False
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, ...]] = []
+
+    def run(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+    ) -> tuple[int, str]:
+        self.calls.append((image_digest, tree, test_cmd, timeout, report_path))
+        return (0, "")
+
+
+def test_a_runner_asked_for_a_report_file_is_given_the_run_as_any_other_run() -> None:
+    seen = _Seen()
+
+    assert run_tests(seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH) == (0, "")
+    assert run_tests(seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT) == (0, "")
+
+    assert seen.calls == [
+        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH),
+        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, None),
+    ], seen.calls
+
+
 # --- the Docker runner's calls --------------------------------------------------------------
 
 
@@ -787,3 +868,64 @@ def test_without_a_report_path_the_container_is_removed_by_docker_itself() -> No
 
     assert len(process.calls) == 1, process.calls
     assert "--rm" in process.calls[0].argv
+
+
+def test_the_remove_of_a_kept_container_has_its_own_time_box() -> None:
+    process = FakeProcess(
+        [(0, "", ""), (0, _docker_cp_stream("junit.xml", PASSING), ""), (0, "", "")]
+    )
+
+    DockerTestRunner(process=process).run(RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH)
+
+    # A cleanup the daemon sits on is not waited out: the answer of the run is at hand.
+    assert process.calls[-1].timeout == 10.0, process.calls[-1]
+
+
+def test_exit_125_of_the_run_keeps_what_was_printed_joined_by_a_newline() -> None:
+    process = FakeProcess([(125, "docker: permission denied", "see the daemon log"), (0, "", "")])
+
+    code, log = DockerTestRunner(process=process).run(
+        RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH
+    )
+
+    assert (code, log) == (125, "docker: permission denied\nsee the daemon log")
+
+
+def test_a_report_file_ending_in_an_x_is_read_to_its_last_character() -> None:
+    # The archive pads a short member with NULs to its block. The padding goes, and
+    # nothing else does: an X is no padding.
+    process = FakeProcess([(0, "", ""), (0, _docker_cp_stream("junit.xml", "X"), ""), (0, "", "")])
+
+    code, log = DockerTestRunner(process=process).run(
+        RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH
+    )
+
+    assert (code, log) == (0, "X")
+
+
+@pytest.mark.parametrize(
+    ("trouble", "kind", "words"),
+    [
+        (
+            subprocess.TimeoutExpired("docker cp", 60.0),
+            RunnerTimeout,
+            "the report file /tmp/junit.xml was not read back within 60s; "
+            "container {name} was removed",
+        ),
+        (
+            OSError("no docker"),
+            RunnerInstallError,
+            "the docker CLI could not be started: no docker",
+        ),
+    ],
+)
+def test_a_copy_that_fails_says_what_kept_the_report_from_being_read(
+    trouble: Exception, kind: type[Exception], words: str
+) -> None:
+    process = FakeProcess([(0, "", ""), trouble, (0, "", "")])
+    runner = DockerTestRunner(process=process)
+
+    error = raised(lambda: runner.run(RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH), kind)
+
+    assert isinstance(error, kind)
+    assert str(error) == words.format(name=_name_of(process.calls[0].argv)), str(error)
