@@ -10,10 +10,22 @@ from __future__ import annotations
 from collections.abc import Mapping
 from urllib.parse import quote, unquote
 
+from assay.catalog.blobs import BlobStoreError
+from assay.catalog.errors import CatalogError
 from assay.catalog.store import FileCatalog
+from assay.eval.replay import (
+    STDERR,
+    STDOUT,
+    TRANSCRIPT,
+    BadTranscript,
+    decode_events,
+    load_transcript,
+    render_timeline,
+)
 from assay.eval.report import ArmReport, EmptyReportError, build_report, render_json
-from assay.eval.store import EvalRun, EvalStore, EvalTrial, RunStatus
+from assay.eval.store import EvalArtifact, EvalRun, EvalStore, EvalTrial, RunStatus
 from assay.eval.types import EvalConfig
+from assay.types import Outcome
 from assay.web import pages
 from assay.web.pages import Pen, Response
 
@@ -78,6 +90,21 @@ _TRIAL_ROW = (
     '<tr><td>{arm}</td><td><a href="{href}">{task}</a></td><td>{epoch}</td>'
     "<td>{status}</td><td>{outcome}</td><td>{statement}</td></tr>\n"
 )
+_TRIAL = """{head}<dl>
+<dt>Run</dt><dd><a href="/eval/run/{run_href}">{run}</a></dd>
+<dt>Arm</dt><dd>{arm}</dd>
+<dt>Task</dt><dd>{task}</dd>
+<dt>Epoch</dt><dd>{epoch}</dd>
+<dt>Status</dt><dd>{status}</dd>
+<dt>Outcome</dt><dd>{outcome}</dd>
+{facts}</dl>
+<h2>Statement</h2>
+<p>This trial was planned against {statement}.</p>
+{kept}"""
+_FACT = "<dt>{name}</dt><dd>{value}</dd>\n"
+_KEPT = '<h2>{title}</h2>\n<pre id="{name}">{text}</pre>\n'
+_KEPT_NONE = "<h2>{title}</h2>\n<p>No {what} is stored for this trial.</p>\n"
+_KEPT_UNREADABLE = "<h2>{title}</h2>\n<p>The {what} stored for this trial cannot be read.</p>\n"
 
 
 def answer(
@@ -95,6 +122,10 @@ def answer(
         return runs_page(store, t)
     if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
         return _run_page(store, catalog, config, unquote(parts[3]), t)
+    if len(parts) == 8 and parts[:3] == ["", "eval", "run"] and all(parts[3:]):
+        if parts[4] == "trial":
+            run_id, _, arm_id, task_id, epoch = (unquote(one) for one in parts[3:8])
+            return _trial_page(store, catalog, run_id, arm_id, task_id, epoch, t)
     return pages.said(t, 404, "Not found", "No such page.")
 
 
@@ -151,6 +182,132 @@ def _run_page(
             json=t(render_json(report) + "\n"),
         ),
     )
+
+
+def _trial_page(
+    store: EvalStore,
+    catalog: FileCatalog,
+    run_id: str,
+    arm_id: str,
+    task_id: str,
+    epoch: str,
+    t: Pen,
+) -> Response:
+    """One trial: its facts, the statement it was planned against, and what the run kept."""
+    said = f"No such trial is stored for run {run_id}: arm {arm_id}, task {task_id}, epoch {epoch}"
+    # an epoch is a number small enough for int(): anything else names no page
+    if not (epoch.isascii() and epoch.isdigit() and len(epoch) <= 9):
+        return pages.said(t, 404, "Not found", "No such page.")
+    if store.get_run(run_id) is None:
+        return pages.said(t, 404, "Not found", f"{said}.")
+    stored = [
+        one
+        for one in store.trials(run_id, arm_id=arm_id)
+        if one.task_id == task_id and one.epoch == int(epoch)
+    ]
+    if not stored:
+        return pages.said(t, 404, "Not found", f"{said}.")
+    (trial,) = stored
+    task = t(trial.task_id)
+    if catalog.get_record(trial.task_id) is not None:
+        task = f'<a href="/item/{t(quote(trial.task_id, safe=""))}">{task}</a>'
+    kept = [_kept(t, catalog, trial.patch_ref, "Patch", "patch", "patch")]
+    graded = "The grader's error" if trial.outcome == Outcome.GRADER_ERROR.value else "Grade log"
+    kept.append(_kept(t, catalog, trial.grade_log_ref, graded, "grade-log", "grade log"))
+    if trial.agent_log_ref is not None:
+        agent = "The error" if trial.outcome == Outcome.INFRA_ERROR.value else "Agent log"
+        kept.append(_kept(t, catalog, trial.agent_log_ref, agent, "agent-log", "agent log"))
+    kept.append(_transcript(t, store, catalog, trial))
+    return pages.page(
+        t,
+        200,
+        f"Trial {arm_id} of {task_id} at epoch {epoch}",
+        _TRIAL.format(
+            head=_head(
+                t,
+                f"Trial {trial.arm_id} of {trial.task_id} at epoch {trial.epoch}",
+                (trial.run_id, f"/eval/run/{quote(trial.run_id, safe='')}"),
+            ),
+            run_href=t(quote(trial.run_id, safe="")),
+            run=t(trial.run_id),
+            arm=t(trial.arm_id),
+            task=task,
+            epoch=t(trial.epoch),
+            status=t(trial.status),
+            outcome=t(trial.outcome or trial.status),
+            facts=_facts(trial, t),
+            statement=_statement(t, catalog, trial),
+            kept="".join(kept),
+        ),
+    )
+
+
+def _facts(trial: EvalTrial, t: Pen) -> str:
+    """What the trial measured, each with its name: its error, its test counts, its wall time,
+    its tokens and the connections its sandbox was refused."""
+    facts = ""
+    if trial.error_code:
+        facts += _FACT.format(name="Error", value=t(trial.error_code))
+    for name, passed, total in (
+        ("F2P", trial.f2p_passed, trial.f2p_total),
+        ("P2P", trial.p2p_passed, trial.p2p_total),
+    ):
+        if total is not None:
+            facts += _FACT.format(name=name, value=t(f"{passed} / {total}"))
+    if trial.agent_wall_seconds is not None:
+        facts += _FACT.format(name="Wall", value=t(_seconds(trial.agent_wall_seconds)))
+    if trial.input_tokens is not None and trial.output_tokens is not None:
+        tokens = (
+            f"{trial.input_tokens + trial.output_tokens}"
+            f" ({trial.input_tokens} in, {trial.output_tokens} out)"
+        )
+        facts += _FACT.format(name="Tokens", value=t(tokens))
+    return facts + _FACT.format(name="Egress denied", value=t(trial.egress_denied))
+
+
+def _kept(t: Pen, catalog: FileCatalog, ref: str | None, title: str, name: str, what: str) -> str:
+    """What the run kept under ``ref``: its text, or why there is none to read."""
+    if ref is None:
+        return _KEPT_NONE.format(title=title, what=what)
+    text = _stored(catalog, ref)
+    if text is None:
+        return _KEPT_UNREADABLE.format(title=title, what=what)
+    return _KEPT.format(title=title, name=name, text=t(text))
+
+
+def _stored(catalog: FileCatalog, ref: str) -> str | None:
+    """The text stored under ``ref``, or ``None`` when it cannot be read."""
+    try:
+        return catalog.get_blob(ref).decode("utf-8", "replace")
+    except (BlobStoreError, CatalogError):
+        return None
+
+
+def _transcript(t: Pen, store: EvalStore, catalog: FileCatalog, trial: EvalTrial) -> str:
+    """The trial's transcript as ``assay eval replay`` prints it, and what the agent printed
+    beside it; or why there is none to read."""
+    kept = store.artifacts(trial.trial_id)
+    transcript = next((one for one in kept if one.kind == TRANSCRIPT), None)
+    if transcript is None:
+        return _KEPT_NONE.format(title="Transcript", what="transcript")
+    try:
+        events = decode_events(load_transcript(catalog, transcript))
+    except (BadTranscript, BlobStoreError, CatalogError, UnicodeDecodeError):
+        return _KEPT_UNREADABLE.format(title="Transcript", what="transcript")
+    patch = _stored(catalog, trial.patch_ref) if trial.patch_ref else ""
+    timeline = render_timeline(trial, events, truncated=transcript.truncated, patch=patch or "")
+    printed = "".join(_printed(t, catalog, one) for one in kept if one.kind in (STDOUT, STDERR))
+    return _KEPT.format(title="Transcript", name="transcript", text=t(timeline)) + printed
+
+
+def _printed(t: Pen, catalog: FileCatalog, artifact: EvalArtifact) -> str:
+    """What the agent printed on one stream, when it can be read."""
+    titles = {STDOUT: ("stdout", "Standard output"), STDERR: ("stderr", "Standard error")}
+    name, title = titles[artifact.kind]
+    text = _stored(catalog, artifact.blob_ref)
+    if text is None:
+        return f"<h3>{title}</h3>\n<p>What was printed cannot be read.</p>\n"
+    return f'<h3>{title}</h3>\n<pre id="{name}">{t(text)}</pre>\n'
 
 
 def _arm_row(t: Pen, arm: ArmReport) -> str:
