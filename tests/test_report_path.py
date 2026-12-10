@@ -58,6 +58,7 @@ from assay.eval.grader import BUILD_FAILURE, Grade, Grader
 from assay.eval.sandbox.base import ExecResult
 from assay.eval.store import EvalStore
 from assay.eval.tasks import EvalTask, load_task
+from assay.eval.types import GradingSpec
 from assay.serde import from_json_dict, to_json_dict
 from assay.testing.fake_adapter import FakeAdapter
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
@@ -434,6 +435,34 @@ def test_a_command_that_wrote_no_report_file_is_invalid_with_the_path_in_the_rea
         f"assay: build failure (exit code {exit_code}): "
         f"the test command wrote no report file at {REPORT_PATH}\n{NOISY_OUTPUT}"
     ), grade.log
+
+
+def test_a_grade_for_a_missing_report_file_carries_the_task_s_counts_and_no_tests(
+    tmp_path: Path,
+) -> None:
+    task = _task_with(REPORT_PATH)
+    grade = _graded(_FileRunner([(1, None)]), task, tmp_path)
+
+    assert (grade.f2p_passed, grade.f2p_total) == (0, len(task.fail_to_pass)), grade
+    assert (grade.p2p_passed, grade.p2p_total) == (0, len(task.pass_to_pass)), grade
+    assert (grade.passed_tests, grade.failed_tests) == ((), ()), grade
+
+
+def test_a_missing_report_file_in_one_run_leaves_the_runs_after_it_made(tmp_path: Path) -> None:
+    # A run that wrote no report is graded invalid and is not retried. The next run of the
+    # patch is made all the same, and its verdict stands beside that one.
+    runner = _FileRunner([(1, None), (0, PASSING)])
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "README.md").write_text("readme\n", encoding="utf-8")
+
+    grade = Grader(runner, config=GradingSpec(runs=2, infra_retries=0)).grade(
+        _task_with(REPORT_PATH), base, "", workdir=tmp_path / "g"
+    )
+
+    assert runner.paths == [REPORT_PATH, REPORT_PATH], runner.paths
+    assert grade.outcome is Outcome.INVALID, (grade.outcome, grade.error_code)
+    assert grade.flags == ("grade_unstable",), grade.flags
 
 
 @pytest.mark.parametrize("empty", ["", "  \n"])
