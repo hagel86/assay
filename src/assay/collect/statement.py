@@ -35,11 +35,15 @@ _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _HUNK = re.compile(r"^\s*@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # What of a line is no code: a string in any of the usual quotes, or a comment in one of
-# the usual three ways.
+# the usual three ways. One left open runs to the end, of its line for a string of one
+# quote or of backticks and of the whole text for the others, so that each is read once,
+# from its opening to its end, however long the text is.
 _NOT_CODE = re.compile(
-    r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\''
-    r'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`[^`\n]*`'
-    r"|/\*[\s\S]*?\*/|//[^\n]*|#[^\n]*"
+    r'"""[\s\S]*?(?:"""|\Z)|\'\'\'[\s\S]*?(?:\'\'\'|\Z)'
+    r'|"(?:\\[\s\S]|[^"\\\n])*(?:"|\n|\Z)'
+    r"|'(?:\\[\s\S]|[^'\\\n])*(?:'|\n|\Z)"
+    r"|`[^`\n]*(?:`|\n|\Z)"
+    r"|/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*|#[^\n]*"
 )
 
 
