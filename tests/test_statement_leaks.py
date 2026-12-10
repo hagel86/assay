@@ -1,9 +1,9 @@
 """Where a statement shows the fix: the detectors over a statement, the two patches, the
 paths only the gold patch changes and the base tree (COLLECTOR section 7).
 
-The detector reads text alone, so every test hands it a statement and the patches as strings
-beside a base tree of a few files. The patch shapes are a host's: ``diff --git`` headers,
-``+++ b/<path>`` lines and ``@@`` hunks.
+The detector reads text alone, so every test hands it a statement and the fix's facts, read
+from the patches as strings beside a base tree of a few files. The patch shapes are a host's:
+``diff --git`` headers, ``+++ b/<path>`` lines and ``@@`` hunks.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from conftest import make_task_record
 
 from assay.catalog.records import LEAK_KINDS, StatementLeak, StatementRewriter, TrackerInfo
 from assay.catalog.store import FileCatalog
-from assay.collect.statement import find_leaks
+from assay.collect.statement import find_leaks, fix_facts
 
 LIMITER = "example.com/acme/widget"
 
@@ -108,9 +108,7 @@ def leaks_of(
     paths: tuple[str, ...] = GOLD_PATHS,
 ) -> dict[str, list[str]]:
     """The statement's leaks by kind: what it shows, in the order the detector lists them."""
-    found = find_leaks(
-        statement, gold_patch=gold, test_patch=test, gold_paths=paths, base_tree=base
-    )
+    found = find_leaks(statement, fix_facts(gold, test, paths, base))
     by_kind: dict[str, list[str]] = {kind: [] for kind in LEAK_KINDS}
     for one in found:
         by_kind[one.kind].append(one.detail)
@@ -412,9 +410,7 @@ def test_a_leak_is_shown_by_at_most_120_characters(
 def test_leaks_are_sorted_by_kind_and_detail_and_named_once(base: Path) -> None:
     statement = f"_drain_queue again _drain_queue\n{GOLD_PATHS[1]} then {GOLD_PATHS[0]}"
 
-    found = find_leaks(
-        statement, gold_patch=GOLD, test_patch=TEST, gold_paths=GOLD_PATHS, base_tree=base
-    )
+    found = find_leaks(statement, fix_facts(GOLD, TEST, GOLD_PATHS, base))
 
     assert found == (
         StatementLeak("gold_path", GOLD_PATHS[0]),

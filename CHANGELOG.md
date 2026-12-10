@@ -32,7 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `statement_rewrite_failed`. Rewritten or not, the statement is read for the fix: a fenced
   code block or diff hunk, a line the gold patch adds, an identifier the gold patch adds that
   neither the tests nor the base tree name, a file path only the gold patch changes. Each
-  place found is kept in `statement_leaks` and flagged in `leak_flags`. Such a record always
+  place found is kept in `statement_leaks` and flagged in `leak_flags`, and the record keeps
+  the paths and the identifiers the statement was read against (`gold_paths`,
+  `fix_identifiers`), so it can be read again without the base tree. Such a record always
   waits for review at severity 1 or more, and a source's `leak_reject_threshold` rejects a
   statement with more leaks than that as `statement_leak`. A ticket's statement and a source
   with no tracker are unchanged. `examples/statement_rewriter.py` is a sample rewriter that

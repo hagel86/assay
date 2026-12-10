@@ -32,6 +32,7 @@ from assay.collect.validation import (
     ReportFileMissing,
     Trees,
     Validated,
+    _build_markers,
     validate,
 )
 from assay.config import ConfigError, load_config
@@ -493,6 +494,52 @@ def test_a_case_is_kept_under_its_innermost_suite_and_one_in_an_unnamed_suite_by
     assert parsed.statuses == {NEW: TestStatus.PASSED, ADD: TestStatus.PASSED}
 
 
+def test_a_failed_case_of_no_classname_in_a_suite_that_has_no_name_is_no_marker() -> None:
+    # A marker names the package that failed to build, and a suite with no name names none.
+    log = (
+        '<testsuite tests="1" failures="1">\n'
+        '  <testcase classname="" name="TestMain">\n'
+        '    <failure message="Failed" type="">the package could not be built</failure>\n'
+        "  </testcase>\n"
+        "</testsuite>\n"
+    )
+
+    parsed = parse(log)
+
+    assert parsed.named_by_suite == ("TestMain",)
+    assert _build_markers(parsed) == {}
+
+
+def test_the_package_of_an_id_is_what_stands_before_its_last_separator() -> None:
+    # A C++ suite is named by its namespace and its class, ``acme::burst``, and a report that
+    # names each case by its suite puts the separator between them: such an id holds two.
+    package = "acme::burst"
+    new = f"{package}::TestBurst"
+    old = f"{package}::TestLimit"
+
+    def named(*cases: tuple[str, str]) -> str:
+        """The suite's cases, each of no classname and so named by the suite alone."""
+        body = ""
+        for name, status in cases:
+            failure = '<failure message="Failed" type=""/>' if status == "failed" else ""
+            body += f'  <testcase classname="" name="{name}">{failure}</testcase>\n'
+        failed = sum(status == "failed" for _, status in cases)
+        return (
+            f'<testsuite name="{package}" tests="{len(cases)}" failures="{failed}">\n'
+            f"{body}</testsuite>\n"
+        )
+
+    neighbours = _suite(NEIGHBOUR, *_NEIGHBOUR_PASSING)
+    at_base = named(("TestLimit", "passed")) + neighbours
+    with_tests = _marker(package) + neighbours
+    after = named(("TestBurst", "passed"), ("TestLimit", "passed")) + neighbours
+
+    result = validated(check(at_base, with_tests, after)[0])
+
+    assert result.fail_to_pass == (new,)
+    assert result.excused_tests == {new: package, old: package}
+
+
 # --- the setting ---------------------------------------------------------------------------------
 
 
@@ -543,6 +590,15 @@ def test_the_record_keeps_its_excused_tests_sorted_and_among_its_own_tests() -> 
             make_task_record(),
             excused_tests=(ExcusedTest("tests/test_refund.py::test_void", "pkg"),),
         )
+
+
+def test_an_excused_test_whose_package_is_blank_is_refused_naming_the_field_and_the_value() -> None:
+    for blank in ("", " ", "\t\n"):
+        with pytest.raises(
+            ValueError,
+            match=exact(f"ExcusedTest.package must name a package, got {blank!r}"),
+        ):
+            ExcusedTest(NEW, blank)
 
 
 def test_an_excused_candidate_waits_for_review_with_its_excused_tests_on_the_record_and_in_show(
@@ -600,6 +656,21 @@ def test_an_excused_candidate_waits_for_review_with_its_excused_tests_on_the_rec
     assert "at severity 1: pick a bucket" in capsys.readouterr().err
     assert main([*approve, "--bucket", "under_15_min"]) == 2
     assert "at severity 1: write a requirements brief" in capsys.readouterr().err
+
+
+def test_the_journal_counts_an_excused_candidate_among_the_review_and_not_the_admitted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = _collected_for_review(tmp_path, monkeypatch, git_repo, capsys)
+
+    assert main(["collect", "status", "--config", str(config), "--json"]) == 0
+    captured = capsys.readouterr()
+
+    counts = json.loads(captured.out.splitlines()[-1])["sources"]["a"]
+    assert (counts["admitted"], counts["review"]) == (0, 1), (counts, captured.err)
 
 
 def _collected_for_review(
