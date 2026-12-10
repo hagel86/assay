@@ -61,6 +61,16 @@ REVIEW_VERDICTS = ("approve", "reject", "request_changes")
 # verdicts of that source's records (COLLECTOR section 11, E10).
 SOURCE_REMOVED = "source_removed"
 
+# The kinds of place a statement can show the fix (COLLECTOR section 7). A record's
+# ``leak_flags`` names each kind it has, once; ``statement_leaks`` has one entry each.
+LEAK_KINDS: tuple[str, ...] = (
+    "code_block",  # a fenced code block
+    "diff_hunk",  # a diff hunk's header line
+    "gold_line",  # a line the gold patch adds
+    "new_identifier",  # an identifier the gold patch adds and nothing else names
+    "gold_path",  # a file path only the gold patch changes
+)
+
 
 @dataclass(frozen=True)
 class SourceInfo:
@@ -92,6 +102,7 @@ class TrackerInfo:
     ticket_created_at: datetime | None
     statement_source: Literal["ticket", "pull_request"]
     link_sources: tuple[str, ...]
+    statement_checked: bool = False  # the pull's text stood in for a ticket: read for the fix
 
     def __post_init__(self) -> None:
         require_literal(
@@ -224,6 +235,27 @@ class ExcusedTest:
 
 
 @dataclass(frozen=True)
+class StatementLeak:
+    """One place a statement shows the fix (COLLECTOR section 7): the kind of leak, and
+    what the statement shows — the first line of a code block, the hunk's header, the gold
+    patch's line, the identifier, or the path.
+    """
+
+    kind: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class StatementRewriter:
+    """The command that rewrote a pull-sourced statement, as the config wrote it, and the
+    version it answers ``--version`` with ("unknown" when it answers nothing).
+    """
+
+    command: str
+    version: str
+
+
+@dataclass(frozen=True)
 class TaskRecord:
     task_id: str
     content_hash: str
@@ -256,6 +288,11 @@ class TaskRecord:
     flake_pruned: bool = False  # a varying test was dropped from F2P and P2P; E7
     flake_pruned_tests: tuple[str, ...] = ()  # the dropped ids, sorted; empty unless pruned
     excused_tests: tuple[ExcusedTest, ...] = ()  # tests excused from B by a build failure; sorted
+    statement_leaks: tuple[StatementLeak, ...] = ()  # where the statement shows the fix; sorted
+    original_statement_ref: str | None = None  # the pull's own text, when a rewriter rewrote it
+    statement_rewriter: StatementRewriter | None = (
+        None  # the rewriter that rewrote it, and its version
+    )
     verification_tier: VerificationTier | None = None  # how it came to be admitted; E8
     requirements_brief: str | None = None  # the reviewer's brief; None until a reviewer writes one
     review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted
@@ -381,11 +418,14 @@ __all__ = [
     "EnvironmentRef",
     "GateResults",
     "GoldBinary",
+    "LEAK_KINDS",
     "RecordFilter",
     "ReviewVerdict",
     "Retirement",
     "SourceInfo",
     "SourceRemoval",
+    "StatementLeak",
+    "StatementRewriter",
     "TaskRecord",
     "TrackerInfo",
     "VerificationTier",

@@ -33,6 +33,7 @@ from assay.catalog.records import (
 from assay.catalog.store import FileCatalog
 from assay.collect.binary_gold import Fetched
 from assay.collect.diffsplit import Split
+from assay.collect.statement import PullStatement
 from assay.collect.validation import Validated
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.config.schema import default_host
@@ -202,6 +203,7 @@ def assemble(
     resolved: Resolved | None = None,
     dockerfile_ref: str | None = None,
     gold_binaries: Sequence[Fetched] = (),
+    statement: PullStatement | None = None,
 ) -> TaskRecord | Decision:
     """Build and store the task record for a validated, merged pull.
 
