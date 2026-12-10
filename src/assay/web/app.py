@@ -415,11 +415,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _answer(self) -> None:
         target, _, query = self.path.partition("?")
         length = _declared(self.headers.get("Content-Length"))
-        body = (
-            b""
-            if self.command != "POST" or length is None
-            else self.rfile.read(min(length, BODY_CAP))
-        )
+        body = b""
+        # a post over the cap is refused unread: the body it declares may never finish arriving
+        if self.command == "POST" and length is not None and length <= BODY_CAP:
+            body = self.rfile.read(length)
         request = Request(
             self.command or "",
             target,
@@ -431,8 +430,6 @@ class _Handler(BaseHTTPRequestHandler):
         )
         response = self.server.app.respond(request)
         self.send_response(response.status)
-        for name, value in _HEADERS:
-            self.send_header(name, value)
         self.send_header("Content-Type", response.content_type)
         self.send_header("Content-Length", str(len(response.body)))
         if response.location is not None:
@@ -440,13 +437,24 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(response.body)
 
+    def end_headers(self) -> None:
+        """Every answer carries the app's headers, the server's own refusals included."""
+        for name, value in _HEADERS:
+            self.send_header(name, value)
+        super().end_headers()
+
     def log_message(self, format: str, *args: object) -> None:
         """Never log a request: nothing of a reviewer's, a pull's or a credential's is written."""
 
 
 def _declared(value: str | None) -> int | None:
-    """The body length a post declares; ``None`` when it declares none."""
-    return int(value) if value is not None and value.isdigit() else None
+    """The body length a post declares; ``None`` when it declares none. A number with more
+    digits than the cap has is over the cap whatever its digits are, and is answered so without
+    being read as a number: ``int`` refuses a long one."""
+    if value is None or not (value.isascii() and value.isdigit()):
+        return None
+    digits = value.lstrip("0")
+    return BODY_CAP + 1 if len(digits) > len(str(BODY_CAP)) else int(digits or "0")
 
 
 def run_web(config: CollectorConfig, *, host: str = "127.0.0.1", port: int) -> int:
