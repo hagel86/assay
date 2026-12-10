@@ -26,6 +26,7 @@ from conftest import GitRepo
 from test_collect_cli import T0, _FailingSource, fake_providers, gated_source, source_entry
 from test_collect_pipeline import History, good
 
+from assay import cli
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
@@ -349,7 +350,7 @@ def test_jobs_below_one_is_a_usage_error(
     assert stopped.value.code == 1
     err = capsys.readouterr().err
     assert "usage: assay collect" in err
-    assert "--jobs must be 1 or more" in err
+    assert err.splitlines()[-1] == "assay collect: error: --jobs must be 1 or more"
     assert not (tmp_path / "cats" / "catalog").exists()
 
 
@@ -736,6 +737,30 @@ def test_a_pattern_naming_an_existing_file_is_that_file_whatever_its_name_holds(
 
 
 # --- what one config is run with, and how many run at once ------------------------------------
+
+
+def test_a_config_is_collected_under_the_command_s_own_options_and_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[list[str]] = []
+
+    def noting_main(argv: list[str]) -> int:
+        seen.append(argv)
+        return 0
+
+    monkeypatch.setattr(cli, "main", noting_main)
+    parser, _ = cli._build_parser()
+
+    for flags in ([], ["--no-wait"], ["--dry-run"], ["--source", "a", "--no-wait", "--dry-run"]):
+        args = parser.parse_args(["collect", "--config", "any", *flags])
+        cli._one_config(args)(Path("cats/assay.yml"))
+
+    assert seen == [
+        ["collect", "--config", "cats/assay.yml"],
+        ["collect", "--config", "cats/assay.yml", "--no-wait"],
+        ["collect", "--config", "cats/assay.yml", "--dry-run"],
+        ["collect", "--config", "cats/assay.yml", "--source", "a", "--dry-run", "--no-wait"],
+    ]
 
 
 def _begun(tag: str, note: list[str], hold: threading.Lock) -> None:
