@@ -238,3 +238,41 @@ def test_the_reading_gives_up_once_more_than_its_budget_is_spent(
     # less than either.
     monkeypatch.setattr(pytest_json, "_SCAN_BUDGET", 16)
     assert pytest_json.count_reports(f"{report}\n{report}\n") == 2
+
+
+# A start that fails at once: the brace is read, the ``x`` is not a property name.
+_Fails = "{x\n"
+_ONE_TEST_REPORT = json.dumps({"tests": [{"nodeid": "tests/test_a.py::t", "outcome": "passed"}]})
+
+
+def test_spending_exactly_the_budget_is_not_more_than_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Kills x__read__mutmut_3 (the spending starts at one, so the second start goes over)
+    # and x__read__mutmut_15 (``>=``: the budget itself refuses).
+    log = f"{_Fails}{_Fails}{_ONE_TEST_REPORT}\n"
+    monkeypatch.setattr(pytest_json, "_SCAN_BUDGET", 2)
+    assert pytest_json.count_reports(log) == 1
+    monkeypatch.setattr(pytest_json, "_SCAN_BUDGET", 1)
+    assert pytest_json.count_reports(log) == 0
+
+
+def test_a_failed_start_is_charged_from_where_it_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Kills x__read__mutmut_14, which charges the start's offset as well as what was read.
+    log = f"{'x' * 40}\n{_Fails}{_ONE_TEST_REPORT}\n"
+    monkeypatch.setattr(pytest_json, "_SCAN_BUDGET", 2)
+    assert pytest_json.count_reports(log) == 1
+
+
+def test_a_start_nested_past_the_decoder_is_charged_the_rest_of_the_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Kills x__read__mutmut_11, which charges the start's offset as well as the rest.
+    start = len("noise\n")
+    log = "noise\n" + '{"a":' + "[" * 100_000 + f"\n{_ONE_TEST_REPORT}\n"
+    monkeypatch.setattr(pytest_json, "_SCAN_BUDGET", len(log) - start)
+    assert pytest_json.count_reports(log) == 1
+    monkeypatch.setattr(pytest_json, "_SCAN_BUDGET", len(log) - start - 1)
+    assert pytest_json.count_reports(log) == 0
