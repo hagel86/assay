@@ -1,0 +1,616 @@
+"""The local review app (`assay web`): where it listens, what it refuses, what it shows.
+
+An ``http.client`` connection talks to the real server on the loopback, over a catalog built in
+a temp dir. No browser, no agent, no container: the app reads the catalog and writes it only
+through ``assay.review.queue``.
+"""
+
+from __future__ import annotations
+
+import html
+import http.client
+import re
+import threading
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urlencode
+
+import pytest
+from conftest import COLLECTED, make_task_record
+from test_catalog_store import FakeClock, make_record
+from test_collect_cli import source_entry
+from test_edit_statement import (
+    CHECKED,
+    CLEAN,
+    DRAIN,
+    GOLD,
+    GOLD_PATHS,
+    LEAKY,
+    NAMES,
+    NOW,
+    RAISE,
+    TASK_ID,
+    TEST,
+)
+from test_review import write_config
+
+from assay.catalog.records import LEAK_KINDS, AdmissionStatus, DecisionRun
+from assay.catalog.store import FileCatalog
+from assay.collect.record import build_statement
+from assay.collect.runlog import SETUP_FAILED
+from assay.collect.statement import FixFacts, find_leaks
+from assay.config import load_config
+from assay.review import queue
+from assay.web.app import (
+    BODY_CAP,
+    POLICY,
+    Request,
+    WebApp,
+    WebRefused,
+    bind_address,
+    run_web,
+)
+
+OTHER = "github:acme/payments-core:2"  # pending, a ticket's statement
+ADMITTED = "github:acme/ledger:7"  # admitted by a reviewer, one test pruned
+REFUSED = "github:acme/ledger:8"  # a decision and no record
+SCRIPT = "<script>alert(1)</script>"
+F2P = "tests/test_refund.py::test_retry_twice"
+KEPT = "tests/test_refund.py::test_retry_never"
+P2P = "tests/test_refund.py::test_success"
+TOKEN_ENV = "ASSAY_WEB_TEST_TOKEN"
+TOKEN = "ghp_" + "a1" * 16
+BRIEF = "The retry may run twice at most, and only after a timeout."
+PRUNE_REASON = "the test is flaky on the arm runners"
+DETAIL = "[setup_failed] state C run 1: no pytest-json report was found in the log"
+LOG = "npm ERR! could not find a passwd entry for the current user\n"
+ROW = '<tr><td><a href="/item/'
+FORM = "application/x-www-form-urlencoded"
+
+
+def shown(text: str) -> str:
+    """The text as a page holds it: HTML-escaped, quotes included."""
+    return html.escape(text, quote=True)
+
+
+def href(task_id: str = TASK_ID) -> str:
+    """The item's path: its task id as one path segment."""
+    return quote(task_id, safe="")
+
+
+def item(task_id: str = TASK_ID) -> str:
+    return f"/item/{href(task_id)}"
+
+
+@dataclass
+class Reply:
+    status: int
+    headers: dict[str, str]
+    text: str
+
+
+class Site:
+    """The app, as a browser on the same machine talks to it."""
+
+    def __init__(self, app: WebApp, server: ThreadingHTTPServer) -> None:
+        self.app = app
+        self.address = (str(server.server_address[0]), int(server.server_address[1]))
+
+    @property
+    def port(self) -> int:
+        return self.address[1]
+
+    @property
+    def origin(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def get(self, path: str, *, host: str | None = None) -> Reply:
+        return self.send("GET", path, host=host)
+
+    def post(self, path: str, form: dict[str, str] | None = None, *, origin: str = "same") -> Reply:
+        """A form post carrying the app's token. ``origin`` is ``"same"`` for the app's own
+        origin and ``""`` to send none; a form may override ``csrf``."""
+        fields = {"csrf": self.app.token, **(form or {})}
+        sent = {"Content-Type": "application/x-www-form-urlencoded"}
+        if origin:
+            sent["Origin"] = self.origin if origin == "same" else origin
+        return self.send("POST", path, form=fields, headers=sent)
+
+    def send(
+        self,
+        method: str,
+        path: str,
+        *,
+        form: dict[str, str] | None = None,
+        host: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Reply:
+        sent = dict(headers or {})
+        if host is not None:
+            sent["Host"] = host
+        body = urlencode(form).encode("utf-8") if form is not None else None
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request(method, path, body=body, headers=sent)
+            response = connection.getresponse()
+            return Reply(
+                response.status,
+                {key.lower(): value for key, value in response.getheaders()},
+                response.read().decode("utf-8"),
+            )
+        finally:
+            connection.close()
+
+
+def add(
+    catalog: FileCatalog,
+    task_id: str,
+    source_id: str,
+    text: str,
+    status: AdmissionStatus,
+    *,
+    checked: bool = False,
+    test_patch: str = TEST,
+    **overrides: Any,
+) -> None:
+    """Store one record as the collector would have: its statement with the canary, its two
+    patches as blobs, and — when the pull's own text stood for the statement — what reading it
+    for the fix found."""
+    statement = build_statement(text, "", catalog.canary_id)
+    facts = FixFacts(GOLD, test_patch, GOLD_PATHS, NAMES if checked else ())
+    leaks = find_leaks(statement, facts) if checked else ()
+    fields: dict[str, Any] = {
+        "status": status,
+        "collected_at": COLLECTED,
+        "rejection_code": None,
+        "canary_id": catalog.canary_id,
+        "problem_statement_ref": catalog.put_blob(statement.encode("utf-8")),
+        "test_patch_ref": catalog.put_blob(test_patch.encode("utf-8")),
+        "gold_patch_ref": catalog.put_blob(GOLD.encode("utf-8")),
+        "tracker": CHECKED if checked else make_task_record().tracker,
+        "gates": replace(
+            make_task_record().gates,
+            leak_flags=tuple(kind for kind in LEAK_KINDS if any(one.kind == kind for one in leaks)),
+        ),
+        "statement_leaks": leaks,
+        "gold_paths": GOLD_PATHS if checked else (),
+        "fix_identifiers": NAMES if checked else (),
+    }
+    fields.update(overrides)
+    catalog.upsert_record(make_record(task_id, source_id, **fields))
+
+
+def stored(tmp_path: Path, task_id: str) -> Any:
+    """The record stored under ``task_id``, read from the catalog afresh."""
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        record = catalog.get_record(task_id)
+        assert record is not None, f"no record is stored for {task_id}"
+        return record
+
+
+@pytest.fixture
+def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
+    """A serving app over a catalog of four: TASK_ID pending, its leaky pull statement read for
+    the fix; OTHER pending, a ticket's statement holding a script tag; ADMITTED admitted by a
+    reviewer with a brief and a test pruned, its test patch holding a script tag; REFUSED a
+    decision with its kept log. The source's credential is TOKEN."""
+    entry = source_entry("payments-core", "acme/payments-core")
+    entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
+    config = write_config(tmp_path, [entry])
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    log = LOG.encode("utf-8")
+    with FileCatalog(tmp_path / "catalog", clock=FakeClock(NOW)) as catalog:
+        add(catalog, TASK_ID, "payments-core", LEAKY, AdmissionStatus.PENDING_REVIEW, checked=True)
+        add(
+            catalog,
+            OTHER,
+            "payments-core",
+            f"Fix the retry {SCRIPT} now",
+            AdmissionStatus.PENDING_REVIEW,
+        )
+        add(
+            catalog,
+            ADMITTED,
+            "ledger",
+            CLEAN,
+            AdmissionStatus.PENDING_REVIEW,
+            fail_to_pass=(F2P, KEPT),
+        )
+        queue.approve(
+            catalog,
+            ADMITTED,
+            reviewer="hana",
+            bucket="under_15_min",
+            brief=BRIEF,
+            prune_f2p=(F2P,),
+            prune_reason=PRUNE_REASON,
+            decided_at=NOW,
+        )
+        catalog.record_decision(
+            REFUSED,
+            source_id="ledger",
+            outcome="rejected",
+            code=SETUP_FAILED,
+            stage="validate",
+            collector_version="0.1.0",
+            config_hash="sha256:" + "a" * 64,
+            detail=DETAIL,
+            runs=(DecisionRun("C", 1, 137, catalog.put_blob(log), len(log)),),
+        )
+    app = WebApp(load_config(str(config)))
+    server = app.listen(0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield Site(app, server)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+# --- where it listens -----------------------------------------------------------------------------
+
+
+def test_the_app_binds_to_the_loopback_only() -> None:
+    assert bind_address("127.0.0.1") == "127.0.0.1"
+    for host in ("0.0.0.0", "localhost", "::1", "127.0.0.2", ""):
+        with pytest.raises(WebRefused) as error:
+            bind_address(host)
+        assert str(error.value) == f"the app binds to 127.0.0.1 only, not {host!r}"
+
+
+def _interrupted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Make serving end at once, as Ctrl-C does, and keep where each server listened."""
+    listened: list[tuple[Any, ...]] = []
+
+    def interrupt(server: ThreadingHTTPServer) -> None:
+        listened.append(server.server_address)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", interrupt)
+    return listened
+
+
+def test_run_web_refuses_another_address_before_it_listens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listened = _interrupted(monkeypatch)
+
+    with pytest.raises(WebRefused):
+        run_web(load_config(str(write_config(tmp_path))), host="0.0.0.0", port=0)
+
+    assert listened == []
+
+
+def test_run_web_says_where_it_listens_and_ends_quietly_on_an_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    listened = _interrupted(monkeypatch)
+
+    assert run_web(load_config(str(write_config(tmp_path))), port=0) == 0
+
+    assert len(listened) == 1 and listened[0][0] == "127.0.0.1"
+    assert capsys.readouterr().out == (
+        f"assay web: listening on http://127.0.0.1:{listened[0][1]}\n"
+    )
+
+
+# --- what it refuses ------------------------------------------------------------------------------
+
+
+def test_the_server_listens_on_the_loopback_only(site: Site) -> None:
+    assert site.address[0] == "127.0.0.1"
+    assert site.get("/").status == 200
+
+
+def test_a_foreign_host_header_is_refused(site: Site) -> None:
+    """A page bound to a name but the loopback is what a rebinding attack needs."""
+    port = site.port
+    for host in (
+        f"evil.example:{port}",
+        f"127.0.0.1.evil.example:{port}",
+        "127.0.0.1",
+        f"localhost:{port + 1}",
+        "",
+    ):
+        reply = site.get("/", host=host)
+        assert reply.status == 403, host
+        assert "payments-core" not in reply.text
+
+    assert site.get("/", host=f"localhost:{port}").status == 200
+    assert site.get("/", host=f"127.0.0.1:{port}").status == 200
+
+
+def test_a_post_without_the_token_or_from_another_origin_is_refused_and_writes_nothing(
+    site: Site, tmp_path: Path
+) -> None:
+    good = {"reviewer": "hana", "reason": "not a task"}
+    refusals = [
+        (good, "http://evil.example"),
+        (good, f"http://127.0.0.1:{site.port + 1}"),
+        (good, f"https://localhost:{site.port}"),
+        (good, ""),
+        ({**good, "csrf": "x" * 43}, "same"),
+        ({**good, "csrf": ""}, "same"),
+    ]
+    for form, origin in refusals:
+        reply = site.post(f"{item()}/reject", form, origin=origin)
+        assert reply.status == 403, (form, origin)
+        assert "payments-core" not in reply.text
+
+    record = stored(tmp_path, TASK_ID)
+    assert record.admission_status is AdmissionStatus.PENDING_REVIEW
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.review_verdicts(TASK_ID) == ()
+
+
+def test_a_post_that_is_no_form_or_over_the_cap_is_refused_and_writes_nothing(
+    site: Site, tmp_path: Path
+) -> None:
+    form = {"csrf": site.app.token, "reviewer": "hana", "reason": "not a task"}
+    plain = site.send(
+        "POST",
+        f"{item()}/reject",
+        form=form,
+        headers={"Content-Type": "text/plain", "Origin": site.origin},
+    )
+    assert plain.status == 415
+    over = site.app.respond(
+        Request(
+            "POST",
+            f"{item()}/reject",
+            {},
+            {"origin": site.origin, "content-type": FORM},
+            BODY_CAP + 1,
+            b"",
+            site.port,
+        )
+    )
+    assert over.status == 413
+    assert b"payments-core" not in over.body
+
+    record = stored(tmp_path, TASK_ID)
+    assert record.admission_status is AdmissionStatus.PENDING_REVIEW
+
+
+def test_every_answer_carries_the_content_security_policy(site: Site) -> None:
+    for path in ("/", item(), "/no-such-page", f"{item()}/reject"):
+        reply = site.get(path)
+        assert reply.headers.get("content-security-policy") == POLICY, path
+        assert reply.headers.get("x-content-type-options") == "nosniff"
+        assert reply.headers.get("referrer-policy") == "no-referrer"
+        assert reply.headers.get("cache-control") == "no-store"
+
+    assert POLICY == (
+        "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; "
+        "form-action 'self'; frame-ancestors 'none'"
+    )
+
+
+def test_no_page_holds_an_inline_script_or_a_style_attribute(site: Site) -> None:
+    pages = [site.get(path).text for path in ("/", item(), item(OTHER), item(ADMITTED))]
+    pages.append(site.post(f"{item()}/reject", {"reviewer": "hana", "reason": "not a task"}).text)
+    for page in pages:
+        assert re.findall(r"<script[^>]*>", page) == ['<script src="/static/app.js" defer>']
+        assert " style=" not in page
+        assert "javascript:" not in page
+
+
+def test_the_style_sheet_and_the_script_are_served_and_nothing_beside_them(site: Site) -> None:
+    style = site.get("/static/app.css")
+    assert (style.status, style.headers.get("content-type")) == (200, "text/css; charset=utf-8")
+    script = site.get("/static/app.js")
+    assert (script.status, script.headers.get("content-type")) == (
+        200,
+        "text/javascript; charset=utf-8",
+    )
+    assert style.headers.get("content-security-policy") == POLICY
+    assert site.get("/static/other.js").status == 404
+    assert site.get("/static/../app.py").status == 404
+
+
+# --- what it shows --------------------------------------------------------------------------------
+
+
+def test_the_queue_lists_the_pending_items_with_what_a_reviewer_sorts_them_by(site: Site) -> None:
+    page = site.get("/").text
+
+    assert page.count(ROW) == 2
+    merged = make_task_record().source.merged_at.date().isoformat()
+    leaky = (
+        f'<tr><td><a href="{item()}">{TASK_ID}</a></td><td>payments-core</td><td>2</td>'
+        f"<td>code_block, gold_line, new_identifier</td><td>1</td><td>1</td><td>{merged}</td></tr>"
+    )
+    assert leaky in page
+    assert f'<a href="{item(OTHER)}">{OTHER}</a>' in page
+    assert "<h1>Queue</h1>" in page
+    assert ADMITTED not in page
+
+
+def test_the_queue_filters_by_source_and_by_status(site: Site) -> None:
+    assert site.get("/?source=payments-core").text.count(ROW) == 2
+    assert site.get("/?source=ledger").text.count(ROW) == 0
+    assert "No items." in site.get("/?source=ledger").text
+    assert site.get("/?status=admitted").text.count(ROW) == 1
+    assert f'<a href="{item(ADMITTED)}">{ADMITTED}</a>' in site.get("/?status=admitted").text
+    assert site.get("/?status=all").text.count(ROW) == 3
+    assert REFUSED not in site.get("/?status=all").text
+
+    both = site.get("/?source=ledger&status=all").text
+    assert both.count(ROW) == 1
+    assert '<option value="ledger" selected>ledger</option>' in both
+    assert '<option value="all" selected>every status</option>' in both
+    assert '<option value="pending_review" selected>pending_review</option>' in site.get("/").text
+
+    reply = site.get("/?status=finished")
+    assert reply.status == 404
+    assert "No status is called finished." in reply.text
+
+
+def test_an_unknown_item_is_not_found(site: Site) -> None:
+    reply = site.get("/item/nope")
+    assert reply.status == 404
+    assert "No item is stored for nope." in reply.text
+
+    posted = site.post("/item/nope/reject", {"reviewer": "hana", "reason": "not a task"})
+    assert posted.status == 404
+    assert "No item is stored for nope." in posted.text
+    assert site.get("/no-such-page").status == 404
+
+
+def test_the_item_page_shows_the_statement_the_tests_and_the_gates(
+    site: Site, tmp_path: Path
+) -> None:
+    page = site.get(item()).text
+    record = stored(tmp_path, TASK_ID)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        statement = catalog.get_blob(record.problem_statement_ref).decode("utf-8")
+
+    assert f"<h1>{TASK_ID}</h1>" in page
+    assert "pending_review, severity 2" in page
+    assert "source payments-core, pull 4821, merged 2026-11-16" in page
+    assert f'<pre class="statement">{shown(statement)}</pre>' in page
+    assert "leak flags: code_block, gold_line, new_identifier" in page
+    leaks = (
+        f"leaked from the fix: code_block ({shown(DRAIN)}), gold_line ({shown(DRAIN)}), "
+        f"gold_line ({shown(RAISE)}), new_identifier (_drain_queue)"
+    )
+    assert leaks in page
+    assert "statement: pull_request" in page
+    assert (
+        '<section id="tests"><h2>Tests</h2>'
+        "<h3>Fail to pass (1)</h3>"
+        f'<ul class="tests"><li>{F2P}</li></ul>'
+        "<h3>Pass to pass (1)</h3>"
+        f'<ul class="tests"><li>{P2P}</li></ul>'
+        "<h3>Pruned by review</h3><p>none</p>"
+        "<h3>Pruned as flaky</h3><p>none</p>"
+        "<h3>Excused at base</h3><p>none</p>"
+        "</section>"
+    ) in page
+    assert (
+        '<section id="gates"><h2>Gates</h2>'
+        '<dl class="gates"><dt>G1 oracle</dt><dd>pass</dd><dt>G2 pre-fix failure</dt><dd>pass</dd>'
+        "<dt>G3 flake runs</dt><dd>3</dd><dt>G4 exploit</dt><dd>not_run</dd>"
+        "<dt>Redactions</dt><dd>1</dd></dl>"
+        "<p>leak flags: code_block, gold_line, new_identifier</p>"
+        f"<p>{leaks}</p>"
+        "<p>statement: pull_request</p>"
+        "</section>"
+    ) in page
+
+
+def test_an_admitted_item_shows_its_verdicts_its_brief_and_its_pruned_test(
+    site: Site, tmp_path: Path
+) -> None:
+    page = site.get(item(ADMITTED)).text
+
+    assert "admitted, severity 0" in page
+    assert "source ledger, pull 4821, merged 2026-11-16" in page
+    assert "statement: ticket" in page
+    assert "<h3>Fail to pass (1)</h3>" in page
+    assert f'<ul class="tests"><li>{KEPT}</li></ul>' in page
+    assert f'<h3>Pruned by review</h3><ul class="tests"><li>{F2P}</li></ul>' in page
+    assert (
+        '<section id="verdicts"><h2>Verdicts</h2><ol class="verdicts">'
+        "<li>2026-12-10T09:00:00+00:00 by hana: approve — the test is flaky on the arm "
+        "runners"
+        "</li></ol></section>"
+    ) in page
+    assert (
+        '<section id="brief"><h2>Requirements brief</h2>'
+        f"<p>{BRIEF}</p><p>Difficulty bucket: under_15_min</p></section>"
+    ) in page
+    assert (
+        '<section id="verdicts"><h2>Verdicts</h2><p>none</p></section>'
+        in site.get(item(OTHER)).text
+    )
+    assert (
+        '<section id="brief"><h2>Requirements brief</h2><p>none</p>'
+        "<p>Difficulty bucket: 15_min_1_h</p></section>"
+    ) in site.get(item(OTHER)).text
+
+
+def test_the_patches_are_shown_as_diffs_with_the_gold_patch_folded(
+    site: Site, tmp_path: Path
+) -> None:
+    page = site.get(item()).text
+
+    assert (
+        '<section id="patches"><h2>Patches</h2>'
+        "<details open><summary>Test patch</summary>"
+        f'<pre class="patch">{shown(TEST)}</pre></details>'
+        f'<details><summary>Gold patch</summary><pre class="patch">{shown(GOLD)}</pre></details>'
+        "</section>"
+    ) in page
+    admitted = site.get(item(ADMITTED)).text
+    patched = "+" + shown(f"# {SCRIPT}") + "\n"
+    assert (
+        f'<details open><summary>Test patch</summary><pre class="patch">{patched}</pre></details>'
+        in admitted
+    )
+
+
+def test_a_rejected_pull_is_shown_by_its_decision_with_what_its_runs_printed(site: Site) -> None:
+    page = site.get(item(REFUSED)).text
+
+    assert f"<h1>{REFUSED}</h1>" in page
+    assert "<p>rejected, setup_failed, at validate</p>" in page
+    assert (
+        '<section id="decision"><h2>Decision</h2>'
+        f"<p>detail: {DETAIL}</p>"
+        f"<details open><summary>C run 1, exit 137 ({len(LOG.encode('utf-8'))} B)</summary>"
+        f'<pre class="log">{shown(LOG)}</pre></details>'
+        "</section>"
+    ) in page
+    assert 'id="decision"' not in site.get(item(OTHER)).text
+
+
+def test_everything_a_pull_wrote_is_escaped(site: Site, tmp_path: Path) -> None:
+    """A statement, a patch, a brief, a reason or a log holding markup is text on the page."""
+    with FileCatalog(tmp_path / "catalog", clock=FakeClock(NOW)) as catalog:
+        queue.request_changes(
+            catalog, OTHER, reviewer=f'mallory"{SCRIPT}', note=f"<b>{SCRIPT}</b>", decided_at=NOW
+        )
+    pages = {
+        path: site.get(path).text
+        for path in ("/", item(), item(OTHER), item(ADMITTED), item(REFUSED))
+    }
+    for path, page in pages.items():
+        assert SCRIPT not in page, path
+        assert "<b><script>" not in page, path
+
+    other = pages[item(OTHER)]
+    assert f"Fix the retry {shown(SCRIPT)} now" in other
+    reviewer = 'mallory"' + SCRIPT
+    assert (
+        "<li>2026-12-10T09:00:00+00:00 by "
+        f"{shown(reviewer)}: request_changes — {shown('<b>' + SCRIPT + '</b>')}</li>"
+    ) in other
+    assert f"+{shown('# ' + SCRIPT)}" in pages[item(ADMITTED)]
+    assert "<li>2026-12-10T09:00:00+00:00 by mallory" not in other
+
+
+def test_a_credential_value_is_never_displayed(site: Site, tmp_path: Path) -> None:
+    """A value that reached the catalog unscrubbed is not shown: the page shows ``***``."""
+    with FileCatalog(tmp_path / "catalog", clock=FakeClock(NOW)) as catalog:
+        record = stored(tmp_path, ADMITTED)
+        catalog.upsert_record(replace(record, requirements_brief=f"use {TOKEN} to log in"))
+
+    page = site.get(item(ADMITTED)).text
+    assert TOKEN not in page
+    assert "use *** to log in" in page
+    rows = site.get("/").text
+    assert TOKEN not in rows
+
+
+def test_pages_are_utf8_with_a_charset_the_browser_reads(site: Site) -> None:
+    reply = site.get(item(OTHER))
+    assert reply.headers.get("content-type") == "text/html; charset=utf-8"
+    assert '<meta charset="utf-8">' in reply.text
+    assert "<!doctype html>" in reply.text
+    assert f"<title>assay review – {TASK_ID}</title>" in reply.text

@@ -30,6 +30,7 @@ from assay.catalog.errors import CatalogError
 from assay.catalog.records import AdmissionStatus
 from assay.config.schema import RemovePolicy
 from assay.eval import run as eval_run
+from assay.web.app import WebRefused
 
 
 class _FakeConfig:
@@ -364,6 +365,61 @@ def test_a_review_blob_error_prints_one_assay_line_on_stderr_and_exits_4(
     assert rc == 4, (out.out, out.err)
     assert out.err == f"assay: {message}\n", out.err
     assert out.out == "", out.out
+
+
+# --- web: the arguments the command hands its function --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([], {"host": "127.0.0.1", "port": 8765}),
+        (["--port", "9000", "--host", "0.0.0.0"], {"host": "0.0.0.0", "port": 9000}),
+    ],
+    ids=["defaults", "given"],
+)
+def test_web_hands_the_config_the_address_and_the_port_to_run_web(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], expected: dict[str, object]
+) -> None:
+    _fake_loaders(monkeypatch)
+    handled: _Handled = []
+    monkeypatch.setattr(cli, "run_web", _recorder(handled), raising=False)
+
+    try:
+        rc = cli.main(["web", "--config", "collector.yaml", *options])
+    except SystemExit as error:
+        pytest.fail(f"assay web is no command: {error}")
+
+    assert rc == 0
+    assert handled == [((_CONFIG,), expected)], handled
+
+
+def test_a_web_refusal_prints_one_assay_line_on_stderr_and_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_loaders(monkeypatch)
+    message = "the app binds to 127.0.0.1 only, not '0.0.0.0'"
+    monkeypatch.setattr(cli, "run_web", _raiser(WebRefused(message)), raising=False)
+
+    try:
+        rc = cli.main(["web", "--config", "collector.yaml", "--host", "0.0.0.0"])
+    except WebRefused:
+        pytest.fail("the refusal reached the caller")
+
+    out = capsys.readouterr()
+    assert rc == 2, (out.out, out.err)
+    assert out.err == f"assay: {message}\n", out.err
+    assert out.out == "", out.out
+
+
+def test_web_without_a_config_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        cli.main(["web"])
+
+    assert error.value.code == 1
+    assert "--config" in capsys.readouterr().err
 
 
 # --- catalog: the arguments each subcommand hands its function -----------------------------------
