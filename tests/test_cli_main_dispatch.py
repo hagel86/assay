@@ -122,6 +122,7 @@ def test_review_approve_hands_every_flag_to_run_approve_with_repeated_f2p_in_ord
             f2p[1],
             "--reason",
             "both flaky in CI",
+            "--force",
         ]
     )
 
@@ -136,6 +137,7 @@ def test_review_approve_hands_every_flag_to_run_approve_with_repeated_f2p_in_ord
                 "brief_file": "brief.md",
                 "prune_f2p": f2p,
                 "reason": "both flaky in CI",
+                "force": True,
             },
         )
     ], handled
@@ -171,6 +173,7 @@ def test_review_approve_hands_the_absent_flags_defaults_to_run_approve(
                 "brief_file": None,
                 "prune_f2p": [],
                 "reason": None,
+                "force": False,
             },
         )
     ], handled

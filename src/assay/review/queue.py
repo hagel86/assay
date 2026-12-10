@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -38,9 +39,14 @@ from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord, Ve
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
 from assay.config.redact import scrub
-from assay.config.schema import CollectorConfig
+from assay.config.schema import MIN_BRIEF_CHARS, CollectorConfig
 from assay.config.secrets import resolve_secret, source_references
-from assay.review.errors import ApprovalRequirements, PruneNotAllowed, ReviewError
+from assay.review.errors import (
+    ApprovalRequirements,
+    BriefGuardrail,
+    PruneNotAllowed,
+    ReviewError,
+)
 
 # The time buckets of COLLECTOR section 6, spelled the way ``difficulty.human_bucket``
 # stores them; an approve must name one of these when the item's severity > 0.
@@ -201,6 +207,51 @@ def _require_verdict_text(text: str, verdict: str, task_id: str, noun: str) -> s
     return text
 
 
+# The words a requirements brief is left undone under, wherever they stand in it.
+_PLACEHOLDER_WORDS = ("todo", "tbd", "fixme", "placeholder", "lorem ipsum")
+
+
+def _words(text: str) -> str:
+    """The text in lower case, every run of other characters one space, stripped."""
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def brief_problem(
+    brief: str | None, bucket: str | None, min_brief_chars: int
+) -> tuple[str, str] | None:
+    """What keeps a requirements brief from being approved as it is: the finding and what
+    to write instead, or ``None`` when nothing does.
+
+    A placeholder is refused whatever its length: it says TODO, TBD, FIXME, placeholder or
+    lorem ipsum, is one character repeated, or is the bucket's own name. Any other brief
+    must be ``min_brief_chars`` characters at least. No brief is no problem here: whether
+    one is needed is the severity's to say.
+    """
+    if brief is None:
+        return None
+    words = f" {_words(brief)} "
+    said = [f"it says {word!r}" for word in _PLACEHOLDER_WORDS if word in words]
+    characters = "".join(brief.split())
+    if said:
+        return f"the brief is a placeholder ({said[0]})", "write what the task asks for"
+    if characters and len(set(characters)) == 1:
+        return "the brief is a placeholder (it is one character repeated)", (
+            "write what the task asks for"
+        )
+    if _words(bucket or "") and _words(brief) == _words(bucket or ""):
+        return "the brief is a placeholder (it is the bucket's name)", (
+            "write what the task asks for"
+        )
+    length = len(brief.strip())
+    if length < min_brief_chars:
+        finding = (
+            f"the brief is {length} characters, under the {min_brief_chars} of "
+            "review.min_brief_chars"
+        )
+        return finding, "write more"
+    return None
+
+
 def approve(
     catalog: FileCatalog,
     task_id: str,
@@ -212,8 +263,14 @@ def approve(
     prune_reason: str | None = None,
     decided_at: datetime | None = None,
     secrets: Sequence[str] = (),
+    min_brief_chars: int = MIN_BRIEF_CHARS,
+    force: bool = False,
 ) -> TaskRecord:
     """Admit the item, carrying the reviewer's bucket, brief and any pruning (E8).
+
+    A brief the guardrails refuse — a placeholder, or one shorter than ``min_brief_chars``
+    — raises :class:`BriefGuardrail` before anything is stored. With ``force`` it is
+    approved as it is, and the audit row says that it was forced and what was refused.
 
     An item whose severity is above zero must be approved with a ``bucket`` from
     :data:`HUMAN_BUCKETS` and a ``requirements_brief`` that survives a strip; a
@@ -236,12 +293,22 @@ def approve(
                 f"cannot approve {task_id}: pruning {len(pruned)} test(s) needs a reason"
             )
         audit_reasons = (scrub(prune_reason, secrets),)
+    problem = brief_problem(brief, bucket, min_brief_chars)
+    forced: tuple[str, ...] = ()
+    if problem is not None:
+        finding, write = problem
+        if not force:
+            raise BriefGuardrail(
+                f"cannot approve {task_id}: {finding}; {write}, or pass --force to approve"
+                " it as it is"
+            )
+        forced = (f"approved with --force: {finding}",)
     brief = None if brief is None else scrub(brief, secrets)
     return catalog.record_review_verdict(
         task_id,
         reviewer=reviewer,
         verdict="approve",
-        reasons=audit_reasons,
+        reasons=(*audit_reasons, *forced),
         pruned_tests=pruned,
         decided_at=decided_at or _now(),
         apply=lambda record: _admitted(record, bucket=bucket, brief=brief, pruned=pruned),
@@ -442,6 +509,7 @@ def run_approve(
     brief_file: str | None,
     prune_f2p: Sequence[str],
     reason: str | None,
+    force: bool = False,
 ) -> int:
     """`assay review approve TASK_ID`: admit the item with the reviewer's labels (E8)."""
     text = brief
@@ -463,6 +531,8 @@ def run_approve(
             prune_f2p=prune_f2p,
             prune_reason=reason,
             secrets=secrets,
+            min_brief_chars=config.review.min_brief_chars,
+            force=force,
         )
     print(
         f"{record.task_id}: approved, {record.admission_status.value},"

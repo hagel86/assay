@@ -160,6 +160,12 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         "--brief-file", dest="brief_file", metavar="F", help="read the requirements brief from F"
     )
     review_approve.add_argument(
+        "--force",
+        action="store_true",
+        help="approve a brief the guardrails refuse (too short, or a placeholder); the audit"
+        " row says so",
+    )
+    review_approve.add_argument(
         "--prune-f2p",
         action="append",
         default=[],
@@ -442,6 +448,7 @@ def main(argv: list[str] | None = None) -> int:
                     brief_file=args.brief_file,
                     prune_f2p=args.prune_f2p,
                     reason=args.reason,
+                    force=args.force,
                 )
             if args.review_command == "reject":
                 return run_reject(config, args.task_id, reviewer=args.reviewer, reason=args.reason)

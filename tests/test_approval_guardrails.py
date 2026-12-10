@@ -9,6 +9,7 @@ was forced and why the brief was refused. An item that needs no brief still need
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_review import BRIEF, REVIEWER, store_pending, write_config
@@ -119,7 +120,7 @@ def test_the_minimum_is_the_config_s(tmp_path: Path, capsys: pytest.CaptureFixtu
 
     (tmp_path / "five").mkdir()
     config = load_config(str(write_config(tmp_path / "five", review={"min_brief_chars": 5})))
-    approve = {
+    approve: dict[str, Any] = {
         "reviewer": REVIEWER,
         "bucket": "under_15_min",
         "brief_file": None,
@@ -129,11 +130,11 @@ def test_the_minimum_is_the_config_s(tmp_path: Path, capsys: pytest.CaptureFixtu
     with FileCatalog(tmp_path / "five" / "catalog") as catalog:
         task_id = store_pending(catalog, 1)
 
-        with pytest.raises(ApprovalRequirements) as refused:
+        with pytest.raises(ApprovalRequirements) as guard:
             queue.run_approve(config, task_id, brief="Tiny", **approve)
 
-    assert refused.value.code == "brief_guardrail"
-    assert str(refused.value) == (
+    assert guard.value.code == "brief_guardrail"
+    assert str(guard.value) == (
         f"cannot approve {task_id}: the brief is 4 characters, under the 5 of "
         f"review.min_brief_chars; {SHORT_WORDS}"
     )

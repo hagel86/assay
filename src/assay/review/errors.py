@@ -29,10 +29,27 @@ class ApprovalRequirements(ReviewError):
     code = "approval_requirements"
 
 
+class BriefGuardrail(ApprovalRequirements):
+    """The requirements brief cannot be approved as it is: it is a placeholder, or shorter
+    than ``review.min_brief_chars``.
+
+    ``--force`` approves it anyway; the audit row then says that it was forced and what the
+    guardrail would have refused.
+    """
+
+    code = "brief_guardrail"
+
+
 class PruneNotAllowed(ReviewError):
     """The verdict prunes tests it may not prune, or prunes without saying why."""
 
     code = "prune_not_allowed"
 
 
-__all__ = ["ApprovalRequirements", "NotPendingReview", "PruneNotAllowed", "ReviewError"]
+__all__ = [
+    "ApprovalRequirements",
+    "BriefGuardrail",
+    "NotPendingReview",
+    "PruneNotAllowed",
+    "ReviewError",
+]

@@ -167,7 +167,7 @@ def test_a_verdict_on_a_decision_row_is_refused_and_writes_nothing(tmp_path: Pat
         )
 
         with pytest.raises((ReviewError, CatalogError)) as excinfo:
-            queue.approve(catalog, task_id, reviewer=REVIEWER, bucket="1_4_h", brief="a brief")
+            queue.approve(catalog, task_id, reviewer=REVIEWER, bucket="1_4_h", brief=BRIEF)
         assert isinstance(excinfo.value, NotPendingReview)
         assert catalog.get_record(task_id) is None
         assert catalog.get_decision(task_id) is not None
@@ -178,7 +178,7 @@ def _decide(catalog: FileCatalog, verb: str, task_id: str, text: str) -> object:
     """Call the one verdict verb by name, with the arguments that verb carries."""
     if verb == "approve":
         return queue.approve(
-            catalog, task_id, reviewer=REVIEWER, bucket="1_4_h", brief="a brief", prune_reason=None
+            catalog, task_id, reviewer=REVIEWER, bucket="1_4_h", brief=BRIEF, prune_reason=None
         )
     if verb == "request_changes":
         return queue.request_changes(catalog, task_id, reviewer=REVIEWER, note=text)
