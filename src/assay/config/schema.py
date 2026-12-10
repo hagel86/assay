@@ -710,6 +710,8 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
     environment = values["environment"]
     if environment is not None and (environment.dockerfile is None) == (environment.image is None):
         r.add(_at(path, "environment"), "exactly one of dockerfile, image is required")
+    if data.get("statement_rewriter") == []:  # None means the list itself was malformed
+        r.add(_at(path, "statement_rewriter"), "must contain at least one argument")
 
     # An auth block that was rejected left ``auth`` as None; it is not reported again here.
     auth, visibility = values["auth"], values["visibility"]

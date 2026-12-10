@@ -579,7 +579,7 @@ def test_a_decision_stage_is_one_the_pipeline_uses() -> None:
         ValueError,
         match=exact(
             "Decision.stage must be one of 'gate', 'merge_base', 'split',"
-            " 'validate', 'dedup', got 'review'"
+            " 'statement', 'validate', 'dedup', got 'review'"
         ),
     ):
         decision(stage="review")

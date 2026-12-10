@@ -183,7 +183,8 @@ def test_a_rewriter_s_output_is_the_statement_and_the_pull_s_own_text_is_kept(
 def test_the_rewriter_is_given_the_test_patch_and_never_the_gold_patch(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
-    land_leaky(history)
+    history.repo.commit({"src/mod0.py": BASE_CODE}, "base code")
+    land(history, 1, FIX, "Add a limiter", CLEAN)  # the pull's own text names no gold path
     command, kept = rewriter(tmp_path, KEEPING)
     effective = pull_texted(statement_rewriter=tuple(command), language="go")
 
@@ -196,7 +197,7 @@ def test_the_rewriter_is_given_the_test_patch_and_never_the_gold_patch(
     assert set(given) == {"pr_title", "pr_body", "test_patch", "language"}
     assert (given["pr_title"], given["pr_body"], given["language"]) == (
         "Add a limiter",
-        LEAKY,
+        CLEAN,
         "go",
     )
     assert given["test_patch"] == split.test_patch  # the tests, in full
@@ -240,7 +241,8 @@ def test_a_statement_showing_the_fix_is_flagged_and_waits_for_review(
 
     assert result.records == (TASK_ID,)
     record = record_of(catalog, 1)
-    assert record.gates.leak_flags == ("code_block", "gold_line", "gold_path", "new_identifier")
+    # The flags name each kind once, in the order the record knows the kinds.
+    assert record.gates.leak_flags == ("code_block", "gold_line", "new_identifier", "gold_path")
     assert record.statement_leaks == LEAKS
     assert record.tracker == CHECKED
     assert record.admission_status is AdmissionStatus.PENDING_REVIEW  # under auto review
@@ -424,20 +426,21 @@ def test_a_leak_kind_is_flagged_exactly_when_a_leak_of_it_is_kept(
         changed(checked_record(), **change)
 
 
+def test_a_leak_of_a_kind_the_record_does_not_flag_is_refused() -> None:
+    with pytest.raises(ValueError):
+        changed(checked_record(), statement_leaks=(StatementLeak("gold_line", "x" * 30),))
+
+
 @pytest.mark.parametrize(
-    "change",
-    [
-        {"statement_leaks": (StatementLeak("gold_line", "x" * 30),)},
-        {"statement_leaks": (StatementLeak("no_such_kind", "src/limiter.py"),)},
-        {"statement_leaks": (StatementLeak("gold_path", "  "),)},
-    ],
-    ids=["a-kind-that-is-not-flagged", "no-kind", "nothing-shown"],
+    "kind, detail",
+    [("no_such_kind", "src/limiter.py"), ("gold_path", "  "), ("gold_path", "")],
+    ids=["no-kind", "spaces", "nothing"],
 )
-def test_each_leak_names_a_flagged_kind_and_says_what_the_statement_shows(
-    change: dict[str, object],
+def test_a_leak_names_one_of_the_kinds_and_says_what_the_statement_shows(
+    kind: str, detail: str
 ) -> None:
     with pytest.raises(ValueError):
-        changed(checked_record(), **change)
+        StatementLeak(kind, detail)
 
 
 def test_leaks_are_sorted_by_kind_and_detail_and_named_once() -> None:
@@ -463,21 +466,19 @@ def test_the_rewriter_and_the_original_text_are_kept_together() -> None:
             changed(checked_record(), **alone)
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"statement_rewriter": REWRITER, "original_statement_ref": ORIGINAL_REF},
-        {"statement_leaks": (StatementLeak("gold_path", "src/limiter.py"),)},
-    ],
-    ids=["a-rewrite", "a-leak"],
-)
-def test_a_rewrite_or_a_leak_is_kept_only_on_a_statement_that_was_read(
-    change: dict[str, object],
-) -> None:
-    unchecked = replace(checked_record(), tracker=replace(CHECKED, statement_checked=False))
+def test_a_rewrite_or_a_leak_is_kept_only_on_a_statement_that_was_read() -> None:
+    base = make_task_record()
+    unchecked = changed(
+        checked_record(),
+        tracker=replace(CHECKED, statement_checked=False),
+        statement_leaks=(),
+        gates=base.gates,
+    )
 
     with pytest.raises(ValueError):
-        changed(unchecked, **change)
+        changed(unchecked, statement_rewriter=REWRITER, original_statement_ref=ORIGINAL_REF)
+    with pytest.raises(ValueError):
+        changed(unchecked, statement_leaks=(StatementLeak("gold_path", "src/limiter.py"),))
 
 
 # --- the command: the review queue -----------------------------------------------------------
@@ -510,7 +511,8 @@ def test_review_show_names_the_rewriter_and_the_approve_needs_a_brief(
     )
     monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
 
-    assert main(["collect", "--config", str(config)]) == 0, capsys.readouterr().err
+    assert main(["collect", "--config", str(config)]) == 0
+    capsys.readouterr()  # the run's own lines: what follows is the review's
     shown = main(["review", "show", "github:acme/widget:1", "--config", str(config)])
 
     out = capsys.readouterr().out.splitlines()

@@ -110,6 +110,13 @@ class TrackerInfo:
             get_type_hints(self.__class__)["statement_source"],
             "TrackerInfo.statement_source",
         )
+        if self.statement_checked:
+            require(
+                self.statement_source == "pull_request",
+                "TrackerInfo.statement_checked",
+                "be set only on a statement the pull's own text stood for",
+                self.statement_source,
+            )
         if self.ticket_created_at is not None:
             require_aware(self.ticket_created_at, "TrackerInfo.ticket_created_at")
 
@@ -234,7 +241,7 @@ class ExcusedTest:
         require(bool(self.package.strip()), "ExcusedTest.package", "name a package", self.package)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, order=True)
 class StatementLeak:
     """One place a statement shows the fix (COLLECTOR section 7): the kind of leak, and
     what the statement shows — the first line of a code block, the hunk's header, the gold
@@ -243,6 +250,15 @@ class StatementLeak:
 
     kind: str
     detail: str
+
+    def __post_init__(self) -> None:
+        require_one_of(self.kind, LEAK_KINDS, "StatementLeak.kind")
+        require(
+            bool(self.detail.strip()),
+            "StatementLeak.detail",
+            "say what the statement shows",
+            self.detail,
+        )
 
 
 @dataclass(frozen=True)
@@ -253,6 +269,10 @@ class StatementRewriter:
 
     command: str
     version: str
+
+    def __post_init__(self) -> None:
+        require_str(self.command, "StatementRewriter.command")
+        require_str(self.version, "StatementRewriter.version")
 
 
 @dataclass(frozen=True)
@@ -366,6 +386,38 @@ class TaskRecord:
                     "name a test of the fail-to-pass or pass-to-pass list",
                     one,
                 )
+        # What the statement shows of the fix (section 7) is kept sorted and named once, and
+        # each kind of it is flagged exactly when a leak of it is kept.
+        if self.statement_leaks:
+            require(
+                self.statement_leaks == tuple(sorted(set(self.statement_leaks))),
+                f"{where}.statement_leaks",
+                "be sorted by kind and detail, without repeats",
+                self.statement_leaks,
+            )
+        kinds = {one.kind for one in self.statement_leaks}
+        require(
+            kinds == set(self.gates.leak_flags) & set(LEAK_KINDS),
+            f"{where}.statement_leaks",
+            "name exactly the leak kinds the leak flags name",
+            (self.statement_leaks, self.gates.leak_flags),
+        )
+        if self.original_statement_ref is not None:
+            require_sha256(self.original_statement_ref, f"{where}.original_statement_ref")
+        require(
+            (self.statement_rewriter is None) == (self.original_statement_ref is None),
+            f"{where}.statement_rewriter",
+            "be set exactly when original_statement_ref is",
+            self.statement_rewriter,
+        )
+        # A leak is found, and a rewrite is made, only by a collector that read the statement.
+        require(
+            self.tracker.statement_checked
+            or not (self.statement_leaks or self.statement_rewriter is not None),
+            f"{where}.statement_leaks",
+            "be kept only on a record whose statement was checked for the fix",
+            self.statement_leaks,
+        )
         if self.review_pruned_tests:
             # A reviewer-pruned F2P id is no longer an F2P id: the kept list and the
             # pruned list cannot overlap, and the pruned list stays sorted.
@@ -434,7 +486,9 @@ __all__ = [
 
 
 # Where in the pipeline a decision was made. Later stages add their name here.
-DECISION_STAGES = ("gate", "merge_base", "split", "validate", "dedup")
+# "statement": a pull's own statement was rewritten or read for the fix, between the
+# trees' rebuild and the validation.
+DECISION_STAGES = ("gate", "merge_base", "split", "statement", "validate", "dedup")
 
 
 @dataclass(frozen=True)

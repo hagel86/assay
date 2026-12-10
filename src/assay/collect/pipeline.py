@@ -19,7 +19,10 @@ rebuilt trees (cloned lazily, once per run, into ``workdir/cache``; the fetched
 binaries are written into the with_fix tree so text patch plus blobs rebuild the head)
 — the snapshot those trees start from is a bare export of the base commit's tree unless
 the source's ``snapshot.history`` is ``shallow``, in which case it is a git repository
-whose history stops at the base commit (E6) — and the A/B/C validation — each stage
+whose history stops at the base commit (E6) — for a statement the pull's own text
+stands for under ``issue_tracker.allow_pull_statement``, its rewrite by the source's
+rewriter before any tree is built and its reading for the fix once the base tree exists
+(:mod:`assay.collect.statement`) — and the A/B/C validation — each stage
 writing a skipped or rejected decision — and a
 pull that passes them all is assembled into a task record. A git failure at the
 checkout, the head fetch of those binaries, or in the reproduction check rejects
@@ -44,14 +47,20 @@ from typing import ClassVar, Literal
 
 import assay
 from assay import git
-from assay.catalog.records import Decision, Watermark
+from assay.catalog.records import Decision, StatementRewriter, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.binary_gold import Fetched, Refused, fetch_gold_binaries, materialize
 from assay.collect.diffsplit import Rejected, split_diff
 from assay.collect.gate import TicketLinker, diff_code, metadata_code, require_linker
 from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
 from assay.collect.paths import check_globs, is_test_path
-from assay.collect.record import assemble
+from assay.collect.record import assemble, build_statement
+from assay.collect.statement import (
+    PullStatement,
+    RewriteFailed,
+    find_leaks,
+    rewrite_statement,
+)
 from assay.collect.validation import Rejected as ValidationRejected
 from assay.collect.validation import TestRunner, Trees, run_tests, validate
 from assay.collect.window import window_since
@@ -204,6 +213,13 @@ def _take_pull(
     ``dockerfile_ref`` is the recipe content digest a record stores beside the image
     digest when the environment was built from a Dockerfile (None for a prebuilt one).
     ``journal``, when given, records the candidate's start and its decisions.
+
+    A statement the pull's own text stands for (``allow_pull_statement``, no ticket) is
+    rewritten by the source's ``statement_rewriter`` before any tree is built, and read
+    for the fix against the base tree before any run is made (section 7): a rewriter that
+    writes no statement rejects as ``statement_rewrite_failed``, and more leaks than the
+    source's ``leak_reject_threshold`` as ``statement_leak``, each at the ``statement``
+    stage.
     """
     source = effective.source
     task_id = f"{source.provider}:{source.repo}:{pull.number}"
@@ -283,7 +299,25 @@ def _take_pull(
         decide("rejected", split_rejection_code(files, split.code, source.test_paths), "split")
         return None, decisions
 
+    # A statement the pull's own text stands for is rewritten when the source names a
+    # rewriter: with the test patch in hand, and before any tree is built.
+    pulled = resolved is None and source.issue_tracker.allow_pull_statement
+    rewrite: tuple[str, StatementRewriter] | None = None
+    if pulled and source.statement_rewriter:
+        try:
+            rewrite = rewrite_statement(
+                source.statement_rewriter,
+                title=pull.title,
+                body=pull.body,
+                test_patch=split.test_patch,
+                language=source.language,
+            )
+        except RewriteFailed:
+            decide("rejected", "statement_rewrite_failed", "statement")
+            return None, decisions
+
     candidate_dir = workdir / str(pull.number)
+    statement: PullStatement | None = None
     try:
         cache = workdir / "cache"
         if not cache.is_dir():  # one clone per run serves every candidate
@@ -382,6 +416,27 @@ def _take_pull(
         if mismatch:
             decide("rejected", "git_error", "split")
             return None, decisions
+        if pulled:
+            # What a solver reads: the rewrite when one was made, the pull's own text
+            # otherwise. It is read for the fix against the base tree as it stands.
+            title, body = (rewrite[0], "") if rewrite else (pull.title, pull.body)
+            text = build_statement(title, body, catalog.canary_id)
+            leaks = find_leaks(
+                text,
+                gold_patch=split.gold_patch,
+                test_patch=split.test_patch,
+                gold_paths=[
+                    file.path for file in files if not is_test_path(file.path, source.test_paths)
+                ],
+                base_tree=trees.base,
+            )
+            threshold = source.leak_reject_threshold
+            if threshold is not None and len(leaks) > threshold:
+                decide("rejected", "statement_leak", "statement")
+                return None, decisions
+            statement = PullStatement(
+                text=text, rewriter=None if rewrite is None else rewrite[1], leaks=leaks
+            )
         validation = validate(
             runner,
             image_digest=image_digest,
@@ -416,6 +471,7 @@ def _take_pull(
         resolved=resolved,
         dockerfile_ref=dockerfile_ref,
         gold_binaries=fetched,
+        statement=statement,
     )
     if isinstance(assembled, Decision):
         if journal is not None:
@@ -425,10 +481,10 @@ def _take_pull(
         decisions.append((task_id, assembled.code))
         return None, decisions
     if journal is not None:
-        # A flake-pruned record (E7), and one with a test excused from B by a build
-        # failure, never auto-admit: each waits for review, and the funnel counts it
-        # there rather than among the admitted.
-        waits = validation.flake_pruned or bool(validation.excused_tests)
+        # A flake-pruned record (E7), one with a test excused from B by a build failure,
+        # and one whose statement the pull's own text stood for never auto-admit: each
+        # waits for review, and the funnel counts it there rather than among the admitted.
+        waits = validation.flake_pruned or bool(validation.excused_tests) or statement is not None
         outcome = "review" if waits else "admitted"
         journal.candidate_finished(source.id, assembled.task_id, outcome, None, None)
     return assembled.task_id, decisions

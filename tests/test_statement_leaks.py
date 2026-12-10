@@ -201,14 +201,22 @@ def test_an_identifier_the_test_patch_names_is_not_new(base: Path) -> None:
     assert leaks_of(statement, base) == NONE
 
 
-def test_an_identifier_of_a_file_the_base_tree_lacks_is_new(tmp_path: Path) -> None:
+def test_an_identifier_is_new_for_as_long_as_no_file_of_the_base_tree_holds_it(
+    tmp_path: Path,
+) -> None:
+    # ``Exception`` is named by one file of the base tree, errors.py, and by no test.
+    gold = '+def pack():\n+    return Exception("packed")\n'
     without_errors = {
         name: text for name, text in BASE_FILES.items() if not name.endswith("errors.py")
     }
 
-    found = leaks_of("raises RateExceeded", write_base(tmp_path / "base", without_errors))
+    found = leaks_of(
+        "It returns Exception.", write_base(tmp_path / "without", without_errors), gold=gold
+    )
 
-    assert found == only(new_identifier=["RateExceeded"])
+    assert found == only(new_identifier=["Exception"])
+    with_errors = write_base(tmp_path / "with")
+    assert leaks_of("It returns Exception.", with_errors, gold=gold, paths=()) == NONE
 
 
 # The fix rewrites a line and leaves another alone: ``total`` is on both, so it is not a
