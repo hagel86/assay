@@ -28,6 +28,7 @@ from test_edit_statement import (
     DRAIN,
     GOLD,
     GOLD_PATHS,
+    LATER,
     LEAKY,
     NAMES,
     NOW,
@@ -37,7 +38,13 @@ from test_edit_statement import (
 )
 from test_review import write_config
 
-from assay.catalog.records import LEAK_KINDS, AdmissionStatus, DecisionRun
+from assay.catalog.records import (
+    LEAK_KINDS,
+    AdmissionStatus,
+    DecisionRun,
+    ReviewVerdict,
+    TaskRecord,
+)
 from assay.catalog.store import FileCatalog
 from assay.collect.record import build_statement
 from assay.collect.runlog import SETUP_FAILED
@@ -189,26 +196,10 @@ def add(
     catalog.upsert_record(make_record(task_id, source_id, **fields))
 
 
-def stored(tmp_path: Path, task_id: str) -> Any:
-    """The record stored under ``task_id``, read from the catalog afresh."""
-    with FileCatalog(tmp_path / "catalog") as catalog:
-        record = catalog.get_record(task_id)
-        assert record is not None, f"no record is stored for {task_id}"
-        return record
-
-
-@pytest.fixture
-def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
-    """A serving app over a catalog of four: TASK_ID pending, its leaky pull statement read for
-    the fix; OTHER pending, a ticket's statement holding a script tag; ADMITTED admitted by a
-    reviewer with a brief and a test pruned, its test patch holding a script tag; REFUSED a
-    decision with its kept log. The source's credential is TOKEN."""
-    entry = source_entry("payments-core", "acme/payments-core")
-    entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
-    config = write_config(tmp_path, [entry])
-    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+def build(root: Path) -> None:
+    """A catalog of three records and one decision (see the ``site`` fixture)."""
     log = LOG.encode("utf-8")
-    with FileCatalog(tmp_path / "catalog", clock=FakeClock(NOW)) as catalog:
+    with FileCatalog(root, clock=FakeClock(NOW)) as catalog:
         add(catalog, TASK_ID, "payments-core", LEAKY, AdmissionStatus.PENDING_REVIEW, checked=True)
         add(
             catalog,
@@ -216,6 +207,7 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
             "payments-core",
             f"Fix the retry {SCRIPT} now",
             AdmissionStatus.PENDING_REVIEW,
+            fail_to_pass=(F2P, KEPT),
         )
         add(
             catalog,
@@ -247,6 +239,38 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
             detail=DETAIL,
             runs=(DecisionRun("C", 1, 137, catalog.put_blob(log), len(log)),),
         )
+
+
+def stored(root: Path, task_id: str) -> TaskRecord:
+    """The record stored under ``task_id`` in the catalog at ``root``, read afresh."""
+    with FileCatalog(root) as catalog:
+        record = catalog.get_record(task_id)
+        assert record is not None, f"no record is stored for {task_id}"
+        return record
+
+
+def verdicts(root: Path, task_id: str) -> tuple[ReviewVerdict, ...]:
+    """The verdict rows stored for ``task_id`` in the catalog at ``root``."""
+    with FileCatalog(root) as catalog:
+        return catalog.review_verdicts(task_id)
+
+
+SERVED = "catalog"  # the catalog the app serves
+EXPECTED = "expected"  # its twin, for what the queue's own functions write
+
+
+@pytest.fixture
+def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
+    """A serving app over a catalog of four: TASK_ID pending, its leaky pull statement read for
+    the fix; OTHER pending, a ticket's statement holding a script tag; ADMITTED admitted by a
+    reviewer with a brief and a test pruned, its test patch holding a script tag; REFUSED a
+    decision with its kept log. The source's credential is TOKEN."""
+    entry = source_entry("payments-core", "acme/payments-core")
+    entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
+    config = write_config(tmp_path, [entry])
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    build(tmp_path / SERVED)
+    build(tmp_path / EXPECTED)
     app = WebApp(load_config(str(config)))
     server = app.listen(0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -349,7 +373,7 @@ def test_a_post_without_the_token_or_from_another_origin_is_refused_and_writes_n
         assert reply.status == 403, (form, origin)
         assert "payments-core" not in reply.text
 
-    record = stored(tmp_path, TASK_ID)
+    record = stored(tmp_path / SERVED, TASK_ID)
     assert record.admission_status is AdmissionStatus.PENDING_REVIEW
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.review_verdicts(TASK_ID) == ()
@@ -380,7 +404,7 @@ def test_a_post_that_is_no_form_or_too_long_is_refused_and_writes_nothing(
     assert _declared("abc") is None
     assert _declared("12") == 12
 
-    record = stored(tmp_path, TASK_ID)
+    record = stored(tmp_path / SERVED, TASK_ID)
     assert record.admission_status is AdmissionStatus.PENDING_REVIEW
 
 
@@ -473,7 +497,7 @@ def test_the_item_page_shows_the_statement_the_tests_and_the_gates(
     site: Site, tmp_path: Path
 ) -> None:
     page = flat(site.get(item()).text)
-    record = stored(tmp_path, TASK_ID)
+    record = stored(tmp_path / SERVED, TASK_ID)
     with FileCatalog(tmp_path / "catalog") as catalog:
         statement = catalog.get_blob(record.problem_statement_ref).decode("utf-8")
 
@@ -603,7 +627,7 @@ def test_everything_a_pull_wrote_is_escaped(site: Site, tmp_path: Path) -> None:
 def test_a_credential_value_is_never_displayed(site: Site, tmp_path: Path) -> None:
     """A value that reached the catalog unscrubbed is not shown: the page shows ``***``."""
     with FileCatalog(tmp_path / "catalog", clock=FakeClock(NOW)) as catalog:
-        record = stored(tmp_path, ADMITTED)
+        record = stored(tmp_path / SERVED, ADMITTED)
         catalog.upsert_record(replace(record, requirements_brief=f"use {TOKEN} to log in"))
 
     page = site.get(item(ADMITTED)).text
@@ -653,7 +677,7 @@ def test_a_row_without_a_leak_flag_says_none_and_a_filter_it_cannot_read_is_esca
     merged = make_task_record().source.merged_at.date().isoformat()
     plain = (
         f'<tr><td><a href="{item(OTHER)}">{OTHER}</a></td><td>payments-core</td><td>0</td>'
-        f"<td>none</td><td>1</td><td>1</td><td>{merged}</td></tr>"
+        f"<td>none</td><td>2</td><td>1</td><td>{merged}</td></tr>"
     )
     assert plain in page
     assert site.get("/?source=payments-core").text.count(ROW) == 2
@@ -689,3 +713,245 @@ def test_a_run_that_raised_and_one_whose_log_was_dropped_are_each_said(
         "<p>C run 1, exit 1, no log is kept</p></section>"
     ) in page
     assert "detail:" not in page
+
+
+# --- the actions ---------------------------------------------------------------------------------
+
+BUCKET = "15_min_1_h"
+GUARD = "write what the task asks for, or tick the force box to approve it as it is"
+
+
+def apart_from_its_update_time(record: TaskRecord) -> TaskRecord:
+    """The record with the time of its last update set aside: the app's catalog keeps the
+    real clock and its twin a fake one."""
+    return replace(record, updated_at=COLLECTED)
+
+
+def test_an_approve_through_the_web_writes_the_rows_the_queue_writes(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queue, "_now", lambda: LATER)
+    form = {"reviewer": "hana", "bucket": BUCKET, "brief": BRIEF}
+
+    reply = site.post(f"{item()}/approve", form)
+
+    assert (reply.status, reply.headers.get("location")) == (303, f"{item()}?done=approved")
+    assert reply.text == ""
+    with FileCatalog(tmp_path / EXPECTED) as catalog:
+        queue.approve(
+            catalog, TASK_ID, reviewer="hana", bucket=BUCKET, brief=BRIEF, decided_at=LATER
+        )
+
+    web = stored(tmp_path / SERVED, TASK_ID)
+    assert apart_from_its_update_time(web) == apart_from_its_update_time(
+        stored(tmp_path / EXPECTED, TASK_ID)
+    )
+    assert web.admission_status is AdmissionStatus.ADMITTED
+    assert (web.requirements_brief, web.difficulty.human_bucket) == (BRIEF, BUCKET)
+    assert verdicts(tmp_path / SERVED, TASK_ID) == verdicts(tmp_path / EXPECTED, TASK_ID)
+
+
+def test_a_reject_through_the_web_writes_the_rows_the_queue_writes(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queue, "_now", lambda: LATER)
+
+    reply = site.post(
+        f"{item(OTHER)}/reject", {"reviewer": "hana", "reason": "the tests are wrong"}
+    )
+
+    assert (reply.status, reply.headers.get("location")) == (303, f"{item(OTHER)}?done=rejected")
+    with FileCatalog(tmp_path / EXPECTED) as catalog:
+        queue.reject(
+            catalog, OTHER, reviewer="hana", reason="the tests are wrong", decided_at=LATER
+        )
+
+    web = stored(tmp_path / SERVED, OTHER)
+    assert web.admission_status is AdmissionStatus.REJECTED
+    assert web.rejection_code == "review_rejected"
+    assert apart_from_its_update_time(web) == apart_from_its_update_time(
+        stored(tmp_path / EXPECTED, OTHER)
+    )
+    assert verdicts(tmp_path / SERVED, OTHER) == verdicts(tmp_path / EXPECTED, OTHER)
+
+
+def test_a_request_for_changes_through_the_web_writes_the_row_and_keeps_the_item(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queue, "_now", lambda: LATER)
+
+    reply = site.post(
+        f"{item()}/request-changes", {"reviewer": "hana", "note": "say which error is returned"}
+    )
+
+    assert (reply.status, reply.headers.get("location")) == (
+        303,
+        f"{item()}?done=request_changes",
+    )
+    with FileCatalog(tmp_path / EXPECTED) as catalog:
+        queue.request_changes(
+            catalog,
+            TASK_ID,
+            reviewer="hana",
+            note="say which error is returned",
+            decided_at=LATER,
+        )
+
+    web = stored(tmp_path / SERVED, TASK_ID)
+    assert web.admission_status is AdmissionStatus.PENDING_REVIEW
+    assert apart_from_its_update_time(web) == apart_from_its_update_time(
+        stored(tmp_path / EXPECTED, TASK_ID)
+    )
+    assert verdicts(tmp_path / SERVED, TASK_ID) == verdicts(tmp_path / EXPECTED, TASK_ID)
+
+
+def test_an_approve_can_prune_a_test_when_it_says_why(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queue, "_now", lambda: LATER)
+    form = {"reviewer": "hana", "prune": F2P, "prune_reason": PRUNE_REASON}
+
+    refused = site.post(f"{item(OTHER)}/approve", {"reviewer": "hana", "prune": F2P})
+    reply = site.post(f"{item(OTHER)}/approve", form)
+
+    assert refused.status == 400
+    assert f"cannot approve {OTHER}: pruning 1 test(s) needs a reason" in refused.text
+    assert (reply.status, reply.headers.get("location")) == (303, f"{item(OTHER)}?done=approved")
+    with FileCatalog(tmp_path / EXPECTED) as catalog:
+        queue.approve(
+            catalog,
+            OTHER,
+            reviewer="hana",
+            prune_f2p=(F2P,),
+            prune_reason=PRUNE_REASON,
+            decided_at=LATER,
+        )
+
+    web = stored(tmp_path / SERVED, OTHER)
+    assert (web.fail_to_pass, web.review_pruned_tests) == ((KEPT,), (F2P,))
+    assert apart_from_its_update_time(web) == apart_from_its_update_time(
+        stored(tmp_path / EXPECTED, OTHER)
+    )
+    assert verdicts(tmp_path / SERVED, OTHER) == verdicts(tmp_path / EXPECTED, OTHER)
+
+
+def test_what_the_queue_refuses_is_said_on_the_item_page_and_nothing_is_written(
+    site: Site, tmp_path: Path
+) -> None:
+    refusals = [
+        (
+            {"reviewer": "hana", "brief": BRIEF},
+            f"cannot approve {TASK_ID} at severity 2: pick a bucket from under_15_min, "
+            "15_min_1_h, 1_4_h, over_4_h",
+        ),
+        (
+            {"reviewer": "hana", "bucket": BUCKET},
+            f"cannot approve {TASK_ID} at severity 2: write a requirements brief",
+        ),
+        (
+            {"reviewer": "hana", "bucket": "hour", "brief": BRIEF},
+            f"cannot approve {TASK_ID}: bucket 'hour' is not one of under_15_min, 15_min_1_h, "
+            "1_4_h, over_4_h",
+        ),
+        (
+            {"reviewer": "", "bucket": BUCKET, "brief": BRIEF},
+            "a verdict needs a non-blank reviewer id",
+        ),
+        (
+            {"reviewer": "hana", "bucket": BUCKET, "brief": "TODO"},
+            f"cannot approve {TASK_ID}: the brief is a placeholder (it says 'todo'); {GUARD}",
+        ),
+        (
+            {"reviewer": "hana", "bucket": BUCKET, "brief": "short"},
+            f"cannot approve {TASK_ID}: the brief is 5 characters, under the 40 of "
+            f"review.min_brief_chars; write more, or {GUARD}",
+        ),
+        (
+            {"reviewer": "hana", "prune": KEPT, "prune_reason": "not a test of this item"},
+            f"cannot approve {TASK_ID}: {KEPT} is not one of the record's fail-to-pass tests",
+        ),
+    ]
+    for form, message in refusals:
+        reply = site.post(f"{item()}/approve", form)
+
+        assert reply.status == 400, form
+        assert f'<p class="error">{shown(message)}</p>' in reply.text, form
+        assert f"<h1>{TASK_ID}</h1>" in reply.text
+    assert f'<textarea name="brief">{shown("TODO")}</textarea>' not in site.get(item()).text
+
+    assert stored(tmp_path / SERVED, TASK_ID).admission_status is AdmissionStatus.PENDING_REVIEW
+    assert verdicts(tmp_path / SERVED, TASK_ID) == ()
+    for action, field in (("reject", "reason"), ("request-changes", "note")):
+        reply = site.post(f"{item()}/{action}", {"reviewer": "hana", field: "  "})
+        assert reply.status == 400
+        expected = f"cannot record a {'reject' if action == 'reject' else 'request_changes'} for"
+        assert f"{expected} {TASK_ID}: say why, in one non-blank {field}" in reply.text
+    assert verdicts(tmp_path / SERVED, TASK_ID) == ()
+
+
+def test_a_placeholder_brief_is_approved_only_with_the_force_box_ticked_and_the_row_says_so(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queue, "_now", lambda: LATER)
+    form = {"reviewer": "hana", "bucket": BUCKET, "brief": "TODO"}
+    page = site.get(item()).text
+    assert '<input type="checkbox" name="force" value="yes">' in page
+    assert "Approve as it is, past the brief's guardrail" in page
+
+    refused = site.post(f"{item()}/approve", form)
+    reply = site.post(f"{item()}/approve", {**form, "force": "yes"})
+
+    assert refused.status == 400
+    assert verdicts(tmp_path / SERVED, TASK_ID) == ()
+    assert (reply.status, reply.headers.get("location")) == (303, f"{item()}?done=approved")
+    said = "approved with --force: the brief is a placeholder (it says 'todo')"
+    assert verdicts(tmp_path / SERVED, TASK_ID) == (
+        ReviewVerdict(TASK_ID, "hana", "approve", (said,), (), LATER),
+    )
+
+
+def test_after_a_verdict_the_item_page_says_what_was_done(site: Site) -> None:
+    reply = site.post(
+        f"{item()}/request-changes", {"reviewer": "hana", "note": "say which error is returned"}
+    )
+
+    assert reply.status == 303
+    page = site.get(reply.headers.get("location", "")).text
+    assert '<p class="notice">Changes requested; the item still waits.</p>' in page
+    assert '<p class="notice">' not in site.get(item()).text
+    assert '<p class="notice">' not in site.get(f"{item()}?done=nonsense").text
+
+
+def test_the_item_page_offers_the_three_verdicts_each_with_the_token(site: Site) -> None:
+    page = site.get(item()).text
+
+    for action in ("approve", "reject", "request-changes"):
+        assert page.count(f'<form method="post" action="{item()}/{action}">') == 1
+    assert page.count(f'<input type="hidden" name="csrf" value="{site.app.token}">') == 3
+    assert '<section id="actions"><h2>Actions</h2>' in page
+    assert '<input type="checkbox" name="prune" value="' + shown(F2P) + '">' in page
+    assert '<input type="checkbox" name="prune" value="' + shown(KEPT) + '">' not in page
+    for bucket in ("under_15_min", "15_min_1_h", "1_4_h", "over_4_h"):
+        assert f'<option value="{bucket}">{bucket}</option>' in page
+    assert 'id="actions"' not in site.get(item(ADMITTED)).text
+
+
+def test_an_admitted_item_has_no_actions_and_a_verdict_posted_to_it_is_refused(
+    site: Site, tmp_path: Path
+) -> None:
+    page = site.get(item(ADMITTED)).text
+    assert 'id="actions"' not in page
+    assert 'id="editor"' not in page
+    assert "To change it, retire it and review it again." in page
+
+    for action, fields in (
+        ("approve", {"bucket": BUCKET, "brief": BRIEF}),
+        ("reject", {"reason": "no"}),
+        ("request-changes", {"note": "no"}),
+    ):
+        reply = site.post(f"{item(ADMITTED)}/{action}", {"reviewer": "hana", **fields})
+        assert reply.status == 400, action
+        expected = f"cannot record a verdict for {ADMITTED}: it is admitted, not pending_review"
+        assert f'<p class="error">{expected}</p>' in reply.text, action
+
+    assert verdicts(tmp_path / SERVED, ADMITTED) == verdicts(tmp_path / EXPECTED, ADMITTED)
