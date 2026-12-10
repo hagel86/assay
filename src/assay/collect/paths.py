@@ -1,15 +1,41 @@
-"""Path matching for the metadata gate (COLLECTOR 5.1)."""
+"""Path matching for the metadata gate (COLLECTOR 5.1): which changed files are tests."""
 
 from __future__ import annotations
 
-import fnmatch
 import re
 from collections.abc import Sequence
 from functools import cache
 
 from assay.config.errors import ConfigError
 
-_TEST_SEGMENTS = frozenset(("test", "tests", "testing", "e2e"))
+# The test paths a source has when it names none (COLLECTOR 5.1): a file under a directory
+# named for tests, or so named itself; a file named ``test_*`` or ``*_test.*``; and the names
+# JavaScript and TypeScript give their tests, under a ``__tests__`` directory or by a
+# ``.test`` or ``.spec`` suffix. One list, read by the collector's split of a pull, the
+# grader's reading of a patch and the dry run's answer alike.
+DEFAULT_TEST_PATHS: tuple[str, ...] = (
+    "**/test",
+    "**/test/**",
+    "**/tests",
+    "**/tests/**",
+    "**/testing",
+    "**/testing/**",
+    "**/e2e",
+    "**/e2e/**",
+    "**/__tests__/**",
+    "**/test_*",
+    "**/*_test.*",
+    "**/*.test.ts",
+    "**/*.spec.ts",
+    "**/*.test.tsx",
+    "**/*.spec.tsx",
+    "**/*.test.js",
+    "**/*.spec.js",
+    "**/*.test.jsx",
+    "**/*.spec.jsx",
+    "**/*.test.mjs",
+    "**/*.test.cjs",
+)
 
 
 @cache
@@ -55,13 +81,13 @@ def glob_match(pattern: str, path: str) -> bool:
     return _glob_regex(pattern).fullmatch(path) is not None
 
 
+def resolve_test_paths(configured: Sequence[str]) -> tuple[str, ...]:
+    """The test paths a source's ``test_paths`` mean: its own when it names any, else the
+    default."""
+    return tuple(configured) if configured else DEFAULT_TEST_PATHS
+
+
 def is_test_path(path: str, test_paths: Sequence[str] = ()) -> bool:
-    """Whether a changed file is a test change. A configured ``test_paths`` list replaces the
-    default; the default keys off test directory names and test file name shapes."""
-    if test_paths:
-        return any(glob_match(pattern, path) for pattern in test_paths)
-    segments = path.split("/")
-    if any(segment in _TEST_SEGMENTS for segment in segments):
-        return True
-    filename = segments[-1]
-    return fnmatch.fnmatchcase(filename, "test_*") or fnmatch.fnmatchcase(filename, "*_test.*")
+    """Whether a changed file is a test change, by the globs :func:`resolve_test_paths`
+    names. A configured ``test_paths`` list replaces the default."""
+    return any(glob_match(pattern, path) for pattern in resolve_test_paths(test_paths))
