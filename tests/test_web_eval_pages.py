@@ -8,7 +8,10 @@ runs, no container starts, and nothing is written by a page.
 
 from __future__ import annotations
 
+import html
 import io
+import json
+import re
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -21,7 +24,7 @@ from test_catalog_store import FakeClock
 from test_collect_cli import source_entry
 from test_edit_statement import CLEAN, NOW, TASK_ID
 from test_review import write_config
-from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, flat, served
+from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, flat, item, served, shown
 
 from assay.catalog.store import FileCatalog
 from assay.config import load_config
@@ -298,3 +301,168 @@ def test_every_eval_page_refuses_a_post_and_writes_nothing(
         assert "These pages are read-only" in reply.text
         assert "night-2026-12-09" not in reply.text
     assert digest(tmp_path) == before
+
+
+# --- a run ---------------------------------------------------------------------------------------
+
+EDITED = "The task's statement was edited after this trial was planned."
+NO_RECORD_YET = "none: the task was no record when the trial was planned"
+
+
+def _text(markup: str) -> str:
+    """What a browser reads in ``markup``: its tags taken off, its entities read."""
+    return html.unescape(re.sub(r"<[^>]+>", "", markup))
+
+
+def _block(body: str, name: str) -> str:
+    """The text a page holds in the element of id ``name``, its entities read."""
+    start = body.index(f'<pre id="{name}"')
+    return html.unescape(body[body.index(">", start) + 1 : body.index("</pre>", start)])
+
+
+def _cells(body: str, after: str) -> list[list[str]]:
+    """The rows of the first table after ``after`` in ``body``, each as the text of its cells."""
+    table = body[body.index(after) :]
+    rows = table[table.index("<tbody>") : table.index("</tbody>")]
+    return [
+        [_text(cell) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row)]
+        for row in re.findall(r"<tr>(.*?)</tr>", rows)
+    ]
+
+
+def _terms(body: str) -> list[list[str]]:
+    """What the page's definition list says: each term and what it says of it."""
+    listed = body[body.index("<dl>") : body.index("</dl>")]
+    pairs = re.findall(r"<dt>(.*?)</dt>\s*<dd>(.*?)</dd>", listed)
+    return [[_text(term), _text(said)] for term, said in pairs]
+
+
+def _pct(value: float | None) -> str:
+    return "none" if value is None else f"{100 * value:.1f}%"
+
+
+def _interval(bounds: list[float] | None) -> str:
+    return "none" if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
+
+
+def _seconds(value: float | None) -> str:
+    return "none" if value is None else f"{value:.1f} s"
+
+
+def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
+    site: Site, tmp_path: Path
+) -> None:
+    page = site.get(f"/eval/run/{RUN}")
+
+    assert page.status == 200
+    printed = reported(tmp_path / "assay-eval.yaml", "report", RUN)
+    assert _block(page.text, "report-json") == printed
+    report = json.loads(printed)
+    arms = {arm["arm_id"]: arm for arm in report["arms"]}
+    rows = {cells[0]: cells for cells in _cells(page.text, "<h2>Arms</h2>")}
+    assert list(rows) == list(arms)
+    for arm_id, arm in arms.items():
+        assert rows[arm_id] == [
+            arm_id,
+            f"{arm['harness']} {arm['harness_version']}",
+            arm["model"],
+            str(arm["n_tasks"]),
+            str(arm["k_epochs"]),
+            f"{arm['planned_trials']} / {arm['valid_trials']} / {arm['finished_trials']}"
+            f" / {arm['excluded_trials']}",
+            _pct(arm["pass_at_1"]),
+            _interval(arm["bootstrap_ci"]),
+            ", ".join(f"{name}={n}" for name, n in sorted(arm["outcome_counts"].items())),
+            _seconds(arm["mean_wall_seconds"]),
+            str(arm["total_tokens"]),
+            str(arm["egress_denied"]),
+        ]
+    terms = _terms(page.text)
+    assert terms == [
+        ["Status", "running"],
+        ["Seed", "11"],
+        ["Sandbox", "docker"],
+        ["Task set", HASH],
+        ["Prompt", HASH],
+        ["Max excluded share", _pct(report["max_excluded_share"])],
+    ]
+    assert ('<p class="flag">The run is incomplete.</p>' in page.text) is report["incomplete"]
+    assert ('<p class="warning">The report is unreliable.</p>' in page.text) is report["unreliable"]
+
+
+def test_a_run_s_trials_are_listed_with_the_statement_each_ran_against(
+    site: Site, tmp_path: Path
+) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        refs = [trial.statement_ref for trial in EvalStore(catalog).trials(RUN)]
+        task, ticket = catalog.get_record(TASK_ID), catalog.get_record(OTHER)
+        assert task is not None and ticket is not None
+        kept = [task.problem_statement_ref, ticket.problem_statement_ref]
+    page = site.get(f"/eval/run/{RUN}").text
+
+    rows = _cells(page, "<h2>Trials</h2>")
+    assert [row[:5] for row in rows] == [
+        [ARM_A, TASK_ID, "0", "done", "passed"],
+        [ARM_A, OTHER, "0", "done", "infra_error (sandbox_unavailable)"],
+        [ARM_B, TASK_ID, "0", "done", "grader_error (no_report)"],
+        [ARM_B, OTHER, "0", "done", "failed_tests"],
+        [ARM_A, NO_RECORD, "0", "pending", "pending"],
+    ]
+    assert [row[5] for row in rows] == [
+        f"{refs[0]} {EDITED}",
+        refs[1],
+        f"{refs[2]} {EDITED}",
+        refs[3],
+        NO_RECORD_YET,
+    ]
+    assert refs[0] != kept[0] and refs[1] == kept[1]
+    # a trial's task is a link to the trial's page; a statement, to its text in the review app
+    assert f'<a href="{trial_path(RUN, ARM_A, TASK_ID)}">{TASK_ID}</a>' in page
+    assert f'<a href="{item(OTHER)}/statement/{refs[1]}">' in page
+    assert f'href="{item(NO_RECORD)}' not in page
+
+
+def test_a_run_with_no_finished_trial_has_no_report_and_says_what_the_command_says(
+    site: Site, tmp_path: Path
+) -> None:
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, "planned-2026-12-10", (ARM_A,))
+        make_trial(store, "planned-2026-12-10", ARM_A, TASK_ID, None)
+    page = site.get("/eval/run/planned-2026-12-10")
+
+    assert page.status == 200
+    assert "run 'planned-2026-12-10' has no results (0 finished trials)" in page.text
+    assert 'id="report-json"' not in page.text
+    assert [_cells(page.text, "<h2>Trials</h2>")[0][:5]] == [
+        [ARM_A, TASK_ID, "0", "pending", "pending"]
+    ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/eval/run/no-such-run", "/eval/run/", "/eval/run", "/eval/nothing", "/eval/run/x/y/z"],
+)
+def test_an_eval_path_that_is_no_page_is_not_found(site: Site, path: str) -> None:
+    reply = site.get(path)
+
+    assert reply.status == 404
+    assert "No eval run is stored for no-such-run." in reply.text or "No such page." in reply.text
+
+
+def test_what_a_run_is_named_is_escaped_on_every_page_and_encoded_in_its_links(
+    site: Site, tmp_path: Path
+) -> None:
+    odd = "run/<script>alert(1)</script>"
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        make_run(EvalStore(catalog), catalog, config, odd, (ARM_A,))
+    listing = site.get("/eval/").text
+    page = site.get(f"/eval/run/{quote(odd, safe='')}")
+
+    assert page.status == 200
+    for text in (listing, page.text):
+        assert shown(odd) in text
+        assert "<script>alert(1)" not in text
+    assert f'href="/eval/run/{quote(odd, safe="")}"' in listing
