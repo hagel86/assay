@@ -27,12 +27,13 @@ from urllib.parse import parse_qs, parse_qsl, unquote
 from assay.catalog.blobs import BlobStoreError
 from assay.catalog.decisions import decision_view
 from assay.catalog.errors import CatalogError
-from assay.catalog.records import AdmissionStatus, RecordFilter
+from assay.catalog.records import AdmissionStatus, RecordFilter, TaskRecord
 from assay.catalog.store import FileCatalog
 from assay.config.schema import CollectorConfig
 from assay.review import queue
+from assay.review.errors import BriefGuardrail, ReviewError
 from assay.web import pages
-from assay.web.pages import Pen
+from assay.web.pages import Form, Pen
 
 DEFAULT_PORT = 8765
 BODY_CAP = 1024 * 1024
@@ -50,6 +51,13 @@ _HEADERS = (
 _STATIC = {
     "app.css": "text/css; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+}
+ACTIONS = ("approve", "reject", "request-changes")
+_FORCE = "tick the force box to approve it as it is"
+DONE = {
+    "approved": "Approved: the item is admitted.",
+    "rejected": "Rejected: the item is review_rejected.",
+    "request_changes": "Changes requested; the item still waits.",
 }
 
 
@@ -133,16 +141,16 @@ class WebApp:
         t = Pen(queue._secrets(self.config, os.environ))
         if request.headers.get("host") not in _names(request.port):
             return _said(t, 403, "Refused", "This address does not serve the app.")
-        form: dict[str, str] = {}
+        pairs: list[tuple[str, str]] = []
         if request.method == "POST":
             untrusted = _untrusted_form(t, request)
             if untrusted is not None:
                 return untrusted
-            form = dict(parse_qsl(request.body.decode("utf-8", "replace"), keep_blank_values=True))
-            if not self._trusted(request, form.get("csrf")):
+            pairs = parse_qsl(request.body.decode("utf-8", "replace"), keep_blank_values=True)
+            if not self._trusted(request, Form(pairs).get("csrf")):
                 return _said(t, 403, "Refused", "The post did not come from these pages.")
         try:
-            return self._route(request, t, form)
+            return self._route(request, t, Form(pairs))
         except (BlobStoreError, CatalogError) as error:
             return _said(t, 500, "Not built", f"The catalog could not be read: {error}")
 
@@ -154,12 +162,12 @@ class WebApp:
             and hmac.compare_digest(token, self.token)
         )
 
-    def _route(self, request: Request, t: Pen, form: dict[str, str]) -> Response:
+    def _route(self, request: Request, t: Pen, form: Form) -> Response:
         if request.method == "GET":
             return self._get(request, t)
         parts = request.path.split("/")
-        if len(parts) == 4 and parts[1] == "item":
-            return self._item(unquote(parts[2]), t)
+        if len(parts) == 4 and parts[1] == "item" and parts[3] in ACTIONS:
+            return self._act(unquote(parts[2]), parts[3], t, form)
         return _said(t, 404, "Not found", "No such page.")
 
     def _get(self, request: Request, t: Pen) -> Response:
@@ -169,7 +177,7 @@ class WebApp:
             return _static(request.path[len("/static/") :], t)
         parts = request.path.split("/")
         if len(parts) == 3 and parts[1] == "item":
-            return self._item(unquote(parts[2]), t)
+            return self._item(unquote(parts[2]), t, request.query.get("done"))
         return _said(t, 404, "Not found", "No such page.")
 
     def _queue(self, request: Request, t: Pen) -> Response:
@@ -188,7 +196,8 @@ class WebApp:
             t, 200, "Queue", pages.queue_page(t, records, sources, source=source, status=status)
         )
 
-    def _item(self, task_id: str, t: Pen) -> Response:
+    def _item(self, task_id: str, t: Pen, done: str | None = None) -> Response:
+        """An item's page; ``done`` is the verdict a redirect just recorded, if it names one."""
         with FileCatalog(queue._catalog_root(self.config)) as catalog:
             record = catalog.get_record(task_id)
             if record is None:
@@ -197,18 +206,83 @@ class WebApp:
                     return _said(t, 404, "Not found", f"No item is stored for {task_id}.")
                 body = pages.decision_page(t, decision_view(catalog, decision, log=True))
                 return _page(t, 200, task_id, body)
-            verdicts = catalog.review_verdicts(task_id)
-            edits = catalog.statement_edits(task_id)
-            texts = {
-                ref: catalog.get_blob(ref).decode("utf-8", "replace")
-                for ref in (
-                    record.problem_statement_ref,
-                    record.test_patch_ref,
-                    record.gold_patch_ref,
-                )
-            }
-        body = pages.item_page(t, record, texts.__getitem__, verdicts, edits)
-        return _page(t, 200, task_id, body)
+            note = None if done is None or done not in DONE else ("notice", DONE[done])
+            return self._show(catalog, record, t, note)
+
+    def _act(self, task_id: str, action: str, t: Pen, form: Form) -> Response:
+        """Record the verdict a form posted, then send the reviewer back to the item. What the
+        queue refuses is said on the item's page, with the form as it was posted."""
+        with FileCatalog(queue._catalog_root(self.config)) as catalog:
+            record = catalog.get_record(task_id)
+            if record is None:
+                return _said(t, 404, "Not found", f"No item is stored for {task_id}.")
+            try:
+                done = self._verdict(catalog, record, action, form)
+            except ReviewError as error:
+                return self._show(catalog, record, t, ("error", str(error)), form, status=400)
+        return Response(303, b"", location=f"/item/{pages.item_href(task_id)}?done={done}")
+
+    def _verdict(self, catalog: FileCatalog, record: TaskRecord, action: str, form: Form) -> str:
+        """The verdict through the queue's own function, and the word the item page says."""
+        task_id, reviewer = record.task_id, form.get("reviewer")
+        secrets = queue._secrets(self.config, os.environ)
+        if action == "reject":
+            queue.reject(
+                catalog, task_id, reviewer=reviewer, reason=form.get("reason"), secrets=secrets
+            )
+            return "rejected"
+        if action == "request-changes":
+            queue.request_changes(
+                catalog, task_id, reviewer=reviewer, note=form.get("note"), secrets=secrets
+            )
+            return "request_changes"
+        bucket, brief = form.get("bucket") or None, form.get("brief") or None
+        forced = bool(form.all("force"))
+        problem = queue.brief_problem(brief, bucket, self.config.review.min_brief_chars)
+        if problem is not None and not forced:
+            raise BriefGuardrail(
+                f"cannot approve {task_id}: {problem[0]}; {problem[1]}, or {_FORCE}"
+            )
+        queue.approve(
+            catalog,
+            task_id,
+            reviewer=reviewer,
+            bucket=bucket,
+            brief=brief,
+            prune_f2p=form.all("prune"),
+            prune_reason=form.get("prune_reason") or None,
+            secrets=secrets,
+            min_brief_chars=self.config.review.min_brief_chars,
+            force=forced,
+        )
+        return "approved"
+
+    def _show(
+        self,
+        catalog: FileCatalog,
+        record: TaskRecord,
+        t: Pen,
+        note: tuple[str, str] | None = None,
+        form: Form | None = None,
+        status: int = 200,
+    ) -> Response:
+        verdicts = catalog.review_verdicts(record.task_id)
+        edits = catalog.statement_edits(record.task_id)
+        texts = {
+            ref: catalog.get_blob(ref).decode("utf-8", "replace")
+            for ref in (
+                record.problem_statement_ref,
+                record.test_patch_ref,
+                record.gold_patch_ref,
+            )
+        }
+        actions = ""
+        if record.admission_status is AdmissionStatus.PENDING_REVIEW:
+            actions = pages.actions_block(t, record, self.token, form or Form(()))
+        elif record.admission_status is AdmissionStatus.ADMITTED:
+            actions = pages.RETIRE_HINT
+        body = pages.item_page(t, record, texts.__getitem__, verdicts, edits, note, actions)
+        return _page(t, status, record.task_id, body)
 
 
 def _static(name: str, t: Pen) -> Response:

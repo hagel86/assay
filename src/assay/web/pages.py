@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from assay.catalog.records import AdmissionStatus, ReviewVerdict, StatementEdit, TaskRecord
 from assay.config.redact import scrub
-from assay.review.queue import item_severity
+from assay.review.queue import HUMAN_BUCKETS, item_severity
 
 STATUSES: tuple[str, ...] = tuple(status.value for status in AdmissionStatus)
 
@@ -131,6 +131,40 @@ _DETAIL = "<p>detail: {text}</p>\n"
 _SAID = """<h1>{title}</h1>
 <p>{text}</p>
 """
+_ACTIONS = """<section id="actions"><h2>Actions</h2>
+<form method="post" action="/item/{href}/approve">
+<input type="hidden" name="csrf" value="{token}">
+<p><label>Reviewer <input name="reviewer" value="{reviewer}" required></label></p>
+<p><label>Bucket
+<select name="bucket"><option value="">none</option>{buckets}</select></label></p>
+<p><label>Requirements brief<br>
+<textarea name="brief" rows="6" cols="80">{brief}</textarea></label></p>
+<fieldset><legend>Prune fail-to-pass tests</legend>
+{prunes}
+<p><label>Why <input name="prune_reason" value="{prune_reason}"></label></p></fieldset>
+<p><label><input type="checkbox" name="force" value="yes"{force}>
+Approve as it is, past the brief's guardrail</label></p>
+<p><button type="submit">Approve</button></p>
+</form>
+<form method="post" action="/item/{href}/reject">
+<input type="hidden" name="csrf" value="{token}">
+<p><label>Reviewer <input name="reviewer" value="{reviewer}" required></label></p>
+<p><label>Reason<br><textarea name="reason" rows="3" cols="80">{reason}</textarea></label></p>
+<p><button type="submit">Reject</button></p>
+</form>
+<form method="post" action="/item/{href}/request-changes">
+<input type="hidden" name="csrf" value="{token}">
+<p><label>Reviewer <input name="reviewer" value="{reviewer}" required></label></p>
+<p><label>Note<br><textarea name="note" rows="3" cols="80">{note}</textarea></label></p>
+<p><button type="submit">Request changes</button></p>
+</form>
+</section>
+"""
+_BUCKET = '<option value="{bucket}"{selected}>{bucket}</option>\n'
+_PRUNE = (
+    '<p><label><input type="checkbox" name="prune" value="{test}"{checked}> {test}</label></p>\n'
+)
+RETIRE_HINT = '<section id="closed"><p>To change it, retire it and review it again.</p></section>\n'
 
 
 class Pen:
@@ -141,6 +175,19 @@ class Pen:
 
     def __call__(self, value: object) -> str:
         return html.escape(scrub(str(value), self._secrets), quote=True)
+
+
+class Form:
+    """The fields of a posted form: the first value of a name, or all of them."""
+
+    def __init__(self, pairs: Sequence[tuple[str, str]]) -> None:
+        self._pairs = tuple(pairs)
+
+    def get(self, name: str) -> str:
+        return next((value for key, value in self._pairs if key == name), "")
+
+    def all(self, name: str) -> tuple[str, ...]:
+        return tuple(value for key, value in self._pairs if key == name)
 
 
 def said(t: Pen, title: str, text: str) -> str:
@@ -204,8 +251,10 @@ def item_page(
     verdicts: Sequence[ReviewVerdict],
     edits: Sequence[StatementEdit],
     note: tuple[str, str] | None = None,
+    actions: str = "",
 ) -> str:
-    """One item of the queue or of the catalog: all a reviewer reads before a verdict."""
+    """One item of the queue or of the catalog: all a reviewer reads before a verdict, then
+    ``actions``."""
     href = t(item_href(record.task_id))
     gates = record.gates
     leaks = ", ".join(f"{one.kind} ({one.detail})" for one in record.statement_leaks)
@@ -273,7 +322,33 @@ def item_page(
     body += _PATCHES.format(
         tests=t(read(record.test_patch_ref)), gold=t(read(record.gold_patch_ref))
     )
-    return body
+    return body + actions
+
+
+def actions_block(t: Pen, record: TaskRecord, token: str, typed: Form) -> str:
+    """The three verdicts as forms for a pending item, each carrying the token and what the
+    reviewer has typed into it."""
+    ticked = typed.all("prune")
+    return _ACTIONS.format(
+        href=t(item_href(record.task_id)),
+        token=t(token),
+        reviewer=t(typed.get("reviewer")),
+        buckets="".join(
+            _BUCKET.format(
+                bucket=t(one), selected=" selected" if one == typed.get("bucket") else ""
+            )
+            for one in HUMAN_BUCKETS
+        ),
+        brief=t(typed.get("brief")),
+        prunes="".join(
+            _PRUNE.format(test=t(one), checked=" checked" if one in ticked else "")
+            for one in record.fail_to_pass
+        ),
+        prune_reason=t(typed.get("prune_reason")),
+        force=" checked" if typed.all("force") else "",
+        reason=t(typed.get("reason")),
+        note=t(typed.get("note")),
+    )
 
 
 def decision_page(t: Pen, decision: dict[str, object], note: tuple[str, str] | None = None) -> str:

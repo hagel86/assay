@@ -424,7 +424,9 @@ def test_every_answer_carries_the_content_security_policy(site: Site) -> None:
 
 def test_no_page_holds_an_inline_script_or_a_style_attribute(site: Site) -> None:
     pages = [site.get(path).text for path in ("/", item(), item(OTHER), item(ADMITTED))]
-    pages.append(site.post(f"{item()}/reject", {"reviewer": "hana", "reason": "not a task"}).text)
+    # a post that is refused is answered with the item's page again
+    pages.append(site.post(f"{item()}/reject", {"reviewer": "hana", "reason": "  "}).text)
+    assert pages[-1]
     for page in pages:
         assert re.findall(r"<script[^>]*>", page) == ['<script src="/static/app.js" defer>']
         assert " style=" not in page
@@ -490,6 +492,7 @@ def test_an_unknown_item_is_not_found(site: Site) -> None:
     posted = site.post("/item/nope/reject", {"reviewer": "hana", "reason": "not a task"})
     assert posted.status == 404
     assert "No item is stored for nope." in posted.text
+    assert site.post(f"{item()}/retire", {"reviewer": "hana"}).status == 404
     assert site.get("/no-such-page").status == 404
 
 
@@ -721,10 +724,16 @@ BUCKET = "15_min_1_h"
 GUARD = "write what the task asks for, or tick the force box to approve it as it is"
 
 
-def apart_from_its_update_time(record: TaskRecord) -> TaskRecord:
-    """The record with the time of its last update set aside: the app's catalog keeps the
-    real clock and its twin a fake one."""
-    return replace(record, updated_at=COLLECTED)
+def twin(record: TaskRecord) -> TaskRecord:
+    """The record as it compares with its twin in the other catalog: the two were made apart,
+    so their canaries differ, with the name of the statement blob that carries them, and the
+    app's catalog keeps the real clock while its twin keeps a fake one."""
+    return replace(
+        record,
+        updated_at=COLLECTED,
+        canary_id="twin",
+        problem_statement_ref="sha256:" + "0" * 64,
+    )
 
 
 def test_an_approve_through_the_web_writes_the_rows_the_queue_writes(
@@ -737,15 +746,15 @@ def test_an_approve_through_the_web_writes_the_rows_the_queue_writes(
 
     assert (reply.status, reply.headers.get("location")) == (303, f"{item()}?done=approved")
     assert reply.text == ""
+    page = site.get(reply.headers.get("location", "")).text
+    assert '<p class="notice">Approved: the item is admitted.</p>' in page
     with FileCatalog(tmp_path / EXPECTED) as catalog:
         queue.approve(
             catalog, TASK_ID, reviewer="hana", bucket=BUCKET, brief=BRIEF, decided_at=LATER
         )
 
     web = stored(tmp_path / SERVED, TASK_ID)
-    assert apart_from_its_update_time(web) == apart_from_its_update_time(
-        stored(tmp_path / EXPECTED, TASK_ID)
-    )
+    assert twin(web) == twin(stored(tmp_path / EXPECTED, TASK_ID))
     assert web.admission_status is AdmissionStatus.ADMITTED
     assert (web.requirements_brief, web.difficulty.human_bucket) == (BRIEF, BUCKET)
     assert verdicts(tmp_path / SERVED, TASK_ID) == verdicts(tmp_path / EXPECTED, TASK_ID)
@@ -761,6 +770,8 @@ def test_a_reject_through_the_web_writes_the_rows_the_queue_writes(
     )
 
     assert (reply.status, reply.headers.get("location")) == (303, f"{item(OTHER)}?done=rejected")
+    page = site.get(reply.headers.get("location", "")).text
+    assert '<p class="notice">Rejected: the item is review_rejected.</p>' in page
     with FileCatalog(tmp_path / EXPECTED) as catalog:
         queue.reject(
             catalog, OTHER, reviewer="hana", reason="the tests are wrong", decided_at=LATER
@@ -769,9 +780,7 @@ def test_a_reject_through_the_web_writes_the_rows_the_queue_writes(
     web = stored(tmp_path / SERVED, OTHER)
     assert web.admission_status is AdmissionStatus.REJECTED
     assert web.rejection_code == "review_rejected"
-    assert apart_from_its_update_time(web) == apart_from_its_update_time(
-        stored(tmp_path / EXPECTED, OTHER)
-    )
+    assert twin(web) == twin(stored(tmp_path / EXPECTED, OTHER))
     assert verdicts(tmp_path / SERVED, OTHER) == verdicts(tmp_path / EXPECTED, OTHER)
 
 
@@ -799,9 +808,7 @@ def test_a_request_for_changes_through_the_web_writes_the_row_and_keeps_the_item
 
     web = stored(tmp_path / SERVED, TASK_ID)
     assert web.admission_status is AdmissionStatus.PENDING_REVIEW
-    assert apart_from_its_update_time(web) == apart_from_its_update_time(
-        stored(tmp_path / EXPECTED, TASK_ID)
-    )
+    assert twin(web) == twin(stored(tmp_path / EXPECTED, TASK_ID))
     assert verdicts(tmp_path / SERVED, TASK_ID) == verdicts(tmp_path / EXPECTED, TASK_ID)
 
 
@@ -829,9 +836,7 @@ def test_an_approve_can_prune_a_test_when_it_says_why(
 
     web = stored(tmp_path / SERVED, OTHER)
     assert (web.fail_to_pass, web.review_pruned_tests) == ((KEPT,), (F2P,))
-    assert apart_from_its_update_time(web) == apart_from_its_update_time(
-        stored(tmp_path / EXPECTED, OTHER)
-    )
+    assert twin(web) == twin(stored(tmp_path / EXPECTED, OTHER))
     assert verdicts(tmp_path / SERVED, OTHER) == verdicts(tmp_path / EXPECTED, OTHER)
 
 
@@ -864,7 +869,7 @@ def test_what_the_queue_refuses_is_said_on_the_item_page_and_nothing_is_written(
         (
             {"reviewer": "hana", "bucket": BUCKET, "brief": "short"},
             f"cannot approve {TASK_ID}: the brief is 5 characters, under the 40 of "
-            f"review.min_brief_chars; write more, or {GUARD}",
+            "review.min_brief_chars; write more, or tick the force box to approve it as it is",
         ),
         (
             {"reviewer": "hana", "prune": KEPT, "prune_reason": "not a test of this item"},
@@ -899,10 +904,11 @@ def test_a_placeholder_brief_is_approved_only_with_the_force_box_ticked_and_the_
     assert "Approve as it is, past the brief's guardrail" in page
 
     refused = site.post(f"{item()}/approve", form)
-    reply = site.post(f"{item()}/approve", {**form, "force": "yes"})
-
     assert refused.status == 400
     assert verdicts(tmp_path / SERVED, TASK_ID) == ()
+
+    reply = site.post(f"{item()}/approve", {**form, "force": "yes"})
+
     assert (reply.status, reply.headers.get("location")) == (303, f"{item()}?done=approved")
     said = "approved with --force: the brief is a placeholder (it says 'todo')"
     assert verdicts(tmp_path / SERVED, TASK_ID) == (
@@ -942,7 +948,9 @@ def test_an_admitted_item_has_no_actions_and_a_verdict_posted_to_it_is_refused(
     page = site.get(item(ADMITTED)).text
     assert 'id="actions"' not in page
     assert 'id="editor"' not in page
-    assert "To change it, retire it and review it again." in page
+    assert (
+        '<section id="closed"><p>To change it, retire it and review it again.</p></section>' in page
+    )
 
     for action, fields in (
         ("approve", {"bucket": BUCKET, "brief": BRIEF}),
