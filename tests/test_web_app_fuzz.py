@@ -47,7 +47,7 @@ HEADERS = (  # every answer carries these, the server's own refusals included
 )
 LOOPBACK = "loopback"  # a Wire's name for the Host the server answers on
 ABSENT = "none"  # and for a header it does not send
-TOKEN_PREFIX = len("csrf=" + "x" * 43 + "&")  # what the body starts with when it carries the token
+TOKEN_PREFIX = len("csrf=" + "x" * 43 + "&")  # the field the body starts with
 
 
 @pytest.fixture
@@ -92,8 +92,10 @@ class Wire:
     """A request as bytes go over the wire.
 
     ``host`` and ``origin`` name the header sent: the loopback, ``localhost``, ``none``, or the
-    text itself. The body is ``csrf=<the app's token>&`` when ``token`` is set, then ``body``;
-    as long a part of it is sent as the declared length says, when that is within the cap.
+    text itself. The body is ``csrf=<the app's token>&`` when ``token`` is set, then ``body``.
+    A client sends the body it declares: as long as the declared length says when that is
+    within the cap, the body repeated to reach it; all there is when none is declared or it is
+    over the cap.
     """
 
     method: str
@@ -110,7 +112,8 @@ class Wire:
         sent = (f"csrf={token}&".encode() if self.token else b"") + self.body
         read = _length(self.declared)
         if read is not None and read <= BODY_CAP:
-            sent = sent[:read]
+            # a client sends the body it declares: as long as it says, and no longer
+            sent = ((sent or b"-") * (read + 1))[:read]
         headers = (
             ("Host", self._host(port)),
             ("Origin", self._origin(port)),
@@ -166,16 +169,21 @@ def _refusal(wire: Wire, port: int) -> int | None:
     if (wire.kind or "")[: len(FORM)] != FORM:
         return 415
     origins = ("same", f"http://127.0.0.1:{port}", f"http://localhost:{port}")
-    if not (wire.token and wire.origin in origins):
+    # the token is the post's only when the body sent holds all of its field
+    if not (wire.token and length >= TOKEN_PREFIX and wire.origin in origins):
         return 403
     return None
 
 
 # what can go over the wire as itself: one byte of Latin-1, on a line, no blank
 _CHARS = st.characters(min_codepoint=0x21, max_codepoint=0xFF, exclude_characters="\x7f")
+# the request line holds no byte that str.split() reads as a blank: the server itself
+# refuses such a line before the app sees it
+_LINE = st.characters(min_codepoint=0x21, max_codepoint=0xFF, exclude_characters="\x7f\x85\xa0")
 # a header's value as the server reads it, on one line and with no blank at its edges
 _VALUE = st.text(_CHARS, max_size=24).map(lambda text: text.strip())
-_DIGITS = "0123456789٠١٢٣٤٥٦٧٨٩０１２３４５６７８９²"  # every digit but ASCII's, and ²
+_DIGITS = "0123456789٠١٢٣٤٥٦٧٨٩０１２３４５６７８９²¹³"  # of every script
+_WIRE_DIGITS = "0123456789²¹³½"  # the ones a header can carry: ASCII, and Latin-1's
 _TARGETS = (
     "/",
     item(TASK_ID),
@@ -188,7 +196,7 @@ _LENGTHS = st.one_of(
     st.sampled_from(
         ("", "12 ", "+12", "-1", "1e3", "0x10", "²", "¹", "³", "½", "12.0", "00000010")
     ),
-    st.text(_DIGITS, min_size=1, max_size=9),
+    st.text(_WIRE_DIGITS, min_size=1, max_size=9),
     st.integers(4290, 4305).map(lambda size: "1" * size),
     st.integers(BODY_CAP + 1, BODY_CAP * 99).map(str),
 )
@@ -196,13 +204,13 @@ _LENGTHS = st.one_of(
 
 @st.composite
 def _wire(draw: st.DrawFn) -> Wire:
-    """A request whose body, when its length is one the app reads, is as long as it declares."""
     token = draw(st.booleans())
     body = draw(st.binary(min_size=48, max_size=72))
+    # a length at or around the end of what the body holds
     short = str(draw(st.integers(0, len(body) + TOKEN_PREFIX * token)))
     return Wire(
         draw(st.sampled_from(("GET", "POST"))),
-        draw(st.one_of(st.sampled_from(_TARGETS), st.text(_CHARS, max_size=60).map(_slashed))),
+        draw(st.one_of(st.sampled_from(_TARGETS), st.text(_LINE, max_size=60).map(_slashed))),
         draw(st.one_of(st.sampled_from((LOOPBACK, "localhost", ABSENT)), _VALUE)),
         draw(st.one_of(st.sampled_from(("same", ABSENT)), _VALUE)),
         draw(st.one_of(st.none(), st.just(FORM), st.just(FORM + "; charset=utf-8"), _VALUE)),
