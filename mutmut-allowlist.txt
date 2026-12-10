@@ -18,6 +18,7 @@ assay.parsers.junit_xml.x__new_parser__mutmut_4@749f5ddf: expat matches encoding
 assay.parsers.junit_xml.x__parse_candidate__mutmut_4@b6782bbf: is_report is always overwritten on depth == 1 before any read
 assay.parsers.junit_xml.x__parse_candidate__mutmut_5@f029624c: is_report is always overwritten on depth == 1 before any read
 assay.parsers.junit_xml.x__parse_candidate__mutmut_12@397fcf93: blank_name is only tested by truthiness; False and None are indistinguishable
+assay.parsers.junit_xml.x__parse_candidate__mutmut_14@64cc18e7: closed is only tested by truthiness; False and None are indistinguishable
 assay.parsers.junit_xml.x_parse__mutmut_24@7ebbf846: cases, suites and by_suite gain one entry each per closed case, so zip stops at the same place whatever strict is
 assay.parsers.junit_xml.x_parse__mutmut_28@cf35403f: cases, suites and by_suite gain one entry each per closed case, so zip stops at the same place whatever strict is
 assay.parsers.junit_xml.x_parse__mutmut_29@62525d95: cases, suites and by_suite gain one entry each per closed case, so zip stops at the same place whatever strict is
