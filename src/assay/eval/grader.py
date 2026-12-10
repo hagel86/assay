@@ -564,27 +564,14 @@ class Grader:
             run_results: list[Grade] = []
             for _ in range(self._config.runs):
                 code, log, problem = self._run_once(task, grade_tree, secrets)
-                if problem == BUILD_FAILURE:
-                    run_results.append(
-                        Grade(
-                            outcome=Outcome.INVALID,
-                            error_code=BUILD_FAILURE,
-                            f2p_passed=0,
-                            f2p_total=f2p_total,
-                            p2p_passed=0,
-                            p2p_total=p2p_total,
-                            exit_code=code,
-                            log=log,
-                            flags=tuple(flags),
-                            dropped_test_paths=dropped_tests,
-                            dropped_protected_paths=dropped_protected,
-                        )
-                    )
-                    continue
                 if problem is not None or code is None:
                     run_results.append(
                         Grade(
-                            outcome=Outcome.INFRA_ERROR,
+                            # A run that reported no test case is the trial's own invalid
+                            # one; anything else that kept it from being graded is ours.
+                            outcome=Outcome.INVALID
+                            if problem == BUILD_FAILURE
+                            else Outcome.INFRA_ERROR,
                             error_code=problem or "grade_infra",
                             f2p_passed=0,
                             f2p_total=f2p_total,

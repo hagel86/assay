@@ -10,6 +10,7 @@ the stored verdict rows.
 from __future__ import annotations
 
 import json
+import locale
 import os
 import subprocess
 import sys
@@ -37,8 +38,16 @@ from test_review import (
     write_config,
 )
 
-from assay.catalog.records import AdmissionStatus, Difficulty, GateResults
+from assay.catalog.records import (
+    AdmissionStatus,
+    Difficulty,
+    GateResults,
+    StatementLeak,
+    StatementRewriter,
+    TrackerInfo,
+)
 from assay.catalog.store import FileCatalog
+from assay.cli import main
 from assay.config import load_config
 from assay.review import queue
 from assay.review.errors import ApprovalRequirements, PruneNotAllowed, ReviewError
@@ -50,6 +59,12 @@ FLAKY = "tests/test_n1.py::test_flaky"
 STALE = "tests/test_util.py::test_stale"
 OUTSIDE_A = "tests/test_refund.py::test_not_stated"
 OUTSIDE_B = "tests/test_other.py::test_never_existed"
+# A record whose statement the pull's own text stood for (COLLECTOR section 7), as the
+# pipeline writes it: checked, unrewritten, showing the fix in two places.
+CHECKED = TrackerInfo("github_issues", "", None, None, "pull_request", (), True)
+REWRITER = StatementRewriter("fake-rewriter rewrite", "fake-rewriter 2.1.0")
+ORIGINAL_REF = "sha256:" + "a1" * 32
+LEAKS = (StatementLeak("gold_line", "x" * 30), StatementLeak("new_identifier", "_refill_queue"))
 
 
 # --- what a refusal says -------------------------------------------------------------------------
@@ -419,6 +434,70 @@ def test_the_queue_item_view_names_every_field_of_the_record(tmp_path: Path) -> 
     ], view
 
 
+def test_the_queue_item_view_names_the_statement_s_leaks_and_its_rewriter(
+    tmp_path: Path,
+) -> None:
+    """A record whose statement was read for the fix keeps where its statement shows
+    the fix and what rewrote it: the view spells each leak as kind and detail, and the
+    rewriter as command and version."""
+    record = make_record(
+        pending_id(1),
+        "payments-core",
+        status=AdmissionStatus.PENDING_REVIEW,
+        collected_at=COLLECTED,
+        rejection_code=None,
+        tracker=CHECKED,
+        gates=GateResults(
+            g1_oracle=True,
+            g2_pre_fix_failure=True,
+            g3_flake_runs=3,
+            g4_exploit="not_run",
+            leak_flags=("gold_line", "new_identifier"),
+            redactions=0,
+        ),
+        statement_leaks=LEAKS,
+        statement_rewriter=REWRITER,
+        original_statement_ref=ORIGINAL_REF,
+    )
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(record)
+        stored = catalog.get_record(record.task_id)
+        assert stored is not None
+        view = queue.item_view(stored, catalog.review_verdicts(record.task_id))
+
+    assert view["statement_leaks"] == [
+        {"kind": "gold_line", "detail": "x" * 30},
+        {"kind": "new_identifier", "detail": "_refill_queue"},
+    ], view
+    assert view["statement_rewriter"] == {
+        "command": "fake-rewriter rewrite",
+        "version": "fake-rewriter 2.1.0",
+    }, view
+
+
+def test_the_queue_item_view_of_a_checked_record_without_a_rewriter_keeps_none(
+    tmp_path: Path,
+) -> None:
+    """A checked record whose statement the pull's own text stood for, unrewritten and
+    showing nothing of the fix, keeps neither leak nor rewriter in its view."""
+    record = make_record(
+        pending_id(1),
+        "payments-core",
+        status=AdmissionStatus.PENDING_REVIEW,
+        collected_at=COLLECTED,
+        rejection_code=None,
+        tracker=CHECKED,
+    )
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_record(record)
+        stored = catalog.get_record(record.task_id)
+        assert stored is not None
+        view = queue.item_view(stored, catalog.review_verdicts(record.task_id))
+
+    assert view["statement_leaks"] == [], view
+    assert view["statement_rewriter"] is None, view
+
+
 # --- the lines `review list` prints --------------------------------------------------------------
 
 
@@ -578,6 +657,69 @@ def test_the_item_page_json_sorts_its_keys(
     assert view["task_id"] == record.task_id, view
 
 
+def test_the_item_page_names_where_the_statement_leaked_and_its_own_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`review show` as text names each place a read statement shows the fix, joined
+    into the one line a reviewer reads, and says when the pull's own text stood for
+    the statement."""
+    config = write_config(tmp_path)
+    record = make_record(
+        pending_id(1),
+        "payments-core",
+        status=AdmissionStatus.PENDING_REVIEW,
+        collected_at=COLLECTED,
+        rejection_code=None,
+        tracker=CHECKED,
+        gates=GateResults(
+            g1_oracle=True,
+            g2_pre_fix_failure=True,
+            g3_flake_runs=3,
+            g4_exploit="not_run",
+            leak_flags=("gold_line", "new_identifier"),
+            redactions=0,
+        ),
+        statement_leaks=LEAKS,
+    )
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.upsert_record(record)
+
+    assert main(["review", "show", record.task_id, "--config", str(config)]) == 0
+
+    out = capsys.readouterr().out
+    assert f"{record.task_id}: pending_review, severity 2" in out, out
+    leaked = f"leaked from the fix: gold_line ({'x' * 30}), new_identifier (_refill_queue)"
+    assert leaked in out, out
+    assert "statement: the pull's own text" in out, out
+
+
+def test_the_item_page_names_the_rewriter_of_a_rewritten_statement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A record whose statement a rewriter rewrote names it: the command as the config
+    gave it and the version the rewriter itself reported, and no leaked-from line."""
+    config = write_config(tmp_path)
+    record = make_record(
+        pending_id(1),
+        "payments-core",
+        status=AdmissionStatus.PENDING_REVIEW,
+        collected_at=COLLECTED,
+        rejection_code=None,
+        tracker=CHECKED,
+        statement_rewriter=REWRITER,
+        original_statement_ref=ORIGINAL_REF,
+    )
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.upsert_record(record)
+
+    assert main(["review", "show", record.task_id, "--config", str(config)]) == 0
+
+    out = capsys.readouterr().out
+    assert f"{record.task_id}: pending_review, severity 1" in out, out
+    assert "statement: rewritten by fake-rewriter rewrite (fake-rewriter 2.1.0)" in out, out
+    assert "leaked from the fix" not in out, out
+
+
 # --- the lines a verdict command prints ----------------------------------------------------------
 
 
@@ -637,6 +779,39 @@ def test_the_brief_file_is_decoded_as_utf_8_even_where_the_locale_is_not(
 
     assert done.returncode == 0, (done.returncode, done.stdout, done.stderr)
     assert "approved" in done.stdout, done.stdout
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        admitted = catalog.get_record(task_id)
+        assert admitted is not None
+        assert admitted.requirements_brief == "café — the exposant élever"
+
+
+def test_the_brief_file_is_read_as_utf_8_by_this_process_too_when_its_locale_is_not(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same, called in this process: a mutation gate changes only the code a test
+    runs in the process, so a child process's run cannot stand for this one."""
+    config = load_config(str(write_config(tmp_path)))
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = store_pending(catalog, 1)
+    brief_path = tmp_path / "brief.txt"
+    brief_path.write_text("café — the exposant élever", encoding="utf-8")
+    own = locale.setlocale(locale.LC_CTYPE)
+    locale.setlocale(locale.LC_CTYPE, "C")
+    try:
+        rc = queue.run_approve(
+            config,
+            task_id,
+            reviewer=REVIEWER,
+            bucket=None,
+            brief=None,
+            brief_file=str(brief_path),
+            prune_f2p=(),
+            reason=None,
+        )
+    finally:
+        locale.setlocale(locale.LC_CTYPE, own)
+
+    assert rc == 0, capsys.readouterr().err
     with FileCatalog(tmp_path / "catalog") as catalog:
         admitted = catalog.get_record(task_id)
         assert admitted is not None

@@ -48,6 +48,7 @@ from assay.collect import registry
 from assay.collect.diffsplit import Rejected, split_diff
 from assay.collect.pipeline import CollectResult
 from assay.collect.record import build_statement, canary_line
+from assay.collect.statement import FixFacts, find_leaks
 from assay.config import ConfigError, load_config
 from assay.config.loader import EffectiveSourceConfig
 from assay.config.schema import IssueTrackerConfig, ReviewConfig
@@ -97,6 +98,21 @@ def land(history: History, number: int, source: str, title: str, body: str) -> N
     landed = history.land(
         number, {f"tests/test_n{number}.py": "def test_it(): ...\n", f"src/mod{number}.py": source}
     )
+    pull = replace(landed.pull, title=title, body=body)
+    base = landed.merge_base.base_commit
+    assert base is not None and pull.merge_commit_sha is not None
+    when = pull.created_at
+    history.source.add_pull(
+        pull,
+        files=landed.files,
+        commits=[Commit(pull.merge_commit_sha, (base,), when, when, f"pull {number}")],
+        merge_base=landed.merge_base,
+    )
+
+
+def land_paths(history: History, number: int, files: dict[str, str], title: str, body: str) -> None:
+    """Land pull ``number`` changing exactly ``files``, with the given title and body."""
+    landed = history.land(number, files)
     pull = replace(landed.pull, title=title, body=body)
     base = landed.merge_base.base_commit
     assert base is not None and pull.merge_commit_sha is not None
@@ -250,6 +266,68 @@ def test_a_statement_showing_the_fix_is_flagged_and_waits_for_review(
     assert item_severity(record) == 2
 
 
+# What only the collector, which holds the base tree, can find of the fixture's fix: its one
+# path, and the three names its new file introduces that no test and no file of the tree has.
+NAMES = ("BurstLimiter", "RateExceeded", "_drain_queue")
+
+
+def test_a_checked_record_keeps_what_its_statement_is_read_against(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    land_leaky(history)
+
+    take(history, catalog, tmp_path, pull_texted(), 1)
+
+    # The collector alone holds the base tree, so the record keeps what it alone could find.
+    record = record_of(catalog, 1)
+    assert record.gold_paths == ("src/mod1.py",)
+    assert record.fix_identifiers == NAMES
+    # Read from the record alone, without the tree, the statement shows the same leaks.
+    facts = FixFacts(
+        gold_patch=catalog.get_blob(record.gold_patch_ref).decode("utf-8"),
+        test_patch=catalog.get_blob(record.test_patch_ref).decode("utf-8"),
+        gold_paths=record.gold_paths,
+        new_identifiers=record.fix_identifiers,
+    )
+    statement = catalog.get_blob(record.problem_statement_ref).decode("utf-8")
+
+    assert find_leaks(statement, facts) == LEAKS
+
+
+def test_a_record_whose_statement_was_rewritten_keeps_them_too(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    land_leaky(history)
+    command, _ = rewriter(tmp_path, KEEPING)
+
+    take(history, catalog, tmp_path, pull_texted(statement_rewriter=tuple(command)), 1)
+
+    record = record_of(catalog, 1)
+    assert (record.gold_paths, record.fix_identifiers) == (("src/mod1.py",), NAMES)
+
+
+def test_the_fix_s_paths_follow_the_source_s_test_paths_not_the_defaults(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    """The sides follow the source's ``test_paths`` when it names them, not the default
+    matcher: a fixture file only the configured paths call a test is kept out of the
+    fix's paths, so a statement naming it shows no leak of it."""
+    history.repo.commit({"src/mod0.py": BASE_CODE}, "base code")
+    land_paths(
+        history,
+        1,
+        {"fixtures/cases.yaml": "burst: once\n", "src/mod1.py": FIX},
+        "Add a limiter",
+        "Bursts are capped by the cases in `fixtures/cases.yaml`.",
+    )
+
+    take(history, catalog, tmp_path, pull_texted(test_paths=("fixtures/**",)), 1)
+
+    record = record_of(catalog, 1)
+    assert record.gold_paths == ("src/mod1.py",)
+    assert record.statement_leaks == ()
+
+
 def test_a_statement_with_nothing_of_the_fix_waits_for_review_at_severity_1(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
@@ -337,6 +415,8 @@ def test_a_ticket_s_statement_is_neither_rewritten_nor_read(
     )
     assert (record.gates.leak_flags, record.statement_leaks) == ((), ())
     assert (record.original_statement_ref, record.statement_rewriter) == (None, None)
+    # A ticket's statement is not read for the fix, so the record keeps nothing to read it against.
+    assert (record.gold_paths, record.fix_identifiers) == ((), ())
     assert not kept.exists()
     assert record.admission_status is AdmissionStatus.ADMITTED  # as any ticket's statement
 
@@ -479,6 +559,63 @@ def test_a_rewrite_or_a_leak_is_kept_only_on_a_statement_that_was_read() -> None
         changed(unchecked, statement_rewriter=REWRITER, original_statement_ref=ORIGINAL_REF)
     with pytest.raises(ValueError):
         changed(unchecked, statement_leaks=(StatementLeak("gold_path", "src/limiter.py"),))
+
+
+PATHS = ("src/a.py", "src/b.py")
+NAMES_SORTED = ("_b", "a_c")
+
+
+def test_the_fix_s_paths_and_names_are_sorted_and_named_once() -> None:
+    record = checked_record()
+
+    kept = changed(record, gold_paths=PATHS, fix_identifiers=NAMES_SORTED)
+    assert (kept.gold_paths, kept.fix_identifiers) == (PATHS, NAMES_SORTED)
+    for wrong in (
+        {"gold_paths": PATHS[::-1]},
+        {"fix_identifiers": NAMES_SORTED[::-1]},
+        {"gold_paths": (PATHS[1], PATHS[1])},
+        {"fix_identifiers": (NAMES_SORTED[1], NAMES_SORTED[1])},
+    ):
+        with pytest.raises(ValueError):
+            changed(record, **wrong)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"gold_paths": ("src/a.py", "")},
+        {"gold_paths": ("src/a.py", " ")},
+        {"fix_identifiers": ("a_c", "2x")},
+        {"fix_identifiers": ("a_c", "a-b")},
+        {"fix_identifiers": ("a_c", "")},
+    ],
+    ids=["no-path", "spaces", "a-digit-first", "a-hyphen", "no-name"],
+)
+def test_a_path_is_a_path_and_a_name_is_an_identifier(change: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        changed(checked_record(), **change)
+
+
+def test_the_fix_s_paths_and_names_are_kept_only_on_a_statement_that_was_read() -> None:
+    unchecked = changed(
+        checked_record(),
+        tracker=replace(CHECKED, statement_checked=False),
+        statement_leaks=(),
+        gates=make_task_record().gates,
+    )
+
+    with pytest.raises(ValueError):
+        changed(unchecked, gold_paths=PATHS)
+    with pytest.raises(ValueError):
+        changed(unchecked, fix_identifiers=NAMES_SORTED)
+
+
+def test_the_fix_s_paths_and_names_round_trip_through_the_store(tmp_path: Path) -> None:
+    record = changed(checked_record(), gold_paths=PATHS, fix_identifiers=NAMES_SORTED)
+
+    with FileCatalog(tmp_path) as catalog:
+        catalog.upsert_unique_record(record)
+        assert catalog.get_record(record.task_id) == record
 
 
 # --- the command: the review queue -----------------------------------------------------------
