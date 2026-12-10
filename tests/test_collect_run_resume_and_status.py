@@ -285,6 +285,9 @@ def test_a_resume_refused_by_the_run_s_own_live_lease_says_whose_it_is(
     run_id = journal_of(tmp_path).stem
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.acquire_lease(run_id, ttl=timedelta(minutes=10)) is LeaseStatus.ACQUIRED
+    # the refusal comes before any source runs: a quiet provider here keeps a mutant that
+    # skips the refusal from dying on the crashing one instead of on the refusal itself
+    fake_providers(monkeypatch, {"a": gated_source()})
 
     with pytest.raises(JournalError) as excinfo:
         run_resume(load_config(str(config)))
