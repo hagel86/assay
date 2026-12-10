@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import GitRepo
+from conftest import GIT_ENV, GitRepo
 from test_collect_cli import T0, _FailingSource, fake_providers, gated_source, source_entry
 from test_collect_pipeline import History, good
 
@@ -60,6 +60,15 @@ def _config(directory: Path, filename: str, sources: list[dict[str, Any]], **ext
     path = directory / filename
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
     return path
+
+
+@pytest.fixture
+def git_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fixed author and committer the ``git_repo`` fixture gives a repository, for the
+    repositories the configs here build beside themselves: with no identity of the
+    machine's to fall back on, as a fresh runner has none."""
+    for name, value in GIT_ENV.items():
+        monkeypatch.setenv(name, value)
 
 
 def _skipping(
@@ -219,7 +228,10 @@ def _watermark(catalog: Path, source_id: str) -> Watermark | None:
 
 
 def test_two_configs_with_catalogs_of_their_own_are_both_collected_and_the_summary_names_both(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_identity: None,
 ) -> None:
     cats, cats_source = _admitting(tmp_path / "cats", "assay.yml", "a")
     dogs, dogs_source = _admitting(tmp_path / "dogs", "assay.yaml", "b")
@@ -240,7 +252,7 @@ def test_two_configs_with_catalogs_of_their_own_are_both_collected_and_the_summa
 
 
 def test_configs_naming_one_catalog_take_turns_and_the_catalog_is_whole_afterwards(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_identity: None
 ) -> None:
     store = f"file://{tmp_path / 'store'}"
     cats, cats_source = _admitting(tmp_path / "cats", "assay.yml", "a", catalog=store)
@@ -358,7 +370,10 @@ def test_jobs_below_one_is_a_usage_error(
 
 
 def test_a_config_that_cannot_be_read_fails_alone_and_the_other_still_finishes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_identity: None,
 ) -> None:
     cats, cats_source = _admitting(tmp_path / "cats", "assay.yml", "a")
     dogs = _config(
@@ -880,7 +895,10 @@ def test_a_line_another_thread_prints_while_a_config_runs_is_written_as_it_is(
 
 
 def test_a_dry_run_after_a_real_one_counts_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_identity: None,
 ) -> None:
     cats, cats_source = _admitting(tmp_path / "cats", "assay.yml", "a")
     dogs, dogs_source = _admitting(tmp_path / "dogs", "assay.yaml", "b")
