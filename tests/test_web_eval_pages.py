@@ -85,41 +85,57 @@ def write_eval_config(root: Path) -> Path:
     return path
 
 
+def make_run(
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    run_id: str,
+    arms: tuple[str, ...],
+    *,
+    status: str = "running",
+) -> None:
+    """A run with an arm for each of ``arms``, storing ``config`` as a run stores its own."""
+    store.create_run(
+        run_id=run_id,
+        config_hash=HASH,
+        config_blob=catalog.put_blob(canonical_json(config).encode("utf-8")),
+        task_set_hash=HASH,
+        prompt_hash=HASH,
+        seed=11,
+        sandbox_backend="docker",
+        budget_json="{}",
+        assay_version="0.1.0",
+    )
+    for number, arm_id in enumerate(arms, start=1):
+        store.add_arm(EvalArm(run_id, arm_id, HASH, "fake", "1.0", None, None, f"m{number}", "{}"))
+    if status != "running":
+        store.set_run_status(run_id, status)
+
+
+def make_trial(
+    store: EvalStore, run_id: str, arm: str, task: str, outcome: Outcome | None, **kept: Any
+) -> EvalTrial:
+    """The trial of ``task`` at epoch 0 on ``arm``, finished as ``outcome`` says."""
+    planned = store.plan_trials(run_id, [(arm, task, 0)])[0]
+    if outcome is not None:
+        store.finish_trial(planned.trial_id, outcome, **kept)
+    return planned
+
+
 def eval_runs(root: Path, config: EvalConfig) -> None:
     """Two eval runs over the catalog's items, and an edit of TASK_ID's statement after
     both were planned."""
     clock = FakeClock(NOW)
     with FileCatalog(root, clock=clock) as catalog:
         store = EvalStore(catalog)
-        config_blob = catalog.put_blob(canonical_json(config).encode("utf-8"))
 
-        def run(run_id: str, arms: tuple[str, ...], *, status: str = "running") -> None:
-            store.create_run(
-                run_id=run_id,
-                config_hash=HASH,
-                config_blob=config_blob,
-                task_set_hash=HASH,
-                prompt_hash=HASH,
-                seed=11,
-                sandbox_backend="docker",
-                budget_json="{}",
-                assay_version="0.1.0",
-            )
-            for number, arm_id in enumerate(arms, start=1):
-                store.add_arm(
-                    EvalArm(run_id, arm_id, HASH, "fake", "1.0", None, None, f"m{number}", "{}")
-                )
-            if status != "running":
-                store.set_run_status(run_id, status)
+        def run(run_id: str, arms: tuple[str, ...], **given: Any) -> None:
+            make_run(store, catalog, config, run_id, arms, **given)
 
         def trial(
             run_id: str, arm: str, task: str, outcome: Outcome | None, **kept: Any
         ) -> EvalTrial:
-            """The trial of ``task`` at epoch 0 on ``arm``, finished as ``outcome`` says."""
-            planned = store.plan_trials(run_id, [(arm, task, 0)])[0]
-            if outcome is not None:
-                store.finish_trial(planned.trial_id, outcome, **kept)
-            return planned
+            return make_trial(store, run_id, arm, task, outcome, **kept)
 
         run(DAY, (ARM_A,), status="finished")
         trial(DAY, ARM_A, TASK_ID, Outcome.PASSED, agent_wall_seconds=3.0)
