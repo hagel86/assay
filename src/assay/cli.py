@@ -15,6 +15,7 @@ from assay.collect.batch import NoConfigMatch, collect_configs, expand_configs
 from assay.collect.journal import JournalError
 from assay.collect.run import run_collect, run_resume, run_status
 from assay.config import ConfigError, load_config
+from assay.config.errors import placed
 from assay.eval import run as eval_run
 from assay.eval.config import load_eval_config
 from assay.review.errors import ReviewError
@@ -382,6 +383,22 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     return parser, collect
 
 
+def _given_config(args: argparse.Namespace) -> str | None:
+    """The config file the command was given, as it was given it: the first of a collect's,
+    whose several configs each report their own."""
+    given = args.config
+    if isinstance(given, list):
+        given = given[0] if given else None
+    return None if given is None else str(given)
+
+
+def _config_error(given: str | None, error: ConfigError) -> None:
+    """One line per problem of a config the command cannot use: ``assay: <file>: <key
+    path>: <message>``, the file the problem was found in."""
+    for problem in error.problems:
+        print(f"assay: {placed(error.file or given, problem)}", file=sys.stderr)
+
+
 def _one_config(args: argparse.Namespace) -> Callable[[Path], int]:
     """A collect of one config file under the command's other options: what each of
     several configs in one command runs as."""
@@ -433,8 +450,7 @@ def main(argv: list[str] | None = None) -> int:
                     config, args.task_id, reviewer=args.reviewer, note=args.note
                 )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except ReviewError as error:
             print(f"assay: {error}", file=sys.stderr)
@@ -473,8 +489,7 @@ def main(argv: list[str] | None = None) -> int:
                 config, args.task_id, reason=args.reason, retired_by=args.retired_by
             )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except UnknownTask as error:
             print(f"assay: {error}", file=sys.stderr)
@@ -517,8 +532,7 @@ def main(argv: list[str] | None = None) -> int:
                 removed_by=args.removed_by,
             )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except OSError as error:
             print(f"assay: {error}", file=sys.stderr)
@@ -559,8 +573,7 @@ def main(argv: list[str] | None = None) -> int:
                 config_dir=paths[0].absolute().parent,
             )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except JournalError as error:
             print(f"assay: {error}", file=sys.stderr)
@@ -612,8 +625,7 @@ def main(argv: list[str] | None = None) -> int:
                 as_json=args.as_json,
             )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except CatalogError as error:
             print(f"assay: {error}", file=sys.stderr)

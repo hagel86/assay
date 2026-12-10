@@ -385,7 +385,7 @@ def test_a_config_file_that_is_not_there_fails_alone_and_the_others_still_finish
 
     captured = capsys.readouterr()
     assert rc == 1
-    assert "birds: assay: assay.yml: file not found" in captured.err, captured.err
+    assert f"birds: assay: {birds}: file not found" in captured.err, captured.err
     assert "assay: 1 of 3 configs failed: birds (exit code 1)" in captured.err
     assert _watermark(tmp_path / "cats" / "catalog", "a") == Watermark(T0, 1)
     assert _watermark(tmp_path / "dogs" / "catalog", "b") == Watermark(T0, 1)
@@ -530,7 +530,7 @@ def test_a_named_source_is_collected_from_every_config_that_has_it_and_fails_onl
 
     captured = capsys.readouterr()
     assert rc == 1
-    assert "dogs: assay: sources: no source with id 'b'" in captured.err, captured.err
+    assert f"dogs: assay: {dogs}: sources: no source with id 'b'" in captured.err, captured.err
     assert "assay: 1 of 2 configs failed: dogs (exit code 1)" in captured.err
     assert _watermark(tmp_path / "cats" / "catalog", "a") is None
     assert _watermark(tmp_path / "cats" / "catalog", "b") == Watermark(T0, 1)

@@ -41,7 +41,7 @@ from assay.testing.fake_source import FakeSource
 PINNED_BASE = f"FROM python@{PIN}\n"  # a recipe the lint passes
 UNPINNED_BASE = "FROM python:3.11-slim\n"  # the lint refuses its first line
 UNPINNED_FINDING = (
-    "assay: sources.widget.environment.dockerfile:1: unpinned_base: base image "
+    "sources.widget.environment.dockerfile:1: unpinned_base: base image "
     "'python:3.11-slim' is not pinned by digest (name@sha256:<64 hex digits>)"
 )
 MERGED_AT = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -193,7 +193,7 @@ def test_the_recipe_beside_the_config_is_the_one_linted(tmp_path: Path) -> None:
     done = _assay(clone, "collect", "--dry-run", "--config", str(config))
 
     assert done.returncode == 1, (done.returncode, done.stdout)
-    assert done.stderr.splitlines() == [UNPINNED_FINDING], done.stderr
+    assert done.stderr.splitlines() == [f"assay: {config}: {UNPINNED_FINDING}"], done.stderr
 
 
 def test_a_recipe_missing_beside_the_config_is_not_taken_from_the_working_directory(
@@ -207,7 +207,7 @@ def test_a_recipe_missing_beside_the_config_is_not_taken_from_the_working_direct
 
     assert done.returncode == 1, (done.returncode, done.stdout)
     assert done.stderr.splitlines() == [
-        "assay: sources.widget.environment.dockerfile: file not found"
+        f"assay: {config}: sources.widget.environment.dockerfile: file not found"
     ], done.stderr
 
 
@@ -226,7 +226,7 @@ def test_an_absolute_recipe_is_taken_as_written(tmp_path: Path) -> None:
     done = _assay(clone, "collect", "--dry-run", "--config", str(config))
 
     assert done.returncode == 1, (done.returncode, done.stdout)
-    assert done.stderr.splitlines() == [UNPINNED_FINDING], done.stderr
+    assert done.stderr.splitlines() == [f"assay: {config}: {UNPINNED_FINDING}"], done.stderr
 
 
 def test_a_file_uri_catalog_is_taken_as_written(
