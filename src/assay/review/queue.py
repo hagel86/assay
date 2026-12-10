@@ -769,7 +769,10 @@ def run_show_statement(
             edits = catalog.statement_edits(task_id)
             if edits:
                 chosen = edits[0].old_ref
-        text = catalog.get_blob(chosen).decode("utf-8")
+        try:
+            text = catalog.get_blob(chosen).decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise BlobStoreError(f"blob {chosen} is not UTF-8 text") from error
     print(text)
     return 0
 
