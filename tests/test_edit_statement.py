@@ -595,7 +595,8 @@ def test_a_comment_left_open_takes_the_rest_of_the_text_with_it(tmp_path: Path) 
         after = edit(catalog, f"{CLEAN}\n<!-- and also: the helper is called _drain_queue")
 
         assert text_of(catalog, after) == f"{CLEAN}\n\n{canary_line(catalog.canary_id)}"
-        assert after.gates.leak_flags == ("unclosed_html_comment",)
+        # As at collection: the open comment was stripped like any other, and it took the rest.
+        assert after.gates.leak_flags == ("html_comment", "unclosed_html_comment")
         assert after.statement_leaks == ()  # what the comment took is not read
         assert queue.item_severity(after) == 2
 
@@ -614,9 +615,12 @@ def test_a_ticket_s_statement_is_flagged_by_section_7_alone_as_at_collection(
         assert noted.gates.leak_flags == ("html_comment",)
         assert queue.item_severity(noted) == 1
 
+        # The comment gone, the stored statement is the same text: no edit is written, and
+        # the flags are those of the text as it now stands.
         clean = edit(catalog, CLEAN)
         assert clean.gates.leak_flags == ()
         assert queue.item_severity(clean) == 0
+        assert len(catalog.statement_edits(TASK_ID)) == 2
 
 
 # --- secrets --------------------------------------------------------------------------------
@@ -693,8 +697,8 @@ def test_review_show_json_lists_the_history_and_the_text_lists_it_too(
     assert "statement history:" in lines
     at = lines.index("statement history:")
     assert lines[at + 1 :] == [
-        f"{NOW.isoformat()} by {REVIEWER}: {REASON}",
-        f"{first} -> {second}",
+        f"  {NOW.isoformat()} by {REVIEWER}: {REASON}",
+        f"    {first} -> {second}",
     ]
 
 

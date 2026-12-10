@@ -702,6 +702,15 @@ class StatementEdit:
     new_ref: str
     decided_at: datetime
 
+    def __post_init__(self) -> None:
+        where = "StatementEdit"
+        require_task_id(self.task_id, f"{where}.task_id")
+        require_str(self.reviewer, f"{where}.reviewer")
+        require_str(self.reason, f"{where}.reason")
+        require_sha256(self.old_ref, f"{where}.old_ref")
+        require_sha256(self.new_ref, f"{where}.new_ref")
+        require_aware(self.decided_at, f"{where}.decided_at")
+
 
 @dataclass(frozen=True)
 class SourceRemoval:
