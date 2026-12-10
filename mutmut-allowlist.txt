@@ -200,6 +200,9 @@ assay.config.schema.x__auth__mutmut_213@8927f543: a vault reference is refused i
 assay.config.schema.x__host_auth__mutmut_4@30dda5ee: tracker is read only for its truth, and None is as false as False
 assay.config.schema.x__host_identity__mutmut_22@8529687f: the text is lower-cased first, so no capital X is left for the strip to take
 assay.config.schema.x__api_base_host__mutmut_16@8529687f: the text is lower-cased first, so no capital X is left for the strip to take
+assay.config.schema.x__readers__mutmut_55@18623df2: an absent read and a None one are refused alike, as neither "*" nor a list
+assay.config.schema.x__readers__mutmut_57@a3415b96: get with no default is None: the same refusal as above by another spelling
+assay.config.schema.x_build_config__mutmut_12@4670b69e: a path of "" and one of None spell the same in _at: the key alone
 
 # collect.validation
 assay.collect.validation.x_run_tests__mutmut_20@261a98b0: typing.cast returns its second argument whatever its first is
