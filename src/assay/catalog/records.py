@@ -313,6 +313,8 @@ class TaskRecord:
     statement_rewriter: StatementRewriter | None = (
         None  # the rewriter that rewrote it, and its version
     )
+    gold_paths: tuple[str, ...] = ()  # the paths only the gold patch changes; section 7
+    fix_identifiers: tuple[str, ...] = ()  # the names the fix adds that nothing else holds
     verification_tier: VerificationTier | None = None  # how it came to be admitted; E8
     requirements_brief: str | None = None  # the reviewer's brief; None until a reviewer writes one
     review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted
