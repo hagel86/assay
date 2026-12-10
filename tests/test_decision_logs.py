@@ -19,8 +19,15 @@ from typing import Any
 
 import pytest
 from conftest import GitRepo
-from test_collect_cli import fake_providers, source_entry, write_config
-from test_collect_pipeline import History
+from test_collect_cli import (
+    IMAGE,
+    fake_providers,
+    gated_source,
+    record_collect_source,
+    source_entry,
+    write_config,
+)
+from test_collect_pipeline import History, make_effective
 from test_validation import ALL_PASS, ran
 
 import assay.cli as cli
@@ -28,13 +35,15 @@ import assay.collect.registry as registry
 from assay.catalog.blobs import BlobMissing
 from assay.catalog.records import DecisionRun
 from assay.catalog.store import FileCatalog
-from assay.collect.runlog import RUN_LOG_BYTES, RunLog, keep
-from assay.collect.validation import SETUP_FAILED, RunnerTimeout
+from assay.collect.pipeline import collect_source
+from assay.collect.runlog import RUN_LOG_BYTES, SETUP_FAILED, RunLog, keep
+from assay.collect.validation import RunnerTimeout
 from assay.config import ConfigError
 from assay.config.loader import load_config
 from assay.testing.fake_testrunner import FakeTestRunner
 
 TASK_ID = "github:acme/widget:1"
+PIPELINE_TASK = "github:acme/payments-core:1"
 # What a test command prints when the setup it runs in is broken: no report, at any exit code.
 BROKEN = "npm ERR! could not find a passwd entry for the current user\n"
 NO_TARGET = "make: *** No rule to make target 'test'.  Stop.\n"
@@ -71,10 +80,15 @@ def _decision(catalog: FileCatalog, task_id: str = TASK_ID) -> Any:
     return decision
 
 
-def _text(catalog: FileCatalog, run: DecisionRun) -> str:
-    """The log a kept run names; a run whose log was dropped fails the test."""
+def _blob(catalog: FileCatalog, run: DecisionRun) -> bytes:
+    """The blob a kept run names; a run whose log was dropped fails the test."""
     assert run.ref is not None, "the run names no blob"
-    return catalog.get_blob(run.ref).decode("utf-8")
+    return catalog.get_blob(run.ref)
+
+
+def _text(catalog: FileCatalog, run: DecisionRun) -> str:
+    """The log a kept run names."""
+    return _blob(catalog, run).decode("utf-8")
 
 
 def _stored(catalog: FileCatalog, run: RunLog) -> DecisionRun:
@@ -126,20 +140,47 @@ def test_a_rejection_keeps_what_each_run_printed_and_says_which_runs_failed(
 def test_a_credential_a_run_printed_reaches_no_stored_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
 ) -> None:
-    monkeypatch.setenv("ASSAY_TOKEN_A", TOKEN)
-    _collect(
-        tmp_path,
-        monkeypatch,
-        git_repo,
-        [(0, ""), *[(1, f"fetching {TOKEN} from the registry\n{BROKEN}")] * 3],
-        token_env="ASSAY_TOKEN_A",
-    )
+    history = History(git_repo)
+    history.land(1)
+    printed = f"fetching {TOKEN} from the registry\n{BROKEN}"
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([(0, ""), *[(1, printed)] * 3]))
+    (tmp_path / "work").mkdir()
 
     with FileCatalog(tmp_path / "catalog") as catalog:
-        texts = [_text(catalog, run) for run in _decision(catalog).runs]
+        collect_source(
+            make_effective(),
+            history.source,
+            catalog,
+            registry.runner(),
+            image_digest=IMAGE,
+            workdir=tmp_path / "work",
+            holder="run-1",
+            secrets=(TOKEN,),
+            log_budget=64 * MEBIBYTE,
+        )
+        texts = [_text(catalog, run) for run in _decision(catalog, PIPELINE_TASK).runs]
+
     assert texts[0] == ""
     assert texts[1] == f"fetching *** from the registry\n{BROKEN}", texts[1]
     assert TOKEN not in "".join(texts)
+
+
+def test_the_source_s_credentials_and_the_cap_are_handed_to_the_collector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ASSAY_TOKEN_A", TOKEN)
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", auth={"method": "token", "token_env": "ASSAY_TOKEN_A"})],
+        retention={"rejection_log_bytes": 4096},
+    )
+    fake_providers(monkeypatch, {"a": gated_source()})
+    calls = record_collect_source(monkeypatch)
+
+    assert cli.main(["collect", "--config", str(config)]) == 0
+
+    assert calls[0]["secrets"] == (TOKEN,)
+    assert calls[0]["log_budget"] == 4096
 
 
 def test_a_log_over_the_size_keeps_its_head_and_its_tail_and_says_how_much_was_cut(
@@ -153,7 +194,7 @@ def test_a_log_over_the_size_keeps_its_head_and_its_tail_and_says_how_much_was_c
 
     assert stored.startswith("head of the log\nxxx"), stored[:80]
     assert stored.endswith("xxx\ntail of the log\n"), stored[-80:]
-    cut = len(output) - stored.count("x")
+    cut = len(output.encode("utf-8")) - RUN_LOG_BYTES
     assert f"\n[... {cut} bytes cut ...]\n" in stored, stored[RUN_LOG_BYTES // 2 :][:60]
     assert kept.cut == cut
     assert len(stored.encode("utf-8")) < RUN_LOG_BYTES + 100
@@ -240,8 +281,10 @@ def test_past_the_cap_the_oldest_logs_are_dropped_and_their_decisions_keep_their
     tmp_path: Path,
 ) -> None:
     with FileCatalog(tmp_path / "catalog") as catalog:
-        kept = [_stored(catalog, RunLog("B", 1, 1, "x" * 300)) for _ in range(3)]
-        ids = [_decide(catalog, number, [run], budget=700) for number, run in enumerate(kept)]
+        kept = [_stored(catalog, RunLog("B", 1, 1, letter * 300)) for letter in "xyz"]
+        ids = [
+            _decide(catalog, number, [run], budget=700) for number, run in enumerate(kept, start=1)
+        ]
         first, second, third = (_decision(catalog, task_id) for task_id in ids)
 
         assert [(one.code, one.detail) for one in (first, second, third)] == [
@@ -254,29 +297,37 @@ def test_past_the_cap_the_oldest_logs_are_dropped_and_their_decisions_keep_their
             [False],
             [False],
         ]
-        assert [
-            (one.runs[0].state, one.runs[0].run, one.runs[0].exit_code) for one in (first,)
-        ] == [("B", 1, 1)]
+        # The dropped run is still named, with what it answered.
+        assert (first.runs[0].state, first.runs[0].run, first.runs[0].exit_code) == ("B", 1, 1)
         with pytest.raises(BlobMissing):
-            catalog.get_blob(kept[0][0].ref)
-        assert catalog.get_blob(kept[2][0].ref) == b"x" * 300
+            _blob(catalog, kept[0])
+        assert _blob(catalog, kept[1]) == b"y" * 300
+        assert _blob(catalog, kept[2]) == b"z" * 300
 
 
-def test_a_log_two_decisions_name_stays_while_one_of_them_does(tmp_path: Path) -> None:
+def test_a_blob_two_decisions_name_stays_while_one_decision_names_it(tmp_path: Path) -> None:
+    # The first and the third name one blob; dropping the first must not remove what the
+    # third still reads.
     with FileCatalog(tmp_path / "catalog") as catalog:
         shared = _stored(catalog, RunLog("B", 1, 1, "the same broken setup\n"))
-        ids = [_decide(catalog, number, shared, budget=40) for number in (1, 2)]
-        first, second = (_decision(catalog, task_id) for task_id in ids)
+        own = _stored(catalog, RunLog("B", 1, 1, "o" * 300))
+        first = _decide(catalog, 1, [shared], budget=None)
+        second = _decide(catalog, 2, [own], budget=None)
+        third = _decide(catalog, 3, [shared], budget=300)
 
-        assert [run.ref is None for run in first.runs] == [True]
-        assert [run.ref is None for run in second.runs] == [False]
-        assert _text(catalog, second.runs[0]) == "the same broken setup\n"
+        assert _decision(catalog, first).runs[0].ref is None
+        assert _decision(catalog, second).runs[0].ref is None
+        assert _text(catalog, _decision(catalog, third).runs[0]) == "the same broken setup\n"
+        with pytest.raises(BlobMissing):
+            _blob(catalog, own)
 
 
 def test_with_no_cap_named_the_logs_are_all_kept(tmp_path: Path) -> None:
     with FileCatalog(tmp_path / "catalog") as catalog:
         kept = [_stored(catalog, RunLog("B", 1, 1, "z" * 500)) for _ in range(4)]
-        ids = [_decide(catalog, number, [run], budget=None) for number, run in enumerate(kept)]
+        ids = [
+            _decide(catalog, number, [run], budget=None) for number, run in enumerate(kept, start=1)
+        ]
 
         assert all(_decision(catalog, task_id).runs[0].ref is not None for task_id in ids)
 
@@ -380,7 +431,7 @@ def test_show_decision_prints_the_reason_the_detail_and_the_log_of_the_run_asked
     assert capsys.readouterr().out.splitlines() == [
         f"{TASK_ID}: rejected, setup_failed, at validate",
         f"detail: {DETAIL}",
-        "runs: A run 1 exit 0 (9 B); B run 1 exit 1 (11 B); B run 2 exit 137 (13 B)",
+        "runs: B run 2 exit 137 (11 B)",
         "--- state B run 2, exit 137 ---",
         "second try",
     ]
@@ -396,7 +447,7 @@ def test_show_decision_with_the_log_and_no_run_named_prints_every_run_under_its_
     assert capsys.readouterr().out.splitlines() == [
         f"{TASK_ID}: rejected, setup_failed, at validate",
         f"detail: {DETAIL}",
-        "runs: A run 1 exit 0 (9 B); B run 1 exit 1 (11 B); B run 2 exit 137 (13 B)",
+        "runs: B run 1 exit 1 (10 B); B run 2 exit 137 (11 B)",
         "--- state B run 1, exit 1 ---",
         "first try",
         "--- state B run 2, exit 137 ---",
@@ -418,7 +469,7 @@ def test_show_decision_as_json_names_the_blob_of_every_run(
     assert [
         (run["state"], run["run"], run["exit_code"], run["size"], run["cut"])
         for run in plain["runs"]
-    ] == [("B", 2, 137, 13, 0)]
+    ] == [("B", 2, 137, 11, 0)]
     assert plain["runs"][0]["ref"].startswith("sha256:")
     assert "log" not in plain["runs"][0]
     assert with_log["runs"][0]["log"] == SECOND_TRY
@@ -450,7 +501,7 @@ def test_show_decision_of_a_run_that_raised_shows_no_exit_code(
 
     assert _show_decision(config) == 0
 
-    assert capsys.readouterr().out.splitlines()[-1] == "runs: C run 3, the runner raised (1 B)"
+    assert capsys.readouterr().out.splitlines()[-1] == "runs: C run 3, the runner raised (0 B)"
 
 
 def test_show_decision_of_a_decision_written_before_logs_were_kept_prints_its_code_alone(
@@ -519,7 +570,7 @@ def test_review_show_prints_the_decision_of_a_candidate_that_earned_no_record(
     assert without == [
         f"{TASK_ID}: rejected, setup_failed, at validate",
         f"detail: {DETAIL}",
-        "runs: A run 1 exit 0 (9 B); B run 1 exit 1 (11 B); B run 2 exit 137 (13 B)",
+        "runs: A run 1 exit 0 (8 B); B run 1 exit 1 (10 B); B run 2 exit 137 (11 B)",
     ]
     assert with_log[: len(without)] == without
     assert with_log[len(without) :] == [

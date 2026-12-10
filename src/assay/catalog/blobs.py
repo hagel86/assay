@@ -3,7 +3,9 @@
 Blobs are written once, through a temporary file in the store's directory and
 an atomic rename, so a reader sees either the complete content or nothing. A
 temporary file left behind by a crash is never mistaken for a blob, because a
-blob's path is derived from its digest alone.
+blob's path is derived from its digest alone. A record's blobs are never
+removed; the test logs of refused candidates are the exception, dropped for
+room (:meth:`BlobStore.delete`).
 """
 
 from __future__ import annotations
@@ -77,6 +79,14 @@ class BlobStore:
         if actual != digest:
             raise BlobCorrupt(f"blob {ref} is corrupt: its content hashes to sha256:{actual}")
         return data
+
+    def delete(self, ref: str) -> None:
+        """Remove the blob ``ref`` names; one already gone is no error. Nor is one the file
+        system refuses: a blob left behind harms nothing, and its decision is stored."""
+        try:
+            self._path(_digest_of(ref)).unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def _path(self, digest: str) -> Path:
         return self.root / digest[:2] / digest
