@@ -110,6 +110,21 @@ def land(history: History, number: int, source: str, title: str, body: str) -> N
     )
 
 
+def land_paths(history: History, number: int, files: dict[str, str], title: str, body: str) -> None:
+    """Land pull ``number`` changing exactly ``files``, with the given title and body."""
+    landed = history.land(number, files)
+    pull = replace(landed.pull, title=title, body=body)
+    base = landed.merge_base.base_commit
+    assert base is not None and pull.merge_commit_sha is not None
+    when = pull.created_at
+    history.source.add_pull(
+        pull,
+        files=landed.files,
+        commits=[Commit(pull.merge_commit_sha, (base,), when, when, f"pull {number}")],
+        merge_base=landed.merge_base,
+    )
+
+
 def land_leaky(history: History) -> None:
     history.repo.commit({"src/mod0.py": BASE_CODE}, "base code")
     land(history, 1, FIX, "Add a limiter", LEAKY)
@@ -289,6 +304,28 @@ def test_a_record_whose_statement_was_rewritten_keeps_them_too(
 
     record = record_of(catalog, 1)
     assert (record.gold_paths, record.fix_identifiers) == (("src/mod1.py",), NAMES)
+
+
+def test_the_fix_s_paths_follow_the_source_s_test_paths_not_the_defaults(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    """The sides follow the source's ``test_paths`` when it names them, not the default
+    matcher: a fixture file only the configured paths call a test is kept out of the
+    fix's paths, so a statement naming it shows no leak of it."""
+    history.repo.commit({"src/mod0.py": BASE_CODE}, "base code")
+    land_paths(
+        history,
+        1,
+        {"fixtures/cases.yaml": "burst: once\n", "src/mod1.py": FIX},
+        "Add a limiter",
+        "Bursts are capped by the cases in `fixtures/cases.yaml`.",
+    )
+
+    take(history, catalog, tmp_path, pull_texted(test_paths=("fixtures/**",)), 1)
+
+    record = record_of(catalog, 1)
+    assert record.gold_paths == ("src/mod1.py",)
+    assert record.statement_leaks == ()
 
 
 def test_a_statement_with_nothing_of_the_fix_waits_for_review_at_severity_1(
