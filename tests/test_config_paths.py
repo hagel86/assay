@@ -32,6 +32,7 @@ from test_environment import PIN
 
 import assay.cli as cli
 import assay.collect.registry as registry
+from assay.collect.paths import DEFAULT_TEST_PATHS
 from assay.config.errors import ConfigError
 from assay.config.loader import config_hash, load_config, parse_config
 from assay.config.schema import CollectorConfig
@@ -166,7 +167,14 @@ def test_a_config_with_relative_paths_dry_runs_the_same_from_any_directory(
     from_elsewhere = _assay(clone, "collect", "--dry-run", "--config", str(config))
     from_home = _assay(configs, "collect", "--dry-run", "--config", "assay.yml")
 
-    answer = (0, "would process 1 source(s)\nwidget: credentials: none needed\n", "")
+    defaults = ", ".join(DEFAULT_TEST_PATHS)
+    answer = (
+        0,
+        "would process 1 source(s)\n"
+        "widget: credentials: none needed\n"
+        f"widget: test_paths: {defaults}\n",
+        "",
+    )
     assert (from_elsewhere.returncode, from_elsewhere.stdout, from_elsewhere.stderr) == answer, (
         from_elsewhere.returncode,
         from_elsewhere.stdout,
