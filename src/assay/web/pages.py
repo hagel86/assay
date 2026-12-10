@@ -1,0 +1,302 @@
+"""The app's pages: plain HTML built from escaped text.
+
+Each function returns the body of one page, never the page around it: the app sets the body
+into :data:`LAYOUT` and escapes the title itself. Everything a body holds that came from a
+pull, a reviewer or a test run passes through :class:`Pen` once, on its way into a template.
+The templates are plain strings with ``str.format`` placeholders; the script and the style
+sheet are files under ``static/``, so no page needs an inline one and the content security
+policy allows none.
+"""
+
+from __future__ import annotations
+
+import html
+from collections.abc import Callable, Sequence
+from urllib.parse import quote
+
+from assay.catalog.records import AdmissionStatus, ReviewVerdict, StatementEdit, TaskRecord
+from assay.config.redact import scrub
+from assay.review.queue import item_severity
+
+STATUSES: tuple[str, ...] = tuple(status.value for status in AdmissionStatus)
+
+LAYOUT = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>assay review – {title}</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+{body}
+</body>
+</html>
+"""
+_QUEUE = """<h1>Queue</h1>
+<form method="get" action="/">
+<p><label>Source <select name="source">
+{sources}
+</select></label>
+<label>Status <select name="status">
+{statuses}
+</select></label>
+<button type="submit">Show</button></p>
+</form>
+<table>
+<thead>
+<tr>
+<th>Task</th><th>Source</th><th>Severity</th><th>Leak flags</th><th>F2P</th><th>P2P</th>
+<th>Merged</th></tr>
+</thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+"""
+_QUEUE_ROW = (
+    '<tr><td><a href="/item/{href}">{task}</a></td><td>{source}</td><td>{severity}</td>'
+    "<td>{flags}</td><td>{f2p}</td><td>{p2p}</td><td>{merged}</td></tr>\n"
+)
+_QUEUE_NONE = '<tr><td colspan="7">No items.</td></tr>\n'
+_OPTION = '<option value="{value}"{selected}>{text}</option>\n'
+_HEAD = """<h1>{task}</h1>
+<p>{status}, severity {severity}</p>
+<p>source {source}, pull {pull}, merged {merged}</p>
+"""
+_NOTE = '<p class="{kind}">{text}</p>\n'
+_STATEMENT = """<section id="statement"><h2>Problem statement</h2>
+<pre class="statement">{text}</pre>
+{history}</section>
+"""
+_HISTORY = """<h3>Statement history</h3>
+<ol class="history">
+{edits}</ol>
+"""
+_EDIT = (
+    "<li>{when} by {reviewer}: {reason}"
+    ' <a href="/item/{href}/statement/{before}">the text before</a>,'
+    ' <a href="/item/{href}/statement/{after}">the text after</a></li>\n'
+)
+_TESTS = """<section id="tests"><h2>Tests</h2>
+<h3>Fail to pass ({f2p_count})</h3>{f2p}
+<h3>Pass to pass ({p2p_count})</h3>{p2p}
+<h3>Pruned by review</h3>{review_pruned}
+<h3>Pruned as flaky</h3>{flake_pruned}
+<h3>Excused at base</h3>{excused}
+</section>
+"""
+_LIST = '<ul class="tests">{items}</ul>'
+_ITEM = "<li>{item}</li>"
+_NONE = "<p>none</p>"
+_GATES = """<section id="gates"><h2>Gates</h2>
+<dl class="gates">
+<dt>G1 oracle</dt><dd>{g1}</dd>
+<dt>G2 pre-fix failure</dt><dd>{g2}</dd>
+<dt>G3 flake runs</dt><dd>{g3}</dd>
+<dt>G4 exploit</dt><dd>{g4}</dd>
+<dt>Redactions</dt><dd>{redactions}</dd>
+</dl>
+<p>leak flags: {flags}</p>
+<p>leaked from the fix: {leaks}</p>
+<p>statement: {statement}</p>
+</section>
+"""
+_VERDICTS = """<section id="verdicts"><h2>Verdicts</h2>
+{verdicts}</section>
+"""
+_VERDICT_LIST = '<ol class="verdicts">\n{items}</ol>\n'
+_VERDICT = "<li>{when} by {reviewer}: {verdict}{reasons}</li>\n"
+_BRIEF = """<section id="brief"><h2>Requirements brief</h2>
+<p>{brief}</p>
+<p>Difficulty bucket: {bucket}</p></section>
+"""
+_PATCHES = """<section id="patches"><h2>Patches</h2>
+<details open><summary>Test patch</summary><pre class="patch">{tests}</pre></details>
+<details><summary>Gold patch</summary><pre class="patch">{gold}</pre></details>
+</section>
+"""
+_DECISION = """<h1>{task}</h1>
+<p>source {source}</p>
+<section id="decision"><h2>Decision</h2>
+<p>{outcome}, {code}, at {stage}</p>
+{detail}{runs}</section>
+"""
+_RUN = """<details open><summary>{heading} ({size} B)</summary>
+<pre class="log">{log}</pre></details>
+"""
+_RUN_KEPT = "<p>{heading}, no log is kept</p>\n"
+_DETAIL = "<p>detail: {text}</p>\n"
+_SAID = """<h1>{title}</h1>
+<p>{text}</p>
+"""
+
+
+class Pen:
+    """Writes a value into a page: scrubbed of the credential values, then HTML-escaped."""
+
+    def __init__(self, secrets: Sequence[str]) -> None:
+        self._secrets = tuple(secrets)
+
+    def __call__(self, value: object) -> str:
+        return html.escape(scrub(str(value), self._secrets), quote=True)
+
+
+def said(t: Pen, title: str, text: str) -> str:
+    """The body of a page that says one thing and nothing of the catalog."""
+    return _SAID.format(title=t(title), text=t(text))
+
+
+def item_href(task_id: str) -> str:
+    """The item's path segment: its task id, escaped for a URL."""
+    return quote(task_id, safe="")
+
+
+def _listed(t: Pen, items: Sequence[object]) -> str:
+    """The items as one list, or ``none``."""
+    if not items:
+        return _NONE
+    return _LIST.format(items="".join(_ITEM.format(item=t(one)) for one in items))
+
+
+def _option(t: Pen, value: str, text: str, chosen: str) -> str:
+    return _OPTION.format(
+        value=t(value), selected=" selected" if value == chosen else "", text=t(text)
+    )
+
+
+def queue_page(
+    t: Pen,
+    records: Sequence[TaskRecord],
+    sources: Sequence[str],
+    *,
+    source: str,
+    status: str,
+) -> str:
+    """The queue: one row per record, and the filters as they stand."""
+    rows = "".join(
+        _QUEUE_ROW.format(
+            href=t(item_href(record.task_id)),
+            task=t(record.task_id),
+            source=t(record.source.source_id),
+            severity=t(item_severity(record)),
+            flags=t(", ".join(record.gates.leak_flags) or "none"),
+            f2p=t(len(record.fail_to_pass)),
+            p2p=t(len(record.pass_to_pass)),
+            merged=t(record.source.merged_at.date().isoformat()),
+        )
+        for record in records
+    )
+    options = [_option(t, "", "every source", source)]
+    options += [_option(t, one, one, source) for one in sources]
+    statuses = [_option(t, "all", "every status", status)]
+    statuses += [_option(t, one, one, status) for one in STATUSES]
+    return _QUEUE.format(
+        sources="".join(options), statuses="".join(statuses), rows=rows or _QUEUE_NONE
+    )
+
+
+def item_page(
+    t: Pen,
+    record: TaskRecord,
+    read: Callable[[str], str],
+    verdicts: Sequence[ReviewVerdict],
+    edits: Sequence[StatementEdit],
+    note: tuple[str, str] | None = None,
+) -> str:
+    """One item of the queue or of the catalog: all a reviewer reads before a verdict."""
+    href = t(item_href(record.task_id))
+    gates = record.gates
+    leaks = ", ".join(f"{one.kind} ({one.detail})" for one in record.statement_leaks)
+    history = ""
+    if edits:
+        history = _HISTORY.format(
+            edits="".join(
+                _EDIT.format(
+                    when=t(one.decided_at.isoformat()),
+                    reviewer=t(one.reviewer),
+                    reason=t(one.reason),
+                    href=href,
+                    before=t(one.old_ref),
+                    after=t(one.new_ref),
+                )
+                for one in edits
+            )
+        )
+    verdict_rows = "".join(
+        _VERDICT.format(
+            when=t(one.decided_at.isoformat()),
+            reviewer=t(one.reviewer),
+            verdict=t(one.verdict),
+            reasons=t(f" — {'; '.join(one.reasons)}" if one.reasons else ""),
+        )
+        for one in verdicts
+    )
+    excused = [f"{one.test_id} ({one.package})" for one in record.excused_tests]
+    body = _HEAD.format(
+        task=t(record.task_id),
+        status=t(record.admission_status.value),
+        severity=t(item_severity(record)),
+        source=t(record.source.source_id),
+        pull=t(record.source.pull_id),
+        merged=t(record.source.merged_at.date().isoformat()),
+    )
+    if note is not None:
+        body += _NOTE.format(kind=t(note[0]), text=t(note[1]))
+    body += _STATEMENT.format(text=t(read(record.problem_statement_ref)), history=history)
+    body += _TESTS.format(
+        f2p_count=t(len(record.fail_to_pass)),
+        f2p=_listed(t, record.fail_to_pass),
+        p2p_count=t(len(record.pass_to_pass)),
+        p2p=_listed(t, record.pass_to_pass),
+        review_pruned=_listed(t, record.review_pruned_tests),
+        flake_pruned=_listed(t, record.flake_pruned_tests),
+        excused=_listed(t, excused),
+    )
+    body += _GATES.format(
+        g1=t("pass" if gates.g1_oracle else "fail"),
+        g2=t("pass" if gates.g2_pre_fix_failure else "fail"),
+        g3=t(gates.g3_flake_runs),
+        g4=t(gates.g4_exploit),
+        redactions=t(gates.redactions),
+        flags=t(", ".join(gates.leak_flags) or "none"),
+        leaks=t(leaks or "none"),
+        statement=t(record.tracker.statement_source),
+    )
+    body += _VERDICTS.format(
+        verdicts=_VERDICT_LIST.format(items=verdict_rows) if verdict_rows else _NONE
+    )
+    body += _BRIEF.format(
+        brief=t(record.requirements_brief or "none"), bucket=t(record.difficulty.human_bucket)
+    )
+    body += _PATCHES.format(
+        tests=t(read(record.test_patch_ref)), gold=t(read(record.gold_patch_ref))
+    )
+    return body
+
+
+def decision_page(t: Pen, decision: dict[str, object], note: tuple[str, str] | None = None) -> str:
+    """A pull that earned no record: why, in one line, and what its test runs printed."""
+    runs = decision["runs"]
+    assert isinstance(runs, list)  # built by decision_view
+    body = _DECISION.format(
+        task=t(decision["task_id"]),
+        source=t(decision["source_id"]),
+        outcome=t(decision["outcome"]),
+        code=t(decision["code"]),
+        stage=t(decision["stage"]),
+        detail=_DETAIL.format(text=t(decision["detail"])) if decision["detail"] else "",
+        runs="".join(_run_block(t, run) for run in runs),
+    )
+    if note is not None:
+        body += _NOTE.format(kind=t(note[0]), text=t(note[1]))
+    return body
+
+
+def _run_block(t: Pen, run: dict[str, object]) -> str:
+    answered = "the runner raised" if run["exit_code"] is None else f"exit {run['exit_code']}"
+    heading = f"{run['state']} run {run['run']}, {answered}"
+    if run["log"] is None:
+        return _RUN_KEPT.format(heading=t(heading))
+    return _RUN.format(heading=t(heading), size=t(run["size"]), log=t(run["log"]))

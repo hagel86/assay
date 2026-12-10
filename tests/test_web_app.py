@@ -46,10 +46,12 @@ from assay.config import load_config
 from assay.review import queue
 from assay.web.app import (
     BODY_CAP,
+    FORM,
     POLICY,
     Request,
     WebApp,
     WebRefused,
+    _declared,
     bind_address,
     run_web,
 )
@@ -68,12 +70,16 @@ PRUNE_REASON = "the test is flaky on the arm runners"
 DETAIL = "[setup_failed] state C run 1: no pytest-json report was found in the log"
 LOG = "npm ERR! could not find a passwd entry for the current user\n"
 ROW = '<tr><td><a href="/item/'
-FORM = "application/x-www-form-urlencoded"
 
 
 def shown(text: str) -> str:
     """The text as a page holds it: HTML-escaped, quotes included."""
     return html.escape(text, quote=True)
+
+
+def flat(text: str) -> str:
+    """The page as a browser reads it, without the line breaks between two tags."""
+    return re.sub(r">\s+<", "><", text)
 
 
 def href(task_id: str = TASK_ID) -> str:
@@ -217,6 +223,7 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
             "ledger",
             CLEAN,
             AdmissionStatus.PENDING_REVIEW,
+            test_patch=f"+# {SCRIPT}\n",
             fail_to_pass=(F2P, KEPT),
         )
         queue.approve(
@@ -348,7 +355,7 @@ def test_a_post_without_the_token_or_from_another_origin_is_refused_and_writes_n
         assert catalog.review_verdicts(TASK_ID) == ()
 
 
-def test_a_post_that_is_no_form_or_over_the_cap_is_refused_and_writes_nothing(
+def test_a_post_that_is_no_form_or_too_long_is_refused_and_writes_nothing(
     site: Site, tmp_path: Path
 ) -> None:
     form = {"csrf": site.app.token, "reviewer": "hana", "reason": "not a task"}
@@ -359,19 +366,19 @@ def test_a_post_that_is_no_form_or_over_the_cap_is_refused_and_writes_nothing(
         headers={"Content-Type": "text/plain", "Origin": site.origin},
     )
     assert plain.status == 415
-    over = site.app.respond(
-        Request(
-            "POST",
-            f"{item()}/reject",
-            {},
-            {"origin": site.origin, "content-type": FORM},
-            BODY_CAP + 1,
-            b"",
-            site.port,
-        )
-    )
-    assert over.status == 413
-    assert b"payments-core" not in over.body
+
+    trusted = {
+        "host": f"127.0.0.1:{site.port}",
+        "origin": site.origin,
+        "content-type": FORM,
+    }
+    post = Request("POST", f"{item()}/reject", {}, trusted, None, b"", site.port)
+    assert site.app.respond(post).status == 411
+    at_cap = replace(post, length=BODY_CAP)
+    assert site.app.respond(at_cap).status == 403  # read as a form, and it has no token
+    assert site.app.respond(replace(post, length=BODY_CAP + 1)).status == 413
+    assert _declared("abc") is None
+    assert _declared("12") == 12
 
     record = stored(tmp_path, TASK_ID)
     assert record.admission_status is AdmissionStatus.PENDING_REVIEW
@@ -465,7 +472,7 @@ def test_an_unknown_item_is_not_found(site: Site) -> None:
 def test_the_item_page_shows_the_statement_the_tests_and_the_gates(
     site: Site, tmp_path: Path
 ) -> None:
-    page = site.get(item()).text
+    page = flat(site.get(item()).text)
     record = stored(tmp_path, TASK_ID)
     with FileCatalog(tmp_path / "catalog") as catalog:
         statement = catalog.get_blob(record.problem_statement_ref).decode("utf-8")
@@ -507,7 +514,7 @@ def test_the_item_page_shows_the_statement_the_tests_and_the_gates(
 def test_an_admitted_item_shows_its_verdicts_its_brief_and_its_pruned_test(
     site: Site, tmp_path: Path
 ) -> None:
-    page = site.get(item(ADMITTED)).text
+    page = flat(site.get(item(ADMITTED)).text)
 
     assert "admitted, severity 0" in page
     assert "source ledger, pull 4821, merged 2026-11-16" in page
@@ -525,20 +532,18 @@ def test_an_admitted_item_shows_its_verdicts_its_brief_and_its_pruned_test(
         '<section id="brief"><h2>Requirements brief</h2>'
         f"<p>{BRIEF}</p><p>Difficulty bucket: under_15_min</p></section>"
     ) in page
-    assert (
-        '<section id="verdicts"><h2>Verdicts</h2><p>none</p></section>'
-        in site.get(item(OTHER)).text
-    )
+    other = flat(site.get(item(OTHER)).text)
+    assert '<section id="verdicts"><h2>Verdicts</h2><p>none</p></section>' in other
     assert (
         '<section id="brief"><h2>Requirements brief</h2><p>none</p>'
         "<p>Difficulty bucket: 15_min_1_h</p></section>"
-    ) in site.get(item(OTHER)).text
+    ) in other
 
 
 def test_the_patches_are_shown_as_diffs_with_the_gold_patch_folded(
     site: Site, tmp_path: Path
 ) -> None:
-    page = site.get(item()).text
+    page = flat(site.get(item()).text)
 
     assert (
         '<section id="patches"><h2>Patches</h2>'
@@ -547,7 +552,7 @@ def test_the_patches_are_shown_as_diffs_with_the_gold_patch_folded(
         f'<details><summary>Gold patch</summary><pre class="patch">{shown(GOLD)}</pre></details>'
         "</section>"
     ) in page
-    admitted = site.get(item(ADMITTED)).text
+    admitted = flat(site.get(item(ADMITTED)).text)
     patched = "+" + shown(f"# {SCRIPT}") + "\n"
     assert (
         f'<details open><summary>Test patch</summary><pre class="patch">{patched}</pre></details>'
@@ -556,18 +561,18 @@ def test_the_patches_are_shown_as_diffs_with_the_gold_patch_folded(
 
 
 def test_a_rejected_pull_is_shown_by_its_decision_with_what_its_runs_printed(site: Site) -> None:
-    page = site.get(item(REFUSED)).text
+    page = flat(site.get(item(REFUSED)).text)
 
-    assert f"<h1>{REFUSED}</h1>" in page
-    assert "<p>rejected, setup_failed, at validate</p>" in page
+    assert f"<body><h1>{REFUSED}</h1><p>source ledger</p>" in page
     assert (
         '<section id="decision"><h2>Decision</h2>'
+        "<p>rejected, setup_failed, at validate</p>"
         f"<p>detail: {DETAIL}</p>"
         f"<details open><summary>C run 1, exit 137 ({len(LOG.encode('utf-8'))} B)</summary>"
         f'<pre class="log">{shown(LOG)}</pre></details>'
         "</section>"
     ) in page
-    assert 'id="decision"' not in site.get(item(OTHER)).text
+    assert 'id="decision"' not in flat(site.get(item(OTHER)).text)
 
 
 def test_everything_a_pull_wrote_is_escaped(site: Site, tmp_path: Path) -> None:
@@ -592,7 +597,7 @@ def test_everything_a_pull_wrote_is_escaped(site: Site, tmp_path: Path) -> None:
         f"{shown(reviewer)}: request_changes — {shown('<b>' + SCRIPT + '</b>')}</li>"
     ) in other
     assert f"+{shown('# ' + SCRIPT)}" in pages[item(ADMITTED)]
-    assert "<li>2026-12-10T09:00:00+00:00 by mallory" not in other
+    assert 'by mallory"' not in other
 
 
 def test_a_credential_value_is_never_displayed(site: Site, tmp_path: Path) -> None:
@@ -613,4 +618,74 @@ def test_pages_are_utf8_with_a_charset_the_browser_reads(site: Site) -> None:
     assert reply.headers.get("content-type") == "text/html; charset=utf-8"
     assert '<meta charset="utf-8">' in reply.text
     assert "<!doctype html>" in reply.text
-    assert f"<title>assay review – {TASK_ID}</title>" in reply.text
+    assert f"<title>assay review – {OTHER}</title>" in reply.text
+
+
+# --- what else a page says -----------------------------------------------------------------------
+
+
+def test_the_token_is_made_afresh_for_each_app_and_is_long_enough(tmp_path: Path) -> None:
+    config = load_config(str(write_config(tmp_path)))
+
+    one, two = WebApp(config), WebApp(config)
+
+    assert len(one.token) == 43 and len(two.token) == 43
+    assert one.token != two.token
+
+
+def test_an_unreadable_catalog_is_one_page_saying_so_not_a_traceback(
+    site: Site, tmp_path: Path
+) -> None:
+    (tmp_path / "catalog" / "catalog.sqlite").write_bytes(b"not a database" * 100)
+
+    reply = site.get("/")
+
+    assert reply.status == 500
+    assert "The catalog could not be read: " in reply.text
+    assert "catalog is not usable: file is not a database" in reply.text
+    assert "Traceback" not in reply.text
+
+
+def test_a_row_without_a_leak_flag_says_none_and_a_filter_it_cannot_read_is_escaped(
+    site: Site,
+) -> None:
+    page = site.get("/").text
+    merged = make_task_record().source.merged_at.date().isoformat()
+    plain = (
+        f'<tr><td><a href="{item(OTHER)}">{OTHER}</a></td><td>payments-core</td><td>0</td>'
+        f"<td>none</td><td>1</td><td>1</td><td>{merged}</td></tr>"
+    )
+    assert plain in page
+    assert site.get("/?source=payments-core").text.count(ROW) == 2
+
+    reply = site.get("/?status=" + quote(SCRIPT, safe=""))
+
+    assert reply.status == 404
+    assert f"No status is called {shown(SCRIPT)}." in reply.text
+    assert SCRIPT not in reply.text
+
+
+def test_a_run_that_raised_and_one_whose_log_was_dropped_are_each_said(
+    site: Site, tmp_path: Path
+) -> None:
+    skipped = "github:acme/ledger:9"
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        catalog.record_decision(
+            skipped,
+            source_id="ledger",
+            outcome="skipped",
+            code="not_merged",
+            stage="gate",
+            collector_version="0.1.0",
+            config_hash="sha256:" + "a" * 64,
+            runs=(DecisionRun("B", 2, None), DecisionRun("C", 1, 1)),
+        )
+
+    page = flat(site.get(item(skipped)).text)
+
+    assert (
+        '<section id="decision"><h2>Decision</h2><p>skipped, not_merged, at gate</p>'
+        "<p>B run 2, the runner raised, no log is kept</p>"
+        "<p>C run 1, exit 1, no log is kept</p></section>"
+    ) in page
+    assert "detail:" not in page

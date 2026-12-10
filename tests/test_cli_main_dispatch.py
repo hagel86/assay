@@ -422,6 +422,33 @@ def test_web_without_a_config_is_a_usage_error(
     assert "--config" in capsys.readouterr().err
 
 
+def test_a_web_oserror_prints_one_assay_line_on_stderr_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_loaders(monkeypatch)
+    monkeypatch.setattr(cli, "run_web", _raiser(OSError("catalog root is gone")))
+
+    try:
+        rc = cli.main(["web", "--config", "collector.yaml"])
+    except OSError:
+        pytest.fail("the error reached the caller")
+
+    out = capsys.readouterr()
+    assert rc == 1, (out.out, out.err)
+    assert out.err == "assay: catalog root is gone\n", out.err
+    assert out.out == "", out.out
+
+
+def test_web_help_says_where_it_serves(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as error:
+        cli.main(["web", "--help"])
+
+    out = capsys.readouterr().out
+    assert error.value.code == 0
+    assert "usage: assay web [-h] --config FILE [--port N] [--host ADDRESS]" in out
+    assert "only 127.0.0.1 is served" in out
+
+
 # --- catalog: the arguments each subcommand hands its function -----------------------------------
 
 
