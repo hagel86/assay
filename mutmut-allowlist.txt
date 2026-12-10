@@ -266,3 +266,122 @@ assay.collect.statement.x__version__mutmut_8@4ea060bc: a codec's name is case-in
 assay.collect.statement.x_rewrite_statement__mutmut_13@48a712af: a codec's name is case-insensitive
 assay.collect.statement.x_rewrite_statement__mutmut_24@8aa01bbc: a codec's name is case-insensitive
 assay.collect.statement.x_rewrite_statement__mutmut_34@e0199332: communicate closes the standard input at once with None as with b"": --version reads the same end of file
+
+# catalog.store: SQLite reads a keyword or a table's name whatever its case, and every
+# reader of these statements takes a row by position, never by a column's name
+assay.catalog.store.xǁFileCatalogǁ_load__mutmut_7@b3977ff5: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_load__mutmut_8@466c5b21: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_raise_if_twin__mutmut_7@3317a610: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_raise_if_twin__mutmut_8@459dd168: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_store__mutmut_6@cf7cce68: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_store__mutmut_7@0655524b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_store__mutmut_9@ac96f663: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_store__mutmut_11@e125710a: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_upsert__mutmut_7@51129e72: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_upsert__mutmut_8@82ac6049: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁfind_by_content_hash__mutmut_7@0e0a62cb: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁfind_by_content_hash__mutmut_8@9d8ce2c4: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁget_watermark__mutmut_7@c273328f: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁget_watermark__mutmut_8@3a0ccf1c: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁget_watermark_stamp__mutmut_7@9757dd56: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁget_watermark_stamp__mutmut_8@03bdbadf: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_7@0d52880b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_8@c5459a61: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_10@a8e936c3: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_11@bb3d5d89: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_13@cafe04dc: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_14@63bd5c91: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁlist_records__mutmut_16@7ecffcb3: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁlist_records__mutmut_23@2b4aa985: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_35@a7b7a407: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_36@c86fe6d2: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_58@4e5e7726: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_59@7c88f0b4: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_61@375dcba2: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_63@15061dc0: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_86@39dcfe98: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_87@32ca6dc7: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_89@009f40f5: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_118@6c6293bf: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_119@bf765c9b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_129@2ae993d2: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_130@bc4d41dc: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_132@fe9f53f6: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_134@c80ff78d: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_135@48930a15: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_143@f3c6f4a9: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_144@0afcb25b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_55@96ba2c56: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_56@ceded725: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_58@3304d1d4: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretirements__mutmut_7@6a386c7e: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretirements__mutmut_8@4878e6c7: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretirements__mutmut_10@4afe3803: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretirements__mutmut_11@bde771e5: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_25@c273328f: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_26@3a0ccf1c: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_47@68fe166b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_48@2a2a0fde: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_50@10670077: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_51@8cdd5316: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁsource_removals__mutmut_4@e3756bfb: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁsource_removals__mutmut_5@69cda055: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁsource_removals__mutmut_7@678f35fe: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁsource_removals__mutmut_8@d68d0a72: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁtask_ids_for_source__mutmut_7@93b3bc40: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁtask_ids_for_source__mutmut_8@eb44abc7: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁtask_ids_for_source__mutmut_10@cafe04dc: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁtask_ids_for_source__mutmut_11@63bd5c91: SQLite reads a keyword or a table's name whatever its case
+
+# catalog.store.remove_source: every id in retired or in cancelled is one the same pass marked
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_121@d4f8d049: every id in retired or in cancelled is one the same pass marked, so marked alone is true whenever either list holds an id
+
+# docker: typing.cast returns its second argument and never reads the first
+assay.docker.x__printed__mutmut_12@ffebf2df: typing.cast returns its second argument and never reads the first
+
+# docker, collect.runlog, catalog.decisions: a codec's name is case-insensitive
+assay.catalog.decisions.x__text__mutmut_7@43771d11: a codec's name is case-insensitive
+assay.collect.runlog.x__kept_run__mutmut_11@ebd26ade: a codec's name is case-insensitive
+assay.collect.runlog.x__whole__mutmut_7@bdc728a6: a codec's name is case-insensitive
+assay.collect.runlog.x__whole__mutmut_11@2683406f: a codec's name is case-insensitive
+assay.docker.x__printed__mutmut_9@ac924910: a codec's name is case-insensitive
+
+# catalog.store.retire: the labels of three rules that cannot fail
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_21@4eeb41bf: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_24@77cd5636: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_25@86fda584: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
+
+# collect.run: a path label that nothing prints
+assay.collect.run.x_run_collect__mutmut_72@cdee9061: the path is a label this call never reads: only each reference's name is taken, into the journal's list of credential names
+
+# collect.run._run_status
+assay.collect.run.x_run_status__mutmut_11@4f8e146a: the first value is overwritten by the lease holder before anything reads it, and an empty string is no run's id
+
+# collect.validation._kept_run
+assay.collect.validation.x__kept_run__mutmut_17@dfa195f8: the runner is called without on_output when no report file is named, and printed is read only when one is
+
+# collect.validation._validate
+assay.collect.validation.x__validate__mutmut_101@87e66c2f: the flag is read only for state B, and this call's state is C
+assay.collect.validation.x__validate__mutmut_109@1c006065: the flag is read only for state B, and this call's state is C
+
+# collect.run._dry_run
+assay.collect.run.x__dry_run__mutmut_5@a9815325: the path is a label the dry run never prints: each source's line says none needed, yes or no
+
+# collect.run._prepare
+assay.collect.run.x__prepare__mutmut_61@ac967b5b: a tracker serves as its own linker, so in the linker slot it refuses under the same condition
+
+# collect.run._prepare: a source with an image keeps no recipe
+assay.collect.run.x__prepare__mutmut_66@eb2ba259: a source with an image has a digest, so neither read of its recipe is reached, and an empty string is as falsy as None
+
+# collect.run: the host's and the tracker's credentials
+assay.collect.run.x__host_token__mutmut_11@94524cdf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+assay.collect.run.x__host_token__mutmut_13@e75c19a4: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+assay.collect.run.x__tracker_token__mutmut_6@d1edfea3: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+assay.collect.run.x__tracker_token__mutmut_8@1c396fbf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+
+# collect.run._run_sources
+assay.collect.run.x__run_sources__mutmut_1@41f67f1a: the flag is only tested for its truth, and None is as false as False
+
+# catalog.blobs.delete
+assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_1@bc9c9a98: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
+assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_4@c96719e3: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
