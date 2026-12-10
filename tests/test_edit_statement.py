@@ -397,6 +397,20 @@ def refused_item(catalog: FileCatalog, how: str) -> str:
     return TASK_ID
 
 
+def not_pending(how: str, task_id: str) -> str:
+    """What an edit of ``task_id`` is refused with, in the way named."""
+    return {
+        "admitted": f"cannot edit the statement of {task_id}: it is admitted, not pending_review",
+        "rejected": f"cannot edit the statement of {task_id}: it is rejected, not pending_review",
+        "retired": f"cannot edit the statement of {task_id}: it is retired, not pending_review",
+        "orphaned": f"cannot edit the statement of {task_id}: it is orphaned, not pending_review",
+        "candidate": f"cannot edit the statement of {task_id}: it is candidate, not pending_review",
+        "a decision row": f"cannot edit the statement of {task_id}: it is a decision row,"
+        " not an item",
+        "no such item": f"cannot edit the statement of {task_id}: no such item",
+    }[how]
+
+
 @pytest.mark.parametrize(
     "how",
     [
@@ -422,26 +436,49 @@ def test_only_a_pending_item_is_edited_and_a_refusal_writes_nothing(
                 catalog, task_id, reviewer=REVIEWER, text=CLEAN, reason=REASON, decided_at=NOW
             )
 
-        assert (
-            str(excinfo.value)
-            == {
-                "admitted": f"cannot edit the statement of {task_id}: it is admitted, not"
-                " pending_review",
-                "rejected": f"cannot edit the statement of {task_id}: it is rejected, not"
-                " pending_review",
-                "retired": f"cannot edit the statement of {task_id}: it is retired, not"
-                " pending_review",
-                "orphaned": f"cannot edit the statement of {task_id}: it is orphaned, not"
-                " pending_review",
-                "candidate": f"cannot edit the statement of {task_id}: it is candidate, not"
-                " pending_review",
-                "a decision row": f"cannot edit the statement of {task_id}: it is a decision row,"
-                " not an item",
-                "no such item": f"cannot edit the statement of {task_id}: no such item",
-            }[how]
-        )
+        assert str(excinfo.value) == not_pending(how, task_id)
         assert catalog.get_record(task_id) == before
         assert catalog.statement_edits(task_id) == ()
+        assert blob_files(catalog) == set()
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        "pending",
+        "admitted",
+        "rejected",
+        "retired",
+        "orphaned",
+        "candidate",
+        "a decision row",
+        "no such item",
+    ],
+)
+def test_the_pending_item_is_also_read_outside_the_write_lock(how: str, tmp_path: Path) -> None:
+    """What is read before anything is written — a page, a preview — is the record an edit
+    and a verdict read under the write lock, refused for the same items with the same words."""
+    with FileCatalog(tmp_path, clock=FakeClock(NOW)) as catalog:
+        if how == "pending":
+            task_id = TASK_ID
+            catalog.upsert_record(
+                make_record(
+                    task_id,
+                    "payments-core",
+                    status=AdmissionStatus.PENDING_REVIEW,
+                    collected_at=COLLECTED,
+                )
+            )
+        else:
+            task_id = refused_item(catalog, how)
+        act = f"edit the statement of {task_id}"
+
+        if how == "pending":
+            assert catalog.pending_item(task_id, act) == catalog.get_record(task_id)
+        else:
+            with pytest.raises(NotPendingReview) as excinfo:
+                catalog.pending_item(task_id, act)
+            assert str(excinfo.value) == not_pending(how, task_id)
         assert blob_files(catalog) == set()
 
 

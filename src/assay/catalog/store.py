@@ -509,6 +509,12 @@ class FileCatalog:
             )
             return moved
 
+    def pending_item(self, task_id: str, act: str) -> TaskRecord:
+        """The record of the pending item ``task_id``, read outside the write lock."""
+        record = self.get_record(task_id)
+        assert record is not None  # stub
+        return record
+
     def statement_edits(self, task_id: str) -> tuple[StatementEdit, ...]:
         """The edits recorded for ``task_id``, oldest first (section 12)."""
         with self._translated():
