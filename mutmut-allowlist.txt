@@ -171,6 +171,7 @@ assay.collect.record.x_assemble__mutmut_2@6aa62c97: PullRequest refuses merged_a
 assay.collect.record.x_assemble__mutmut_93@96b720e6: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_125@ae184b03: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_137@0e96839e: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_150@2a8642ee: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_183@fa8aca6d: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_188@da924ace: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_223@d2a61801: a codec's name is case-insensitive
@@ -252,3 +253,16 @@ assay.collect.batch.x__counts__mutmut_30@12ca5765: typing.cast returns its secon
 assay.collect.batch.x__counts__mutmut_36@38552e04: typing.cast returns its second argument whatever its first is
 assay.collect.batch.x__counts__mutmut_42@f185c4d2: typing.cast returns its second argument whatever its first is
 assay.collect.batch.x__counts__mutmut_48@f6399aa2: typing.cast returns its second argument whatever its first is
+
+# collect.statement
+assay.collect.statement.x__closes__mutmut_6@844c86b5: a fence is three or more of one character, so its second is its first
+assay.collect.statement.x__closes__mutmut_8@b692f78c: a fence is three or more of one character, so its second is its first
+assay.collect.statement.x__code_blocks__mutmut_2@5321aa4b: opener is read for its truth alone until a fence line makes it that fence's characters
+assay.collect.statement.x__code_blocks__mutmut_4@efad2e90: shown is read for its truth alone
+assay.collect.statement.x__code_blocks__mutmut_5@98660f7f: shown is made false on the line that opens a block, before anything reads it
+assay.collect.statement.x__code_blocks__mutmut_24@10d971de: opener is read for its truth alone until a fence line makes it that fence's characters
+assay.collect.statement.x__named_in_tree__mutmut_19@ce005274: a codec's name is case-insensitive
+assay.collect.statement.x__version__mutmut_8@4ea060bc: a codec's name is case-insensitive
+assay.collect.statement.x_rewrite_statement__mutmut_13@48a712af: a codec's name is case-insensitive
+assay.collect.statement.x_rewrite_statement__mutmut_24@8aa01bbc: a codec's name is case-insensitive
+assay.collect.statement.x_rewrite_statement__mutmut_34@e0199332: communicate closes the standard input at once with None as with b"": --version reads the same end of file
