@@ -399,20 +399,22 @@ def _stored(catalog: FileCatalog, ref: str) -> str | None:
 
 
 def _transcript(t: Pen, store: EvalStore, catalog: FileCatalog, trial: EvalTrial) -> str:
-    """The trial's transcript as ``assay eval replay`` prints it, and what the agent printed
-    beside it; or why there is none to read."""
+    """The trial's transcript as ``assay eval replay`` prints it, or why there is none to read,
+    and what the agent printed after it, which a run keeps whether or not it kept a
+    transcript."""
     kept = store.artifacts(trial.trial_id)
+    printed = "".join(_printed(t, catalog, one) for one in kept if one.kind in (STDOUT, STDERR))
     transcript = next((one for one in kept if one.kind == TRANSCRIPT), None)
     if transcript is None:
-        return _KEPT_NONE.format(title="Transcript", what="transcript")
+        return _KEPT_NONE.format(title="Transcript", what="transcript") + printed
     try:
         events = decode_events(load_transcript(catalog, transcript))
     except (BadTranscript, BlobStoreError, CatalogError, UnicodeDecodeError):
-        return _KEPT_UNREADABLE.format(title="Transcript", what="transcript")
+        return _KEPT_UNREADABLE.format(title="Transcript", what="transcript") + printed
     patch = _stored(catalog, trial.patch_ref) if trial.patch_ref else ""
     timeline = render_timeline(trial, events, truncated=transcript.truncated, patch=patch or "")
-    printed = "".join(_printed(t, catalog, one) for one in kept if one.kind in (STDOUT, STDERR))
-    return _KEPT.format(title="Transcript", name="transcript", text=t(timeline)) + printed
+    shown = _KEPT.format(title="Transcript", name="transcript", text=t(timeline))
+    return shown + printed
 
 
 def _printed(t: Pen, catalog: FileCatalog, artifact: EvalArtifact) -> str:
