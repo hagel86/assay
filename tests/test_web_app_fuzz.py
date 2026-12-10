@@ -48,6 +48,7 @@ HEADERS = (  # every answer carries these, the server's own refusals included
 LOOPBACK = "loopback"  # a Wire's name for the Host the server answers on
 ABSENT = "none"  # and for a header it does not send
 TOKEN_PREFIX = len("csrf=" + "x" * 43 + "&")  # the field the body starts with
+SENT = len("text=hello")  # what a trusted post of the pinned examples sends after it
 
 
 @pytest.fixture
@@ -169,8 +170,9 @@ def _refusal(wire: Wire, port: int) -> int | None:
     if (wire.kind or "")[: len(FORM)] != FORM:
         return 415
     origins = ("same", f"http://127.0.0.1:{port}", f"http://localhost:{port}")
-    # the token is the post's only when the body sent holds all of its field
-    if not (wire.token and length >= TOKEN_PREFIX and wire.origin in origins):
+    # the token is the post's only when the body sent holds its whole field; the ``&`` after
+    # the field may be cut off
+    if not (wire.token and length >= TOKEN_PREFIX - 1 and wire.origin in origins):
         return 403
     return None
 
@@ -184,10 +186,11 @@ _LINE = st.characters(min_codepoint=0x21, max_codepoint=0xFF, exclude_characters
 _VALUE = st.text(_CHARS, max_size=24).map(lambda text: text.strip())
 _DIGITS = "0123456789٠١٢٣٤٥٦٧٨٩０１２３４５６７８９²¹³"  # of every script
 _WIRE_DIGITS = "0123456789²¹³½"  # the ones a header can carry: ASCII, and Latin-1's
+_PREVIEW = item(OTHER) + "/statement/preview"  # a page a post can reach and never write
 _TARGETS = (
     "/",
     item(TASK_ID),
-    item(OTHER) + "/statement/preview",
+    _PREVIEW,
     "/static/app.css",
     "/static/app.js",
     "/item",
@@ -237,6 +240,13 @@ def _carries(answer: Answer) -> None:
 @example(Wire("POST", "/", LOOPBACK, "same", FORM, str(BODY_CAP + 1), b"csrf=x", token=False))
 @example(Wire("POST", "/", LOOPBACK, "same", FORM, "00000010", b"0123456789", token=False))
 @example(Wire("POST", "/", LOOPBACK, ABSENT, FORM, "10", b"0123456789", token=False))
+@example(Wire("POST", _PREVIEW, LOOPBACK, "same", FORM, str(TOKEN_PREFIX + SENT), b"text=hello"))
+@example(
+    Wire("POST", "/no/such/page", LOOPBACK, "same", FORM, str(TOKEN_PREFIX + SENT), b"text=hello")
+)
+@example(
+    Wire("POST", "/no/such/page", LOOPBACK, "same", FORM, str(TOKEN_PREFIX - 2), b"text=hello")
+)
 @example(Wire("GET", "/", "localhost", ABSENT, None, None, b"x" * 48, lower=True))
 @example(Wire("GET", "/", "evil.example", ABSENT, None, None, b"x" * 48))
 # One app serves every example: none of the requests writes, so none depends on another.
@@ -304,6 +314,27 @@ def test_what_a_reviewer_types_comes_back_to_the_page_escaped(site: Site, review
 
     assert reply.status == 400, reply.text[:300]
     assert _field(reply.text, "reviewer") == html.escape(reviewer, quote=True)
+
+
+def test_a_post_as_long_as_the_cap_is_read_and_one_declaring_more_is_refused_unread(
+    site: Site,
+) -> None:
+    """The cap itself is a body the app reads; a post that declares more is refused while it
+    has sent little, instead of waiting for the rest."""
+    body = f"csrf={site.app.token}&text=".encode()
+    body += b"x" * (BODY_CAP - len(body))
+    head = (
+        f"POST {item(OTHER)}/statement/preview HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{site.port}\r\n"
+        f"Origin: http://127.0.0.1:{site.port}\r\n"
+        f"Content-Type: {FORM}\r\n"
+        "Content-Length: {}\r\n\r\n"
+    )
+    at_cap = raw(site, head.format(BODY_CAP).encode() + body)
+    over = raw(site, head.format(BODY_CAP + 1).encode() + b"csrf=x")
+
+    assert at_cap is not None and at_cap.status == 200, at_cap
+    assert over is not None and over.status == 413, over
 
 
 def test_the_server_s_own_refusal_carries_the_policy_too(site: Site) -> None:
