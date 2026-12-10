@@ -17,10 +17,12 @@ from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import pytest
 import yaml
+from hypothesis import HealthCheck, example, given, settings
+from hypothesis import strategies as st
 from test_catalog_store import FakeClock
 from test_collect_cli import source_entry
 from test_edit_statement import CLEAN, NOW, TASK_ID
@@ -37,7 +39,7 @@ from assay.eval.store import EvalArm, EvalStore, EvalTrial
 from assay.eval.types import EvalConfig, ReplaySpec, canonical_json
 from assay.review import queue
 from assay.types import Outcome
-from assay.web.app import WebApp
+from assay.web.app import POLICY, WebApp
 
 CATALOG = "catalog"
 HASH = "sha256:" + "a" * 64
@@ -743,3 +745,43 @@ def _command_refuses(config_path: Path, *arguments: str) -> Exception:
         code = run_compare(config, list(arguments[1:]), as_json=True)
     assert code == 1, "the command compared the arms"
     return Exception(err.getvalue().strip().removeprefix("assay: "))
+
+
+# --- what an eval path may hold ------------------------------------------------------------------
+
+# The request line of an eval page, as bytes can carry it: ASCII with no blank and nothing
+# that starts a query or a fragment, so every percent-encoding, well formed or not, is here.
+_SEGMENT = st.characters(min_codepoint=0x21, max_codepoint=0x7E, exclude_characters="?#")
+
+
+def _joined(parts: list[str]) -> str:
+    return "/eval/" + "/".join(parts)
+
+
+@example(trial_path(RUN, ARM_A, TASK_ID).rstrip("0") + "1" * 5000, [])
+@example("/eval/run/x/trial/a/t/%C3%28", [])
+@example("/eval/run//trial/a/t/0", [])
+@example("/eval/run/%2F/trial/a/t/0", [])
+@example("/eval/compare", ["", "a", ":", "::", "x:y"])
+@example("/eval/run/%00/trial/%00/%00/%00", [])
+# One app serves every example: nothing on these pages writes, so none depends on another.
+@settings(
+    deadline=None,
+    max_examples=120,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(
+    path=st.lists(st.text(_SEGMENT, max_size=14), max_size=6).map(_joined),
+    arms=st.lists(st.text(max_size=24), max_size=4),
+)
+def test_whatever_an_eval_path_and_its_arms_hold_the_app_answers_and_writes_nothing(
+    site: Site, capfd: pytest.CaptureFixture[str], tmp_path: Path, path: str, arms: list[str]
+) -> None:
+    before = digest(tmp_path)
+
+    reply = site.get(path + "?" + urlencode([("arm", one) for one in arms], doseq=True))
+
+    assert reply.status in (200, 404), reply.text[:300]
+    assert reply.headers.get("content-security-policy") == POLICY
+    assert capfd.readouterr().err == "", "the server printed something"
+    assert digest(tmp_path) == before
