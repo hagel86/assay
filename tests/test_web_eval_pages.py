@@ -349,6 +349,10 @@ def _seconds(value: float | None) -> str:
     return "none" if value is None else f"{value:.1f} s"
 
 
+def _count(value: int | None) -> str:
+    return "none" if value is None else str(value)
+
+
 def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
     site: Site, tmp_path: Path
 ) -> None:
@@ -374,7 +378,7 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
             _interval(arm["bootstrap_ci"]),
             ", ".join(f"{name}={n}" for name, n in sorted(arm["outcome_counts"].items())),
             _seconds(arm["mean_wall_seconds"]),
-            str(arm["total_tokens"]),
+            _count(arm["total_tokens"]),
             str(arm["egress_denied"]),
         ]
     terms = _terms(page.text)
@@ -433,7 +437,8 @@ def test_a_run_with_no_finished_trial_has_no_report_and_says_what_the_command_sa
     page = site.get("/eval/run/planned-2026-12-10")
 
     assert page.status == 200
-    assert "run 'planned-2026-12-10' has no results (0 finished trials)" in page.text
+    said = shown("run 'planned-2026-12-10' has no results (0 finished trials)")
+    assert f"No report: {said}." in page.text
     assert 'id="report-json"' not in page.text
     assert [_cells(page.text, "<h2>Trials</h2>")[0][:5]] == [
         [ARM_A, TASK_ID, "0", "pending", "pending"]
