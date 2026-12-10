@@ -279,6 +279,17 @@ class EvalStore:
             ).fetchone()
             return _row_to_run(row) if row is not None else None
 
+    def list_runs(self) -> tuple[EvalRun, ...]:
+        """Every run of the catalog, the newest first; of two made at one tick, the one made
+        after the other comes first."""
+        with self._catalog.transaction() as conn:
+            rows = conn.execute(
+                "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
+                "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
+                "config_hash_no_budget FROM eval_runs ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+            return tuple(_row_to_run(r) for r in rows)
+
     def set_run_status(
         self, run_id: str, status: str, *, finished_at: datetime | None = None
     ) -> None:
