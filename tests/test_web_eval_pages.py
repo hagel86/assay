@@ -31,7 +31,7 @@ from assay.config import load_config
 from assay.eval.adapters.base import ReplayEvent
 from assay.eval.config import load_eval_config
 from assay.eval.replay import store_transcript
-from assay.eval.run import run_compare, run_report
+from assay.eval.run import run_compare, run_replay, run_report
 from assay.eval.store import EvalArm, EvalStore, EvalTrial
 from assay.eval.types import EvalConfig, ReplaySpec, canonical_json
 from assay.review import queue
@@ -314,16 +314,25 @@ def _text(markup: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", markup))
 
 
+def _after(body: str, mark: str) -> str:
+    """``body`` from ``mark`` on; a page that has no ``mark`` fails the test."""
+    if mark not in body:
+        pytest.fail(f"the page has no {mark}")
+    return body[body.index(mark) :]
+
+
 def _block(body: str, name: str) -> str:
     """The text a page holds in the element of id ``name``, its entities read."""
-    start = body.index(f'<pre id="{name}"')
-    return html.unescape(body[body.index(">", start) + 1 : body.index("</pre>", start)])
+    rest = _after(body, f'<pre id="{name}"')
+    rest = rest[rest.index(">") + 1 :]
+    return html.unescape(rest[: rest.index("</pre>")])
 
 
 def _cells(body: str, after: str) -> list[list[str]]:
     """The rows of the first table after ``after`` in ``body``, each as the text of its cells."""
-    table = body[body.index(after) :]
-    rows = table[table.index("<tbody>") : table.index("</tbody>")]
+    table = _after(body, after)
+    rows = _after(table, "<tbody>")
+    rows = rows[: rows.index("</tbody>")]
     return [
         [_text(cell) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row)]
         for row in re.findall(r"<tr>(.*?)</tr>", rows)
@@ -332,7 +341,8 @@ def _cells(body: str, after: str) -> list[list[str]]:
 
 def _terms(body: str) -> list[list[str]]:
     """What the page's definition list says: each term and what it says of it."""
-    listed = body[body.index("<dl>") : body.index("</dl>")]
+    listed = _after(body, "<dl>")
+    listed = listed[: listed.index("</dl>")]
     pairs = re.findall(r"<dt>(.*?)</dt>\s*<dd>(.*?)</dd>", listed)
     return [[_text(term), _text(said)] for term, said in pairs]
 
@@ -471,3 +481,136 @@ def test_what_a_run_is_named_is_escaped_on_every_page_and_encoded_in_its_links(
         assert shown(odd) in text
         assert "<script>alert(1)" not in text
     assert f'href="/eval/run/{quote(odd, safe="")}"' in listing
+
+
+# --- a trial -------------------------------------------------------------------------------------
+
+NONE_PATCH = "<p>No patch is stored for this trial.</p>"
+NONE_TRANSCRIPT = "<p>No transcript is stored for this trial.</p>"
+NONE_GRADE = "<p>No grade log is stored for this trial.</p>"
+
+
+def replayed(config_path: Path, run: str, task: str, arm: str, epoch: int = 0) -> str:
+    """What `assay eval replay` prints for a trial."""
+    out = io.StringIO()
+    config = load_eval_config(config_path)
+    assert run_replay(config, run, task, arm, epoch=epoch, stream=out) == 0
+    return out.getvalue()
+
+
+def test_a_passed_trial_s_page_shows_its_patch_its_grade_log_and_what_replay_prints(
+    site: Site, tmp_path: Path
+) -> None:
+    page = site.get(trial_path(RUN, ARM_A, TASK_ID))
+
+    assert page.status == 200
+    assert _terms(page.text) == [
+        ["Run", RUN],
+        ["Arm", ARM_A],
+        ["Task", TASK_ID],
+        ["Epoch", "0"],
+        ["Status", "done"],
+        ["Outcome", "passed"],
+        ["F2P", "2 / 2"],
+        ["P2P", "7 / 7"],
+        ["Wall", "5.0 s"],
+        ["Tokens", "1500 (1200 in, 300 out)"],
+        ["Egress denied", "0"],
+    ]
+    assert f'<a href="/eval/run/{RUN}">{RUN}</a>' in page.text
+    assert f'<a href="{item(TASK_ID)}">{TASK_ID}</a>' in page.text
+    assert _block(page.text, "patch") == PATCH
+    assert _block(page.text, "grade-log") == GRADE_LOG
+    transcript = replayed(tmp_path / "assay-eval.yaml", RUN, TASK_ID, ARM_A)
+    assert _block(page.text, "transcript") == transcript
+    assert _block(page.text, "stdout") == STDOUT
+    for shown_text in (shown(PATCH), shown(GRADE_LOG), shown(STDOUT)):
+        assert shown_text in page.text
+    assert "<script>alert(1)" not in page.text
+
+
+def test_the_error_a_trial_ended_in_is_shown_under_its_own_name(site: Site) -> None:
+    infra = site.get(trial_path(RUN, ARM_A, OTHER)).text
+    grader = site.get(trial_path(RUN, ARM_B, TASK_ID)).text
+
+    assert "<h2>The error</h2>" in infra
+    assert _block(infra, "agent-log") == AGENT_ERROR
+    assert _terms(infra)[5:7] == [["Outcome", "infra_error"], ["Error", "sandbox_unavailable"]]
+    assert "grade-log" not in infra
+    assert "<h2>The grader's error</h2>" in grader
+    assert _block(grader, "grade-log") == GRADER_ERROR
+    assert _terms(grader)[5:7] == [["Outcome", "grader_error"], ["Error", "no_report"]]
+    assert "agent-log" not in grader
+    for text in (infra, grader):
+        assert NONE_PATCH in text
+        assert NONE_TRANSCRIPT in text
+
+
+def test_what_a_trial_kept_none_of_is_said_to_be_stored_for_it(site: Site) -> None:
+    failed = site.get(trial_path(RUN, ARM_B, OTHER)).text
+    pending = site.get(trial_path(RUN, ARM_A, NO_RECORD)).text
+
+    assert _block(failed, "patch") == PATCH
+    assert NONE_GRADE in failed
+    assert NONE_TRANSCRIPT in failed
+    assert _terms(pending)[4:6] == [["Status", "pending"], ["Outcome", "pending"]]
+    for said in (NONE_PATCH, NONE_GRADE, NONE_TRANSCRIPT):
+        assert said in pending
+    assert "none: the task was no record when the trial was planned" in pending
+    assert f'href="{item(NO_RECORD)}' not in pending
+
+
+def test_a_trial_s_page_names_the_statement_it_ran_against_and_links_to_its_text(
+    site: Site, tmp_path: Path
+) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        (before,) = [one.statement_ref for one in EvalStore(catalog).trials(DAY)]
+    page = site.get(trial_path(DAY, ARM_A, TASK_ID)).text
+
+    assert f'<a href="{item(TASK_ID)}/statement/{before}"><code>{before}</code></a>' in page
+    assert shown(EDITED) in page
+    assert f'<a href="/eval/run/{DAY}">{DAY}</a>' in page
+
+
+def test_a_stored_text_that_cannot_be_read_is_said_so_not_a_traceback(
+    site: Site, tmp_path: Path
+) -> None:
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    nowhere = "sha256:" + "0" * 64
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, "torn-2026-12-10", (ARM_A,))
+        make_trial(
+            store,
+            "torn-2026-12-10",
+            ARM_A,
+            TASK_ID,
+            Outcome.FAILED_TESTS,
+            patch_ref=nowhere,
+            grade_log_ref=nowhere,
+        )
+    page = site.get(trial_path("torn-2026-12-10", ARM_A, TASK_ID))
+
+    assert page.status == 200
+    assert "<p>The patch stored for this trial cannot be read.</p>" in page.text
+    assert "<p>The grade log stored for this trial cannot be read.</p>" in page.text
+
+
+@pytest.mark.parametrize(
+    ("run", "arm", "task", "epoch"),
+    [
+        ("no-such-run", ARM_A, TASK_ID, 0),
+        (RUN, "no-such-arm", TASK_ID, 0),
+        (RUN, ARM_A, "github:acme/gone:9", 0),
+        (RUN, ARM_A, TASK_ID, 3),
+        (RUN, ARM_A, TASK_ID, "x"),
+        (RUN, ARM_A, TASK_ID, -1),
+    ],
+)
+def test_a_trial_that_is_not_stored_is_not_found(
+    site: Site, run: str, arm: str, task: str, epoch: int
+) -> None:
+    reply = site.get(trial_path(run, arm, task, epoch))
+
+    assert reply.status == 404
+    assert "No such trial" in reply.text or "No such page." in reply.text
