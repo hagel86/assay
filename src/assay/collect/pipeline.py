@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -208,10 +208,13 @@ class _RenewingRunner:
         timeout: timedelta,
         *,
         report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
         if self._catalog.acquire_lease(self._holder, ttl=self._ttl) is LeaseStatus.UNAVAILABLE:
             raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
-        return run_tests(self._runner, image_digest, tree, test_cmd, timeout, report_path)
+        return run_tests(
+            self._runner, image_digest, tree, test_cmd, timeout, report_path, on_output
+        )
 
 
 def _take_pull(

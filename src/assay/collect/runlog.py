@@ -1,10 +1,16 @@
-"""The test runs a rejection is left with (COLLECTOR 5.5)."""
+"""The test runs a rejection is left with (COLLECTOR 5.5).
+
+:func:`assay.collect.validation.validate` makes the runs A, B and C of a candidate. When it
+rejects, the rejection carries every run it made as a :class:`RunLog` — which run it was,
+what the test command answered and what it printed — so that a reader can see why without
+building the run again. The collector stores them with the candidate's decision.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-# The rejection of a state whose every run failed before any test could run.
+# The rejection of a state whose every run failed before any test could run: COLLECTOR 5.5.
 SETUP_FAILED = "setup_failed"
 
 
