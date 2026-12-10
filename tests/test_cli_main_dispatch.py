@@ -414,6 +414,23 @@ def test_web_hands_the_eval_config_it_is_given_to_run_web(monkeypatch: pytest.Mo
     assert handed is eval_config, handed
 
 
+def test_an_eval_config_the_web_command_cannot_read_is_said_by_its_own_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli, "load_config", lambda _path: _CONFIG)
+    handled: _Handled = []
+    monkeypatch.setattr(cli, "run_web", _recorder(handled))
+    missing = str(tmp_path / "no-such-eval.yaml")
+
+    rc = cli.main(["web", "--config", "collector.yaml", "--eval-config", missing])
+
+    out = capsys.readouterr()
+    assert rc == 1, (out.out, out.err)
+    assert out.err == f"assay: {missing}: file not found\n", out.err
+    assert out.out == "", out.out
+    assert handled == [], "the app was started without its eval pages"
+
+
 def test_a_web_refusal_prints_one_assay_line_on_stderr_and_exits_2(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -467,6 +484,8 @@ def test_web_help_says_where_it_serves(capsys: pytest.CaptureFixture[str]) -> No
     assert error.value.code == 0
     assert "usage: assay web [-h] --config FILE [--port N] [--host ADDRESS]" in out
     assert "only 127.0.0.1 is served" in out
+    assert "[--eval-config FILE]" in out
+    assert "read-only" in "".join(out.split())
 
 
 # --- catalog: the arguments each subcommand hands its function -----------------------------------

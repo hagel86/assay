@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -87,7 +88,8 @@ def write_eval_config(root: Path) -> Path:
 def eval_runs(root: Path, config: EvalConfig) -> None:
     """Two eval runs over the catalog's items, and an edit of TASK_ID's statement after
     both were planned."""
-    with FileCatalog(root, clock=FakeClock(NOW)) as catalog:
+    clock = FakeClock(NOW)
+    with FileCatalog(root, clock=clock) as catalog:
         store = EvalStore(catalog)
         config_blob = catalog.put_blob(canonical_json(config).encode("utf-8"))
 
@@ -118,6 +120,10 @@ def eval_runs(root: Path, config: EvalConfig) -> None:
             if outcome is not None:
                 store.finish_trial(planned.trial_id, outcome, **kept)
             return planned
+
+        run(DAY, (ARM_A,), status="finished")
+        trial(DAY, ARM_A, TASK_ID, Outcome.PASSED, agent_wall_seconds=3.0)
+        clock.advance(timedelta(hours=12))
 
         run(RUN, (ARM_A, ARM_B))
         passed = trial(
@@ -169,8 +175,6 @@ def eval_runs(root: Path, config: EvalConfig) -> None:
             patch_ref=catalog.put_blob(PATCH.encode("utf-8")),
         )
         trial(RUN, ARM_A, NO_RECORD, None)
-        run(DAY, (ARM_A,), status="finished")
-        trial(DAY, ARM_A, TASK_ID, Outcome.PASSED, agent_wall_seconds=3.0)
 
         queue.edit_statement(
             catalog, TASK_ID, reviewer="hana", reason="it showed the fix", text=CLEAN
@@ -241,14 +245,15 @@ def test_the_queue_links_to_the_eval_pages_and_they_list_the_runs(site: Site) ->
     body = page.text
     assert '<a href="/">Review queue</a>' in flat(body)
     assert '<a href="/eval/compare">Compare arms</a>' in flat(body)
-    rows = body[body.index("<tbody>") : body.index("</tbody>")].replace("</tr>", "</tr>\n")
+    table = body[body.index("<tbody>") + len("<tbody>\n") :]
+    rows = table[: table.index("</tbody>")].rstrip("\n")
     assert rows == (
-        '<tbody><tr><td><a href="/eval/run/night-2026-12-09">night-2026-12-09</a></td>'
+        '<tr><td><a href="/eval/run/night-2026-12-09">night-2026-12-09</a></td>'
         "<td>running</td><td>arm-a (m1), arm-b (m2)</td>"
         "<td>5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; "
         "1 pending</td></tr>\n"
         '<tr><td><a href="/eval/run/day-2026-12-08">day-2026-12-08</a></td><td>finished</td>'
-        "<td>arm-a (m1)</td><td>1 trial: 1 passed</td></tr>\n"
+        "<td>arm-a (m1)</td><td>1 trial: 1 passed</td></tr>"
     )
 
 

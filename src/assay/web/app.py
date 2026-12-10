@@ -20,9 +20,9 @@ import hmac
 import os
 import secrets
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from urllib.parse import parse_qs, parse_qsl, unquote
@@ -33,9 +33,12 @@ from assay.catalog.errors import CatalogError
 from assay.catalog.records import AdmissionStatus, RecordFilter, StatementEdit, TaskRecord
 from assay.catalog.store import FileCatalog
 from assay.config.schema import CollectorConfig
+from assay.eval.run import known_secrets
+from assay.eval.store import EvalStore
+from assay.eval.types import EvalConfig
 from assay.review import queue
 from assay.review.errors import BriefGuardrail, ReviewError
-from assay.web import pages
+from assay.web import eval_pages, pages
 from assay.web.pages import Form, Pen, Response
 
 DEFAULT_PORT = 8765
@@ -57,6 +60,9 @@ _STATIC = {
 }
 ACTIONS = ("approve", "reject", "request-changes")
 _FORCE = "tick the force box to approve it as it is"
+EVAL = "/eval"  # where the eval pages live, under a slash of their own
+_READ_ONLY = "These pages are read-only: they answer a GET and nothing else."
+_NO_EVAL = "No eval config was given: start the app with --eval-config FILE."
 DONE = {
     "approved": "Approved: the item is admitted.",
     "rejected": "Rejected: the item is review_rejected.",
@@ -89,6 +95,13 @@ class Request:
     length: int | None
     body: bytes
     port: int
+    # Every value of each query name, in the order they came: a page asks for a list by it.
+    lists: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+def _is_eval(path: str) -> bool:
+    """Whether ``path`` is one of the eval pages."""
+    return path == EVAL or path.startswith(EVAL + "/")
 
 
 def _names(port: int) -> tuple[str, str]:
@@ -117,14 +130,15 @@ def _untrusted_form(t: Pen, request: Request) -> Response | None:
 
 
 class WebApp:
-    """The app over the catalog one collector config names."""
+    """The app over the catalog one collector config names; with an eval config, also over the
+    eval runs of the catalog it names, read-only."""
 
     def __init__(
         self,
         config: CollectorConfig,
         *,
         token: str | None = None,
-        eval_config: object | None = None,
+        eval_config: EvalConfig | None = None,
     ) -> None:
         self.config = config
         self.token = token or secrets.token_urlsafe(32)
@@ -149,6 +163,8 @@ class WebApp:
         t = Pen(self._credentials())
         if request.headers.get("host") not in _names(request.port):
             return pages.said(t, 403, "Refused", "This address does not serve the app.")
+        if _is_eval(request.path):
+            return self._eval(request)
         pairs: list[tuple[str, str]] = []
         if request.method == "POST":
             untrusted = _untrusted_form(t, request)
@@ -161,6 +177,23 @@ class WebApp:
             return self._route(request, t, Form(pairs))
         except (BlobStoreError, CatalogError) as error:
             return pages.said(t, 500, "Not built", f"The catalog could not be read: {error}")
+
+    def _eval(self, request: Request) -> Response:
+        """An eval page: read-only, so a GET and nothing else; no page without an eval config."""
+        values = self._credentials()
+        if self.eval_config is not None:
+            values += known_secrets(self.eval_config)
+        t = Pen(values)
+        if request.method != "GET":
+            return pages.said(t, 405, "Read-only", _READ_ONLY, allow="GET")
+        if self.eval_config is None:
+            return pages.said(t, 404, "Not found", _NO_EVAL)
+        asked = (request.path, request.lists)
+        try:
+            with FileCatalog(self.eval_config.catalog_path()) as catalog:
+                return eval_pages.answer(EvalStore(catalog), catalog, self.eval_config, asked, t)
+        except (BlobStoreError, CatalogError) as error:
+            return pages.said(t, 500, "Not built", f"The eval catalog could not be read: {error}")
 
     def _trusted(self, request: Request, token: object) -> bool:
         """The post came from these pages: their origin, and the app's own token."""
@@ -208,7 +241,14 @@ class WebApp:
             t,
             200,
             "Queue",
-            pages.queue_page(t, records, sources, source=source, status=status),
+            pages.queue_page(
+                t,
+                records,
+                sources,
+                source=source,
+                status=status,
+                eval_runs=None if self.eval_config is None else f"{EVAL}/",
+            ),
         )
 
     def _item(self, task_id: str, t: Pen, done: str | None = None) -> Response:
@@ -426,14 +466,16 @@ class _Handler(BaseHTTPRequestHandler):
         # a post over the cap is refused unread: the body it declares may never finish arriving
         if self.command == "POST" and length is not None and length <= BODY_CAP:
             body = self.rfile.read(length)
+        query_values = parse_qs(query, keep_blank_values=True)
         request = Request(
             self.command or "",
             target,
-            {key: values[0] for key, values in parse_qs(query, keep_blank_values=True).items()},
+            {key: found[0] for key, found in query_values.items()},
             {key.lower(): value for key, value in self.headers.items()},
             length,
             body,
             self.server.server_address[1],
+            {key: tuple(found) for key, found in query_values.items()},
         )
         response = self.server.app.respond(request)
         self.send_response(response.status)
@@ -441,6 +483,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(response.body)))
         if response.location is not None:
             self.send_header("Location", response.location)
+        if response.allow is not None:
+            self.send_header("Allow", response.allow)
         self.end_headers()
         self.wfile.write(response.body)
 
@@ -464,10 +508,16 @@ def _declared(value: str | None) -> int | None:
     return BODY_CAP + 1 if len(digits) > len(str(BODY_CAP)) else int(digits or "0")
 
 
-def run_web(config: CollectorConfig, *, host: str = "127.0.0.1", port: int) -> int:
-    """`assay web --config FILE`: serve the app until Ctrl-C."""
+def run_web(
+    config: CollectorConfig,
+    *,
+    host: str = "127.0.0.1",
+    port: int,
+    eval_config: EvalConfig | None = None,
+) -> int:
+    """`assay web --config FILE [--eval-config FILE]`: serve the app until Ctrl-C."""
     address = bind_address(host)
-    with WebApp(config).listen(port, address) as server:
+    with WebApp(config, eval_config=eval_config).listen(port, address) as server:
         print(f"assay web: listening on http://{address}:{server.server_address[1]}")
         sys.stdout.flush()
         try:

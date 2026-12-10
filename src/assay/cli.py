@@ -257,6 +257,11 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     web.add_argument(
         "--host", default="127.0.0.1", metavar="ADDRESS", help="only 127.0.0.1 is served"
     )
+    web.add_argument(
+        "--eval-config",
+        metavar="FILE",
+        help="also serve the eval runs of this assay-eval.yaml, read-only",
+    )
     catalog = commands.add_parser(
         "catalog",
         help="query and retire the task catalog (E9)",
@@ -546,7 +551,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "web":
         try:
-            return run_web(load_config(args.config), host=args.host, port=args.port)
+            try:
+                eval_config = load_eval_config(args.eval_config) if args.eval_config else None
+            except ConfigError as error:
+                _config_error(args.eval_config, error)
+                return 1
+            return run_web(
+                load_config(args.config), host=args.host, port=args.port, eval_config=eval_config
+            )
         except ConfigError as error:
             _config_error(_given_config(args), error)
             return 1
