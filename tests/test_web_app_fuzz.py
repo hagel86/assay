@@ -171,7 +171,8 @@ def _refusal(wire: Wire, port: int) -> int | None:
     return None
 
 
-_CHARS = st.characters(min_codepoint=0x21, max_codepoint=0x2FF, exclude_characters="\x7f")
+# what can go over the wire as itself: one byte of Latin-1, on a line, no blank
+_CHARS = st.characters(min_codepoint=0x21, max_codepoint=0xFF, exclude_characters="\x7f")
 # a header's value as the server reads it, on one line and with no blank at its edges
 _VALUE = st.text(_CHARS, max_size=24).map(lambda text: text.strip())
 _DIGITS = "0123456789٠١٢٣٤٥٦٧٨٩０１２３４５６７８９²"  # every digit but ASCII's, and ²
@@ -185,7 +186,7 @@ _TARGETS = (
 )
 _LENGTHS = st.one_of(
     st.sampled_from(
-        ("", "12 ", "+12", "-1", "1e3", "0x10", "²", "①", "١٢", "１２", "12.0", "00000010")
+        ("", "12 ", "+12", "-1", "1e3", "0x10", "²", "¹", "³", "½", "12.0", "00000010")
     ),
     st.text(_DIGITS, min_size=1, max_size=9),
     st.integers(4290, 4305).map(lambda size: "1" * size),
@@ -218,12 +219,12 @@ def _slashed(text: str) -> str:
 
 def _carries(answer: Answer) -> None:
     for name, value in HEADERS:
-        assert answer.headers.get(name) == value, name
+        assert answer.headers.get(name.lower()) == value, name
 
 
 @example(Wire("POST", "/", LOOPBACK, "same", FORM, "²", b"", token=False))
-@example(Wire("POST", "/", LOOPBACK, "same", FORM, "①", b"", token=False))
-@example(Wire("POST", "/", LOOPBACK, "same", FORM, "١٢", b"", token=False))
+@example(Wire("POST", "/", LOOPBACK, "same", FORM, "¹", b"", token=False))
+@example(Wire("POST", "/", LOOPBACK, "same", FORM, "²x", b"", token=False))
 @example(Wire("POST", "/", LOOPBACK, "same", FORM, "1" * 5000, b"", token=False))
 @example(Wire("POST", "/", LOOPBACK, "same", FORM, str(BODY_CAP + 1), b"csrf=x", token=False))
 @example(Wire("POST", "/", LOOPBACK, "same", FORM, "00000010", b"0123456789", token=False))
