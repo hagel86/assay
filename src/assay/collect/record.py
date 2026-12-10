@@ -431,7 +431,7 @@ def assemble(
             for test_id, package in sorted(validation.excused_tests.items())
         ),
         statement_leaks=leaks,
-        original_statement_ref=None if statement is None else original_ref,
+        original_statement_ref=original_ref,
         statement_rewriter=None if statement is None else statement.rewriter,
         gold_paths=() if statement is None else statement.gold_paths,
         fix_identifiers=() if statement is None else statement.fix_identifiers,

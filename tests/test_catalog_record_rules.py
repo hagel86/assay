@@ -26,6 +26,9 @@ from assay.catalog.records import (
     SourceInfo,
     SourceRemoval,
     StatementEdit,
+    StatementLeak,
+    StatementRewriter,
+    TaskRecord,
     TrackerInfo,
     VerificationTier,
     Watermark,
@@ -158,6 +161,24 @@ def source_removal(**overrides: object) -> SourceRemoval:
     return SourceRemoval(**fields)  # type: ignore[arg-type]
 
 
+LEAK = StatementLeak("gold_path", "src/limiter.py")
+REWRITER = StatementRewriter("rewriter --model small", "rewriter 2.1.0")
+
+
+def checked_record(**overrides: object) -> TaskRecord:
+    """A record whose pull's own text stood in for the ticket statement."""
+    fields: dict[str, object] = {
+        "tracker": tracker_info(
+            statement_source="pull_request",
+            ticket_id=None,
+            ticket_created_at=None,
+            statement_checked=True,
+        ),
+    }
+    fields.update(overrides)
+    return make_task_record(**fields)
+
+
 class _Shred:
     """A policy-shaped value no removal policy names."""
 
@@ -230,6 +251,58 @@ def test_a_tracker_ticket_time_must_be_timezone_aware() -> None:
         ),
     ):
         tracker_info(ticket_created_at=NAIVE)
+
+
+def test_a_checked_tracker_statement_is_only_the_pulls_own_text() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "TrackerInfo.statement_checked must be set only on a statement"
+            " the pull's own text stood for, got 'ticket'"
+        ),
+    ):
+        tracker_info(statement_checked=True)
+
+
+# --- StatementLeak ---------------------------------------------------------------------
+
+
+def test_a_leak_kind_is_one_the_leak_detector_names() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "StatementLeak.kind must be one of 'code_block', 'diff_hunk', 'gold_line',"
+            " 'new_identifier', 'gold_path', got 'diff'"
+        ),
+    ):
+        StatementLeak("diff", "the hunk's header line")
+
+
+def test_a_leak_detail_says_what_the_statement_shows() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact("StatementLeak.detail must say what the statement shows, got '   '"),
+    ):
+        StatementLeak("code_block", "   ")
+
+
+# --- StatementRewriter -----------------------------------------------------------------
+
+
+def test_a_rewriter_names_its_command() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact("StatementRewriter.command must be a non-empty string, got ''"),
+    ):
+        StatementRewriter("", "rewriter 2.1.0")
+
+
+def test_a_rewriter_names_its_version() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact("StatementRewriter.version must be a non-empty string, got ''"),
+    ):
+        StatementRewriter("rewriter --model small", "")
 
 
 # --- EnvironmentRef --------------------------------------------------------------------
@@ -472,6 +545,137 @@ def test_an_unpruned_record_carries_no_dropped_tests() -> None:
         ),
     ):
         replace(make_task_record(), flake_pruned=False, flake_pruned_tests=dropped)
+
+
+def test_statement_leaks_are_sorted_by_kind_and_detail() -> None:
+    leaks = (LEAK, replace(LEAK, detail="src/agent.py"))
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "TaskRecord.statement_leaks must be sorted by kind and detail,"
+            f" without repeats, got {leaks!r}"
+        ),
+    ):
+        checked_record(statement_leaks=leaks, gates=gates(leak_flags=("gold_path",)))
+
+
+def test_statement_leaks_name_exactly_the_flagged_kinds() -> None:
+    leaks = (LEAK,)
+    flags = ("code_block",)
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "TaskRecord.statement_leaks must name exactly the leak kinds the leak flags"
+            f" name, got {(leaks, flags)!r}"
+        ),
+    ):
+        checked_record(statement_leaks=leaks, gates=gates(leak_flags=flags))
+
+
+def test_an_original_statement_ref_is_a_sha256_reference() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "TaskRecord.original_statement_ref must be a sha256:<64 hex digits> reference,"
+            " got 'the pull text'"
+        ),
+    ):
+        checked_record(original_statement_ref="the pull text", statement_rewriter=REWRITER)
+
+
+def test_a_rewriter_is_set_exactly_when_the_original_statement_is() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "TaskRecord.statement_rewriter must be set exactly when original_statement_ref"
+            f" is, got {REWRITER!r}"
+        ),
+    ):
+        checked_record(statement_rewriter=REWRITER)
+
+
+def test_an_original_statement_needs_its_rewriter() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "TaskRecord.statement_rewriter must be set exactly when original_statement_ref"
+            " is, got None"
+        ),
+    ):
+        checked_record(original_statement_ref="sha256:" + "cc01" * 16)
+
+
+def test_statement_leaks_needs_a_statement_the_collector_read() -> None:
+    leaks = (LEAK,)
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "TaskRecord.statement_leaks must be kept only on a record whose statement"
+            f" was checked for the fix, got {leaks!r}"
+        ),
+    ):
+        make_task_record(statement_leaks=leaks, gates=gates(leak_flags=("gold_path",)))
+
+
+def test_gold_paths_are_sorted_without_repeats() -> None:
+    paths = ("src/limiter.py", "src/agent.py")
+    with pytest.raises(
+        ValueError,
+        match=exact(f"TaskRecord.gold_paths must be sorted, without repeats, got {paths!r}"),
+    ):
+        checked_record(gold_paths=paths)
+
+
+def test_fix_identifiers_are_sorted_without_repeats() -> None:
+    names = ("refund_amount", "drain_queue")
+    with pytest.raises(
+        ValueError,
+        match=exact(f"TaskRecord.fix_identifiers must be sorted, without repeats, got {names!r}"),
+    ):
+        checked_record(fix_identifiers=names)
+
+
+def test_a_gold_path_is_not_blank() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact("TaskRecord.gold_paths must hold no path that is blank, got '   '"),
+    ):
+        checked_record(gold_paths=("   ",))
+
+
+def test_a_gold_path_that_is_not_a_string_is_refused() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact("TaskRecord.gold_paths must hold no path that is blank, got 5"),
+    ):
+        checked_record(gold_paths=(5,))
+
+
+def test_a_gold_path_of_four_x_characters_is_accepted() -> None:
+    record = checked_record(gold_paths=("XXXX",))
+    assert record.gold_paths == ("XXXX",)
+
+
+def test_a_fix_identifier_is_an_identifier() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "TaskRecord.fix_identifiers must hold identifiers: a letter or an underscore,"
+            " then letters, digits and underscores, got '1st'"
+        ),
+    ):
+        checked_record(fix_identifiers=("1st",))
+
+
+def test_a_fix_identifier_that_is_not_a_string_is_refused() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "TaskRecord.fix_identifiers must hold identifiers: a letter or an underscore,"
+            " then letters, digits and underscores, got 5"
+        ),
+    ):
+        checked_record(fix_identifiers=(5,))
 
 
 def test_a_reviewer_pruned_list_is_sorted_without_repeats() -> None:

@@ -8,7 +8,9 @@ from the patches as strings beside a base tree of a few files. The patch shapes 
 
 from __future__ import annotations
 
+import os
 import time
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -17,7 +19,7 @@ from conftest import make_task_record
 
 from assay.catalog.records import LEAK_KINDS, StatementLeak, StatementRewriter, TrackerInfo
 from assay.catalog.store import FileCatalog
-from assay.collect.statement import find_leaks, fix_facts
+from assay.collect.statement import FixFacts, find_leaks, fix_facts
 
 LIMITER = "example.com/acme/widget"
 
@@ -190,6 +192,27 @@ def test_the_file_header_s_own_plus_is_no_line_the_patch_adds(base: Path) -> Non
     assert leaks_of(header, base, gold=header, paths=()) == NONE
 
 
+def test_a_patch_line_that_is_neither_added_removed_nor_context_is_not_read(base: Path) -> None:
+    # ``X`` begins no line of a patch: neither the lines the fix adds nor its names are
+    # read from one.
+    assert fix_facts("X_drain_queue = 1\n", "", (), base) == FixFacts(
+        gold_patch="X_drain_queue = 1\n", test_patch="", gold_paths=(), new_identifiers=()
+    )
+    line = "self self self self x"  # twenty-one characters once the spaces are collapsed
+
+    assert leaks_of(f"It does:\n{line}\n", base, gold=f"X{line}\n", paths=()) == NONE
+
+
+def test_a_gold_line_of_exactly_twenty_characters_is_a_leak(base: Path) -> None:
+    line = "selfx self self self"
+    # ``selfx`` is named by the test patch, so the line alone decides.
+    assert len(line) == 20
+
+    assert leaks_of(
+        f"It does:\n{line}\n", base, gold=f"+{line}\n", test="+selfx = 1\n", paths=()
+    ) == only(gold_line=[line])
+
+
 # --- an identifier the gold patch adds --------------------------------------------------------
 
 
@@ -234,6 +257,26 @@ def test_an_identifier_the_gold_patch_removes_or_only_keeps_is_not_one_it_adds(
     assert leaks_of("It returns total.", base, gold=REWRITTEN, paths=()) == NONE
 
 
+def test_a_file_header_s_own_dashes_are_no_line_the_patch_removes(base: Path) -> None:
+    # ``limiter`` stands in the file path alone: a ``--- a/<path>`` header names no code,
+    # so the name the added line uses stays new.
+    gold = (
+        "diff --git a/widget/limiter.py b/widget/limiter.py\n"
+        "--- a/widget/limiter.py\n"
+        "+++ b/widget/limiter.py\n"
+        "@@ -1 +1,2 @@\n"
+        "+limiter = 1\n"
+    )
+
+    assert leaks_of("Calls limiter.", base, gold=gold, paths=()) == only(new_identifier=["limiter"])
+
+
+def test_a_patch_line_of_no_mark_is_no_line_the_patch_removes(base: Path) -> None:
+    gold = "+snap = 1\nXsnap = 1\n"  # the second line is no part of the patch
+
+    assert fix_facts(gold, "", (), base).new_identifiers == ("snap",)
+
+
 def test_the_words_of_a_string_or_a_comment_the_gold_patch_adds_are_no_identifier(
     base: Path,
 ) -> None:
@@ -251,6 +294,16 @@ def test_an_identifier_inside_a_string_is_not_one_the_gold_patch_adds(base: Path
     gold = '+raise ValueError("call _drain_queue first")\n'
 
     assert leaks_of("Call _drain_queue first.", base, gold=gold, paths=()) == NONE
+
+
+def test_an_identifier_on_each_side_of_a_string_is_taken_on_its_own(base: Path) -> None:
+    # What a string is replaced by must keep the two names apart: none of them may end up
+    # glued to another word.
+    gold = '+_drain_queue"key"_others()\n'
+
+    assert leaks_of("Call _drain_queue and _others.", base, gold=gold, paths=()) == only(
+        new_identifier=["_drain_queue", "_others"]
+    )
 
 
 # A line of the fix that opens a string or a comment, then the lines after it, and which of
@@ -343,6 +396,34 @@ def test_a_symbolic_link_in_the_base_tree_is_not_read(base: Path, tmp_path: Path
     (base / LIMITER / "link.py").symlink_to(outside)
 
     assert leaks_of("calls _drain_queue", base) == only(new_identifier=["_drain_queue"])
+
+
+def test_an_entry_that_is_no_file_does_not_stop_the_scan_of_its_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A dangling link is no regular file: it is passed by, and the regular file listed
+    # after it in the same directory is still read. The walk lists a directory's entries,
+    # so the listing order is pinned: the link is met first.
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "dangling.py").symlink_to("nowhere")
+    (tree / "keeper.py").write_text("def _drain_queue(): ...\n", encoding="utf-8")
+
+    def listed(
+        top: object, *args: object, **kwargs: object
+    ) -> Iterator[tuple[str, list[str], list[str]]]:
+        yield str(tree), [], ["dangling.py", "keeper.py"]
+
+    monkeypatch.setattr(os, "walk", listed)
+
+    assert leaks_of("calls _drain_queue", tree) == NONE
+
+
+def test_a_base_tree_file_that_is_no_valid_utf_8_is_read_as_text(base: Path) -> None:
+    # Whatever the file holds, the identifiers of its valid part still count.
+    (base / LIMITER / "keys.py").write_bytes(b"\xff not text \xff def _drain_queue(): ...\n")
+
+    assert leaks_of("calls _drain_queue", base) == NONE
 
 
 # --- fenced code blocks and hunk headers ------------------------------------------------------

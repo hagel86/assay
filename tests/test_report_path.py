@@ -729,6 +729,18 @@ def test_a_runner_asked_for_a_report_file_is_given_the_run_as_any_other_run() ->
     ], seen.calls
 
 
+def test_a_runner_asked_for_a_report_file_is_handed_the_keeper_of_the_printed_log() -> None:
+    seen = _Seen()
+    kept: list[str] = []
+
+    run = run_tests(
+        seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH, on_output=kept.append
+    )
+
+    assert run == (0, "")
+    assert seen.calls == [(RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH, kept.append)]
+
+
 # --- the Docker runner's calls --------------------------------------------------------------
 
 
