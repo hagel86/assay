@@ -312,6 +312,28 @@ def test_add_arm_refuses_a_second_arm_under_the_same_id_and_keeps_the_first(
             store.add_arm(replace(first[0], run_id="no-such-run", arm_id="arm-z"))
 
 
+def test_list_runs_names_every_run_newest_first_and_none_for_none(tmp_path: Path) -> None:
+    # The clock stands still: every run is made at one tick, so the order is the order
+    # they were made in, the last made first.
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    with FileCatalog(tmp_path, clock=lambda: now) as cat:
+        store = EvalStore(cat)
+        try:
+            listed = store.list_runs()
+        except AttributeError:
+            pytest.fail("the store cannot list its runs")
+        assert listed == ()
+
+        _seed_run(store, "run-1")
+        first = store.get_run("run-1")
+        _seed_run(store, "run-2")
+        second = store.get_run("run-2")
+
+        assert store.list_runs() == (second, first)
+        store.set_run_status("run-1", "finished")
+        assert store.list_runs() == (second, store.get_run("run-1"))
+
+
 def test_claim_trial_hands_each_pending_row_to_one_concurrent_caller(tmp_path: Path) -> None:
     with FileCatalog(tmp_path) as cat:
         store = EvalStore(cat)
