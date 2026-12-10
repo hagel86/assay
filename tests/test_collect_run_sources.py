@@ -217,10 +217,12 @@ def test_an_unset_credential_is_reported_under_its_own_config_path(
     err = capsys.readouterr().err.splitlines()
     assert rc == 1
     assert (
-        "assay: sources.a.auth.username_env: environment variable 'ASSAY_PAYMENTS_USER' is not set"
+        f"assay: {config}: sources.a.auth.username_env: "
+        "environment variable 'ASSAY_PAYMENTS_USER' is not set"
     ) in err, err
     assert (
-        "assay: sources.a.auth.token_env: environment variable 'ASSAY_PAYMENTS_TOKEN' is not set"
+        f"assay: {config}: sources.a.auth.token_env: "
+        "environment variable 'ASSAY_PAYMENTS_TOKEN' is not set"
     ) in err, err
 
 
