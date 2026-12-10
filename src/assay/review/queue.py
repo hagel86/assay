@@ -705,6 +705,29 @@ def run_request_changes(config: CollectorConfig, task_id: str, *, reviewer: str,
     return 0
 
 
+def run_edit_statement(
+    config: CollectorConfig,
+    task_id: str,
+    *,
+    reviewer: str,
+    reason: str,
+    text: str | None = None,
+    text_file: str | None = None,
+    stdin: bool = False,
+) -> int:
+    """STUB: `assay review edit-statement TASK_ID`."""
+    del config, task_id, reviewer, reason, text, text_file, stdin
+    return 1
+
+
+def run_show_statement(
+    config: CollectorConfig, task_id: str, *, original: bool = False, ref: str | None = None
+) -> int:
+    """STUB: `assay review show-statement TASK_ID`."""
+    del config, task_id, original, ref
+    return 1
+
+
 __all__ = [
     "BUCKET_MINUTES",
     "EDIT_STATEMENT",
@@ -722,8 +745,10 @@ __all__ = [
     "reject",
     "request_changes",
     "run_approve",
+    "run_edit_statement",
     "run_list",
     "run_reject",
     "run_request_changes",
     "run_show",
+    "run_show_statement",
 ]
