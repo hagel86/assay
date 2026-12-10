@@ -25,6 +25,7 @@ from assay.catalog.records import (
     ReviewVerdict,
     SourceInfo,
     SourceRemoval,
+    StatementEdit,
     TrackerInfo,
     VerificationTier,
     Watermark,
@@ -769,6 +770,69 @@ def test_a_retirement_time_must_be_timezone_aware() -> None:
         ),
     ):
         retirement(retired_at=NAIVE)
+
+
+# --- StatementEdit -------------------------------------------------------------------------
+
+
+def statement_edit(**overrides: object) -> StatementEdit:
+    fields: dict[str, object] = {
+        "task_id": "github:acme/payments-core:4821",
+        "reviewer": "maya",
+        "reason": "The statement showed the fix.",
+        "old_ref": "sha256:" + "a1b2" * 16,
+        "new_ref": "sha256:" + "c3d4" * 16,
+        "decided_at": DECIDED,
+    }
+    fields.update(overrides)
+    return StatementEdit(**fields)  # type: ignore[arg-type]
+
+
+def test_an_edit_task_id_is_a_task_id() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "StatementEdit.task_id must be a '{provider}:{owner}/{repo}:{pull_number}'"
+            " task id, got 'gone'"
+        ),
+    ):
+        statement_edit(task_id="gone")
+
+
+def test_an_edit_names_who_made_it() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact("StatementEdit.reviewer must be a non-empty string, got ''"),
+    ):
+        statement_edit(reviewer="")
+
+
+def test_an_edit_says_why() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact("StatementEdit.reason must be a non-empty string, got ''"),
+    ):
+        statement_edit(reason="")
+
+
+@pytest.mark.parametrize("field", ["old_ref", "new_ref"])
+def test_an_edit_names_the_blob_before_it_and_the_blob_after_it(field: str) -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(f"StatementEdit.{field} must be a sha256:<64 hex digits> reference, got 'x'"),
+    ):
+        statement_edit(**{field: "x"})
+
+
+def test_an_edit_time_must_be_timezone_aware() -> None:
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            "StatementEdit.decided_at must be timezone-aware (ISO-8601 with an offset),"
+            f" got {NAIVE!r}"
+        ),
+    ):
+        statement_edit(decided_at=NAIVE)
 
 
 # --- SourceRemoval --------------------------------------------------------------------

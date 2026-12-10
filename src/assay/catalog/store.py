@@ -51,6 +51,7 @@ from assay.catalog.records import (
     Retirement,
     ReviewVerdict,
     SourceRemoval,
+    StatementEdit,
     TaskRecord,
     Watermark,
 )
@@ -440,6 +441,23 @@ class FileCatalog:
             )
             for row in rows
         )
+
+    def record_statement_edit(
+        self,
+        task_id: str,
+        *,
+        reviewer: str,
+        reason: str,
+        decided_at: datetime,
+        statement: bytes,
+        apply: Callable[[TaskRecord], TaskRecord],
+    ) -> TaskRecord | None:
+        """STUB: the edit's store step, unmade."""
+        return self.get_record(task_id)
+
+    def statement_edits(self, task_id: str) -> tuple[StatementEdit, ...]:
+        """STUB: the edits recorded for ``task_id``."""
+        return ()
 
     def list_records(self, record_filter: RecordFilter | None = None) -> tuple[TaskRecord, ...]:
         """Every record matching ``record_filter``, ordered by task id (E9).

@@ -35,7 +35,13 @@ from urllib.parse import urlsplit
 
 from assay._validation import require_task_id
 from assay.catalog.decisions import decision_view, print_decision
-from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord, VerificationTier
+from assay.catalog.records import (
+    AdmissionStatus,
+    ReviewVerdict,
+    StatementEdit,
+    TaskRecord,
+    VerificationTier,
+)
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
 from assay.config.redact import scrub
@@ -92,8 +98,13 @@ def item_severity(record: TaskRecord) -> int:
     return max(from_flags, _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0, excused, pulled)
 
 
-def item_view(record: TaskRecord, verdicts: Sequence[ReviewVerdict]) -> dict[str, object]:
+def item_view(
+    record: TaskRecord,
+    verdicts: Sequence[ReviewVerdict],
+    edits: Sequence[StatementEdit] = (),
+) -> dict[str, object]:
     """The queue item `review show` prints: identity, tests, gates, severity, verdicts."""
+    del edits  # STUB
     return {
         "task_id": record.task_id,
         "tenant": record.tenant,
@@ -431,6 +442,21 @@ def request_changes(
         reasons=(scrub(note, secrets),),
         decided_at=decided_at or _now(),
     )
+
+
+def edit_statement(
+    catalog: FileCatalog,
+    task_id: str,
+    *,
+    reviewer: str,
+    text: str,
+    reason: str,
+    decided_at: datetime | None = None,
+    secrets: Sequence[str] = (),
+) -> TaskRecord | None:
+    """STUB: the edit, unmade."""
+    del reviewer, text, reason, decided_at, secrets
+    return catalog.get_record(task_id)
 
 
 # --- the `assay review` commands -----------------------------------------------------------------

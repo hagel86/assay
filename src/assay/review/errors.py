@@ -46,10 +46,19 @@ class PruneNotAllowed(ReviewError):
     code = "prune_not_allowed"
 
 
+class StatementDamaged(ReviewError):
+    """The item's stored statement cannot be trusted, so it cannot be edited: its blob cannot be
+    read, is no text, or carries no canary. A statement without the catalog's canary is a
+    damaged record, not one to rewrite."""
+
+    code = "statement_damaged"
+
+
 __all__ = [
     "ApprovalRequirements",
     "BriefGuardrail",
     "NotPendingReview",
     "PruneNotAllowed",
     "ReviewError",
+    "StatementDamaged",
 ]
