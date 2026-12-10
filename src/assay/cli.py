@@ -132,6 +132,11 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         action="store_true",
         help="print the item as one JSON object with stable keys",
     )
+    review_show.add_argument(
+        "--log",
+        action="store_true",
+        help="of a refused candidate, print what each of its test runs printed",
+    )
     review_approve = review_commands.add_parser(
         "approve",
         help="admit a pending item, carrying the reviewer's labels and pruning",
@@ -234,6 +239,27 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         dest="as_json",
         action="store_true",
         help="print the record as one JSON object with stable keys",
+    )
+    catalog_decision = catalog_commands.add_parser(
+        "show-decision",
+        help="why a pull earned no record: the code, the detail and its test runs' logs",
+    )
+    catalog_decision.add_argument("task_id", metavar="TASK_ID")
+    catalog_decision.add_argument(
+        "--config", required=True, metavar="FILE", help="the collector YAML"
+    )
+    catalog_decision.add_argument(
+        "--state", choices=("A", "B", "C"), metavar="S", help="only the runs of this state"
+    )
+    catalog_decision.add_argument("--run", type=int, metavar="N", help="only this run of them")
+    catalog_decision.add_argument(
+        "--log", action="store_true", help="print what each run printed, under its name"
+    )
+    catalog_decision.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="print the decision as one JSON object, with every log's blob reference",
     )
     catalog_retire = catalog_commands.add_parser(
         "retire",
@@ -388,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.review_command == "list":
                 return run_list(config, as_json=args.as_json)
             if args.review_command == "show":
-                return run_show(config, args.task_id, as_json=args.as_json)
+                return run_show(config, args.task_id, as_json=args.as_json, log=args.log)
             if args.review_command == "approve":
                 return run_approve(
                     config,
@@ -434,6 +460,15 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if args.catalog_command == "show":
                 return catalog_cli.run_show(config, args.task_id, as_json=args.as_json)
+            if args.catalog_command == "show-decision":
+                return catalog_cli.run_show_decision(
+                    config,
+                    args.task_id,
+                    state=args.state,
+                    run=args.run,
+                    log=args.log,
+                    as_json=args.as_json,
+                )
             return catalog_cli.run_retire(
                 config, args.task_id, reason=args.reason, retired_by=args.retired_by
             )

@@ -697,6 +697,66 @@ def test_an_empty_report_file_is_read_as_an_empty_log() -> None:
     assert (code, log) == (0, "")
 
 
+def test_the_runner_hands_back_what_the_command_printed_beside_the_file() -> None:
+    # What the command printed is not the log, which is the file's text; a rejection keeps
+    # both, so the runner tells what it printed to whoever asks.
+    process = FakeProcess(
+        [
+            (0, "compiling...\n", "npm ERR! could not find a passwd entry\n"),
+            (0, _docker_cp_stream("junit.xml", PASSING), ""),
+            (0, "", ""),
+        ]
+    )
+    seen: list[str] = []
+
+    code, log = DockerTestRunner(process=process).run(
+        RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH, on_output=seen.append
+    )
+
+    assert (code, log) == (0, PASSING)
+    assert seen == ["compiling...\n\nnpm ERR! could not find a passwd entry\n"]
+
+
+def test_whoever_asks_for_no_file_is_told_nothing_by_the_runner() -> None:
+    # Without a report file the log is what the command printed: there is nothing else to tell.
+    process = FakeProcess([(0, "dots", "warnings")])
+    seen: list[str] = []
+
+    code, log = DockerTestRunner(process=process).run(
+        RUN_IMAGE, TREE, CMD, TIMEOUT, on_output=seen.append
+    )
+
+    assert (code, log) == (0, "dots\nwarnings")
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    ("over", "kept"),
+    [
+        (
+            subprocess.TimeoutExpired(
+                "docker run", 420.0, output=b"test_one PASSED\n", stderr=b"a warning\n"
+            ),
+            "test_one PASSED\n\na warning\n",
+        ),
+        (subprocess.TimeoutExpired("docker run", 420.0), ""),
+    ],
+    ids=["printed", "nothing"],
+)
+def test_a_run_over_its_time_box_carries_what_the_command_printed_before_the_kill(
+    over: Exception, kept: str
+) -> None:
+    process = FakeProcess([over, (0, "", ""), (0, "", "")])
+
+    error = raised(
+        lambda: DockerTestRunner(process=process).run(RUN_IMAGE, TREE, CMD, TIMEOUT),
+        RunnerTimeout,
+    )
+
+    assert isinstance(error, RunnerTimeout)
+    assert error.output == kept
+
+
 def test_a_command_that_wrote_no_report_file_is_a_missing_report_and_the_container_is_removed() -> (
     None
 ):

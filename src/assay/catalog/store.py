@@ -45,6 +45,7 @@ from assay.catalog.records import (
     SOURCE_REMOVED,
     AdmissionStatus,
     Decision,
+    DecisionRun,
     RecordFilter,
     Retirement,
     ReviewVerdict,
@@ -749,6 +750,9 @@ class FileCatalog:
         collector_version: str,
         config_hash: str,
         duplicate_of: str | None = None,
+        detail: str = "",
+        logs: Sequence[DecisionRun] = (),
+        log_budget: int | None = None,
     ) -> Decision:
         decision = Decision(
             task_id,

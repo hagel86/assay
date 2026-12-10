@@ -34,7 +34,6 @@ from test_no_tests_build_failure import NO_PYTEST
 from test_validation import (
     ALL_PASS,
     CMD,
-    DETAIL_LIMIT,
     DIGEST,
     TIMEOUT,
     TREES,
@@ -47,6 +46,7 @@ from test_validation import (
 from assay.collect.runlog import SETUP_FAILED, RunLog
 from assay.collect.validation import (
     BUILD_FAILURE,
+    DETAIL_LIMIT,
     Rejected,
     ReportFileMissing,
     RunnerTimeout,

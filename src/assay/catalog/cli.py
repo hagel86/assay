@@ -324,6 +324,20 @@ def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) ->
     return 0
 
 
+def run_show_decision(
+    config: CollectorConfig,
+    task_id: str,
+    *,
+    state: str | None = None,
+    run: int | None = None,
+    log: bool = False,
+    as_json: bool = False,
+) -> int:
+    """``assay catalog show-decision TASK_ID``: why a pull earned no record, and the test
+    runs made before it was refused."""
+    raise NotImplementedError
+
+
 def _default_retired_by() -> str:
     """Who retires when ``--retired-by`` is not given: the account running the command."""
     try:

@@ -388,8 +388,11 @@ def run_list(config: CollectorConfig, *, as_json: bool = False) -> int:
     return 0
 
 
-def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) -> int:
+def run_show(
+    config: CollectorConfig, task_id: str, *, as_json: bool = False, log: bool = False
+) -> int:
     """`assay review show TASK_ID`: the item's record, gates, flags and severity (E8)."""
+    _ = log
     with FileCatalog(_catalog_root(config)) as catalog:
         record = catalog.get_record(task_id)
         if record is None:

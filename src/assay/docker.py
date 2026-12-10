@@ -65,7 +65,7 @@ import signal
 import subprocess
 import threading
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -370,6 +370,7 @@ class DockerTestRunner:
         timeout: timedelta,
         *,
         report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
         """Run ``test_cmd`` once and return ``(exit_code, log)``.
 

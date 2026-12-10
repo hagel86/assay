@@ -174,6 +174,7 @@ class ReviewConfig:
 class RetentionConfig:
     rejected_candidates: timedelta = timedelta(days=180)
     clone_cache: timedelta = timedelta(days=14)
+    rejection_log_bytes: int = 0
 
 
 @dataclass(frozen=True)

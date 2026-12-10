@@ -507,6 +507,20 @@ class RecordFilter:
 
 
 @dataclass(frozen=True)
+class DecisionRun:
+    """One test run a decision kept: its state (A, B or C), its number among that state's
+    runs, the exit code the test command answered (``None`` when the runner raised), and
+    the blob holding what it printed — ``None`` once the log was dropped for room."""
+
+    state: str
+    run: int
+    exit_code: int | None
+    ref: str | None = None
+    size: int = 0
+    cut: int = 0
+
+
+@dataclass(frozen=True)
 class Decision:
     """Why a pull produced no task record (COLLECTOR section 8).
 
@@ -525,6 +539,8 @@ class Decision:
     collector_version: str
     config_hash: str
     decided_at: datetime
+    detail: str = ""
+    runs: tuple[DecisionRun, ...] = ()
 
     def __post_init__(self) -> None:
         where = "Decision"
