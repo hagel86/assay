@@ -207,7 +207,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `assay review request-changes TASK_ID --config FILE --reviewer ID --note TEXT` | Send a task back for changes. |
 | `assay review edit-statement TASK_ID --config FILE --reviewer ID --reason TEXT [--text TEXT \| --text-file F \| --stdin]` | Rewrite a pending task's problem statement: a new blob, the record's ref moved to it, one audit row naming who, why and both refs. The text's HTML comments are stripped and flagged; the leak flags and severity follow the new text. |
 | `assay review show-statement TASK_ID --config FILE [--original \| --ref REF]` | Print a task's problem statement: as it stands, as it first was, or by the ref of any version. |
-| `assay web --config FILE [--port N]` | Serve the review queue and each item in a browser at `http://127.0.0.1:8765`: record the three verdicts and edit a pending task's statement, with a hint of where the draft shows the fix. Binds to `127.0.0.1` only. |
+| `assay web --config FILE [--port N] [--eval-config FILE]` | Serve the review queue and each item in a browser at `http://127.0.0.1:8765`: record the three verdicts and edit a pending task's statement, with a hint of where the draft shows the fix. With `--eval-config`, serve the eval runs too, read-only. Binds to `127.0.0.1` only. |
 | `assay catalog list --config FILE [--tenant T] [--status S] [--visibility V] [--source ID] [--json]` | List the catalog. `--status` and `--visibility` are repeatable (OR within a flag). |
 | `assay catalog show TASK_ID --config FILE [--json]` | Show one catalog record. |
 | `assay catalog show-decision TASK_ID --config FILE [--state A\|B\|C] [--run N] [--log] [--json]` | Show why a pull earned no record: the reason in one line, its test runs, and with `--log` what each printed. |
@@ -217,7 +217,14 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 
 ### The review app
 
-`assay web --config FILE [--port N]` serves the sign-off queue at `http://127.0.0.1:8765`. The queue page lists the pending items by source and status. An item's page shows the statement, the tests, the gates, the leak flags, the verdicts and the two patches, and carries the three verdicts and, for a pending item, the statement editor. Every verdict and every edit goes through the same code as the commands and writes the same rows. As a statement is typed, the page shows its diff against the current text and a hint of where the draft shows the fix — a hint, never a block. The app listens on `127.0.0.1` only, answers no other host, accepts a form only from its own pages, runs no agent, spends no token and starts no container. Stop it with Ctrl-C.
+`assay web --config FILE [--port N] [--eval-config FILE]` serves the sign-off queue at `http://127.0.0.1:8765`. The queue page lists the pending items by source and status. An item's page shows the statement, the tests, the gates, the leak flags, the verdicts and the two patches, and carries the three verdicts and, for a pending item, the statement editor. Every verdict and every edit goes through the same code as the commands and writes the same rows. As a statement is typed, the page shows its diff against the current text and a hint of where the draft shows the fix — a hint, never a block. The app listens on `127.0.0.1` only, answers no other host, accepts a form only from its own pages, runs no agent, spends no token and starts no container. Stop it with Ctrl-C.
+
+With `--eval-config FILE` the app also serves the eval runs of that config's catalog at
+`/eval/`, read-only. Each run is a page holding what `assay eval report --json` prints, with
+the same numbers laid out and its trials — each shown with the statement it ran against and
+flagged when the statement was edited since. Each trial is a page with its patch, its logs
+and its transcript. `/eval/compare` compares any arms and holds what `assay eval compare
+--json` prints. These pages answer a GET and nothing else.
 
 ## Evaluating agents
 

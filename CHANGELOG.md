@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows the fix — a hint, never a block. The app binds to `127.0.0.1` only, answers no other
   `Host`, accepts a form only from its own pages, shows no credential value, and runs no agent
   and no container.
+- `assay web --config FILE --eval-config FILE`: read-only pages for the eval runs of the eval
+  config's catalog, at `/eval/`. The run list, newest first; a run's page, holding what
+  `assay eval report --json` prints with the same numbers laid out and its trials, each with
+  the statement it ran against and a flag when the statement was edited since the trial was
+  planned; a trial's page with its patch, its grade log, its error, its transcript and what
+  the agent printed; and a comparison of any arms, holding what `assay eval compare --json`
+  prints. These pages answer a GET and nothing else, and write nothing. `EvalStore.list_runs()`
+  lists a catalog's runs, the newest first.
 - `assay review edit-statement TASK_ID --config FILE --reviewer ID --reason TEXT [--text TEXT | --text-file F | --stdin]` rewrites the problem statement of a pending item. The new text is a new blob, the record's `problem_statement_ref` moves to it in one transaction with one audit row — the `statement_edits` table: the reviewer, the time, the reason and the refs before and after, never the text — and the old blob stays. HTML comments in the text are stripped and flagged, the catalog's canary stands once at the end, and the record's leak flags are set afresh from the new text, so the severity follows it. Only a `pending_review` record is edited; a stored statement that cannot be read or carries no canary is refused as `statement_damaged`; the same statement again writes nothing. `assay review show` lists the history, and `assay review show-statement TASK_ID [--original | --ref REF]` prints the text as it stands, as it first was, or by a ref.
 - Each eval trial keeps `statement_ref`, the ref of the statement its task held when the trial was planned. A task's `content_hash` covers its base commit and its patches alone and `task_set_hash` is taken from those, so neither could tell two runs apart whose statements differ; a statement changed after a run can no longer change what the run measured. The catalog's schema is at version 14.
 - Every candidate the validation refuses keeps what its test runs printed. A decision
