@@ -26,6 +26,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar, Protocol, cast
 
+from assay.collect.runlog import RunLog
 from assay.parsers import LogParser, parser_for
 from assay.parsers.junit_xml import DuplicateTestIds
 from assay.parsers.pytest_json import (
@@ -51,6 +52,10 @@ _ABNORMAL_TRANSITIONS: frozenset[tuple[TestStatus, TestStatus]] = frozenset(
 
 class RunnerTimeout(Exception):
     """The runner killed a run that went over its time box."""
+
+    def __init__(self, message: str, output: str = "") -> None:
+        super().__init__(message)
+        self.output = output
 
 
 class RunnerInstallError(Exception):
@@ -166,10 +171,15 @@ class Rejected:
     code: str
     step: str
     detail: str
+    runs: tuple[RunLog, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         if len(self.detail) > DETAIL_LIMIT:
             object.__setattr__(self, "detail", self.detail[: DETAIL_LIMIT - 3] + "...")
+
+
+def describe(rejection: Rejected) -> str:
+    raise NotImplementedError
 
 
 def _run_parsed(

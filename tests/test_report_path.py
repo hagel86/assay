@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -127,6 +127,7 @@ class _FileRunner:
         timeout: timedelta,
         *,
         report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
         _ = (image_digest, tree, test_cmd, timeout)
         number = len(self.paths) + 1
@@ -135,6 +136,8 @@ class _FileRunner:
         exit_code, text = self.script[number - 1]
         if report_path is None:
             return exit_code, self.output
+        if on_output is not None:
+            on_output(self.output)
         if text is None:
             raise ReportFileMissing(report_path, exit_code, self.output)
         return exit_code, text
@@ -569,8 +572,8 @@ def test_a_validation_reads_its_pre_fix_and_post_fix_runs_from_the_file() -> Non
 @pytest.mark.parametrize(
     ("script", "step", "calls"),
     [
-        ([(0, ""), (0, None)], "B", 2),
-        ([(0, ""), *[(1, F2P_FAILING)] * 3, (0, None)], "C", 5),
+        ([(0, ""), (0, None), *[(1, F2P_FAILING)] * 2], "B", 4),
+        ([(0, ""), *[(1, F2P_FAILING)] * 3, (0, None), *[(0, PASSING)] * 2], "C", 7),
     ],
 )
 def test_a_validation_run_whose_command_wrote_no_report_file_rejects_as_a_build_failure_naming_it(
@@ -595,13 +598,13 @@ def test_a_validation_run_whose_command_wrote_no_report_file_rejects_as_a_build_
         step,
         f"the test command wrote no report file at {REPORT_PATH}",
     ), outcome
-    assert len(runner.paths) == calls, "a rejection stops the validation with no further run"
+    assert len(runner.paths) == calls, "the runs still to come in the state are made first"
 
 
 def test_a_validation_run_whose_report_file_is_empty_rejects_as_a_run_that_reported_no_case() -> (
     None
 ):
-    runner = _FileRunner([(0, ""), (0, "")])
+    runner = _FileRunner([(0, ""), (0, ""), *[(1, F2P_FAILING)] * 2])
 
     outcome = validate(
         runner,  # type: ignore[arg-type]

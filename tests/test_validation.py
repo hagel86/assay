@@ -526,12 +526,14 @@ REFUSED_REPORT = "a test entry has no string 'nodeid': {'outcome': 'passed'}"
     ],
 )
 @pytest.mark.parametrize(
-    ("index", "step", "calls"), [(1, "B", 2), (3, "B", 4), (4, "C", 5), (6, "C", 7)]
+    ("index", "step", "calls"), [(1, "B", 4), (3, "B", 4), (4, "C", 7), (6, "C", 7)]
 )
-def test_a_log_with_no_test_case_rejects_as_build_failure_with_no_further_call(
+def test_a_log_with_no_test_case_rejects_as_build_failure_after_the_state_s_runs(
     bad: str, detail: str, index: int, step: str, calls: int
 ) -> None:
-    # Whatever the exit code: a run that reported no test case built nothing to test.
+    # Whatever the exit code: a run that reported no test case built nothing to test. The
+    # runs still to come in its state are made first, so that a state whose every run
+    # reported nothing is told from one run that did.
     results = with_run(script(ALL_PASS, TWO_FAIL, ALL_PASS), index, (1, bad))
 
     outcome, runner = check(results)
