@@ -59,6 +59,7 @@ from assay.collect.statement import (
     PullStatement,
     RewriteFailed,
     find_leaks,
+    fix_facts,
     rewrite_statement,
 )
 from assay.collect.validation import Rejected as ValidationRejected
@@ -169,16 +170,16 @@ def _pull_statement(
     """
     title, body = (rewrite[0], "") if rewrite else (pull.title, pull.body)
     text = build_statement(title, body, catalog.canary_id)
+    facts = fix_facts(
+        split.gold_patch,
+        split.test_patch,
+        [file.path for file in files if not is_test_path(file.path, test_paths)],
+        base_tree,
+    )
     return PullStatement(
         text=text,
         rewriter=None if rewrite is None else rewrite[1],
-        leaks=find_leaks(
-            text,
-            gold_patch=split.gold_patch,
-            test_patch=split.test_patch,
-            gold_paths=[file.path for file in files if not is_test_path(file.path, test_paths)],
-            base_tree=base_tree,
-        ),
+        leaks=find_leaks(text, facts),
     )
 
 
