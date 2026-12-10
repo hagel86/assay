@@ -647,7 +647,7 @@ def test_a_gold_path_that_is_not_a_string_is_refused() -> None:
         ValueError,
         match=exact("TaskRecord.gold_paths must hold no path that is blank, got 5"),
     ):
-        checked_record(gold_paths=(5,))  # type: ignore[arg-type]
+        checked_record(gold_paths=(5,))
 
 
 def test_a_gold_path_of_four_x_characters_is_accepted() -> None:
@@ -674,7 +674,7 @@ def test_a_fix_identifier_that_is_not_a_string_is_refused() -> None:
             " then letters, digits and underscores, got 5"
         ),
     ):
-        checked_record(fix_identifiers=(5,))  # type: ignore[arg-type]
+        checked_record(fix_identifiers=(5,))
 
 
 def test_a_reviewer_pruned_list_is_sorted_without_repeats() -> None:
