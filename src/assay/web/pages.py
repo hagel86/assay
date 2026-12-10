@@ -11,7 +11,9 @@ policy allows none.
 from __future__ import annotations
 
 import html
+import json
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from urllib.parse import quote
 
 from assay.catalog.records import AdmissionStatus, ReviewVerdict, StatementEdit, TaskRecord
@@ -190,9 +192,33 @@ class Form:
         return tuple(value for key, value in self._pairs if key == name)
 
 
-def said(t: Pen, title: str, text: str) -> str:
-    """The body of a page that says one thing and nothing of the catalog."""
-    return _SAID.format(title=t(title), text=t(text))
+@dataclass(frozen=True)
+class Response:
+    """One answer of the app."""
+
+    status: int
+    body: bytes
+    content_type: str = "text/html; charset=utf-8"
+    location: str | None = None
+
+
+def page(t: Pen, status: int, title: str, body: str) -> Response:
+    """A page: ``body`` set into the layout under ``title``."""
+    return Response(status, LAYOUT.format(title=t(title), body=body).encode("utf-8"))
+
+
+def said(t: Pen, status: int, title: str, text: str) -> Response:
+    """A page that says one thing and nothing of the catalog."""
+    return page(t, status, title, _SAID.format(title=t(title), text=t(text)))
+
+
+def json_answer(status: int, view: dict[str, object]) -> Response:
+    """One JSON object, its keys sorted, as the script of a page reads it."""
+    return Response(
+        status,
+        json.dumps(view, sort_keys=True).encode("utf-8"),
+        "application/json; charset=utf-8",
+    )
 
 
 def item_href(task_id: str) -> str:

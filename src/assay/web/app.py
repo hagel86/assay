@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import difflib
 import hmac
-import json
 import os
 import secrets
 import sys
@@ -37,7 +36,7 @@ from assay.config.schema import CollectorConfig
 from assay.review import queue
 from assay.review.errors import BriefGuardrail, ReviewError
 from assay.web import pages
-from assay.web.pages import Form, Pen
+from assay.web.pages import Form, Pen, Response
 
 DEFAULT_PORT = 8765
 BODY_CAP = 1024 * 1024
@@ -92,16 +91,6 @@ class Request:
     port: int
 
 
-@dataclass(frozen=True)
-class Response:
-    """One HTTP answer."""
-
-    status: int
-    body: bytes
-    content_type: str = "text/html; charset=utf-8"
-    location: str | None = None
-
-
 def _names(port: int) -> tuple[str, str]:
     """The two Host headers the app answers: the loopback address and ``localhost``."""
     return f"127.0.0.1:{port}", f"localhost:{port}"
@@ -112,32 +101,18 @@ def _origins(port: int) -> tuple[str, str]:
     return f"http://127.0.0.1:{port}", f"http://localhost:{port}"
 
 
-def _said(t: Pen, status: int, title: str, text: str) -> Response:
-    return _page(t, status, title, pages.said(t, title, text))
-
-
-def _page(t: Pen, status: int, title: str, body: str) -> Response:
-    return Response(status, pages.LAYOUT.format(title=t(title), body=body).encode("utf-8"))
-
-
-def _json(status: int, view: dict[str, object]) -> Response:
-    return Response(
-        status, json.dumps(view, sort_keys=True).encode("utf-8"), "application/json; charset=utf-8"
-    )
-
-
 def _not_found(t: Pen, task_id: str) -> Response:
-    return _said(t, 404, "Not found", f"No item is stored for {task_id}.")
+    return pages.said(t, 404, "Not found", f"No item is stored for {task_id}.")
 
 
 def _untrusted_form(t: Pen, request: Request) -> Response | None:
     """Why a post is refused before it is read as a form, or ``None`` when it is not."""
     if request.length is None:
-        return _said(t, 411, "Refused", "A post says how long its body is.")
+        return pages.said(t, 411, "Refused", "A post says how long its body is.")
     if request.length > BODY_CAP:
-        return _said(t, 413, "Refused", "The post is over one mebibyte.")
+        return pages.said(t, 413, "Refused", "The post is over one mebibyte.")
     if not request.headers.get("content-type", "").startswith(FORM):
-        return _said(t, 415, "Refused", "A post is a form.")
+        return pages.said(t, 415, "Refused", "A post is a form.")
     return None
 
 
@@ -166,7 +141,7 @@ class WebApp:
         """Answer one request. A refusal writes nothing and says nothing of the catalog."""
         t = Pen(self._credentials())
         if request.headers.get("host") not in _names(request.port):
-            return _said(t, 403, "Refused", "This address does not serve the app.")
+            return pages.said(t, 403, "Refused", "This address does not serve the app.")
         pairs: list[tuple[str, str]] = []
         if request.method == "POST":
             untrusted = _untrusted_form(t, request)
@@ -174,11 +149,11 @@ class WebApp:
                 return untrusted
             pairs = parse_qsl(request.body.decode("utf-8", "replace"), keep_blank_values=True)
             if not self._trusted(request, Form(pairs).get("csrf")):
-                return _said(t, 403, "Refused", "The post did not come from these pages.")
+                return pages.said(t, 403, "Refused", "The post did not come from these pages.")
         try:
             return self._route(request, t, Form(pairs))
         except (BlobStoreError, CatalogError) as error:
-            return _said(t, 500, "Not built", f"The catalog could not be read: {error}")
+            return pages.said(t, 500, "Not built", f"The catalog could not be read: {error}")
 
     def _trusted(self, request: Request, token: object) -> bool:
         """The post came from these pages: their origin, and the app's own token."""
@@ -196,7 +171,7 @@ class WebApp:
             return self._act(unquote(parts[2]), parts[3], t, form)
         if len(parts) == 5 and parts[1] == "item" and parts[3:] == ["statement", "preview"]:
             return self._preview(unquote(parts[2]), t, form)
-        return _said(t, 404, "Not found", "No such page.")
+        return pages.said(t, 404, "Not found", "No such page.")
 
     def _get(self, request: Request, t: Pen) -> Response:
         if request.path == "/":
@@ -208,12 +183,12 @@ class WebApp:
             return self._item(unquote(parts[2]), t, request.query.get("done"))
         if len(parts) == 5 and parts[1] == "item" and parts[3] == "statement":
             return self._statement(unquote(parts[2]), unquote(parts[4]), t)
-        return _said(t, 404, "Not found", "No such page.")
+        return pages.said(t, 404, "Not found", "No such page.")
 
     def _queue(self, request: Request, t: Pen) -> Response:
         status = request.query.get("status") or AdmissionStatus.PENDING_REVIEW.value
         if status != "all" and status not in pages.STATUSES:
-            return _said(t, 404, "Not found", f"No status is called {status}.")
+            return pages.said(t, 404, "Not found", f"No status is called {status}.")
         source = request.query.get("source", "")
         wanted = RecordFilter(
             source_id=source or None,
@@ -222,8 +197,11 @@ class WebApp:
         with self._open() as catalog:
             records = catalog.list_records(wanted)
             sources = sorted({record.source.source_id for record in catalog.list_records()})
-        return _page(
-            t, 200, "Queue", pages.queue_page(t, records, sources, source=source, status=status)
+        return pages.page(
+            t,
+            200,
+            "Queue",
+            pages.queue_page(t, records, sources, source=source, status=status),
         )
 
     def _item(self, task_id: str, t: Pen, done: str | None = None) -> Response:
@@ -235,7 +213,7 @@ class WebApp:
                 if decision is None:
                     return _not_found(t, task_id)
                 body = pages.decision_page(t, decision_view(catalog, decision, log=True))
-                return _page(t, 200, task_id, body)
+                return pages.page(t, 200, task_id, body)
             note = None if done is None or done not in DONE else ("notice", DONE[done])
             return self._show(catalog, record, t, note)
 
@@ -276,7 +254,7 @@ class WebApp:
         with self._open() as catalog:
             record = catalog.get_record(task_id)
             if record is None:
-                return _json(404, {"error": f"No item is stored for {task_id}."})
+                return pages.json_answer(404, {"error": f"No item is stored for {task_id}."})
             try:
                 statement, moved = queue.reread_statement(
                     catalog,
@@ -285,9 +263,9 @@ class WebApp:
                     secrets=self._credentials(),
                 )
             except ReviewError as error:
-                return _json(400, {"error": str(error)})
+                return pages.json_answer(400, {"error": str(error)})
             current = catalog.get_blob(record.problem_statement_ref).decode("utf-8", "replace")
-        return _json(
+        return pages.json_answer(
             200,
             {
                 "diff": _diff(current, statement),
@@ -308,9 +286,9 @@ class WebApp:
                 return _not_found(t, task_id)
             said = _version(record, catalog.statement_edits(task_id), ref)
             if said is None:
-                return _said(t, 404, "Not found", f"No statement of {task_id} is named {ref}.")
+                return pages.said(t, 404, "Not found", f"No statement of {task_id} is named {ref}.")
             text = catalog.get_blob(ref).decode("utf-8", "replace")
-        return _page(t, 200, task_id, pages.version_page(t, task_id, said, text))
+        return pages.page(t, 200, task_id, pages.version_page(t, task_id, said, text))
 
     def _verdict(self, catalog: FileCatalog, record: TaskRecord, action: str, form: Form) -> str:
         """The verdict through the queue's own function, and the word the item page says."""
@@ -380,7 +358,7 @@ class WebApp:
         elif record.admission_status is AdmissionStatus.ADMITTED:
             actions = pages.RETIRE_HINT
         body = pages.item_page(t, record, texts.__getitem__, verdicts, edits, note, actions)
-        return _page(t, status, record.task_id, body)
+        return pages.page(t, status, record.task_id, body)
 
 
 def _diff(current: str, draft: str) -> str:
@@ -411,7 +389,7 @@ def _version(record: TaskRecord, edits: Sequence[StatementEdit], ref: str) -> st
 def _static(name: str, t: Pen) -> Response:
     content_type = _STATIC.get(name)
     if content_type is None:
-        return _said(t, 404, "Not found", "No such page.")
+        return pages.said(t, 404, "Not found", "No such page.")
     body = files("assay.web").joinpath("static", name).read_bytes()
     return Response(200, body, content_type)
 

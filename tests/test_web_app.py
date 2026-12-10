@@ -1004,7 +1004,8 @@ def preview(site: Site, text: str) -> dict[str, Any]:
     reply = site.post(f"{item()}/statement/preview", {"text": text})
     assert reply.status == 200, reply.text
     assert reply.headers.get("content-type") == "application/json; charset=utf-8"
-    return json.loads(reply.text)
+    view: dict[str, Any] = json.loads(reply.text)
+    return view
 
 
 def test_the_editor_holds_the_statement_and_the_tests_beside_it_and_says_the_hint_is_one(
