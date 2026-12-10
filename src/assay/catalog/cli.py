@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from assay.catalog.blobs import BlobStoreError
-from assay.catalog.decisions import decision_lines, decision_view, log_lines, runs_shown
+from assay.catalog.decisions import decision_view, print_decision, runs_shown
 from assay.catalog.errors import RetireRefused
 from assay.catalog.records import (
     AdmissionStatus,
@@ -355,11 +355,7 @@ def run_show_decision(
             print(f"assay: {_nothing_kept(task_id, state, run)}", file=sys.stderr)
             return 1
         view = decision_view(catalog, decision, state=state, run=run, log=log)
-    if as_json:
-        print(json.dumps(view, sort_keys=True))
-    else:
-        for line in decision_lines(view) + (log_lines(view) if log else []):
-            print(line)
+    print_decision(view, as_json=as_json, log=log)
     return 0
 
 

@@ -42,6 +42,11 @@ Decisions this module owns:
   between them, and a newline is pushed in before any text that decodes as a report
   but would not start a line (:func:`_report_lines`), so a report the container prints
   reaches the parser at a line start.
+- **What the command printed is kept.** With a report file the log is the file's text,
+  and what the test command printed would be lost with it; a caller that asks
+  (``on_output``) is handed it beside the log. A run over its time box raises
+  :class:`~assay.collect.validation.RunnerTimeout` carrying what the command had
+  printed before the kill, as far as the process runner kept it.
 
 A docker CLI that cannot be started, an inspect that fails, and an inspect whose
 output is not a readable image record raise

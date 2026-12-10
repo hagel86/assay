@@ -7,6 +7,7 @@ each run printed under a heading naming it.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 from assay.catalog.blobs import BlobStoreError
@@ -60,6 +61,16 @@ def decision_view(
         "detail": decision.detail,
         "runs": runs,
     }
+
+
+def print_decision(view: dict[str, object], *, as_json: bool, log: bool) -> None:
+    """Print a decision's view: one JSON object, or its lines and — with ``log`` — what each
+    of its runs printed."""
+    if as_json:
+        print(json.dumps(view, sort_keys=True))
+        return
+    for line in decision_lines(view) + (log_lines(view) if log else []):
+        print(line)
 
 
 def decision_lines(view: dict[str, object]) -> list[str]:

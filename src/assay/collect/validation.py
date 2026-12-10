@@ -5,7 +5,9 @@ then B (base + test patch) and C (base + both patches) ``flake_runs`` times each
 compares the parsed statuses into the fail-to-pass, pass-to-pass, fail-to-fail and
 varying lists. Test ids are compared by their folded key and published under the
 spelling of the first C run. Every runner failure, a run that reports no test case
-(``build_failure``, whatever its exit code), unreadable report, pre-fix collection
+(among runs that reported: ``build_failure``, whatever its exit code; a state whose
+every run does: ``setup_failed``, naming the state, as a state whose every run is
+nothing but build-failure markers), unreadable report, pre-fix collection
 error, per-run collection error in C, pre-fix import skip that no C run repeats, or
 suspicious status transition rejects the candidate, naming the offending test ids;
 only a candidate whose C runs pass every former failure in every repeat without
@@ -15,7 +17,7 @@ when every B run reports its package as failed to build, and be read from A then
 Under
 ``flake_policy: test`` (E7) a test whose status varies across the repeats is instead
 pruned from the fail-to-pass and pass-to-pass lists — named on the result, and the
-gates hold on the tests that remain.
+gates hold on the tests that remain. A rejection carries every run made before it.
 """
 
 from __future__ import annotations
@@ -51,7 +53,11 @@ _ABNORMAL_TRANSITIONS: frozenset[tuple[TestStatus, TestStatus]] = frozenset(
 
 
 class RunnerTimeout(Exception):
-    """The runner killed a run that went over its time box."""
+    """The runner killed a run that went over its time box.
+
+    ``output`` is what the test command printed before that, as far as the runner
+    could keep it; empty when it kept nothing.
+    """
 
     def __init__(self, message: str, output: str = "") -> None:
         super().__init__(message)

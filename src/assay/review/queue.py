@@ -33,7 +33,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from assay._validation import require_task_id
-from assay.catalog.decisions import decision_lines, decision_view, log_lines
+from assay.catalog.decisions import decision_view, print_decision
 from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord, VerificationTier
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
@@ -404,14 +404,7 @@ def run_show(
             if decision is None:
                 print(f"assay: no record is stored for {task_id}", file=sys.stderr)
                 return 1
-            view_of_decision = decision_view(catalog, decision, log=log)
-            if as_json:
-                print(json.dumps(view_of_decision, sort_keys=True))
-            else:
-                for line in decision_lines(view_of_decision) + (
-                    log_lines(view_of_decision) if log else []
-                ):
-                    print(line)
+            print_decision(decision_view(catalog, decision, log=log), as_json=as_json, log=log)
             return 0
         view = item_view(record, catalog.review_verdicts(task_id))
     if as_json:
