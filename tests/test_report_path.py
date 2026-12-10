@@ -47,6 +47,7 @@ from assay.collect.validation import (
     RunnerTimeout,
     Trees,
     Validated,
+    run_tests,
     validate,
 )
 from assay.config import ConfigError
@@ -689,6 +690,39 @@ def test_without_a_report_path_a_validation_reads_the_output_as_before() -> None
     assert len(runner.calls) == 7
 
 
+class _Seen:
+    """A runner that notes every argument of a call and answers nothing of note."""
+
+    __test__ = False
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, ...]] = []
+
+    def run(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+    ) -> tuple[int, str]:
+        self.calls.append((image_digest, tree, test_cmd, timeout, report_path))
+        return (0, "")
+
+
+def test_a_runner_asked_for_a_report_file_is_given_the_run_as_any_other_run() -> None:
+    seen = _Seen()
+
+    assert run_tests(seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH) == (0, "")
+    assert run_tests(seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT) == (0, "")
+
+    assert seen.calls == [
+        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH),
+        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, None),
+    ], seen.calls
+
+
 # --- the Docker runner's calls --------------------------------------------------------------
 
 
@@ -834,3 +868,64 @@ def test_without_a_report_path_the_container_is_removed_by_docker_itself() -> No
 
     assert len(process.calls) == 1, process.calls
     assert "--rm" in process.calls[0].argv
+
+
+def test_the_remove_of_a_kept_container_has_its_own_time_box() -> None:
+    process = FakeProcess(
+        [(0, "", ""), (0, _docker_cp_stream("junit.xml", PASSING), ""), (0, "", "")]
+    )
+
+    DockerTestRunner(process=process).run(RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH)
+
+    # A cleanup the daemon sits on is not waited out: the answer of the run is at hand.
+    assert process.calls[-1].timeout == 10.0, process.calls[-1]
+
+
+def test_exit_125_of_the_run_keeps_what_was_printed_joined_by_a_newline() -> None:
+    process = FakeProcess([(125, "docker: permission denied", "see the daemon log"), (0, "", "")])
+
+    code, log = DockerTestRunner(process=process).run(
+        RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH
+    )
+
+    assert (code, log) == (125, "docker: permission denied\nsee the daemon log")
+
+
+def test_a_report_file_ending_in_an_x_is_read_to_its_last_character() -> None:
+    # The archive pads a short member with NULs to its block. The padding goes, and
+    # nothing else does: an X is no padding.
+    process = FakeProcess([(0, "", ""), (0, _docker_cp_stream("junit.xml", "X"), ""), (0, "", "")])
+
+    code, log = DockerTestRunner(process=process).run(
+        RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH
+    )
+
+    assert (code, log) == (0, "X")
+
+
+@pytest.mark.parametrize(
+    ("trouble", "kind", "words"),
+    [
+        (
+            subprocess.TimeoutExpired("docker cp", 60.0),
+            RunnerTimeout,
+            "the report file /tmp/junit.xml was not read back within 60s; "
+            "container {name} was removed",
+        ),
+        (
+            OSError("no docker"),
+            RunnerInstallError,
+            "the docker CLI could not be started: no docker",
+        ),
+    ],
+)
+def test_a_copy_that_fails_says_what_kept_the_report_from_being_read(
+    trouble: Exception, kind: type[Exception], words: str
+) -> None:
+    process = FakeProcess([(0, "", ""), trouble, (0, "", "")])
+    runner = DockerTestRunner(process=process)
+
+    error = raised(lambda: runner.run(RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH), kind)
+
+    assert isinstance(error, kind)
+    assert str(error) == words.format(name=_name_of(process.calls[0].argv)), str(error)
