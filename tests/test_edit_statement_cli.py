@@ -316,6 +316,27 @@ def test_a_statement_blob_that_no_longer_hashes_to_its_ref_is_refused_with_exit_
     assert out.out == ""
 
 
+def test_a_statement_blob_that_is_no_text_is_refused_with_exit_4_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with open_catalog(tmp_path / "catalog") as catalog:
+        # Stored under its own digest, so the digest check passes it: only reading it as text
+        # finds that it is none.
+        unreadable = catalog.put_blob(b"\xff\xfe\x00garbage")
+        catalog.upsert_record(replace(stored(catalog), problem_statement_ref=unreadable))
+
+    try:
+        done = main(show_command(config))
+    except UnicodeDecodeError as error:
+        pytest.fail(f"the command died on the statement: {error!r}")
+
+    out = capsys.readouterr()
+    assert done == 4, (done, out.out, out.err)
+    assert out.err == f"assay: blob {unreadable} is not UTF-8 text\n"
+    assert out.out == ""
+
+
 # --- the queue's listing -----------------------------------------------------------------------
 
 
