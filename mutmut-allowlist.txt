@@ -217,6 +217,7 @@ assay.collect.validation.x__validate__mutmut_204@79689c0d: at_base is read only 
 # review.queue
 assay.review.queue.x__secrets__mutmut_3@4b2a2dd7: the path is read only in the text of an error _secrets skips
 assay.review.queue.x_run_approve__mutmut_7@191ac5d2: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x_brief_problem__mutmut_27@add4eaa4: the bucket's words are compared only when it has some, and then it stands for itself
 
 # catalog.cli
 assay.catalog.cli.x__round_trips_utf8__mutmut_3@eccec2ca: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
