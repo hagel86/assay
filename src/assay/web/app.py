@@ -19,6 +19,7 @@ import difflib
 import hmac
 import os
 import secrets
+import socket
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -436,6 +437,18 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Location", response.location)
         self.end_headers()
         self.wfile.write(response.body)
+        self._linger()
+
+    def _linger(self) -> None:
+        """Let the client finish sending before the connection closes: closed over a body
+        that was not read, the connection is reset at the client's end, and the answer with
+        it. The end of the answer is signed first, so a client is not kept waiting for it."""
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            while self.rfile.read1():
+                pass
+        except OSError:
+            pass
 
     def end_headers(self) -> None:
         """Every answer carries the app's headers, the server's own refusals included."""
