@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import ClassVar, Protocol
+from typing import ClassVar, Protocol, cast
 
 from assay.parsers import LogParser, parser_for
 from assay.parsers.junit_xml import DuplicateTestIds
@@ -52,6 +52,63 @@ class RunnerTimeout(Exception):
 
 class RunnerInstallError(Exception):
     """The runner could not install or start the environment for a run."""
+
+
+class ReportFileMissing(RuntimeError):
+    """The test command exited without writing the report file ``report_path`` names.
+
+    ``exit_code`` and ``log`` are what the command answered: a caller that keeps them
+    for the run finds them here, since the report itself is what is missing.
+    """
+
+    def __init__(self, path: str, exit_code: int, log: str) -> None:
+        super().__init__(f"the test command wrote no report file at {path}")
+        self.path = path
+        self.exit_code = exit_code
+        self.log = log
+
+
+class ReportFileRunner(Protocol):
+    """A :class:`TestRunner` that also reads a run's report from a file in the container:
+    handed ``report_path``, the log it returns is that file's text, and it raises
+    :class:`ReportFileMissing` when the command wrote none."""
+
+    __test__: ClassVar[bool] = False
+
+    def run(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+    ) -> tuple[int, str]: ...
+
+
+class _Runner(Protocol):
+    """The call every runner takes, be it a :class:`TestRunner` or the grader's own."""
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+    ) -> tuple[int, str]: ...
+
+
+def run_tests(
+    runner: _Runner,
+    image_digest: str,
+    tree: Path,
+    test_cmd: Sequence[str],
+    timeout: timedelta,
+    report_path: str | None = None,
+) -> tuple[int, str]:
+    """One runner call. With a report file named, the runner is asked to read the run's
+    report from it: a runner that cannot is a programming error, and Python names it."""
+    if report_path is None:
+        return runner.run(image_digest, tree, test_cmd, timeout)
+    return cast(ReportFileRunner, runner).run(
+        image_digest, tree, test_cmd, timeout, report_path=report_path
+    )
 
 
 class TestRunner(Protocol):
@@ -119,14 +176,18 @@ def _run_parsed(
     timeout: timedelta,
     step: str,
     parser: LogParser,
+    report_path: str | None = None,
 ) -> ParsedLog | Rejected:
     """One runner call and its parsed log, or the rejection the run earned."""
     try:
-        exit_code, log = runner.run(image_digest, tree, test_cmd, timeout)
+        exit_code, log = run_tests(runner, image_digest, tree, test_cmd, timeout, report_path)
     except RunnerTimeout as error:
         return Rejected("timeout", step, str(error))
     except RunnerInstallError as error:
         return Rejected("env_install", step, str(error))
+    except ReportFileMissing as error:
+        # Whatever the exit code: a run that left no report reported no test case.
+        return Rejected(BUILD_FAILURE, step, str(error))
     if exit_code == 125:
         return Rejected("env_install", step, _EXIT_125_DETAIL)
     try:
@@ -158,11 +219,15 @@ def validate(
     flake_runs: int,
     flake_policy: str = "instance",
     log_parser: str = "pytest_json",
+    report_path: str | None = None,
 ) -> Validated | Rejected:
     """Run A once, B and C ``flake_runs`` times, then compare the statuses into the lists.
 
     An unknown ``log_parser`` rejects at step A as ``unsupported_log_parser`` before any
-    runner call. A is a smoke run whose log is never read. Every B/C log is parsed with
+    runner call. A is a smoke run whose log is never read. With a ``report_path``, every
+    B/C run's log is the text of that file in the container, which the runner reads back
+    (a run that left no file rejects as ``build_failure``, naming it), and A asks for no
+    file. Every B/C log is parsed with
     the registered parser — a log with no test case rejects as ``build_failure`` whatever
     the exit code, repeated test ids as ``duplicate_tests``, a report that cannot be read
     as ``unparseable_log`` — and a rejection of any kind stops the validation at
@@ -201,7 +266,9 @@ def validate(
 
     before: list[ParsedLog] = []
     for _ in range(flake_runs):
-        parsed = _run_parsed(runner, image_digest, trees.with_tests, test_cmd, timeout, "B", parser)
+        parsed = _run_parsed(
+            runner, image_digest, trees.with_tests, test_cmd, timeout, "B", parser, report_path
+        )
         if isinstance(parsed, Rejected):
             return parsed
         if parsed.collection_errors:
@@ -211,7 +278,9 @@ def validate(
 
     after: list[ParsedLog] = []
     for _ in range(flake_runs):
-        parsed = _run_parsed(runner, image_digest, trees.with_fix, test_cmd, timeout, "C", parser)
+        parsed = _run_parsed(
+            runner, image_digest, trees.with_fix, test_cmd, timeout, "C", parser, report_path
+        )
         if isinstance(parsed, Rejected):
             return parsed
         if parsed.collection_errors:

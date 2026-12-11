@@ -275,8 +275,9 @@ smaller. The table of what each sample size can detect is in
 ## Adding a language
 
 Any test runner that can emit JUnit XML grades without a new parser: its test command
-prints the XML to standard output and keeps the exit status, and the source's
-environment names `log_parser: junit_xml`. The id of a test is `classname::name` (with
+writes the XML to a file the source's environment names in `report_path` (or prints it
+to standard output), keeps the exit status, and the environment names
+`log_parser: junit_xml`. The id of a test is `classname::name` (with
 defined fallbacks), a repeated id is refused, and a run that reports no test case at
 all is a build failure: it grades `invalid` with `build_failure` said, whatever the
 exit code, so the command writes no fallback report of its own. The

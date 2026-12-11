@@ -344,6 +344,7 @@ def assemble(
             dockerfile_ref=dockerfile_ref,
             test_cmd=source.environment.test_cmd,
             log_parser=source.environment.log_parser or "",
+            report_path=source.environment.report_path,
         ),
         problem_statement_ref=statement_ref,
         hints_ref=hints_ref,

@@ -7,8 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- An optional `environment.report_path` in the collector config: an absolute path in the container,
+  outside `/work`. When it is set, a run's log is the text of that file, read back from the
+  container after `test_cmd` exits, and nothing the command printed is parsed, so console output
+  from a test runner cannot corrupt the report. A command that wrote no file is rejected as
+  `build_failure` with the path in the reason, and an empty file is a run that reported no test
+  case. The path is carried on the catalog record's environment and on the task `assay eval`
+  grades. Without `report_path` nothing changes.
+
 ### Changed
 
+- Every collector config's digest changes once: each environment gained `report_path`, which
+  takes part in the digest as every field does. A run interrupted before this version cannot be
+  resumed after it, because `assay collect resume` refuses a config whose digest no longer
+  matches the run's.
 - A test run that reports no test case at all is a build failure, whatever its exit code:
   an empty log, output that is no report, or a report with no test in it. `assay eval` grades
   such a trial `invalid` with `build_failure` and keeps the reason as the first line of its

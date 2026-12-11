@@ -96,6 +96,7 @@ class EnvironmentConfig:
     resources: Resources = Resources()
     test_timeout: timedelta = timedelta(minutes=15)
     test_parallelism: int = 1
+    report_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -402,6 +403,40 @@ def _api_base_url(value: Any, path: str, r: _Collector) -> str | None:
     return text
 
 
+def _report_path(value: Any, path: str, r: _Collector) -> str | None:
+    """Where inside the container the test command writes its report: an absolute path
+    outside the tree the runner mounts. The refusal is one fixed line: it quotes nothing
+    from the value."""
+    text = _string(value, path, r)
+    if text is None:
+        return None
+    if not _names_a_file_outside_the_tree(text):
+        r.add(path, _REPORT_PATH_MESSAGE)
+        return None
+    return text
+
+
+_REPORT_PATH_MESSAGE = (
+    "expected an absolute path in the container, outside /work, with no '..' "
+    "and no control character"
+)
+
+
+def _names_a_file_outside_the_tree(text: str) -> bool:
+    """Whether ``text`` names a file a run's report can be read from: absolute, with no
+    control character, climbing nowhere, and not under ``/work``. The tree is mounted
+    there, and it is the one place a run shares with what came before it: a report left
+    in it would be read as this run's. A doubled leading slash is read as one, as
+    Linux reads it."""
+    parts = [part for part in text.split("/") if part]
+    return (
+        text.startswith("/")
+        and not any(ord(char) < 32 or char == "\x7f" for char in text)
+        and ".." not in parts
+        and parts[:1] != ["work"]
+    )
+
+
 _API_BASE_MESSAGE = (
     "expected an https:// URL with a host, and no userinfo, query, fragment or trailing slash"
 )
@@ -580,6 +615,7 @@ _ENVIRONMENT_SPEC = (
     _Field("resources", _block(Resources, _RESOURCES_SPEC), Resources()),
     _Field("test_timeout", _duration, timedelta(minutes=15)),
     _Field("test_parallelism", _integer(1), 1),
+    _Field("report_path", _report_path),
 )
 _SNAPSHOT_SPEC = (_Field("history", _one_of(SNAPSHOT_HISTORIES), "none"),)
 _TRACKER_SPEC = (
