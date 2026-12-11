@@ -146,7 +146,7 @@ class _Container:
     payload: Path | None = None
     process: subprocess.Popen[bytes] | None = None
     output: Path | None = None
-    state: str = "created"
+    running: bool = False
     # The ports the gateway in a live container listens on: the config's, or its own.
     proxy_port: int = 0
     control_port: int = 0
@@ -222,8 +222,8 @@ class FakeGatewayDocker:
         err_kept = err_kept[: max(0, room - len(out_kept))]
         return (
             code,
-            out_kept.decode("utf-8", "replace"),
-            err_kept.decode("utf-8", "replace"),
+            out_kept.decode(errors="replace"),
+            err_kept.decode(errors="replace"),
             cut,
         )
 
@@ -312,8 +312,9 @@ class FakeGatewayDocker:
                 f"Error response from daemon: The container name {name!r} is already in use",
             )
         env: dict[str, str] = {}
-        for flag, value in zip(rest[:-1], rest[1:], strict=False):
+        for place, flag in enumerate(rest[:-1]):
             if flag in ("--env", "-e"):
+                value = rest[place + 1]
                 env[value.partition("=")[0]] = value.partition("=")[2]
         network = rest[rest.index("--network") + 1]
         self.containers[name] = _Container(env=env, networks=[network])
@@ -341,7 +342,7 @@ class FakeGatewayDocker:
             return (1, "", f"Error response from daemon: nothing was copied into {name} to run")
         if "start" in self.fail:
             return (1, "", "docker start failed")
-        container.state = "running"
+        container.running = True
         if not self.live:
             return (0, name, "")
         # Its processes listen on this host's loopback, whatever address it says a container has.
@@ -403,7 +404,7 @@ class FakeGatewayDocker:
         given = {
             port
             for other in self.containers.values()
-            if other is not container and other.state == "running"
+            if other is not container and other.running
             for port in (other.proxy_port, other.control_port)
         }
         return given.isdisjoint(ports) and _bindable(*ports)
@@ -414,7 +415,7 @@ class FakeGatewayDocker:
         if self.deaf:
             return (3, "", "cannot reach the gateway's control endpoint: URLError\n")
         container = self.containers.get(name)
-        if container is None or container.state != "running":
+        if container is None or not container.running:
             return (1, "", f"Error response from daemon: Container {name} is not running")
         if not self.live:
             return self._scripted(container, method, stdin)
@@ -465,17 +466,17 @@ class FakeGatewayDocker:
             return (0, self.address + "\n", "")
         assert format == _STATE_FORMAT
         if (
-            container.state == "running"
+            container.running
             and container.process is not None
             and container.process.poll() is not None
         ):
             return (0, f"exited {container.process.returncode}\n", "")
-        return (0, ("running 0" if container.state == "running" else "created 0") + "\n", "")
+        return (0, ("running 0" if container.running else "created 0") + "\n", "")
 
     def _stop(self, name: str) -> tuple[int, str, str]:
         container = self.containers.get(name)
         if container is None:
             return (1, "", f"Error response from daemon: No such container: {name}")
         self._end(container)
-        container.state = "stopped"
+        container.running = False
         return (0, name, "")
