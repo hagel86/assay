@@ -216,7 +216,7 @@ assay.collect.validation.x__validate__mutmut_204@79689c0d: at_base is read only 
 
 # review.queue
 assay.review.queue.x__secrets__mutmut_3@4b2a2dd7: the path is read only in the text of an error _secrets skips
-assay.review.queue.x_run_approve__mutmut_7@191ac5d2: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x_run_approve__mutmut_8@191ac5d2: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.review.queue.x_brief_problem__mutmut_27@add4eaa4: the bucket's words are compared only when it has some, and then it stands for itself
 
 # catalog.cli
@@ -226,16 +226,16 @@ assay.catalog.cli.x_run_retire__mutmut_10@1dac206b: the fallback feeds only _rou
 # cli
 assay.cli.x__build_parser__mutmut_416@92a5132a: argparse derives the same dest from the option string when dest is None
 assay.cli.x__build_parser__mutmut_420@c8352bbb: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_913@69a23c1f: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_917@2025d279: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_976@4274c59b: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_980@03076413: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1090@65519933: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1094@6136c0a3: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1199@091191e3: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1212@86135e17: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1223@5be2071c: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1232@10b66855: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_927@69a23c1f: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_931@2025d279: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_990@4274c59b: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_994@03076413: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1104@65519933: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1108@6136c0a3: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1213@091191e3: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1226@86135e17: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1237@5be2071c: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1246@10b66855: None is the default argparse gives an argument told no default
 
 # collect.batch
 assay.collect.batch.x_collect_configs__mutmut_28@c7b9301e: typing.cast returns its second argument whatever its first is
