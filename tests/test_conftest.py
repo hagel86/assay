@@ -294,3 +294,61 @@ def test_a_session_that_follows_another_in_one_process_keeps_a_root_of_its_own(
     assert done.stdout.count("EXIT 0") == 2, done.stdout + done.stderr
     assert len(kept) == 2 and all(path.is_relative_to(shared) for path in kept), kept
     assert list(shared.iterdir()) == [], list(shared.iterdir())
+
+
+_NESTED = """
+import conftest
+
+
+def test_one_nested_in_this_process(pytester):
+    # As the tests of a run in which every test is to run do: pytest again in this process,
+    # with the repository's conftest as its plugin.
+    pytester.makepyfile(test_one="def test_one(): ...\\n")
+    assert pytester.runpytest_inprocess(plugins=[conftest]).ret == 0
+
+
+def test_one_after_it(tmp_path):
+    kept = tmp_path / "kept"
+    kept.write_text("yes", encoding="utf-8")
+    print("KEPT=" + str(kept))
+"""
+
+
+def test_a_session_nested_in_another_leaves_the_outer_session_its_root(tmp_path: Path) -> None:
+    # Some tests run pytest again in the process of the run, with the repository's conftest as
+    # its plugin. The inner session's end is not the outer's: the root the outer made for
+    # itself stays until the outer ends, and a test after the inner session keeps its files
+    # under it.
+    probe = _mutants_copy(tmp_path)
+    probe.write_text(_NESTED.lstrip(), encoding="utf-8")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-s",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "conftest",
+            str(probe),
+        ],
+        cwd=tmp_path / "mutants",
+        env={**os.environ, "PYTHONPATH": str(_TESTS), "PYTEST_DEBUG_TEMPROOT": str(shared)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    kept = [
+        Path(text.removeprefix("KEPT="))
+        for text in done.stdout.splitlines()
+        if text.startswith("KEPT=")
+    ]
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(kept) == 1 and kept[0].is_relative_to(shared), kept
+    assert list(shared.iterdir()) == [], list(shared.iterdir())
