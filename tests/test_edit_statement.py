@@ -535,8 +535,12 @@ def test_a_blank_reviewer_reason_or_text_is_refused_and_writes_nothing(
         before = stored(catalog)
         files = blob_files(catalog)
 
+        # The cases are read, not consumed: a second session in the same process, as the
+        # mutation gate runs the suite, collects these same dicts again.
+        text = given.get("text", CLEAN)
+        fields = {key: value for key, value in given.items() if key != "text"}
         with pytest.raises(ReviewError) as excinfo:
-            edit(catalog, given.pop("text", CLEAN), **given)
+            edit(catalog, text, **fields)
 
         assert type(excinfo.value) is ReviewError
         assert str(excinfo.value) == message
