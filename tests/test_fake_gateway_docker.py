@@ -10,6 +10,7 @@ import errno
 import http.client
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -498,17 +499,18 @@ class _Stopped(_Silent):
 
     def __init__(self, code: int) -> None:
         self.code = code
+        self.returncode = code
 
     def poll(self) -> int | None:
         return self.code
 
 
-def _started(docker: FakeGatewayDocker, config: str) -> None:
+def _started(docker: FakeGatewayDocker, config: str, name: str = _NAME) -> None:
     """A container made and given what it runs on, not started yet."""
-    _create(docker, config)
+    _create(docker, config, name)
     with tempfile.TemporaryDirectory() as scratch:
         payload = stage_gateway_payload(Path(scratch))
-        docker(["docker", "cp", str(payload), f"{_NAME}:/"], _ENV, 30.0)
+        docker(["docker", "cp", str(payload), f"{name}:/"], _ENV, 30.0)
 
 
 def test_docker_start_is_answered_as_soon_as_the_entry_point_says_it_listens(
@@ -614,13 +616,20 @@ def test_a_container_that_loses_its_port_every_time_is_started_three_times_and_n
             holder.close()
 
 
-def _launching_silently(monkeypatch: pytest.MonkeyPatch, launches: list[dict[str, Any]]) -> None:
+def _launching_silently(
+    monkeypatch: pytest.MonkeyPatch,
+    launches: list[dict[str, Any]],
+    sinks: list[Path] | None = None,
+) -> None:
     """An entry point that says at once that it listens on the port it was given, and never
-    stops: each launch is kept with the config it was given."""
+    stops: each launch is kept with the config it was given and, where ``sinks`` is given,
+    with the file it was to say its words in."""
 
     def launch(command: list[str], **kwargs: Any) -> _Silent:
         config = json.loads(kwargs["env"][CONFIG_ENV])
         launches.append(config)
+        if sinks is not None:
+            sinks.append(Path(kwargs["stdout"].name))
         listening = f"gateway control endpoint listening on {CONTROL_HOST}:{config['control_port']}"
         kwargs["stdout"].write(f"INFO:__main__:{listening}\n".encode())
         return _Silent()
@@ -628,18 +637,23 @@ def _launching_silently(monkeypatch: pytest.MonkeyPatch, launches: list[dict[str
     monkeypatch.setattr(subprocess, "Popen", launch)
 
 
-def _answering(monkeypatch: pytest.MonkeyPatch, answer: tuple[int, dict[str, Any]]) -> list[int]:
-    """A control endpoint that answers every call with ``answer``. The ports the calls were
-    made on are kept, and returned."""
+def _printing(monkeypatch: pytest.MonkeyPatch, stdout: str) -> list[int]:
+    """A control endpoint whose every call finishes well and prints ``stdout``. The ports the
+    calls were made on are kept, and returned."""
     ports: list[int] = []
 
     def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         ports.append(int(argv[-4]))  # the port, before the method, the path and the time
-        status, body = answer
-        return subprocess.CompletedProcess(argv, 0, f"{status}\n" + json.dumps(body), "")
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     monkeypatch.setattr(subprocess, "run", run)
     return ports
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, answer: tuple[int, Any]) -> list[int]:
+    """A control endpoint that answers every call with ``answer``."""
+    status, body = answer
+    return _printing(monkeypatch, f"{status}\n" + json.dumps(body))
 
 
 def _refused(port: int) -> tuple[int, dict[str, Any]]:
@@ -757,5 +771,230 @@ def test_what_a_container_that_was_never_started_said_is_nothing() -> None:
     try:
         _create(docker, json.dumps(_CONFIG))
         assert docker.logs(_NAME) == ""
+    finally:
+        docker.shutdown()
+
+
+# -- What it answers, to the letter ---------------------------------------------------------------
+
+
+_STATE = "{{.State.Status}} {{.State.ExitCode}}"
+_NONE = "assay-eval-gw-none"
+_NO_SUCH = f"Error response from daemon: No such container: {_NONE}"
+
+
+@pytest.mark.parametrize(
+    ("call", "answer"),
+    [
+        (["docker", "start", _NONE], (1, "", _NO_SUCH)),
+        (["docker", "kill", _NONE], (1, "", _NO_SUCH)),
+        (["docker", "rm", "-f", _NONE], (1, "", _NO_SUCH)),
+        (["docker", "inspect", "--format", _STATE, _NONE], (1, "", _NO_SUCH)),
+        (["docker", "network", "connect", _TRIAL, _NONE], (1, "", _NO_SUCH)),
+        (["docker", "cp", "/nowhere", f"{_NONE}:/"], (1, "", _NO_SUCH + ":/")),
+    ],
+)
+def test_a_container_there_is_none_of_is_refused_as_docker_refuses_one(
+    call: list[str], answer: tuple[int, str, str]
+) -> None:
+    # As docker refuses one: its exit code 1, the words on its stderr and nothing on its
+    # stdout. The launcher reads them where docker puts them, and a test that matched the
+    # words alone would let them stand on either stream.
+    docker = FakeGatewayDocker()
+    try:
+        assert docker(call, _ENV, 10.0) == answer
+    finally:
+        docker.shutdown()
+
+
+def test_where_it_is_told_to_fail_it_fails_with_the_words_on_stderr_and_nothing_else() -> None:
+    # Each is docker's own failure as the double tells it: its exit code, nothing on its
+    # stdout, and its words on its stderr.
+    docker = FakeGatewayDocker(fail=("create",))
+    try:
+        assert docker(["docker", "create", "--name", _NAME, _IMAGE, "python"], _ENV, 10.0) == (
+            1,
+            "",
+            "docker create failed",
+        )
+        docker.fail = ("network create", "network connect", "network rm")
+        for call, failed in (
+            (["docker", "network", "create", "--internal", _TRIAL], "network create"),
+            (["docker", "network", "connect", _TRIAL, _NAME], "network connect"),
+            (["docker", "network", "rm", _TRIAL], "network rm"),
+        ):
+            assert docker(call, _ENV, 10.0) == (1, "", f"docker {failed} failed")
+        docker.fail = ()
+        docker(["docker", "network", "create", _TRIAL], _ENV, 10.0)
+        _create(docker, json.dumps(_CONFIG))
+        with tempfile.TemporaryDirectory() as scratch:
+            docker(["docker", "cp", scratch, f"{_NAME}:/"], _ENV, 30.0)
+        docker.fail = ("cp", "start", "logs")
+        assert docker(["docker", "cp", "/nowhere", f"{_NAME}:/"], _ENV, 10.0) == (
+            1,
+            "",
+            "docker cp failed",
+        )
+        assert docker(["docker", "start", _NAME], _ENV, 30.0) == (1, "", "docker start failed")
+        assert docker(["docker", "logs", _NAME], _ENV, 10.0) == (1, "", "docker logs failed")
+    finally:
+        docker.shutdown()
+
+
+def test_what_it_knows_nothing_of_it_answers_as_done_and_says_nothing() -> None:
+    # Docker is asked for more than the gateway needs. None of that is the double's to fail.
+    docker = FakeGatewayDocker()
+    try:
+        assert docker(["docker", "version", "--format", "{{.Server.Version}}"], _ENV, 10.0) == (
+            0,
+            "",
+            "",
+        )
+        assert docker(["docker", "network", "disconnect", _TRIAL, _NAME], _ENV, 10.0) == (
+            0,
+            "",
+            "",
+        )
+        assert docker(["docker", "image", "ls"], _ENV, 10.0) == (0, "[]", "")
+    finally:
+        docker.shutdown()
+
+
+def test_a_network_it_is_asked_about_is_refused_or_given_an_address_as_docker_would() -> None:
+    docker = FakeGatewayDocker()
+    try:
+        assert docker(["docker", "network", "rm", "assay-eval-out-none"], _ENV, 10.0) == (
+            1,
+            "",
+            "Error response from daemon: network assay-eval-out-none not found",
+        )
+        assert docker(["docker", "network", "inspect", _TRIAL], _ENV, 10.0) == (
+            0,
+            "192.168.97.1\n",
+            "",
+        )
+    finally:
+        docker.shutdown()
+
+
+def test_what_docker_makes_it_names_with_an_id_as_docker_prints_one() -> None:
+    # An id is thirty-two hex characters and a newline, on stdout, with nothing on stderr.
+    docker = FakeGatewayDocker()
+    try:
+        for call in (
+            ["docker", "network", "create", "--internal", _TRIAL],
+            ["docker", "create", "--name", _NAME, "--network", _TRIAL, _IMAGE, "python"],
+        ):
+            code, out, err = docker(call, _ENV, 10.0)
+            assert (code, err) == (0, "")
+            assert re.fullmatch(r"[0-9a-f]{32}\n", out), out
+    finally:
+        docker.shutdown()
+
+
+def test_a_name_a_container_has_already_is_refused_as_docker_refuses_it() -> None:
+    docker = FakeGatewayDocker()
+    try:
+        _create(docker, json.dumps(_CONFIG))
+        assert docker(["docker", "create", "--name", _NAME, _IMAGE, "python"], _ENV, 10.0) == (
+            1,
+            "",
+            f"Error response from daemon: The container name {_NAME!r} is already in use",
+        )
+    finally:
+        docker.shutdown()
+
+
+def test_an_environment_variable_is_read_wherever_it_stands_and_to_its_first_equals_sign() -> None:
+    # By `--env` and by its short form alike; a value may hold an equals sign of its own; and
+    # a pair given last is read as one given in the middle is.
+    docker = FakeGatewayDocker()
+    try:
+        docker(
+            [
+                "docker",
+                "create",
+                "--name",
+                _NAME,
+                "--network",
+                _TRIAL,
+                "--env",
+                "PYTHONPATH=/a=b",
+                "-e",
+                "EXTRA=1",
+                "--env",
+                "LAST=x=y",
+            ],
+            _ENV,
+            10.0,
+        )
+        assert docker.containers[_NAME].env == {
+            "PYTHONPATH": "/a=b",
+            "EXTRA": "1",
+            "LAST": "x=y",
+        }
+    finally:
+        docker.shutdown()
+
+
+def test_docker_inspect_says_of_a_container_what_docker_would_created_running_or_exited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Created, it has not run; running, it has not stopped; and one whose process stopped is
+    # said to have exited with its code, whatever else is known of it. Nothing on stderr.
+    monkeypatch.setattr(fake_gateway_docker, "_LISTEN_SECONDS", 0.0)
+    processes: list[_Silent] = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: processes.pop(0))
+    docker = FakeGatewayDocker()
+    try:
+        _started(docker, json.dumps(_CONFIG))
+        ask = ["docker", "inspect", "--format", _STATE, _NAME]
+        assert docker(ask, _ENV, 10.0) == (0, "created 0\n", "")
+        for process, said in ((_Silent(), "running 0\n"), (_Stopped(7), "exited 7\n")):
+            processes.append(process)
+            assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
+            assert docker(ask, _ENV, 10.0) == (0, said, "")
+    finally:
+        docker.shutdown()
+
+
+def test_docker_kill_stops_a_container_and_docker_exec_is_refused_afterwards() -> None:
+    docker = FakeGatewayDocker()
+    proxy_port, control_port = _free_port(), _free_port()
+    config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
+    try:
+        _started(docker, config)
+        assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
+        assert _state_answer(docker, _NAME, control_port)[0] == 200
+        code, _, err = docker(["docker", "logs", _NAME], _ENV, 10.0)
+        assert (code, err) == (0, "")
+        assert docker(["docker", "kill", _NAME], _ENV, 10.0) == (0, _NAME, "")
+        assert not docker.alive(_NAME)
+        assert docker.stream(control_argv(_NAME, control_port, "GET"), _ENV, 10.0, None, 4096)[
+            :3
+        ] == (1, "", f"Error response from daemon: Container {_NAME} is not running")
+    finally:
+        docker.shutdown()
+
+
+def test_what_docker_cp_is_told_to_copy_into_is_read_to_the_first_colon_and_no_further() -> None:
+    # A container's path may hold colons of its own. The container is what stands before the
+    # first, and what is copied is kept for it under its name.
+    docker = FakeGatewayDocker()
+    try:
+        _create(docker, json.dumps(_CONFIG))
+        with tempfile.TemporaryDirectory() as scratch:
+            assert docker(["docker", "cp", scratch, f"{_NAME}:/tmp/a:b"], _ENV, 30.0) == (
+                0,
+                "",
+                "",
+            )
+        assert docker.containers[_NAME].payload == docker._scratch / f"{_NAME}-payload"
+        assert docker.containers[_NAME].payload.is_dir()
+        assert docker(["docker", "cp", "/nowhere", f"{_NAME}:/"], _ENV, 10.0) == (
+            1,
+            "",
+            "Could not find the file /nowhere in this host",
+        )
     finally:
         docker.shutdown()
