@@ -98,3 +98,33 @@ def test_a_refusal_reaches_a_client_that_is_still_sending_the_body_it_declares(
     )
     assert ended, "the server did not sign the end of its answer while it waited"
     assert capfd.readouterr().err == "", "the server printed something"
+
+
+def test_a_get_s_connection_is_closed_by_the_server_once_it_is_answered(site: Site) -> None:
+    """Nothing of a get is read, and nothing of it was declared: there is nothing to wait
+    for. Once a get is answered, the server closes the connection, and what is written to it
+    afterwards is refused."""
+    head = f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{site.port}\r\n\r\n".encode()
+    with socket.create_connection(site.address, timeout=20) as sock:
+        sock.sendall(head)
+        answer = _answer(sock)
+        taking = _still_taking(sock, 0.5)
+
+    assert answer is not None and answer[0] == 200, answer
+    assert not taking, "the server went on taking what was written to it after the answer"
+
+
+def test_a_client_that_falls_silent_is_given_up_after_a_second_without_a_word(
+    site: Site, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The wait for what was not read is not without end: a client that says nothing for a
+    second is let go, and the server says nothing of it."""
+    with socket.create_connection(site.address, timeout=20) as sock:
+        sock.sendall(_over_the_cap(site.port))
+        answer = _answer(sock)
+        time.sleep(1.3)
+        taking = _still_taking(sock, 0.5)
+
+    assert answer is not None and answer[0] == 413, answer
+    assert not taking, "the server was still waiting for a client that had fallen silent"
+    assert capfd.readouterr().err == "", "the server printed something"
