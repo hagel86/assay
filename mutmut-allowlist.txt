@@ -522,3 +522,9 @@ assay.web.pages.xǁPenǁ__call____mutmut_4@a542ba2a: html.escape quotes by defau
 assay.web.pages.x_page__mutmut_12@ff682dd3: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.pages.x_json_answer__mutmut_14@0f375c65: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.pages.x_item_href__mutmut_5@55655e0d: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+
+assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec lookup ignores case ("utf-8" and "UTF-8" are one codec)
+assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
+assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁstream__mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
+assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_serve__mutmut_11@599e7e66: the loop is the function's last statement, so leaving it and returning from it are one
+assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b: running is read by its truthiness alone, so None and False are one
