@@ -995,8 +995,10 @@ def test_what_docker_cp_is_told_to_copy_into_is_read_to_the_first_colon_and_no_f
                 "",
                 "",
             )
-        assert docker.containers[_NAME].payload == docker._scratch / f"{_NAME}-payload"
-        assert docker.containers[_NAME].payload.is_dir()
+        payload = docker.containers[_NAME].payload
+        assert payload is not None
+        assert payload == docker._scratch / f"{_NAME}-payload"
+        assert payload.is_dir()
         assert docker(["docker", "cp", "/nowhere", f"{_NAME}:/"], _ENV, 10.0) == (
             1,
             "",
@@ -1285,11 +1287,11 @@ def test_the_wait_for_the_entry_point_s_words_looks_for_them_every_hundredth_of_
     # moment later: the wait looks often, and does not sleep the moment away.
     control_port = _free_port()
     said = f"INFO:__main__:gateway control endpoint listening on {CONTROL_HOST}:{control_port}\n"
+    clocks: list[_Clock] = []
 
     def launch(command: list[str], **kwargs: Any) -> _Silent:
-        monkeypatch.setattr(
-            fake_gateway_docker, "time", _Clock(0.1, said, Path(kwargs["stdout"].name))
-        )
+        clocks.append(_Clock(0.1, said, Path(kwargs["stdout"].name)))
+        monkeypatch.setattr(fake_gateway_docker, "time", clocks[-1])
         return _Silent()
 
     monkeypatch.setattr(subprocess, "Popen", launch)
@@ -1297,10 +1299,9 @@ def test_the_wait_for_the_entry_point_s_words_looks_for_them_every_hundredth_of_
     try:
         _started(docker, json.dumps({**_CONFIG, "control_port": control_port}))
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
-        clock = fake_gateway_docker.time
-        assert isinstance(clock, _Clock)
-        assert len(clock.sleeps) >= 10
-        assert clock.now < 0.2
+        assert len(clocks) == 1
+        assert len(clocks[0].sleeps) >= 10
+        assert clocks[0].now < 0.2
     finally:
         docker.shutdown()
 
@@ -1625,7 +1626,14 @@ def test_a_container_whose_process_stopped_is_given_its_ports_again_by_docker_st
     # again by `docker start`, has the ports of its config again where nothing else has them:
     # a container restarted by docker keeps its own.
     launches: list[dict[str, Any]] = []
-    _launching_silently(monkeypatch, launches)
+
+    def launch(command: list[str], **kwargs: Any) -> _Stopped:
+        # The entry point stops at once, saying nothing: not for its port, so it is not
+        # started again there, and its ports are nobody's again.
+        launches.append(json.loads(kwargs["env"][CONFIG_ENV]))
+        return _Stopped(1)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
     docker = FakeGatewayDocker()
     proxy_port, control_port = _free_port(), _free_port()
     config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
@@ -1636,8 +1644,7 @@ def test_a_container_whose_process_stopped_is_given_its_ports_again_by_docker_st
             proxy_port,
             control_port,
         )
-        # Its process stops, as one that lost its port does, and its ports are nobody's again.
-        docker.containers[_NAME].process = _Stopped(1)
+        assert not docker.alive(_NAME)
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
         assert len(launches) == 2
         assert (launches[1]["proxy_port"], launches[1]["control_port"]) == (
