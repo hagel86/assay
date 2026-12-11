@@ -125,6 +125,18 @@ def test_a_fifth_segment_that_names_no_page_is_not_found(site: Site) -> None:
     assert "<p>No such page.</p>" in reply.text, reply.text
 
 
+def test_a_get_at_five_segments_is_a_statement_page_only_under_item(site: Site) -> None:
+    """Of a get, only an item's statement history is served at five segments: another path of
+    five is the not-found page and not an item's own, and a statement path with a segment more
+    is no page at all."""
+    for path in ("/no/item/statement/last", f"{item()}/statement/not-a-ref/more"):
+        reply = site.get(path)
+
+        assert reply.status == 404, (path, reply.text)
+        assert "<p>No such page.</p>" in reply.text, (path, reply.text)
+        assert "No item is stored" not in reply.text, (path, reply.text)
+
+
 # --- the statement pages --------------------------------------------------------------------------
 
 
