@@ -124,7 +124,7 @@ def _lost_its_port(container: _Container) -> bool:
 def _cannot_have_proxy_port(method: str, answer: subprocess.CompletedProcess[str]) -> bool:
     """Whether a control call's answer is the gateway's own for a proxy port it could not
     have: the call that opens a session, finished, refused and saying so."""
-    if method != "POST" or answer.returncode != 0:
+    if method != "POST":
         return False
     try:
         status, reply = read_control(answer.returncode, answer.stdout, answer.stderr)
@@ -417,7 +417,6 @@ class FakeGatewayDocker:
             return (1, "", f"Error response from daemon: Container {name} is not running")
         if not self.live:
             return self._scripted(container, method, stdin)
-        done: subprocess.CompletedProcess[str] | None = None
         for attempt in range(_STARTS):
             done = subprocess.run(
                 [
@@ -436,13 +435,11 @@ class FakeGatewayDocker:
                 capture_output=True,
                 text=True,
                 timeout=60,
-                check=False,
             )
             if attempt == _STARTS - 1 or not _cannot_have_proxy_port(method, done):
-                break
+                return (done.returncode, done.stdout, done.stderr)
             self._start_again(name, container)
-        assert done is not None
-        return (done.returncode, done.stdout, done.stderr)
+        raise AssertionError("the last answer is returned")
 
     def _start_again(self, name: str, container: _Container) -> None:
         """Start the container's entry point again, on ports of its own."""
