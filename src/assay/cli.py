@@ -10,6 +10,7 @@ from typing import NoReturn
 from assay import __version__
 from assay.catalog import cli as catalog_cli
 from assay.catalog import source_cli
+from assay.catalog.blobs import BlobStoreError
 from assay.catalog.errors import CatalogError, RetireRefused, UnknownTask
 from assay.collect.batch import NoConfigMatch, collect_configs, expand_configs
 from assay.collect.journal import JournalError
@@ -19,7 +20,15 @@ from assay.config.errors import placed
 from assay.eval import run as eval_run
 from assay.eval.config import load_eval_config
 from assay.review.errors import ReviewError
-from assay.review.queue import run_approve, run_list, run_reject, run_request_changes, run_show
+from assay.review.queue import (
+    run_approve,
+    run_edit_statement,
+    run_list,
+    run_reject,
+    run_request_changes,
+    run_show,
+    run_show_statement,
+)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -198,6 +207,43 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     )
     review_changes.add_argument(
         "--note", required=True, metavar="TEXT", help="what the collector or a reviewer must fix"
+    )
+    review_edit = review_commands.add_parser(
+        "edit-statement",
+        help="rewrite a pending item's problem statement, keeping an audit row of refs",
+    )
+    review_edit.add_argument("task_id", metavar="TASK_ID")
+    review_edit.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    review_edit.add_argument(
+        "--reviewer", required=True, metavar="ID", help="the reviewer making the edit"
+    )
+    review_edit.add_argument(
+        "--reason", required=True, metavar="TEXT", help="why the statement is rewritten"
+    )
+    review_text = review_edit.add_mutually_exclusive_group(required=True)
+    review_text.add_argument("--text", metavar="TEXT", help="the new statement")
+    review_text.add_argument(
+        "--text-file", dest="text_file", metavar="F", help="read the new statement from F (UTF-8)"
+    )
+    review_text.add_argument(
+        "--stdin", action="store_true", help="read the new statement from the standard input"
+    )
+    review_statement = review_commands.add_parser(
+        "show-statement",
+        help="print an item's problem statement: as it stands, as it first was, or by its ref",
+    )
+    review_statement.add_argument("task_id", metavar="TASK_ID")
+    review_statement.add_argument(
+        "--config", required=True, metavar="FILE", help="the collector YAML"
+    )
+    review_which = review_statement.add_mutually_exclusive_group()
+    review_which.add_argument(
+        "--original",
+        action="store_true",
+        help="the text the first edit replaced; with no edit, the statement as it stands",
+    )
+    review_which.add_argument(
+        "--ref", metavar="REF", help="print the statement blob REF names: any text of the history"
     )
     catalog = commands.add_parser(
         "catalog",
@@ -456,6 +502,20 @@ def main(argv: list[str] | None = None) -> int:
                 return run_request_changes(
                     config, args.task_id, reviewer=args.reviewer, note=args.note
                 )
+            if args.review_command == "edit-statement":
+                return run_edit_statement(
+                    config,
+                    args.task_id,
+                    reviewer=args.reviewer,
+                    reason=args.reason,
+                    text=args.text,
+                    text_file=args.text_file,
+                    stdin=args.stdin,
+                )
+            if args.review_command == "show-statement":
+                return run_show_statement(
+                    config, args.task_id, original=args.original, ref=args.ref
+                )
         except ConfigError as error:
             _config_error(_given_config(args), error)
             return 1
@@ -466,6 +526,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"assay: {error}", file=sys.stderr)
             return 1
         except CatalogError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 4
+        except BlobStoreError as error:
             print(f"assay: {error}", file=sys.stderr)
             return 4
 

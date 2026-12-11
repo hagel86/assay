@@ -25,6 +25,7 @@ import pytest
 import assay.catalog.cli as catalog_cli
 import assay.catalog.source_cli as source_cli
 from assay import cli
+from assay.catalog.blobs import BlobCorrupt
 from assay.catalog.errors import CatalogError
 from assay.catalog.records import AdmissionStatus
 from assay.config.schema import RemovePolicy
@@ -239,6 +240,83 @@ def test_review_request_changes_hands_the_reviewer_and_note_to_run_request_chang
     ], handled
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        (
+            ["--text", "Say what to build."],
+            {"text": "Say what to build.", "text_file": None, "stdin": False},
+        ),
+        (
+            ["--text-file", "statement.md"],
+            {"text": None, "text_file": "statement.md", "stdin": False},
+        ),
+        (["--stdin"], {"text": None, "text_file": None, "stdin": True}),
+    ],
+    ids=["text", "text-file", "stdin"],
+)
+def test_review_edit_statement_hands_the_reviewer_the_reason_and_the_one_text_it_was_given(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], expected: dict[str, object]
+) -> None:
+    _fake_loaders(monkeypatch)
+    handled: _Handled = []
+    monkeypatch.setattr(cli, "run_edit_statement", _recorder(handled))
+
+    rc = cli.main(
+        [
+            "review",
+            "edit-statement",
+            "github:acme/payments-core:4824",
+            "--config",
+            "collector.yaml",
+            "--reviewer",
+            "hana",
+            "--reason",
+            "it showed the fix",
+            *options,
+        ]
+    )
+
+    assert rc == 0
+    assert handled == [
+        (
+            (_CONFIG, "github:acme/payments-core:4824"),
+            {"reviewer": "hana", "reason": "it showed the fix", **expected},
+        )
+    ], handled
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([], {"original": False, "ref": None}),
+        (["--original"], {"original": True, "ref": None}),
+        (["--ref", "sha256:" + "a1b2" * 16], {"original": False, "ref": "sha256:" + "a1b2" * 16}),
+    ],
+    ids=["as-it-stands", "original", "by-ref"],
+)
+def test_review_show_statement_hands_which_text_it_was_asked_for_to_run_show_statement(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], expected: dict[str, object]
+) -> None:
+    _fake_loaders(monkeypatch)
+    handled: _Handled = []
+    monkeypatch.setattr(cli, "run_show_statement", _recorder(handled))
+
+    rc = cli.main(
+        [
+            "review",
+            "show-statement",
+            "github:acme/payments-core:4824",
+            "--config",
+            "c.yaml",
+            *options,
+        ]
+    )
+
+    assert rc == 0
+    assert handled == [((_CONFIG, "github:acme/payments-core:4824"), expected)], handled
+
+
 # --- review: the error contract ------------------------------------------------------------------
 
 
@@ -267,6 +345,24 @@ def test_a_review_catalog_error_prints_one_assay_line_on_stderr_and_exits_4(
     out = capsys.readouterr()
     assert rc == 4, (out.out, out.err)
     assert out.err == "assay: store shut\n", out.err
+    assert out.out == "", out.out
+
+
+def test_a_review_blob_error_prints_one_assay_line_on_stderr_and_exits_4(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_loaders(monkeypatch)
+    ref = "sha256:" + "a1b2" * 16
+    message = f"blob {ref} is corrupt: its content hashes to sha256:{'c3d4' * 16}"
+    monkeypatch.setattr(cli, "run_show_statement", _raiser(BlobCorrupt(message)))
+
+    rc = cli.main(
+        ["review", "show-statement", "github:acme/payments-core:4821", "--config", "c.yaml"]
+    )
+
+    out = capsys.readouterr()
+    assert rc == 4, (out.out, out.err)
+    assert out.err == f"assay: {message}\n", out.err
     assert out.out == "", out.out
 
 

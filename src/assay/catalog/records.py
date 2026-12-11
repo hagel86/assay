@@ -514,6 +514,7 @@ __all__ = [
     "Retirement",
     "SourceInfo",
     "SourceRemoval",
+    "StatementEdit",
     "StatementLeak",
     "StatementRewriter",
     "TaskRecord",
@@ -683,6 +684,32 @@ class Retirement:
         require_str(self.retired_by, f"{where}.retired_by")
         require_str(self.reason, f"{where}.reason")
         require_aware(self.retired_at, f"{where}.retired_at")
+
+
+@dataclass(frozen=True)
+class StatementEdit:
+    """The audit row of one edit of a statement (COLLECTOR section 12).
+
+    The text is a blob each time: this row keeps who rewrote the statement, why, the aware
+    instant they did it at, and the refs of the text before and after. No statement text is
+    stored here.
+    """
+
+    task_id: str
+    reviewer: str
+    reason: str
+    old_ref: str
+    new_ref: str
+    decided_at: datetime
+
+    def __post_init__(self) -> None:
+        where = "StatementEdit"
+        require_task_id(self.task_id, f"{where}.task_id")
+        require_str(self.reviewer, f"{where}.reviewer")
+        require_str(self.reason, f"{where}.reason")
+        require_sha256(self.old_ref, f"{where}.old_ref")
+        require_sha256(self.new_ref, f"{where}.new_ref")
+        require_aware(self.decided_at, f"{where}.decided_at")
 
 
 @dataclass(frozen=True)

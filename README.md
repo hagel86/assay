@@ -127,6 +127,7 @@ Review what came out of it:
 ```bash
 uv run assay review list --config assay.yaml
 uv run assay review show TASK_ID --config assay.yaml
+uv run assay review show-statement TASK_ID --config assay.yaml
 ```
 
 And browse the catalog:
@@ -203,6 +204,8 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `assay review approve TASK_ID --config FILE --reviewer ID [--bucket B] [--brief TEXT \| --brief-file F] [--prune-f2p ID] [--reason TEXT] [--force]` | Admit a task. Bucket and brief are required when severity > 0; `--prune-f2p` needs `--reason`; `--brief` and `--brief-file` are exclusive. A brief shorter than `review.min_brief_chars` (40 by default) or a placeholder is refused unless `--force` is given; the audit row then says so. |
 | `assay review reject TASK_ID --config FILE --reviewer ID --reason TEXT` | Reject a task. |
 | `assay review request-changes TASK_ID --config FILE --reviewer ID --note TEXT` | Send a task back for changes. |
+| `assay review edit-statement TASK_ID --config FILE --reviewer ID --reason TEXT [--text TEXT \| --text-file F \| --stdin]` | Rewrite a pending task's problem statement: a new blob, the record's ref moved to it, one audit row naming who, why and both refs. The text's HTML comments are stripped and flagged; the leak flags and severity follow the new text. |
+| `assay review show-statement TASK_ID --config FILE [--original \| --ref REF]` | Print a task's problem statement: as it stands, as it first was, or by the ref of any version. |
 | `assay catalog list --config FILE [--tenant T] [--status S] [--visibility V] [--source ID] [--json]` | List the catalog. `--status` and `--visibility` are repeatable (OR within a flag). |
 | `assay catalog show TASK_ID --config FILE [--json]` | Show one catalog record. |
 | `assay catalog show-decision TASK_ID --config FILE [--state A\|B\|C] [--run N] [--log] [--json]` | Show why a pull earned no record: the reason in one line, its test runs, and with `--log` what each printed. |

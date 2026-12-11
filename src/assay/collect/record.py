@@ -114,6 +114,30 @@ def build_statement(title: str, body: str, canary_id: str) -> str:
     return "\n\n".join(parts)
 
 
+def has_canary(statement: str, canary_id: str) -> bool:
+    """Whether ``statement`` carries the catalog's canary, as every stored statement does."""
+    return canary_line(canary_id) in statement
+
+
+def restated_statement(text: str, canary_id: str) -> tuple[str, tuple[str, ...]]:
+    """The statement an edit makes of ``text``, and the flags of its comments (section 7, rows
+    1–2).
+
+    The text is read as a ticket's title and body are: its HTML comments are stripped, an
+    unclosed one together with all that follows it, and both are flagged. A canary line pasted
+    into it is left out, and the catalog's own is appended once, at the end. The statement is
+    empty when nothing is left of the text.
+    """
+    flags = _leak_flags(text, "")
+    kept = [
+        line
+        for line in strip_html_comments(text).strip().split("\n")
+        if not line.lstrip().startswith(_CANARY_PREFIX)
+    ]
+    body = "\n".join(kept).strip()
+    return (f"{body}\n\n{canary_line(canary_id)}" if body else ""), flags
+
+
 def content_hash(base_commit: str, test_patch: str, gold_patch: str) -> str:
     """A sha256 over the three fields, each length-prefixed so field borders cannot blur."""
     digest = hashlib.sha256()

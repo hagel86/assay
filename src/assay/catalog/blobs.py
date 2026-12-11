@@ -38,9 +38,13 @@ class BlobStore:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
 
+    def ref(self, data: bytes) -> str:
+        """The ref ``data`` is stored under: its content names it before anything is written."""
+        return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
     def put(self, data: bytes) -> str:
         """Store ``data`` and return its ref. Storing the same bytes again is a no-op."""
-        digest = hashlib.sha256(data).hexdigest()
+        digest = self.ref(data)[len("sha256:") :]
         target = self._path(digest)
         if target.exists():
             existing = target.read_bytes()

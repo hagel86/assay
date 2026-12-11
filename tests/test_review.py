@@ -855,7 +855,15 @@ def test_the_review_commands_are_listed_in_the_help(
         main(["review", "--help"])
     assert sub.value.code == 0
     out = capsys.readouterr().out
-    for name in ("list", "show", "approve", "reject", "request-changes"):
+    for name in (
+        "list",
+        "show",
+        "approve",
+        "reject",
+        "request-changes",
+        "edit-statement",
+        "show-statement",
+    ):
         assert name in out
 
 

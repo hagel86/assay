@@ -161,9 +161,12 @@ def test_a_catalog_from_before_the_denials_were_kept_opens_as_it_was(tmp_path: P
         store.finish_trial(trial.trial_id, "passed", egress_denied=2)
     old = sqlite3.connect(tmp_path / "catalog.sqlite", isolation_level=None)
     old.execute("DROP TABLE IF EXISTS eval_denials")
-    # Rewound to 10: what the migrations after it added to a table of the first ten goes too.
+    # Rewound to 10: what the migrations after it added goes too — to a table of the first ten,
+    # and a table of their own.
     old.execute("ALTER TABLE decisions DROP COLUMN logs")
     old.execute("ALTER TABLE decisions DROP COLUMN detail")
+    old.execute("ALTER TABLE eval_trials DROP COLUMN statement_ref")
+    old.execute("DROP TABLE statement_edits")
     old.execute("PRAGMA user_version = 10")
     old.close()
     with FileCatalog(tmp_path) as cat:
@@ -172,7 +175,7 @@ def test_a_catalog_from_before_the_denials_were_kept_opens_as_it_was(tmp_path: P
         (row,) = store.trials("run-1")
         assert (row.outcome, row.egress_denied) == ("passed", 2)
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 12
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 14
     check.close()
 
 

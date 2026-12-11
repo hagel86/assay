@@ -51,6 +51,7 @@ from assay.catalog.records import (
     Retirement,
     ReviewVerdict,
     SourceRemoval,
+    StatementEdit,
     TaskRecord,
     Watermark,
 )
@@ -383,21 +384,7 @@ class FileCatalog:
                 f"cannot record a {verdict} for {task_id}: say why, in one non-blank reason"
             )
         with self._transaction() as conn:
-            if (
-                conn.execute("SELECT 1 FROM decisions WHERE task_id = ?", (task_id,)).fetchone()
-                is not None
-            ):
-                raise NotPendingReview(
-                    f"cannot record a verdict for {task_id}: it is a decision row, not an item"
-                )
-            current = self._load(conn, task_id)
-            if current is None:
-                raise NotPendingReview(f"cannot record a verdict for {task_id}: no such item")
-            if current.admission_status is not AdmissionStatus.PENDING_REVIEW:
-                raise NotPendingReview(
-                    f"cannot record a verdict for {task_id}: it is"
-                    f" {current.admission_status.value}, not pending_review"
-                )
+            current = self._pending_item(conn, task_id, f"record a verdict for {task_id}")
             moved = apply(current) if apply is not None else current
             if moved != current:
                 if moved.admission_status is not current.admission_status:
@@ -438,6 +425,107 @@ class FileCatalog:
                 tuple(json.loads(row[3])),
                 datetime.fromisoformat(row[4]),
             )
+            for row in rows
+        )
+
+    def _pending_item(self, conn: sqlite3.Connection, task_id: str, act: str) -> TaskRecord:
+        """The stored record of a queue item, read under the write lock.
+
+        A decision row, a missing id and a record that is no longer ``pending_review`` are
+        refused with :class:`NotPendingReview`, ``act`` naming what was refused: ``record a
+        verdict for <task id>`` or ``edit the statement of <task id>``.
+        """
+        if (
+            conn.execute("SELECT 1 FROM decisions WHERE task_id = ?", (task_id,)).fetchone()
+            is not None
+        ):
+            raise NotPendingReview(f"cannot {act}: it is a decision row, not an item")
+        current = self._load(conn, task_id)
+        if current is None:
+            raise NotPendingReview(f"cannot {act}: no such item")
+        if current.admission_status is not AdmissionStatus.PENDING_REVIEW:
+            raise NotPendingReview(
+                f"cannot {act}: it is {current.admission_status.value}, not pending_review"
+            )
+        return current
+
+    def record_statement_edit(
+        self,
+        task_id: str,
+        *,
+        reviewer: str,
+        reason: str,
+        decided_at: datetime,
+        statement: bytes,
+        apply: Callable[[TaskRecord], TaskRecord],
+    ) -> TaskRecord:
+        """Replace a pending item's statement with ``statement``, atomically with its audit
+        row (section 12).
+
+        Only a record whose status is ``pending_review`` is edited: anything else is refused
+        with :class:`NotPendingReview` before anything is written. ``apply`` builds the record
+        as it stands beside its new ref — the leak flags of the new statement — from the stored
+        one, inside the transaction, and what it raises writes nothing. The statement the
+        record already holds being ``statement`` itself is no edit: no blob is stored and no row
+        is written, and the record is stored again only if ``apply`` changed it. Otherwise the
+        blob is stored, the record is stored with the blob's ref, and one row of
+        ``statement_edits`` names the reviewer, the reason, the aware instant and the refs
+        before and after. The old statement's blob is not touched.
+        """
+        require_str(reviewer, "reviewer")
+        require_str(reason, "reason")
+        require_aware(decided_at, "decided_at")
+        with self._transaction() as conn:
+            current = self._pending_item(conn, task_id, f"edit the statement of {task_id}")
+            restated = apply(current)
+            if self._blobs.ref(statement) == current.problem_statement_ref:
+                if restated == current:
+                    return current
+                moved = replace(
+                    restated, collected_at=current.collected_at, updated_at=self.clock()
+                )
+                self._store(conn, moved)
+                return moved
+            new_ref = self.put_blob(statement)
+            moved = replace(
+                restated,
+                problem_statement_ref=new_ref,
+                collected_at=current.collected_at,
+                updated_at=self.clock(),
+            )
+            self._store(conn, moved)
+            conn.execute(
+                "INSERT INTO statement_edits"
+                " (task_id, reviewer, reason, old_ref, new_ref, decided_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    reviewer,
+                    reason,
+                    current.problem_statement_ref,
+                    new_ref,
+                    decided_at.isoformat(),
+                ),
+            )
+            return moved
+
+    def pending_item(self, task_id: str, act: str) -> TaskRecord:
+        """The record of the pending item ``task_id``, read with no lock held: for what is
+        shown before anything is written. Refused as ``record_statement_edit`` and
+        ``record_review_verdict`` refuse it, and with the same words."""
+        with self._translated():
+            return self._pending_item(self._conn, task_id, act)
+
+    def statement_edits(self, task_id: str) -> tuple[StatementEdit, ...]:
+        """The edits recorded for ``task_id``, oldest first (section 12)."""
+        with self._translated():
+            rows = self._conn.execute(
+                "SELECT reviewer, reason, old_ref, new_ref, decided_at"
+                " FROM statement_edits WHERE task_id = ? ORDER BY id",
+                (task_id,),
+            ).fetchall()
+        return tuple(
+            StatementEdit(task_id, row[0], row[1], row[2], row[3], datetime.fromisoformat(row[4]))
             for row in rows
         )
 
