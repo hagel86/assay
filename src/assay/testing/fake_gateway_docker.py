@@ -77,6 +77,12 @@ def _free_ports() -> tuple[int, int]:
         return int(first.getsockname()[1]), int(second.getsockname()[1])
 
 
+def _on_own_ports(config: dict[str, Any]) -> dict[str, Any]:
+    """``config`` on two ports nothing on this host has, for as long as nothing takes them."""
+    proxy_port, control_port = _free_ports()
+    return {**config, "proxy_port": proxy_port, "control_port": control_port}
+
+
 def _bindable(*ports: int) -> bool:
     """Whether each port can be bound on this host now."""
     for port in ports:
@@ -341,24 +347,35 @@ class FakeGatewayDocker:
         # Its processes listen on this host's loopback, whatever address it says a container has.
         config = json.loads(container.env[CONFIG_ENV])
         if not self._ports_free(container, config["proxy_port"], config["control_port"]):
-            proxy_port, control_port = _free_ports()
-            config = {**config, "proxy_port": proxy_port, "control_port": control_port}
+            config = _on_own_ports(config)
         if self.die_with is not None:
             self._launch(name, container, config)
         else:
-            # `docker start` answers for a container that serves, and tests run side by side
-            # on one host: the look at the ports above is not the entry point's bind, and
-            # another process can take a port in between. A container that stopped for that
-            # is started again on ports of its own, as a second container given the same
-            # ports is.
-            for _ in range(_STARTS):
-                self._launch(name, container, config)
-                _listen_for(container)
-                if not _lost_its_port(container):
-                    break
-                proxy_port, control_port = _free_ports()
-                config = {**config, "proxy_port": proxy_port, "control_port": control_port}
+            self._serve(name, container, config)
         return (0, name, "")
+
+    def _serve(self, name: str, container: _Container, config: dict[str, Any]) -> None:
+        """Start the entry point on the ports of ``config`` and wait until it listens. `docker
+        start` answers for a container that serves, and tests run side by side on one host:
+        the look at the ports before is not the entry point's bind, and another process can
+        take a port in between. A container that stopped for that is started again on ports
+        of its own, as a second container given the same ports is."""
+        for _ in range(_STARTS):
+            self._launch(name, container, config)
+            _listen_for(container)
+            if not _lost_its_port(container):
+                break
+            config = _on_own_ports(config)
+
+    def _end(self, container: _Container) -> None:
+        """Stop the container's process, and wait until it has stopped."""
+        if container.process is not None:
+            container.process.terminate()
+            try:
+                container.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                container.process.kill()
+                container.process.wait(timeout=10)
 
     def _launch(self, name: str, container: _Container, config: dict[str, Any]) -> None:
         """Start the container's process on the ports of ``config``, taking what an earlier
@@ -429,17 +446,8 @@ class FakeGatewayDocker:
 
     def _start_again(self, name: str, container: _Container) -> None:
         """Start the container's entry point again, on ports of its own."""
-        if container.process is not None:
-            container.process.terminate()
-            container.process.wait(timeout=10)
-        proxy_port, control_port = _free_ports()
-        config = {
-            **json.loads(container.env[CONFIG_ENV]),
-            "proxy_port": proxy_port,
-            "control_port": control_port,
-        }
-        self._launch(name, container, config)
-        _listen_for(container)
+        self._end(container)
+        self._serve(name, container, _on_own_ports(json.loads(container.env[CONFIG_ENV])))
 
     def _scripted(
         self, container: _Container, method: str, stdin: str | None
@@ -473,12 +481,6 @@ class FakeGatewayDocker:
         container = self.containers.get(name)
         if container is None:
             return (1, "", f"Error response from daemon: No such container: {name}")
-        if container.process is not None:
-            container.process.terminate()
-            try:
-                container.process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                container.process.kill()
-                container.process.wait(timeout=10)
+        self._end(container)
         container.state = "stopped"
         return (0, name, "")
