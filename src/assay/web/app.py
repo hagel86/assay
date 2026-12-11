@@ -172,7 +172,7 @@ class WebApp:
         if len(parts) == 4 and parts[1] == "item" and parts[3] in (*ACTIONS, "statement"):
             return self._act(unquote(parts[2]), parts[3], t, form)
         if len(parts) == 5 and parts[1] == "item" and parts[3:] == ["statement", "preview"]:
-            return self._preview(unquote(parts[2]), t, form)
+            return self._preview(unquote(parts[2]), form)
         return pages.said(t, 404, "Not found", "No such page.")
 
     def _get(self, request: Request, t: Pen) -> Response:
@@ -249,7 +249,7 @@ class WebApp:
         saved = moved.problem_statement_ref != record.problem_statement_ref
         return "statement_saved" if saved else "statement_unchanged"
 
-    def _preview(self, task_id: str, t: Pen, form: Form) -> Response:
+    def _preview(self, task_id: str, form: Form) -> Response:
         """What a draft would make, as one JSON object: its diff against the statement, where it
         shows the fix — a hint — and the flags and severity the item would then carry. Nothing
         is stored."""

@@ -246,7 +246,7 @@ def test_the_item_page_lists_verdicts_with_their_reasons_and_without_a_dash() ->
 # --- a decision's page ----------------------------------------------------------------------------
 
 
-def test_a_decision_page_says_the_decision_first_and_the_note_last_in_its_class() -> None:
+def test_a_decision_page_says_the_decision_and_what_it_keeps_of_it() -> None:
     decision: dict[str, object] = {
         "task_id": "github:acme/ledger:8",
         "source_id": "ledger",
@@ -257,14 +257,13 @@ def test_a_decision_page_says_the_decision_first_and_the_note_last_in_its_class(
         "runs": [],
     }
 
-    body = decision_page(T, decision, note=("notice", "Approved: the item is admitted."))
+    body = decision_page(T, decision)
 
     assert body == (
         "<h1>github:acme/ledger:8</h1>\n<p>source ledger</p>\n"
         '<section id="decision"><h2>Decision</h2>\n'
         "<p>rejected, setup_failed, at validate</p>\n"
         "</section>\n"
-        '<p class="notice">Approved: the item is admitted.</p>\n'
     )
 
 
