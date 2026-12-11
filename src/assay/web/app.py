@@ -19,6 +19,7 @@ import difflib
 import hmac
 import os
 import secrets
+import socket
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -43,6 +44,7 @@ from assay.web.pages import Form, Pen, Response
 
 DEFAULT_PORT = 8765
 BODY_CAP = 1024 * 1024
+_LINGER = 1.0  # seconds of silence that end the wait for a body the app never read
 FORM = "application/x-www-form-urlencoded"
 POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; "
@@ -210,7 +212,7 @@ class WebApp:
         if len(parts) == 4 and parts[1] == "item" and parts[3] in (*ACTIONS, "statement"):
             return self._act(unquote(parts[2]), parts[3], t, form)
         if len(parts) == 5 and parts[1] == "item" and parts[3:] == ["statement", "preview"]:
-            return self._preview(unquote(parts[2]), t, form)
+            return self._preview(unquote(parts[2]), form)
         return pages.said(t, 404, "Not found", "No such page.")
 
     def _get(self, request: Request, t: Pen) -> Response:
@@ -294,7 +296,7 @@ class WebApp:
         saved = moved.problem_statement_ref != record.problem_statement_ref
         return "statement_saved" if saved else "statement_unchanged"
 
-    def _preview(self, task_id: str, t: Pen, form: Form) -> Response:
+    def _preview(self, task_id: str, form: Form) -> Response:
         """What a draft would make, as one JSON object: its diff against the statement, where it
         shows the fix — a hint — and the flags and severity the item would then carry. Nothing
         is stored."""
@@ -462,10 +464,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _answer(self) -> None:
         target, _, query = self.path.partition("?")
         length = _declared(self.headers.get("Content-Length"))
-        body = b""
-        # a post over the cap is refused unread: the body it declares may never finish arriving
-        if self.command == "POST" and length is not None and length <= BODY_CAP:
-            body = self.rfile.read(length)
+        # a body is read only as a post's, within the cap: one over the cap is refused unread,
+        # as it may never finish arriving, and a get's is never the app's
+        read = self.command == "POST" and length is not None and length <= BODY_CAP
+        body = self.rfile.read(length) if read else b""
         query_values = parse_qs(query, keep_blank_values=True)
         request = Request(
             self.command or "",
@@ -487,6 +489,23 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Allow", response.allow)
         self.end_headers()
         self.wfile.write(response.body)
+        if length is not None and not read:
+            # what was not read may still be arriving: the client is let finish before the
+            # connection closes, or the close would reset it at the client's end first
+            self._linger()
+
+    def _linger(self) -> None:
+        """Let the client finish a body the app never read, before the connection closes:
+        closed over it, the connection is reset at the client's end, and the answer with it.
+        The end of the answer is signed first, so a client is not kept waiting for it, and a
+        client that falls silent for a second is let go."""
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(_LINGER)
+            while self.rfile.read1():
+                pass
+        except OSError:
+            pass
 
     def end_headers(self) -> None:
         """Every answer carries the app's headers, the server's own refusals included."""

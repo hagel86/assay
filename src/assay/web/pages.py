@@ -385,11 +385,11 @@ def actions_block(t: Pen, record: TaskRecord, token: str, typed: Form) -> str:
     )
 
 
-def decision_page(t: Pen, decision: dict[str, object], note: tuple[str, str] | None = None) -> str:
+def decision_page(t: Pen, decision: dict[str, object]) -> str:
     """A pull that earned no record: why, in one line, and what its test runs printed."""
     runs = decision["runs"]
     assert isinstance(runs, list)  # built by decision_view
-    body = _DECISION.format(
+    return _DECISION.format(
         task=t(decision["task_id"]),
         source=t(decision["source_id"]),
         outcome=t(decision["outcome"]),
@@ -398,9 +398,6 @@ def decision_page(t: Pen, decision: dict[str, object], note: tuple[str, str] | N
         detail=_DETAIL.format(text=t(decision["detail"])) if decision["detail"] else "",
         runs="".join(_run_block(t, run) for run in runs),
     )
-    if note is not None:
-        body += _NOTE.format(kind=t(note[0]), text=t(note[1]))
-    return body
 
 
 def _run_block(t: Pen, run: dict[str, object]) -> str:

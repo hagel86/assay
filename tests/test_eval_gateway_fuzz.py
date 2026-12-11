@@ -6,7 +6,7 @@ Here Hypothesis draws the request, byte by byte where it matters, and a law writ
 here, apart from the gateway's code, says what the answer must be:
 
 - a length that is not a number, or two that disagree: **400**, and nothing is sent
-  upstream;
+  upstream; the space or tab at either end of a length is not part of its value;
 - a body over the cap, however it is framed and whatever comes after it: **413**, and
   nothing is sent upstream;
 - a chunk size that is not a number: **400**;
@@ -151,12 +151,17 @@ def front() -> Iterator[tuple[_Upstream, Gateway, str]]:
 
 def _length_law(values: list[str], body: bytes) -> tuple[str, bytes]:
     """What the gateway must answer, from the lengths the request names and what came
-    after its head; and, for a body that is sent on, what exactly."""
-    if any(not (value.isascii() and value.isdigit()) for value in values):
+    after its head; and, for a body that is sent on, what exactly.
+
+    A length is a header field's value, and the space or tab at either end of one is not
+    part of it (RFC 9112, section 5): the digits that stand between them name the length.
+    """
+    said = [value.strip(" \t") for value in values]
+    if any(not (value.isascii() and value.isdigit()) for value in said):
         return "malformed", b""
-    if len(set(int(value) for value in values)) > 1:
+    if len(set(int(value) for value in said)) > 1:
         return "malformed", b""
-    length = int(values[0]) if values else 0
+    length = int(said[0]) if said else 0
     if length > _CAP:
         return "too_large", b""
     if len(body) < length:
@@ -184,6 +189,8 @@ _VALUE = st.text(
 @example(values=["5", "7"], body=b"x" * 5)
 @example(values=["65"], body=b"x" * 65)
 @example(values=["20"], body=b"x" * 12)
+@example(values=["0 "], body=b"")
+@example(values=[" 12", "\t12"], body=b"x" * 12)
 @given(values=st.lists(_VALUE, min_size=1, max_size=2), body=st.binary(max_size=80))
 def test_a_body_s_length_is_read_strictly_and_answered_for_what_came(
     front: tuple[_Upstream, Gateway, str],

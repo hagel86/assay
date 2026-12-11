@@ -25,7 +25,7 @@ from conftest import COLLECTED, make_task_record
 from test_catalog_store import FakeClock, make_record, sha256
 from test_review import write_config
 
-from assay.catalog.blobs import BlobCorrupt
+from assay.catalog.blobs import BlobCorrupt, BlobMissing
 from assay.catalog.records import (
     LEAK_KINDS,
     AdmissionStatus,
@@ -359,6 +359,29 @@ def test_a_stored_statement_that_cannot_be_trusted_refuses_the_edit_and_writes_n
         assert blob_files(catalog) == files
 
 
+@pytest.mark.parametrize("patch", ["test_patch_ref", "gold_patch_ref"])
+def test_an_item_that_has_lost_a_patch_is_not_edited_and_nothing_is_written(
+    patch: str, tmp_path: Path
+) -> None:
+    """The new text is read for the fix against the patches the record names: an item that has
+    lost one of them is not edited, the store's own error says which blob is gone, and nothing
+    is written."""
+    with open_catalog(tmp_path) as catalog:
+        before = stored(catalog)
+        assert before.tracker.statement_checked
+        ref = getattr(before, patch)
+        (catalog.root / "blobs" / ref[7:9] / ref[7:]).unlink()
+        files = blob_files(catalog)
+
+        with pytest.raises(BlobMissing) as excinfo:
+            edit(catalog, CLEAN)
+
+        assert str(excinfo.value) == f"no blob is stored under {ref}"
+        assert stored(catalog) == before
+        assert catalog.statement_edits(TASK_ID) == ()
+        assert blob_files(catalog) == files
+
+
 # --- only a pending item --------------------------------------------------------------------
 
 
@@ -512,8 +535,12 @@ def test_a_blank_reviewer_reason_or_text_is_refused_and_writes_nothing(
         before = stored(catalog)
         files = blob_files(catalog)
 
+        # The cases are read, not consumed: a second session in the same process, as the
+        # mutation gate runs the suite, collects these same dicts again.
+        text = given.get("text", CLEAN)
+        fields = {key: value for key, value in given.items() if key != "text"}
         with pytest.raises(ReviewError) as excinfo:
-            edit(catalog, given.pop("text", CLEAN), **given)
+            edit(catalog, text, **fields)
 
         assert type(excinfo.value) is ReviewError
         assert str(excinfo.value) == message
