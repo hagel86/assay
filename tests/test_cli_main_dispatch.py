@@ -90,7 +90,9 @@ def test_review_show_hands_the_task_id_and_json_flag_to_run_show(
     rc = cli.main(["review", "show", "github:acme/payments-core:4821", "--config", "c.yaml"])
 
     assert rc == 0
-    assert handled == [((_CONFIG, "github:acme/payments-core:4821"), {"as_json": False})], handled
+    assert handled == [
+        ((_CONFIG, "github:acme/payments-core:4821"), {"as_json": False, "log": False})
+    ], handled
 
 
 def test_review_approve_hands_every_flag_to_run_approve_with_repeated_f2p_in_order(

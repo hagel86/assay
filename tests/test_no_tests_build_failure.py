@@ -4,8 +4,9 @@ A test command whose tree does not build prints its compile errors and no report
 report with no test case, and may still exit 0: a runner that swallows the build failure,
 or a command whose last word was ``cat`` of a file nothing wrote. Assay does not read
 that as a test result. A trial is ``INVALID`` with the code ``build_failure`` and the
-reason at the head of the log it keeps; a candidate is rejected as ``build_failure`` at
-the step whose run reported nothing, and no further run is made. A report that holds
+reason at the head of the log it keeps; a candidate with one run that reported nothing
+among runs that reported is rejected as ``build_failure`` at that step, once the runs
+still to come in it are made. A report that holds
 test cases is never "no tests", whatever else it holds — a package's build-failure case
 beside them included — and a test command that writes its own one-case fallback report
 grades exactly as it did.
@@ -257,7 +258,7 @@ CMD = ("pytest", "-q", "--json-report")
 
 
 @pytest.mark.parametrize(
-    ("index", "step", "calls"), [(1, "B", 2), (3, "B", 4), (4, "C", 5), (6, "C", 7)]
+    ("index", "step", "calls"), [(1, "B", 4), (3, "B", 4), (4, "C", 7), (6, "C", 7)]
 )
 @pytest.mark.parametrize(
     ("answer", "words"),
@@ -278,19 +279,28 @@ def test_a_validation_run_that_reports_no_test_case_rejects_as_a_build_failure(
 
     assert isinstance(outcome, Rejected), f"expected a rejection, got {outcome!r}"
     assert (outcome.code, outcome.step, outcome.detail) == (BUILD_FAILURE, step, words), outcome
-    assert len(runner.calls) == calls, "a rejection stops the validation with no further run"
+    assert len(runner.calls) == calls, "the runs still to come in the state are made first"
 
 
 @pytest.mark.parametrize(
-    ("step", "calls", "before"), [("B", 2, []), ("C", 5, [(1, RATE_PASSING)] * 3)]
+    ("step", "calls", "before", "after"),
+    [
+        ("B", 4, [], [(1, RATE_PASSING)] * 2),
+        ("C", 7, [(1, RATE_PASSING)] * 3, [(1, RATE_PASSING)] * 2),
+    ],
 )
 @pytest.mark.parametrize(
     ("answer", "words"), [((0, ""), NO_JUNIT), ((0, JEST_NOTHING_RUN), NO_JUNIT_CASE)]
 )
 def test_the_same_of_a_junit_log(
-    step: str, calls: int, before: list[tuple[int, str]], answer: tuple[int, str], words: str
+    step: str,
+    calls: int,
+    before: list[tuple[int, str]],
+    after: list[tuple[int, str]],
+    answer: tuple[int, str],
+    words: str,
 ) -> None:
-    runner = FakeTestRunner([(0, ""), *before, answer])
+    runner = FakeTestRunner([(0, ""), *before, answer, *after])
 
     outcome = validate(
         runner,  # type: ignore[arg-type]
@@ -352,16 +362,17 @@ def test_a_validation_run_whose_report_is_refused_is_still_an_unparseable_log() 
     assert len(runner.calls) == 2
 
 
-def test_the_whole_collect_through_the_cli_records_a_build_failure_for_the_candidate(
+def test_the_whole_collect_through_the_cli_records_a_setup_failure_for_the_candidate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
 ) -> None:
-    # The pre-fix run (base + test patch) exits 0 and prints nothing: the pull is
-    # rejected at the validate stage and no task record is written.
+    # Every pre-fix run (base + test patch) exits 0 and prints nothing: the pull is
+    # rejected at the validate stage as a setup failure of state B and no task record
+    # is written.
     history = History(git_repo)
     history.land(1)
     config = write_config(tmp_path, [source_entry("a", "acme/widget")])
     fake_providers(monkeypatch, {"a": history.source})
-    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([(0, ""), (0, ""), (0, "")]))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([(0, "")] * 4))
 
     assert cli.main(["collect", "--config", str(config)]) == 0
 
@@ -370,7 +381,7 @@ def test_the_whole_collect_through_the_cli_records_a_build_failure_for_the_candi
         assert decision is not None, "the pull left no decision"
         assert (decision.outcome, decision.code, decision.stage) == (
             "rejected",
-            BUILD_FAILURE,
+            "setup_failed",
             "validate",
         ), decision
         assert catalog.get_record("github:acme/widget:1") is None

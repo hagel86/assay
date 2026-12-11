@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from assay._validation import (
     fail,
@@ -45,6 +46,7 @@ from assay.catalog.records import (
     SOURCE_REMOVED,
     AdmissionStatus,
     Decision,
+    DecisionRun,
     RecordFilter,
     Retirement,
     ReviewVerdict,
@@ -749,7 +751,18 @@ class FileCatalog:
         collector_version: str,
         config_hash: str,
         duplicate_of: str | None = None,
+        detail: str = "",
+        runs: Sequence[DecisionRun] = (),
+        log_budget: int | None = None,
     ) -> Decision:
+        """Store why ``task_id`` earned no record.
+
+        ``detail`` says the refusal in one line and ``runs`` the test runs made before
+        it, their logs already stored as the blobs they name. Given a ``log_budget``, the
+        logs no decision may name more bytes than that in all: the oldest decisions' are
+        dropped first — their runs stay, naming no blob — and the blobs no decision names
+        any more are removed once the decision is stored.
+        """
         decision = Decision(
             task_id,
             source_id,
@@ -760,7 +773,10 @@ class FileCatalog:
             collector_version,
             config_hash,
             self.clock(),
+            detail,
+            tuple(runs),
         )
+        logs = json.dumps([to_json_dict(run) for run in decision.runs])
         with self._transaction() as conn:
             if (
                 conn.execute("SELECT 1 FROM records WHERE task_id = ?", (task_id,)).fetchone()
@@ -772,7 +788,7 @@ class FileCatalog:
             conn.execute(
                 "INSERT OR REPLACE INTO decisions"
                 " (task_id, source_id, outcome, code, stage, duplicate_of, collector_version,"
-                " config_hash, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " config_hash, decided_at, detail, logs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     decision.task_id,
                     decision.source_id,
@@ -783,15 +799,64 @@ class FileCatalog:
                     decision.collector_version,
                     decision.config_hash,
                     decision.decided_at.isoformat(),
+                    decision.detail,
+                    logs,
                 ),
             )
+            dropped = [] if log_budget is None else self._fit_logs(conn, log_budget)
+        for ref in dropped:
+            self._blobs.delete(ref)
+        if log_budget is not None:
+            return self.get_decision(task_id) or decision
         return decision
+
+    def _fit_logs(self, conn: sqlite3.Connection, budget: int) -> list[str]:
+        """Drop the logs of the oldest decisions until the blobs the decisions name hold
+        no more than ``budget`` bytes in all; the blobs no decision names any more are
+        returned, to be removed once the transaction is through.
+
+        A blob two decisions name is stored once, and stays while either does.
+        """
+        rows = conn.execute(
+            "SELECT task_id, logs FROM decisions WHERE logs <> '[]' ORDER BY decided_at, rowid"
+        ).fetchall()
+        named: dict[str, int] = {}  # a blob: how many runs name it
+        size_of: dict[str, int] = {}
+        entries_of: dict[str, list[dict[str, Any]]] = {}
+        for task_id, text in rows:
+            entries = json.loads(text)
+            entries_of[task_id] = entries
+            for entry in entries:
+                ref = entry["ref"]
+                if ref is not None:
+                    named[ref] = named.get(ref, 0) + 1
+                    size_of[ref] = entry["size"]
+        total = sum(size_of.values())
+        gone: list[str] = []
+        for task_id, _ in rows:
+            if total <= budget:
+                break
+            for entry in entries_of[task_id]:
+                ref = entry["ref"]
+                if ref is None:
+                    continue
+                entry["ref"] = None
+                entry["size"] = 0
+                named[ref] -= 1
+                if named[ref] == 0:
+                    total -= size_of[ref]
+                    gone.append(ref)
+            conn.execute(
+                "UPDATE decisions SET logs = ? WHERE task_id = ?",
+                (json.dumps(entries_of[task_id]), task_id),
+            )
+        return gone
 
     def get_decision(self, task_id: str) -> Decision | None:
         with self._translated():
             row = self._conn.execute(
                 "SELECT task_id, source_id, outcome, code, stage, duplicate_of, collector_version,"
-                " config_hash, decided_at FROM decisions WHERE task_id = ?",
+                " config_hash, decided_at, detail, logs FROM decisions WHERE task_id = ?",
                 (task_id,),
             ).fetchone()
         if row is None:
@@ -806,6 +871,8 @@ class FileCatalog:
             collector_version=row[6],
             config_hash=row[7],
             decided_at=datetime.fromisoformat(row[8]),
+            detail=row[9],
+            runs=tuple(from_json_dict(DecisionRun, entry) for entry in json.loads(row[10])),
         )
 
     def acquire_lease(

@@ -916,8 +916,9 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # Moved: each source gained build_failure_as_fail (default false), which takes part.
 # Moved: each source gained language, statement_rewriter and leak_reject_threshold, empty by
 # default, which take part.
-GOLDEN_DOCUMENT_HASH = "sha256:00a456ff6ab1d105a967502c14f142357faad795d7b018ed20c603ae5bc8722a"
-GOLDEN_NON_ASCII_HASH = "sha256:4d5088cae239ac36d4a418cd9d2a16a0d8ec5aae65c38ab61a7eb179d46bedc3"
+# Moved: retention gained rejection_log_bytes (default 64 MiB), which takes part.
+GOLDEN_DOCUMENT_HASH = "sha256:0c97fddb4d2ab1cb7b0a81e0e5020b69f31ac009072ca7e867e4f311306f022c"
+GOLDEN_NON_ASCII_HASH = "sha256:7943c62a7991217c2a403c44a3383acb5d154fdd556cfd7672ca6ea9806174e9"
 GOLDEN_DOCS_SITE_HASH = "sha256:1c0fe65108fee1e4a6abd721f68727f9630a17f49293e497f80277bfda2754c9"
 
 

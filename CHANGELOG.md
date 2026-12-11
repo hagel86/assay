@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Every candidate the validation refuses keeps what its test runs printed. A decision
+  carries a `detail`, the refusal in one line naming the state and run it is about and
+  what that run answered (`[setup failed] state C run 1: exit 1, no pytest-json report was
+  found in the log`), and `runs`, one per test run made before it: its state, its number,
+  its exit code and the blob holding what it printed, scrubbed of the source's credentials
+  and over 64 KiB cut to its head and its tail. A state whose every run reports no test
+  case, or nothing but build-failure markers, rejects as `setup_failed` naming the state
+  instead of `build_failure`, `no_fail_to_pass` or `unstable_test_ids`; one such run among
+  runs that reported is still `build_failure`. `assay catalog show-decision TASK_ID
+  [--state S] [--run N] [--log] [--json]` prints them, and `assay review show [--log]`
+  prints them for a pull that earned no record. `retention.rejection_log_bytes` (default
+  64 MiB, `0` for none) caps what the catalog keeps of these logs, dropping the oldest
+  decisions' first. The catalog's schema is at version 12.
+
 - An optional per-source `statement_rewriter`, and leak detectors that are always on, for a
   statement the pull's own text stands for (`issue_tracker.allow_pull_statement`). The
   rewriter is a command given the pull's title and body, the test patch and the source's

@@ -134,6 +134,7 @@ And browse the catalog:
 ```bash
 uv run assay catalog list --config assay.yaml
 uv run assay catalog show TASK_ID --config assay.yaml
+uv run assay catalog show-decision TASK_ID --config assay.yaml --log
 ```
 
 The same source, written into the config file (or passed to `source add`). This is
@@ -198,12 +199,13 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `assay collect status --config FILE [--run ID] [--json]` | Show a run's funnel (`--run` defaults to the latest). |
 | `assay collect resume --config FILE [--run ID]` | Resume a run (defaults to the latest). |
 | `assay review list --config FILE [--json]` | List the review queue. |
-| `assay review show TASK_ID --config FILE [--json]` | Show one queued task. |
+| `assay review show TASK_ID --config FILE [--json] [--log]` | Show one queued task; for a pull that earned no record, why it was refused and, with `--log`, what each of its test runs printed. |
 | `assay review approve TASK_ID --config FILE --reviewer ID [--bucket B] [--brief TEXT \| --brief-file F] [--prune-f2p ID] [--reason TEXT]` | Admit a task. Bucket and brief are required when severity > 0; `--prune-f2p` needs `--reason`; `--brief` and `--brief-file` are exclusive. |
 | `assay review reject TASK_ID --config FILE --reviewer ID --reason TEXT` | Reject a task. |
 | `assay review request-changes TASK_ID --config FILE --reviewer ID --note TEXT` | Send a task back for changes. |
 | `assay catalog list --config FILE [--tenant T] [--status S] [--visibility V] [--source ID] [--json]` | List the catalog. `--status` and `--visibility` are repeatable (OR within a flag). |
 | `assay catalog show TASK_ID --config FILE [--json]` | Show one catalog record. |
+| `assay catalog show-decision TASK_ID --config FILE [--state A\|B\|C] [--run N] [--log] [--json]` | Show why a pull earned no record: the reason in one line, its test runs, and with `--log` what each printed. |
 | `assay catalog retire TASK_ID --config FILE --reason TEXT [--retired-by ID]` | Retire a record; `--retired-by` defaults to the account running the command. |
 | `assay source add --config FILE [--entry-file F] [--id ID] [--provider NAME] [--repo REPO] [--host HOST] [--visibility V] [--tenant T] [--default_branch BRANCH]` | Validate and append one source entry. |
 | `assay source remove ID --config FILE [--policy keep\|retire\|purge] [--removed-by ID]` | Remove a source; defaults to `retention.on_remove`, else `keep`; `purge` is refused. |

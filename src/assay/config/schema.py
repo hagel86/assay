@@ -170,10 +170,16 @@ class ReviewConfig:
     reviewers: int = 1
 
 
+# The most the catalog keeps of refused candidates' test logs in all: a broken setup
+# prints a few kilobytes a run, and this holds thousands of candidates' runs.
+REJECTION_LOG_BYTES = 64 * 1024 * 1024
+
+
 @dataclass(frozen=True)
 class RetentionConfig:
     rejected_candidates: timedelta = timedelta(days=180)
     clone_cache: timedelta = timedelta(days=14)
+    rejection_log_bytes: int = REJECTION_LOG_BYTES
 
 
 @dataclass(frozen=True)
@@ -901,6 +907,7 @@ _REVIEW_SPEC = (
 _RETENTION_SPEC = (
     _Field("rejected_candidates", _duration, timedelta(days=180)),
     _Field("clone_cache", _duration, timedelta(days=14)),
+    _Field("rejection_log_bytes", _integer(0), REJECTION_LOG_BYTES),
 )
 _RETRY_SPEC = (_Field("max_attempts", _integer(1), 6),)
 _RATE_LIMIT_SPEC = (

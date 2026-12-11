@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -55,6 +55,7 @@ from assay.collect.gate import TicketLinker, diff_code, metadata_code, require_l
 from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
 from assay.collect.paths import check_globs, is_test_path
 from assay.collect.record import assemble, build_statement
+from assay.collect.runlog import RunLog, keep
 from assay.collect.statement import (
     PullStatement,
     RewriteFailed,
@@ -63,7 +64,7 @@ from assay.collect.statement import (
     rewrite_statement,
 )
 from assay.collect.validation import Rejected as ValidationRejected
-from assay.collect.validation import TestRunner, Trees, run_tests, validate
+from assay.collect.validation import TestRunner, Trees, describe, run_tests, validate
 from assay.collect.window import window_since
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.git import GitError
@@ -211,10 +212,13 @@ class _RenewingRunner:
         timeout: timedelta,
         *,
         report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
         if self._catalog.acquire_lease(self._holder, ttl=self._ttl) is LeaseStatus.UNAVAILABLE:
             raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
-        return run_tests(self._runner, image_digest, tree, test_cmd, timeout, report_path)
+        return run_tests(
+            self._runner, image_digest, tree, test_cmd, timeout, report_path, on_output
+        )
 
 
 def _take_pull(
@@ -232,6 +236,8 @@ def _take_pull(
     clone_credential_env: str | None = None,
     dockerfile_ref: str | None = None,
     journal: RunJournal | None = None,
+    secrets: Sequence[str] = (),
+    log_budget: int | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
@@ -245,7 +251,9 @@ def _take_pull(
     once, on the first ask, and carries the commit messages the closing references scan.
     ``dockerfile_ref`` is the recipe content digest a record stores beside the image
     digest when the environment was built from a Dockerfile (None for a prebuilt one).
-    ``journal``, when given, records the candidate's start and its decisions.
+    ``journal``, when given, records the candidate's start and its decisions. A refusal
+    by the validation stores the refusal in one line and every test run made before it,
+    its output scrubbed of ``secrets``, under ``log_budget`` bytes of logs in all.
 
     A statement the pull's own text stands for (``allow_pull_statement``, no ticket) is
     rewritten by the source's ``statement_rewriter`` before any tree is built, and read
@@ -261,8 +269,15 @@ def _take_pull(
     if journal is not None:
         journal.candidate_started(source.id, task_id, pull.number)
 
-    def decide(outcome: str, code: str, stage: str) -> None:
-        """Store the decision the pull just earned and remember it for the result."""
+    def decide(
+        outcome: str,
+        code: str,
+        stage: str,
+        detail: str = "",
+        runs: Sequence[RunLog] = (),
+    ) -> None:
+        """Store the decision the pull just earned — said in ``detail``, with the test
+        runs ``runs`` made before it — and remember it for the result."""
         catalog.record_decision(
             task_id,
             source_id=source.id,
@@ -271,6 +286,9 @@ def _take_pull(
             stage=stage,
             collector_version=stamp.collector_version,
             config_hash=stamp.config_hash,
+            detail=detail,
+            runs=keep(catalog, runs, secrets),
+            log_budget=log_budget,
         )
         if journal is not None:
             journal.candidate_finished(source.id, task_id, outcome, code, stage)
@@ -472,7 +490,7 @@ def _take_pull(
     finally:
         shutil.rmtree(candidate_dir, ignore_errors=True)
     if isinstance(validation, ValidationRejected):
-        decide("rejected", validation.code, "validate")
+        decide("rejected", validation.code, "validate", describe(validation), validation.runs)
         return None, decisions
     if candidate is not None:  # a tracked pull fetched its commits for the gate already
         first_commit_at = candidate.first_commit_at
@@ -525,6 +543,8 @@ def collect_source(
     dockerfile_ref: str | None = None,
     journal: RunJournal | None = None,
     since_override: datetime | None = None,
+    secrets: Sequence[str] = (),
+    log_budget: int | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages.
 
@@ -537,7 +557,9 @@ def collect_source(
     environment was built from a Dockerfile (None for a prebuilt image). ``journal``,
     when given, records the listing pages, the candidates and the source's end.
     ``since_override`` replaces the watermark's listing window — a resume lists from the
-    journal's last finished page cursor instead (E4)."""
+    journal's last finished page cursor instead (E4). ``secrets`` are the source's
+    resolved credentials, scrubbed from the test logs a refusal keeps; ``log_budget``
+    is the most the catalog keeps of such logs in all."""
     source = effective.source
     require_linker(source, linked_tickets, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
@@ -602,6 +624,8 @@ def collect_source(
                         clone_credential_env=clone_credential_env,
                         dockerfile_ref=dockerfile_ref,
                         journal=journal,
+                        secrets=secrets,
+                        log_budget=log_budget,
                     )
                 except _LeaseLost:
                     stopped = "lease_lost"

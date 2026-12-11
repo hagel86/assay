@@ -541,6 +541,8 @@ def _run_sources(
                     dockerfile_ref=entry.recipe.content_ref if entry.recipe else None,
                     journal=journal,
                     since_override=pages.get(entry.source.id),
+                    secrets=entry.secret_values,
+                    log_budget=config.retention.rejection_log_bytes,
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)

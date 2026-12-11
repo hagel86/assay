@@ -11,7 +11,7 @@ the command and reads the record and the review queue.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -268,9 +268,12 @@ class _ReportFiles:
         timeout: timedelta,
         *,
         report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
         _ = (image_digest, test_cmd, timeout)
         self.asked[tree.name] = report_path
+        if on_output is not None:
+            on_output(PRINTED)
         code, text = self._files[tree.name]
         if report_path is None:
             return code, PRINTED

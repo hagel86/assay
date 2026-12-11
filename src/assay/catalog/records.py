@@ -502,6 +502,7 @@ __all__ = [
     "REVIEW_VERDICTS",
     "SOURCE_REMOVED",
     "Decision",
+    "DecisionRun",
     "Difficulty",
     "EnvironmentRef",
     "GateResults",
@@ -544,6 +545,37 @@ class RecordFilter:
 
 
 @dataclass(frozen=True)
+class DecisionRun:
+    """One test run a decision kept: its state (A, B or C), its number among that state's
+    runs, the exit code the test command answered (``None`` when the runner raised), and
+    the blob holding what it printed — ``None`` once the log was dropped for room."""
+
+    state: str
+    run: int
+    exit_code: int | None
+    ref: str | None = None
+    size: int = 0
+    cut: int = 0
+
+    def __post_init__(self) -> None:
+        where = "DecisionRun"
+        require_one_of(self.state, ("A", "B", "C"), f"{where}.state")
+        require_positive(self.run, f"{where}.run")
+        require(
+            self.exit_code is None or self.exit_code >= 0,
+            f"{where}.exit_code",
+            "be None (the runner raised) or an exit code, 0 or more",
+            self.exit_code,
+        )
+        require_non_negative(self.size, f"{where}.size")
+        require_non_negative(self.cut, f"{where}.cut")
+        if self.ref is None:
+            require(self.size == 0, f"{where}.size", "be 0 when no blob is named", self.size)
+        else:
+            require_sha256(self.ref, f"{where}.ref")
+
+
+@dataclass(frozen=True)
 class Decision:
     """Why a pull produced no task record (COLLECTOR section 8).
 
@@ -551,6 +583,8 @@ class Decision:
     task is stored as a record, and a pull that yields none is explained by a decision.
     The outcome is ``skipped`` (nothing wrong, nothing to mine), ``rejected`` (a gate
     refused it, named by ``code``) or ``duplicate`` (it repeats ``duplicate_of``).
+    A candidate the validation refused also carries ``detail``, the refusal in one line
+    with the state and run it is about, and ``runs``, every test run made before it.
     """
 
     task_id: str
@@ -562,6 +596,8 @@ class Decision:
     collector_version: str
     config_hash: str
     decided_at: datetime
+    detail: str = ""
+    runs: tuple[DecisionRun, ...] = ()
 
     def __post_init__(self) -> None:
         where = "Decision"

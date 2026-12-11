@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -129,6 +129,7 @@ class _FileRunner:
         timeout: timedelta,
         *,
         report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
         _ = (image_digest, tree, test_cmd, timeout)
         number = len(self.paths) + 1
@@ -137,6 +138,8 @@ class _FileRunner:
         exit_code, text = self.script[number - 1]
         if report_path is None:
             return exit_code, self.output
+        if on_output is not None:
+            on_output(self.output)
         if text is None:
             raise ReportFileMissing(report_path, exit_code, self.output)
         return exit_code, text
@@ -617,8 +620,8 @@ def test_a_validation_reads_its_pre_fix_and_post_fix_runs_from_the_file() -> Non
 @pytest.mark.parametrize(
     ("script", "step", "calls"),
     [
-        ([(0, ""), (0, None)], "B", 2),
-        ([(0, ""), *[(1, F2P_FAILING)] * 3, (0, None)], "C", 5),
+        ([(0, ""), (0, None), *[(1, F2P_FAILING)] * 2], "B", 4),
+        ([(0, ""), *[(1, F2P_FAILING)] * 3, (0, None), *[(0, PASSING)] * 2], "C", 7),
     ],
 )
 def test_a_validation_run_whose_command_wrote_no_report_file_rejects_as_a_build_failure_naming_it(
@@ -643,13 +646,13 @@ def test_a_validation_run_whose_command_wrote_no_report_file_rejects_as_a_build_
         step,
         f"the test command wrote no report file at {REPORT_PATH}",
     ), outcome
-    assert len(runner.paths) == calls, "a rejection stops the validation with no further run"
+    assert len(runner.paths) == calls, "the runs still to come in the state are made first"
 
 
 def test_a_validation_run_whose_report_file_is_empty_rejects_as_a_run_that_reported_no_case() -> (
     None
 ):
-    runner = _FileRunner([(0, ""), (0, "")])
+    runner = _FileRunner([(0, ""), (0, ""), *[(1, F2P_FAILING)] * 2])
 
     outcome = validate(
         runner,  # type: ignore[arg-type]
@@ -706,8 +709,9 @@ class _Seen:
         timeout: timedelta,
         *,
         report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
-        self.calls.append((image_digest, tree, test_cmd, timeout, report_path))
+        self.calls.append((image_digest, tree, test_cmd, timeout, report_path, on_output))
         return (0, "")
 
 
@@ -717,10 +721,24 @@ def test_a_runner_asked_for_a_report_file_is_given_the_run_as_any_other_run() ->
     assert run_tests(seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH) == (0, "")
     assert run_tests(seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT) == (0, "")
 
+    # A runner asked for a report file is handed `on_output` beside the path, as a run
+    # without one hands the log to it: the log-keeping's contract with every runner.
     assert seen.calls == [
-        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH),
-        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, None),
+        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH, None),
+        (RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, None, None),
     ], seen.calls
+
+
+def test_a_runner_asked_for_a_report_file_is_handed_the_keeper_of_the_printed_log() -> None:
+    seen = _Seen()
+    kept: list[str] = []
+
+    run = run_tests(
+        seen, RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH, on_output=kept.append
+    )
+
+    assert run == (0, "")
+    assert seen.calls == [(RUN_IMAGE, TREES.with_tests, CMD, TIMEOUT, REPORT_PATH, kept.append)]
 
 
 # --- the Docker runner's calls --------------------------------------------------------------
@@ -773,6 +791,66 @@ def test_an_empty_report_file_is_read_as_an_empty_log() -> None:
     )
 
     assert (code, log) == (0, "")
+
+
+def test_the_runner_hands_back_what_the_command_printed_beside_the_file() -> None:
+    # What the command printed is not the log, which is the file's text; a rejection keeps
+    # both, so the runner tells what it printed to whoever asks.
+    process = FakeProcess(
+        [
+            (0, "compiling...\n", "npm ERR! could not find a passwd entry\n"),
+            (0, _docker_cp_stream("junit.xml", PASSING), ""),
+            (0, "", ""),
+        ]
+    )
+    seen: list[str] = []
+
+    code, log = DockerTestRunner(process=process).run(
+        RUN_IMAGE, TREE, CMD, TIMEOUT, report_path=REPORT_PATH, on_output=seen.append
+    )
+
+    assert (code, log) == (0, PASSING)
+    assert seen == ["compiling...\n\nnpm ERR! could not find a passwd entry\n"]
+
+
+def test_whoever_asks_for_no_file_is_told_nothing_by_the_runner() -> None:
+    # Without a report file the log is what the command printed: there is nothing else to tell.
+    process = FakeProcess([(0, "dots", "warnings")])
+    seen: list[str] = []
+
+    code, log = DockerTestRunner(process=process).run(
+        RUN_IMAGE, TREE, CMD, TIMEOUT, on_output=seen.append
+    )
+
+    assert (code, log) == (0, "dots\nwarnings")
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    ("over", "kept"),
+    [
+        (
+            subprocess.TimeoutExpired(
+                "docker run", 420.0, output=b"test_one PASSED\n", stderr=b"a warning\n"
+            ),
+            "test_one PASSED\n\na warning\n",
+        ),
+        (subprocess.TimeoutExpired("docker run", 420.0), ""),
+    ],
+    ids=["printed", "nothing"],
+)
+def test_a_run_over_its_time_box_carries_what_the_command_printed_before_the_kill(
+    over: Exception, kept: str
+) -> None:
+    process = FakeProcess([over, (0, "", ""), (0, "", "")])
+
+    error = raised(
+        lambda: DockerTestRunner(process=process).run(RUN_IMAGE, TREE, CMD, TIMEOUT),
+        RunnerTimeout,
+    )
+
+    assert isinstance(error, RunnerTimeout)
+    assert error.output == kept
 
 
 def test_a_command_that_wrote_no_report_file_is_a_missing_report_and_the_container_is_removed() -> (

@@ -33,6 +33,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from assay._validation import require_task_id
+from assay.catalog.decisions import decision_view, print_decision
 from assay.catalog.records import AdmissionStatus, ReviewVerdict, TaskRecord, VerificationTier
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
@@ -388,13 +389,23 @@ def run_list(config: CollectorConfig, *, as_json: bool = False) -> int:
     return 0
 
 
-def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) -> int:
-    """`assay review show TASK_ID`: the item's record, gates, flags and severity (E8)."""
+def run_show(
+    config: CollectorConfig, task_id: str, *, as_json: bool = False, log: bool = False
+) -> int:
+    """`assay review show TASK_ID`: the item's record, gates, flags and severity (E8).
+
+    A pull that earned no record is said by its decision instead: what it was refused
+    as, the line saying which run it is about, and — with ``log`` — what each of its test
+    runs printed."""
     with FileCatalog(_catalog_root(config)) as catalog:
         record = catalog.get_record(task_id)
         if record is None:
-            print(f"assay: no record is stored for {task_id}", file=sys.stderr)
-            return 1
+            decision = catalog.get_decision(task_id)
+            if decision is None:
+                print(f"assay: no record is stored for {task_id}", file=sys.stderr)
+                return 1
+            print_decision(decision_view(catalog, decision, log=log), as_json=as_json, log=log)
+            return 0
         view = item_view(record, catalog.review_verdicts(task_id))
     if as_json:
         print(json.dumps(view, sort_keys=True))

@@ -2,7 +2,9 @@
 
 ``list`` answers catalog queries — metadata only, never statement text, patches or
 blob bodies. ``show`` prints one record's metadata, gates, verdicts and blob
-references (ids and sizes, not bodies). ``retire`` moves an admitted record to
+references (ids and sizes, not bodies). ``show-decision`` prints why a pull earned
+no record and, asked for, what each of its test runs printed (section 5.5).
+``retire`` moves an admitted record to
 ``retired`` with a reason that survives a strip and one audit row, and keeps every
 blob: retired is not deleted (COLLECTOR section 11).
 """
@@ -20,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from assay.catalog.blobs import BlobStoreError
+from assay.catalog.decisions import decision_view, print_decision, runs_shown
 from assay.catalog.errors import RetireRefused
 from assay.catalog.records import (
     AdmissionStatus,
@@ -322,6 +325,47 @@ def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) ->
         for line in lines:
             print(line)
     return 0
+
+
+def run_show_decision(
+    config: CollectorConfig,
+    task_id: str,
+    *,
+    state: str | None = None,
+    run: int | None = None,
+    log: bool = False,
+    as_json: bool = False,
+) -> int:
+    """``assay catalog show-decision TASK_ID``: why a pull earned no record, and the test
+    runs made before it was refused — of state ``state``, run ``run`` — with what each
+    printed when ``log`` is set."""
+    if not _round_trips_utf8(task_id):
+        print(
+            f"assay: catalog show-decision: task id {ascii(task_id)} is not UTF-8 text",
+            file=sys.stderr,
+        )
+        return 2
+    with FileCatalog(_catalog_root(config)) as catalog:
+        decision = catalog.get_decision(task_id)
+        if decision is None:
+            print(f"assay: no decision is stored for {task_id}", file=sys.stderr)
+            return 1
+        shown = runs_shown(decision, state, run)
+        if not shown and (state is not None or run is not None):
+            print(f"assay: {_nothing_kept(task_id, state, run)}", file=sys.stderr)
+            return 1
+        view = decision_view(catalog, decision, state=state, run=run, log=log)
+    print_decision(view, as_json=as_json, log=log)
+    return 0
+
+
+def _nothing_kept(task_id: str, state: str | None, run: int | None) -> str:
+    """Why a filter on a decision's runs matched none of them."""
+    if state is not None and run is not None:
+        return f"no run {run} of state {state} is kept for {task_id}"
+    if state is not None:
+        return f"no run of state {state} is kept for {task_id}"
+    return f"no run {run} is kept for {task_id}"
 
 
 def _default_retired_by() -> str:
