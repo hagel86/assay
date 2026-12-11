@@ -185,6 +185,24 @@ def test_force_approves_the_brief_as_it_is_and_the_audit_row_says_what_was_refus
     )
 
 
+@pytest.mark.parametrize("brief", ["", "   "], ids=["empty", "blank"])
+def test_force_does_not_approve_an_item_that_needs_a_brief_with_none_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], brief: str
+) -> None:
+    """`--force` waves through a brief the guardrails refuse, not the absence of one: an item
+    whose severity is above zero is refused with a brief that says nothing, forced or not, and
+    nothing is written."""
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        task_id = store_pending(catalog, 1)
+    approve = ["review", "approve", task_id, "--config", str(config), *APPROVE, "--brief", brief]
+
+    assert main([*approve, "--force"]) == 2
+
+    assert capsys.readouterr().err == f"assay: cannot approve {task_id}: the brief is empty\n"
+    _still_pending(tmp_path, task_id)
+
+
 def test_an_item_that_needs_no_brief_still_needs_none(tmp_path: Path) -> None:
     with FileCatalog(tmp_path / "catalog") as catalog:
         task_id = store_pending(catalog, 1)
