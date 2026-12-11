@@ -37,7 +37,7 @@ LAYOUT = """<!doctype html>
 </html>
 """
 _QUEUE = """<h1>Queue</h1>
-<form method="get" action="/">
+{eval}<form method="get" action="/">
 <p><label>Source <select name="source">
 {sources}
 </select></label>
@@ -62,6 +62,7 @@ _QUEUE_ROW = (
     "<td>{flags}</td><td>{f2p}</td><td>{p2p}</td><td>{merged}</td></tr>\n"
 )
 _QUEUE_NONE = '<tr><td colspan="7">No items.</td></tr>\n'
+_EVAL_RUNS = '<p><a href="{href}">Eval runs</a></p>\n'
 _OPTION = '<option value="{value}"{selected}>{text}</option>\n'
 _HEAD = """<h1>{task}</h1>
 <p>{status}, severity {severity}</p>
@@ -200,16 +201,18 @@ class Response:
     body: bytes
     content_type: str = "text/html; charset=utf-8"
     location: str | None = None
+    # The methods the path answers, said with a 405.
+    allow: str | None = None
 
 
-def page(t: Pen, status: int, title: str, body: str) -> Response:
+def page(t: Pen, status: int, title: str, body: str, *, allow: str | None = None) -> Response:
     """A page: ``body`` set into the layout under ``title``."""
-    return Response(status, LAYOUT.format(title=t(title), body=body).encode("utf-8"))
+    return Response(status, LAYOUT.format(title=t(title), body=body).encode("utf-8"), allow=allow)
 
 
-def said(t: Pen, status: int, title: str, text: str) -> Response:
+def said(t: Pen, status: int, title: str, text: str, *, allow: str | None = None) -> Response:
     """A page that says one thing and nothing of the catalog."""
-    return page(t, status, title, _SAID.format(title=t(title), text=t(text)))
+    return page(t, status, title, _SAID.format(title=t(title), text=t(text)), allow=allow)
 
 
 def json_answer(status: int, view: dict[str, object]) -> Response:
@@ -246,8 +249,10 @@ def queue_page(
     *,
     source: str,
     status: str,
+    eval_runs: str | None = None,
 ) -> str:
-    """The queue: one row per record, and the filters as they stand."""
+    """The queue: one row per record, the filters as they stand, and a link to the eval pages
+    when ``eval_runs`` is their path."""
     rows = "".join(
         _QUEUE_ROW.format(
             href=t(item_href(record.task_id)),
@@ -266,7 +271,10 @@ def queue_page(
     statuses = [_option(t, "all", "every status", status)]
     statuses += [_option(t, one, one, status) for one in STATUSES]
     return _QUEUE.format(
-        sources="".join(options), statuses="".join(statuses), rows=rows or _QUEUE_NONE
+        sources="".join(options),
+        statuses="".join(statuses),
+        rows=rows or _QUEUE_NONE,
+        eval="" if eval_runs is None else _EVAL_RUNS.format(href=t(eval_runs)),
     )
 
 

@@ -57,7 +57,7 @@ from assay.catalog.store import FileCatalog
 from assay.config import load_config
 from assay.config.errors import ConfigError
 from assay.review import queue
-from assay.web.app import run_web
+from assay.web.app import WebApp, run_web
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
     config = write_config(tmp_path, [entry], review={"min_brief_chars": 10})
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     build(tmp_path / SERVED)
-    with served(load_config(str(config))) as running:
+    with served(WebApp(load_config(str(config)))) as running:
         yield running
 
 
@@ -354,7 +354,8 @@ def test_web_hands_load_config_the_file_as_given_and_run_web_the_parsed_rest(
 
     assert rc == 0
     assert loaded == ["review.yaml"], loaded
-    assert handled == [((_CONFIG,), {"host": "127.0.0.1", "port": 9000})], handled
+    expected = (_CONFIG,), {"host": "127.0.0.1", "port": 9000, "eval_config": None}
+    assert handled == [expected], handled
 
 
 def test_a_web_config_error_names_the_file_the_command_was_given_and_exits_1(

@@ -36,7 +36,7 @@ from test_web_app import (
 
 from assay.config import load_config
 from assay.web import app as app_module
-from assay.web.app import FORM, Request
+from assay.web.app import FORM, Request, WebApp
 
 
 @pytest.fixture
@@ -46,7 +46,7 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
     entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     build(tmp_path / "catalog")
-    with served(load_config(str(write_config(tmp_path, [entry])))) as running:
+    with served(WebApp(load_config(str(write_config(tmp_path, [entry]))))) as running:
         yield running
 
 
@@ -227,7 +227,7 @@ def test_a_server_listens_where_it_was_asked_and_serves_its_app(tmp_path: Path) 
     the app it was built over."""
     config = load_config(str(write_config(tmp_path)))
 
-    with served(config) as site:
+    with served(WebApp(config)) as site:
         assert site.address == ("127.0.0.1", site.port)
         assert site.app.config == config
         answer = site.get("/")

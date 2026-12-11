@@ -1,0 +1,520 @@
+"""The eval pages of the local review app: read-only pages over the eval catalog.
+
+A page writes nothing, runs no agent and starts no container. The numbers are the eval
+commands' own: a run page holds what ``assay eval report --json`` prints and a compare page
+what ``assay eval compare --json`` prints.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from urllib.parse import quote, unquote
+
+from assay.catalog.blobs import BlobStoreError
+from assay.catalog.errors import CatalogError
+from assay.catalog.store import FileCatalog
+from assay.eval.compare import (
+    Comparison,
+    EmptyComparisonError,
+    compare,
+)
+from assay.eval.compare import render_json as render_compare_json
+from assay.eval.replay import (
+    STDERR,
+    STDOUT,
+    TRANSCRIPT,
+    BadTranscript,
+    decode_events,
+    load_transcript,
+    render_timeline,
+)
+from assay.eval.report import ArmReport, EmptyReportError, build_report, render_json
+from assay.eval.store import (
+    EvalArtifact,
+    EvalRun,
+    EvalStore,
+    EvalStoreError,
+    EvalTrial,
+    RunStatus,
+)
+from assay.eval.types import EvalConfig
+from assay.types import Outcome
+from assay.web import pages
+from assay.web.pages import Pen, Response
+
+EDITED = "The task's statement was edited after this trial was planned."
+
+_RUNS = """<p><a href="/">Review queue</a></p>
+<h1>Eval runs</h1>
+<p>Read-only: these pages read the catalog the eval config names and write nothing.</p>
+<p><a href="/eval/compare">Compare arms</a></p>
+{runs}
+"""
+_RUNS_TABLE = """<table>
+<thead><tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
+<tbody>
+{rows}</tbody>
+</table>
+"""
+_RUN_ROW = (
+    '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{status}</td><td>{arms}</td>'
+    "<td>{trials}</td></tr>\n"
+)
+_NO_RUNS = "<p>No eval run is stored in the catalog.</p>"
+_RUN = """{head}<dl>
+<dt>Status</dt><dd>{status}</dd>
+<dt>Seed</dt><dd>{seed}</dd>
+<dt>Sandbox</dt><dd>{sandbox}</dd>
+<dt>Task set</dt><dd><code>{task_set}</code></dd>
+<dt>Prompt</dt><dd><code>{prompt}</code></dd>
+<dt>Max excluded share</dt><dd>{share}</dd>
+</dl>
+{flags}<h2>Arms</h2>
+<table>
+<thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
+<th>Planned / valid / finished / excluded</th><th>pass@1</th><th>Bootstrap CI</th>
+<th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th></tr></thead>
+<tbody>
+{arms}
+</tbody>
+</table>
+{trials}<h2>Report</h2>
+<p>What <code>assay eval report --json</code> prints:</p>
+<pre id="report-json">{json}</pre>
+"""
+_ARM_ROW = (
+    "<tr><td>{arm}</td><td>{harness}</td><td>{model}</td><td>{tasks}</td><td>{epochs}</td>"
+    "<td>{trials}</td><td>{passed}</td><td>{ci}</td><td>{outcomes}</td><td>{wall}</td>"
+    "<td>{tokens}</td><td>{denied}</td></tr>\n"
+)
+_INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
+_UNRELIABLE = '<p class="warning">The report is unreliable.</p>\n'
+_TRIALS = """<h2>Trials</h2>
+<table>
+<thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
+<th>Statement</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+"""
+_NO_TRIALS = "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n"
+_TRIAL_ROW = (
+    '<tr><td>{arm}</td><td><a href="{href}">{task}</a></td><td>{epoch}</td>'
+    "<td>{status}</td><td>{outcome}</td><td>{statement}</td></tr>\n"
+)
+_TRIAL = """{head}<dl>
+<dt>Run</dt><dd><a href="/eval/run/{run_href}">{run}</a></dd>
+<dt>Arm</dt><dd>{arm}</dd>
+<dt>Task</dt><dd>{task}</dd>
+<dt>Epoch</dt><dd>{epoch}</dd>
+<dt>Status</dt><dd>{status}</dd>
+<dt>Outcome</dt><dd>{outcome}</dd>
+{facts}</dl>
+<h2>Statement</h2>
+<p>This trial was planned against {statement}.</p>
+{kept}"""
+_COMPARE = """{head}<form method="get" action="/eval/compare">
+<p><label>Arms <select name="arm" multiple size="8">
+{options}
+</select></label> <button type="submit">Compare</button></p>
+</form>
+{note}{result}"""
+_OPTION = '<option value="{arm}"{selected}>{run}: {arm_id} ({model})</option>\n'
+_PAIRS = """<h2>Pairs</h2>
+<table>
+<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
+<th>CI</th><th>p (adjusted)</th><th>MDE</th><th>Status</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+<h2>Comparison</h2>
+<p>What <code>assay eval compare --json</code> prints:</p>
+<pre id="compare-json">{json}</pre>
+"""
+_PAIR_ROW = (
+    "<tr><td>{a}</td><td>{b}</td><td>{verdict}</td><td>{better}</td><td>{tasks}</td>"
+    "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td></tr>\n"
+)
+_FACT = "<dt>{name}</dt><dd>{value}</dd>\n"
+_KEPT = '<h2>{title}</h2>\n<pre id="{name}">{text}</pre>\n'
+_KEPT_NONE = "<h2>{title}</h2>\n<p>No {what} is stored for this trial.</p>\n"
+_KEPT_UNREADABLE = "<h2>{title}</h2>\n<p>The {what} stored for this trial cannot be read.</p>\n"
+
+
+def answer(
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    asked: tuple[str, Mapping[str, tuple[str, ...]]],
+    t: Pen,
+) -> Response:
+    """The eval page asked for by its path and its query's values, or the app's page for no
+    such page."""
+    path, _ = asked
+    parts = path.split("/")
+    if path in ("/eval", "/eval/"):
+        return runs_page(store, t)
+    if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
+        return _run_page(store, catalog, config, unquote(parts[3]), t)
+    if path == "/eval/compare":
+        return _compare_page(store, catalog, config, asked[1].get("arm", ()), t)
+    if (
+        len(parts) == 8
+        and parts[:3] == ["", "eval", "run"]
+        and parts[4] == "trial"
+        and all(parts[3:])
+    ):
+        run_id, _, arm_id, task_id, epoch = (unquote(one) for one in parts[3:8])
+        return _trial_page(store, catalog, run_id, arm_id, task_id, epoch, t)
+    return pages.said(t, 404, "Not found", "No such page.")
+
+
+def runs_page(store: EvalStore, t: Pen) -> Response:
+    """Every run of the catalog with its arms and how far its trials got, the newest first."""
+    rows = "".join(_run_row(t, store, run) for run in store.list_runs())
+    shown = _RUNS_TABLE.format(rows=rows) if rows else _NO_RUNS
+    return pages.page(t, 200, "Eval runs", _RUNS.format(runs=shown))
+
+
+def _head(t: Pen, title: str, *crumbs: tuple[str, str]) -> str:
+    """The top of an eval page: the way back to the review pages and the pages beside it, and
+    the title."""
+    links = '<a href="/">Review queue</a>\n<a href="/eval/">Eval runs</a>\n'
+    links += "".join(f'<a href="{t(one)}">{t(name)}</a>\n' for name, one in crumbs)
+    return f"{links}<h1>{t(title)}</h1>\n"
+
+
+def _run_page(
+    store: EvalStore, catalog: FileCatalog, config: EvalConfig, run_id: str, t: Pen
+) -> Response:
+    """One run: what ``assay eval report --json`` prints, the same numbers laid out, and its
+    trials with the statement each ran against."""
+    if store.get_run(run_id) is None:
+        return pages.said(t, 404, "Not found", f"No eval run is stored for {run_id}.")
+    title = f"Run {run_id}"
+    head = _head(t, title, ("Compare arms", "/eval/compare"))
+    trials = "".join(_trial_row(t, catalog, one) for one in store.trials(run_id))
+    listed = _TRIALS.format(rows=trials) if trials else _NO_TRIALS
+    try:
+        report = build_report(store, run_id, catalog=catalog, config=config)
+    except EmptyReportError as error:
+        note = f'<p class="note">No report: {t(str(error))}.</p>\n'
+        return pages.page(t, 200, title, head + note + listed)
+    flags = ""
+    if report.incomplete:
+        flags += _INCOMPLETE
+    if report.unreliable:
+        flags += _UNRELIABLE
+    return pages.page(
+        t,
+        200,
+        title,
+        _RUN.format(
+            head=head,
+            status=t(report.status),
+            seed=t(report.seed),
+            sandbox=t(report.sandbox_backend),
+            task_set=t(report.task_set_hash),
+            prompt=t(report.prompt_hash),
+            share=t(_pct(report.max_excluded_share)),
+            flags=flags,
+            arms="".join(_arm_row(t, one) for one in report.arms),
+            trials=listed,
+            json=t(_as_printed(render_json(report))),
+        ),
+    )
+
+
+def _trial_page(
+    store: EvalStore,
+    catalog: FileCatalog,
+    run_id: str,
+    arm_id: str,
+    task_id: str,
+    epoch: str,
+    t: Pen,
+) -> Response:
+    """One trial: its facts, the statement it was planned against, and what the run kept."""
+    if not _is_epoch(epoch):
+        return pages.said(t, 404, "Not found", "No such page.")
+    said = f"No such trial is stored for run {run_id}: arm {arm_id}, task {task_id}, epoch {epoch}."
+    if store.get_run(run_id) is None:
+        return pages.said(t, 404, "Not found", said)
+    wanted = int(epoch)
+    stored = [
+        one
+        for one in store.trials(run_id, arm_id=arm_id)
+        if one.task_id == task_id and one.epoch == wanted
+    ]
+    if not stored:
+        return pages.said(t, 404, "Not found", said)
+    (trial,) = stored
+    task = t(trial.task_id)
+    if catalog.get_record(trial.task_id) is not None:
+        task = f'<a href="/item/{t(quote(trial.task_id, safe=""))}">{task}</a>'
+    kept = [_kept(t, catalog, trial.patch_ref, "Patch", "patch", "patch")]
+    graded = "The grader's error" if trial.outcome == Outcome.GRADER_ERROR.value else "Grade log"
+    kept.append(_kept(t, catalog, trial.grade_log_ref, graded, "grade-log", "grade log"))
+    if trial.agent_log_ref is not None:
+        agent = "The error" if trial.outcome == Outcome.INFRA_ERROR.value else "Agent log"
+        kept.append(_kept(t, catalog, trial.agent_log_ref, agent, "agent-log", "agent log"))
+    kept.append(_transcript(t, store, catalog, trial))
+    title = f"Trial {trial.arm_id} of {trial.task_id} at epoch {trial.epoch}"
+    head = _head(t, title, (trial.run_id, f"/eval/run/{quote(trial.run_id, safe='')}"))
+    return pages.page(
+        t,
+        200,
+        title,
+        _TRIAL.format(
+            head=head,
+            run_href=t(quote(trial.run_id, safe="")),
+            run=t(trial.run_id),
+            arm=t(trial.arm_id),
+            task=task,
+            epoch=t(trial.epoch),
+            status=t(trial.status),
+            outcome=t(trial.outcome or trial.status),
+            facts=_facts(trial, t),
+            statement=_statement(t, catalog, trial),
+            kept="".join(kept),
+        ),
+    )
+
+
+def _compare_page(
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    arms: tuple[str, ...],
+    t: Pen,
+) -> Response:
+    """The compare page: every arm to choose from and, for two arms or more, what
+    ``assay eval compare --json`` prints with each pair laid out."""
+    options = ""
+    for run in store.list_runs():
+        for arm in store.arms(run.run_id):
+            ref = f"{run.run_id}:{arm.arm_id}"
+            options += _OPTION.format(
+                arm=t(ref),
+                selected=" selected" if ref in arms else "",
+                run=t(run.run_id),
+                arm_id=t(arm.arm_id),
+                model=t(arm.model),
+            )
+    note = result = ""
+    if arms and len(arms) < 2:
+        note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
+    if len(arms) >= 2:
+        try:
+            compared = compare(store, *arms, catalog=catalog, config=config)
+        # EmptyComparisonError is a ValueError too, so it is read before the other
+        except EmptyComparisonError as error:
+            note = f'<p class="note">{t(str(error))}.</p>\n'
+        except EvalStoreError as error:  # a run that is no run, or an arm it does not have
+            return pages.said(t, 404, "Not found", str(error))
+        except ValueError as error:  # an arm written some other way than RUN:ARM
+            return pages.said(t, 404, "Not found", str(error))
+        else:
+            rows = "".join(_pair_row(t, one) for one in compared.comparisons)
+            result = _PAIRS.format(rows=rows, json=t(_as_printed(render_compare_json(compared))))
+    return pages.page(
+        t,
+        200,
+        "Compare arms",
+        _COMPARE.format(head=_head(t, "Compare arms"), options=options, note=note, result=result),
+    )
+
+
+def _pair_row(t: Pen, one: Comparison) -> str:
+    return _PAIR_ROW.format(
+        a=t(str(one.a)),
+        b=t(str(one.b)),
+        verdict=t(one.verdict),
+        better=t(str(one.better) if one.better is not None else "none"),
+        tasks=t(one.n_tasks),
+        delta=t(_pct(one.delta)),
+        ci=t(_interval(one.ci)),
+        p=t(_pvalue(one.p_adjusted)),
+        mde=t(_pct(one.mde)),
+        status=t("incomplete" if one.incomplete else "complete"),
+    )
+
+
+def _as_printed(text: str) -> str:
+    """``text`` as a command prints it: ending in one newline."""
+    return text if text.endswith("\n") else text + "\n"
+
+
+def _pvalue(value: float | None) -> str:
+    return "none" if value is None else f"{value:.3f}"
+
+
+def _is_epoch(text: str) -> bool:
+    """Whether ``text`` is an epoch as a path segment carries it: a number small enough for
+    ``int`` to read, since anything longer names no page."""
+    return text.isascii() and text.isdigit() and len(text) <= 9
+
+
+def _facts(trial: EvalTrial, t: Pen) -> str:
+    """What the trial measured, each with its name: its error, its test counts, its wall time,
+    its tokens and the connections its sandbox was refused."""
+    facts = ""
+    if trial.error_code:
+        facts += _FACT.format(name="Error", value=t(trial.error_code))
+    for name, passed, total in (
+        ("F2P", trial.f2p_passed, trial.f2p_total),
+        ("P2P", trial.p2p_passed, trial.p2p_total),
+    ):
+        if total is not None:
+            facts += _FACT.format(name=name, value=t(f"{passed} / {total}"))
+    if trial.agent_wall_seconds is not None:
+        facts += _FACT.format(name="Wall", value=t(_seconds(trial.agent_wall_seconds)))
+    if trial.input_tokens is not None and trial.output_tokens is not None:
+        tokens = (
+            f"{trial.input_tokens + trial.output_tokens}"
+            f" ({trial.input_tokens} in, {trial.output_tokens} out)"
+        )
+        facts += _FACT.format(name="Tokens", value=t(tokens))
+    return facts + _FACT.format(name="Egress denied", value=t(trial.egress_denied))
+
+
+def _kept(t: Pen, catalog: FileCatalog, ref: str | None, title: str, name: str, what: str) -> str:
+    """What the run kept under ``ref``: its text, or why there is none to read."""
+    if ref is None:
+        return _KEPT_NONE.format(title=title, what=what)
+    text = _stored(catalog, ref)
+    if text is None:
+        return _KEPT_UNREADABLE.format(title=title, what=what)
+    return _KEPT.format(title=title, name=name, text=t(text))
+
+
+def _stored(catalog: FileCatalog, ref: str) -> str | None:
+    """The text stored under ``ref``, or ``None`` when it cannot be read."""
+    try:
+        return catalog.get_blob(ref).decode("utf-8", "replace")
+    except (BlobStoreError, CatalogError):
+        return None
+
+
+def _transcript(t: Pen, store: EvalStore, catalog: FileCatalog, trial: EvalTrial) -> str:
+    """The trial's transcript as ``assay eval replay`` prints it, or why there is none to read,
+    and what the agent printed after it, which a run keeps whether or not it kept a
+    transcript."""
+    kept = store.artifacts(trial.trial_id)
+    printed = "".join(_printed(t, catalog, one) for one in kept if one.kind in (STDOUT, STDERR))
+    transcript = next((one for one in kept if one.kind == TRANSCRIPT), None)
+    if transcript is None:
+        return _KEPT_NONE.format(title="Transcript", what="transcript") + printed
+    try:
+        events = decode_events(load_transcript(catalog, transcript))
+    except (BadTranscript, BlobStoreError, CatalogError, UnicodeDecodeError):
+        return _KEPT_UNREADABLE.format(title="Transcript", what="transcript") + printed
+    patch = _stored(catalog, trial.patch_ref) if trial.patch_ref else ""
+    timeline = render_timeline(trial, events, truncated=transcript.truncated, patch=patch or "")
+    shown = _KEPT.format(title="Transcript", name="transcript", text=t(timeline))
+    return shown + printed
+
+
+def _printed(t: Pen, catalog: FileCatalog, artifact: EvalArtifact) -> str:
+    """What the agent printed on one stream, when it can be read."""
+    titles = {STDOUT: ("stdout", "Standard output"), STDERR: ("stderr", "Standard error")}
+    name, title = titles[artifact.kind]
+    text = _stored(catalog, artifact.blob_ref)
+    if text is None:
+        return f"<h3>{title}</h3>\n<p>What was printed cannot be read.</p>\n"
+    return f'<h3>{title}</h3>\n<pre id="{name}">{t(text)}</pre>\n'
+
+
+def _arm_row(t: Pen, arm: ArmReport) -> str:
+    trials = (
+        f"{arm.planned_trials} / {arm.valid_trials} / {arm.finished_trials} / {arm.excluded_trials}"
+    )
+    outcomes = ", ".join(f"{name}={count}" for name, count in sorted(arm.outcome_counts.items()))
+    return _ARM_ROW.format(
+        arm=t(arm.arm_id),
+        harness=t(f"{arm.harness} {arm.harness_version}"),
+        model=t(arm.model),
+        tasks=t(arm.n_tasks),
+        epochs=t(arm.k_epochs),
+        trials=t(trials),
+        passed=t(_pct(arm.pass_at_1)),
+        ci=t(_interval(arm.bootstrap_ci)),
+        outcomes=t(outcomes),
+        wall=t(_seconds(arm.mean_wall_seconds)),
+        tokens=t(_count(arm.total_tokens)),
+        denied=t(arm.egress_denied),
+    )
+
+
+def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
+    """One trial of the table: where it was, how it ended, and the statement it ran against."""
+    ended = trial.outcome or trial.status
+    if trial.error_code:
+        ended = f"{ended} ({trial.error_code})"
+    href = f"/eval/run/{quote(trial.run_id, safe='')}/trial/{quote(trial.arm_id, safe='')}"
+    href += f"/{quote(trial.task_id, safe='')}/{trial.epoch}"
+    return _TRIAL_ROW.format(
+        arm=t(trial.arm_id),
+        href=t(href),
+        task=t(trial.task_id),
+        epoch=t(trial.epoch),
+        status=t(trial.status),
+        outcome=t(ended),
+        statement=_statement(t, catalog, trial),
+    )
+
+
+def _statement(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
+    """The ref of the statement the task held when the trial was planned, as a link to its
+    text when the task is a record, with a flag when the statement was edited after that."""
+    if trial.statement_ref is None:
+        if catalog.get_record(trial.task_id) is None:
+            return t("none: the task was no record when the trial was planned")
+        return t("none: the trial was planned before the ref was kept")
+    href = f"/item/{quote(trial.task_id, safe='')}/statement/{trial.statement_ref}"
+    said = f'<a href="{t(href)}"><code>{t(trial.statement_ref)}</code></a>'
+    record = catalog.get_record(trial.task_id)
+    if record is not None and record.problem_statement_ref != trial.statement_ref:
+        said += f' <span class="flag">{t(EDITED)}</span>'
+    return said
+
+
+def _pct(value: float | None) -> str:
+    return "none" if value is None else f"{100 * value:.1f}%"
+
+
+def _interval(bounds: tuple[float, float] | None) -> str:
+    return "none" if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
+
+
+def _seconds(value: float | None) -> str:
+    return "none" if value is None else f"{value:.1f} s"
+
+
+def _count(value: int | None) -> str:
+    return "none" if value is None else str(value)
+
+
+def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
+    arms = ", ".join(f"{arm.arm_id} ({arm.model})" for arm in store.arms(run.run_id))
+    return _RUN_ROW.format(
+        href=t(quote(run.run_id, safe="")),
+        run=t(run.run_id),
+        status=t(run.status),
+        arms=t(arms),
+        trials=t(_how_far(store.run_status(run.run_id))),
+    )
+
+
+def _how_far(status: RunStatus) -> str:
+    """A run's trials by what they ended in: each outcome with its count, then each status
+    still waiting with its."""
+    ended = sorted(status.by_outcome.items())
+    waiting = sorted((name, n) for name, n in status.by_status.items() if name != "done")
+    total = sum(status.by_status.values())
+    trials = "trial" if total == 1 else "trials"
+    parts = [", ".join(f"{n} {name}" for name, n in counts) for counts in (ended, waiting)]
+    counts = "; ".join(part for part in parts if part)
+    return f"{total} {trials}: {counts}" if counts else f"{total} {trials}"

@@ -20,7 +20,7 @@ from test_web_app import SERVED, TOKEN, TOKEN_ENV, Site, build, flat, item, serv
 
 from assay.catalog.store import FileCatalog
 from assay.config import load_config
-from assay.web.app import BODY_CAP, FORM, Request
+from assay.web.app import BODY_CAP, FORM, Request, WebApp
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
     entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     build(tmp_path / SERVED)
-    with served(load_config(str(write_config(tmp_path, [entry])))) as running:
+    with served(WebApp(load_config(str(write_config(tmp_path, [entry]))))) as running:
         yield running
 
 

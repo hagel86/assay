@@ -373,8 +373,11 @@ def test_a_review_blob_error_prints_one_assay_line_on_stderr_and_exits_4(
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        ([], {"host": "127.0.0.1", "port": 8765}),
-        (["--port", "9000", "--host", "0.0.0.0"], {"host": "0.0.0.0", "port": 9000}),
+        ([], {"host": "127.0.0.1", "port": 8765, "eval_config": None}),
+        (
+            ["--port", "9000", "--host", "0.0.0.0"],
+            {"host": "0.0.0.0", "port": 9000, "eval_config": None},
+        ),
     ],
     ids=["defaults", "given"],
 )
@@ -392,6 +395,40 @@ def test_web_hands_the_config_the_address_and_the_port_to_run_web(
 
     assert rc == 0
     assert handled == [((_CONFIG,), expected)], handled
+
+
+def test_web_hands_the_eval_config_it_is_given_to_run_web(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_loaders(monkeypatch)
+    eval_config = _FakeConfig()
+    monkeypatch.setattr(cli, "load_eval_config", lambda _path: eval_config)
+    handled: _Handled = []
+    monkeypatch.setattr(cli, "run_web", _recorder(handled))
+
+    try:
+        rc = cli.main(["web", "--config", "collector.yaml", "--eval-config", "assay-eval.yaml"])
+    except SystemExit as error:
+        pytest.fail(f"--eval-config is no option of assay web: {error}")
+
+    assert rc == 0
+    handed = handled[0][1].get("eval_config", "not handed")
+    assert handed is eval_config, handed
+
+
+def test_an_eval_config_the_web_command_cannot_read_is_said_by_its_own_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli, "load_config", lambda _path: _CONFIG)
+    handled: _Handled = []
+    monkeypatch.setattr(cli, "run_web", _recorder(handled))
+    missing = str(tmp_path / "no-such-eval.yaml")
+
+    rc = cli.main(["web", "--config", "collector.yaml", "--eval-config", missing])
+
+    out = capsys.readouterr()
+    assert rc == 1, (out.out, out.err)
+    assert out.err == f"assay: {missing}: file not found\n", out.err
+    assert out.out == "", out.out
+    assert handled == [], "the app was started without its eval pages"
 
 
 def test_a_web_refusal_prints_one_assay_line_on_stderr_and_exits_2(
@@ -447,6 +484,8 @@ def test_web_help_says_where_it_serves(capsys: pytest.CaptureFixture[str]) -> No
     assert error.value.code == 0
     assert "usage: assay web [-h] --config FILE [--port N] [--host ADDRESS]" in out
     assert "only 127.0.0.1 is served" in out
+    assert "[--eval-config FILE]" in out
+    assert "read-only" in "".join(out.split())
 
 
 # --- catalog: the arguments each subcommand hands its function -----------------------------------

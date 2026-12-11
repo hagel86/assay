@@ -32,13 +32,14 @@ from test_web_app import site as site  # the fixture: pytest resolves it from th
 
 from assay.catalog.store import FileCatalog
 from assay.config import load_config
+from assay.web.app import WebApp
 
 # --- where it listens -----------------------------------------------------------------------------
 
 
 def test_the_app_answers_on_the_loopback_port_its_server_took(tmp_path: Path) -> None:
     """``listen`` on a free port serves the loopback, the one address the app may take."""
-    with served(load_config(str(write_config(tmp_path)))) as running:
+    with served(WebApp(load_config(str(write_config(tmp_path))))) as running:
         assert running.address == ("127.0.0.1", running.port), running.address
         assert running.port > 0, running.address
         reply = running.get("/")

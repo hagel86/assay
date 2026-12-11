@@ -235,16 +235,16 @@ assay.catalog.cli.x_run_retire__mutmut_10@1dac206b: the fallback feeds only _rou
 # cli
 assay.cli.x__build_parser__mutmut_416@92a5132a: argparse derives the same dest from the option string when dest is None
 assay.cli.x__build_parser__mutmut_420@c8352bbb: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1150@69a23c1f: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1154@2025d279: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1213@4274c59b: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1217@03076413: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1327@65519933: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1331@6136c0a3: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1436@091191e3: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1449@86135e17: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1460@5be2071c: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1469@10b66855: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1162@69a23c1f: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1166@2025d279: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1225@4274c59b: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1229@03076413: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1339@65519933: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1343@6136c0a3: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1448@091191e3: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1461@86135e17: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1472@5be2071c: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1481@10b66855: None is the default argparse gives an argument told no default
 assay.cli.x__build_parser__mutmut_756@10480eea: argparse shows an option's dest in capitals as its metavar when the keyword is None, and --ref's dest is ref
 assay.cli.x__build_parser__mutmut_759@ed49d4e7: argparse shows an option's dest in capitals as its metavar when no keyword is given, and --ref's dest is ref
 assay.cli.x__build_parser__mutmut_669@c748535b: argparse shows an option's dest in capitals as its metavar when the keyword is None, and --text's dest is text
@@ -499,9 +499,14 @@ assay.eval.store.xǁEvalStoreǁartifacts__mutmut_7@1fc64bb0: SQLite reads a keyw
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_8@ee029118: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_10@34ceb080: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_11@128953dd: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_4@599be41d: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_5@5494b4cf: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_7@22816f28: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_9@be201862: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_10@128f54c5: SQLite reads a keyword or a table's name whatever its case
 
 # web.app
-assay.web.app.xǁWebAppǁrespond__mutmut_43@8a51be38: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.app.xǁWebAppǁrespond__mutmut_45@8a51be38: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.app.xǁWebAppǁ_preview__mutmut_38@a61c807a: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.app.xǁWebAppǁ_statement__mutmut_36@14570822: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.app.xǁWebAppǁ_show__mutmut_13@8de29c3b: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
@@ -510,18 +515,32 @@ assay.web.app.xǁWebAppǁ_preview__mutmut_39@f5b45f43: the statement decoded her
 assay.web.app.xǁWebAppǁ_preview__mutmut_40@ab3bc47c: the statement decoded here was decoded strictly a moment before, by reread_statement, and one that is no UTF-8 text was refused: the errors handler is never looked up
 assay.web.app.xǁ_Handlerǁ_answer__mutmut_9@79e60527: a header's name is read whatever its case, as http.server parses it (email.message)
 assay.web.app.xǁ_Handlerǁ_answer__mutmut_10@7c9146d0: a header's name is read whatever its case, as http.server parses it (email.message)
-assay.web.app.xǁ_Handlerǁ_answer__mutmut_40@dad7b779: http.server calls _answer only for a request line it has parsed, whose method is never empty, so the fallback is never taken
+assay.web.app.xǁ_Handlerǁ_answer__mutmut_48@dad7b779: http.server calls _answer only for a request line it has parsed, whose method is never empty, so the fallback is never taken
 assay.web.app.x__untrusted_form__mutmut_41@eeec6ecb: the default is read only when the header is absent, and "" and "XXXX" are both no form
-assay.web.app.x_run_web__mutmut_7@9079b95f: bind_address refuses every host but 127.0.0.1, which is the address listen takes by default
+assay.web.app.x_run_web__mutmut_7@9f9f6131: bind_address refuses every host but 127.0.0.1, which is the address listen takes by default
 assay.web.app.xǁWebAppǁ__init____mutmut_4@43f6ccb0: secrets.token_bytes reads None as its default entropy, which is the 32 bytes named here
 assay.web.app.x__declared__mutmut_8@a429d5a8: lstrip reads its argument as a set of characters, and the guard above admits ASCII digits alone, so there is no X to strip
 assay.web.app.x__static__mutmut_24@6f915dc2: importlib.resources reads None as the module that called, and a module's resources are its package's
 
 # web.pages
 assay.web.pages.xǁPenǁ__call____mutmut_4@a542ba2a: html.escape quotes by default, so the keyword names the value the function takes without it
-assay.web.pages.x_page__mutmut_12@ff682dd3: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.pages.x_page__mutmut_14@f2762cc0: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.pages.x_json_answer__mutmut_14@0f375c65: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.pages.x_item_href__mutmut_5@55655e0d: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+
+# web.eval_pages
+assay.web.eval_pages.x_answer__mutmut_79@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
+assay.web.eval_pages.x__run_page__mutmut_67@d8491ea9: flags is "" when the line first runs, so adding to it and setting it are one
+assay.web.eval_pages.x__facts__mutmut_3@36856edf: facts is "" when the line first runs, so adding to it and setting it are one
+assay.web.eval_pages.x__stored__mutmut_7@43771d11: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.eval_pages.x__trial_row__mutmut_9@309f7e93: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_row__mutmut_14@a8bc028d: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_row__mutmut_21@13306f66: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__run_row__mutmut_20@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__statement__mutmut_15@6ab7fcc4: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_67@90fcf828: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_201@eac966a5: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_164@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 
 assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec lookup ignores case ("utf-8" and "UTF-8" are one codec)
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
