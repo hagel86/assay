@@ -41,6 +41,7 @@ from assay.web.pages import Form, Pen, Response
 
 DEFAULT_PORT = 8765
 BODY_CAP = 1024 * 1024
+_LINGER = 1.0  # seconds of silence that end the wait for a body the app never read
 FORM = "application/x-www-form-urlencoded"
 POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; "
@@ -416,10 +417,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _answer(self) -> None:
         target, _, query = self.path.partition("?")
         length = _declared(self.headers.get("Content-Length"))
-        body = b""
-        # a post over the cap is refused unread: the body it declares may never finish arriving
-        if self.command == "POST" and length is not None and length <= BODY_CAP:
-            body = self.rfile.read(length)
+        # a body is read only as a post's, within the cap: one over the cap is refused unread,
+        # as it may never finish arriving, and a get's is never the app's
+        read = self.command == "POST" and length is not None and length <= BODY_CAP
+        body = self.rfile.read(length) if read else b""
         request = Request(
             self.command or "",
             target,
@@ -437,14 +438,19 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Location", response.location)
         self.end_headers()
         self.wfile.write(response.body)
-        self._linger()
+        if length is not None and not read:
+            # what was not read may still be arriving: the client is let finish before the
+            # connection closes, or the close would reset it at the client's end first
+            self._linger()
 
     def _linger(self) -> None:
-        """Let the client finish sending before the connection closes: closed over a body
-        that was not read, the connection is reset at the client's end, and the answer with
-        it. The end of the answer is signed first, so a client is not kept waiting for it."""
+        """Let the client finish a body the app never read, before the connection closes:
+        closed over it, the connection is reset at the client's end, and the answer with it.
+        The end of the answer is signed first, so a client is not kept waiting for it, and a
+        client that falls silent for a second is let go."""
         try:
             self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(_LINGER)
             while self.rfile.read1():
                 pass
         except OSError:
