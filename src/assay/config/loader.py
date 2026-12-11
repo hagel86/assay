@@ -43,15 +43,20 @@ def load_config(path: Path | str, running_version: str = __version__) -> Collect
     config kept beside its store names the store relatively and loads the same from
     any working directory: ``catalog: ../stores/acme`` is the ``file://`` URI of that
     path under the config file's directory. An absolute path, and a ``file://`` URI,
-    name the same directory from anywhere.
+    name the same directory from anywhere. A config it refuses raises a ``ConfigError``
+    whose ``file`` is ``path`` as it was given, so that an error names that file.
     """
     file = Path(path)
-    data = parse_yaml(read_config_text(file), file.name)
-    return build_config(
-        _catalog_beside(data, file.absolute().parent),
-        running_version=running_version,
-        origin=file.name,
-    )
+    try:
+        data = parse_yaml(read_config_text(file), file.name)
+        return build_config(
+            _catalog_beside(data, file.absolute().parent),
+            running_version=running_version,
+            origin=file.name,
+        )
+    except ConfigError as error:
+        error.file = str(path)
+        raise
 
 
 def _catalog_beside(data: object, directory: Path) -> object:

@@ -32,6 +32,7 @@ from test_environment import PIN
 
 import assay.cli as cli
 import assay.collect.registry as registry
+from assay.collect.paths import DEFAULT_TEST_PATHS
 from assay.config.errors import ConfigError
 from assay.config.loader import config_hash, load_config, parse_config
 from assay.config.schema import CollectorConfig
@@ -41,7 +42,7 @@ from assay.testing.fake_source import FakeSource
 PINNED_BASE = f"FROM python@{PIN}\n"  # a recipe the lint passes
 UNPINNED_BASE = "FROM python:3.11-slim\n"  # the lint refuses its first line
 UNPINNED_FINDING = (
-    "assay: sources.widget.environment.dockerfile:1: unpinned_base: base image "
+    "sources.widget.environment.dockerfile:1: unpinned_base: base image "
     "'python:3.11-slim' is not pinned by digest (name@sha256:<64 hex digits>)"
 )
 MERGED_AT = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -166,7 +167,14 @@ def test_a_config_with_relative_paths_dry_runs_the_same_from_any_directory(
     from_elsewhere = _assay(clone, "collect", "--dry-run", "--config", str(config))
     from_home = _assay(configs, "collect", "--dry-run", "--config", "assay.yml")
 
-    answer = (0, "would process 1 source(s)\nwidget: credentials: none needed\n", "")
+    defaults = ", ".join(DEFAULT_TEST_PATHS)
+    answer = (
+        0,
+        "would process 1 source(s)\n"
+        "widget: credentials: none needed\n"
+        f"widget: test_paths: {defaults}\n",
+        "",
+    )
     assert (from_elsewhere.returncode, from_elsewhere.stdout, from_elsewhere.stderr) == answer, (
         from_elsewhere.returncode,
         from_elsewhere.stdout,
@@ -193,7 +201,7 @@ def test_the_recipe_beside_the_config_is_the_one_linted(tmp_path: Path) -> None:
     done = _assay(clone, "collect", "--dry-run", "--config", str(config))
 
     assert done.returncode == 1, (done.returncode, done.stdout)
-    assert done.stderr.splitlines() == [UNPINNED_FINDING], done.stderr
+    assert done.stderr.splitlines() == [f"assay: {config}: {UNPINNED_FINDING}"], done.stderr
 
 
 def test_a_recipe_missing_beside_the_config_is_not_taken_from_the_working_directory(
@@ -207,7 +215,7 @@ def test_a_recipe_missing_beside_the_config_is_not_taken_from_the_working_direct
 
     assert done.returncode == 1, (done.returncode, done.stdout)
     assert done.stderr.splitlines() == [
-        "assay: sources.widget.environment.dockerfile: file not found"
+        f"assay: {config}: sources.widget.environment.dockerfile: file not found"
     ], done.stderr
 
 
@@ -226,7 +234,7 @@ def test_an_absolute_recipe_is_taken_as_written(tmp_path: Path) -> None:
     done = _assay(clone, "collect", "--dry-run", "--config", str(config))
 
     assert done.returncode == 1, (done.returncode, done.stdout)
-    assert done.stderr.splitlines() == [UNPINNED_FINDING], done.stderr
+    assert done.stderr.splitlines() == [f"assay: {config}: {UNPINNED_FINDING}"], done.stderr
 
 
 def test_a_file_uri_catalog_is_taken_as_written(

@@ -163,11 +163,17 @@ class Concurrency:
     candidates_per_source: int = 8
 
 
+# The least a requirements brief may be long, when a config names no other minimum: about
+# a sentence, enough to say what the task asks for.
+MIN_BRIEF_CHARS = 40
+
+
 @dataclass(frozen=True)
 class ReviewConfig:
     required: bool = True
     mode: str = "human"
     reviewers: int = 1
+    min_brief_chars: int = MIN_BRIEF_CHARS
 
 
 # The most the catalog keeps of refused candidates' test logs in all: a broken setup
@@ -903,6 +909,7 @@ _REVIEW_SPEC = (
     _Field("required", _boolean, True),
     _Field("mode", _one_of(REVIEW_MODES), "human"),
     _Field("reviewers", _integer(1), 1),
+    _Field("min_brief_chars", _integer(1), MIN_BRIEF_CHARS),
 )
 _RETENTION_SPEC = (
     _Field("rejected_candidates", _duration, timedelta(days=180)),

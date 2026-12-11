@@ -247,9 +247,8 @@ def test_a_severity_above_zero_approve_without_a_bucket_names_the_buckets(
         assert catalog.review_verdicts(pending_id(1)) == ()
 
 
-def test_a_blank_brief_is_refused_saying_the_brief_is_empty(tmp_path: Path) -> None:
-    """A brief of only whitespace is refused with the one sentence that says the
-    brief is empty."""
+def test_a_blank_brief_is_refused_saying_how_short_it_is(tmp_path: Path) -> None:
+    """A brief of only whitespace is refused by the guardrail, which says how short it is."""
     with FileCatalog(tmp_path) as catalog:
         task_id = store_pending(catalog, 1)
         with pytest.raises(ApprovalRequirements) as excinfo:
@@ -262,7 +261,10 @@ def test_a_blank_brief_is_refused_saying_the_brief_is_empty(tmp_path: Path) -> N
                 decided_at=DECIDED,
             )
         message = str(excinfo.value)
-        assert message == f"cannot approve {task_id}: the brief is empty", message
+        assert message == (
+            f"cannot approve {task_id}: the brief is 0 characters, under the 40 of "
+            "review.min_brief_chars; write more, or pass --force to approve it as it is"
+        ), message
         assert catalog.review_verdicts(task_id) == ()
 
 
@@ -740,6 +742,10 @@ def test_a_recorded_note_is_announced_as_keeping_the_item_pending(
 
 # --- the brief file's encoding -------------------------------------------------------------------
 
+ACCENTED_BRIEF = (  # long enough to be a brief
+    "Le relevé dit EXPIRÉ : une carte cadeau expirée est refusée sans remboursement"
+)
+
 
 def test_the_brief_file_is_decoded_as_utf_8_even_where_the_locale_is_not(
     tmp_path: Path,
@@ -751,7 +757,7 @@ def test_the_brief_file_is_decoded_as_utf_8_even_where_the_locale_is_not(
     with FileCatalog(tmp_path / "catalog") as catalog:
         task_id = store_pending(catalog, 1)
     brief_path = tmp_path / "brief.txt"
-    brief_path.write_text("café — the exposant élever", encoding="utf-8")
+    brief_path.write_text(ACCENTED_BRIEF, encoding="utf-8")
     env = {name: value for name, value in os.environ.items() if name != "PYTHONUTF8"}
     env.update({"PYTHONUTF8": "0", "LC_ALL": "C", "LANG": "C"})
     done = subprocess.run(
@@ -782,7 +788,7 @@ def test_the_brief_file_is_decoded_as_utf_8_even_where_the_locale_is_not(
     with FileCatalog(tmp_path / "catalog") as catalog:
         admitted = catalog.get_record(task_id)
         assert admitted is not None
-        assert admitted.requirements_brief == "café — the exposant élever"
+        assert admitted.requirements_brief == ACCENTED_BRIEF
 
 
 def test_the_brief_file_is_read_as_utf_8_by_this_process_too_when_its_locale_is_not(
@@ -794,7 +800,7 @@ def test_the_brief_file_is_read_as_utf_8_by_this_process_too_when_its_locale_is_
     with FileCatalog(tmp_path / "catalog") as catalog:
         task_id = store_pending(catalog, 1)
     brief_path = tmp_path / "brief.txt"
-    brief_path.write_text("café — the exposant élever", encoding="utf-8")
+    brief_path.write_text(ACCENTED_BRIEF, encoding="utf-8")
     own = locale.setlocale(locale.LC_CTYPE)
     locale.setlocale(locale.LC_CTYPE, "C")
     try:
@@ -815,4 +821,4 @@ def test_the_brief_file_is_read_as_utf_8_by_this_process_too_when_its_locale_is_
     with FileCatalog(tmp_path / "catalog") as catalog:
         admitted = catalog.get_record(task_id)
         assert admitted is not None
-        assert admitted.requirements_brief == "café — the exposant élever"
+        assert admitted.requirements_brief == ACCENTED_BRIEF

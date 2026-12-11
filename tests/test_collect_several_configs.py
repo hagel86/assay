@@ -33,6 +33,7 @@ from assay.cli import main
 from assay.collect import registry
 from assay.collect.batch import NoConfigMatch, _counts, collect_configs, expand_configs
 from assay.collect.journal import RunJournal
+from assay.collect.paths import DEFAULT_TEST_PATHS
 from assay.git import GitError
 from assay.sources.base import SourceProvider
 from assay.testing.fake_source import FakeSource
@@ -45,6 +46,11 @@ _A_SECOND = 1.0
 # How long a run holds its processor for a run that should not come. A wrong count of
 # processors shows itself in far less; a slow machine is given this much to bring one.
 GRACE = 0.5
+
+
+# What the dry run prints of one config whose source names no test paths of its own.
+DEFAULTS = ", ".join(DEFAULT_TEST_PATHS)
+_DRY_RUN = f"would process 1 source(s)\na: credentials: none needed\na: test_paths: {DEFAULTS}\n"
 
 
 def _config(directory: Path, filename: str, sources: list[dict[str, Any]], **extra: Any) -> Path:
@@ -451,7 +457,7 @@ def test_a_config_file_that_is_not_there_fails_alone_and_the_others_still_finish
 
     captured = capsys.readouterr()
     assert rc == 1
-    assert "birds: assay: assay.yml: file not found" in captured.err, captured.err
+    assert f"birds: assay: {birds}: file not found" in captured.err, captured.err
     assert "assay: 1 of 3 configs failed: birds (exit code 1)" in captured.err
     assert _watermark(tmp_path / "cats" / "catalog", "a") == Watermark(T0, 1)
     assert _watermark(tmp_path / "dogs" / "catalog", "b") == Watermark(T0, 1)
@@ -596,7 +602,7 @@ def test_a_named_source_is_collected_from_every_config_that_has_it_and_fails_onl
 
     captured = capsys.readouterr()
     assert rc == 1
-    assert "dogs: assay: sources: no source with id 'b'" in captured.err, captured.err
+    assert f"dogs: assay: {dogs}: sources: no source with id 'b'" in captured.err, captured.err
     assert "assay: 1 of 2 configs failed: dogs (exit code 1)" in captured.err
     assert _watermark(tmp_path / "cats" / "catalog", "a") is None
     assert _watermark(tmp_path / "cats" / "catalog", "b") == Watermark(T0, 1)
@@ -616,8 +622,10 @@ def test_a_dry_run_is_a_dry_run_of_every_config(
     assert lines[-2:] == [f"cats: {ZEROS}", f"dogs: {ZEROS}"], lines
     assert sorted(lines[:-2]) == [
         "cats: a: credentials: none needed",
+        f"cats: a: test_paths: {DEFAULTS}",
         "cats: would process 1 source(s)",
         "dogs: b: credentials: none needed",
+        f"dogs: b: test_paths: {DEFAULTS}",
         "dogs: would process 1 source(s)",
     ], lines
     assert not (tmp_path / "cats" / "catalog").exists()
@@ -719,7 +727,7 @@ def test_a_config_named_twice_or_found_by_a_glob_is_one_config(
     again = main(["collect", "--config", str(tmp_path / "cats" / "*.yml"), "--dry-run"])
 
     assert (first, again) == (0, 0)
-    assert capsys.readouterr().out == 2 * "would process 1 source(s)\na: credentials: none needed\n"
+    assert capsys.readouterr().out == 2 * _DRY_RUN
 
 
 def test_one_config_prints_what_it_always_printed(
@@ -735,7 +743,7 @@ def test_one_config_prints_what_it_always_printed(
     interrupted = main(["collect", "--config", str(cats), "--source", "nope"])
 
     assert (dry, real, interrupted) == (0, 0, 1)
-    assert dry_out == "would process 1 source(s)\na: credentials: none needed\n"
+    assert dry_out == _DRY_RUN
     assert real_out == "a: done, 0 new record(s)\n"
 
 
