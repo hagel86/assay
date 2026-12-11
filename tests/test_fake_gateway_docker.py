@@ -39,6 +39,7 @@ from assay.testing.fake_gateway_docker import FakeGatewayDocker
 
 _NAME = "assay-eval-gw-test"
 _SECOND = "assay-eval-gw-more"
+_THIRD = "assay-eval-gw-last"
 _TRIAL = "assay-eval-net-test"
 _OUTBOUND = "assay-eval-out-test"
 _IMAGE = "python@sha256:" + "5b5f" * 16
@@ -74,6 +75,14 @@ def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind((CONTROL_HOST, 0))
         return int(probe.getsockname()[1])
+
+
+def _held_port() -> socket.socket:
+    """A port this test holds, as another process on the host holds one."""
+    holder = socket.socket()
+    holder.bind((CONTROL_HOST, 0))
+    holder.listen(1)
+    return holder
 
 
 def _proxy_status(base_url: str, placeholder: str | None) -> int:
@@ -245,6 +254,51 @@ def test_docker_start_answers_once_the_entry_point_listens() -> None:
         assert read_control(code, out, err) == (200, {"open": False})
     finally:
         docker.shutdown()
+
+
+def test_every_container_starts_on_the_first_try_though_another_process_holds_the_ports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Tests run side by side on one host, and a port that looks free can be taken before the
+    # entry point binds it. A container is started on a port as it binds it, whichever they
+    # are: three started where another process holds the ports all of them would have.
+    docker = FakeGatewayDocker()
+    holders = [_held_port(), _held_port()]
+    would_pick = tuple(holder.getsockname()[1] for holder in holders)
+    monkeypatch.setattr(fake_gateway_docker, "_free_ports", lambda: would_pick)
+    launches = 0
+    launch_for_real = subprocess.Popen
+
+    def launch(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        nonlocal launches
+        if "-m" in command:  # the entry point, and not a control call's script
+            launches += 1
+        return launch_for_real(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    config = json.dumps({**_CONFIG, "proxy_port": would_pick[0], "control_port": would_pick[1]})
+    names = (_NAME, _SECOND, _THIRD)
+    try:
+        for name in names:
+            _started(docker, config, name)
+            assert docker(["docker", "start", name], _ENV, 30.0) == (0, name, "")
+        assert {name for name in names if docker.alive(name)} == set(names)
+        assert launches == len(names)
+        ports = set()
+        for name in names:
+            port = docker.containers[name].control_port
+            # A port of its own, which its entry point really listens on.
+            assert port not in would_pick
+            with socket.socket() as probe, pytest.raises(OSError, match="already in use"):
+                probe.bind((CONTROL_HOST, port))
+            # And the call naming the configured port is answered there.
+            assert _state_answer(docker, name, would_pick[1]) == (200, {"open": False})
+            ports.add(port)
+        assert len(ports) == len(names)
+    finally:
+        docker.shutdown()
+        for holder in holders:
+            holder.close()
 
 
 def test_a_container_whose_port_another_process_takes_as_it_starts_listens_on_its_own(
