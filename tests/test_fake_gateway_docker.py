@@ -13,6 +13,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -24,6 +25,7 @@ import pytest
 from assay.eval.gateway_serve import CONTROL_HOST
 from assay.eval.gateway_service import CONFIG_ENV
 from assay.eval.sandbox.gateway_control import (
+    SCRIPT,
     ControlError,
     control_argv,
     control_stdin,
@@ -995,6 +997,31 @@ def test_what_docker_cp_is_told_to_copy_into_is_read_to_the_first_colon_and_no_f
             1,
             "",
             "Could not find the file /nowhere in this host",
+        )
+    finally:
+        docker.shutdown()
+
+
+def test_deaf_it_answers_as_the_control_call_s_script_does_where_no_endpoint_is() -> None:
+    # The launcher gives a gateway up by these words and this exit code. They are the
+    # script's own, so the double's answer is read against the script's: run here by the
+    # command the double runs, against a port nothing listens on.
+    port = _free_port()
+    real = subprocess.run(
+        [sys.executable, "-P", "-s", "-B", "-c", SCRIPT, str(port), "GET", "/session", "10"],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert real.returncode != 0
+    docker = FakeGatewayDocker(live=False, deaf=True)
+    try:
+        assert docker.stream(control_argv(_NAME, port, "GET"), _ENV, 10.0, None, 65536) == (
+            real.returncode,
+            real.stdout,
+            real.stderr,
+            False,
         )
     finally:
         docker.shutdown()
