@@ -513,6 +513,40 @@ def _reread(
     )
 
 
+def _restated(
+    catalog: FileCatalog, task_id: str, text: object, secrets: Sequence[str]
+) -> tuple[str, tuple[str, ...]]:
+    """The statement ``text`` makes — its comments stripped and flagged, the canary once at
+    its end — and the flags of its comments; refused when there is no text or nothing is
+    left of it."""
+    if not isinstance(text, str) or text.strip() == "":
+        raise ReviewError(
+            f"cannot record an {EDIT_STATEMENT} for {task_id}: say what the task asks, in one"
+            " non-blank text"
+        )
+    statement, flags = restated_statement(scrub(text, secrets), catalog.canary_id)
+    if statement == "":
+        raise ReviewError(
+            f"cannot record an {EDIT_STATEMENT} for {task_id}: nothing is left of the text once"
+            " its HTML comments are gone"
+        )
+    return statement, flags
+
+
+def reread_statement(
+    catalog: FileCatalog, task_id: str, text: str, *, secrets: Sequence[str] = ()
+) -> tuple[str, TaskRecord]:
+    """What :func:`edit_statement` would store for ``text``, and the record as it would then
+    stand, with nothing stored: what the review app shows of a draft as it is typed. Refused
+    as an edit is — :class:`NotPendingReview` for an item that is not pending,
+    :class:`StatementDamaged` for a statement that cannot be trusted, :class:`ReviewError`
+    for a text that is no text."""
+    _require_task_id(task_id)
+    record = catalog.pending_item(task_id, f"edit the statement of {task_id}")
+    statement, flags = _restated(catalog, task_id, text, secrets)
+    return statement, _reread(catalog, record, statement, flags)
+
+
 def edit_statement(
     catalog: FileCatalog,
     task_id: str,
@@ -543,17 +577,7 @@ def edit_statement(
         raise ReviewError(
             f"cannot record an {EDIT_STATEMENT} for {task_id}: say why, in one non-blank reason"
         )
-    if not isinstance(text, str) or text.strip() == "":
-        raise ReviewError(
-            f"cannot record an {EDIT_STATEMENT} for {task_id}: say what the task asks, in one"
-            " non-blank text"
-        )
-    statement, flags = restated_statement(scrub(text, secrets), catalog.canary_id)
-    if statement == "":
-        raise ReviewError(
-            f"cannot record an {EDIT_STATEMENT} for {task_id}: nothing is left of the text once"
-            " its HTML comments are gone"
-        )
+    statement, flags = _restated(catalog, task_id, text, secrets)
     return catalog.record_statement_edit(
         task_id,
         reviewer=reviewer,
@@ -787,12 +811,14 @@ __all__ = [
     "ReviewError",
     "StatementDamaged",
     "approve",
+    "brief_problem",
     "edit_statement",
     "item_severity",
     "item_view",
     "pending",
     "reject",
     "request_changes",
+    "reread_statement",
     "run_approve",
     "run_edit_statement",
     "run_list",

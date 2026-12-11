@@ -1,0 +1,67 @@
+// The review app's script: the only one a page may load (see the app's policy).
+//
+// It does one thing. As a reviewer types a statement, it asks the app what the draft would
+// make — the diff against the statement, and a HINT of where the draft shows the fix — and
+// writes the answer as text, never as markup. The hint blocks nothing: only the Save button
+// submits, and it is the reviewer's. Nothing here reads or stores a credential.
+
+(function () {
+  "use strict";
+
+  var draft = document.getElementById("draft");
+  var button = document.getElementById("preview");
+  if (!draft || !button) {
+    return;
+  }
+  var diff = document.getElementById("diff");
+  var hints = document.getElementById("hints");
+  var form = draft.form;
+  var waiting = null;
+  var asking = false;
+
+  function show(answer) {
+    diff.textContent = answer.diff || "";
+    var items = (answer.hints || []).map(function (hint) {
+      var item = document.createElement("li");
+      item.textContent = hint.kind + " (" + hint.detail + ")";
+      return item;
+    });
+    hints.replaceChildren.apply(hints, items);
+  }
+
+  function say(text) {
+    diff.textContent = text;
+    hints.replaceChildren();
+  }
+
+  function preview() {
+    if (asking) {
+      return;
+    }
+    asking = true;
+    var body = new URLSearchParams(new FormData(form));
+    fetch(form.action + "/preview", { method: "POST", body: body })
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (answer) {
+        if (answer.error) {
+          say(answer.error);
+        } else {
+          show(answer);
+        }
+      })
+      .catch(function () {
+        say("The preview could not be asked for.");
+      })
+      .finally(function () {
+        asking = false;
+      });
+  }
+
+  draft.addEventListener("input", function () {
+    clearTimeout(waiting);
+    waiting = setTimeout(preview, 400);
+  });
+  button.addEventListener("click", preview);
+})();

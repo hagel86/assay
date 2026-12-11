@@ -29,6 +29,7 @@ from assay.review.queue import (
     run_show,
     run_show_statement,
 )
+from assay.web.app import DEFAULT_PORT, WebRefused, run_web
 
 
 class _Parser(argparse.ArgumentParser):
@@ -244,6 +245,17 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     )
     review_which.add_argument(
         "--ref", metavar="REF", help="print the statement blob REF names: any text of the history"
+    )
+    web = commands.add_parser(
+        "web",
+        help="serve the review queue and each item in a browser, on the loopback (E8)",
+    )
+    web.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    web.add_argument(
+        "--port", type=int, default=DEFAULT_PORT, metavar="N", help="the port to listen on"
+    )
+    web.add_argument(
+        "--host", default="127.0.0.1", metavar="ADDRESS", help="only 127.0.0.1 is served"
     )
     catalog = commands.add_parser(
         "catalog",
@@ -531,6 +543,19 @@ def main(argv: list[str] | None = None) -> int:
         except BlobStoreError as error:
             print(f"assay: {error}", file=sys.stderr)
             return 4
+
+    if args.command == "web":
+        try:
+            return run_web(load_config(args.config), host=args.host, port=args.port)
+        except ConfigError as error:
+            _config_error(_given_config(args), error)
+            return 1
+        except WebRefused as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 2
+        except OSError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 1
 
     if args.command == "catalog":
         try:
