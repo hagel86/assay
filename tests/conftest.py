@@ -447,7 +447,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         shutil.rmtree(_fake_docker, ignore_errors=True)
         _fake_docker = None
     if _own_temps is not None:
-        shutil.rmtree(_own_temps, ignore_errors=True)
+        _own_temps.take_away()
         _own_temps = None
 
 
@@ -533,7 +533,24 @@ def serve_the_unmutated_package() -> None:
 
 
 _MUTMUT_COPY = "mutants"  # the directory mutmut copies the tree to, and runs the tests in
-_own_temps: Path | None = None
+
+
+@dataclass(frozen=True)
+class _OwnTemps:
+    """A session's own temporary root, and the root pytest was given before it."""
+
+    root: Path
+    given: str | None
+
+    def take_away(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+        if self.given is None:
+            os.environ.pop("PYTEST_DEBUG_TEMPROOT", None)
+        else:
+            os.environ["PYTEST_DEBUG_TEMPROOT"] = self.given
+
+
+_own_temps: _OwnTemps | None = None
 
 
 def keep_temps_apart() -> None:
@@ -546,14 +563,16 @@ def keep_temps_apart() -> None:
     another has taken the link away and not made it again takes it away itself, and ends on
     ``FileNotFoundError`` before it has said anything of its mutant. So a root of the
     session's own is made before anything is collected, under the one pytest was given or
-    else under the machine's, and it is taken away when the session ends.
+    else under the machine's; when the session ends it is taken away, and the process has
+    its environment back for the session that follows it in the same process.
     """
     global _own_temps
     if Path.cwd().resolve().name != _MUTMUT_COPY:
         return
-    given = os.environ.get("PYTEST_DEBUG_TEMPROOT") or None
-    _own_temps = Path(tempfile.mkdtemp(prefix="pytest-mutmut-", dir=given))
-    os.environ["PYTEST_DEBUG_TEMPROOT"] = str(_own_temps)
+    given = os.environ.get("PYTEST_DEBUG_TEMPROOT")
+    root = Path(tempfile.mkdtemp(prefix="pytest-mutmut-", dir=given or None))
+    _own_temps = _OwnTemps(root, given)
+    os.environ["PYTEST_DEBUG_TEMPROOT"] = str(root)
 
 
 def pytest_configure(config: pytest.Config) -> None:
