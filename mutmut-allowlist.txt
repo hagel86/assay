@@ -499,6 +499,11 @@ assay.eval.store.xǁEvalStoreǁartifacts__mutmut_7@1fc64bb0: SQLite reads a keyw
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_8@ee029118: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_10@34ceb080: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_11@128953dd: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_4@599be41d: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_5@5494b4cf: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_7@22816f28: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_9@be201862: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_10@128f54c5: SQLite reads a keyword or a table's name whatever its case
 
 # web.app
 assay.web.app.xǁWebAppǁrespond__mutmut_45@8a51be38: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
@@ -522,3 +527,17 @@ assay.web.pages.xǁPenǁ__call____mutmut_4@a542ba2a: html.escape quotes by defau
 assay.web.pages.x_page__mutmut_14@f2762cc0: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.pages.x_json_answer__mutmut_14@0f375c65: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.pages.x_item_href__mutmut_5@55655e0d: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+
+# web.eval_pages
+assay.web.eval_pages.x_answer__mutmut_79@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
+assay.web.eval_pages.x__run_page__mutmut_67@d8491ea9: flags is "" when the line first runs, so adding to it and setting it are one
+assay.web.eval_pages.x__facts__mutmut_3@36856edf: facts is "" when the line first runs, so adding to it and setting it are one
+assay.web.eval_pages.x__stored__mutmut_7@43771d11: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.eval_pages.x__trial_row__mutmut_9@309f7e93: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_row__mutmut_14@a8bc028d: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_row__mutmut_21@13306f66: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__run_row__mutmut_20@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__statement__mutmut_15@6ab7fcc4: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_67@90fcf828: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_201@eac966a5: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_164@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
