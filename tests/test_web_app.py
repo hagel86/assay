@@ -283,7 +283,11 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
 def served(app: WebApp) -> Iterator[Site]:
     """``app``, serving on a free loopback port until the block ends."""
     server = app.listen(0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # The accept loop notices that the block is over when its poll returns, so it polls twenty
+    # times a second: its half second is a long wait, a few hundred blocks into a run.
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     thread.start()
     try:
         yield Site(app, server)
