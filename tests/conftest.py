@@ -436,19 +436,21 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 
 # Last of the sessions' ends, after pytest has finished with its temporary directories: the
-# session's own root is not to be taken away from under them.
+# session's own root is not to be taken away from under them. It is the session's own: one
+# that runs pytest again in this process ends only itself.
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    global _active_sessions, _fake_docker, _own_temps
+    global _active_sessions, _fake_docker
     _active_sessions = max(0, _active_sessions - 1)
     if _active_sessions == 0 and _fake_docker is not None:
         if "PATH" in os.environ:
             os.environ["PATH"] = _without_path_entry(os.environ["PATH"], str(_fake_docker))
         shutil.rmtree(_fake_docker, ignore_errors=True)
         _fake_docker = None
-    if _own_temps is not None:
-        _own_temps.take_away()
-        _own_temps = None
+    own = session.config.stash.get(_own_temps, None)
+    if own is not None:
+        own.take_away()
+        del session.config.stash[_own_temps]
 
 
 @pytest.fixture(autouse=True)
@@ -550,10 +552,11 @@ class _OwnTemps:
             os.environ["PYTEST_DEBUG_TEMPROOT"] = self.given
 
 
-_own_temps: _OwnTemps | None = None
+# Where a session keeps the root it made, for it alone to take away when it ends.
+_own_temps: pytest.StashKey[_OwnTemps] = pytest.StashKey()
 
 
-def keep_temps_apart() -> None:
+def keep_temps_apart(config: pytest.Config) -> None:
     """Under ``mutmut``, keep this session's temporary files under a root of its own.
 
     mutmut runs as many sessions at once as the machine has processors, and pytest has them
@@ -563,15 +566,15 @@ def keep_temps_apart() -> None:
     another has taken the link away and not made it again takes it away itself, and ends on
     ``FileNotFoundError`` before it has said anything of its mutant. So a root of the
     session's own is made before anything is collected, under the one pytest was given or
-    else under the machine's; when the session ends it is taken away, and the process has
-    its environment back for the session that follows it in the same process.
+    else under the machine's, and kept with the session: when the session ends it is taken
+    away, and the process has its environment back for the session that follows it in the
+    same process.
     """
-    global _own_temps
     if Path.cwd().resolve().name != _MUTMUT_COPY:
         return
     given = os.environ.get("PYTEST_DEBUG_TEMPROOT")
     root = Path(tempfile.mkdtemp(prefix="pytest-mutmut-", dir=given or None))
-    _own_temps = _OwnTemps(root, given)
+    config.stash[_own_temps] = _OwnTemps(root, given)
     os.environ["PYTEST_DEBUG_TEMPROOT"] = str(root)
 
 
@@ -579,8 +582,7 @@ def pytest_configure(config: pytest.Config) -> None:
     """Make the repository's own scripts (``tools/``) importable by name from the tests; under
     mutmut, make the gateway's payload one a bare interpreter can import, and keep the
     sessions it runs at once out of one another's temporary files."""
-    _ = config
     if str(_ROOT) not in sys.path:
         sys.path.insert(0, str(_ROOT))
     serve_the_unmutated_package()
-    keep_temps_apart()
+    keep_temps_apart(config)
