@@ -15,7 +15,10 @@ ports of its own here, and the calls naming the configured ones are made on them
 ``docker start`` answers once the entry point has said it listens. Tests run side by side
 on one host, as the nightly's workers do, and between the look at the ports and the entry
 point's bind another process can take one: a container that stopped for that is started
-again on ports of its own, three times at most.
+again on ports of its own, three times at most. The proxy takes its own port only when a
+session is opened, which is long after: a gateway that answers the call with the port it
+could not have lost it all the same, and it is started again on ports of its own and the
+call is made again, three times asked in all.
 
 With ``live=False`` nothing is started: the control endpoint is answered from
 ``state_reply`` to a GET and with a fixed reply to a POST. With ``deaf=True`` every
@@ -44,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from assay.eval.gateway_service import CONFIG_ENV
+from assay.eval.sandbox.gateway_control import ControlError, read_control
 
 # The stock Python image the gateway runs in, as the tests name it. Nothing is pulled for
 # it: the double starts nothing from an image.
@@ -58,10 +62,11 @@ _LOCAL = "127.0.0.1"
 # all a container that lost its port is started.
 _LISTEN_SECONDS = 5.0
 _STARTS = 3
-# What the entry point says once its control endpoint is bound, and what this host says
-# when it will not give a port.
+# What the entry point says once its control endpoint is bound, what this host says
+# when it will not give a port, and what the gateway says of the proxy's port then.
 _LISTENING = "gateway control endpoint listening on"
 _PORT_TAKEN = os.strerror(errno.EADDRINUSE)
+_CANNOT_LISTEN = "cannot listen on "
 
 
 def _free_ports() -> tuple[int, int]:
@@ -108,6 +113,24 @@ def _lost_its_port(container: _Container) -> bool:
     """Whether a started entry point stopped because this host would not give it its port."""
     assert container.process is not None
     return container.process.poll() is not None and _PORT_TAKEN in _said(container)
+
+
+def _cannot_have_proxy_port(method: str, answer: subprocess.CompletedProcess[str]) -> bool:
+    """Whether a control call's answer is the gateway's own for a proxy port it could not
+    have: the call that opens a session, finished, refused and saying so."""
+    if method != "POST" or answer.returncode != 0:
+        return False
+    try:
+        status, reply = read_control(answer.returncode, answer.stdout, answer.stderr)
+    except ControlError:
+        return False
+    said = reply.get("error") if isinstance(reply, dict) else None
+    return (
+        status != 200
+        and isinstance(said, str)
+        and said.startswith(_CANNOT_LISTEN)
+        and said.endswith(_PORT_TAKEN)
+    )
 
 
 @dataclass
@@ -377,26 +400,46 @@ class FakeGatewayDocker:
             return (1, "", f"Error response from daemon: Container {name} is not running")
         if not self.live:
             return self._scripted(container, method, stdin)
-        done = subprocess.run(
-            [
-                sys.executable,
-                "-P",
-                "-s",
-                "-B",
-                "-c",
-                script,
-                str(container.control_port),
-                method,
-                path,
-                timeout,
-            ],
-            input=stdin,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
+        done: subprocess.CompletedProcess[str] | None = None
+        for attempt in range(_STARTS):
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    "-P",
+                    "-s",
+                    "-B",
+                    "-c",
+                    script,
+                    str(container.control_port),
+                    method,
+                    path,
+                    timeout,
+                ],
+                input=stdin,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if attempt == _STARTS - 1 or not _cannot_have_proxy_port(method, done):
+                break
+            self._start_again(name, container)
+        assert done is not None
         return (done.returncode, done.stdout, done.stderr)
+
+    def _start_again(self, name: str, container: _Container) -> None:
+        """Start the container's entry point again, on ports of its own."""
+        if container.process is not None:
+            container.process.terminate()
+            container.process.wait(timeout=10)
+        proxy_port, control_port = _free_ports()
+        config = {
+            **json.loads(container.env[CONFIG_ENV]),
+            "proxy_port": proxy_port,
+            "control_port": control_port,
+        }
+        self._launch(name, container, config)
+        _listen_for(container)
 
     def _scripted(
         self, container: _Container, method: str, stdin: str | None
