@@ -252,3 +252,45 @@ def test_two_sessions_of_a_mutation_run_do_not_meet_on_the_current_link(tmp_path
     assert maker.returncode == 0, maker.stdout + maker.stderr
     # Each session's files were kept under a root of its own, taken away when it ended.
     assert list(shared.iterdir()) == [], list(shared.iterdir())
+
+
+_TWICE = """
+import sys
+
+import pytest
+
+for path in sys.argv[1:]:
+    print("EXIT", int(pytest.main(["-q", "-s", "-p", "no:cacheprovider", "-p", "conftest", path])))
+"""
+
+
+def test_a_session_that_follows_another_in_one_process_keeps_a_root_of_its_own(
+    tmp_path: Path,
+) -> None:
+    # Sessions follow one another in a process when mutmut's fork server collects the tests
+    # once in the process that then forks a worker for each mutant. A session leaves the
+    # process as it found it: the next is given a root of its own, under the root pytest was
+    # given, and takes nothing of the first with it.
+    probe = _mutants_copy(tmp_path)
+    twice = tmp_path / "twice.py"
+    twice.write_text(_TWICE, encoding="utf-8")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    done = subprocess.run(
+        [sys.executable, str(twice), str(probe), str(probe)],
+        cwd=tmp_path / "mutants",
+        env={**os.environ, "PYTHONPATH": str(_TESTS), "PYTEST_DEBUG_TEMPROOT": str(shared)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    kept = [
+        Path(text.removeprefix("KEPT="))
+        for text in done.stdout.splitlines()
+        if text.startswith("KEPT=")
+    ]
+
+    assert done.stdout.count("EXIT 0") == 2, done.stdout + done.stderr
+    assert len(kept) == 2 and all(path.is_relative_to(shared) for path in kept), kept
+    assert list(shared.iterdir()) == [], list(shared.iterdir())
