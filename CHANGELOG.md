@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An optional per-source `statement_rewriter`, and leak detectors that are always on, for a
+  statement the pull's own text stands for (`issue_tracker.allow_pull_statement`). The
+  rewriter is a command given the pull's title and body, the test patch and the source's
+  `language` as one JSON object, never the gold patch; what it prints becomes the statement,
+  and the record keeps the pull's original text and the rewriter's command and version. A
+  rewriter that fails, runs past five minutes or prints nothing rejects the candidate as
+  `statement_rewrite_failed`. Rewritten or not, the statement is read for the fix: a fenced
+  code block or diff hunk, a line the gold patch adds, an identifier the gold patch adds that
+  neither the tests nor the base tree name, a file path only the gold patch changes. Each
+  place found is kept in `statement_leaks` and flagged in `leak_flags`, and the record keeps
+  the paths and the identifiers the statement was read against (`gold_paths`,
+  `fix_identifiers`), so it can be read again without the base tree. Such a record always
+  waits for review at severity 1 or more, and a source's `leak_reject_threshold` rejects a
+  statement with more leaks than that as `statement_leak`. A ticket's statement and a source
+  with no tracker are unchanged. `examples/statement_rewriter.py` is a sample rewriter that
+  calls a model through a configurable command.
+
 - An optional per-source `build_failure_as_fail`, `false` by default, for compiled languages.
   On, a test that the fix's tree reports and no run of base + test patch reports is excused
   when every such run reports its package as failed to build: a failed case of an empty

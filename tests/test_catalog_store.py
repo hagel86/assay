@@ -1218,10 +1218,10 @@ def test_a_decision_is_public_API_of_the_records_module() -> None:
 
 # --- decision stages (C5) ---
 
-STAGES = ("gate", "merge_base", "split", "validate", "dedup")
+STAGES = ("gate", "merge_base", "split", "statement", "validate", "dedup")
 
 
-def test_the_decision_stages_are_the_five_settled_names() -> None:
+def test_the_decision_stages_are_the_six_settled_names() -> None:
     assert DECISION_STAGES == STAGES
 
 

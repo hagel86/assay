@@ -10,10 +10,15 @@ reviewer's checklist ratings).** The record carries no reviewer ratings yet, so 
 item's severity is derived from what the collector already stored, on COLLECTOR's
 0–3 scale: each leak flag of section 7 rows 1–2 rates by how much it can have hurt
 the statement — ``html_comment`` (a comment was stripped) 1, ``unclosed_html_comment``
-(the rest of the text was dropped) 2 — and a flake-pruned record rates 1, since its
-test list is already known to be unstable. The severity is the highest of those; an
-item with no flag and no pruning is 0. An approve of a severity > 0 item must carry a
-human bucket and a ``requirements_brief``; a severity 0 item needs neither.
+(the rest of the text was dropped) 2 — and each place a statement shows the fix
+(section 7) rates by how much of it: a code block, a diff hunk or a gold-patch line
+2, a new identifier or a gold-patch path 1. A statement the pull's own text stood
+for rates 1 on its own (COLLECTOR 5.1, ``allow_pull_statement``): a pull request
+says what changed, not what was wrong. A flake-pruned record rates 1, since its
+test list is already known to be unstable, and one with a test excused from B by a
+build failure rates 1. The severity is the highest of those; an item with none of
+these is 0. An approve of a severity > 0 item must carry a human bucket and a
+``requirements_brief``; a severity 0 item needs neither.
 """
 
 from __future__ import annotations
@@ -54,9 +59,19 @@ BUCKET_MINUTES: dict[str, int] = {
 }
 
 # The leak flags' severity (see the module docstring): the unclosed form is the worse
-# leak because it silently dropped the rest of the statement's text.
-_LEAK_SEVERITY: dict[str, int] = {"html_comment": 1, "unclosed_html_comment": 2}
+# leak because it silently dropped the rest of the statement's text; a place the statement
+# shows the fix is worse than a stripped comment, and worse still when it is the fix itself.
+_LEAK_SEVERITY: dict[str, int] = {
+    "html_comment": 1,
+    "unclosed_html_comment": 2,
+    "code_block": 2,
+    "diff_hunk": 2,
+    "gold_line": 2,
+    "new_identifier": 1,
+    "gold_path": 1,
+}
 _FLAKE_PRUNED_SEVERITY = 1
+_PULL_STATEMENT_SEVERITY = 1  # the pull's own text stood in for a ticket (section 7)
 # A test excused from B by a build failure (COLLECTOR 5.5): the reviewer checks that
 # the statement names the new API the test uses, which only a reader of the patch can.
 _BUILD_EXCUSED_SEVERITY = 1
@@ -66,7 +81,8 @@ def item_severity(record: TaskRecord) -> int:
     """The item's severity on COLLECTOR's 0–3 scale (see the module docstring)."""
     from_flags = max((_LEAK_SEVERITY.get(flag, 0) for flag in record.gates.leak_flags), default=0)
     excused = _BUILD_EXCUSED_SEVERITY if record.excused_tests else 0
-    return max(from_flags, _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0, excused)
+    pulled = _PULL_STATEMENT_SEVERITY if record.tracker.statement_checked else 0
+    return max(from_flags, _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0, excused, pulled)
 
 
 def item_view(record: TaskRecord, verdicts: Sequence[ReviewVerdict]) -> dict[str, object]:
@@ -87,6 +103,17 @@ def item_view(record: TaskRecord, verdicts: Sequence[ReviewVerdict]) -> dict[str
         "excused_tests": [
             {"test_id": one.test_id, "package": one.package} for one in record.excused_tests
         ],
+        "statement_leaks": [
+            {"kind": one.kind, "detail": one.detail} for one in record.statement_leaks
+        ],
+        "statement_rewriter": (
+            None
+            if record.statement_rewriter is None
+            else {
+                "command": record.statement_rewriter.command,
+                "version": record.statement_rewriter.version,
+            }
+        ),
         "fail_to_pass": list(record.fail_to_pass),
         "pass_to_pass": list(record.pass_to_pass),
         "gates": {
@@ -376,6 +403,17 @@ def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) ->
         excused = [f"{one.test_id} ({one.package})" for one in record.excused_tests]
         print(f"{task_id}: {record.admission_status.value}, severity {view['severity']}")
         print(f"leak flags: {', '.join(record.gates.leak_flags) or '-'}")
+        if record.statement_leaks:
+            shown = ", ".join(f"{one.kind} ({one.detail})" for one in record.statement_leaks)
+            print(f"leaked from the fix: {shown}")
+        if record.tracker.statement_checked:
+            rewriter = record.statement_rewriter
+            by = (
+                "the pull's own text"
+                if rewriter is None
+                else (f"rewritten by {rewriter.command} ({rewriter.version})")
+            )
+            print(f"statement: {by}")
         print(f"pruned tests: {', '.join(pruned) or '-'}")
         print(f"excused at base: {', '.join(excused) or '-'}")
         print(f"fail_to_pass: {len(record.fail_to_pass)} test(s)")

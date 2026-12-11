@@ -152,6 +152,9 @@ class SourceConfig:
     commit_link_patterns: tuple[str, ...] = ()
     retention: SourceRetention = SourceRetention()
     build_failure_as_fail: bool = False
+    language: str | None = None  # the repository's language, told to the statement rewriter
+    statement_rewriter: tuple[str, ...] = ()  # rewrites a statement the pull's own text stands for
+    leak_reject_threshold: int | None = None  # more leaks than this reject as statement_leak
 
 
 @dataclass(frozen=True)
@@ -670,6 +673,9 @@ _SOURCE_SPEC = (
     _Field("commit_link_patterns", _string_list, ()),
     _Field("retention", _block(SourceRetention, _SOURCE_RETENTION_SPEC), SourceRetention()),
     _Field("build_failure_as_fail", _boolean, False),
+    _Field("language", _string),
+    _Field("statement_rewriter", _string_list, ()),
+    _Field("leak_reject_threshold", _integer(0)),
     _Field("tenant", _raw, required=True),  # checked with acl.read, see _readers
     _Field("acl", _raw),
 )
@@ -704,6 +710,8 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
     environment = values["environment"]
     if environment is not None and (environment.dockerfile is None) == (environment.image is None):
         r.add(_at(path, "environment"), "exactly one of dockerfile, image is required")
+    if data.get("statement_rewriter") == []:  # None means the list itself was malformed
+        r.add(_at(path, "statement_rewriter"), "must contain at least one argument")
 
     # An auth block that was rejected left ``auth`` as None; it is not reported again here.
     auth, visibility = values["auth"], values["visibility"]

@@ -77,9 +77,9 @@ assay.eval.grader.x__apply_patch__mutmut_45@0f42ced8: a codec's name in another 
 
 assay.collect.pipeline.x__transient__mutmut_9@e20fd86a: none of the phrases in _TRANSIENT_STDERR appears in "xxxx" or "", and stderr is a local variable not returned or exposed
 assay.collect.pipeline.x__take_pull__mutmut_59@fd88b7e5: gate_linker is only bound when tracker is not None and tracker is never reassigned, so the tracker-is-None branch is unreachable
-assay.collect.pipeline.x__take_pull__mutmut_341@2f90fb48: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
-assay.collect.pipeline.x__take_pull__mutmut_342@643e6cfd: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
-assay.collect.pipeline.x__take_pull__mutmut_389@51feac4f: every real GitError has a non-empty message, str(None) is also truthy, and mismatch is only tested for truthiness and never stored or returned
+assay.collect.pipeline.x__take_pull__mutmut_370@2f90fb48: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
+assay.collect.pipeline.x__take_pull__mutmut_371@643e6cfd: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
+assay.collect.pipeline.x__take_pull__mutmut_418@51feac4f: every real GitError has a non-empty message, str(None) is also truthy, and mismatch is only tested for truthiness and never stored or returned
 assay.collect.pipeline.x_collect_source__mutmut_67@7d6ff44e: cursor is only read in finish_page when listed > 0, and every increment of listed is immediately followed by assigning cursor
 
 assay.collect.environment.x__install_findings__mutmut_52@53b6891f: "=" is never in bare when bare.lower() is in ("-r", "--requirement")
@@ -168,19 +168,20 @@ assay.collect.record.x_content_hash__mutmut_5@6d79c1ac: a codec's name is case-i
 assay.collect.record.x_content_hash__mutmut_11@836502e5: to_bytes writes big-endian by default
 assay.collect.record.x__patch_lines__mutmut_8@4ee54ef1: _patch_lines has one caller, _count_patch, where a line counts only inside a hunk; the empty element left at the end arrives once the last hunk is spent, and the counts are not read again
 assay.collect.record.x_assemble__mutmut_2@6aa62c97: PullRequest refuses merged_at set while is_merged is false, so `not is_merged` already means `merged_at is None`, and the regrouped condition refuses the same pulls
-assay.collect.record.x_assemble__mutmut_92@96b720e6: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_123@ae184b03: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_135@0e96839e: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_161@fa8aca6d: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_166@da924ace: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_201@d2a61801: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_343@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_347@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_348@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_349@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_350@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_351@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_352@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_93@96b720e6: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_125@ae184b03: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_137@0e96839e: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_150@2a8642ee: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_183@fa8aca6d: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_188@da924ace: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_223@d2a61801: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_377@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_381@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_382@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_383@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_384@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_385@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_386@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
 
 # catalog.records: a rule's message shows the value it refuses, which in these branches is None
 assay.catalog.records.xǁDifficultyǁ__post_init____mutmut_30@e106bc13: this require fails only when human_origin is None, which is the value its message shows
@@ -252,3 +253,16 @@ assay.collect.batch.x__counts__mutmut_30@12ca5765: typing.cast returns its secon
 assay.collect.batch.x__counts__mutmut_36@38552e04: typing.cast returns its second argument whatever its first is
 assay.collect.batch.x__counts__mutmut_42@f185c4d2: typing.cast returns its second argument whatever its first is
 assay.collect.batch.x__counts__mutmut_48@f6399aa2: typing.cast returns its second argument whatever its first is
+
+# collect.statement
+assay.collect.statement.x__closes__mutmut_6@844c86b5: a fence is three or more of one character, so its second is its first
+assay.collect.statement.x__closes__mutmut_8@b692f78c: a fence is three or more of one character, so its second is its first
+assay.collect.statement.x__code_blocks__mutmut_2@5321aa4b: opener is read for its truth alone until a fence line makes it that fence's characters
+assay.collect.statement.x__code_blocks__mutmut_4@efad2e90: shown is read for its truth alone
+assay.collect.statement.x__code_blocks__mutmut_5@98660f7f: shown is made false on the line that opens a block, before anything reads it
+assay.collect.statement.x__code_blocks__mutmut_24@10d971de: opener is read for its truth alone until a fence line makes it that fence's characters
+assay.collect.statement.x__named_in_tree__mutmut_19@ce005274: a codec's name is case-insensitive
+assay.collect.statement.x__version__mutmut_8@4ea060bc: a codec's name is case-insensitive
+assay.collect.statement.x_rewrite_statement__mutmut_13@48a712af: a codec's name is case-insensitive
+assay.collect.statement.x_rewrite_statement__mutmut_24@8aa01bbc: a codec's name is case-insensitive
+assay.collect.statement.x_rewrite_statement__mutmut_34@e0199332: communicate closes the standard input at once with None as with b"": --version reads the same end of file
