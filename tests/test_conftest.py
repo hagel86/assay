@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import conftest
@@ -13,6 +14,56 @@ import pytest
 import assay
 
 _TESTS = Path(__file__).resolve().parent
+_MEET = '''"""Two sessions made to meet where they can collide. Each keeps its files beside itself.
+
+The maker stops in the middle of re-making the link ``pytest-current``: taken away and not
+made again until the other session has ended. The looker, in pytest's cleanup of the
+temporary root, stops after it has seen the link and before it asks whether what the link
+points at is still there, until the maker has taken the link away.
+"""
+import atexit
+import os
+import sys
+import time
+from pathlib import Path
+
+import _pytest.pathlib
+
+HERE = Path(__file__).parent
+
+
+def _wait_for(name: str) -> None:
+    deadline = time.monotonic() + 60
+    while not (HERE / name).exists():
+        if time.monotonic() > deadline:
+            sys.exit(f"never saw {name}")
+        time.sleep(0.01)
+
+
+if os.environ["ASSAY_PROBE_ROLE"] == "maker":
+    def _force_symlink(root, target, link_to):
+        link = root / target
+        try:
+            link.unlink()
+        except OSError:
+            pass
+        (HERE / "taken-away").touch()
+        _wait_for("ended")
+        link.symlink_to(link_to)
+
+    _pytest.pathlib._force_symlink = _force_symlink
+else:
+    _resolve = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        if self.name == "pytest-current":
+            (HERE / "seen").touch()
+            _wait_for("taken-away")
+        return _resolve(self, *args, **kwargs)
+
+    Path.resolve = resolve
+    atexit.register(lambda: (HERE / "ended").touch())
+'''
 
 
 def _laid_out_like_mutmut(root: Path) -> tuple[Path, Path]:
@@ -111,3 +162,93 @@ def test_pytest_configure_is_what_points_it_there(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert f"ASSAY_FILE={tmp_path / 'src' / 'assay' / '__init__.py'}" in done.stdout, done.stdout
+
+
+def _mutants_copy(tmp_path: Path) -> Path:
+    """A tree named as mutmut names the copy it runs the tests in, with a test that keeps a
+    file of its own and says where. The test's path."""
+    (tmp_path / "mutants" / "tests").mkdir(parents=True)
+    probe = tmp_path / "mutants" / "tests" / "test_probe.py"
+    probe.write_text(
+        "def test_a_file_of_its_own(tmp_path) -> None:\n"
+        '    kept = tmp_path / "kept"\n'
+        '    kept.write_text("yes", encoding="utf-8")\n'
+        '    print("KEPT=" + str(kept))\n',
+        encoding="utf-8",
+    )
+    return probe
+
+
+def _wait_for(path: Path) -> bool:
+    """Up to a minute: whether the file appeared that says a session stopped where it was
+    made to."""
+    deadline = time.monotonic() + 60
+    while not path.exists():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def test_two_sessions_of_a_mutation_run_do_not_meet_on_the_current_link(tmp_path: Path) -> None:
+    # mutmut runs as many sessions at once as the machine has processors, and each, as it
+    # starts, re-makes the link `pytest-current` in the temporary root they all share; at
+    # its end it takes the link away if what it points at is gone. A session that looks for
+    # what the link points at in the moment another has taken the link away and not made it
+    # again takes it away itself, and ends on `FileNotFoundError` before its verdict.
+    probe = _mutants_copy(tmp_path)
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    (plugins / "meet.py").write_text(_MEET, encoding="utf-8")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    # Asked of two pytests of their own, started where mutmut starts one, with this conftest
+    # as their plugin, keeping their files under the one root the machine would give them.
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "conftest",
+        "-p",
+        "meet",
+        str(probe),
+    ]
+    env = {
+        **os.environ,
+        "ASSAY_PROBE_ROLE": "looker",
+        "PYTHONPATH": f"{plugins}{os.pathsep}{_TESTS}",
+        "PYTEST_DEBUG_TEMPROOT": str(shared),
+    }
+    looker = subprocess.Popen(
+        command,
+        cwd=tmp_path / "mutants",
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if not _wait_for(plugins / "seen"):
+        looker.kill()
+        pytest.fail(
+            "the looker never came to the link:\n" + "".join(looker.communicate(timeout=120)),
+            pytrace=False,
+        )
+    maker = subprocess.run(
+        command,
+        cwd=tmp_path / "mutants",
+        env={**env, "ASSAY_PROBE_ROLE": "maker"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    looked, looked_at = looker.communicate(timeout=120)
+
+    assert looker.returncode == 0, looked + looked_at
+    assert maker.returncode == 0, maker.stdout + maker.stderr
+    # Each session's files were kept under a root of its own, taken away when it ended.
+    assert list(shared.iterdir()) == [], list(shared.iterdir())
