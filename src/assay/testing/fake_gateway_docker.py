@@ -418,29 +418,26 @@ class FakeGatewayDocker:
             return (1, "", f"Error response from daemon: Container {name} is not running")
         if not self.live:
             return self._scripted(container, method, stdin)
-        for attempt in range(_STARTS):
-            done = subprocess.run(
-                [
-                    sys.executable,
-                    "-P",
-                    "-s",
-                    "-B",
-                    "-c",
-                    script,
-                    str(container.control_port),
-                    method,
-                    path,
-                    timeout,
-                ],
-                input=stdin,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            if attempt == _STARTS - 1 or not _cannot_have_proxy_port(method, done):
-                return (done.returncode, done.stdout, done.stderr)
+        asked = self._control_call(container.control_port, script, method, path, timeout, stdin)
+        for _ in range(_STARTS - 1):
+            if not _cannot_have_proxy_port(method, asked):
+                break
             self._start_again(name, container)
-        raise AssertionError("the last answer is returned")
+            asked = self._control_call(container.control_port, script, method, path, timeout, stdin)
+        return (asked.returncode, asked.stdout, asked.stderr)
+
+    def _control_call(
+        self, port: int, script: str, method: str, path: str, timeout: str, stdin: str | None
+    ) -> subprocess.CompletedProcess[str]:
+        """The control call's script, run by this interpreter as `docker exec` would run it in
+        the container, within a minute."""
+        return subprocess.run(
+            [sys.executable, "-P", "-s", "-B", "-c", script, str(port), method, path, timeout],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
 
     def _start_again(self, name: str, container: _Container) -> None:
         """Start the container's entry point again, on ports of its own."""
