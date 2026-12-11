@@ -368,7 +368,8 @@ class FakeGatewayDocker:
             config = _on_own_ports(config)
 
     def _end(self, container: _Container) -> None:
-        """Stop the container's process, and wait until it has stopped."""
+        """Stop the container's process, and wait until it has stopped: ten seconds for it to
+        stop on its own, and a kill for one that has not."""
         if container.process is not None:
             container.process.terminate()
             try:
@@ -409,7 +410,7 @@ class FakeGatewayDocker:
 
     def _exec(self, name: str, call: list[str], stdin: str | None) -> tuple[int, str, str]:
         assert call[:5] == ["python", "-P", "-s", "-B", "-c"], call
-        script, _, method, path, timeout = call[5:10]
+        script, _, method, path, timeout = call[5:]
         if self.deaf:
             return (3, "", "cannot reach the gateway's control endpoint: ConnectionRefusedError")
         container = self.containers.get(name)
