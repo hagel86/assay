@@ -435,14 +435,20 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         os.environ["PATH"] = _with_fake_docker_first(os.environ.get("PATH", ""))
 
 
+# Last of the sessions' ends, after pytest has finished with its temporary directories: the
+# session's own root is not to be taken away from under them.
+@pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    global _active_sessions, _fake_docker
+    global _active_sessions, _fake_docker, _own_temps
     _active_sessions = max(0, _active_sessions - 1)
     if _active_sessions == 0 and _fake_docker is not None:
         if "PATH" in os.environ:
             os.environ["PATH"] = _without_path_entry(os.environ["PATH"], str(_fake_docker))
         shutil.rmtree(_fake_docker, ignore_errors=True)
         _fake_docker = None
+    if _own_temps is not None:
+        _own_temps.take_away()
+        _own_temps = None
 
 
 @pytest.fixture(autouse=True)
@@ -529,10 +535,52 @@ def serve_the_unmutated_package() -> None:
 _MUTMUT_COPY = "mutants"  # the directory mutmut copies the tree to, and runs the tests in
 
 
+@dataclass(frozen=True)
+class _OwnTemps:
+    """A session's own temporary root, and the root pytest was given before it."""
+
+    root: Path
+    given: str | None
+
+    def take_away(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+        if self.given is None:
+            os.environ.pop("PYTEST_DEBUG_TEMPROOT", None)
+        else:
+            os.environ["PYTEST_DEBUG_TEMPROOT"] = self.given
+
+
+_own_temps: _OwnTemps | None = None
+
+
+def keep_temps_apart() -> None:
+    """Under ``mutmut``, keep this session's temporary files under a root of its own.
+
+    mutmut runs as many sessions at once as the machine has processors, and pytest has them
+    all keep their temporary files under one directory for the user. There each session, as
+    it starts, re-makes the link ``pytest-current``, and at its end takes the link away if
+    what it points at is gone. A session that looks at what the link points at in the moment
+    another has taken the link away and not made it again takes it away itself, and ends on
+    ``FileNotFoundError`` before it has said anything of its mutant. So a root of the
+    session's own is made before anything is collected, under the one pytest was given or
+    else under the machine's; when the session ends it is taken away, and the process has
+    its environment back for the session that follows it in the same process.
+    """
+    global _own_temps
+    if Path.cwd().resolve().name != _MUTMUT_COPY:
+        return
+    given = os.environ.get("PYTEST_DEBUG_TEMPROOT")
+    root = Path(tempfile.mkdtemp(prefix="pytest-mutmut-", dir=given or None))
+    _own_temps = _OwnTemps(root, given)
+    os.environ["PYTEST_DEBUG_TEMPROOT"] = str(root)
+
+
 def pytest_configure(config: pytest.Config) -> None:
-    """Make the repository's own scripts (``tools/``) importable by name from the tests, and,
-    under mutmut, the gateway's payload one that can be imported by a bare interpreter."""
+    """Make the repository's own scripts (``tools/``) importable by name from the tests; under
+    mutmut, make the gateway's payload one a bare interpreter can import, and keep the
+    sessions it runs at once out of one another's temporary files."""
     _ = config
     if str(_ROOT) not in sys.path:
         sys.path.insert(0, str(_ROOT))
     serve_the_unmutated_package()
+    keep_temps_apart()
