@@ -305,12 +305,14 @@ def test_one_nested_in_this_process(pytester):
     # with the repository's conftest as its plugin.
     pytester.makepyfile(test_one="def test_one(): ...\\n")
     assert pytester.runpytest_inprocess(plugins=[conftest]).ret == 0
+    print("\\nORDER=nested")
 
 
 def test_one_after_it(tmp_path):
+    # On a line of its own: a progress dot may stand before it with no newline after it.
     kept = tmp_path / "kept"
     kept.write_text("yes", encoding="utf-8")
-    print("KEPT=" + str(kept))
+    print("\\nKEPT=" + str(kept) + "\\nORDER=after")
 """
 
 
@@ -323,6 +325,8 @@ def test_a_session_nested_in_another_leaves_the_outer_session_its_root(tmp_path:
     probe.write_text(_NESTED.lstrip(), encoding="utf-8")
     shared = tmp_path / "shared"
     shared.mkdir()
+    # With no random order, as the gate's sessions are run: the test after the inner session
+    # is run after it whatever the seed.
     done = subprocess.run(
         [
             sys.executable,
@@ -332,6 +336,10 @@ def test_a_session_nested_in_another_leaves_the_outer_session_its_root(tmp_path:
             "-s",
             "-p",
             "no:cacheprovider",
+            "-p",
+            "no:randomly",
+            "-p",
+            "no:random-order",
             "-p",
             "conftest",
             str(probe),
@@ -350,5 +358,6 @@ def test_a_session_nested_in_another_leaves_the_outer_session_its_root(tmp_path:
     ]
 
     assert done.returncode == 0, done.stdout + done.stderr
-    assert len(kept) == 1 and kept[0].is_relative_to(shared), kept
+    assert done.stdout.index("ORDER=nested") < done.stdout.index("ORDER=after"), done.stdout
+    assert len(kept) == 1 and kept[0].is_relative_to(shared), (kept, done.stdout)
     assert list(shared.iterdir()) == [], list(shared.iterdir())
