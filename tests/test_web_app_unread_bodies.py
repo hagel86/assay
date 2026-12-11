@@ -20,7 +20,7 @@ from test_review import write_config
 from test_web_app import Site, served
 
 from assay.config import load_config
-from assay.web.app import BODY_CAP, FORM
+from assay.web.app import BODY_CAP, FORM, WebApp
 
 _CHUNK = 1 << 14  # what the client sends at a time
 _SETTLED = 0.3  # seconds the server is given to answer a head before the body follows
@@ -30,7 +30,7 @@ _SETTLED = 0.3  # seconds the server is given to answer a head before the body f
 def site(tmp_path: Path) -> Iterator[Site]:
     """The app over a config with nothing collected: every request here is refused or asks
     for the empty queue, so no catalog is built."""
-    with served(load_config(str(write_config(tmp_path)))) as running:
+    with served(WebApp(load_config(str(write_config(tmp_path))))) as running:
         yield running
 
 
