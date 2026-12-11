@@ -854,7 +854,7 @@ The two entries differ in host, tracker, credentials, environment and schedule, 
 
 | Command | Effect |
 |---|---|
-| `assay collect --config FILE [--source ID]... [--dry-run] [--no-wait]` | One run over all enabled sources, or the named ones. `--dry-run` lists what would be processed and whether each credential reference resolves (yes or no), without printing values, and then prepares each source whose credentials resolve (image pin, provider, Dockerfile lint), exiting like the real run on a config error; a source whose credentials do not resolve is only reported as `credentials: no`. It still writes no catalog and contacts no host. `--no-wait` exits 0 at once when another run holds the lease, and builds every provider's client with `rate_limit.max_wait = 0`, so a rate-limit wait is abandoned (exit 3) instead of slept out |
+| `assay collect --config FILE... [--source ID]... [--dry-run] [--no-wait] [--jobs N]` | One run over all enabled sources, or the named ones, in one config file or in several (below). `--dry-run` lists what would be processed and whether each credential reference resolves (yes or no), without printing values, and then prepares each source whose credentials resolve (image pin, provider, Dockerfile lint), exiting like the real run on a config error; a source whose credentials do not resolve is only reported as `credentials: no`. It still writes no catalog and contacts no host. `--no-wait` exits 0 at once when another run holds the lease, and builds every provider's client with `rate_limit.max_wait = 0`, so a rate-limit wait is abandoned (exit 3) instead of slept out |
 | `assay collect status --config FILE [--run RUN_ID] [--json]` | The journal's view of one run — the latest by default: its state, start and end, and the funnel (pages listed, candidates seen, skips by reason, records, rejections, duplicates, aborts) per source and in total. `--json` prints the same as one object with stable keys. No journal under the catalog: a clear error and exit 1, and the catalog is not created. A `--run` that is a path rather than a plain id — separators, `..`, empty, a NUL — is refused before any path is built, with exit 1 |
 | `assay collect resume --config FILE [--run RUN_ID]` | Continue the latest interrupted run from its journal (5.8): finished runs, configs that no longer match, live leases (the run's own included) and run ids that are paths rather than plain ids are refused with exit 1 |
 | `assay catalog list --config FILE [--tenant T] [--status S]... [--visibility V]... [--source ID] [--json]` | The records matching the filters (E9), metadata only — never a statement, patch or blob body on stdout. Every filter is an exact match; repeated `--status`/`--visibility` values are ORs inside their flag and ANDs across flags; `--source` names the record's source id. Records print one per line (`task_id  status  tenant  visibility`) in task-id order; `--json` prints `{"records": [...], "count": N}` with stable keys per record (identity, status, tenant, visibility, difficulty bucket, `verification_tier`, timestamps). An empty answer is `no tasks` at exit 0, or an empty `records` list. An unknown `--status` or `--visibility` value is a usage error at exit 1 naming the valid ones. A `--tenant` or `--source` value carrying bytes no UTF-8 decode could read is refused with one line at exit 2 before the query runs. `--from` / `--to` date windows are v2 (out of scope for E9; see §14) |
@@ -866,6 +866,20 @@ The two entries differ in host, tracker, credentials, environment and schedule, 
 | `assay review list\|show\|approve\|reject\|request-changes` | The sign-off queue (E8). Every subcommand takes `--config FILE`, whose catalog holds the queue. `list [--json]` prints the pending items with their derived severity; `show TASK_ID [--json]` prints one item — record, gates, pruned tests, leak flags, severity, verdicts (an unknown id exits 1). The verdict commands name `--reviewer ID`. `approve TASK_ID [--bucket B] (--brief TEXT\|--brief-file F) [--prune-f2p ID]... [--reason TEXT]` admits a pending item: `--bucket` and a brief are required when the item's severity > 0, `--prune-f2p` needs `--reason`, and `--brief`/`--brief-file` are exclusive. `reject TASK_ID --reason TEXT` refuses it as `review_rejected`; `request-changes TASK_ID --note TEXT` records the note and keeps the item pending. A refused verdict exits 2 and writes nothing, as does any input the review layer refuses - a blank reviewer, a blank reason/note, an id that is no task id, a `--brief-file` that is not UTF-8 (section 12) |
 
 `assay source add` and `assay source remove` are thin wrappers over config edits. They validate, rewrite the file and leave the diff for review, so a team that prefers to edit YAML by hand gets the same result.
+
+**Several configs in one command.** `--config` repeats, and each one may be a glob that the command expands itself, so it can be quoted: `assay collect --config '../assay-configs/*/assay.y*ml'` collects every config that matches, a `.yml` and a `.yaml` alike, in sorted order and each once. A pattern naming an existing file is that file, whatever its name holds; one with no glob character in it is the file it names, there or not; one that matches nothing is a usage error. One file is one collect, and prints exactly what it always printed.
+
+Several files are each collected as `assay collect --config` collects it alone, with the command's other options — `--source`, `--dry-run`, `--no-wait` — applying to every one. Every line a config prints stands under the name of its directory; where two configs would share that name, under the directory's path from the directory the configs have in common (`tools/cats`, `pets/cats`). Configs naming one catalog take turns, since a catalog's lease admits one holder, so `--no-wait` leaves each of them alone only when another run holds the lease; the rest run side by side, at most `--jobs N` at once — by default every config has a thread of its own, at most one a processor. `--jobs` below 1 is a usage error.
+
+A config that fails fails alone: the others still run. The command ends with one line per config, counted from the journal its run wrote, and names the failed ones on stderr:
+
+```
+cats: admitted 3, review 1, rejected 2, errored 0
+dogs: admitted 0, review 0, rejected 0, errored 1
+assay: 1 of 2 configs failed: dogs (exit code 2)
+```
+
+`errored` counts the sources a run aborted — a build failure, a host or git error, a rate-limit wait over the maximum — and is 1 for a config that could not be read or whose run crashed. The exit code is the largest of the configs' own. An interrupt (Ctrl-C) starts no further config, one waiting for a catalog or for a free thread included, and lets the configs already running end their runs; the command then exits 3 and prints `not run` for each config it never started. `status`, `resume`, `review` and `catalog` take one `--config` as before: each reports on one catalog's journal or queue.
 
 **Exit codes.**
 
@@ -887,7 +901,8 @@ lease lost mid-run. A per-source error (2) does not stop the remaining sources; 
 and 4 stop the run at once. `status` and `resume` share the table: a missing or
 unreadable journal and every resume refusal — a run that already ended, a config digest
 that no longer matches, a live lease held by another run — exit 1 with the reason named;
-a catalog error reading the lease exits 4.
+a catalog error reading the lease exits 4. A collect of several configs takes the
+largest of their exit codes.
 
 **The interruption rule (E4).** A run without a `run_end` line never finished: `status`
 reads it `running` while the catalog still holds a live lease for it and `interrupted`

@@ -206,3 +206,35 @@ assay.config.schema.x_build_config__mutmut_12@4670b69e: a path of "" and one of 
 
 # collect.validation
 assay.collect.validation.x_run_tests__mutmut_20@261a98b0: typing.cast returns its second argument whatever its first is
+
+# cli
+assay.cli.x__build_parser__mutmut_404@92a5132a: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_408@c8352bbb: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_805@69a23c1f: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_809@2025d279: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_868@4274c59b: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_872@03076413: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_982@65519933: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_986@6136c0a3: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1091@091191e3: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1104@86135e17: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1115@5be2071c: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1124@10b66855: None is the default argparse gives an argument told no default
+
+# collect.batch
+assay.collect.batch.x_collect_configs__mutmut_28@c7b9301e: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x_collect_configs__mutmut_32@4ef62bfd: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__names__mutmut_16@b6fdf282: names has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_19@0876030b: names has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_20@86708401: names has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_27@93ebaddf: files has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_30@8bb9d2f0: files has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_31@8c64cdd2: files has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__take_turns__mutmut_7@9b59e689: print_exc(file=None) writes to sys.stderr, the stream the line names
+assay.collect.batch.x__counts__mutmut_13@5d53145a: run_id would only change the state of a source left unfinished, which _counts does not read
+assay.collect.batch.x__counts__mutmut_22@da15ffee: run_id would only change the state of a source left unfinished, which _counts does not read
+assay.collect.batch.x__counts__mutmut_24@4075dfd7: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_30@12ca5765: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_36@38552e04: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_42@f185c4d2: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_48@f6399aa2: typing.cast returns its second argument whatever its first is

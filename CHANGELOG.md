@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `assay collect` takes several `--config`, each a file or a glob the command expands itself
+  (`assay collect --config '../assay-configs/*/assay.y*ml'`), and `--jobs N` to collect that many
+  configs at once, by default every config and at most one a processor. Each config is collected
+  as the command collects it alone, with every line it prints under the name of its directory;
+  configs naming one catalog take turns and the rest run side by side. A config that fails
+  fails alone, the end prints each config's admitted, review, rejected and errored counts,
+  and the exit code is the largest of theirs. A glob that matches nothing is a usage error.
+  One config file behaves and prints exactly as before; `status`, `resume`, `review` and
+  `catalog` still take one `--config`.
+
 - An optional `environment.report_path` in the collector config: an absolute path in the container,
   outside `/work`. When it is set, a run's log is the text of that file, read back from the
   container after `test_cmd` exits, and nothing the command printed is parsed, so console output

@@ -194,7 +194,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 
 | Command | Purpose |
 |---|---|
-| `assay collect --config FILE [--source ID]... [--dry-run] [--no-wait]` | Collect tasks. `--source` is repeatable; `--dry-run` lists what would run and whether credentials resolve (printing no values) and validates each source whose credentials resolve, exiting like the real run on a config error; `--no-wait` exits 0 at once if another run holds the catalog lease. |
+| `assay collect --config FILE... [--source ID]... [--dry-run] [--no-wait] [--jobs N]` | Collect tasks from one config file or from several: `--config` repeats and each may be a glob, configs naming one catalog take turns and the rest run side by side (COLLECTOR 10). `--source` is repeatable; `--dry-run` lists what would run and whether credentials resolve (printing no values) and validates each source whose credentials resolve, exiting like the real run on a config error; `--no-wait` exits 0 at once if another run holds the catalog lease. |
 | `assay collect status --config FILE [--run ID] [--json]` | Show a run's funnel (`--run` defaults to the latest). |
 | `assay collect resume --config FILE [--run ID]` | Resume a run (defaults to the latest). |
 | `assay review list --config FILE [--json]` | List the review queue. |
