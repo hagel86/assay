@@ -412,7 +412,7 @@ class FakeGatewayDocker:
         assert call[:5] == ["python", "-P", "-s", "-B", "-c"], call
         script, _, method, path, timeout = call[5:]
         if self.deaf:
-            return (3, "", "cannot reach the gateway's control endpoint: ConnectionRefusedError")
+            return (3, "", "cannot reach the gateway's control endpoint: URLError\n")
         container = self.containers.get(name)
         if container is None or container.state != "running":
             return (1, "", f"Error response from daemon: Container {name} is not running")
