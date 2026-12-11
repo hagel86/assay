@@ -51,9 +51,7 @@ In the shape every sample uses (`/bin/sh -c`):
 rm -f /tmp/junit.xml
 <the test command, writing /tmp/junit.xml>
 r=$?
-[ -f /tmp/junit.xml ] && grep -q '<testcase' /tmp/junit.xml && cat /tmp/junit.xml
-# ...else print the one-case fallback report instead: see
-# "What a build failure must produce" below
+[ -f /tmp/junit.xml ] && cat /tmp/junit.xml
 exit $r
 ```
 
@@ -66,18 +64,28 @@ environment:
   log_parser: junit_xml
 ```
 
-### What a build failure must produce
+### What a build failure grades
 
 A toolchain that writes no report on a build or import failure (cargo-nextest, Maven,
-Gradle, .NET, Jest) leaves the log without any `<testcase>` — and a report with no
-test case is no report: the trial grades `INVALID` (`unparseable_report`), not a test
-failure. So the command writes its own fallback when the reporter wrote none or wrote
-no test case: one `<testcase>` with a `<failure>` child, then exit non-zero. A tree
-whose patch does not build then grades `failed_tests`: that outcome holds the task's
-own required ids that stayed red, and the report the command printed is what carries
-the fallback's one failed case. The Go shape needs no fallback for a broken package — gotestsum writes a
-`TestMain` case with the build failure — but the sample carries one anyway, and Jest
-needs it because jest-junit writes `tests="0"` on a total import failure.
+Gradle, .NET) leaves the log without any `<testcase>`. That is not a test result, and
+the command does not make one: a run that reports no test case at all is a build
+failure, whatever its exit code. Assay says so itself. The trial grades `INVALID` with
+`build_failure`, and the first line of its grade log is the reason — no report was
+found, or the report holds no test case — ahead of the runner's own output. A command
+in the shape above is all a source needs. Jest is the same case in another shape:
+jest-junit writes a `tests="0"` document on a compile failure, and a document with no
+test case is no report either.
+
+What a build failure is not: a report with some test cases in it, even where other
+packages failed to build. gotestsum writes a broken package's failure as one case named
+`TestMain` with an empty `classname`, beside the cases of the packages that ran; the
+grade is then `failed_tests` on the task's own ids, not `INVALID`. During collect the
+report is compared like any other: B holds the broken package's case where C holds the
+package's tests, and the candidate is rejected as `unstable_test_ids`
+([docs/COLLECTOR.md](COLLECTOR.md#55-validation)).
+
+A test command that writes its own fallback case — one `<testcase>` with a `<failure>`
+child — keeps grading exactly as it did: a report with a case in it is a report.
 
 ### The id of a test
 
@@ -119,8 +127,9 @@ is silently dropped or merged.
 - A document type or entity declaration anywhere in it — the parser refuses DTDs
   against XXE and entity-expansion attacks. A toolchain that prints `<!DOCTYPE html>`
   at the start of a line of its own output makes the log unparseable.
-- No JUnit XML document, a document whose root is not `testsuite`/`testsuites`, or no
-  `<testcase>` in any of them (see the fallback above).
+- No JUnit XML document (a document whose root is not `testsuite`/`testsuites` is
+  none), or no `<testcase>` in any of them. That is a build failure, not an unparseable
+  log (see above).
 - A test case with a missing or blank `name`.
 - More failed-candidate scanning than the parser's scan budget — 1 MiB of bytes fed
   to candidate starts that fail to close as documents. A log of thousands of unclosed

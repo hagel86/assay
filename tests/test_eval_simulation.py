@@ -144,7 +144,7 @@ _ENDED: dict[str, tuple[str, str | None]] = {
     _SANDBOX: (_INFRA, "sandbox_infra"),
     _REJECTED_CRED: (_INFRA, "credential_rejected"),
     _SYMLINK: ("invalid", "symlink"),
-    _NO_REPORT: ("invalid", "unparseable_report"),
+    _NO_REPORT: ("invalid", "build_failure"),
 }
 
 

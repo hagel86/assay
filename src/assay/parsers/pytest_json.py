@@ -9,7 +9,8 @@ dots, ``PASSED x::y`` summary lines, noise) is ever read as a test result.
 From the report, ``parse`` reads each test's status under its id exactly as
 reported, the failed collectors, the collectors and tests skipped because an
 import failed, and the ids one report lists more than once with different
-statuses (``disputed``).
+statuses (``disputed``). A log with no report, or a report with no test and no
+failed collector, raises :class:`UnparseableLog` with ``no_test_cases`` set.
 """
 
 from __future__ import annotations
@@ -29,7 +30,17 @@ class TestStatus(StrEnum):
 
 
 class UnparseableLog(ValueError):
-    """The log holds no readable report."""
+    """The log holds no readable report.
+
+    ``no_test_cases`` is set when the run reported no test case at all — no report, or
+    a report that holds none: a tree that did not compile, a toolchain that never ran.
+    The class stays one for every caller that catches it; a caller that tells a build
+    failure from a report it cannot read reads the flag.
+    """
+
+    def __init__(self, message: str, *, no_test_cases: bool = False) -> None:
+        super().__init__(message)
+        self.no_test_cases = no_test_cases
 
 
 @dataclass(frozen=True)
@@ -191,7 +202,7 @@ def parse(log: str) -> ParsedLog:
     """
     document = _last_report(log)
     if not isinstance(document, dict):
-        raise UnparseableLog("no pytest-json report was found in the log")
+        raise UnparseableLog("no pytest-json report was found in the log", no_test_cases=True)
 
     tests = document.get("tests")
     if not isinstance(tests, list):  # _last_report already required this; narrows types
@@ -214,5 +225,7 @@ def parse(log: str) -> ParsedLog:
     errors = _collection_errors(document)
     skips.extend(_collector_import_skips(document))
     if not statuses and not errors and not skips:
-        raise UnparseableLog("the report holds no tests and no collection errors")
+        raise UnparseableLog(
+            "the report holds no tests and no collection errors", no_test_cases=True
+        )
     return ParsedLog(statuses, errors, tuple(sorted(skips)), tuple(sorted(disputed)))

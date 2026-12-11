@@ -9,8 +9,8 @@ runner. The good arm grades ``passed``; the bad arm grades ``failed_tests``
 with exactly the fail-to-pass ids failing and every pass-to-pass id passing,
 both read back from the JUnit XML the toolchain wrote into its grade log. The
 last test grades a tree whose C# does not compile directly through the runner:
-no ``<testcase`` comes out, the command's fallback case answers for it, and the
-trial grades as ``failed_tests``, never ``invalid``.
+no ``<testcase`` comes out and the command writes no case of its own, so the
+trial grades as ``invalid`` with ``build_failure`` said.
 
 Deselected unless ``-m integration``; skipped one by one when the docker CLI
 cannot reach its daemon (where every test is to run, that skip fails the run,
@@ -62,10 +62,6 @@ pytestmark = pytest.mark.integration
 _SAMPLE = Path(__file__).parent / "sample_tasks" / "dotnet"
 _IMAGE_TAG = "assay-sample-dotnet:ci"
 _TASK_ID = "sample:assay/dotnet-median:1"
-# The one failed case the sample's test command writes when the run answered
-# with no <testcase at all (a compile failure): its JUnit id, and the only one
-# such a log holds.
-_FALLBACK_ID = "dotnet::TestRun"
 
 
 def docker_ready() -> bool:
@@ -286,7 +282,7 @@ def _statuses(log: str) -> dict[str, TestStatus]:
 
 
 # What the compile-failure test writes over the library source: text the C#
-# compiler refuses, so the run answers with the fallback case and nothing else.
+# compiler refuses, so no test runs and the runner's report holds no testcase.
 _BROKEN_STATS = "this is not C# at all\n"
 
 
@@ -398,7 +394,7 @@ def test_the_bad_arm_grades_failed_tests_with_exactly_the_fail_to_pass_ids_red(
 
 @pytest.mark.timeout(300)
 @pytest.mark.skipif(not docker_ready(), reason="docker is not available")
-def test_a_compile_failure_grades_failed_tests_and_not_invalid(image: str, tmp_path: Path) -> None:
+def test_a_compile_failure_grades_invalid_as_a_build_failure(image: str, tmp_path: Path) -> None:
     task = _task()
     repo, base_sha = _make_repo(tmp_path)
     tree = tmp_path / "grade" / "work"
@@ -410,9 +406,12 @@ def test_a_compile_failure_grades_failed_tests_and_not_invalid(image: str, tmp_p
     assert ok, err
     runner = DockerTestRunner(harden=True)
     code, log = runner.run(image, tree, tuple(task["test_cmd"]), timedelta(seconds=240))
-    assert code != 0, log
-    statuses = _statuses(log)
-    assert set(statuses) == {normalize_test_id(_FALLBACK_ID)}, sorted(statuses)
-    assert statuses[normalize_test_id(_FALLBACK_ID)] is TestStatus.FAILED, statuses
+    assert code != 0, log[-2000:]
+    # The compiler's text is all the run printed: no testcase, and none written by the
+    # command. Whatever the exit code, that is a build failure.
+    assert "<testcase" not in log, log[-2000:]
     graded = _evaluate_run(_eval_task(task, base_sha, image), code, log)
-    assert graded[0] is Outcome.FAILED_TESTS and graded[1] is None, graded
+    assert graded[0] is Outcome.INVALID, graded
+    assert graded[1] == "build_failure", graded
+    assert graded[2:5] == (0, 0, ()), graded
+    assert sorted(graded[5]) == sorted((*task["fail_to_pass"], *task["pass_to_pass"])), graded

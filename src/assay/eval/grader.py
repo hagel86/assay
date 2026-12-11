@@ -1,4 +1,14 @@
-"""Fresh-container grader with test reset and report integrity checks (EV8)."""
+"""Fresh-container grader with test reset and report integrity checks (EV8).
+
+A trial is graded from the test report its test command leaves. A run that reports no
+test case at all — nothing, text that is not a report, a report holding no case — is a
+build failure whatever its exit code: the tree did not compile, or the toolchain never
+ran, and a command that swallows the failure and exits 0 changes nothing. The trial is
+``INVALID`` with the code ``build_failure`` and the reason at the head of the log it
+keeps, above what the command printed. A report that holds test cases is never read as
+no tests, whatever else it holds; a report that is refused whole (a document type
+declaration, a blank test name) stays ``unparseable_report``.
+"""
 
 from __future__ import annotations
 
@@ -26,10 +36,17 @@ from assay.docker import (
 )
 from assay.eval.tasks import EvalTask
 from assay.eval.types import GradingSpec
-from assay.parsers import parser_for
+from assay.parsers import LogParser, parser_for
 from assay.parsers.junit_xml import DuplicateTestIds
-from assay.parsers.pytest_json import TestStatus, UnparseableLog, normalize_test_id
+from assay.parsers.pytest_json import (
+    TestStatus,
+    UnparseableLog,
+    normalize_test_id,
+)
 from assay.types import Outcome
+
+# The error code of a trial whose test run reported no test case (see the module docstring).
+BUILD_FAILURE = "build_failure"
 
 _C_ESCAPES: dict[str, int] = {
     "a": 0x07,
@@ -296,9 +313,10 @@ def _invalid_run(
     return (Outcome.INVALID, code, 0, 0, (), required)
 
 
-def _evaluate_run(
-    task: EvalTask, exit_code: int, log: str
-) -> tuple[Outcome, str | None, int, int, tuple[str, ...], tuple[str, ...]]:
+_Run = tuple[Outcome, str | None, int, int, tuple[str, ...], tuple[str, ...]]
+
+
+def _evaluate_run(task: EvalTask, exit_code: int, log: str) -> _Run:
     f2p_total = len(task.fail_to_pass)
     p2p_total = len(task.pass_to_pass)
     required = task.fail_to_pass + task.pass_to_pass
@@ -307,7 +325,8 @@ def _evaluate_run(
         return _invalid_run("unsupported_log_parser", required)
     count = parser.count_reports(log)
     if count == 0:
-        return _invalid_run("unparseable_report", required)
+        code, _ = _no_test_case(parser, log)
+        return _invalid_run(code, required)
     if count > 1:
         return _invalid_run("multiple_reports", required)
 
@@ -315,8 +334,8 @@ def _evaluate_run(
         parsed = parser.parse(log)
     except DuplicateTestIds:
         return _invalid_run("duplicate_tests", required)
-    except UnparseableLog:
-        return _invalid_run("unparseable_report", required)
+    except UnparseableLog as error:
+        return _invalid_run(_refused_as(error), required)
 
     doc = parser.raw_report(log)
     if doc is not None:
@@ -382,6 +401,37 @@ def _evaluate_run(
     else:
         outcome = Outcome.FAILED_TESTS
     return (outcome, None, f2p_passed, p2p_passed, tuple(passed_list), tuple(failed_list))
+
+
+def _no_test_case(parser: LogParser, log: str) -> tuple[str, str]:
+    """Why a log holds no test case: the error code, and the words kept with it.
+
+    The parser's own refusal says which kind of log it is: a run that reported no test
+    case at all is a build failure, and a log the parser cannot read is an unparseable
+    report. A report the parser reads and that holds no case is a build failure too.
+    """
+    try:
+        parser.parse(log)
+    except UnparseableLog as error:
+        return _refused_as(error), str(error)
+    return BUILD_FAILURE, "the report holds no test case"
+
+
+def _refused_as(error: UnparseableLog) -> str:
+    """The error code of a log the parser refused: a build failure when the run reported
+    no test case, an unparseable report when the log itself could not be read."""
+    return BUILD_FAILURE if error.no_test_cases else "unparseable_report"
+
+
+def _kept_log(task: EvalTask, exit_code: int, log: str, error_code: str | None) -> str:
+    """The log a trial keeps: as the command printed it, except for a run that reported
+    no test case, whose reason comes first — the compile errors are still below it."""
+    if error_code != BUILD_FAILURE:
+        return log
+    parser = parser_for(task.log_parser)
+    assert parser is not None  # only a run this parser graded reports no test case
+    _, words = _no_test_case(parser, log)
+    return f"assay: build failure (exit code {exit_code}): {words}\n{log}"
 
 
 class GradeRunner(Protocol):
@@ -524,7 +574,7 @@ class Grader:
                         p2p_passed=p2p_p,
                         p2p_total=p2p_total,
                         exit_code=code,
-                        log=log,
+                        log=_kept_log(task, code, log, err_code),
                         flags=tuple(flags),
                         dropped_test_paths=dropped_tests,
                         dropped_protected_paths=dropped_protected,

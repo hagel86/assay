@@ -234,12 +234,21 @@ def test_the_bad_arm_grades_failed_tests_with_only_the_fail_to_pass_red(
 
 @pytest.mark.integration
 @pytest.mark.timeout(300)
-def test_a_compile_failure_grades_failed_tests_and_not_invalid(sample: SampleEnv) -> None:
-    """A patch that does not build still grades: the fallback XML makes it failed_tests."""
+def test_a_compile_failure_grades_invalid_as_a_build_failure(sample: SampleEnv) -> None:
+    """A patch that does not build reports no test case: the trial ends invalid, with
+    ``build_failure`` said, and nothing passed."""
     out = run_eval(sample.config, arms=("compile_error",), trees=sample.trees)
     row = _single_trial(sample, out)
-    assert row.outcome == "failed_tests"
-    assert row.error_code is None, "a compile failure is a failed run, not an invalid one"
-    # No test ran, so the fallback's one failed case is all the report holds.
+    assert row.outcome == "invalid", (row.outcome, row.error_code)
+    assert row.error_code == "build_failure", row.error_code
+    # No test ran, and no required id is counted as passed.
     assert (row.f2p_passed, row.f2p_total) == (0, 1)
     assert (row.p2p_passed, row.p2p_total) == (0, 2)
+    # The grade log keeps the reason ahead of Maven's own output.
+    assert isinstance(row.grade_log_ref, str), row.grade_log_ref
+    with FileCatalog(sample.config.catalog_path()) as cat:
+        log = cat.get_blob(row.grade_log_ref).decode("utf-8")
+    assert log.startswith(
+        "assay: build failure (exit code 1): no JUnit XML report was found in the log\n"
+    ), log[:600]
+    assert "<testcase" not in log, log[-2000:]
