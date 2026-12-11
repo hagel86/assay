@@ -913,9 +913,10 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # Moved for E1: issue_tracker gained allow_pull_statement (default false), which takes part.
 # Moved for E6: each source gained snapshot.history (default none), which takes part.
 # Moved: each source's environment gained report_path (default none), which takes part.
-GOLDEN_DOCUMENT_HASH = "sha256:1cf59efff2629a1ddd51a742a906d69fc0241bd1c5f791a8a9bd816f46300712"
-GOLDEN_NON_ASCII_HASH = "sha256:20112dce15cd0df7f54953b41e5c9b2bc58699aa4cd6611c8e378375f99e73bb"
-GOLDEN_DOCS_SITE_HASH = "sha256:6a7f27d9cd3ebe11365251eced3ecbff21af0a341f12f82725b72a6bb08d06d9"
+# Moved: each source gained build_failure_as_fail (default false), which takes part.
+GOLDEN_DOCUMENT_HASH = "sha256:1e4749a01386092e62610485de2306d069231b49623bd515b535cc464fe689da"
+GOLDEN_NON_ASCII_HASH = "sha256:c160930143498dbf1831d162964366e5bf12e53b41abf7e26383e1d79cb0b8e3"
+GOLDEN_DOCS_SITE_HASH = "sha256:13d7aaadde65226eac64637fd4a6bf88373632577f323a78b4b7739a59ab60c7"
 
 
 def test_config_hash_of_the_reference_document_is_a_known_value() -> None:

@@ -9,7 +9,10 @@ spelling of the first C run. Every runner failure, a run that reports no test ca
 error, per-run collection error in C, pre-fix import skip that no C run repeats, or
 suspicious status transition rejects the candidate, naming the offending test ids;
 only a candidate whose C runs pass every former failure in every repeat without
-flaking is validated, so the three gates hold on every :class:`Validated`. Under
+flaking is validated, so the three gates hold on every :class:`Validated`. A source
+may ask (``build_failure_as_fail``) that a test missing from every B run be excused
+when every B run reports its package as failed to build, and be read from A then.
+Under
 ``flake_policy: test`` (E7) a test whose status varies across the repeats is instead
 pruned from the fail-to-pass and pass-to-pass lists — named on the result, and the
 gates hold on the tests that remain.
@@ -147,6 +150,7 @@ class Validated:
     g2_pre_fix_failure: bool
     g3_flakiness: bool
     f2p_from: Mapping[str, str] = field(default_factory=dict)
+    excused_tests: Mapping[str, str] = field(default_factory=dict)
     flake_pruned: bool = False
     flake_pruned_tests: tuple[str, ...] = ()
 
@@ -200,6 +204,54 @@ def _run_parsed(
         return Rejected(code, step, str(error))
 
 
+def _build_markers(entry: ParsedLog) -> dict[str, str]:
+    """A run's build-failure markers, by test id: each the package it names.
+
+    A marker is a failed case of an empty classname that a testsuite with a name
+    encloses: the report named it by the testsuite alone, which is the package that
+    failed to build. gotestsum writes one for a Go package that does not compile. A
+    case the report gave a classname is no marker, whatever that classname is: a
+    package's own tests carry the package as theirs, and fail for their own reasons.
+    """
+    markers: dict[str, str] = {}
+    by_suite = set(entry.named_by_suite)
+    for test_id, status in entry.statuses.items():
+        suite = entry.suites.get(test_id, "")
+        if status is TestStatus.FAILED and suite and test_id in by_suite:
+            markers[test_id] = suite
+    return markers
+
+
+def _excused(
+    differing: set[str],
+    keyed: Sequence[Mapping[str, TestStatus]],
+    markers: Sequence[Mapping[str, str]],
+    flake_runs: int,
+) -> dict[str, str]:
+    """The keys among ``differing`` that every B run's marker excuses, each with the
+    package its marker names.
+
+    A key no B run has and every C run has is excused when every B run holds a marker
+    for the package of that key: the part of the key before its last ``::``. A key
+    some B run has, some C run lacks, or whose package a single B run built, is left
+    among the differing, to be refused.
+    """
+    excused: dict[str, str] = {}
+    before, after = keyed[:flake_runs], keyed[flake_runs:]
+    for key in differing:
+        if any(key in run for run in before) or not all(key in run for run in after):
+            continue
+        package = key.rsplit("::", 1)[0]
+        built = [
+            any(normalize_test_id(suite) == package for suite in run.values()) for run in markers
+        ]
+        if all(built):
+            excused[key] = next(
+                suite for suite in markers[0].values() if normalize_test_id(suite) == package
+            )
+    return excused
+
+
 def _first_spellings(runs: Sequence[ParsedLog]) -> dict[str, str]:
     """Each fold key of the runs mapped to the first spelling it was reported under."""
     first: dict[str, str] = {}
@@ -220,18 +272,27 @@ def validate(
     flake_policy: str = "instance",
     log_parser: str = "pytest_json",
     report_path: str | None = None,
+    build_failure_as_fail: bool = False,
 ) -> Validated | Rejected:
     """Run A once, B and C ``flake_runs`` times, then compare the statuses into the lists.
 
     An unknown ``log_parser`` rejects at step A as ``unsupported_log_parser`` before any
-    runner call. A is a smoke run whose log is never read. With a ``report_path``, every
+    runner call. A is a smoke run whose log is read only for a test excused by a build
+    failure. With a ``report_path``, every
     B/C run's log is the text of that file in the container, which the runner reads back
-    (a run that left no file rejects as ``build_failure``, naming it), and A asks for no
-    file. Every B/C log is parsed with
+    (a run that left no file rejects as ``build_failure``, naming it); A asks for the file
+    when ``build_failure_as_fail`` is on, since its log is read then, and for none
+    otherwise. Every B/C log is parsed with
     the registered parser — a log with no test case rejects as ``build_failure`` whatever
     the exit code, repeated test ids as ``duplicate_tests``, a report that cannot be read
     as ``unparseable_log`` — and a rejection of any kind stops the validation at
-    once, with no further runner call. A B run that
+    once, with no further runner call. With ``build_failure_as_fail``, a B run's
+    build-failure markers (a failed case of an empty classname in a testsuite named
+    for a package) are no tests of the comparison, and a test that no B run reports
+    is excused when every B run holds one for its package: its status before the fix
+    is then the base run's — absent, so failing, when the base does not have it. A's
+    log is read only for an excused test, and refuses as ``unparseable_log`` at A
+    when it cannot be. A B run that
     fails to collect rejects as ``tests_reference_new_symbols``; a C run that fails to
     collect rejects as ``unstable_test_ids``. An import skip in B is judged after C:
     one that no C run repeats rejects as ``tests_reference_new_symbols``, one every C
@@ -254,13 +315,24 @@ def validate(
     if parser is None:
         return Rejected("unsupported_log_parser", "A", f"unsupported log parser: {log_parser!r}")
 
-    # Step A is a smoke run: its exceptions and exit code reject, its log is never parsed.
+    # Step A is a smoke run: its exceptions and exit code reject, and its log is read only
+    # for a test excused by a build failure. Asked for that, the base run's report comes
+    # from the file the other runs read theirs from, and a run that left none built nothing.
     try:
-        smoke_code, _ = runner.run(image_digest, trees.base, test_cmd, timeout)
+        smoke_code, smoke_log = run_tests(
+            runner,
+            image_digest,
+            trees.base,
+            test_cmd,
+            timeout,
+            report_path if build_failure_as_fail else None,
+        )
     except RunnerTimeout as error:
         return Rejected("timeout", "A", str(error))
     except RunnerInstallError as error:
         return Rejected("env_install", "A", str(error))
+    except ReportFileMissing as error:
+        return Rejected(BUILD_FAILURE, "A", str(error))
     if smoke_code == 125:
         return Rejected("env_install", "A", _EXIT_125_DETAIL)
 
@@ -305,9 +377,16 @@ def validate(
         )
 
     runs = (*before, *after)
+    # A build-failure marker is no test. Asked to, the comparison leaves the B runs'
+    # markers out; unasked, they are ids like any other, which C never reports.
+    markers = [_build_markers(entry) for entry in before] if build_failure_as_fail else ()
     keyed: list[dict[str, TestStatus]] = [
-        {normalize_test_id(test_id): status for test_id, status in entry.statuses.items()}
-        for entry in runs
+        {
+            normalize_test_id(test_id): status
+            for test_id, status in entry.statuses.items()
+            if not (index < len(markers) and test_id in markers[index])
+        }
+        for index, entry in enumerate(runs)
     ]
     # The published spelling of a test is the first C run's; a key no C run has
     # keeps the spelling of the first run that reported it at all.
@@ -329,9 +408,23 @@ def validate(
     shared = set(union)
     for key_sets in keyed:
         shared &= key_sets.keys()
+    excused: dict[str, str] = {}  # the key of an excused test: the package its marker names
     if union != shared:
-        differing = sorted(stored[key] for key in union - shared)
-        return Rejected("unstable_test_ids", "compare", ", ".join(differing))
+        differing = union - shared
+        if markers:
+            excused = _excused(differing, keyed, markers, flake_runs)
+        if len(excused) != len(differing):
+            unexcused = sorted(stored[key] for key in differing - excused.keys())
+            return Rejected("unstable_test_ids", "compare", ", ".join(unexcused))
+    at_base: dict[str, TestStatus] = {}
+    if excused:
+        # An excused test's status before the fix is the base run's, and nothing when
+        # the base does not have the test. Only such a test makes A's log be read.
+        try:
+            smoke = parser.parse(smoke_log)
+        except UnparseableLog as error:
+            return Rejected("unparseable_log", "A", str(error))
+        at_base = {normalize_test_id(test_id): status for test_id, status in smoke.statuses.items()}
 
     fail_to_pass: list[str] = []
     f2p_from: dict[str, str] = {}
@@ -341,13 +434,17 @@ def validate(
     abnormal: list[str] = []
     varying: list[str] = []
     flaky: list[str] = []
-    named = {stored[key]: key for key in shared}
+    # An excused test is compared like any other: its status before the fix comes from A.
+    named = {stored[key]: key for key in shared | excused.keys()}
     for name in sorted(named):
         key = named[name]
         if key in disputed:
             flaky.append(name)
             continue
-        statuses_before = {keyed[i][key] for i in range(flake_runs)}
+        if key in excused:
+            statuses_before = {at_base.get(key, TestStatus.NONE)}
+        else:
+            statuses_before = {keyed[i][key] for i in range(flake_runs)}
         statuses_after = {keyed[flake_runs + i][key] for i in range(flake_runs)}
         if len(statuses_before) > 1 or len(statuses_after) > 1:
             # A test that could still pass after the fix is a flake; one that
@@ -404,6 +501,7 @@ def validate(
         g2_pre_fix_failure=True,
         g3_flakiness=True,
         f2p_from=f2p_from,
+        excused_tests={stored[key]: package for key, package in excused.items()},
         flake_pruned=bool(pruned),
         flake_pruned_tests=pruned,
     )

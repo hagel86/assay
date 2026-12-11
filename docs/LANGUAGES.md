@@ -109,8 +109,16 @@ What a build failure is not: a report with some test cases in it, even where oth
 packages failed to build. gotestsum writes a broken package's failure as one case named
 `TestMain` with an empty `classname`, beside the cases of the packages that ran; the
 grade is then `failed_tests` on the task's own ids, not `INVALID`. During collect the
-report is compared like any other: B holds the broken package's case where C holds the
-package's tests, and the candidate is rejected as `unstable_test_ids`
+report is compared like any other by default: B holds the broken package's case where C
+holds the package's tests, and the candidate is rejected as `unstable_test_ids`.
+
+A Go source that wants these candidates sets `build_failure_as_fail: true`. The broken
+package's case is then read as what it is: gotestsum names it `TestMain`, gives it no
+`classname` and sets it in a testsuite named for the package. The package's tests are
+excused from B and read from the base run instead — a test the base does not have is
+fail-to-pass, one it has and passes is pass-to-pass — and the candidate waits for review,
+where the statement is checked for the new API those tests use. A test command's own
+fallback case excuses nothing: its testsuite names no package of the report
 ([docs/COLLECTOR.md](COLLECTOR.md#55-validation)).
 
 A test command that writes its own fallback case — one `<testcase>` with a `<failure>`

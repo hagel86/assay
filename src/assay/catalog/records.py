@@ -211,6 +211,19 @@ class GoldBinary:
 
 
 @dataclass(frozen=True)
+class ExcusedTest:
+    """One test a validation excused from B (COLLECTOR 5.5): its id, and the package
+    whose build failed in every B run, as the marker named it.
+    """
+
+    test_id: str
+    package: str
+
+    def __post_init__(self) -> None:
+        require(bool(self.package.strip()), "ExcusedTest.package", "name a package", self.package)
+
+
+@dataclass(frozen=True)
 class TaskRecord:
     task_id: str
     content_hash: str
@@ -242,6 +255,7 @@ class TaskRecord:
     gold_binaries: tuple[GoldBinary, ...] = ()  # the gold side's binary blobs; E5
     flake_pruned: bool = False  # a varying test was dropped from F2P and P2P; E7
     flake_pruned_tests: tuple[str, ...] = ()  # the dropped ids, sorted; empty unless pruned
+    excused_tests: tuple[ExcusedTest, ...] = ()  # tests excused from B by a build failure; sorted
     verification_tier: VerificationTier | None = None  # how it came to be admitted; E8
     requirements_brief: str | None = None  # the reviewer's brief; None until a reviewer writes one
     review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted
@@ -297,6 +311,24 @@ class TaskRecord:
                 "be empty when flake_pruned is not set",
                 self.flake_pruned_tests,
             )
+        if self.excused_tests:
+            # An excused test is one of the record's own: it was classified like any
+            # other, from A and C, and sits in one of the two lists.
+            require(
+                [one.test_id for one in self.excused_tests]
+                == sorted({one.test_id for one in self.excused_tests}),
+                f"{where}.excused_tests",
+                "be sorted by test id, without repeats",
+                self.excused_tests,
+            )
+            kept = [*self.fail_to_pass, *self.pass_to_pass]
+            for one in self.excused_tests:
+                require(
+                    one.test_id in kept,
+                    f"{where}.excused_tests",
+                    "name a test of the fail-to-pass or pass-to-pass list",
+                    one,
+                )
         if self.review_pruned_tests:
             # A reviewer-pruned F2P id is no longer an F2P id: the kept list and the
             # pruned list cannot overlap, and the pruned list stays sorted.

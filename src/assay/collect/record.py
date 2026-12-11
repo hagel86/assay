@@ -21,6 +21,7 @@ from assay.catalog.records import (
     Decision,
     Difficulty,
     EnvironmentRef,
+    ExcusedTest,
     GateResults,
     GoldBinary,
     SourceInfo,
@@ -310,12 +311,14 @@ def assemble(
 
     owner, _, repo = source.repo.rpartition("/")
     now = catalog.clock()
-    # A flake-pruned candidate (E7) is never auto-admitted: it waits in the review queue
-    # even under review mode auto, whatever the source's own settings would admit.
+    # A flake-pruned candidate (E7) and one with a test excused by a build failure are
+    # never auto-admitted: each waits in the review queue even under review mode auto,
+    # whatever the source's own settings would admit.
     admitted = (
         not effective.review.required
         and effective.review.mode == "auto"
         and not validation.flake_pruned
+        and not validation.excused_tests
     )
     # A config may omit data_classification, tracker host and log_parser; the loader
     # leaves them empty (the golden config hashes pin that), but a record holds strings.
@@ -377,6 +380,10 @@ def assemble(
         flake_runs=validation.flake_runs,
         flake_pruned=validation.flake_pruned,
         flake_pruned_tests=validation.flake_pruned_tests,
+        excused_tests=tuple(
+            ExcusedTest(test_id, package)
+            for test_id, package in sorted(validation.excused_tests.items())
+        ),
         collected_at=now,
         updated_at=now,
     )
