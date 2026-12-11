@@ -545,5 +545,4 @@ assay.web.eval_pages.x__trial_page__mutmut_164@48ab5b3c: quote never escapes a l
 assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec lookup ignores case ("utf-8" and "UTF-8" are one codec)
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁstream__mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
-assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_serve__mutmut_11@599e7e66: the loop is the function's last statement, so leaving it and returning from it are one
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b: running is read by its truthiness alone, so None and False are one
