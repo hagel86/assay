@@ -24,7 +24,8 @@ The sessions mutmut runs keep their temporary files each under a root of its own
 session takes away when it ends: a plugin the driver has every session load does that
 (``tools/mutation_temps.py``). A session that is killed before it ends leaves its root
 behind, and every run takes such roots away before it starts, as ``--clean-temp`` does on its
-own.
+own. On Linux the same plugin holds a session under a mutant to a memory allowance, so that a
+test which runs into a loop a mutant made endless fails instead of taking the machine's memory.
 
 The nightly run's parts are cut by the number of mutants in their files, as mutmut's own
 generator counts them, so that the parts share the mutants and not the bytes. A file's bytes

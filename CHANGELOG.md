@@ -179,6 +179,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, the gate ran every allowlisted mutant of a change and asked for one again that a test
   killed.
 
+- A session under a mutant is held on Linux to a memory allowance, two gibibytes over what it
+  has as it starts. mutmut limits a session in time and not in memory, and a test that ran into
+  a loop a mutant made endless took the runner's memory until the runner was shut down, and
+  with it the part of the nightly run. Past the allowance the test fails on `MemoryError`, and
+  the mutant is killed as by any failing test.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._

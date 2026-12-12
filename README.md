@@ -428,6 +428,12 @@ that is killed leaves its root behind. Every run takes such roots away before it
 `uv run python -m tools.mutation --clean-temp` does that alone: the roots of processes that
 are no more, and those a day old.
 
+On Linux a session under a mutant is held to a memory allowance: two gibibytes over what it
+has as it starts. mutmut limits a session in time and not in memory, and a test that runs into
+a loop a mutant made endless takes the machine's memory until the runner is shut down, and
+with it the part of the run. Past the allowance the test fails on `MemoryError`, and the mutant
+is killed as by any failing test. Elsewhere nothing is held.
+
 **The nightly run is a ratchet.** It goes over all of `src/` in six parts, cut by the number
 of mutants in their files so that each part has about as many as the others, and thousands of
 mutants survive it, so held to the same rule it would be red every night and say nothing.

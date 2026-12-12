@@ -91,6 +91,10 @@ run, not by the gate.
 A run starts by taking away the temporary roots that sessions killed before it left
 behind; `uv run python -m tools.mutation --clean-temp` does that alone.
 
+A session under a mutant is held on Linux to a memory allowance, two gibibytes
+over what it started with: a test that takes more fails on `MemoryError`, and
+its mutant counts as killed.
+
 A mutant whose tests ran out of time counts as caught; one whose session
 ended without a verdict, or that crashed, is reported as inconclusive and
 fails the run nothing. In the nightly run, only a mutant on the allowlist that
