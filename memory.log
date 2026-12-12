@@ -5288,3 +5288,49 @@ slab 309574328
 some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
 full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
 processes 173
+2026-12-12T20:30:04Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983       11081        3639          51        1658        4901
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1149004 1142601 9658420     10:32 Sl   mutmut: assay.c
+1142601    2470 185784      11:04 Sl   mutmut
+   2097    2075 127176   01:55:50 Sl   Runner.Worker
+   2470    2465 111836   01:55:39 S    python
+   2051    2044 108712   01:55:52 Sl   provjobd2515760
+   2075    2020 100800   01:55:51 Sl   Runner.Listener
+   1515       1 79200    01:55:55 Ssl  dockerd
+   1104       1 54744    01:55:56 Ss   php-fpm8.5
+/sys/fs/cgroup/memory.stat
+anon 10306392064
+file 1513852928
+kernel 745766912
+shmem 54026240
+slab 309474360
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
+processes 173
+2026-12-12T20:30:34Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983       11569        3151          51        1658        4413
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1149004 1142601 10148964    11:02 Sl   mutmut: assay.c
+1142601    2470 185784      11:34 Sl   mutmut
+   2097    2075 127180   01:56:20 Sl   Runner.Worker
+   2470    2465 111836   01:56:09 S    python
+   2051    2044 108704   01:56:22 Sl   provjobd2515760
+   2075    2020 100800   01:56:21 Sl   Runner.Listener
+   1515       1 79200    01:56:25 Ssl  dockerd
+   1104       1 54744    01:56:26 Ss   php-fpm8.5
+/sys/fs/cgroup/memory.stat
+anon 10808541184
+file 1513861120
+kernel 746500096
+shmem 54030336
+slab 309367240
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
+processes 172
