@@ -2597,6 +2597,21 @@ def test_a_change_inside_one_function_has_that_function_s_mutants_run_alone(
     assert "1 mutants: 1 killed, 0 survived" in capsys.readouterr().out
 
 
+def test_a_survivor_in_a_function_the_change_touched_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A function's mutants judged alone are judged: one that no test kills fails the run as it
+    # does over the whole file, and is shown with what it changes.
+    code, asked = _changed(monkeypatch, git_repo, "    return x * 2\n", "    return 2 * x\n")
+
+    assert asked == [("run", "calc.many.x_twice__mutmut_*")], asked
+    assert code == 1, capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "survived  calc.many.x_twice__mutmut_" in out, out
+    assert "-    return 2 * x\n+    return 3 * x" in out, out
+    assert "mutation: 2 mutants: 1 killed, 1 survived" in out, out
+
+
 def test_without_the_functions_a_change_touched_whole_files_are_mutated_as_before(
     monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:
