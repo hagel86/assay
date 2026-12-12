@@ -2887,3 +2887,481 @@ def test_asking_again_still_judges_the_functions_asked_for_alone(
     out = capsys.readouterr().out
     assert f"inconclusive  {_ADD_1}  timeout" in out, out
     assert "not checked" not in out, out
+
+
+# --- The gate in shards ---
+
+
+# What a shard writes, as a thing to write: a shard of two that passed.
+_A_RESULT = {
+    "shard": 1,
+    "of": 2,
+    "files": ["src/calc/calc.py"],
+    "allowlisted": 0,
+    "found": {"killed": 10},
+    "survivors": [],
+    "refused": [],
+    "unsettled": [],
+    "exit": 0,
+}
+
+
+def _exit_of(args: list[str]) -> int:
+    """What the driver ends with for ``args``, in this process: its exit, or the 2 of a
+    command line it refuses."""
+    try:
+        return mutation.main(args)
+    except SystemExit as stopped:
+        return int(stopped.code or 0)
+
+
+def _many_mutants(blocks: int) -> str:
+    """A function of ``blocks`` blocks of two lines, of which mutmut makes five mutants: the
+    comparison, the zero, the sum and the one, twice told."""
+    return "def f(x):\n" + "    if x > 0:\n        x = x + 1\n" * blocks + "    return x\n"
+
+
+def _kept(where: Path, part: int, attempt: int, **said: Any) -> Path:
+    """A shard's result where ``actions/download-artifact`` puts each artifact: a directory
+    named as the upload was, holding the file the shard wrote. ``said`` goes over the shard's
+    own account of a shard that passed."""
+    directory = where / f"mutation-result-{part}-attempt-{attempt}"
+    directory.mkdir(parents=True)
+    path = directory / f"mutation-result-{part}.json"
+    path.write_text(json.dumps({**_A_RESULT, "shard": part, **said}), encoding="utf-8")
+    return path
+
+
+def _both_changed(git_repo: GitRepo) -> str:
+    """The project of the file of many functions, with a line changed in `add` and one in
+    `Math.tri`: two functions for the gate to judge. The commit before, for a base."""
+    base = _many(git_repo)
+    git_repo.commit(
+        {
+            _MANY_FILE: _MANY.replace("    return a + b\n", "    return b + a\n").replace(
+                "        # three\n", "        # three!\n"
+            )
+        }
+    )
+    return base
+
+
+def _shard(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, base: str, part: int, of: int, path: Path
+) -> tuple[int, list[str]]:
+    """Shard ``part`` of ``of`` of the gate over the change since ``base``, with the functions
+    the change touched: its exit, and the globs it asked mutmut to run."""
+    code, asked = _gate(
+        monkeypatch,
+        git_repo,
+        base,
+        "--functions",
+        "--shard",
+        f"{part}/{of}",
+        "--result",
+        str(path),
+    )
+    return code, list(asked[0][1:])
+
+
+def test_the_plan_says_how_many_shards_there_are_and_which_the_workflow_is_to_run(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The workflow reads a step's output as lines of `name=value`, and from those starts as
+    # many shard jobs as the plan cut. So the plan says what it found on stderr, and on stdout
+    # the number of shards and the matrix of them.
+    base = _both_changed(git_repo)
+    monkeypatch.chdir(git_repo.path)
+
+    assert _exit_of(["--base", base, "--functions", "--plan"]) == 0
+
+    out, err = capsys.readouterr()
+    assert out == 'shards=1\nmatrix=[{"part":1}]\n', (out, err)
+    assert "mutation: 2 unit(s), on 1 shard(s)" in err, err
+    assert "calc.many.xǁMathǁtri" in err and "calc.many.x_add" in err, err
+
+
+def test_the_plan_of_a_change_with_nothing_to_mutate_says_no_shards(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # An empty change passes fast: no shard runs, and the job that reads the shards is told
+    # there were none.
+    base = _many(git_repo)
+    monkeypatch.chdir(git_repo.path)
+
+    assert _exit_of(["--base", base, "--plan"]) == 0
+
+    out, err = capsys.readouterr()
+    assert out == "shards=0\nmatrix=[]\n", (out, err)
+    assert "mutation: nothing to mutate: no file under src/ changed since" in err, err
+
+
+@pytest.mark.parametrize(
+    ("files", "blocks", "shards"),
+    [
+        pytest.param(1, 1, 1, id="a-small-change-is-one-shard"),
+        pytest.param(1, 130, 1, id="one-file-is-never-cut"),
+        pytest.param(2, 130, 2, id="two-files-of-more-than-600-mutants-together"),
+        pytest.param(9, 130, 8, id="no-more-than-eight"),
+    ],
+)
+def test_a_change_is_cut_by_its_mutants_into_shards_of_about_600_and_into_no_more_than_eight(
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    files: int,
+    blocks: int,
+    shards: int,
+) -> None:
+    # Measured on CI: about nine minutes of a shard go before its first mutant runs, and
+    # mutmut then runs 1.66 to 2.75 mutants a second, so 600 mutants are four to six minutes
+    # of a shard's fifteen. A unit, a file or a function, is never cut in two; so a change
+    # with fewer units than shards is cut into as many as it has units, and no more than
+    # eight shards run at once.
+    git_repo.commit(
+        {
+            "pyproject.toml": '[tool.pytest.ini_options]\naddopts = "-p no:cacheprovider"\n',
+            "src/calc/__init__.py": "",
+        }
+    )
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    names = [f"src/calc/big{n}.py" for n in range(files)]
+    git_repo.commit({name: _many_mutants(blocks) for name in names})
+    made = sum(mutation.mutants_in(git_repo.path, name) for name in names)
+    assert (made > 600) == (blocks > 1) and (made > 8 * 600) == (files == 9), made
+    monkeypatch.chdir(git_repo.path)
+
+    assert _exit_of(["--base", base, "--plan"]) == 0
+
+    out, err = capsys.readouterr()
+    matrix = json.dumps([{"part": part} for part in range(1, shards + 1)], separators=(",", ":"))
+    assert out == f"shards={shards}\nmatrix={matrix}\n", (out, err)
+
+
+def test_the_units_with_the_most_mutants_go_to_the_emptiest_shard(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Three functions changed, each a unit with its own mutants, in two shards: the unit with
+    # the most mutants goes to the emptiest shard, then the next, so no shard has more than
+    # the other and one unit.
+    base = _many(git_repo)
+    git_repo.commit(
+        {
+            _MANY_FILE: _MANY.replace("    return a + b\n", "    return b + a\n")
+            .replace("    return x * 2\n", "    return 2 * x\n")
+            .replace("        # three\n", "        # three!\n")
+        }
+    )
+    asked = []
+    for part in (1, 2):
+        code, globs = _shard(monkeypatch, git_repo, base, part, 2, git_repo.path / "r.json")
+        assert code == 1, capsys.readouterr().out
+        asked.append(globs)
+    made = {
+        function: len(
+            [
+                mutant
+                for mutant in mutation._mutant_names(git_repo.path, _MANY_FILE)
+                if mutant.startswith(function)
+            ]
+        )
+        for function in ("x_add", "x_twice", "xǁMathǁtri")
+    }
+    loads = [
+        sum(made[glob.removeprefix("calc.many.").removesuffix("__mutmut_*")] for glob in globs)
+        for globs in asked
+    ]
+
+    assert sorted(asked[0] + asked[1]) == sorted(f"calc.many.{f}__mutmut_*" for f in made), asked
+    assert not set(asked[0]) & set(asked[1]), asked
+    assert abs(loads[0] - loads[1]) <= max(made.values()), (loads, made)
+
+
+def test_a_shard_runs_its_units_alone_and_writes_what_it_found(
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # Two functions changed and two shards: each is asked for the mutants of its function
+    # alone, and each writes what it found for the job that reads them together.
+    base = _both_changed(git_repo)
+    asked, written = [], []
+    for part in (1, 2):
+        path = tmp_path / f"mutation-result-{part}.json"
+        code, globs = _shard(monkeypatch, git_repo, base, part, 2, path)
+
+        assert code == 0, capsys.readouterr().out
+        assert len(globs) == 1, globs
+        asked += globs
+        written.append(json.loads(path.read_text(encoding="utf-8")))
+
+    assert sorted(asked) == [
+        "calc.many.x_add__mutmut_*",
+        "calc.many.xǁMathǁtri__mutmut_*",
+    ], asked
+    assert sorted(result["shard"] for result in written) == [1, 2], written
+    for result in written:
+        assert result["of"] == 2 and result["files"] == [_MANY_FILE], result
+        assert result["exit"] == 0 and result["survivors"] == [], result
+        assert result["allowlisted"] == 0, result
+        assert 0 < sum(result["found"].values()) == result["found"]["killed"], result
+
+
+def test_a_survivor_in_a_shard_fails_the_reading_of_the_shards_together(
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # `add`'s test kills its mutant and `twice`'s does not: one shard for each. The reading
+    # shows the survivor with what it changes, and fails.
+    base = _many(git_repo)
+    git_repo.commit(
+        {
+            _MANY_FILE: _MANY.replace("    return a + b\n", "    return b + a\n").replace(
+                "    return x * 2\n", "    return 2 * x\n"
+            )
+        }
+    )
+    where = tmp_path / "mutation-results"
+    codes = {}
+    for part in (1, 2):
+        path = tmp_path / f"mutation-result-{part}.json"
+        code, globs = _shard(monkeypatch, git_repo, base, part, 2, path)
+        codes[globs[0]] = code
+        directory = where / f"mutation-result-{part}-attempt-1"
+        directory.mkdir(parents=True)
+        path.rename(directory / path.name)
+
+    assert codes == {"calc.many.x_twice__mutmut_*": 1, "calc.many.x_add__mutmut_*": 0}, codes
+
+    assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,failure"]) == 1
+
+    out, err = capsys.readouterr()
+    assert "survived  calc.many.x_twice__mutmut_" in out, out
+    assert "-    return 2 * x\n+    return 3 * x" in out, out
+    assert "mutation: shard 1 of 2: " in out and "mutation: shard 2 of 2: " in out, out
+
+
+def test_the_reading_says_what_each_shard_found_and_fails_if_one_did(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A shard's log is not where the verdict is read. The job that reads the shards shows
+    # every survivor with what it changes and the line that would allow it, every entry
+    # refused and every mutant that came to no verdict, and fails if a shard did.
+    where = tmp_path / "mutation-results"
+    offered = f"{_ADD_1}@{mutation.fingerprint(mutation.read_change(_SHOWN))}: "
+    _kept(
+        where,
+        1,
+        1,
+        found={"survived": 1, "inconclusive": 1},
+        survivors=[_SHOWN],
+        unsettled=[_SHOWN.replace(": survived", ": timeout")],
+        exit=1,
+    )
+    _kept(
+        where,
+        2,
+        1,
+        found={"killed": 10},
+        refused=[[7, _ADD_1, "it is killed now, so the entry is not needed"]],
+        exit=1,
+    )
+
+    assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,failure"]) == 1
+
+    out, err = capsys.readouterr()
+    assert "mutation: shard 1 of 2: 2 mutants: 0 killed, 1 survived, 1 inconclusive" in out, out
+    assert f"survived  {_ADD_1}  src/calc/calc.py:2" in out, out
+    assert _ADD_DIFF in out, out
+    assert offered in out, out
+    assert (
+        f"mutation: mutmut-allowlist.txt:7: {_ADD_1}: it is killed now, so the entry is not needed"
+    ) in out, out
+    assert f"inconclusive  {_ADD_1}  timeout  src/calc/calc.py:2" in out, out
+    assert f"::warning::mutation: {_ADD_1} is inconclusive (timeout), src/calc/calc.py:2" in (
+        out
+    ), out
+    assert "mutation: 12 mutants: 10 killed, 1 survived, 1 inconclusive" in out, out
+
+
+def test_the_reading_passes_when_every_shard_passed_and_counts_what_they_found_together(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    where = tmp_path / "mutation-results"
+    _kept(where, 1, 1, found={"killed": 997, "survived": 3}, allowlisted=3)
+    _kept(where, 2, 1, found={"killed": 996, "survived": 4}, allowlisted=4)
+
+    assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,success"]) == 0
+
+    out, err = capsys.readouterr()
+    assert "mutation: 2000 mutants: 1993 killed, 7 survived, 7 on the allowlist" in out, out
+    assert err == "", err
+
+
+@pytest.mark.parametrize(
+    ("plan", "shards", "kept", "code", "said"),
+    [
+        pytest.param("success", "success", (1, 2), 0, "", id="the-plan-and-every-shard-ended-well"),
+        pytest.param(
+            "success",
+            "failure",
+            (1, 2),
+            1,
+            "mutation: the shards' job ended failure",
+            id="a-shard-failed",
+        ),
+        pytest.param(
+            "success",
+            "cancelled",
+            (),
+            1,
+            "mutation: the shards' job ended cancelled",
+            id="a-shard-was-cancelled",
+        ),
+        pytest.param(
+            "failure",
+            "skipped",
+            (),
+            1,
+            "mutation: the plan's job ended failure",
+            id="the-plan-failed",
+        ),
+        pytest.param(
+            "success",
+            "skipped",
+            (),
+            1,
+            "mutation: the shards' job ended skipped",
+            id="no-shard-ran-though-the-plan-cut-some",
+        ),
+    ],
+)
+def test_the_gate_fails_unless_the_plan_and_every_shard_ended_well(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    plan: str,
+    shards: str,
+    kept: tuple[int, ...],
+    code: int,
+    said: str,
+) -> None:
+    # What came of the jobs is GitHub's to say, and the reading is told of it: a shard that
+    # failed before it wrote its result, was cancelled, or never ran, fails the gate though
+    # nothing of it is there to be read.
+    where = tmp_path / "mutation-results"
+    for part in kept:
+        _kept(where, part, 1)
+
+    ended = _exit_of(["--join", str(where), "--shards", "2", "--ended", f"{plan},{shards}"])
+
+    out, err = capsys.readouterr()
+    assert ended == code, out + err
+    assert said in err, err
+    assert (err != "") == bool(code), err
+
+
+def test_a_change_with_nothing_to_mutate_passes_the_reading_with_no_shard_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The plan cut no shard, and GitHub then skips the job that would run them: that is no
+    # shard that failed. Nothing was kept, and nothing is there to be read.
+    ended = _exit_of(
+        [
+            "--join",
+            str(tmp_path / "mutation-results"),
+            "--shards",
+            "0",
+            "--ended",
+            "success,skipped",
+        ]
+    )
+
+    out, err = capsys.readouterr()
+    assert ended == 0, out + err
+    assert "mutation: nothing to mutate: the plan cut no shard" in out, out
+    assert err == "", err
+
+
+@pytest.mark.parametrize(
+    ("kept", "said"),
+    [
+        pytest.param(None, "mutation: shard 2 of 2 kept no result", id="kept-nothing"),
+        pytest.param(
+            "not json",
+            "mutation-results/mutation-result-2-attempt-1/mutation-result-2.json: not JSON",
+            id="not-json",
+        ),
+        pytest.param(
+            json.dumps({**_A_RESULT, "shard": 1}),
+            "mutation-results/mutation-result-2-attempt-1/mutation-result-2.json: says it is "
+            "shard 1 of 2",
+            id="the-result-of-another-shard",
+        ),
+        pytest.param(
+            json.dumps({**_A_RESULT, "of": 3}),
+            "mutation-results/mutation-result-2-attempt-1/mutation-result-2.json: says it is "
+            "shard 2 of 3",
+            id="the-result-of-another-cut",
+        ),
+    ],
+)
+def test_the_reading_fails_on_a_shard_whose_result_is_missing_or_not_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kept: str | None, said: str
+) -> None:
+    # A shard that passed writes its result before it ends, so one that kept nothing, or kept
+    # what is not its result, did not pass.
+    where = tmp_path / "mutation-results"
+    _kept(where, 1, 1)
+    if kept is not None:
+        _kept(where, 2, 1, exit=1).write_text(kept, encoding="utf-8")
+
+    assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,success"]) == 1
+
+    assert said in capsys.readouterr().err
+
+
+def test_of_two_attempts_the_reading_goes_by_the_newest_of_each_shard(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A re-run of the failed shards alone keeps what the others wrote before. A shard is
+    # read by the last attempt that kept something of it, and by nothing earlier.
+    where = tmp_path / "mutation-results"
+    _kept(where, 1, 1, found={"killed": 9, "survived": 1}, survivors=[_SHOWN], exit=1)
+    _kept(where, 2, 1)
+    _kept(where, 1, 2)
+
+    assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,success"]) == 0
+    assert "survived" not in capsys.readouterr().out
+
+    _kept(where, 1, 3, found={"killed": 9, "survived": 1}, survivors=[_SHOWN], exit=1)
+
+    assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,failure"]) == 1
+    assert f"survived  {_ADD_1}" in capsys.readouterr().out
+
+
+def test_the_reading_writes_the_shards_and_what_came_to_no_verdict_to_the_step_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    summary = tmp_path / "step-summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    where = tmp_path / "mutation-results"
+    _kept(
+        where,
+        1,
+        1,
+        found={"killed": 9, "inconclusive": 1},
+        unsettled=[_SHOWN.replace(": survived", ": timeout")],
+    )
+    _kept(where, 2, 1, found={"killed": 10})
+
+    assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,success"]) == 0
+    capsys.readouterr()
+
+    written = summary.read_text(encoding="utf-8")
+    assert "| 1 of 2 | 10 | 9 | 0 | 0 | 1 | passed |" in written, written
+    assert "| 2 of 2 | 10 | 10 | 0 | 0 | 0 | passed |" in written, written
+    assert "## Mutants the tests did not settle: 1" in written, written
+    assert _ADD_DIFF in written, written
