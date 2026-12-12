@@ -2462,12 +2462,20 @@ def test_a_mutant_the_tests_did_not_settle_fails_no_run(status: str) -> None:
 _MANY_FILE = "src/calc/many.py"
 _MANY = '''"""Sums."""
 
+import functools
+
 TOTAL = 0
 
 
 def add(a, b):
     # The sum.
     return a + b
+
+
+@functools.cache
+def cached(n):
+    # kept
+    return n
 
 
 # Twice.
@@ -2610,7 +2618,7 @@ def test_without_the_functions_a_change_touched_whole_files_are_mutated_as_befor
         pytest.param('"""Sums."""\n', '"""Sums and differences."""\n', id="the-module-docstring"),
         pytest.param("TOTAL = 0\n", "TOTAL = 1\n", id="a-module-constant"),
         pytest.param("TOTAL = 0\n\n", "", id="a-module-constant-deleted"),
-        pytest.param('"""Sums."""\n', '"""Sums."""\nimport functools\n', id="an-import-added"),
+        pytest.param('"""Sums."""\n', '"""Sums."""\nimport os\n', id="an-import-added"),
         pytest.param("    size = 3\n", "    size = 4\n", id="a-class-attribute"),
         pytest.param("# Twice.\n", "# Twice over.\n", id="a-comment-between-functions"),
         pytest.param("# Twice.\n", "", id="a-comment-between-functions-deleted"),
@@ -2756,6 +2764,71 @@ def test_an_entry_for_a_function_the_run_was_not_asked_for_is_another_run_s_to_j
 
     assert asked == [("run", "calc.many.x_add__mutmut_*")], asked
     assert code == 0, capsys.readouterr().out
+
+
+def test_a_function_mutmut_makes_no_mutant_of_is_not_asked_for(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # mutmut makes no mutant of a decorated function. Asked for one by name it stops, so the
+    # run asks for nothing, says why, and passes: there is nothing it could have judged.
+    code, asked = _changed(monkeypatch, git_repo, "    # kept\n", "    # kept!\n")
+
+    assert asked == []
+    assert code == 0, capsys.readouterr().out
+    assert "no function the change touched under src/ that mutmut makes a mutant of" in (
+        capsys.readouterr().out
+    )
+
+
+def test_of_two_functions_touched_the_one_mutmut_makes_no_mutant_of_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = _many(git_repo)
+    git_repo.commit(
+        {
+            _MANY_FILE: _MANY.replace("    # kept\n", "    # kept!\n").replace(
+                "    # The sum.\n", "    # The sum!\n"
+            )
+        }
+    )
+
+    code, asked = _gate(monkeypatch, git_repo, base, "--functions")
+
+    assert asked == [("run", "calc.many.x_add__mutmut_*")], asked
+    assert code == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("was", "now", "selected"),
+    [
+        pytest.param("    return a + b\n", "    return b + a\n", ("x_add",), id="a-function"),
+        pytest.param(
+            "        # three\n", "        # three!\n", ("xǁMathǁtri",), id="a-method"
+        ),
+        pytest.param(
+            "        # three\n        return a + b + c\n",
+            "        # three!\n        return a + b + c\n",
+            ("xǁMathǁtri",),
+            id="a-docstring-line-and-a-body-line",
+        ),
+        pytest.param("TOTAL = 0\n", "TOTAL = 1\n", None, id="a-module-constant"),
+        pytest.param("    # kept\n", "    # kept!\n", "left out", id="a-decorated-function"),
+    ],
+)
+def test_what_the_rule_selects_is_what_it_says_of_each_file(
+    git_repo: GitRepo, was: str, now: str, selected: tuple[str, ...] | None | str
+) -> None:
+    # The rule itself, by the names mutmut gives: the functions touched, the whole file, or
+    # the file left out where mutmut makes no mutant of what was touched.
+    base = _many(git_repo)
+    git_repo.commit({_MANY_FILE: _MANY.replace(was, now, 1)})
+
+    selected_by_the_rule = mutation.changed_functions(git_repo.path, base)
+
+    if selected == "left out":
+        assert selected_by_the_rule == {}, selected_by_the_rule
+    else:
+        assert selected_by_the_rule == {_MANY_FILE: selected}, selected_by_the_rule
 
 
 def test_an_entry_for_a_mutant_the_function_asked_for_no_longer_has_is_still_stale(
