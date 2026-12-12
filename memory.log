@@ -1010,3 +1010,49 @@ slab 83389576
 some avg10=0.00 avg60=0.00 avg300=0.00 total=335
 full avg10=0.00 avg60=0.00 avg300=0.00 total=5
 processes 175
+2026-12-12T18:56:50Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        2862       11819          49        1666       13120
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2676    2470 1648356     18:58 Rl   mutmut
+  58134    2676 1639508     00:00 Sl   mutmut: assay.r
+  58137    2676 1633640     00:00 R    mutmut: assay.r
+  58138    2676 1633304     00:00 R    mutmut: assay.r
+   2097    2075 139212      22:37 Sl   Runner.Worker
+   2051    2044 115876      22:39 Sl   provjobd2515760
+   2470    2465 111836      22:26 S    python
+   2075    2020 111180      22:38 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 2111328256
+file 1634873344
+kernel 162234368
+shmem 51863552
+slab 83622880
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=336
+full avg10=0.00 avg60=0.00 avg300=0.00 total=6
+processes 176
+2026-12-12T18:57:21Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        2920       11760          49        1667       13062
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2676    2470 1648356     19:28 Sl   mutmut
+  58771    2676 1636724     00:00 R    mutmut: assay.r
+  58772    2676 1636724     00:00 R    mutmut: assay.r
+  58773    2676 1633640     00:00 R    mutmut: assay.r
+  58774    2676 1633020     00:00 R    mutmut: assay.r
+   2097    2075 139212      23:07 Sl   Runner.Worker
+   2051    2044 116552      23:09 Sl   provjobd2515760
+   2470    2465 111836      22:56 S    python
+/sys/fs/cgroup/memory.stat
+anon 2139717632
+file 1636151296
+kernel 165511168
+shmem 51863552
+slab 83937376
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=336
+full avg10=0.00 avg60=0.00 avg300=0.00 total=6
+processes 177
