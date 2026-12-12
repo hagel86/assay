@@ -2800,9 +2800,7 @@ def test_of_two_functions_touched_the_one_mutmut_makes_no_mutant_of_is_left_out(
     ("was", "now", "selected"),
     [
         pytest.param("    return a + b\n", "    return b + a\n", ("x_add",), id="a-function"),
-        pytest.param(
-            "        # three\n", "        # three!\n", ("xǁMathǁtri",), id="a-method"
-        ),
+        pytest.param("        # three\n", "        # three!\n", ("xǁMathǁtri",), id="a-method"),
         pytest.param(
             "        # three\n        return a + b + c\n",
             "        # three!\n        return a + b + c\n",

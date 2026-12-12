@@ -632,12 +632,13 @@ def run(
     for name in files:
         if functions is not None and functions.get(name) is not None:
             print(
-                f"mutation: {name}: the functions the change touched: "
-                f"{' '.join(functions[name])}"
+                f"mutation: {name}: the functions the change touched: {' '.join(functions[name])}"
             )
-    asked = [] if functions is None else [
-        pattern for name in files for pattern in mutant_patterns(name, functions.get(name))
-    ]
+    asked = (
+        []
+        if functions is None
+        else [pattern for name in files for pattern in mutant_patterns(name, functions.get(name))]
+    )
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
     shutil.rmtree(root / MUTANTS, ignore_errors=True)
     print(f"mutation: cleared {clear_pycache(root)} __pycache__ directories")
