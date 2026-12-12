@@ -159,6 +159,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so an allowlisted one was refused as one a test had killed, and one that would have survived
   passed as caught.
 
+- A mutant on the allowlist that a test is said to have killed is asked for again once, with
+  twice the time, before its entry is refused as one the tests have made unneeded. Killed
+  again, the entry is refused as before, and the refusal names the tests that failed under it;
+  not killed again, the entry stays, and the kill is told as a warning of the run, with the
+  test that failed the first time. Before, one failure under such a mutant refused its entry.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._

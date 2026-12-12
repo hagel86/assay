@@ -88,7 +88,9 @@ behind; `uv run python -m tools.mutation --clean-temp` does that alone.
 
 A mutant the tests do not settle is asked for again once, with twice the
 time; one that comes to no verdict again is reported as inconclusive and
-fails the run nothing.
+fails the run nothing. One on the allowlist that a test is said to have
+killed is asked for again too: its entry is refused as unneeded only if it is
+killed again, and the refusal names the tests that failed under it.
 
 ## Pull requests
 
