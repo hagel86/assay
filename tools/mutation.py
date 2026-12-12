@@ -1528,12 +1528,10 @@ def summary(mutants: Sequence[Mutant], allowed: int = 0) -> str:
 
 def _the_plan(count: int) -> int:
     """The plan as the workflow reads a step's output, lines of ``name=value``: the number of
-    shards and the matrix of them, and nothing else on stdout."""
+    shards and the matrix of them, and nothing else on stdout. The matrix is an object with one
+    key: GitHub starts a job a value of it, and for an array of objects it starts none."""
     print(f"shards={count}")
-    print(
-        "matrix="
-        + json.dumps([{"part": part} for part in range(1, count + 1)], separators=(",", ":"))
-    )
+    print("matrix=" + json.dumps({"part": list(range(1, count + 1))}, separators=(",", ":")))
     return 0
 
 
