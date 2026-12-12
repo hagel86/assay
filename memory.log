@@ -8623,3 +8623,49 @@ slab 397753120
 some avg10=0.00 avg60=0.00 avg300=0.00 total=10438
 full avg10=0.00 avg60=0.00 avg300=0.00 total=4741
 processes 167
+2026-12-12T21:42:32Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        2130        5193          51        9055       13852
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+3637140 3637002 171512      00:02 R    mutmut: assay.d
+3637002    2282 164932      00:39 Sl   mutmut
+3637144 3637002 155932      00:02 R    mutmut: assay.c
+3637143 3637002 155064      00:02 Sl   mutmut: assay.d
+   1931    1906 153536   03:08:19 Sl   Runner.Worker
+   1906    1854 124916   03:08:20 Sl   Runner.Listener
+   1873    1868 118136   03:08:22 Sl   provjobd1322221
+   2282    2278 111796   03:08:09 S    python
+/sys/fs/cgroup/memory.stat
+anon 653897728
+file 9039888384
+kernel 467628032
+shmem 54009856
+slab 400994376
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=10438
+full avg10=0.00 avg60=0.00 avg300=0.00 total=4741
+processes 168
+2026-12-12T21:43:02Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1704        5258          51        9416       14279
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+3637140 3637002 337228      00:32 S    mutmut: assay.d
+3637002    2282 164932      01:09 Sl   mutmut
+3637144 3637002 155932      00:32 R    mutmut: assay.c
+   1931    1906 153536   03:08:49 Sl   Runner.Worker
+   1906    1854 124916   03:08:50 Sl   Runner.Listener
+   1873    1868 117024   03:08:52 Sl   provjobd1322221
+   2282    2278 111796   03:08:39 S    python
+   1319       1 82136    03:08:54 Ssl  dockerd
+/sys/fs/cgroup/memory.stat
+anon 791502848
+file 9419063296
+kernel 478838784
+shmem 54013952
+slab 412321392
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=10438
+full avg10=0.00 avg60=0.00 avg300=0.00 total=4741
+processes 166
