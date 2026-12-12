@@ -5955,3 +5955,49 @@ slab 380468600
 some avg10=0.00 avg60=0.00 avg300=0.00 total=8518
 full avg10=0.00 avg60=0.00 avg300=0.00 total=2872
 processes 170
+2026-12-12T20:44:28Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1783        7963          51        6632       14199
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2392    2282 479736   02:07:57 Sl   mutmut
+2418931    2392 469340      00:29 Rl   mutmut: assay.e
+2418675    2392 469316      00:30 S    mutmut: assay.e
+2419289    2392 468960      00:21 R    mutmut: assay.e
+2426564    2392 468768      00:04 Dl   mutmut: assay.e
+   1931    1906 144588   02:10:14 Sl   Runner.Worker
+   1906    1854 124900   02:10:16 Sl   Runner.Listener
+   1873    1868 117040   02:10:18 Sl   provjobd1322221
+/sys/fs/cgroup/memory.stat
+anon 1129029632
+file 6502567936
+kernel 450113536
+shmem 53870592
+slab 379690576
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=8530
+full avg10=0.00 avg60=0.00 avg300=0.00 total=2884
+processes 168
+2026-12-12T20:44:58Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1869        7687          51        6822       14113
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2392    2282 479736   02:08:28 Sl   mutmut
+2418675    2392 470128      01:00 S    mutmut: assay.e
+2418931    2392 470128      00:59 S    mutmut: assay.e
+2419289    2392 470128      00:51 S    mutmut: assay.e
+2426564    2392 469320      00:34 D    mutmut: assay.e
+   1931    1906 144592   02:10:44 Sl   Runner.Worker
+   1906    1854 124900   02:10:46 Sl   Runner.Listener
+   1873    1868 116852   02:10:48 Sl   provjobd1322221
+/sys/fs/cgroup/memory.stat
+anon 1187110912
+file 6697652224
+kernel 530014208
+shmem 53870592
+slab 459850904
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=8546
+full avg10=0.00 avg60=0.00 avg300=0.00 total=2900
+processes 167
