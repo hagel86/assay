@@ -64,17 +64,19 @@ Don't add a fuzz or property test that cannot fail: name the mutant it kills.
 ## Mutation testing
 
 Every pull request has the functions its change touched under `src/` mutated, in shards
-that run at once on CI, and fails on a mutant no test can tell from the original. The
-check to read is `Changed files (PR gate)`, the job that reads what the shards found. By
-hand on a branch:
+that run at once on CI, and fails on a mutant no test can tell from the original. The gate
+is CI's to run: the check to read is `Changed files (PR gate)`, the job that reads what the
+shards found. A run by hand is a spot-check of a change, not a step before a push:
 
 ```bash
-uv run python -m tools.mutation --base origin/main --functions
+uv run python -m tools.mutation --base origin/main --functions   # what CI runs for the branch
+uv run python -m tools.mutation --files src/assay/catalog/blobs.py   # the files named, whole
 ```
 
-`--functions` mutates the functions the change touched in each file, and
-the whole of a file where the change cannot be put inside functions. Without
-it every changed file is mutated whole.
+`--functions` mutates the functions the change touched in each file, and the whole of a
+file where the change cannot be put inside functions. `--files` mutates the files named,
+whole, and judges them as the gate judges a change. Without `--functions` a run against a
+base mutates every changed file whole.
 
 A survivor is allowed only when it is *equivalent* — it behaves as the original does
 for every input, so no test could fail on it — and is then listed in

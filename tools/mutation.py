@@ -1,7 +1,7 @@
 """Mutation testing for a change: the source files it touched, or all of them.
 
-    uv run python -m tools.mutation --base origin/main   # what a pull request changed
-    uv run python -m tools.mutation --base origin/main --functions   # the functions it touched
+    uv run python -m tools.mutation --base origin/main   # what a pull request changed, whole
+    uv run python -m tools.mutation --base origin/main --functions   # what CI runs for a change
     uv run python -m tools.mutation --base origin/main --functions --plan   # the shards of it
     uv run python -m tools.mutation --base origin/main --functions --shard 1/4 \
         --result mutation-result-1.json                   # one shard of it, as CI runs it
@@ -32,7 +32,9 @@ say little of the work it is: one has a mutant to a dozen bytes of it, another t
 
 With ``--functions`` a pull request's run mutates the functions the change touched in each
 file, and judges their mutants alone; the whole of a file where the change cannot be put
-inside functions (``changed_functions``).
+inside functions (``changed_functions``). The gate is CI's to run. A run by hand is a
+spot-check of a change: ``--functions`` for what CI runs for it, ``--files`` for the files
+named, each whole, or neither for every file the change touched, whole.
 
 On CI the gate on a change is cut into shards that share its mutants out and run at once,
 one job each. What the change is to judge is counted in units a shard is given whole, one
