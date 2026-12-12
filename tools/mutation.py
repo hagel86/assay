@@ -1123,12 +1123,14 @@ def _run(
     _tell_of_failures(told)
     unsettled: dict[str, str] = {}
     again: dict[str, list[Failure]] = {}
-    if killed_once or any(mutant.status in UNSETTLED for mutant in mutants):
+    # The mutants the run is to ask for again, by name.
+    to_ask = killed_once | {mutant.name for mutant in mutants if mutant.status in UNSETTLED}
+    if to_ask:
         mutants, unsettled = _ask_again(
             root, None if everything else files, mutants, asked, killed_once
         )
         again = _failed_under()
-        asked_again = _told_of(again, again, ASKED_AGAIN)
+        asked_again = _told_of(to_ask, again, ASKED_AGAIN)
         _tell_of_failures(asked_again)
         told += asked_again
     # What each mutant that fails the run changes, each one an entry names that the run made,
