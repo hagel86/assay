@@ -26,8 +26,8 @@ processor's time and in the clock's, and not in memory: a test that runs into a 
 made endless takes the machine's memory until the runner is shut down, and with it the part of
 the run. On Linux, where the kernel keeps the account that a limit on data is made on, the
 session is held as it starts to ``MEMORY_ALLOWANCE`` bytes more than it has then: a test past
-it fails on ``MemoryError``, and the mutant is killed as by any failing test. Elsewhere nothing
-is held.
+it fails on ``MemoryError``, and the mutant is killed as by any failing test. mutmut's own
+sessions, which run no mutant, are held to nothing. Elsewhere nothing is held.
 
 The plugin also notes, for the run alone, each test that fails under a mutant: mutmut keeps of
 a kill that it was one and not which test failed, and the run asks for a mutant an entry allows
@@ -70,9 +70,11 @@ _UNDER = "MUTANT_UNDER_TEST"
 SKIP_ALLOWLISTED = "ASSAY_MUTATION_SKIP_ALLOWLISTED"
 # The allowlist, as mutmut copies it next to the code it mutates: where its sessions run.
 _ALLOWLIST = "mutmut-allowlist.txt"
-# The name mutmut runs a session under to see that the tests can fail: no mutant, and the one
-# session under a name that is to be held to no allowance.
-_MUTMUT_S_CHECK = "fail"
+# The names mutmut gives the sessions of its that run no mutant: the forced fail, the
+# statistics, the listing of the tests and the generation of the mutants; and no name at all,
+# for the clean tests. None is held to the allowance: each runs the original's code, and the
+# statistics take more than it on their own.
+_MUTMUT_S_OWN = frozenset({"", "fail", "stats", "list_all_tests", "mutant_generation"})
 # How much more memory than it has as it starts a session under a mutant may take. mutmut gives
 # a worker none in memory to be killed for; a test that takes more than this fails instead.
 MEMORY_ALLOWANCE = 2 * 1024**3
@@ -162,12 +164,12 @@ def _held_to_an_allowance(allowance: int) -> bool:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    under = os.environ.get(_UNDER)
+    under = os.environ.get(_UNDER, "")
     if under and os.environ.get(SKIP_ALLOWLISTED) and under in _allowed():
         # Said here: an exit says nothing of itself.
         print(f"mutation: {under} is on the allowlist: not run in the gate on a change", flush=True)
         pytest.exit(returncode=0)
-    if under and under != _MUTMUT_S_CHECK:
+    if under not in _MUTMUT_S_OWN:
         _held_to_an_allowance(MEMORY_ALLOWANCE)
     given = os.environ.get(_GIVEN)
     root = Path(tempfile.mkdtemp(prefix=f"{PREFIX}{os.getpid()}-", dir=given or None))
