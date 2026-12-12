@@ -589,3 +589,66 @@ def test_nothing_is_noted_where_the_run_named_no_file_or_under_no_mutant(
 
     assert "EXIT 1" in out, out
     assert not (tmp_path / "noted").exists()
+
+
+# --- A mutant on the allowlist is not run in the gate on a change ---
+
+# The name by which the run tells a session that the gate on a change skips what the allowlist
+# names.
+_SKIP = "ASSAY_MUTATION_SKIP_ALLOWLISTED"
+_ALLOWED = f"# equivalent\n\n{_MUTANT}@00000000: SQLite reads a keyword whatever its case\n"
+_ANOTHER = "calc.calc.x_add__mutmut_2@00000000: equivalent\n"
+_RUNS_A_FAILING_TEST = """def test_fails():
+    assert 0
+"""
+
+
+def _a_session_under(tmp_path: Path, allowlist: str | None, *, gate: bool) -> str:
+    """A session under ``_MUTANT``, with ``allowlist`` as the file of that name in the session's
+    directory (``None``: no such file), told by the run that it is the gate on a change
+    (``gate``) or told nothing of it; what the session printed."""
+    if allowlist is not None:
+        (tmp_path / "mutants").mkdir()
+        (tmp_path / "mutants" / "mutmut-allowlist.txt").write_text(allowlist, encoding="utf-8")
+    given = {mutation_temps.FAILED_TESTS: str(tmp_path / "noted"), "MUTANT_UNDER_TEST": _MUTANT}
+    if gate:
+        given[_SKIP] = "1"
+    return _a_session_noting(tmp_path, given, probe=_RUNS_A_FAILING_TEST)
+
+
+def test_in_the_gate_on_a_change_a_session_under_a_mutant_the_allowlist_names_ends_at_once(
+    tmp_path: Path,
+) -> None:
+    # The gate on a change does not judge an entry: the nightly run does. A mutant the allowlist
+    # names is not run there. Its session ends before a test is collected, and ends well, so
+    # that mutmut counts the mutant as one that survived and the entry holds.
+    out = _a_session_under(tmp_path, _ALLOWED, gate=True)
+
+    assert "EXIT 0" in out, out
+    assert f"mutation: {_MUTANT} is on the allowlist: not run in the gate on a change" in out, out
+    assert "test_fails" not in out, out
+    assert not (tmp_path / "noted").exists()
+
+
+def test_in_the_nightly_run_a_session_under_a_mutant_the_allowlist_names_runs_the_tests(
+    tmp_path: Path,
+) -> None:
+    # The nightly run judges the entries: there the mutant's tests are run.
+    out = _a_session_under(tmp_path, _ALLOWED, gate=False)
+
+    assert "EXIT 1" in out, out
+    assert (tmp_path / "noted").exists()
+    assert "is on the allowlist: not run" not in out, out
+
+
+@pytest.mark.parametrize(
+    "allowlist", [_ANOTHER, None], ids=["the allowlist names another mutant", "no allowlist"]
+)
+def test_in_the_gate_on_a_change_a_session_under_a_mutant_no_entry_allows_runs_the_tests(
+    tmp_path: Path, allowlist: str | None
+) -> None:
+    # What survives there is what the gate is for.
+    out = _a_session_under(tmp_path, allowlist, gate=True)
+
+    assert "EXIT 1" in out, out
+    assert (tmp_path / "noted").exists()

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import textwrap
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -2829,6 +2829,151 @@ def test_with_the_real_mutmut_what_the_test_printed_is_told(git_repo: GitRepo) -
         assert machinery not in done.stdout, (machinery, done.stdout)
 
 
+# --- A mutant on the allowlist is not run in the gate on a change ---
+
+# The name by which the run tells a session that the gate on a change skips what the allowlist
+# names.
+_SKIP = "ASSAY_MUTATION_SKIP_ALLOWLISTED"
+
+# What the script that stands in for mutmut does: it keeps what it was told through the
+# environment, by what it was asked. `RESULTS` and `SHOWN` are put in by the helper that
+# writes it.
+_TELLING = """
+import json, os, sys
+
+with open(os.environ["TOLD_WHERE"], "a") as told:
+    said = [
+        sys.argv[1],
+        os.environ.get("ASSAY_MUTATION_SKIP_ALLOWLISTED"),
+        os.environ.get("ASSAY_MUTATION_FAILED_TESTS"),
+    ]
+    told.write(json.dumps(said) + "\\n")
+if sys.argv[1] == "results":
+    print(RESULTS)
+elif sys.argv[1] == "show":
+    print(SHOWN)
+"""
+
+
+def _mutmut_telling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[], list[list[str | None]]]:
+    """mutmut in place of the real one, as a script: it keeps what it was told through the
+    environment, by what it was asked; it answers that the one mutant survived, and shows
+    ``_SHOWN``. What it kept, read each time what is given back is called."""
+    kept = tmp_path / "told.jsonl"
+    script = tmp_path / "mutmut"
+    answers = {
+        "RESULTS": _results_of(f"{_ADD_1}: survived"),
+        "SHOWN": _SHOWN,
+    }
+    script.write_text(
+        f"#!{sys.executable}\n"
+        + _TELLING.replace("RESULTS", repr(answers["RESULTS"])).replace(
+            "SHOWN", repr(answers["SHOWN"])
+        ),
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setattr(mutation, "_mutmut", lambda: str(script))
+    monkeypatch.setenv("TOLD_WHERE", str(kept))
+    (tmp_path / "temps").mkdir()
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "temps"))
+
+    def told() -> list[list[str | None]]:
+        text = kept.read_text(encoding="utf-8") if kept.exists() else ""
+        return [json.loads(line) for line in text.splitlines()]
+
+    return told
+
+
+def test_the_gate_on_a_change_tells_mutmut_and_its_sessions_to_skip_the_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The sessions mutmut starts are told through the environment, as they are told where to
+    # note what fails. A run given no baseline is the gate on a change.
+    told = _mutmut_telling(tmp_path, monkeypatch)
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    # Asked to run, to read the results and to show a mutant, and told the same each time.
+    where = str(mutation._notes_dir() / mutation.FAILED)
+    assert told() == [["run", "1", where], ["results", "1", where], ["show", "1", where]], told()
+
+
+def test_the_nightly_run_tells_its_sessions_nothing_of_skipping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The nightly run judges the entries, and so runs the mutants they are for.
+    told = _mutmut_telling(tmp_path, monkeypatch)
+    baseline = mutation.read_baseline(_baseline({"src/calc/calc.py": 1}, parts=1))
+    ratchet = mutation.Ratchet(baseline, 1, 1, None, ("src/calc/calc.py",))
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False, ratchet=ratchet) == 0
+
+    where = str(mutation._notes_dir() / mutation.FAILED)
+    assert told() == [
+        ["run", None, where],
+        ["results", None, where],
+        ["show", None, where],
+    ], told()
+
+
+_ENTRY_FOR_ADD = f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"
+
+
+def test_in_the_gate_on_a_change_a_mutant_the_tests_would_kill_is_not_run_and_its_entry_holds(
+    git_repo: GitRepo,
+) -> None:
+    # The tests can kill this mutant, so its entry is one the tests have made unneeded. The
+    # gate on a change is not the run to see that: it does not run the mutant, counts it among
+    # the survivors the allowlist holds, and passes.
+    _project(git_repo, other=None)
+    git_repo.commit({_ALLOWLIST: _ENTRY_FOR_ADD})
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "mutation: 1 mutant(s) on the allowlist were not run" in done.stdout, done.stdout
+    assert "1 mutants: 0 killed, 1 survived, 1 on the allowlist" in done.stdout, done.stdout
+    assert "asking again" not in done.stdout, done.stdout
+    assert mutation.read_results(git_repo.path) == [mutation.Mutant(_ADD_1, "survived")]
+
+
+def test_in_a_nightly_part_the_same_mutant_is_run_and_its_entry_refused(git_repo: GitRepo) -> None:
+    # The nightly run runs it: the test kills it, the run asks for it again, kills it again,
+    # and refuses the entry. What the gate on a change left alone is caught there.
+    _project(git_repo, other=None)
+    git_repo.commit(
+        {_ALLOWLIST: _ENTRY_FOR_ADD, _BASELINE: _baseline({"src/calc/calc.py": 1}, parts=1)}
+    )
+
+    done = _run(git_repo.path, "--all", "--shard", "1/1", "--baseline", _BASELINE)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: asking again for 1 mutant(s) an entry allows that a test killed" in (
+        done.stdout
+    ), done.stdout
+    assert f"mutation: {_ALLOWLIST}:1: {_ADD_1}: it is killed now" in done.stdout, done.stdout
+    assert "were not run" not in done.stdout, done.stdout
+
+
+def test_a_survivor_no_entry_allows_still_fails_the_gate_on_a_change(git_repo: GitRepo) -> None:
+    # Skipping what the allowlist names lets nothing else through: beside the one not run, a
+    # mutant no entry allows survives and fails the run.
+    _project(git_repo, other=_WEAK_TOO)
+    git_repo.commit({_ALLOWLIST: _ENTRY_FOR_ADD})
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "survived  calc.other.x_twice__mutmut_1" in done.stdout, done.stdout
+    assert "survived  calc.other.x_twice__mutmut_2" in done.stdout, done.stdout
+    assert "survived  calc.calc.x_add__mutmut_1" not in done.stdout, done.stdout
+    assert "mutation: 1 mutant(s) on the allowlist were not run" in done.stdout, done.stdout
+    assert "3 mutants: 0 killed, 3 survived, 1 on the allowlist" in done.stdout, done.stdout
+
+
 @pytest.mark.parametrize("status", ["timeout", "suspicious", "segfault", "inconclusive"])
 def test_a_mutant_the_tests_did_not_settle_fails_no_run(status: str) -> None:
     assert not mutation.fails_the_run(mutation.Mutant("a", status)), status
@@ -3567,6 +3712,24 @@ def test_the_reading_says_what_each_shard_found_and_fails_if_one_did(
         out
     ), out
     assert "mutation: 12 mutants: 10 killed, 1 survived, 1 inconclusive" in out, out
+
+
+def test_the_reading_says_that_those_on_the_allowlist_were_not_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The verdict's own log is where the gate is read: it is to say that the count on the
+    # allowlist is of mutants no test was run under.
+    where = tmp_path / "mutation-results"
+    _kept_result(where, 1, 1, found={"killed": 997, "survived": 3}, allowlisted=3)
+
+    assert _exit_of(["--join", str(where), "--shards", "1", "--ended", "success,success"]) == 0
+
+    out = capsys.readouterr().out
+    assert "1000 mutants: 997 killed, 3 survived, 3 on the allowlist" in out, out
+    assert (
+        "mutation: those on the allowlist were not run: the nightly run judges them and "
+        "their entries"
+    ) in out, out
 
 
 def test_the_reading_passes_when_every_shard_passed_and_counts_what_they_found_together(
