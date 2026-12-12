@@ -609,17 +609,17 @@ def run(
     *,
     everything: bool,
     ratchet: Ratchet | None = None,
-    functions: Mapping[str, tuple[str, ...]] | None = None,
+    functions: Mapping[str, tuple[str, ...] | None] | None = None,
 ) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
     caught, or is on the allowlist as it was entered, or came to no verdict twice; 1 otherwise.
     Under a ``ratchet``, a part passes with as many survivors as the baseline holds for the
     files in it and the margin on that (``limit``), and no more.
 
-    With ``functions``, each file in it is cut to the functions named, the ones a change
+    With ``functions``, each file it names functions of is cut to those, the ones a change
     touched (``changed_functions``): mutmut is asked for their mutants alone, and the run
-    judges those alone. A file not in it is mutated whole, and with no ``functions`` at all
-    mutmut is asked for nothing by name, as it always was."""
+    judges those alone. A file it holds nothing for, or leaves out, is mutated whole, and with
+    no ``functions`` at all mutmut is asked for nothing by name, as it always was."""
     # What the sessions of a run that was killed left behind goes first: no root of this
     # run's is to lie among them.
     print(f"mutation: removed {_sweep()} temporary root(s) left behind")
@@ -635,10 +635,9 @@ def run(
     entries = read_allowlist(held)
     print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
     for name in files:
-        if functions is not None and functions.get(name) is not None:
-            print(
-                f"mutation: {name}: the functions the change touched: {' '.join(functions[name])}"
-            )
+        cut = functions.get(name) if functions is not None else None
+        if cut is not None:
+            print(f"mutation: {name}: the functions the change touched: {' '.join(cut)}")
     asked = (
         []
         if functions is None
