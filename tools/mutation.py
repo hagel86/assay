@@ -46,18 +46,18 @@ for the workflow; ``--shard`` runs one shard and ``--result`` writes what it fou
 reads what every attempt's shards wrote, by the newest of each, and fails unless the plan's
 job and every shard's ended well and every result is there, right and ended with 0.
 
-A mutant the tests did not settle is not judged on one run. mutmut counts a mutant whose
-tests ran out of their time with the killed; a session that ended without a verdict of its
-own, or a mutant that crashed, it calls ``suspicious`` or ``segfault``, and these fail a run
-that goes by the statuses alone. Each is asked for again, once, by name, with twice the time.
-Killed then, it is killed; survived then, it fails the run as any survivor does. One that
-comes to no verdict again is reported as ``inconclusive``, with what it changes, and fails
-nothing: an entry for it on the allowlist stays.
+A mutant the tests did not settle is judged on the one run. With no entry at stake a time-out
+counts as caught, as mutmut counts it, and is asked for no more: a run that gave it more time
+would learn whether it survives at the cost of its time limit once more. A session that ended
+without a verdict of its own, or a mutant that crashed, mutmut calls ``suspicious`` or
+``segfault``, and these fail a run that goes by the statuses alone; here each is reported as
+``inconclusive``, with what it changes, and fails nothing. Under an entry on the allowlist a
+time-out is no verdict too: the entry stays.
 
 A mutant on the allowlist is not judged on one kill either. On a loaded machine a test fails
 now and then under a mutant it cannot tell from the original, and mutmut counts the mutant
-with the killed. Such a mutant is asked for again in the run that asks for those the tests did
-not settle. Killed again, its entry is refused as one the tests have made unneeded, and the
+with the killed. Such a mutant is asked for again, once, by name and under the configuration
+of the first run. Killed again, its entry is refused as one the tests have made unneeded, and the
 refusal names the tests that failed under it; not killed again, the entry stays, and the kill
 is told as a warning of the run, with the test that failed the first time. The sessions note
 what fails under a mutant for the run alone (``tools/mutation_temps.py``), with what the test

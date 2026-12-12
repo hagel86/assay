@@ -150,17 +150,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   --clean-temp` takes away the roots that sessions killed before they ended left behind, as
   every run does before it starts.
 
-- A mutant the tests did not settle — its tests ran out of their time, the session ended
-  without a verdict, or it crashed — counts as caught no longer, and fails the run no longer.
-  It is run once more, with twice the time: killed then, it is killed; survived then, it fails
-  the run as any survivor does; and one that comes to no verdict again is reported as
-  `inconclusive`, with what it changes, in the log and in the step's summary, and an entry for
-  it on the allowlist stays. Before, a mutant whose tests ran out of time counted as killed,
-  so an allowlisted one was refused as one a test had killed, and one that would have survived
-  passed as caught.
+- A mutant whose tests ran out of time counts as caught, as mutmut counts it, and is run no
+  more. One whose session ended without a verdict, or that crashed, is reported as
+  `inconclusive`, with what it changes, in the log and in the step's summary, and fails the run
+  nothing. Under an entry on the allowlist neither is a kill, and the entry stays. Before, every
+  mutant the tests did not settle was run once more with twice its time, which on a loaded
+  runner cost a hanging mutant its time limit twice; and before that a mutant whose tests ran
+  out of time counted as killed, so an allowlisted one was refused as one a test had killed.
 
 - A mutant on the allowlist that a test is said to have killed is asked for again once, with
-  twice the time, before its entry is refused as one the tests have made unneeded. Killed
+  the time limit of the first run, before its entry is refused as one the tests have made
+  unneeded. Killed
   again, the entry is refused as before, and the refusal names the tests that failed under it;
   not killed again, the entry stays, and the kill is told as a warning of the run, with the
   test that failed the first time. Before, one failure under such a mutant refused its entry.

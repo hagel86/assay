@@ -86,11 +86,12 @@ equivalent: write the test.
 A run starts by taking away the temporary roots that sessions killed before it left
 behind; `uv run python -m tools.mutation --clean-temp` does that alone.
 
-A mutant the tests do not settle is asked for again once, with twice the
-time; one that comes to no verdict again is reported as inconclusive and
-fails the run nothing. One on the allowlist that a test is said to have
-killed is asked for again too: its entry is refused as unneeded only if it is
-killed again, and the refusal names the tests that failed under it. Each test
+A mutant whose tests ran out of time counts as caught; one whose session
+ended without a verdict, or that crashed, is reported as inconclusive and
+fails the run nothing. Only a mutant on the allowlist that a test is said to
+have killed is asked for again, once and with the same time: its entry is
+refused as unneeded only if it is killed again, and the refusal names the
+tests that failed under it. Each test
 that failed under a mutant on the allowlist, or under one asked for again, is
 told with what it printed, in the short form: read that before changing the
 entry or the test.

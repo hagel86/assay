@@ -395,14 +395,14 @@ A run names each surviving mutant with the lines it changes, and prints the line
 input, so no test could fail on it), with the reason. A mutant that is merely untested is not
 equivalent: write the test.
 
-A mutant whose tests do not settle it — they run out of their time, the session ends without
-a verdict, or it crashes — is run once more, with twice the time. Killed then, it is killed;
-survived then, it fails the run as any survivor does. One that comes to no verdict again is
-reported as *inconclusive*, with what it changes, in the log and in the step's summary, and
-fails nothing: an entry for it on the allowlist stays.
+A mutant whose tests run out of their time counts as caught, and is run no more: the gate is not
+to spend its time limit once more to learn whether the mutant survives. A mutant whose session
+ends without a verdict, or that crashes, is reported as *inconclusive*, with what it changes, in
+the log and in the step's summary, and fails nothing. Under an entry on the allowlist neither is
+a kill: the entry stays, and a time-out there is reported as inconclusive too.
 
-A mutant on the allowlist that a test is said to have killed is run once more too, with twice
-the time. Killed again, its entry is refused as one the tests have made unneeded, and the
+A mutant on the allowlist that a test is said to have killed is run once more, with the same
+time. Killed again, its entry is refused as one the tests have made unneeded, and the
 refusal names the tests that failed under it. Not killed again, the entry stays, and the run
 says so as a warning, with the test that failed the first time: one failure under a mutant
 that survives every other time is no verdict, and that test is the one to look into.
