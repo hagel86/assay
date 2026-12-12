@@ -16,13 +16,19 @@ or else under the machine's, and keeps it with the session: when the session end
 taken away, and the process has its environment back for the session that follows it in the
 same process. The root's name holds the number of the session's own process, which under
 mutmut is a worker's, and not the fork server's that every worker is a child of.
+
+A session that is killed before it ends leaves its root behind. ``clean_temp`` takes such roots
+away: one whose process is no more, and one a day old or older, since a process number is
+used again in time.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +36,10 @@ import pytest
 
 PREFIX = "pytest-mutmut-"
 _GIVEN = "PYTEST_DEBUG_TEMPROOT"
+_A_DAY = 24 * 60 * 60
+# A root's name: the prefix, the number of the session's process, a dash, and what mkdtemp
+# added to make the name its own.
+_ROOT = re.compile(rf"{re.escape(PREFIX)}(\d+)-")
 
 
 def _where() -> Path:
@@ -72,3 +82,35 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         own.take_away()
         del session.config.stash[_own_temps]
 
+
+def _is_no_more(number: int) -> bool:
+    """Whether no process has the number any more. One of another user's is taken for one that
+    is alive: the question is refused, and a day settles it."""
+    try:
+        os.kill(number, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def clean_temp(where: Path | None = None, *, now: float | None = None) -> int:
+    """Take away the temporary roots sessions left behind, and say how many went. They are
+    looked for directly under ``where``, which is where a session makes its root unless it is
+    given another. A root goes whose process is no more, and one that is a day old or older.
+    Only a directory a session named is touched, whatever else lies there and however old.
+    A ``where`` that cannot be looked into is refused as the disk refuses it."""
+    where = _where() if where is None else where
+    today = time.time() if now is None else now
+    removed = 0
+    with os.scandir(where) as entries:
+        for entry in entries:
+            found = _ROOT.match(entry.name)
+            if found is None or not entry.is_dir(follow_symlinks=False):
+                continue
+            age = today - entry.stat(follow_symlinks=False).st_mtime
+            if _is_no_more(int(found[1])) or age >= _A_DAY:
+                shutil.rmtree(entry.path, ignore_errors=True)
+                removed += not os.path.exists(entry.path)
+    return removed
