@@ -4690,3 +4690,49 @@ slab 166300264
 some avg10=0.00 avg60=0.00 avg300=0.00 total=1816
 full avg10=0.00 avg60=0.00 avg300=0.00 total=1743
 processes 181
+2026-12-12T20:16:58Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1326       12531          51        2520       14655
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+2128474    2515 179180      02:03 Sl   mutmut
+2135387 2128474 174312      00:10 R    mutmut: assay.e
+2135386 2128474 173712      00:10 S    mutmut: assay.c
+2135385 2128474 173688      00:10 S    mutmut: assay.c
+   2283    2264 150328   01:42:44 Sl   Runner.Worker
+   2264    2086 121144   01:42:46 Sl   Runner.Listener
+   2176    2131 117576   01:45:57 Sl   provjobd2812969
+   2515    2511 110636   01:42:32 S    python
+/sys/fs/cgroup/memory.stat
+anon 659746816
+file 2387021824
+kernel 235724800
+shmem 54140928
+slab 169032264
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=1816
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1743
+processes 178
+2026-12-12T20:17:28Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1351       12411          51        2615       14630
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+2135387 2128474 182672      00:40 S    mutmut: assay.e
+2128474    2515 179180      02:33 Sl   mutmut
+2135386 2128474 173712      00:40 S    mutmut: assay.c
+2135385 2128474 173688      00:40 S    mutmut: assay.c
+   2283    2264 150328   01:43:14 Sl   Runner.Worker
+   2264    2086 121192   01:43:16 Sl   Runner.Listener
+   2176    2131 117428   01:46:27 Sl   provjobd2812969
+   2515    2511 110636   01:43:02 S    python
+/sys/fs/cgroup/memory.stat
+anon 678477824
+file 2465611776
+kernel 270905344
+shmem 54140928
+slab 204212080
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=1816
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1743
+processes 178
