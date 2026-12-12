@@ -780,3 +780,49 @@ slab 103489392
 some avg10=0.00 avg60=0.00 avg300=0.00 total=216
 full avg10=0.00 avg60=0.00 avg300=0.00 total=24
 processes 204
+2026-12-12T18:51:53Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        5053        8927          49        2080       10646
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+  82327    2573 1544120     00:06 R    mutmut: assay.c
+  82411    2573 1206544     00:04 R    mutmut: assay.c
+  82412    2573 1062960     00:03 R    mutmut: assay.c
+  82326    2573 815940      00:06 R    mutmut: assay.c
+   2573    2451 465624      14:58 Sl   mutmut
+   2213    2194 166704      17:40 Sl   Runner.Worker
+   2451    2447 118916      17:25 S    python
+   2181    2177 116188      17:41 Sl   provjobd1469867
+/sys/fs/cgroup/memory.stat
+anon 4187303936
+file 2057768960
+kernel 178601984
+shmem 51474432
+slab 102519664
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=217
+full avg10=0.00 avg60=0.00 avg300=0.00 total=25
+processes 204
+2026-12-12T18:52:23Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700       14871         230          20         908         828
+Swap:           3071        2876         195
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+  82412    2573 4422248     00:33 D    mutmut: assay.c
+  82411    2573 4292588     00:34 D    mutmut: assay.c
+  82327    2573 4136524     00:36 D    mutmut: assay.c
+  82326    2573 1828756     00:36 D    mutmut: assay.c
+   2181    2177 89264       18:12 Sl   provjobd1469867
+   1210       1 23268       18:26 Ss   php-fpm8.5
+   1209       1 22116       18:26 Ss   networkd-dispat
+   2573    2451 20840       15:28 Sl   mutmut
+/sys/fs/cgroup/memory.stat
+anon 14643875840
+file 887533568
+kernel 170766336
+shmem 21557248
+slab 68081208
+/proc/pressure/memory
+some avg10=12.74 avg60=3.87 avg300=0.88 total=2767863
+full avg10=12.31 avg60=3.73 avg300=0.85 total=2692694
+processes 210
