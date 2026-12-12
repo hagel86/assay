@@ -1,6 +1,7 @@
 """Mutation testing for a change: the source files it touched, or all of them.
 
     uv run python -m tools.mutation --base origin/main   # what a pull request changed
+    uv run python -m tools.mutation --base origin/main --functions   # the functions it touched
     uv run python -m tools.mutation --all                 # every file under src/, nightly
     uv run python -m tools.mutation --all --shard 3/6     # the third of six parts of that
     uv run python -m tools.mutation --all --shard 3/6 --baseline mutmut-baseline.json \\
@@ -22,6 +23,10 @@ own.
 The nightly run's parts are cut by the number of mutants in their files, as mutmut's own
 generator counts them, so that the parts share the mutants and not the bytes. A file's bytes
 say little of the work it is: one has a mutant to a dozen bytes of it, another to fifty.
+
+With ``--functions`` a pull request's run mutates the functions the change touched in each
+file, and judges their mutants alone; the whole of a file where the change cannot be put
+inside functions (``changed_functions``).
 
 A mutant the tests did not settle is not judged on one run. mutmut counts a mutant whose
 tests ran out of their time with the killed; a session that ended without a verdict of its
@@ -46,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import hashlib
 import json
 import os
@@ -138,6 +144,166 @@ def changed_files(root: Path, base: str) -> list[str]:
     return sorted(name for name in done.stdout.splitlines() if name.endswith(".py"))
 
 
+# What ``git diff -U0`` says of a hunk's place in the two files: the first line it takes away
+# and how many, the first it puts in their place and how many.
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _functions_of(tree: ast.Module) -> dict[str, list[tuple[int, int]]]:
+    """The lines of each function mutmut makes mutants of, by the name it gives it: a function
+    at the top level of the module (``x_<name>``) and a method of a class at the top level
+    (``xǁ<Class>ǁ<name>``), from its first decorator, or its ``def``, to its last line. What is
+    nested in a function is inside it."""
+    found: dict[str, list[tuple[int, int]]] = {}
+
+    def add(name: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        first = node.decorator_list[0].lineno if node.decorator_list else node.lineno
+        found.setdefault(name, []).append((first, node.end_lineno or first))
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add(f"x_{node.name}", node)
+        elif isinstance(node, ast.ClassDef):
+            for sub in node.body:
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    add(f"xǁ{node.name}ǁ{sub.name}", sub)
+    return found
+
+
+def _function_at(spans: Mapping[str, list[tuple[int, int]]], line: int) -> str | None:
+    """The function a line of a file is in, by the names ``_functions_of`` gives them."""
+    for name, ranges in spans.items():
+        if any(first <= line <= last for first, last in ranges):
+            return name
+    return None
+
+
+def _is_nothing(line: str) -> bool:
+    """Whether a line is no code: blank, or a comment's, whoever's it is."""
+    text = line.strip()
+    return not text or text.startswith("#")
+
+
+def _git_says(root: Path, *args: str) -> str | None:
+    """What ``git <args>`` prints in ``root``, or ``None`` where git fails."""
+    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def _touched_functions(root: Path, base: str, name: str) -> tuple[str, ...] | None:
+    """The functions of the file ``name`` the change from ``base`` touched, or ``None`` for the
+    whole file, where the change cannot be put inside functions.
+
+    A hunk is read on both sides: what it puts in, by the lines of the file as it stands, and
+    what it takes away, by the lines of the file at the base. A line that is in a function
+    selects it; a blank line or a comment's between functions selects nothing. Any other line
+    outside every function — module-level code, an import, a constant, a class attribute — is
+    the whole file, since any function may be changed in what it sees. So is a hunk that
+    touches two functions, and a function taken away whole or renamed: those that called it
+    are changed too. A file that is new, renamed or unparsable is the whole file."""
+    status = _git_says(root, "diff", "--name-status", f"{base}...HEAD", "--", name) or ""
+    if not status.startswith("M\t"):
+        return None
+    merge = (_git_says(root, "merge-base", base, "HEAD") or "").strip()
+    was, now = _git_says(root, "show", f"{merge}:{name}"), _git_says(root, "show", f"HEAD:{name}")
+    if was is None or now is None:
+        return None
+    try:
+        was_spans, now_spans = _functions_of(ast.parse(was)), _functions_of(ast.parse(now))
+    except SyntaxError:
+        return None
+    was_lines, now_lines = was.split("\n"), now.split("\n")
+    touched: set[str] = set()
+    diff = _git_says(root, "diff", "-U0", "--no-color", f"{base}...HEAD", "--", name) or ""
+    for text in diff.splitlines():
+        found = _HUNK.match(text)
+        if found is None:
+            continue
+        away = int(found[2] or "1")
+        put = int(found[4] or "1")
+        was_in: set[str] = set()
+        for number in range(int(found[1]), int(found[1]) + away):
+            function = _function_at(was_spans, number)
+            if function is None:
+                if not _is_nothing(was_lines[number - 1]):
+                    return None
+            else:
+                was_in.add(function)
+        now_in: set[str] = set()
+        for number in range(int(found[3]), int(found[3]) + put):
+            function = _function_at(now_spans, number)
+            if function is None:
+                if not _is_nothing(now_lines[number - 1]):
+                    return None
+            else:
+                now_in.add(function)
+        names = was_in | now_in
+        if len(names) > 1:
+            return None
+        for function in names:
+            if function not in now_spans:
+                return None
+            touched.add(function)
+    return tuple(sorted(touched)) or None
+
+
+def _mutant_names(root: Path, name: str) -> list[str]:
+    """The names mutmut's generator gives the mutants of the source file ``name`` under
+    ``root``, as it gives them: without the module, ``x_f__mutmut_1``. A file that cannot be
+    read, or that mutmut refuses, fails the run and is named, as one that does not parse is.
+    The generator is asked for when the parts are cut and the functions selected, and is not
+    needed before."""
+    try:
+        text = (root / name).read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise MutationError(f"{name}: not text ({error})") from error
+    except OSError as error:
+        raise MutationError(f"{name}: cannot be read ({error})") from error
+    try:
+        from mutmut.mutation.file_mutation import mutate_file_contents
+    except ImportError as error:
+        raise MutationError("mutmut is not installed: uv sync --all-groups") from error
+    try:
+        return list(mutate_file_contents(name, text).mutant_names)
+    except Exception as error:  # mutmut's ways of refusing a file are its own
+        raise MutationError(f"{name}: mutmut makes no mutant of it ({error})") from error
+
+
+def changed_functions(root: Path, base: str) -> dict[str, tuple[str, ...] | None]:
+    """What a change is to mutate, file by file: each Python file under ``src/`` that ``HEAD``
+    has otherwise than ``base``, and of it the functions the change touched, by the names
+    mutmut gives them — or ``None`` for the whole file
+    (``_touched_functions``). Of a file cut to functions, only those mutmut makes mutants of
+    are asked for: mutmut stops on a name no mutant has. A file left with none is left out, as
+    a file with nothing to mutate is."""
+    found: dict[str, tuple[str, ...] | None] = {}
+    for name in changed_files(root, base):
+        touched = _touched_functions(root, base, name)
+        if touched is not None:
+            made = {mutant.rsplit("__mutmut_", 1)[0] for mutant in _mutant_names(root, name)}
+            touched = tuple(function for function in touched if function in made)
+            if not touched:
+                continue
+        found[name] = touched
+    return found
+
+
+def _module_of(name: str) -> str:
+    """The module of a file under ``src/``, as mutmut begins the name of each of its mutants."""
+    return name.removeprefix(f"{SOURCE}/").removesuffix(".py").replace("/", ".")
+
+
+def mutant_patterns(name: str, functions: tuple[str, ...] | None) -> list[str]:
+    """What asks ``mutmut run`` for the mutants of ``functions`` in the file ``name``: the globs
+    it matches the whole name of a mutant against. A function's mutants end in
+    ``x_f__mutmut_<n>`` and a method's in ``xǁCǁm__mutmut_<n>``; a file's whole are those of
+    its functions and of its methods."""
+    module = _module_of(name)
+    if functions is None:
+        return [f"{module}.x_*", f"{module}.xǁ*"]
+    return [f"{module}.{function}__mutmut_*" for function in functions]
+
+
 def every_file(root: Path) -> list[str]:
     """Every Python file under ``src/``. A directory that cannot be looked into fails the
     run and is named: what it holds is not passed over as if it were nothing."""
@@ -203,21 +369,8 @@ def mutants_in(root: Path, name: str) -> int:
     """How many mutants mutmut makes of the source file ``name`` under ``root``, by the
     generator mutmut runs itself: the count a run reports for the file. A file that cannot
     be read, or that mutmut refuses, fails the run and is named, as one that does not parse
-    is. The generator is asked for when the parts are cut, and is not needed before."""
-    try:
-        text = (root / name).read_text(encoding="utf-8")
-    except UnicodeDecodeError as error:
-        raise MutationError(f"{name}: not text ({error})") from error
-    except OSError as error:
-        raise MutationError(f"{name}: cannot be read ({error})") from error
-    try:
-        from mutmut.mutation.file_mutation import mutate_file_contents
-    except ImportError as error:
-        raise MutationError("mutmut is not installed: uv sync --all-groups") from error
-    try:
-        return len(mutate_file_contents(name, text).mutant_names)
-    except Exception as error:  # mutmut's ways of refusing a file are its own
-        raise MutationError(f"{name}: mutmut makes no mutant of it ({error})") from error
+    is."""
+    return len(_mutant_names(root, name))
 
 
 def shard(root: Path, files: list[str], index: int, count: int) -> list[str]:
@@ -310,15 +463,23 @@ class Mutant:
     status: str
 
 
-def read_results(root: Path) -> list[Mutant]:
-    """Every mutant mutmut made, with what it found, as ``mutmut results`` tells them."""
+def _is_asked(name: str, asked: Sequence[str]) -> bool:
+    """Whether a pattern the run gave mutmut names the mutant ``name``. With none given, every
+    mutant is the run's."""
+    return not asked or any(fnmatch.fnmatch(name, pattern) for pattern in asked)
+
+
+def read_results(root: Path, asked: Sequence[str] = ()) -> list[Mutant]:
+    """Every mutant mutmut made, with what it found, as ``mutmut results`` tells them. With
+    ``asked``, the patterns the run gave mutmut, only the mutants a pattern names: the others
+    were not asked for, and their ``not checked`` is not a mutant the run forgot."""
     done = _mutmut_in(root, "results", "--all", "true")
     if done.returncode != 0:
         raise MutationError(f"cannot read mutmut's results: {done.stderr.strip()}")
     mutants = []
     for line in done.stdout.splitlines():
         name, _, status = line.strip().partition(": ")
-        if name and status:
+        if name and status and _is_asked(name, asked):
             mutants.append(Mutant(name, status))
     if not mutants:
         raise MutationError("mutmut made no mutant, so nothing was checked")
@@ -370,14 +531,19 @@ def _sweep() -> int:
 
 
 def _ask_again(
-    root: Path, files: list[str] | None, mutants: Sequence[Mutant]
+    root: Path,
+    files: list[str] | None,
+    mutants: Sequence[Mutant],
+    asked: Sequence[str] = (),
 ) -> tuple[list[Mutant], dict[str, str]]:
     """Run the mutants the tests did not settle once more, by name, with twice the time a run
-    gives their tests, and give back what the run is to go by: every mutant as it stands now,
-    and by name those that came to no verdict again, with the status they have. That is the
-    one they had, or ``not checked`` where mutmut threw it away and the run then ended before
-    the mutant came up. A mutant that came to a verdict, killed or survived, is left out of
-    the second: it is judged with the rest."""
+    gives their tests, and give back what the run is to go by: every mutant the run was asked
+    for as it stands now, and by name those that came to no verdict again, with the status
+    they have. That is the one they had, or ``not checked`` where mutmut threw it away and the
+    run then ended before the mutant came up. A mutant that came to a verdict, killed or
+    survived, is left out of the second: it is judged with the rest. The results are read
+    through ``asked``, the patterns the run gave mutmut: the mutants of a function the run was
+    not asked for are left as they were the first time, and judged no more now."""
     names = {mutant.name for mutant in mutants if mutant.status in UNSETTLED}
     print(
         f"mutation: asking again for {len(names)} mutant(s) the tests did not settle, with "
@@ -394,7 +560,7 @@ def _ask_again(
             file=sys.stderr,
         )
     try:
-        after = read_results(root)
+        after = read_results(root, asked)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         after = list(mutants)
@@ -437,11 +603,23 @@ def _tell_of_unsettled(unsettled: Mapping[str, str], changes: Mapping[str, str])
             to.write("\n".join(said) + "\n")
 
 
-def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | None = None) -> int:
+def run(
+    root: Path,
+    files: list[str],
+    *,
+    everything: bool,
+    ratchet: Ratchet | None = None,
+    functions: Mapping[str, tuple[str, ...] | None] | None = None,
+) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
     caught, or is on the allowlist as it was entered, or came to no verdict twice; 1 otherwise.
     Under a ``ratchet``, a part passes with as many survivors as the baseline holds for the
-    files in it and the margin on that (``limit``), and no more."""
+    files in it and the margin on that (``limit``), and no more.
+
+    With ``functions``, each file it names functions of is cut to those, the ones a change
+    touched (``changed_functions``): mutmut is asked for their mutants alone, and the run
+    judges those alone. A file it holds nothing for, or leaves out, is mutated whole, and with
+    no ``functions`` at all mutmut is asked for nothing by name, as it always was."""
     # What the sessions of a run that was killed left behind goes first: no root of this
     # run's is to lie among them.
     print(f"mutation: removed {_sweep()} temporary root(s) left behind")
@@ -456,23 +634,32 @@ def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | No
         raise MutationError(f"{ALLOWLIST}: cannot be read ({error})") from error
     entries = read_allowlist(held)
     print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
+    for name in files:
+        cut = functions.get(name) if functions is not None else None
+        if cut is not None:
+            print(f"mutation: {name}: the functions the change touched: {' '.join(cut)}")
+    asked = (
+        []
+        if functions is None
+        else [pattern for name in files for pattern in mutant_patterns(name, functions.get(name))]
+    )
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
     shutil.rmtree(root / MUTANTS, ignore_errors=True)
     print(f"mutation: cleared {clear_pycache(root)} __pycache__ directories")
     config = write_config(root, None if everything else files)
     try:
-        done = _mutmut_in(root, "run", stream=True)
+        done = _mutmut_in(root, "run", *asked, stream=True)
     finally:
         config.unlink(missing_ok=True)
     if done.returncode != 0:
         print(f"mutation: mutmut could not finish (exit {done.returncode})", file=sys.stderr)
         return 1
 
-    mutants = read_results(root)
+    mutants = read_results(root, asked)
     # What the tests did not settle is asked for again, once. No verdict twice is no verdict.
     unsettled: dict[str, str] = {}
     if any(mutant.status in UNSETTLED for mutant in mutants):
-        mutants, unsettled = _ask_again(root, None if everything else files, mutants)
+        mutants, unsettled = _ask_again(root, None if everything else files, mutants, asked)
     # What each mutant that fails the run changes, each one an entry names that the run made,
     # and each one still unsettled: the first to show and to offer the line for, the second to
     # hold to its entry, the third to report.
@@ -480,7 +667,7 @@ def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | No
     failing = [mutant for mutant in mutants if fails_the_run(mutant)]
     shown = {mutant.name for mutant in failing} | (entries.keys() & made) | unsettled.keys()
     changes = {name: _mutmut_in(root, "show", name).stdout for name in sorted(shown)}
-    refused = allowlist_problems(entries.values(), mutants, changes)
+    refused = allowlist_problems(entries.values(), mutants, changes, asked)
     for name, why in refused.items():
         print(f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: {why}")
     # An entry for a mutant that came to no verdict is not this run's to judge: it stays.
@@ -619,7 +806,10 @@ def module_of(name: str) -> str | None:
 
 
 def allowlist_problems(
-    entries: Iterable[Entry], mutants: Sequence[Mutant], changes: Mapping[str, str]
+    entries: Iterable[Entry],
+    mutants: Sequence[Mutant],
+    changes: Mapping[str, str],
+    asked: Sequence[str] = (),
 ) -> dict[str, str]:
     """The entries this run refuses, by the name of the mutant each is for and with why:
     it names no mutant the run made; its mutant changes other lines than it did when the
@@ -627,12 +817,15 @@ def allowlist_problems(
 
     ``changes`` is what ``mutmut show`` says of each mutant an entry names. An entry for a
     module the run mutated nothing in is another run's to judge: a pull request's run
-    mutates the files it changed alone."""
+    mutates the files it changed alone. So is, with ``asked``, an entry for a function the
+    run was not asked for the mutants of."""
     made = {mutant.name: mutant for mutant in mutants}
     mutated = {module_of(mutant.name) for mutant in mutants}
     refused: dict[str, str] = {}
     for entry in entries:
         if module_of(entry.name) is not None and module_of(entry.name) not in mutated:
+            continue
+        if not _is_asked(entry.name, asked):
             continue
         mutant = made.get(entry.name)
         if mutant is None:
@@ -1026,6 +1219,12 @@ def main(argv: list[str] | None = None) -> int:
         "before it starts",
     )
     parser.add_argument(
+        "--functions",
+        action="store_true",
+        help="with --base: mutate the functions the change touched in each file, and the whole "
+        "of a file where the change cannot be put inside functions",
+    )
+    parser.add_argument(
         "--shard",
         metavar="I/N",
         help="with --all: mutate the part I of N that the files are cut into, each about as "
@@ -1055,6 +1254,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.all or found is None or not 1 <= int(found[1]) <= int(found[2]):
             parser.error("--shard takes I/N, 1 <= I <= N, and is for --all")
         part = (int(found[1]), int(found[2]))
+    if args.functions and not args.base:
+        parser.error("--functions is for --base: the functions a change touched")
     if args.check is not None:
         if not args.baseline:
             parser.error("--check needs --baseline: the file the parts were held to")
@@ -1067,6 +1268,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.result and not args.baseline:
         parser.error("--result is for --baseline")
     ratchet = None
+    functions: dict[str, tuple[str, ...] | None] | None = None
     if args.baseline and part is not None:
         baseline = _baseline_in(args.baseline)
         if baseline is None:
@@ -1088,6 +1290,11 @@ def main(argv: list[str] | None = None) -> int:
         if not files:
             return _nothing_to_mutate(ratchet, f"no file under {SOURCE}/ changed since {args.base}")
         files = with_something_to_mutate(root, files)
+        if args.functions:
+            # Only what a change put inside functions, and of it what mutmut makes mutants of.
+            selected = changed_functions(root, args.base)
+            files = [name for name in files if name in selected]
+            functions = {name: selected[name] for name in files}
         if part is not None:
             files = shard(root, files, *part)
             # The part's files are known once it is cut out, and the baseline is read before.
@@ -1097,9 +1304,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
     if not files:
-        return _nothing_to_mutate(ratchet, f"no function in the files under {SOURCE}/")
+        return _nothing_to_mutate(
+            ratchet,
+            f"no function in the files under {SOURCE}/"
+            if not args.functions
+            else f"no function the change touched under {SOURCE}/ that mutmut makes a mutant of",
+        )
     try:
-        return run(root, files, everything=args.all and part is None, ratchet=ratchet)
+        return run(
+            root, files, everything=args.all and part is None, ratchet=ratchet, functions=functions
+        )
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1

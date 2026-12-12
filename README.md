@@ -362,8 +362,15 @@ original. To run it by hand on a branch:
 
 ```bash
 uv run python -m tools.mutation --base origin/main   # what the branch changed under src/
+uv run python -m tools.mutation --base origin/main --functions   # the functions it touched
 uv run python -m tools.mutation --all                 # everything under src/, with no baseline
 ```
+
+With `--functions` the run mutates the functions the change touched in each file, and judges
+their mutants alone. A change that cannot be put inside functions takes the whole file:
+module-level code, an import, a class attribute, a hunk over two functions, a function deleted
+whole or renamed, a file new or renamed. Mutants of the other functions are not judged, and an
+entry of `mutmut-allowlist.txt` for one of them is another run's to judge.
 
 A run names each surviving mutant with the lines it changes, and prints the line to add to
 `mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every
