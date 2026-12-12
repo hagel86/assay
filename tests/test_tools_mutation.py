@@ -2883,7 +2883,7 @@ def test_asking_again_still_judges_the_functions_asked_for_alone(
         == 0
     ), capsys.readouterr().out
 
-    assert _runs(asked) == [("run", "calc.calc.x_add__mutmut_*"), ("run", _ADD)], asked
+    assert _runs(asked) == [("run", "calc.calc.x_add__mutmut_*"), ("run", _ADD_1)], asked
     out = capsys.readouterr().out
     assert f"inconclusive  {_ADD_1}  timeout" in out, out
     assert "not checked" not in out, out

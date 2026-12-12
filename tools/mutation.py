@@ -531,14 +531,19 @@ def _sweep() -> int:
 
 
 def _ask_again(
-    root: Path, files: list[str] | None, mutants: Sequence[Mutant]
+    root: Path,
+    files: list[str] | None,
+    mutants: Sequence[Mutant],
+    asked: Sequence[str] = (),
 ) -> tuple[list[Mutant], dict[str, str]]:
     """Run the mutants the tests did not settle once more, by name, with twice the time a run
-    gives their tests, and give back what the run is to go by: every mutant as it stands now,
-    and by name those that came to no verdict again, with the status they have. That is the
-    one they had, or ``not checked`` where mutmut threw it away and the run then ended before
-    the mutant came up. A mutant that came to a verdict, killed or survived, is left out of
-    the second: it is judged with the rest."""
+    gives their tests, and give back what the run is to go by: every mutant the run was asked
+    for as it stands now, and by name those that came to no verdict again, with the status
+    they have. That is the one they had, or ``not checked`` where mutmut threw it away and the
+    run then ended before the mutant came up. A mutant that came to a verdict, killed or
+    survived, is left out of the second: it is judged with the rest. The results are read
+    through ``asked``, the patterns the run gave mutmut: the mutants of a function the run was
+    not asked for are left as they were the first time, and judged no more now."""
     names = {mutant.name for mutant in mutants if mutant.status in UNSETTLED}
     print(
         f"mutation: asking again for {len(names)} mutant(s) the tests did not settle, with "
@@ -555,7 +560,7 @@ def _ask_again(
             file=sys.stderr,
         )
     try:
-        after = read_results(root)
+        after = read_results(root, asked)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         after = list(mutants)
@@ -655,7 +660,7 @@ def run(
     # What the tests did not settle is asked for again, once. No verdict twice is no verdict.
     unsettled: dict[str, str] = {}
     if any(mutant.status in UNSETTLED for mutant in mutants):
-        mutants, unsettled = _ask_again(root, None if everything else files, mutants)
+        mutants, unsettled = _ask_again(root, None if everything else files, mutants, asked)
     # What each mutant that fails the run changes, each one an entry names that the run made,
     # and each one still unsettled: the first to show and to offer the line for, the second to
     # hold to its entry, the third to report.
