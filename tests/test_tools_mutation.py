@@ -2977,7 +2977,9 @@ def test_the_plan_says_how_many_shards_there_are_and_which_the_workflow_is_to_ru
     assert _exit_of(["--base", base, "--functions", "--plan"]) == 0
 
     out, err = capsys.readouterr()
-    assert out == 'shards=1\nmatrix=[{"part":1}]\n', (out, err)
+    # The matrix is an object with a key, as GitHub starts jobs for it: given as an array of
+    # objects, it starts none and ends the job in failure (measured: run 48924357672).
+    assert out == 'shards=1\nmatrix={"part":[1]}\n', (out, err)
     assert "in 2 unit(s), on 1 shard(s)" in err, err
     assert "calc.many.xǁMathǁtri" in err and "calc.many.x_add" in err, err
 
@@ -2986,14 +2988,15 @@ def test_the_plan_of_a_change_with_nothing_to_mutate_says_no_shards(
     monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # An empty change passes fast: no shard runs, and the job that reads the shards is told
-    # there were none.
+    # there were none. A matrix with an empty list starts no job either, and GitHub ends that
+    # job in failure (measured: run 48924467916): the reading goes by the plan.
     base = _many(git_repo)
     monkeypatch.chdir(git_repo.path)
 
     assert _exit_of(["--base", base, "--plan"]) == 0
 
     out, err = capsys.readouterr()
-    assert out == "shards=0\nmatrix=[]\n", (out, err)
+    assert out == 'shards=0\nmatrix={"part":[]}\n', (out, err)
     assert "mutation: nothing to mutate: no file under src/ changed since" in err, err
 
 
@@ -3001,12 +3004,12 @@ def test_the_plan_of_a_change_with_nothing_to_mutate_says_no_shards(
     ("files", "blocks", "shards"),
     [
         pytest.param(1, 1, 1, id="a-small-change-is-one-shard"),
-        pytest.param(1, 130, 1, id="one-file-is-never-cut"),
-        pytest.param(2, 130, 2, id="two-files-of-more-than-600-mutants-together"),
-        pytest.param(9, 130, 8, id="no-more-than-eight"),
+        pytest.param(1, 3, 1, id="one-file-is-never-cut"),
+        pytest.param(2, 2, 2, id="two-files-of-more-than-a-shard-together"),
+        pytest.param(9, 2, 8, id="no-more-than-eight"),
     ],
 )
-def test_a_change_is_cut_by_its_mutants_into_shards_of_about_600_and_into_no_more_than_eight(
+def test_a_change_is_cut_by_its_mutants_into_shards_of_about_a_shard_and_into_no_more_than_eight(
     monkeypatch: pytest.MonkeyPatch,
     git_repo: GitRepo,
     capsys: pytest.CaptureFixture[str],
@@ -3014,11 +3017,14 @@ def test_a_change_is_cut_by_its_mutants_into_shards_of_about_600_and_into_no_mor
     blocks: int,
     shards: int,
 ) -> None:
-    # Measured on CI: about nine minutes of a shard go before its first mutant runs, and
-    # mutmut then runs 1.66 to 2.75 mutants a second, so 600 mutants are four to six minutes
-    # of a shard's fifteen. A unit, a file or a function, is never cut in two; so a change
-    # with fewer units than shards is cut into as many as it has units, and no more than
-    # eight shards run at once.
+    # Measured on CI: about nine minutes of a shard go before its first mutant runs, and mutmut
+    # then runs 1.66 to 2.75 mutants a second, so 600 mutants are four to six minutes of a
+    # shard's fifteen. The rule's own figures are test_how_many_shards_a_change_is_cut_into's;
+    # here a shard is cut for five mutants, that the counting be real and quick. A unit, a
+    # function, is never cut in two: a file's one function is one shard however many mutants it
+    # has. A change with fewer units than shards is cut into as many as it has units, and no
+    # more than eight shards run at once.
+    monkeypatch.setattr(mutation, "MUTANTS_A_SHARD", 5)
     git_repo.commit(
         {
             "pyproject.toml": '[tool.pytest.ini_options]\naddopts = "-p no:cacheprovider"\n',
@@ -3029,13 +3035,13 @@ def test_a_change_is_cut_by_its_mutants_into_shards_of_about_600_and_into_no_mor
     names = [f"src/calc/big{n}.py" for n in range(files)]
     git_repo.commit({name: _many_mutants(blocks) for name in names})
     made = sum(mutation.mutants_in(git_repo.path, name) for name in names)
-    assert (made > 600) == (blocks > 1) and (made > 8 * 600) == (files == 9), made
+    assert made == 5 * blocks * files, made
     monkeypatch.chdir(git_repo.path)
 
     assert _exit_of(["--base", base, "--plan"]) == 0
 
     out, err = capsys.readouterr()
-    matrix = json.dumps([{"part": part} for part in range(1, shards + 1)], separators=(",", ":"))
+    matrix = json.dumps({"part": list(range(1, shards + 1))}, separators=(",", ":"))
     assert out == f"shards={shards}\nmatrix={matrix}\n", (out, err)
 
 
@@ -3603,6 +3609,7 @@ def test_a_file_named_that_cannot_be_mutated_fails_the_run_and_is_named(
         pytest.param(("--functions",), id="with --functions"),
         pytest.param(("--plan",), id="with --plan"),
         pytest.param(("--shard", "1/2"), id="with --shard"),
+        pytest.param(("--baseline", "mutmut-baseline.json"), id="with --baseline"),
     ],
 )
 def test_named_files_are_given_nothing_that_needs_a_change_to_diff_against(
@@ -3613,5 +3620,8 @@ def test_named_files_are_given_nothing_that_needs_a_change_to_diff_against(
     done = _run(git_repo.path, "--files", "src/calc/calc.py", *argv)
 
     assert done.returncode == 2, done.stdout + done.stderr
-    assert "--files" in done.stderr, done.stderr
+    assert (
+        "mutation: error: --files is for a check by hand: it is given no --functions, --plan, "
+        "--shard or --baseline"
+    ) in " ".join(done.stderr.split()), done.stderr
     assert "mutation: mutating" not in done.stdout, done.stdout
