@@ -183,7 +183,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has as it starts. mutmut limits a session in time and not in memory, and a test that ran into
   a loop a mutant made endless took the runner's memory until the runner was shut down, and
   with it the part of the nightly run. Past the allowance the test fails on `MemoryError`, and
-  the mutant is killed as by any failing test.
+  the mutant is killed as by any failing test. mutmut's own sessions, which run no mutant, are
+  held to nothing.
 
 ## [0.1.0]
 

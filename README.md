@@ -432,7 +432,8 @@ On Linux a session under a mutant is held to a memory allowance: two gibibytes o
 has as it starts. mutmut limits a session in time and not in memory, and a test that runs into
 a loop a mutant made endless takes the machine's memory until the runner is shut down, and
 with it the part of the run. Past the allowance the test fails on `MemoryError`, and the mutant
-is killed as by any failing test. Elsewhere nothing is held.
+is killed as by any failing test. mutmut's own sessions, which run no mutant, are held to
+nothing: the statistics take more than the allowance on their own. Elsewhere nothing is held.
 
 **The nightly run is a ratchet.** It goes over all of `src/` in six parts, cut by the number
 of mutants in their files so that each part has about as many as the others, and thousands of
