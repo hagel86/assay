@@ -20,15 +20,23 @@ mutmut is a worker's, and not the fork server's that every worker is a child of.
 A session that is killed before it ends leaves its root behind. ``clean_temp`` takes such roots
 away: one whose process is no more, and one a day old or older, since a process number is
 used again in time.
+
+The plugin also notes, for the run alone, each test that fails under a mutant: mutmut keeps of
+a kill that it was one and not which test failed, and the run asks for a mutant an entry allows
+again before it refuses the entry on a kill. The run names the file to note in through
+``FAILED_TESTS`` in the environment, in a directory of its own (``notes_of``) that is named as
+a session's root, so that the sweep of a later run takes it away if the run is killed.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import tempfile
 import time
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +44,10 @@ import pytest
 
 PREFIX = "pytest-mutmut-"
 _GIVEN = "PYTEST_DEBUG_TEMPROOT"
+# The variable by which the run tells its sessions the file to note in what fails under a
+# mutant, and the one mutmut names the mutant under by.
+FAILED_TESTS = "ASSAY_MUTATION_FAILED_TESTS"
+_UNDER = "MUTANT_UNDER_TEST"
 _A_DAY = 24 * 60 * 60
 # A root's name: the prefix, the number of the session's process, a dash, and what mkdtemp
 # added to make the name its own.
@@ -46,6 +58,13 @@ def _where() -> Path:
     """Where a session makes its root: under the root pytest was given, or else under the
     machine's temporary directory, as pytest takes its own."""
     return Path(os.environ.get(_GIVEN) or tempfile.gettempdir())
+
+
+def notes_of(process: int) -> Path:
+    """The directory the run of the process ``process`` keeps what its sessions note for it:
+    named as a session's temporary root of that process, so that it is taken away by the rule
+    that takes such a root away when its process is no more."""
+    return _where() / f"{PREFIX}{process}-notes"
 
 
 @dataclass(frozen=True)
@@ -81,6 +100,25 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if own is not None:
         own.take_away()
         del session.config.stash[_own_temps]
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport | None, pytest.TestReport | None]:
+    """A test that fails under a mutant is noted for the run as its report is made: the
+    mutant, when in the test it failed, and the test. A note that cannot be written changes
+    nothing of the test."""
+    report = yield
+    where = os.environ.get(FAILED_TESTS)
+    if report is not None and report.failed and where and _UNDER in os.environ:
+        note = (json.dumps([os.environ[_UNDER], report.when, item.nodeid]) + "\n").encode()
+        try:
+            with open(where, "ab") as noted:
+                noted.write(note)
+        except OSError:
+            pass
+    return report
 
 
 def _is_no_more(number: int) -> bool:

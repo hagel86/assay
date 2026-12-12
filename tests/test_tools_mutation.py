@@ -2425,6 +2425,86 @@ def test_no_mutant_is_asked_again_whose_tests_settled_it(
     assert _runs(asked) == [("run",)], asked
 
 
+# --- A mutant an entry allows that a test is said to have killed ---
+
+
+def test_an_entry_whose_mutant_a_test_killed_once_is_asked_for_again_and_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # On a loaded machine a test fails now and then under a mutant it cannot tell from the
+    # original, and mutmut counts the mutant with the killed. One kill is no verdict on an
+    # entry: the run asks for the mutant again, with twice the time, and it survives there. The
+    # entry stays, the run passes, and what came of the first time is told as a warning.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: survived")]
+    asked = _mutmut_saying(monkeypatch, readings)
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    out = capsys.readouterr().out
+    assert "killed now" not in out, out
+    stays = f"mutation: {_ALLOWLIST}:1: {_ADD_1}: a test killed it once"
+    assert any(
+        line.startswith(stays) and line.endswith(": the entry stays") for line in out.splitlines()
+    ), out
+    assert "::warning::" in out, out
+    assert "1 mutants: 0 killed, 1 survived, 1 on the allowlist" in out, out
+
+
+def test_an_entry_whose_mutant_is_killed_again_when_asked_for_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Killed twice is killed: the tests were strengthened since the entry was written.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: killed")] * 2)
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+
+    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    out = capsys.readouterr().out
+    assert (
+        f"mutation: {_ALLOWLIST}:1: {_ADD_1}: it is killed now, so the entry is not needed" in out
+    ), out
+    assert "the entry stays" not in out, out
+
+
+def test_a_mutant_an_entry_allows_and_one_the_tests_did_not_settle_are_asked_for_in_one_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    readings = [
+        _results_of(f"{_ADD_1}: killed", f"{_TWICE_1}: timeout"),
+        _results_of(f"{_ADD_1}: survived", f"{_TWICE_1}: killed"),
+    ]
+    asked = _mutmut_saying(monkeypatch, readings)
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py", "src/calc/other.py"], everything=False) == 0
+
+    assert _runs(asked) == [("run",), ("run", _ADD_1, _TWICE_1)], asked
+
+
+def test_an_entry_whose_mutant_a_test_killed_once_stays_when_the_run_cannot_ask_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The second run died before it asked, and mutmut had thrown the first verdict away: the
+    # one kill is no verdict, and nothing is refused.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: not checked")]
+    asked = _mutmut_saying(monkeypatch, readings, again_ends=1)
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    out = capsys.readouterr().out
+    assert "killed now" not in out, out
+    assert (
+        f"mutation: {_ALLOWLIST}:1: {_ADD_1}: its tests did not settle it (killed once); "
+        "the entry stays"
+    ) in out, out
+    assert "::warning::" in out, out
+
+
 @pytest.mark.parametrize(("test", "status"), [(_STRONG_TEST, "killed"), (_WEAK_TEST, "survived")])
 def test_asking_again_runs_the_named_mutant_with_the_real_mutmut_and_reads_what_came_of_it(
     git_repo: GitRepo, test: str, status: str
@@ -2444,6 +2524,127 @@ def test_asking_again_runs_the_named_mutant_with_the_real_mutmut_and_reads_what_
     assert after == [settled], (after, settled)
     assert still == {}
     assert not (root / mutation.CONFIG).exists()
+
+
+def test_asking_again_runs_a_killed_mutant_again_with_the_real_mutmut(git_repo: GitRepo) -> None:
+    # What the driver asks of mutmut when it asks again for a mutant an entry allows that a
+    # test killed, with the real mutmut: the mutant is run again, by its name, and not left at
+    # the verdict it had. The test here kills it while the environment says so, and not after.
+    _project(
+        git_repo,
+        test=(
+            "import os\n\nfrom calc.calc import add\n\n\n"
+            "def test_add():\n"
+            "    assert add(2, 3) == 5 or os.environ.get('KILL') != '1'\n"
+        ),
+        other=None,
+    )
+    killed = _run(git_repo.path, "--all", env={"KILL": "1"})
+    assert killed.returncode == 0, killed.stdout + killed.stderr
+    root = git_repo.path
+    (settled,) = mutation.read_results(root)
+    assert settled.status == "killed", settled
+
+    after, still = mutation._ask_again(root, ["src/calc/calc.py"], [settled], (), {settled.name})
+
+    assert [(mutant.name, mutant.status) for mutant in after] == [(settled.name, "survived")], after
+    assert still == {}, still
+
+
+def _mutmut_noting(
+    monkeypatch: pytest.MonkeyPatch,
+    readings: Sequence[str],
+    noted: Mapping[int, str],
+) -> list[tuple[str, ...]]:
+    """``_mutmut_saying``, with the sessions of each run noting what failed under the mutant:
+    ``noted`` says, by the number of the run, what they wrote into the run's file (the first
+    run is 1, the asking again 2)."""
+    asked = _mutmut_saying(monkeypatch, readings)
+    answer = mutation._mutmut_in
+    runs = 0
+
+    def noting(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
+        nonlocal runs
+        if args[0] == "run":
+            runs += 1
+            if runs in noted:
+                where = mutation._notes_dir()
+                where.mkdir(exist_ok=True)
+                (where / mutation.FAILED).write_text(noted[runs], encoding="utf-8")
+        return answer(root, *args, stream=stream)
+
+    monkeypatch.setattr(mutation, "_mutmut_in", noting)
+    return asked
+
+
+_ADD_FAILED = json.dumps([_ADD_1, "call", "tests/test_calc.py::test_add"]) + "\n"
+
+
+def test_the_entry_refused_names_the_tests_that_failed_under_its_mutant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # mutmut keeps of a kill that it was one. The sessions note which test failed, and the
+    # refusal says so: the test is what is to be looked into before the entry goes.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    temps = tmp_path / "temps"
+    temps.mkdir()
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(temps))
+    asked = _mutmut_noting(monkeypatch, [_results_of(f"{_ADD_1}: killed")] * 2, {2: _ADD_FAILED})
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+
+    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    out = capsys.readouterr().out
+    assert (
+        f"mutation: {_ALLOWLIST}:1: {_ADD_1}: it is killed now, so the entry is not needed; "
+        "the tests that failed under it: tests/test_calc.py::test_add"
+    ) in out, out
+    # Nothing of the run is left in the temporary directory.
+    assert list(temps.iterdir()) == [], list(temps.iterdir())
+
+
+def test_a_kill_that_does_not_come_again_is_told_with_the_test_that_failed_the_first_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    (tmp_path / "temps").mkdir()
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "temps"))
+    readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: survived")]
+    asked = _mutmut_noting(monkeypatch, readings, {1: _ADD_FAILED})
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    out = capsys.readouterr().out
+    assert (
+        f"mutation: {_ALLOWLIST}:1: {_ADD_1}: a test killed it once "
+        "(tests/test_calc.py::test_add), and not when asked for again: the entry stays"
+    ) in out, out
+    assert "::warning::" in out, out
+
+
+def test_an_entry_a_test_made_unneeded_is_refused_once_asked_again_and_names_the_test(
+    git_repo: GitRepo,
+) -> None:
+    # The tests were strengthened since the entry was written. With the real mutmut the mutant
+    # is asked for again by its name, killed again, and the entry is refused with the test that
+    # failed under it.
+    _project(git_repo, other=None)
+    git_repo.commit(
+        {_ALLOWLIST: f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"}
+    )
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert (
+        "mutation: asking again for 1 mutant(s) an entry allows that a test killed, with twice "
+        "the time"
+    ) in done.stdout, done.stdout
+    assert (
+        f"mutation: {_ALLOWLIST}:1: {_ADD_1}: it is killed now, so the entry is not needed; "
+        "the tests that failed under it: tests/test_calc.py::test_add"
+    ) in done.stdout, done.stdout
 
 
 @pytest.mark.parametrize("status", ["timeout", "suspicious", "segfault", "inconclusive"])
