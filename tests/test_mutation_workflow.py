@@ -102,12 +102,14 @@ def test_a_pull_request_s_gate_is_planned_run_in_shards_and_read_together_by_one
         "name": "mutation-result-${{ matrix.part }}-attempt-${{ github.run_attempt }}",
         "path": "mutation-result-${{ matrix.part }}.json",
     }
-    # After the others whatever came of them: a shard that failed, was cancelled or never ran
-    # is one the reading is to fail on. The reading is the gate's one verdict, under the name
-    # the job had when it did all of this alone.
+    # After the plan and the shards whatever came of them, and on a change alone: a shard that
+    # failed, was cancelled or never ran is one the reading is to fail on. The reading is the
+    # gate's one verdict, under the name the job had when it did all of this alone.
     assert gate["name"] == "Changed files (PR gate)"
     assert gate["needs"] == ["plan", "shards"]
-    assert gate["if"] == "always()"
+    assert gate["if"] == (
+        "always() && (github.event_name == 'pull_request' || github.event_name == 'push')"
+    )
     assert gate["runs-on"] == "ubuntu-latest"
     assert [step["uses"] for step in gate["steps"] if "uses" in step] == [
         "actions/checkout@v4",
@@ -134,14 +136,21 @@ def test_a_pull_request_s_gate_is_planned_run_in_shards_and_read_together_by_one
 def test_a_change_with_nothing_to_mutate_runs_no_shard_and_the_gate_passes_at_once() -> None:
     # The plan of an empty change cuts no shard, and a job whose matrix is empty starts none:
     # GitHub then skips it. The gate runs all the same, and is to pass without a checkout: its
-    # steps after the first are given the condition of there being shards to read.
+    # one step is a message, and the steps after it, the checkout and the reading, are given
+    # the condition of there being shards to read (held by the test of a plan that failed).
     workflow = _workflow()
     gate = workflow["jobs"]["gate"]
 
     (first, *after) = gate["steps"]
-    assert first["if"] == "needs.plan.outputs.shards == '0'", first
     assert "run" in first and "uses" not in first, first
-    assert after and all(step["if"] == "needs.plan.outputs.shards != '0'" for step in after), after
+    assert "nothing to mutate" in first["run"], first
+    assert [step.get("uses") for step in after] == [
+        "actions/checkout@v4",
+        "astral-sh/setup-uv@v6",
+        None,
+        "actions/download-artifact@v4",
+        None,
+    ], after
 
 
 def test_a_plan_that_failed_or_never_ran_is_not_read_as_a_change_with_nothing_to_mutate() -> None:
