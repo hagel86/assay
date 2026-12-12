@@ -5518,3 +5518,49 @@ slab 359919080
 some avg10=2.22 avg60=1.48 avg300=0.44 total=4093800
 full avg10=2.08 avg60=1.42 avg300=0.43 total=3713362
 processes 175
+2026-12-12T20:35:05Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983       14122         610          49        1644        1860
+Swap:           3071          54        3017
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1149004 1142601 12796848    15:34 Sl   mutmut: assay.c
+1142601    2470 185764      16:06 Sl   mutmut
+   2097    2075 105592   02:00:52 Sl   Runner.Worker
+   2051    2044 103012   02:00:54 Sl   provjobd2515760
+   2470    2465 90520    02:00:41 S    python
+   2075    2020 73544    02:00:53 Sl   Runner.Listener
+   1104       1 44196    02:00:58 Ss   php-fpm8.5
+   2325    1183 31796    02:00:45 Sl   ExtHandler
+/sys/fs/cgroup/memory.stat
+anon 13470801920
+file 1529487360
+kernel 755060736
+shmem 52396032
+slab 313419960
+/proc/pressure/memory
+some avg10=1.18 avg60=1.48 avg300=0.55 total=4709163
+full avg10=1.18 avg60=1.45 avg300=0.54 total=4323051
+processes 176
+2026-12-12T20:35:36Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983       14133         568          50        1676        1849
+Swap:           3071          54        3017
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1149004 1142601 12796848    16:04 Sl   mutmut: assay.c
+1142601    2470 185764      16:36 Sl   mutmut
+   2097    2075 107620   02:01:22 Sl   Runner.Worker
+   2051    2044 103660   02:01:24 Sl   provjobd2515760
+   2470    2465 90520    02:01:11 S    python
+   2075    2020 73572    02:01:23 Sl   Runner.Listener
+   1104       1 44196    02:01:28 Ss   php-fpm8.5
+   2325    1183 31848    02:01:15 Sl   ExtHandler
+/sys/fs/cgroup/memory.stat
+anon 13472706560
+file 1557151744
+kernel 755744768
+shmem 52469760
+slab 314113768
+/proc/pressure/memory
+some avg10=0.05 avg60=0.89 avg300=0.49 total=4860902
+full avg10=0.05 avg60=0.87 avg300=0.48 total=4474790
+processes 176
