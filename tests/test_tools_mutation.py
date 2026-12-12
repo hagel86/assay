@@ -3603,6 +3603,7 @@ def test_a_file_named_that_cannot_be_mutated_fails_the_run_and_is_named(
         pytest.param(("--functions",), id="with --functions"),
         pytest.param(("--plan",), id="with --plan"),
         pytest.param(("--shard", "1/2"), id="with --shard"),
+        pytest.param(("--baseline", "mutmut-baseline.json"), id="with --baseline"),
     ],
 )
 def test_named_files_are_given_nothing_that_needs_a_change_to_diff_against(
@@ -3613,5 +3614,8 @@ def test_named_files_are_given_nothing_that_needs_a_change_to_diff_against(
     done = _run(git_repo.path, "--files", "src/calc/calc.py", *argv)
 
     assert done.returncode == 2, done.stdout + done.stderr
-    assert "--files" in done.stderr, done.stderr
+    assert (
+        "mutation: error: --files is for a check by hand: it is given no --functions, --plan, "
+        "--shard or --baseline"
+    ) in " ".join(done.stderr.split()), done.stderr
     assert "mutation: mutating" not in done.stdout, done.stdout
