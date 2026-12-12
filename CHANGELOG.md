@@ -102,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passes a change with nothing to mutate at once. `python -m tools.mutation --base REF
   --functions --plan` says the cut; `--shard I/N` runs one shard and `--result FILE` writes
   what it found; `--join DIR --shards N --ended PLAN,SHARDS` reads them.
+- `python -m tools.mutation --files FILE...`: a check by hand that mutates the files named,
+  under `src/`, whole, whatever the change, and judges them as the gate judges a change. A
+  file named that is not under `src/`, that is not there, or that has nothing to mutate fails
+  the run and is named.
 
 ### Changed
 
