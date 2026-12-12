@@ -78,6 +78,10 @@ equivalent: write the test.
 A run starts by taking away the temporary roots that sessions killed before it left
 behind; `uv run python -m tools.mutation --clean-temp` does that alone.
 
+A mutant the tests do not settle is asked for again once, with twice the
+time; one that comes to no verdict again is reported as inconclusive and
+fails the run nothing.
+
 ## Pull requests
 
 The description follows `.github/pull_request_template.md`: Summary; Motivation;

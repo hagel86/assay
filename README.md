@@ -370,6 +370,12 @@ A run names each surviving mutant with the lines it changes, and prints the line
 input, so no test could fail on it), with the reason. A mutant that is merely untested is not
 equivalent: write the test.
 
+A mutant whose tests do not settle it — they run out of their time, the session ends without
+a verdict, or it crashes — is run once more, with twice the time. Killed then, it is killed;
+survived then, it fails the run as any survivor does. One that comes to no verdict again is
+reported as *inconclusive*, with what it changes, in the log and in the step's summary, and
+fails nothing: an entry for it on the allowlist stays.
+
 The sessions of a run keep their temporary files each under a root of its own, which the
 session takes away when it ends: mutmut runs as many at once as the machine has processors,
 and sessions sharing one directory can end one another's run before its verdict. A session

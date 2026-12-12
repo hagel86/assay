@@ -131,6 +131,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   --clean-temp` takes away the roots that sessions killed before they ended left behind, as
   every run does before it starts.
 
+- A mutant the tests did not settle — its tests ran out of their time, the session ended
+  without a verdict, or it crashed — counts as caught no longer, and fails the run no longer.
+  It is run once more, with twice the time: killed then, it is killed; survived then, it fails
+  the run as any survivor does; and one that comes to no verdict again is reported as
+  `inconclusive`, with what it changes, in the log and in the step's summary, and an entry for
+  it on the allowlist stays. Before, a mutant whose tests ran out of time counted as killed,
+  so an allowlisted one was refused as one a test had killed, and one that would have survived
+  passed as caught.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._

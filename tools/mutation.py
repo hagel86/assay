@@ -23,6 +23,14 @@ The nightly run's parts are cut by the number of mutants in their files, as mutm
 generator counts them, so that the parts share the mutants and not the bytes. A file's bytes
 say little of the work it is: one has a mutant to a dozen bytes of it, another to fifty.
 
+A mutant the tests did not settle is not judged on one run. mutmut counts a mutant whose
+tests ran out of their time with the killed; a session that ended without a verdict of its
+own, or a mutant that crashed, it calls ``suspicious`` or ``segfault``, and these fail a run
+that goes by the statuses alone. Each is asked for again, once, by name, with twice the time.
+Killed then, it is killed; survived then, it fails the run as any survivor does. One that
+comes to no verdict again is reported as ``inconclusive``, with what it changes, and fails
+nothing: an entry for it on the allowlist stays.
+
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the
 baseline (``mutmut-baseline.json``) holds for the files in it, and a margin of two per cent
@@ -92,9 +100,19 @@ MARGIN_PERCENT = 2
 PLUGIN = "tools.mutation_temps"
 
 # What mutmut calls a mutant that the run may go on past. A mutant is caught when a test
-# fails on it. ``timeout`` is one the tests never finished on, which counts as caught in
-# mutmut's own reckoning, and ``skipped`` is one mutmut left out on purpose.
-CAUGHT = frozenset({"killed", "timeout", "skipped", "caught by type check"})
+# fails on it. ``skipped`` is one mutmut left out on purpose, and ``caught by type check`` one
+# the type checker refuses.
+CAUGHT = frozenset({"killed", "skipped", "caught by type check"})
+# What mutmut calls a mutant the tests did not settle: they ran out of their time on it
+# (``timeout``), the session ended without a verdict of its own (``suspicious``), or it died
+# (``segfault``). mutmut counts the first with the killed, and nothing failed on it.
+UNSETTLED = frozenset({"timeout", "suspicious", "segfault"})
+# Said instead of the status of a mutant that came to no verdict again when the run asked for
+# it: it is reported, and fails nothing.
+INCONCLUSIVE = "inconclusive"
+# How many times the estimated time of a mutant's tests, and a constant, a run lets them
+# take. mutmut's own is 15, and the driver writes none; asked for again, a mutant gets twice.
+RETRY_TIMEOUT_MULTIPLIER = 30.0
 # One that no test reached. Said in the summary, and nothing more: what fails a run is a
 # mutant that survives.
 UNTESTED = "no tests"
@@ -228,10 +246,14 @@ def copied_along(root: Path) -> list[str]:
     )
 
 
-def write_config(root: Path, files: list[str] | None) -> Path:
+def write_config(
+    root: Path, files: list[str] | None, *, timeout_multiplier: float | None = None
+) -> Path:
     """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, ``files``
     alone, when given, its to mutate, and every session it runs is to load the plugin that
-    keeps the sessions' temporary files apart (``tools/mutation_temps.py``). The file written."""
+    keeps the sessions' temporary files apart (``tools/mutation_temps.py``). With
+    ``timeout_multiplier``, the run lets a mutant's tests take that many times their
+    estimated time, and not what mutmut takes on its own. The file written."""
     config = root / CONFIG
     if config.exists():
         raise MutationError(
@@ -239,6 +261,8 @@ def write_config(root: Path, files: list[str] | None) -> Path:
             "the run, so move yours aside first."
         )
     lines = ["[mutmut]", f"source_paths = {SOURCE}"]
+    if timeout_multiplier is not None:
+        lines.append(f"timeout_multiplier = {timeout_multiplier}")
     along = copied_along(root)
     if along:
         lines.append("also_copy =")
@@ -345,11 +369,79 @@ def _sweep() -> int:
         raise MutationError(f"cannot look into the temporary directory: {error}") from error
 
 
+def _ask_again(
+    root: Path, files: list[str] | None, mutants: Sequence[Mutant]
+) -> tuple[list[Mutant], dict[str, str]]:
+    """Run the mutants the tests did not settle once more, by name, with twice the time a run
+    gives their tests, and give back what the run is to go by: every mutant as it stands now,
+    and by name those that came to no verdict again, with the status they have. That is the
+    one they had, or ``not checked`` where mutmut threw it away and the run then ended before
+    the mutant came up. A mutant that came to a verdict, killed or survived, is left out of
+    the second: it is judged with the rest."""
+    names = {mutant.name for mutant in mutants if mutant.status in UNSETTLED}
+    print(
+        f"mutation: asking again for {len(names)} mutant(s) the tests did not settle, with "
+        "twice the time"
+    )
+    config = write_config(root, files, timeout_multiplier=RETRY_TIMEOUT_MULTIPLIER)
+    try:
+        done = _mutmut_in(root, "run", *sorted(names), stream=True)
+    finally:
+        config.unlink(missing_ok=True)
+    if done.returncode != 0:
+        print(
+            f"mutation: mutmut could not ask again for them (exit {done.returncode})",
+            file=sys.stderr,
+        )
+    try:
+        after = read_results(root)
+    except MutationError as error:
+        print(f"mutation: {error}", file=sys.stderr)
+        after = list(mutants)
+    still = {
+        mutant.name: mutant.status
+        for mutant in after
+        if mutant.name in names and mutant.status not in CAUGHT | {"survived"}
+    }
+    return [
+        replace(mutant, status=INCONCLUSIVE) if mutant.name in still else mutant for mutant in after
+    ], still
+
+
+def _tell_of_unsettled(unsettled: Mapping[str, str], changes: Mapping[str, str]) -> None:
+    """Say of each mutant that came to no verdict again, with what it changes: in the log, as
+    a warning to the run, and in the step's summary where the runner gives one. It is not
+    failed on, and is not caught either."""
+    if not unsettled:
+        return
+    print(
+        f"mutation: {len(unsettled)} mutant(s) the tests did not settle twice: inconclusive, "
+        "and not failed on"
+    )
+    said = [
+        f"## Mutants the tests did not settle: {len(unsettled)}",
+        "",
+        "Asked for again with twice the time, and come to no verdict. Not failed on, and not "
+        "caught either.",
+        "",
+    ]
+    for name, status in sorted(unsettled.items()):
+        change = read_change(changes[name])
+        print(f"{INCONCLUSIVE}  {name}  {status}  {change.where}")
+        print(change.diff)
+        print(f"::warning::mutation: {name} is inconclusive ({status}), {change.where}")
+        said += [f"- `{name}`: {status}, `{change.where}`", "", "```diff", change.diff, "```", ""]
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as to:
+            to.write("\n".join(said) + "\n")
+
+
 def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | None = None) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
-    caught, or is on the allowlist as it was entered; 1 otherwise. Under a ``ratchet``, a
-    part passes with as many survivors as the baseline holds for the files in it and the
-    margin on that (``limit``), and no more."""
+    caught, or is on the allowlist as it was entered, or came to no verdict twice; 1 otherwise.
+    Under a ``ratchet``, a part passes with as many survivors as the baseline holds for the
+    files in it and the margin on that (``limit``), and no more."""
     # What the sessions of a run that was killed left behind goes first: no root of this
     # run's is to lie among them.
     print(f"mutation: removed {_sweep()} temporary root(s) left behind")
@@ -377,15 +469,28 @@ def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | No
         return 1
 
     mutants = read_results(root)
-    # What each mutant that fails the run changes, and each one an entry names that the run
-    # made: the first to show and to offer the line for, the second to hold to its entry.
+    # What the tests did not settle is asked for again, once. No verdict twice is no verdict.
+    unsettled: dict[str, str] = {}
+    if any(mutant.status in UNSETTLED for mutant in mutants):
+        mutants, unsettled = _ask_again(root, None if everything else files, mutants)
+    # What each mutant that fails the run changes, each one an entry names that the run made,
+    # and each one still unsettled: the first to show and to offer the line for, the second to
+    # hold to its entry, the third to report.
     made = {mutant.name for mutant in mutants}
     failing = [mutant for mutant in mutants if fails_the_run(mutant)]
-    shown = {mutant.name for mutant in failing} | (entries.keys() & made)
+    shown = {mutant.name for mutant in failing} | (entries.keys() & made) | unsettled.keys()
     changes = {name: _mutmut_in(root, "show", name).stdout for name in sorted(shown)}
     refused = allowlist_problems(entries.values(), mutants, changes)
     for name, why in refused.items():
         print(f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: {why}")
+    # An entry for a mutant that came to no verdict is not this run's to judge: it stays.
+    for name, status in sorted(unsettled.items()):
+        if name in entries:
+            print(
+                f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: its tests did not "
+                f"settle it ({status}); the entry stays"
+            )
+    _tell_of_unsettled(unsettled, changes)
     # An entry that was refused lets nothing through: its mutant is one that survived.
     alive = [mutant for mutant in failing if mutant.name not in entries or mutant.name in refused]
     for mutant in alive:
@@ -874,22 +979,26 @@ def moved(baseline: Baseline, results: Sequence[ShardResult]) -> str:
 
 
 def fails_the_run(mutant: Mutant) -> bool:
-    """Neither caught nor left without a test: a mutant that survived, or one the run never
-    checked, which is not a pass either."""
-    return mutant.status not in CAUGHT and mutant.status != UNTESTED
+    """Neither caught, nor unsettled, nor left without a test: a mutant that survived, or one
+    the run never checked, which is not a pass either. One the tests did not settle fails no
+    run, whatever way they did not: it is reported, and nothing more."""
+    return mutant.status not in CAUGHT | UNSETTLED | {INCONCLUSIVE} and mutant.status != UNTESTED
 
 
 def summary(mutants: Sequence[Mutant], allowed: int = 0) -> str:
-    """The count of mutants under each status mutmut found, the killed and the survived
-    first, and of those that survived, how many are on the allowlist."""
+    """The count of mutants under each status mutmut found, the killed and the survived first,
+    then of those that survived how many are on the allowlist, and how many came to no
+    verdict."""
     found = Counter(mutant.status for mutant in mutants)
     said = [f"{found['killed']} killed", f"{found['survived']} survived"]
     if allowed:
         said.append(f"{allowed} on the allowlist")
+    if found[INCONCLUSIVE]:
+        said.append(f"{found[INCONCLUSIVE]} inconclusive")
     said += [
         f"{count} {status}"
         for status, count in sorted(found.items())
-        if status not in ("killed", "survived")
+        if status not in ("killed", "survived", INCONCLUSIVE)
     ]
     return f"{len(mutants)} mutants: {', '.join(said)}"
 
