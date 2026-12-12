@@ -2259,6 +2259,14 @@ def _mutmut_saying(
     return asked
 
 
+def _a_part(*files: str) -> mutation.Ratchet:
+    """A nightly run's part of ``files``: the first of one, under a baseline that holds one
+    survivor of each file's. A run given it is one that judges an entry; the gate on a change
+    runs no mutant the allowlist names."""
+    held = _baseline({name: 1 for name in files}, parts=1)
+    return mutation.Ratchet(mutation.read_baseline(held), 1, 1, None, files)
+
+
 def _runs(asked: list[tuple[str, ...]]) -> list[tuple[str, ...]]:
     """The calls that asked mutmut to run, without the configuration kept with each."""
     return [call[:-1] for call in asked if call[0] == "run"]
@@ -2307,7 +2315,7 @@ def test_a_mutant_on_the_allowlist_whose_tests_ran_out_of_time_is_reported_and_r
     (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: timeout")] * 2)
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 0
 
     assert _runs(asked) == [("run",)], asked
     out = capsys.readouterr().out
@@ -2330,7 +2338,7 @@ def test_a_mutant_an_entry_allows_is_asked_again_once_and_with_the_same_time(
     (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: killed")] * 2)
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 1
 
     runs = [call for call in asked if call[0] == "run"]
     assert len(runs) == 2, asked
@@ -2346,7 +2354,7 @@ def test_a_mutant_still_unsettled_is_told_of_in_the_step_summary(
     (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: timeout")] * 2)
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 0
 
     assert _runs(asked) == [("run",)], asked
     written = summary.read_text(encoding="utf-8")
@@ -2392,7 +2400,7 @@ def test_an_entry_whose_mutant_a_test_killed_once_is_asked_for_again_and_stays(
     readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: survived")]
     asked = _mutmut_saying(monkeypatch, readings)
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 0
 
     assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
     out = capsys.readouterr().out
@@ -2412,7 +2420,7 @@ def test_an_entry_whose_mutant_is_killed_again_when_asked_for_is_refused(
     (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: killed")] * 2)
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 1
 
     assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
     out = capsys.readouterr().out
@@ -2433,7 +2441,10 @@ def test_of_a_mutant_an_entry_allows_and_one_the_tests_did_not_settle_only_the_f
     ]
     asked = _mutmut_saying(monkeypatch, readings)
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py", "src/calc/other.py"], everything=False) == 0
+    assert (
+        mutation.run(tmp_path, [_CALC, _OTHER], everything=False, ratchet=_a_part(_CALC, _OTHER))
+        == 0
+    )
 
     assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
     assert "2 mutants: 0 killed, 1 survived, 1 on the allowlist, 1 timeout" in (
@@ -2450,7 +2461,7 @@ def test_an_entry_whose_mutant_a_test_killed_once_stays_when_the_run_cannot_ask_
     readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: not checked")]
     asked = _mutmut_saying(monkeypatch, readings, again_ends=1)
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 0
 
     assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
     out = capsys.readouterr().out
@@ -2553,7 +2564,7 @@ def test_the_entry_refused_names_the_tests_that_failed_under_its_mutant(
     monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(temps))
     asked = _mutmut_noting(monkeypatch, [_results_of(f"{_ADD_1}: killed")] * 2, {2: _ADD_FAILED})
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 1
 
     assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
     out = capsys.readouterr().out
@@ -2574,7 +2585,7 @@ def test_a_kill_that_does_not_come_again_is_told_with_the_test_that_failed_the_f
     readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: survived")]
     asked = _mutmut_noting(monkeypatch, readings, {1: _ADD_FAILED})
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 0
 
     assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
     out = capsys.readouterr().out
@@ -2660,7 +2671,7 @@ def test_a_test_that_killed_a_mutant_an_entry_allows_is_told_with_what_it_printe
     readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: survived")]
     _mutmut_noting(monkeypatch, readings, {1: _noted(_TRACE) + _noted(_AGAIN, test=_TEST_OTHER)})
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 0
 
     out = capsys.readouterr().out
     assert _told(_ALLOWED, _TRACE) in out, out
@@ -2682,7 +2693,7 @@ def test_a_test_that_fails_under_a_mutant_asked_for_again_is_told_with_what_it_p
         {1: _noted(_TRACE), 2: _noted(_AGAIN)},
     )
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 1
 
     out = capsys.readouterr().out
     assert _told(_ALLOWED, _TRACE) in out, out
@@ -2737,7 +2748,7 @@ def test_mutmut_s_own_check_that_the_tests_can_fail_is_not_told_as_a_mutant_aske
         {1: check + _noted(_TRACE), 2: check + _noted(_AGAIN)},
     )
 
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 1
 
     out = capsys.readouterr().out
     assert _told(_ALLOWED, _TRACE) in out, out
@@ -3434,6 +3445,7 @@ def test_asking_again_still_judges_the_functions_asked_for_alone(
             tmp_path,
             ["src/calc/calc.py"],
             everything=False,
+            ratchet=_a_part(_CALC),
             functions={"src/calc/calc.py": ("x_add",)},
         )
         == 1
