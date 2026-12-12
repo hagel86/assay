@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import textwrap
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -2645,6 +2646,176 @@ def test_an_entry_a_test_made_unneeded_is_refused_once_asked_again_and_names_the
         f"mutation: {_ALLOWLIST}:1: {_ADD_1}: it is killed now, so the entry is not needed; "
         "the tests that failed under it: tests/test_calc.py::test_add"
     ) in done.stdout, done.stdout
+
+
+# --- What a failing test printed, under a mutant an entry allows or one asked for again ---
+
+_TEST_ADD = "tests/test_calc.py::test_add"
+_TEST_OTHER = "tests/test_other.py::test_twice"
+# What `test_add` printed under calc.py's first mutant, the first time and when asked for
+# again, as a session notes it.
+_TRACE = (
+    "tests/test_calc.py:5: in test_add\n"
+    "    assert add(2, 3) == 5\n"
+    "E   assert -1 == 5\n"
+    "E    +  where -1 = add(2, 3)\n"
+)
+_AGAIN = _TRACE.replace("assert -1 == 5", "assert -2 == 5")
+_ALLOWED = "which an entry allows"
+_ASKED = "asked for again"
+
+
+def _noted(trace: str, *, test: str = _TEST_ADD) -> str:
+    """What a session notes for a test that failed under ``_ADD_1``, with ``trace`` printed."""
+    return json.dumps([_ADD_1, "call", test, trace]) + "\n"
+
+
+def _told(why: str, trace: str, *, test: str = _TEST_ADD) -> str:
+    """What the run says of a test that failed under ``_ADD_1``: the line that names them both,
+    and what the test printed, in from the margin."""
+    return f"mutation: {test} failed under {_ADD_1}, {why}:\n" + textwrap.indent(trace, "    ")
+
+
+def test_a_test_that_killed_a_mutant_an_entry_allows_is_told_with_what_it_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A test's name says nothing of why it failed under the mutant: what it printed does. Each
+    # test that failed under the mutant is told with it, before the mutant is asked for again.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    (tmp_path / "temps").mkdir()
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "temps"))
+    readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: survived")]
+    _mutmut_noting(monkeypatch, readings, {1: _noted(_TRACE) + _noted(_AGAIN, test=_TEST_OTHER)})
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    out = capsys.readouterr().out
+    assert _told(_ALLOWED, _TRACE) in out, out
+    assert _told(_ALLOWED, _AGAIN, test=_TEST_OTHER) in out, out
+    assert ", asked for again:" not in out, out
+
+
+def test_a_test_that_fails_under_a_mutant_asked_for_again_is_told_with_what_it_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # What comes of asking again is told the same way: whether the kill came again is one
+    # question, and whether it was the same failure another.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    (tmp_path / "temps").mkdir()
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "temps"))
+    _mutmut_noting(
+        monkeypatch,
+        [_results_of(f"{_ADD_1}: killed")] * 2,
+        {1: _noted(_TRACE), 2: _noted(_AGAIN)},
+    )
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+
+    out = capsys.readouterr().out
+    assert _told(_ALLOWED, _TRACE) in out, out
+    assert _told(_ASKED, _AGAIN) in out, out
+
+
+def test_a_test_that_settled_a_mutant_when_it_was_asked_for_again_is_told_with_what_it_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The first run gave no verdict; the second is the one to be read.
+    (tmp_path / "temps").mkdir()
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "temps"))
+    readings = [_results_of(f"{_ADD_1}: timeout"), _results_of(f"{_ADD_1}: killed")]
+    _mutmut_noting(monkeypatch, readings, {2: _noted(_TRACE)})
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    out = capsys.readouterr().out
+    assert _told(_ASKED, _TRACE) in out, out
+    assert "failed under" not in out.replace(_told(_ASKED, _TRACE), ""), out
+
+
+def test_nothing_is_told_of_a_test_that_killed_a_mutant_no_entry_allows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Killed once is all that is asked of the others, and they are most of a run: what they
+    # print is not the log's to hold.
+    (tmp_path / "temps").mkdir()
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "temps"))
+    _mutmut_noting(monkeypatch, [_results_of(f"{_ADD_1}: killed")], {1: _noted(_TRACE)})
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    out = capsys.readouterr().out
+    assert "failed under" not in out, out
+    assert "AssertionError" not in out, out
+
+
+def test_what_was_told_of_the_tests_is_kept_with_what_the_shard_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A shard's log is not where the verdict is read: the job that reads the shards is to be
+    # able to say it too, and takes it from what the shard kept.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    (tmp_path / "temps").mkdir()
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "temps"))
+    _mutmut_noting(
+        monkeypatch,
+        [_results_of(f"{_ADD_1}: killed")] * 2,
+        {1: _noted(_TRACE), 2: _noted(_AGAIN)},
+    )
+    path = tmp_path / "kept.json"
+
+    assert (
+        mutation.run(
+            tmp_path, ["src/calc/calc.py"], everything=False, gate=mutation.Gate(2, 4, path)
+        )
+        == 1
+    )
+
+    kept = json.loads(path.read_text(encoding="utf-8"))
+    assert kept.get("failures") == [
+        [_ADD_1, _ALLOWED, _TEST_ADD, _TRACE],
+        [_ADD_1, _ASKED, _TEST_ADD, _AGAIN],
+    ], kept
+
+
+def test_the_reading_tells_what_the_tests_printed_as_the_shard_did(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    where = tmp_path / "mutation-results"
+    _kept_result(
+        where,
+        1,
+        1,
+        refused=[[7, _ADD_1, "it is killed now, so the entry is not needed"]],
+        failures=[[_ADD_1, _ALLOWED, _TEST_ADD, _TRACE], [_ADD_1, _ASKED, _TEST_ADD, _AGAIN]],
+        exit=1,
+    )
+
+    assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,failure"]) == 1
+
+    out = capsys.readouterr().out
+    assert _told(_ALLOWED, _TRACE) in out, out
+    assert _told(_ASKED, _AGAIN) in out, out
+
+
+def test_with_the_real_mutmut_what_the_test_printed_is_told(git_repo: GitRepo) -> None:
+    # From a session of the real mutmut to the run's own output: a test kills a mutant an entry
+    # allows, and the run says which and what the test printed.
+    _project(git_repo, other=None)
+    git_repo.commit(
+        {_ALLOWLIST: f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"}
+    )
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    heading = f"mutation: {_TEST_ADD} failed under {_ADD_1}, {_ALLOWED}:"
+    assert done.stdout.count(heading) == 1, done.stdout
+    told = done.stdout.partition(heading)[2]
+    assert told.startswith("\n" + textwrap.indent(_TRACE, "    ")), told
+    # Told as pytest tells a failure in the short style, and of pytest's own running of the
+    # test and of mutmut's trampoline nothing.
+    for machinery in ("/_pytest/", "/pluggy/", "/mutmut/"):
+        assert machinery not in done.stdout, (machinery, done.stdout)
 
 
 @pytest.mark.parametrize("status", ["timeout", "suspicious", "segfault", "inconclusive"])

@@ -383,24 +383,36 @@ def test_passes():
 """
 
 _MUTANT = "calc.calc.x_add__mutmut_1"
+# How many calls deep the failing test of `_DEEP` is.
+_LEVELS = 60
+# How many lines of what a failing test printed are noted: about forty.
+_LINES_KEPT = 40
 
 
-def _a_session_noting(tmp_path: Path, given: dict[str, str]) -> str:
-    """A session of the probe's tests with the plugin loaded, under the environment the gate's
+# A test at the top of a chain of calls, each one deeper, that fails at the bottom: what it
+# prints when it fails is long.
+_DEEP = "\n\n\n".join(
+    [*(f"def level{n}():\n    return level{n + 1}()" for n in range(_LEVELS))]
+    + [f"def level{_LEVELS}():\n    assert 0, 'at the bottom'", "def test_deeper():\n    level0()"]
+)
+
+
+def _a_session_noting(tmp_path: Path, given: dict[str, str], probe: str = _FAILS_TWICE) -> str:
+    """A session of ``probe``'s tests with the plugin loaded, under the environment the gate's
     sessions are started in and ``given`` over it; what the session printed. What this session
     itself was started with of the two is not passed on."""
-    probe = _a_tree_like_mutants(tmp_path, _FAILS_TWICE)
+    tests = _a_tree_like_mutants(tmp_path, probe)
     script = tmp_path / "noted.py"
     script.write_text(_NOTED, encoding="utf-8")
-    written = tmp_path / "written"
-    written.mkdir()
+    config = tmp_path / "written"
+    config.mkdir()
     started = {
         name: value
         for name, value in os.environ.items()
         if name not in (mutation_temps.FAILED_TESTS, "MUTANT_UNDER_TEST")
     }
     done = subprocess.run(
-        [sys.executable, str(script), *_passed_by_the_config(written), str(probe)],
+        [sys.executable, str(script), *_passed_by_the_config(config), str(tests)],
         cwd=tmp_path / "mutants",
         env={**started, "PYTHONPATH": str(_ROOT), **given},
         capture_output=True,
@@ -413,7 +425,8 @@ def _a_session_noting(tmp_path: Path, given: dict[str, str]) -> str:
 
 
 def _noted_in(tmp_path: Path) -> list[list[str]]:
-    """What was noted in the run's file: the mutant, when in the test it failed, and the test."""
+    """What was noted in the run's file: the mutant, when in the test it failed, the test, and
+    what the test printed when it failed."""
     path = tmp_path / "noted"
     assert path.exists(), "nothing was noted"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
@@ -430,12 +443,59 @@ def test_a_test_that_fails_under_a_mutant_is_noted_for_the_run(tmp_path: Path) -
 
     assert "EXIT 1" in out, out
     # In the order they were noted: sessions at once note into the one file.
-    assert sorted(_noted_in(tmp_path)) == sorted(
+    assert sorted(note[:3] for note in _noted_in(tmp_path)) == sorted(
         [
             [_MUTANT, "setup", "tests/test_probe.py::test_in_setup"],
             [_MUTANT, "call", "tests/test_probe.py::test_fails"],
         ]
     )
+
+
+def test_what_a_failing_test_printed_is_noted_with_it(tmp_path: Path) -> None:
+    # A test's name says nothing of why it failed under the mutant: what it printed does. The
+    # note holds it as pytest tells a failure in the short style: where in the test, its line,
+    # and what the exception says.
+    _noting = {mutation_temps.FAILED_TESTS: str(tmp_path / "noted"), "MUTANT_UNDER_TEST": _MUTANT}
+    out = _a_session_noting(tmp_path, _noting)
+
+    assert "EXIT 1" in out, out
+    printed = {note[2]: (note[3] if len(note) > 3 else "") for note in _noted_in(tmp_path)}
+    in_setup = printed["tests/test_probe.py::test_in_setup"]
+    assert "tests/test_probe.py:6: in broken" in in_setup, in_setup
+    assert 'raise RuntimeError("the fixture fails")' in in_setup, in_setup
+    assert "E   RuntimeError: the fixture fails" in in_setup, in_setup
+    fails = printed["tests/test_probe.py::test_fails"]
+    assert "tests/test_probe.py:14: in test_fails" in fails, fails
+    assert "    assert 0" in fails and "E   assert 0" in fails, fails
+
+
+def test_a_long_output_is_noted_by_its_first_lines_and_its_last(tmp_path: Path) -> None:
+    # A failure deep in a chain of calls prints a line or more for each call. The run is to see
+    # where in the test it began and how it ended: the first lines and the last, and how many
+    # are between. The session's own output is not trimmed.
+    _noting = {mutation_temps.FAILED_TESTS: str(tmp_path / "noted"), "MUTANT_UNDER_TEST": _MUTANT}
+    out = _a_session_noting(tmp_path, _noting, probe=_DEEP)
+
+    assert "EXIT 1" in out, out
+    # One frame of the chain after another, each told where it is.
+    assert out.count(": in level") > _LINES_KEPT, out
+    (note,) = _noted_in(tmp_path)
+    assert note[:3] == [_MUTANT, "call", "tests/test_probe.py::test_deeper"], note
+    lines = (note[3] if len(note) > 3 else "").splitlines()
+    assert len(lines) <= _LINES_KEPT + 1, note
+    # The first lines are the test's own, and the last the failure's.
+    assert lines[:2] == ["tests/test_probe.py:246: in test_deeper", "    level0()"], lines[:3]
+    assert lines[-4:] == [
+        "tests/test_probe.py:242: in level60",
+        "    assert 0, 'at the bottom'",
+        "E   AssertionError: at the bottom",
+        "E   assert 0",
+    ], lines[-4:]
+    (between,) = [line for line in lines if " more lines " in line]
+    cut = lines.index(between)
+    # What is left out is in the middle: the calls after the first few and before the last few.
+    assert lines[cut - 3].endswith(": in level5"), lines[cut - 3]
+    assert lines[cut + 2].endswith(": in level55"), lines[cut + 2]
 
 
 @pytest.mark.parametrize(
