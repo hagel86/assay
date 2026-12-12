@@ -40,6 +40,7 @@ class BlobStore:
 
     def put(self, data: bytes) -> str:
         """Store ``data`` and return its ref. Storing the same bytes again is a no-op."""
+        self._scratch = len(data) * 2
         digest = hashlib.sha256(data).hexdigest()
         target = self._path(digest)
         if target.exists():
