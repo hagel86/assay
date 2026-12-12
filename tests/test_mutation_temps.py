@@ -7,10 +7,13 @@ the arguments the driver's configuration gives them."""
 from __future__ import annotations
 
 import configparser
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from tools import mutation
 
@@ -344,3 +347,111 @@ def test_a_session_nested_in_another_leaves_the_outer_session_its_root(tmp_path:
     (kept,) = _said(out, "KEPT")
     _kept_under_a_root_named_with(kept, shared, session.pid)
     assert list(shared.iterdir()) == [], list(shared.iterdir())
+
+
+# --- What fails under a mutant ---
+
+# A session that loads the gate's plugin, started with the arguments the gate gives its
+# sessions; it says how it ended.
+_NOTED = """import sys
+
+import pytest
+
+sys.stdout.flush()
+print("EXIT", int(pytest.main(["-q", *sys.argv[1:]])))
+sys.stdout.flush()
+"""
+
+_FAILS_TWICE = """import pytest
+
+
+@pytest.fixture
+def broken():
+    raise RuntimeError("the fixture fails")
+
+
+def test_in_setup(broken):
+    ...
+
+
+def test_fails():
+    assert 0
+
+
+def test_passes():
+    ...
+"""
+
+_MUTANT = "calc.calc.x_add__mutmut_1"
+# The variable by which the run tells its sessions where to note what fails.
+_FAILED = "ASSAY_MUTATION_FAILED_TESTS"
+
+
+def _a_session_noting(tmp_path: Path, given: dict[str, str]) -> str:
+    """A session of the probe's tests with the plugin loaded, under the environment the gate's
+    sessions are started in and ``given`` over it; what the session printed. What this session
+    itself was started with of the two is not passed on."""
+    probe = _a_tree_like_mutants(tmp_path, _FAILS_TWICE)
+    script = tmp_path / "noted.py"
+    script.write_text(_NOTED, encoding="utf-8")
+    written = tmp_path / "written"
+    written.mkdir()
+    started = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in (_FAILED, "MUTANT_UNDER_TEST")
+    }
+    done = subprocess.run(
+        [sys.executable, str(script), *_passed_by_the_config(written), str(probe)],
+        cwd=tmp_path / "mutants",
+        env={**started, "PYTHONPATH": str(_ROOT), **given},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout
+
+
+def _noted_in(tmp_path: Path) -> list[list[str]]:
+    """What was noted in the run's file: the mutant, when in the test it failed, and the test."""
+    path = tmp_path / "noted"
+    assert path.exists(), "nothing was noted"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_a_test_that_fails_under_a_mutant_is_noted_for_the_run(tmp_path: Path) -> None:
+    # mutmut keeps of a kill that it was one, and not which test failed. Asked by the run, by
+    # the file it names, the plugin notes each test that fails under a mutant as its report is
+    # made: the mutant, when in the test it failed, and the test. One that passes is not noted.
+    out = _a_session_noting(
+        tmp_path,
+        {_FAILED: str(tmp_path / "noted"), "MUTANT_UNDER_TEST": _MUTANT},
+    )
+
+    assert "EXIT 1" in out, out
+    assert _noted_in(tmp_path) == [
+        [_MUTANT, "setup", "tests/test_probe.py::test_in_setup"],
+        [_MUTANT, "call", "tests/test_probe.py::test_fails"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "given",
+    [{"MUTANT_UNDER_TEST": _MUTANT}, {_FAILED: "<noted>"}],
+    ids=["no file named", "under no mutant"],
+)
+def test_nothing_is_noted_where_the_run_named_no_file_or_under_no_mutant(
+    tmp_path: Path, given: dict[str, str]
+) -> None:
+    # The statistics and the run of the tests clean are sessions under no mutant, and a run by
+    # hand names no file: neither is to leave a note anywhere.
+    given = {
+        name: value.replace("<noted>", str(tmp_path / "noted")) for name, value in given.items()
+    }
+
+    out = _a_session_noting(tmp_path, given)
+
+    assert "EXIT 1" in out, out
+    assert not (tmp_path / "noted").exists()
