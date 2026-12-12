@@ -734,3 +734,49 @@ slab 92462680
 some avg10=0.00 avg60=0.00 avg300=0.00 total=209
 full avg10=0.00 avg60=0.00 avg300=0.00 total=17
 processes 197
+2026-12-12T18:50:53Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        1858       12185          49        2017       13842
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2573    2451 465624      13:58 Rl   mutmut
+  67768    2573 452032      00:07 R    mutmut: assay.e
+  71829    2573 451440      00:00 R    mutmut: assay.t
+  71831    2573 450736      00:00 R    mutmut: assay.t
+   2213    2194 166280      16:40 Sl   Runner.Worker
+   2451    2447 118916      16:25 S    python
+   2181    2177 117000      16:41 Sl   provjobd1469867
+   2194    2138 111700      16:41 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 875274240
+file 1992339456
+kernel 169996288
+shmem 51400704
+slab 99772304
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=212
+full avg10=0.00 avg60=0.00 avg300=0.00 total=20
+processes 204
+2026-12-12T18:51:23Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2029       11953          49        2078       13671
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2573    2451 465624      14:28 Sl   mutmut
+  77336    2573 456800      00:00 D    mutmut: assay.c
+  77338    2573 456768      00:00 R    mutmut: assay.c
+  77339    2573 456768      00:00 S    mutmut: assay.c
+  77360    2573 451776      00:00 R    mutmut: assay.c
+   2213    2194 166504      17:10 Sl   Runner.Worker
+   2451    2447 118916      16:55 S    python
+   2181    2177 117440      17:11 Sl   provjobd1469867
+/sys/fs/cgroup/memory.stat
+anon 944979968
+file 2055970816
+kernel 174231552
+shmem 51408896
+slab 103489392
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=216
+full avg10=0.00 avg60=0.00 avg300=0.00 total=24
+processes 204
