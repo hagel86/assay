@@ -5472,3 +5472,49 @@ slab 322434360
 some avg10=0.18 avg60=0.03 avg300=0.00 total=2353014
 full avg10=0.18 avg60=0.03 avg300=0.00 total=2034515
 processes 175
+2026-12-12T20:34:04Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983       14121         184          49        2072        1861
+Swap:           3071          54        3017
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1149004 1142601 12796860    14:33 Rl   mutmut: assay.c
+1142601    2470 185780      15:06 Sl   mutmut
+   2097    2075 98656    01:59:51 Sl   Runner.Worker
+   2051    2044 97420    01:59:53 Sl   provjobd2515760
+   2470    2465 90520    01:59:41 S    python
+   2075    2020 71984    01:59:53 Sl   Runner.Listener
+   1104       1 44196    01:59:58 Ss   php-fpm8.5
+   1183       1 30696    01:59:57 Ss   Daemon
+/sys/fs/cgroup/memory.stat
+anon 13466693632
+file 1823186944
+kernel 781905920
+shmem 52391936
+slab 340584224
+/proc/pressure/memory
+some avg10=2.66 avg60=1.04 avg300=0.25 total=3281708
+full avg10=2.66 avg60=1.04 avg300=0.25 total=2948975
+processes 175
+2026-12-12T20:34:35Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983       14124         189          49        2063        1858
+Swap:           3071          54        3017
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1149004 1142601 12796860    15:04 Sl   mutmut: assay.c
+1142601    2470 185780      15:36 Sl   mutmut
+   2097    2075 105312   02:00:22 Sl   Runner.Worker
+   2051    2044 99024    02:00:24 Sl   provjobd2515760
+   2470    2465 90520    02:00:11 S    python
+   2075    2020 73544    02:00:23 Sl   Runner.Listener
+   1104       1 44196    02:00:28 Ss   php-fpm8.5
+   1515       1 30984    02:00:27 Ssl  dockerd
+/sys/fs/cgroup/memory.stat
+anon 13468250112
+file 1924866048
+kernel 801693696
+shmem 52391936
+slab 359919080
+/proc/pressure/memory
+some avg10=2.22 avg60=1.48 avg300=0.44 total=4093800
+full avg10=2.08 avg60=1.42 avg300=0.43 total=3713362
+processes 175
