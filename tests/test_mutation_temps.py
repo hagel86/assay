@@ -431,10 +431,13 @@ def test_a_test_that_fails_under_a_mutant_is_noted_for_the_run(tmp_path: Path) -
     )
 
     assert "EXIT 1" in out, out
-    assert _noted_in(tmp_path) == [
-        [_MUTANT, "setup", "tests/test_probe.py::test_in_setup"],
-        [_MUTANT, "call", "tests/test_probe.py::test_fails"],
-    ]
+    # In the order they were noted: sessions at once note into the one file.
+    assert sorted(_noted_in(tmp_path)) == sorted(
+        [
+            [_MUTANT, "setup", "tests/test_probe.py::test_in_setup"],
+            [_MUTANT, "call", "tests/test_probe.py::test_fails"],
+        ]
+    )
 
 
 @pytest.mark.parametrize(

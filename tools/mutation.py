@@ -537,14 +537,51 @@ def _mutmut() -> str:
 _HERE = Path(__file__).resolve().parents[1]
 
 
+def _notes_dir() -> Path:
+    """Where this run keeps what its sessions note for it: a directory named as a session's
+    temporary root, with this process's number, so that the sweep of a later run takes it away
+    if this one is killed before it takes it away itself."""
+    return mutation_temps.notes_of(os.getpid())
+
+
+# What the sessions note in, under the run's directory: each test that fails under a mutant.
+FAILED = "failed"
+
+
+def _failed_under() -> dict[str, list[str]]:
+    """The tests the sessions noted as failing under each mutant, by the mutant's name, out of
+    what was noted since this was last asked; which is then taken away."""
+    where = _notes_dir() / FAILED
+    try:
+        lines = where.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return {}
+    where.unlink()
+    failed: dict[str, list[str]] = {}
+    for line in lines:
+        try:
+            name, _, test = json.loads(line)
+        except ValueError:
+            # Two sessions wrote into the file at once and their notes met in the middle: half
+            # a note names no test.
+            continue
+        failed.setdefault(name, []).append(test)
+    return failed
+
+
 def _mutmut_in(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
     """``mutmut <args>``, run in ``root`` with the directory of this driver first on the path:
     the sessions mutmut runs load the plugin by its name, out of the configuration, and
-    nothing else puts that directory there for them. Its output is passed through when
-    ``stream`` is set, and captured otherwise."""
+    nothing else puts that directory there for them. The sessions are told where to note the
+    tests that fail under a mutant. Its output is passed through when ``stream`` is set, and
+    captured otherwise."""
     given = os.environ.get("PYTHONPATH", "").split(os.pathsep)
     on_the_path = [str(_HERE), *(path for path in given if path)]
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(on_the_path)}
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(on_the_path),
+        mutation_temps.FAILED_TESTS: str(_notes_dir() / FAILED),
+    }
     if stream:
         return subprocess.run([_mutmut(), *args], cwd=root, check=False, text=True, env=env)
     return subprocess.run(
@@ -961,6 +998,27 @@ def run(
     # What the sessions of a run that was killed left behind goes first: no root of this
     # run's is to lie among them.
     print(f"mutation: removed {_sweep()} temporary root(s) left behind")
+    # What this run's sessions note for it is kept apart, and taken away however the run ends.
+    notes = _notes_dir()
+    notes.mkdir()
+    try:
+        return _run(
+            root, files, everything=everything, ratchet=ratchet, functions=functions, gate=gate
+        )
+    finally:
+        shutil.rmtree(notes, ignore_errors=True)
+
+
+def _run(
+    root: Path,
+    files: list[str],
+    *,
+    everything: bool,
+    ratchet: Ratchet | None,
+    functions: Mapping[str, tuple[str, ...] | None] | None,
+    gate: Gate | None,
+) -> int:
+    """The run itself, as ``run`` tells it, with ``run``'s directory of notes in place."""
     # The allowlist is read first: it is what the run is held to, and a run of an hour or two
     # is not to end in finding that it could not be read.
     allowlist = root / ALLOWLIST
@@ -994,6 +1052,7 @@ def run(
         return 1
 
     mutants = read_results(root, asked)
+    first = _failed_under()
     # What the tests did not settle is asked for again, once. No verdict twice is no verdict.
     # So is a mutant an entry allows that a test is said to have killed: on a loaded machine a
     # test fails now and then under a mutant it cannot tell from the original, and one such
@@ -1003,10 +1062,12 @@ def run(
         mutant.name for mutant in mutants if mutant.status == "killed" and mutant.name in entries
     }
     unsettled: dict[str, str] = {}
+    again: dict[str, list[str]] = {}
     if killed_once or any(mutant.status in UNSETTLED for mutant in mutants):
         mutants, unsettled = _ask_again(
             root, None if everything else files, mutants, asked, killed_once
         )
+        again = _failed_under()
     # What each mutant that fails the run changes, each one an entry names that the run made,
     # and each one still unsettled: the first to show and to offer the line for, the second to
     # hold to its entry, the third to report.
@@ -1014,7 +1075,7 @@ def run(
     failing = [mutant for mutant in mutants if fails_the_run(mutant)]
     shown = {mutant.name for mutant in failing} | (entries.keys() & made) | unsettled.keys()
     changes = {name: _mutmut_in(root, "show", name).stdout for name in sorted(shown)}
-    refused = allowlist_problems(entries.values(), mutants, changes, asked)
+    refused = allowlist_problems(entries.values(), mutants, changes, asked, again)
     for name, why in refused.items():
         print(f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: {why}")
     # An entry for a mutant that came to no verdict is not this run's to judge: it stays.
@@ -1026,11 +1087,13 @@ def run(
             )
     _tell_of_unsettled(unsettled, changes)
     # An entry whose mutant a test killed once, and not when asked for again, stays: told as a
-    # warning of the run, since a test that fails so is the tests' to look into.
+    # warning of the run, with the test, since a test that fails so is the tests' to look into.
     for name in sorted(killed_once - refused.keys() - unsettled.keys()):
+        once = first.get(name, ())
         said = (
-            f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: a test killed it once, "
-            "and not when asked for again: the entry stays"
+            f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: a test killed it once"
+            + (f" ({', '.join(once)})" if once else "")
+            + ", and not when asked for again: the entry stays"
         )
         print(said)
         print(f"::warning::{said}")
@@ -1180,15 +1243,24 @@ def module_of(name: str) -> str | None:
     return None
 
 
+def _unneeded(tests: Sequence[str]) -> str:
+    """Why an entry is refused for a mutant a test killed: so, and where the run saw any, which
+    tests failed under it."""
+    said = "it is killed now, so the entry is not needed"
+    return f"{said}; the tests that failed under it: {', '.join(tests)}" if tests else said
+
+
 def allowlist_problems(
     entries: Iterable[Entry],
     mutants: Sequence[Mutant],
     changes: Mapping[str, str],
     asked: Sequence[str] = (),
+    failed: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, str]:
     """The entries this run refuses, by the name of the mutant each is for and with why:
     it names no mutant the run made; its mutant changes other lines than it did when the
-    entry was written; or its mutant no longer survives, so nothing is left to allow.
+    entry was written; or its mutant no longer survives, so nothing is left to allow. Of a
+    mutant a test killed, ``failed`` says which tests the run saw fail under it.
 
     ``changes`` is what ``mutmut show`` says of each mutant an entry names. An entry for a
     module the run mutated nothing in is another run's to judge: a pull request's run
@@ -1196,6 +1268,7 @@ def allowlist_problems(
     run was not asked for the mutants of."""
     made = {mutant.name: mutant for mutant in mutants}
     mutated = {module_of(mutant.name) for mutant in mutants}
+    failed = failed or {}
     refused: dict[str, str] = {}
     for entry in entries:
         if module_of(entry.name) is not None and module_of(entry.name) not in mutated:
@@ -1210,7 +1283,7 @@ def allowlist_problems(
         if now != entry.fingerprint:
             refused[entry.name] = f"it changes other lines now ({entry.fingerprint}, not {now})"
         elif mutant.status in CAUGHT:
-            refused[entry.name] = "it is killed now, so the entry is not needed"
+            refused[entry.name] = _unneeded(failed.get(entry.name, ()))
         elif mutant.status == UNTESTED:
             refused[entry.name] = "no test reaches it now, so the entry is not needed"
     return refused
