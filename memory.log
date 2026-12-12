@@ -734,3 +734,49 @@ slab 90391160
 some avg10=0.00 avg60=0.00 avg300=0.00 total=6
 full avg10=0.00 avg60=0.00 avg300=0.00 total=6
 processes 196
+2026-12-12T18:50:53Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2030       12282          49        1745       13670
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048      14:00 Sl   mutmut
+  58223    2589 871752      00:10 Sl   mutmut: assay.e
+  58252    2589 871660      00:09 Sl   mutmut: assay.e
+  58366    2589 871656      00:00 Sl   mutmut: assay.e
+  58345    2589 871288      00:00 S    mutmut: assay.e
+   2231    2212 165588      16:39 Sl   Runner.Worker
+   2198    2194 116164      16:43 Sl   provjobd3288790
+   2212    2154 114260      16:40 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 1353658368
+file 1713815552
+kernel 165666816
+shmem 51421184
+slab 90818120
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=8
+full avg10=0.00 avg60=0.00 avg300=0.00 total=8
+processes 195
+2026-12-12T18:51:23Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2582        9291          49        4211       13118
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048      14:30 Sl   mutmut
+  58532    2589 874836      00:02 Sl   mutmut: assay.e
+  58592    2589 874808      00:00 Dl   mutmut: assay.e
+  58500    2589 874432      00:27 S    mutmut: assay.e
+  58501    2589 874368      00:27 S    mutmut: assay.e
+   2231    2212 165808      17:09 Sl   Runner.Worker
+   2198    2194 116992      17:13 Sl   provjobd3288790
+   2212    2154 114312      17:10 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 1368264704
+file 4243562496
+kernel 241897472
+shmem 51433472
+slab 166745448
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=8
+full avg10=0.00 avg60=0.00 avg300=0.00 total=8
+processes 204
