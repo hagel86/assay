@@ -727,8 +727,24 @@ def test_under_a_mutant_a_session_past_the_allowance_fails_on_linux(tmp_path: Pa
         assert "EXIT 0" in out, out
 
 
+# The names mutmut gives its sessions that run no mutant: the forced fail, the statistics, the
+# listing of the tests and the generation of the mutants; and no name at all, for the clean
+# tests. Each runs the original's code, and the statistics collect the whole suite, which on its
+# own takes more than the allowance.
+_MUTMUT_S_OWN = ["", "fail", "stats", "list_all_tests", "mutant_generation"]
+
+
 @pytest.mark.parametrize(
-    "under", [None, "", "fail"], ids=["no mutant", "unnamed", "mutmut's check"]
+    "under",
+    [None, *_MUTMUT_S_OWN],
+    ids=[
+        "no mutant",
+        "unnamed",
+        "the forced fail",
+        "the statistics",
+        "the listing of the tests",
+        "the generation of the mutants",
+    ],
 )
 def test_a_session_that_runs_no_mutant_is_held_to_nothing(
     tmp_path: Path, under: str | None
