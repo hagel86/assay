@@ -760,6 +760,33 @@ def test_what_a_part_wrote_counts_as_killed_only_what_a_test_killed(tmp_path: Pa
     }
 
 
+def test_what_a_part_wrote_counts_an_inconclusive_mutant_as_neither_killed_nor_survived(
+    tmp_path: Path,
+) -> None:
+    # A mutant that came to no verdict twice is no survivor, so it raises no part's count;
+    # and no test killed it, so the night's table does not count it among the killed.
+    mutants = [
+        mutation.Mutant("a", "killed"),
+        mutation.Mutant("b", "inconclusive"),
+        mutation.Mutant("c", "survived"),
+    ]
+    result = tmp_path / "mutation-result-1.json"
+    ratchet = mutation.Ratchet(
+        mutation.read_baseline(_baseline({_OTHER: 1})), 1, 1, result, (_OTHER,)
+    )
+
+    assert mutation.verdict(mutants, [mutants[2]], {}, ratchet) == 0
+    assert json.loads(result.read_text(encoding="utf-8")) == {
+        "part": 1,
+        "parts": 1,
+        "mutants": 3,
+        "killed": 1,
+        "survived": 1,
+        "names": ["c"],
+        "files": [_OTHER],
+    }
+
+
 def test_a_part_s_result_names_its_survivors_in_order(tmp_path: Path) -> None:
     # The names are what one night is read against another by. The same survivors are the
     # same file, whatever order the run listed them in.
