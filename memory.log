@@ -734,3 +734,49 @@ slab 95776688
 some avg10=0.00 avg60=0.00 avg300=0.00 total=5519
 full avg10=0.00 avg60=0.00 avg300=0.00 total=16
 processes 175
+2026-12-12T18:50:49Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        2046       12158          49        2150       13936
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2392    2282 479736      14:19 Sl   mutmut
+  67764    2392 468476      00:00 Dl   mutmut: assay.e
+  67765    2392 468476      00:00 Dl   mutmut: assay.e
+  67766    2392 467972      00:00 D    mutmut: assay.e
+  67767    2392 467876      00:00 R    mutmut: assay.e
+   1931    1906 138160      16:36 Sl   Runner.Worker
+   1873    1868 116532      16:39 Sl   provjobd1322221
+   2282    2278 111796      16:25 S    python
+/sys/fs/cgroup/memory.stat
+anon 956903424
+file 2127949824
+kernel 169930752
+shmem 52129792
+slab 100068432
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=5526
+full avg10=0.00 avg60=0.00 avg300=0.00 total=23
+processes 174
+2026-12-12T18:51:19Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1978       12219          49        2157       14004
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2392    2282 479736      14:49 Sl   mutmut
+  72247    2392 468960      00:00 Sl   mutmut: assay.e
+  72221    2392 468936      00:01 D    mutmut: assay.e
+  72241    2392 468936      00:00 D    mutmut: assay.e
+  72266    2392 468748      00:00 Rl   mutmut: assay.e
+   1931    1906 138160      17:06 Sl   Runner.Worker
+   1873    1868 116336      17:09 Sl   provjobd1322221
+   2282    2278 111796      16:55 S    python
+/sys/fs/cgroup/memory.stat
+anon 979263488
+file 2135437312
+kernel 171270144
+shmem 52170752
+slab 101403584
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=5528
+full avg10=0.00 avg60=0.00 avg300=0.00 total=25
+processes 174
