@@ -160,6 +160,8 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    permissions:
+      contents: write # the memory log goes to a branch of its own: a dead part loses its log
     strategy:
       fail-fast: false
       matrix:
@@ -175,11 +177,53 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-groups --locked
 
+      - name: Remember the memory through the part
+        # Every thirty seconds: the memory, the nine largest processes, and what the kernel's
+        # own counters say of memory. To the job's log and to a file of the runner's own.
+        run: |
+          free -m
+          {
+            while sleep 30; do
+              date -u +"%Y-%m-%dT%H:%M:%SZ"
+              free -m
+              ps -eo pid,ppid,rss,etime,stat,comm --sort=-rss | head -9
+              for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory.stat /proc/pressure/memory; do
+                if [ -r "$f" ]; then
+                  echo "$f"
+                  grep -E '^(anon |file |kernel |shmem |slab |low |high |max |oom|some |full )' "$f" | head -14
+                fi
+              done
+              echo "processes $(ps -e | wc -l)"
+            done
+          } | tee "$RUNNER_TEMP/memory.log" &
+          echo $! > "$RUNNER_TEMP/memory.pid"
+
+      - name: Keep the memory log off this runner
+        # Every minute the log so far is committed, and pushed to a branch of this part's own.
+        run: |
+          git config user.name "hagel86"
+          git config user.email "24737575+hagel86@users.noreply.github.com"
+          branch="nightly-memory/${GITHUB_RUN_ID}-part-${{ matrix.part }}"
+          (
+            while sleep 60; do
+              [ -s "$RUNNER_TEMP/memory.log" ] || continue
+              cp "$RUNNER_TEMP/memory.log" memory.log
+              git add memory.log && git commit -qm "memory log [skip ci]" && git push -q origin "HEAD:refs/heads/$branch"
+            done
+          ) > "$RUNNER_TEMP/publisher.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/publisher.pid"
+
       - name: Mutate one part of the files under src/, against the baseline
         # The part may leave alive what the baseline holds for the files in it and the margin
         # on that, and writes what it found, its survivors by name as well as by count and the
         # files it mutated, for the job that reads the parts together.
-        run: uv run python -m tools.mutation --all --shard ${{ matrix.part }}/6 --baseline mutmut-baseline.json --result mutation-result-${{ matrix.part }}.json
+        run: /usr/bin/time -v uv run python -m tools.mutation --all --shard ${{ matrix.part }}/6 --baseline mutmut-baseline.json --result mutation-result-${{ matrix.part }}.json
+
+      - name: Show the end of the memory log
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/memory.pid")" 2>/dev/null || true
+          tail -75 "$RUNNER_TEMP/memory.log" || true
 
       - name: Keep what this part found
         # Only when there is a result to keep. With no file the upload makes no artifact
