@@ -688,3 +688,49 @@ slab 89704616
 some avg10=0.00 avg60=0.00 avg300=0.00 total=198
 full avg10=0.00 avg60=0.00 avg300=0.00 total=6
 processes 197
+2026-12-12T18:49:53Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        1618       12718          48        1720       14082
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2573    2451 465624      12:58 Sl   mutmut
+  56867    2573 457968      00:10 S    mutmut: assay.c
+  62611    2573 453912      00:00 S    mutmut: assay.t
+  62813    2573 451776      00:00 R    mutmut: assay.t
+  62832    2573 451584      00:00 R    mutmut: assay.t
+   2213    2194 165864      15:39 Sl   Runner.Worker
+   2451    2447 118916      15:25 S    python
+   2181    2177 116624      15:41 Sl   provjobd1469867
+/sys/fs/cgroup/memory.stat
+anon 920289280
+file 1689255936
+kernel 161263616
+shmem 50749440
+slab 91035272
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=204
+full avg10=0.00 avg60=0.00 avg300=0.00 total=12
+processes 197
+2026-12-12T18:50:23Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        1856       12420          48        1780       13843
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2573    2451 465624      13:28 Sl   mutmut
+  67473    2573 452032      00:04 R    mutmut: assay.e
+  67515    2573 452032      00:04 R    mutmut: assay.e
+  67704    2573 452032      00:04 R    mutmut: assay.e
+  67706    2573 452032      00:03 R    mutmut: assay.e
+   2213    2194 166072      16:09 Sl   Runner.Worker
+   2451    2447 118916      15:55 S    python
+   2181    2177 116952      16:11 Sl   provjobd1469867
+/sys/fs/cgroup/memory.stat
+anon 907431936
+file 1750642688
+kernel 162660352
+shmem 51159040
+slab 92462680
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=209
+full avg10=0.00 avg60=0.00 avg300=0.00 total=17
+processes 197
