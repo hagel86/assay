@@ -312,6 +312,30 @@ def _a_process_that_is_no_more() -> int:
     return int(done.stdout)
 
 
+def test_mutmut_is_started_where_the_plugin_can_be_imported_by_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The configuration has every session load the plugin by its name, and pytest asks for it
+    # before anything puts a directory on the path: the driver puts its own there for the
+    # mutmut it starts.
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    asks = tmp_path / "asks.py"
+    asks.write_text(
+        "import importlib.util\n"
+        "print(\n"
+        "    importlib.util.find_spec('tools') is not None\n"
+        "    and importlib.util.find_spec('tools.mutation_temps') is not None\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mutation, "_mutmut", lambda: sys.executable)
+
+    done = mutation._mutmut_in(tmp_path, str(asks))
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "True", done.stdout
+
+
 def test_the_command_takes_away_the_roots_of_processes_that_are_no_more_and_roots_a_day_old(
     tmp_path: Path,
 ) -> None:
