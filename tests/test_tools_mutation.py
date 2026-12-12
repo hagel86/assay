@@ -2954,6 +2954,26 @@ def test_the_nightly_run_tells_its_sessions_nothing_of_skipping(
     ], told()
 
 
+def test_a_nightly_run_tells_its_sessions_nothing_of_skipping_whatever_it_was_started_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The gate's own run starts the suite in sessions told to skip, and a nightly part started
+    # from inside one of them is the nightly run's still: what it was started in is not passed on.
+    monkeypatch.setenv(mutation_temps.SKIP_ALLOWLISTED, "1")
+    told = _mutmut_telling(tmp_path, monkeypatch)
+    baseline = mutation.read_baseline(_baseline({"src/calc/calc.py": 1}, parts=1))
+    ratchet = mutation.Ratchet(baseline, 1, 1, None, ("src/calc/calc.py",))
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False, ratchet=ratchet) == 0
+
+    where = str(mutation._notes_dir() / mutation.FAILED)
+    assert told() == [
+        ["run", None, where],
+        ["results", None, where],
+        ["show", None, where],
+    ], told()
+
+
 _ENTRY_FOR_ADD = f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"
 
 

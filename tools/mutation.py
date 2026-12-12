@@ -623,7 +623,8 @@ def _mutmut_in(
     the sessions mutmut runs load the plugin by its name, out of the configuration, and
     nothing else puts that directory there for them. The sessions are told where to note the
     tests that fail under a mutant, and with ``skip_allowlisted`` to run no mutant the allowlist
-    names. Its output is passed through when ``stream`` is set, and captured otherwise."""
+    names, and without it otherwise whatever this run was started in. Its output is passed
+    through when ``stream`` is set, and captured otherwise."""
     given = os.environ.get("PYTHONPATH", "").split(os.pathsep)
     on_the_path = [str(_HERE), *(path for path in given if path)]
     env = {
@@ -631,6 +632,9 @@ def _mutmut_in(
         "PYTHONPATH": os.pathsep.join(on_the_path),
         mutation_temps.FAILED_TESTS: str(_notes_dir() / FAILED),
     }
+    # What the run says of skipping is its own: a nightly part started inside the gate's own
+    # run, where the suite's tests are run to make the statistics, is the nightly run's still.
+    env.pop(mutation_temps.SKIP_ALLOWLISTED, None)
     if skip_allowlisted:
         env[mutation_temps.SKIP_ALLOWLISTED] = "1"
     if stream:
