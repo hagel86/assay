@@ -12,6 +12,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -451,6 +453,52 @@ def test_a_test_that_fails_under_a_mutant_is_noted_for_the_run(tmp_path: Path) -
     )
 
 
+# What pytest tells of a failure in the short style, as a session under the real mutmut meets
+# it: the running of the test by pytest and by the hook machinery it is built on comes before
+# the test, and every function mutmut mutates is called through its trampoline.
+_PACKAGES = "/venv/lib/python3.12/site-packages"
+_KILL = "\n".join(
+    [
+        f"{_PACKAGES}/_pytest/runner.py:361: in from_call",
+        "    result: TResult | None = func()",
+        f"{_PACKAGES}/pluggy/_manager.py:183: in _inner_hookexec",
+        "    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)",
+        "tests/test_calc.py:5: in test_add",
+        "    assert add(2, 3) == 5",
+        f"{_PACKAGES}/mutmut/mutation/trampoline.py:203: in _trampoline_wrapper",
+        "    return trampoline(*args, **kwargs)",
+        f"{_PACKAGES}/mutmut/mutation/trampoline.py:117: in trampoline",
+        "    raise MutmutProgrammaticFailException(",
+        "E   assert -1 == 5",
+        "E    +  where -1 = add(2, 3)",
+    ]
+)
+_KILL_TOLD = (
+    "tests/test_calc.py:5: in test_add\n    assert add(2, 3) == 5\n"
+    "E   assert -1 == 5\nE    +  where -1 = add(2, 3)"
+)
+
+
+def test_the_frames_of_pytest_and_of_mutmut_are_left_out_of_what_a_test_printed() -> None:
+    # What is left is the test's own frame and what the exception says.
+    assert mutation_temps._trimmed(_KILL) == _KILL_TOLD
+
+
+def test_what_is_no_longer_than_the_lines_kept_is_left_as_it_is() -> None:
+    printed = "\n".join(f"line {number}" for number in range(mutation_temps.TRACEBACK_LINES))
+
+    assert mutation_temps._trimmed(printed) == printed
+
+
+def test_what_is_longer_is_kept_by_its_first_lines_and_its_last() -> None:
+    printed = "\n".join(f"line {number}" for number in range(100))
+
+    assert mutation_temps._trimmed(printed) == "\n".join(
+        [*(f"line {number}" for number in range(20)), "… 60 more lines …"]
+        + [*(f"line {number}" for number in range(80, 100))]
+    )
+
+
 def test_what_a_failing_test_printed_is_noted_with_it(tmp_path: Path) -> None:
     # A test's name says nothing of why it failed under the mutant: what it printed does. The
     # note holds it as pytest tells a failure in the short style: where in the test, its line,
@@ -496,6 +544,31 @@ def test_a_long_output_is_noted_by_its_first_lines_and_its_last(tmp_path: Path) 
     # What is left out is in the middle: the calls after the first few and before the last few.
     assert lines[cut - 3].endswith(": in level5"), lines[cut - 3]
     assert lines[cut + 2].endswith(": in level55"), lines[cut + 2]
+
+
+def test_a_note_that_cannot_be_made_changes_nothing_of_the_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The note is the run's alone: were telling the failure to raise, the test would be told
+    # of as failing in a way of its own, and a mutant killed by it left unsettled.
+    monkeypatch.setenv(mutation_temps.FAILED_TESTS, str(tmp_path / "noted"))
+    monkeypatch.setenv("MUTANT_UNDER_TEST", _MUTANT)
+
+    def cannot(*_: object) -> str:
+        raise RuntimeError("cannot tell it")
+
+    monkeypatch.setattr(mutation_temps, "_printed", cannot)
+    report = SimpleNamespace(failed=True, when="call", longreprtext="assert 0")
+    item = cast(pytest.Item, SimpleNamespace(nodeid="tests/test_probe.py::test_fails"))
+    call = cast(pytest.CallInfo[None], SimpleNamespace(excinfo=None))
+    told = mutation_temps.pytest_runtest_makereport(item, call)
+    assert next(told) is None
+
+    with pytest.raises(StopIteration) as stopped:
+        told.send(cast(pytest.TestReport, report))
+
+    assert stopped.value.value is report
+    assert not (tmp_path / "noted").exists()
 
 
 @pytest.mark.parametrize(

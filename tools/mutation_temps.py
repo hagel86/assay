@@ -25,7 +25,9 @@ The plugin also notes, for the run alone, each test that fails under a mutant: m
 a kill that it was one and not which test failed, and the run asks for a mutant an entry allows
 again before it refuses the entry on a kill. The run names the file to note in through
 ``FAILED_TESTS`` in the environment, in a directory of its own (``notes_of``) that is named as
-a session's root, so that the sweep of a later run takes it away if the run is killed.
+a session's root, so that the sweep of a later run takes it away if the run is killed. With the
+test goes what it printed when it failed, by its first lines and its last where it is long: a
+test's name says nothing of why it failed.
 """
 
 from __future__ import annotations
@@ -48,6 +50,15 @@ _GIVEN = "PYTEST_DEBUG_TEMPROOT"
 # mutant, and the one mutmut names the mutant under by.
 FAILED_TESTS = "ASSAY_MUTATION_FAILED_TESTS"
 _UNDER = "MUTANT_UNDER_TEST"
+# How many lines of what a failing test printed are noted for the run: about forty.
+TRACEBACK_LINES = 40
+# The packages whose frames say nothing of the test or of the code under it: pytest's own
+# running of the test, the hook machinery it is built on, and mutmut's trampoline, through
+# which every function it mutates is called.
+_MACHINERY = ("_pytest", "pluggy", "mutmut")
+# A frame's first line as pytest tells a failure in the short style: the file, the line and
+# the function, from the margin.
+_FRAME = re.compile(r"\S.*:\d+: in .+")
 _A_DAY = 24 * 60 * 60
 # A root's name: the prefix, the number of the session's process, a dash, and what mkdtemp
 # added to make the name its own.
@@ -102,21 +113,55 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         del session.config.stash[_own_temps]
 
 
+def _printed(call: pytest.CallInfo[None], report: pytest.TestReport) -> str:
+    """What a failing test printed, as pytest tells a failure in the short style: a frame in a
+    line and its source, and then what the exception says. Not as the session itself printed
+    it: mutmut has a session print every frame in the machine's own style, pytest's and mutmut's
+    among them, and the test's failure comes in the middle. Where there is no exception to tell,
+    what the report has."""
+    if call.excinfo is None:
+        return report.longreprtext
+    return str(call.excinfo.getrepr(style="short"))
+
+
+def _trimmed(printed: str) -> str:
+    """What a failing test printed, to what tells of the failure. The frames of pytest, of
+    pluggy and of mutmut are left out. What is left is kept whole up to ``TRACEBACK_LINES``
+    lines, and past that by its first lines and its last, with a line between saying how many
+    are left out."""
+    told: list[str] = []
+    machinery = False
+    for line in printed.splitlines():
+        if _FRAME.fullmatch(line):
+            machinery = any(f"/site-packages/{package}/" in line for package in _MACHINERY)
+        if machinery and (line[:1].isspace() or _FRAME.fullmatch(line)):
+            continue
+        told.append(line)
+    if len(told) <= TRACEBACK_LINES:
+        return "\n".join(told)
+    kept = TRACEBACK_LINES // 2
+    between = f"… {len(told) - 2 * kept} more lines …"
+    return "\n".join([*told[:kept], between, *told[-kept:]])
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(
     item: pytest.Item, call: pytest.CallInfo[None]
 ) -> Generator[None, pytest.TestReport | None, pytest.TestReport | None]:
     """A test that fails under a mutant is noted for the run as its report is made: the
-    mutant, when in the test it failed, and the test. A note that cannot be written changes
-    nothing of the test."""
+    mutant, when in the test it failed, the test, and what it printed. A note that cannot be
+    made changes nothing of the test."""
     report = yield
     where = os.environ.get(FAILED_TESTS)
     if report is not None and report.failed and where and _UNDER in os.environ:
-        note = (json.dumps([os.environ[_UNDER], report.when, item.nodeid]) + "\n").encode()
         try:
+            printed = _printed(call, report)
+            note = (
+                json.dumps([os.environ[_UNDER], report.when, item.nodeid, _trimmed(printed)]) + "\n"
+            ).encode()
             with open(where, "ab") as noted:
                 noted.write(note)
-        except OSError:
+        except Exception:
             pass
     return report
 

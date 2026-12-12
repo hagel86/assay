@@ -555,8 +555,22 @@ def _notes_dir() -> Path:
 # What the sessions note in, under the run's directory: each test that fails under a mutant.
 FAILED = "failed"
 
+# Why the run tells of a test that failed under a mutant: the mutant is one an entry allows,
+# or it was asked for again.
+ALLOWED = "which an entry allows"
+ASKED_AGAIN = "asked for again"
 
-def _failed_under() -> dict[str, list[str]]:
+
+@dataclass(frozen=True)
+class Failure:
+    """A test that failed under a mutant, as its session noted it: the test, and what it
+    printed when it failed."""
+
+    test: str
+    trace: str
+
+
+def _failed_under() -> dict[str, list[Failure]]:
     """The tests the sessions noted as failing under each mutant, by the mutant's name, out of
     what was noted since this was last asked; which is then taken away."""
     where = _notes_dir() / FAILED
@@ -565,16 +579,39 @@ def _failed_under() -> dict[str, list[str]]:
     except FileNotFoundError:
         return {}
     where.unlink()
-    failed: dict[str, list[str]] = {}
+    failed: dict[str, list[Failure]] = {}
     for line in lines:
         try:
-            name, _, test = json.loads(line)
+            name, _, test, trace = json.loads(line)
         except ValueError:
             # Two sessions wrote into the file at once and their notes met in the middle: half
             # a note names no test.
             continue
-        failed.setdefault(name, []).append(test)
+        failed.setdefault(name, []).append(Failure(test, trace))
     return failed
+
+
+def _told_of(
+    names: Iterable[str], failed: Mapping[str, Sequence[Failure]], why: str
+) -> tuple[tuple[str, str, str, str], ...]:
+    """What is to be told of the tests that failed under the mutants ``names``: for each, the
+    mutant's name, why it is told of (``why``), the test and what the test printed."""
+    return tuple(
+        (name, why, failure.test, failure.trace)
+        for name in sorted(names)
+        for failure in failed.get(name, ())
+    )
+
+
+def _tell_of_failures(failures: Sequence[tuple[str, str, str, str]]) -> None:
+    """Say of each test that failed under a mutant an entry allows, or under one asked for
+    again: the test, the mutant and which of the two, and what the test printed when it failed,
+    as its session noted it. A test's name says nothing of why it failed: what it printed is
+    what tells a test that fails now and then from one that has grown able to kill."""
+    for name, why, test, trace in failures:
+        print(f"mutation: {test} failed under {name}, {why}:")
+        for line in trace.splitlines():
+            print(f"    {line}")
 
 
 def _mutmut_in(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
@@ -770,7 +807,8 @@ class Gate:
 class GateResult:
     """What a shard of the gate on a change found: how many mutants under each status, and of
     the mutants that fail the gate, of the entries refused and of the mutants that came to no
-    verdict, what ``mutmut show`` said of each. With how the shard ended."""
+    verdict, what ``mutmut show`` said of each; and of the tests that failed under a mutant an
+    entry allows or one asked for again, what each printed. With how the shard ended."""
 
     shard: int
     of: int
@@ -780,6 +818,7 @@ class GateResult:
     survivors: tuple[str, ...]
     refused: tuple[tuple[int, str, str], ...]
     unsettled: tuple[str, ...]
+    failures: tuple[tuple[str, str, str, str], ...]
     exit: int
 
 
@@ -826,6 +865,7 @@ def _tell(result: GateResult, heading: str | None = None) -> None:
             print(f"{_told(shown)[0]}@{fingerprint(changes[shown])}: ")
     for line, name, why in result.refused:
         print(f"mutation: {ALLOWLIST}:{line}: {name}: {why}")
+    _tell_of_failures(result.failures)
     _tell_of_unsettled(
         {_told(shown)[0]: _told(shown)[1] for shown in result.unsettled},
         {_told(shown)[0]: shown for shown in result.unsettled},
@@ -898,6 +938,13 @@ def read_gate(text: str, where: str) -> GateResult:
             and isinstance(entry[2], str)
             for entry in read["refused"]
         )
+        and isinstance(read["failures"], list)
+        and all(
+            isinstance(failed, list)
+            and len(failed) == 4
+            and all(isinstance(part, str) for part in failed)
+            for failed in read["failures"]
+        )
     ):
         refused("is not what a shard writes")
     return GateResult(
@@ -909,6 +956,7 @@ def read_gate(text: str, where: str) -> GateResult:
         survivors=tuple(read["survivors"]),
         refused=tuple((entry[0], entry[1], entry[2]) for entry in read["refused"]),
         unsettled=tuple(read["unsettled"]),
+        failures=tuple((failed[0], failed[1], failed[2], failed[3]) for failed in read["failures"]),
         exit=read["exit"],
     )
 
@@ -1069,13 +1117,20 @@ def _run(
     killed_once = {
         mutant.name for mutant in mutants if mutant.status == "killed" and mutant.name in entries
     }
+    # What a test printed that failed under a mutant an entry allows is told at once, whatever
+    # comes of asking for again: it is what is to be looked into before the entry goes.
+    told = _told_of(killed_once, first, ALLOWED)
+    _tell_of_failures(told)
     unsettled: dict[str, str] = {}
-    again: dict[str, list[str]] = {}
+    again: dict[str, list[Failure]] = {}
     if killed_once or any(mutant.status in UNSETTLED for mutant in mutants):
         mutants, unsettled = _ask_again(
             root, None if everything else files, mutants, asked, killed_once
         )
         again = _failed_under()
+        asked_again = _told_of(again, again, ASKED_AGAIN)
+        _tell_of_failures(asked_again)
+        told += asked_again
     # What each mutant that fails the run changes, each one an entry names that the run made,
     # and each one still unsettled: the first to show and to offer the line for, the second to
     # hold to its entry, the third to report.
@@ -1097,7 +1152,7 @@ def _run(
     # An entry whose mutant a test killed once, and not when asked for again, stays: told as a
     # warning of the run, with the test, since a test that fails so is the tests' to look into.
     for name in sorted(killed_once - refused.keys() - unsettled.keys()):
-        once = first.get(name, ())
+        once = [failure.test for failure in first.get(name, ())]
         said = (
             f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: a test killed it once"
             + (f" ({', '.join(once)})" if once else "")
@@ -1136,6 +1191,7 @@ def _run(
                         (entries[name].line, name, why) for name, why in sorted(refused.items())
                     ),
                     unsettled=tuple(changes[name] for name in sorted(unsettled)),
+                    failures=told,
                     exit=code,
                 ),
                 gate.path,
@@ -1263,7 +1319,7 @@ def allowlist_problems(
     mutants: Sequence[Mutant],
     changes: Mapping[str, str],
     asked: Sequence[str] = (),
-    failed: Mapping[str, Sequence[str]] | None = None,
+    failed: Mapping[str, Sequence[Failure]] | None = None,
 ) -> dict[str, str]:
     """The entries this run refuses, by the name of the mutant each is for and with why:
     it names no mutant the run made; its mutant changes other lines than it did when the
@@ -1291,7 +1347,9 @@ def allowlist_problems(
         if now != entry.fingerprint:
             refused[entry.name] = f"it changes other lines now ({entry.fingerprint}, not {now})"
         elif mutant.status in CAUGHT:
-            refused[entry.name] = _unneeded(failed.get(entry.name, ()))
+            refused[entry.name] = _unneeded(
+                [failure.test for failure in failed.get(entry.name, ())]
+            )
         elif mutant.status == UNTESTED:
             refused[entry.name] = "no test reaches it now, so the entry is not needed"
     return refused

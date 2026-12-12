@@ -2578,7 +2578,7 @@ def _mutmut_noting(
     return asked
 
 
-_ADD_FAILED = json.dumps([_ADD_1, "call", "tests/test_calc.py::test_add"]) + "\n"
+_ADD_FAILED = json.dumps([_ADD_1, "call", "tests/test_calc.py::test_add", ""]) + "\n"
 
 
 def test_the_entry_refused_names_the_tests_that_failed_under_its_mutant(
@@ -3275,6 +3275,7 @@ _A_RESULT = {
     "survivors": [],
     "refused": [],
     "unsettled": [],
+    "failures": [],
     "exit": 0,
 }
 
@@ -3790,6 +3791,7 @@ def test_what_a_shard_wrote_is_what_the_reading_reads(tmp_path: Path) -> None:
         survivors=(_SHOWN,),
         refused=((7, _ADD_1, "it is killed now, so the entry is not needed"),),
         unsettled=(_SHOWN.replace(": survived", ": timeout"),),
+        failures=((_ADD_1, _ALLOWED, _TEST_ADD, _TRACE),),
         exit=1,
     )
     path = tmp_path / "kept.json"
@@ -3815,6 +3817,13 @@ def test_what_a_shard_wrote_is_what_the_reading_reads(tmp_path: Path) -> None:
             id="an-entry-s-line-in-words",
         ),
         pytest.param(json.dumps({**_A_RESULT, "survivors": [5]}), id="a-mutant-that-is-not-text"),
+        pytest.param(
+            json.dumps({**_A_RESULT, "failures": "nothing"}), id="what-the-tests-printed-in-words"
+        ),
+        pytest.param(
+            json.dumps({**_A_RESULT, "failures": [[_ADD_1, _ALLOWED, _TEST_ADD]]}),
+            id="a-test-that-failed-without-what-it-printed",
+        ),
         pytest.param(json.dumps({k: v for k, v in _A_RESULT.items() if k != "exit"}), id="no-exit"),
         pytest.param(json.dumps({**_A_RESULT, "said": "nothing"}), id="a-field-of-another-kind"),
     ],
