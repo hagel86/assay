@@ -34,9 +34,10 @@ file, and judges their mutants alone; the whole of a file where the change canno
 inside functions (``changed_functions``).
 
 On CI the gate on a change is cut into shards that share its mutants out and run at once,
-one job each. What the change is to judge is counted in units a shard is given whole, a file
-or one function of it, and cut so that a shard has about ``MUTANTS_A_SHARD`` mutants: about
-nine minutes of it go before its first mutant runs, and 600 are four to six minutes more. At
+one job each. What the change is to judge is counted in units a shard is given whole, one
+function of a file (a file mutated whole is shared out by its functions), and cut so that a
+shard has about ``MUTANTS_A_SHARD`` mutants: about nine minutes of it go before its first
+mutant runs, and 600 are four to six minutes more. At
 most ``MAX_SHARDS`` run, and none is left empty. ``--plan`` says the cut, as a step's output
 for the workflow; ``--shard`` runs one shard and ``--result`` writes what it found; ``--join``
 reads what every attempt's shards wrote, by the newest of each, and fails unless the plan's
@@ -1571,9 +1572,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--plan",
         action="store_true",
-        help="with --base: mutate nothing; say how many shards the change is cut into, as a "
-        "step's output for the workflow (shards=N and the matrix of them), and what each "
-        "shard holds",
+        help="with --base: mutate nothing; say how many shards the change is cut into by its "
+        "functions, as a step's output for the workflow (shards=N and the matrix of them), and "
+        "what each shard holds",
     )
     parser.add_argument(
         "--shard",
