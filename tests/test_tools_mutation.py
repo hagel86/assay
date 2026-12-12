@@ -2262,21 +2262,58 @@ def _runs(asked: list[tuple[str, ...]]) -> list[tuple[str, ...]]:
     return [call[:-1] for call in asked if call[0] == "run"]
 
 
+def test_a_mutant_no_entry_allows_whose_tests_ran_out_of_time_counts_as_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A time-out is not a kill and not a survival: with no entry at stake, the run is not to
+    # spend the mutant's time limit once more to find out which it is. It counts as killed,
+    # is said as a time-out, and fails the run nothing.
+    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: timeout")] * 2)
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    assert _runs(asked) == [("run",)], asked
+    out = capsys.readouterr().out
+    assert "1 mutants: 0 killed, 0 survived, 1 timeout" in out, out
+    assert "inconclusive" not in out, out
+    assert "survived" not in out.replace("0 survived", ""), out
+
+
+@pytest.mark.parametrize("status", ["suspicious", "segfault"])
+def test_a_mutant_no_entry_allows_that_came_to_no_verdict_is_asked_for_no_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    # With no entry at stake nothing is to be settled by asking again: the mutant is left as
+    # it came, reported as inconclusive, and fails the run nothing.
+    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: {status}")] * 2)
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    assert _runs(asked) == [("run",)], asked
+    out = capsys.readouterr().out
+    assert f"inconclusive  {_ADD_1}  {status}" in out, out
+    assert "-    return a + b\n+    return a - b" in out, out
+    assert "1 mutants: 0 killed, 0 survived, 1 inconclusive" in out, out
+
+
 def test_a_mutant_on_the_allowlist_whose_tests_ran_out_of_time_is_reported_and_refuses_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # mutmut counts a mutant whose tests ran out of their time with the killed, and the driver
-    # refused its allowlist entry as one a test killed. Nothing failed on it: on a loaded
-    # machine that is no verdict. The run asks for it again with twice the time; unsettled
-    # again, it is reported as inconclusive, its entry stays, and the run passes.
+    # A time-out is no verdict on a mutant an entry allows, and so refuses nothing. It is not a
+    # kill either: the entry is not at stake, and the mutant is asked for no more. It is
+    # reported as inconclusive, its entry stays, and the run passes.
     (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: timeout")] * 2)
 
     assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
 
-    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    assert _runs(asked) == [("run",)], asked
     out = capsys.readouterr().out
-    assert "mutation: mutmut-allowlist.txt:1: " in out and "killed now" not in out, out
+    assert "killed now" not in out, out
+    assert (
+        f"mutation: {_ALLOWLIST}:1: {_ADD_1}: its tests did not settle it (timeout); "
+        "the entry stays"
+    ) in out, out
     assert f"inconclusive  {_ADD_1}  timeout" in out, out
     assert "-    return a + b\n+    return a - b" in out, out
     # It is no survivor that was let through: the summary does not count it among them.
@@ -2284,92 +2321,19 @@ def test_a_mutant_on_the_allowlist_whose_tests_ran_out_of_time_is_reported_and_r
     assert "::warning::" in out, out
 
 
-def test_a_mutant_that_was_suspicious_once_and_killed_when_asked_again_is_killed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_mutant_an_entry_allows_is_asked_again_once_and_with_the_same_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked = _mutmut_saying(
-        monkeypatch, [_results_of(f"{_ADD_1}: suspicious"), _results_of(f"{_ADD_1}: killed")]
-    )
-
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
-
-    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
-    out = capsys.readouterr().out
-    assert "inconclusive" not in out, out
-    assert "1 mutants: 1 killed, 0 survived" in out, out
-
-
-def test_a_mutant_that_survives_when_asked_again_fails_the_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # To survive with twice the time is to survive: the run asks again to settle a mutant, not
-    # to let one through.
-    asked = _mutmut_saying(
-        monkeypatch, [_results_of(f"{_ADD_1}: timeout"), _results_of(f"{_ADD_1}: survived")]
-    )
+    # The same time limit as the first run: the configuration is written as it was.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: killed")] * 2)
 
     assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
 
-    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
-    out = capsys.readouterr().out
-    assert f"survived  {_ADD_1}  src/calc/calc.py:2" in out, out
-    assert "inconclusive" not in out, out
-
-
-@pytest.mark.parametrize("status", ["timeout", "suspicious", "segfault"])
-def test_whatever_way_the_tests_did_not_settle_a_mutant_it_is_asked_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str
-) -> None:
-    asked = _mutmut_saying(
-        monkeypatch, [_results_of(f"{_ADD_1}: {status}"), _results_of(f"{_ADD_1}: killed")]
-    )
-
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
-
-    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
-
-
-def test_a_mutant_is_asked_again_once_and_with_twice_the_time(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: timeout")] * 2)
-
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
-
     runs = [call for call in asked if call[0] == "run"]
     assert len(runs) == 2, asked
-    assert "timeout_multiplier" not in runs[0][-1]
-    assert "timeout_multiplier = 30.0" in runs[1][-1], runs[1][-1]
-    assert "1 inconclusive" in capsys.readouterr().out
-
-
-def test_a_mutant_mutmut_reset_and_did_not_run_again_is_inconclusive(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # The configuration of the second run has another time limit, and mutmut throws away the
-    # verdicts that were timeouts before it makes any. A run that then dies before the mutant
-    # comes up leaves it `not checked`: that is no verdict either, and not a mutant the run
-    # never thought to check.
-    readings = [_results_of(f"{_ADD_1}: timeout"), _results_of(f"{_ADD_1}: not checked")]
-    asked = _mutmut_saying(monkeypatch, readings, again_ends=1)
-
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
-
-    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
-    out = capsys.readouterr().out
-    assert f"inconclusive  {_ADD_1}  not checked" in out, out
-    assert f"not checked  {_ADD_1}" not in out, out
-
-
-def test_a_run_that_cannot_ask_again_reports_what_it_had(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: timeout")] * 2, again_ends=1)
-
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
-
-    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
-    assert f"inconclusive  {_ADD_1}  timeout" in capsys.readouterr().out
+    assert "timeout_multiplier" not in runs[0][-1] and "timeout_multiplier" not in runs[1][-1]
+    assert runs[0][-1] == runs[1][-1]
 
 
 def test_a_mutant_still_unsettled_is_told_of_in_the_step_summary(
@@ -2377,11 +2341,12 @@ def test_a_mutant_still_unsettled_is_told_of_in_the_step_summary(
 ) -> None:
     summary = tmp_path / "step-summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: timeout")] * 2)
 
     assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
 
-    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    assert _runs(asked) == [("run",)], asked
     written = summary.read_text(encoding="utf-8")
     assert f"{_ADD_1}" in written and "timeout" in written, written
     assert "-    return a + b\n+    return a - b" in written, written
@@ -2392,28 +2357,13 @@ def test_with_no_step_summary_to_write_to_the_report_goes_to_the_log_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: timeout")] * 2)
+    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: suspicious")] * 2)
 
     assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
 
-    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    assert _runs(asked) == [("run",)], asked
     assert list(tmp_path.iterdir()) == [], list(tmp_path.iterdir())
-    assert f"inconclusive  {_ADD_1}  timeout" in capsys.readouterr().out
-
-
-def test_an_entry_whose_mutant_is_killed_when_asked_again_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Killed with the time to finish is killed: the entry is not needed.
-    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
-    readings = [_results_of(f"{_ADD_1}: timeout"), _results_of(f"{_ADD_1}: killed")]
-    asked = _mutmut_saying(monkeypatch, readings)
-
-    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
-
-    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
-    out = capsys.readouterr().out
-    assert f"mutation: mutmut-allowlist.txt:1: {_ADD_1}: it is killed now" in out, out
+    assert f"inconclusive  {_ADD_1}  suspicious" in capsys.readouterr().out
 
 
 def test_no_mutant_is_asked_again_whose_tests_settled_it(
@@ -2434,7 +2384,7 @@ def test_an_entry_whose_mutant_a_test_killed_once_is_asked_for_again_and_stays(
 ) -> None:
     # On a loaded machine a test fails now and then under a mutant it cannot tell from the
     # original, and mutmut counts the mutant with the killed. One kill is no verdict on an
-    # entry: the run asks for the mutant again, with twice the time, and it survives there. The
+    # entry: the run asks for the mutant again, with the same time, and it survives there. The
     # entry stays, the run passes, and what came of the first time is told as a warning.
     (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: survived")]
@@ -2470,19 +2420,23 @@ def test_an_entry_whose_mutant_is_killed_again_when_asked_for_is_refused(
     assert "the entry stays" not in out, out
 
 
-def test_a_mutant_an_entry_allows_and_one_the_tests_did_not_settle_are_asked_for_in_one_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_of_a_mutant_an_entry_allows_and_one_the_tests_did_not_settle_only_the_first_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # The second has no entry: its time-out counts as killed, and it is left there.
     (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     readings = [
         _results_of(f"{_ADD_1}: killed", f"{_TWICE_1}: timeout"),
-        _results_of(f"{_ADD_1}: survived", f"{_TWICE_1}: killed"),
+        _results_of(f"{_ADD_1}: survived", f"{_TWICE_1}: timeout"),
     ]
     asked = _mutmut_saying(monkeypatch, readings)
 
     assert mutation.run(tmp_path, ["src/calc/calc.py", "src/calc/other.py"], everything=False) == 0
 
-    assert _runs(asked) == [("run",), ("run", _ADD_1, _TWICE_1)], asked
+    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    assert "2 mutants: 0 killed, 1 survived, 1 on the allowlist, 1 timeout" in (
+        capsys.readouterr().out
+    )
 
 
 def test_an_entry_whose_mutant_a_test_killed_once_stays_when_the_run_cannot_ask_again(
@@ -2503,6 +2457,9 @@ def test_an_entry_whose_mutant_a_test_killed_once_stays_when_the_run_cannot_ask_
         f"mutation: {_ALLOWLIST}:1: {_ADD_1}: its tests did not settle it (killed once); "
         "the entry stays"
     ) in out, out
+    # `not checked` is no verdict either, and not a mutant the run never thought to check.
+    assert f"inconclusive  {_ADD_1}  killed once" in out, out
+    assert f"not checked  {_ADD_1}" not in out, out
     assert "::warning::" in out, out
 
 
@@ -2511,15 +2468,15 @@ def test_asking_again_runs_the_named_mutant_with_the_real_mutmut_and_reads_what_
     git_repo: GitRepo, test: str, status: str
 ) -> None:
     # What the driver asks of mutmut when it asks again, with the real mutmut: the mutant by
-    # its name, under a configuration with the other time limit, and what came of it read as
-    # after any run. The mutant here was settled the first time, and is given as unsettled.
+    # its name, under the configuration of the first run, and what came of it read as after any
+    # run. The mutant here was settled the first time, and is given as killed under an entry.
     _project(git_repo, test=test, other=None)
     assert _run(git_repo.path, "--all").returncode == (0 if status == "killed" else 1)
     root = git_repo.path
     (settled,) = mutation.read_results(root)
 
     after, still = mutation._ask_again(
-        root, ["src/calc/calc.py"], [mutation.Mutant(settled.name, "timeout")]
+        root, ["src/calc/calc.py"], [mutation.Mutant(settled.name, "killed")], (), {settled.name}
     )
 
     assert after == [settled], (after, settled)
@@ -2639,9 +2596,8 @@ def test_an_entry_a_test_made_unneeded_is_refused_once_asked_again_and_names_the
 
     assert done.returncode == 1, done.stdout + done.stderr
     assert (
-        "mutation: asking again for 1 mutant(s) an entry allows that a test killed, with twice "
-        "the time"
-    ) in done.stdout, done.stdout
+        "mutation: asking again for 1 mutant(s) an entry allows that a test killed" in done.stdout
+    ), done.stdout
     assert (
         f"mutation: {_ALLOWLIST}:1: {_ADD_1}: it is killed now, so the entry is not needed; "
         "the tests that failed under it: tests/test_calc.py::test_add"
@@ -2727,6 +2683,25 @@ _MUTMUT_S_CHECK = (
 )
 
 
+def test_asking_again_with_the_real_mutmut_makes_the_statistics_once(
+    git_repo: GitRepo,
+) -> None:
+    # The second run is given the configuration of the first, the same time limit. mutmut makes
+    # the statistics once and goes on to the mutant it is asked for by name. It warns of the
+    # file all the same: it goes by the file's time, and not by what the file holds.
+    _project(git_repo, other=None)
+    git_repo.commit(
+        {_ALLOWLIST: f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"}
+    )
+
+    done = _run(git_repo.path, "--all")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout.count("Running stats") == 1, done.stdout
+    assert done.stdout.count("Running mutation testing") == 2, done.stdout
+    assert done.stdout.count(f"failed under {_ADD_1}, ") == 2, done.stdout
+
+
 def test_mutmut_s_own_check_that_the_tests_can_fail_is_not_told_as_a_mutant_asked_for_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2751,10 +2726,11 @@ def test_mutmut_s_own_check_that_the_tests_can_fail_is_not_told_as_a_mutant_aske
     assert "Verifying setup" not in out, out
 
 
-def test_a_test_that_settled_a_mutant_when_it_was_asked_for_again_is_told_with_what_it_printed(
+def test_nothing_is_told_of_a_mutant_no_entry_allows_that_the_tests_did_not_settle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The first run gave no verdict; the second is the one to be read.
+    # It is asked for again no more, so nothing of it is told as of a mutant asked for again:
+    # what its tests printed the first time is not the log's to hold.
     (tmp_path / "temps").mkdir()
     monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "temps"))
     readings = [_results_of(f"{_ADD_1}: timeout"), _results_of(f"{_ADD_1}: killed")]
@@ -2763,8 +2739,8 @@ def test_a_test_that_settled_a_mutant_when_it_was_asked_for_again_is_told_with_w
     assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
 
     out = capsys.readouterr().out
-    assert _told(_ASKED, _TRACE) in out, out
-    assert "failed under" not in out.replace(_told(_ASKED, _TRACE), ""), out
+    assert "failed under" not in out, out
+    assert "AssertionError" not in out, out
 
 
 def test_nothing_is_told_of_a_test_that_killed_a_mutant_no_entry_allows(
@@ -3276,9 +3252,10 @@ def test_asking_again_still_judges_the_functions_asked_for_alone(
     # mutmut keeps the verdicts of the mutants a run was not asked for as it found them, and a
     # run that asks again re-reads the results with the rest. Those mutants are not this run's
     # to judge: read again, they are left out as they were the first time.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     asked = _mutmut_saying(
         monkeypatch,
-        [_results_of(f"{_ADD_1}: timeout", "calc.calc.x_twice__mutmut_1: not checked")] * 2,
+        [_results_of(f"{_ADD_1}: killed", "calc.calc.x_twice__mutmut_1: not checked")] * 2,
     )
 
     assert (
@@ -3288,12 +3265,12 @@ def test_asking_again_still_judges_the_functions_asked_for_alone(
             everything=False,
             functions={"src/calc/calc.py": ("x_add",)},
         )
-        == 0
-    ), capsys.readouterr().out
+        == 1
+    )
 
     assert _runs(asked) == [("run", "calc.calc.x_add__mutmut_*"), ("run", _ADD_1)], asked
     out = capsys.readouterr().out
-    assert f"inconclusive  {_ADD_1}  timeout" in out, out
+    assert f"mutation: {_ALLOWLIST}:1: {_ADD_1}: it is killed now" in out, out
     assert "not checked" not in out, out
 
 
