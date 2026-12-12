@@ -2585,18 +2585,31 @@ def test_a_kill_that_does_not_come_again_is_told_with_the_test_that_failed_the_f
     assert "::warning::" in out, out
 
 
+# How a nightly run's part of the project is run: the whole of it, as the first of one part,
+# under a baseline.
+_A_NIGHTLY_PART = ("--all", "--shard", "1/1", "--baseline", _BASELINE)
+
+
+def _a_nightly_part(allowlist: str) -> dict[str, str]:
+    """What to commit to run the project as a nightly run's part (``_A_NIGHTLY_PART``) with
+    ``allowlist``: it, and a baseline that holds one survivor of calc.py's."""
+    return {_ALLOWLIST: allowlist, _BASELINE: _baseline({_CALC: 1}, parts=1)}
+
+
 def test_an_entry_a_test_made_unneeded_is_refused_once_asked_again_and_names_the_test(
     git_repo: GitRepo,
 ) -> None:
-    # The tests were strengthened since the entry was written. With the real mutmut the mutant
-    # is asked for again by its name, killed again, and the entry is refused with the test that
-    # failed under it.
+    # The tests were strengthened since the entry was written. In a nightly run's part, with the
+    # real mutmut, the mutant is asked for again by its name, killed again, and the entry is
+    # refused with the test that failed under it.
     _project(git_repo, other=None)
     git_repo.commit(
-        {_ALLOWLIST: f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"}
+        _a_nightly_part(
+            f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"
+        )
     )
 
-    done = _run(git_repo.path, "--all")
+    done = _run(git_repo.path, *_A_NIGHTLY_PART)
 
     assert done.returncode == 1, done.stdout + done.stderr
     assert (
@@ -2690,15 +2703,18 @@ _MUTMUT_S_CHECK = (
 def test_asking_again_with_the_real_mutmut_makes_the_statistics_once(
     git_repo: GitRepo,
 ) -> None:
-    # The second run is given the configuration of the first, the same time limit. mutmut makes
+    # In a nightly run's part, the second run is given the configuration of the first, the same
+    # time limit. mutmut makes
     # the statistics once and goes on to the mutant it is asked for by name. It warns of the
     # file all the same: it goes by the file's time, and not by what the file holds.
     _project(git_repo, other=None)
     git_repo.commit(
-        {_ALLOWLIST: f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"}
+        _a_nightly_part(
+            f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"
+        )
     )
 
-    done = _run(git_repo.path, "--all")
+    done = _run(git_repo.path, *_A_NIGHTLY_PART)
 
     assert done.returncode == 1, done.stdout + done.stderr
     assert done.stdout.count("Running stats") == 1, done.stdout
@@ -2813,14 +2829,16 @@ def test_the_reading_tells_what_the_tests_printed_as_the_shard_did(
 
 
 def test_with_the_real_mutmut_what_the_test_printed_is_told(git_repo: GitRepo) -> None:
-    # From a session of the real mutmut to the run's own output: a test kills a mutant an entry
-    # allows, and the run says which and what the test printed.
+    # From a session of the real mutmut to the run's own output, in a nightly run's part: a
+    # test kills a mutant an entry allows, and the run says which and what the test printed.
     _project(git_repo, other=None)
     git_repo.commit(
-        {_ALLOWLIST: f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"}
+        _a_nightly_part(
+            f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"
+        )
     )
 
-    done = _run(git_repo.path, "--all")
+    done = _run(git_repo.path, *_A_NIGHTLY_PART)
 
     assert done.returncode == 1, done.stdout + done.stderr
     heading = f"mutation: {_TEST_ADD} failed under {_ADD_1}, {_ALLOWED}:"

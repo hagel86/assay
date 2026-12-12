@@ -615,12 +615,14 @@ def _tell_of_failures(failures: Sequence[tuple[str, str, str, str]]) -> None:
             print(f"    {line}")
 
 
-def _mutmut_in(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
+def _mutmut_in(
+    root: Path, *args: str, stream: bool = False, skip_allowlisted: bool = False
+) -> subprocess.CompletedProcess[str]:
     """``mutmut <args>``, run in ``root`` with the directory of this driver first on the path:
     the sessions mutmut runs load the plugin by its name, out of the configuration, and
     nothing else puts that directory there for them. The sessions are told where to note the
-    tests that fail under a mutant. Its output is passed through when ``stream`` is set, and
-    captured otherwise."""
+    tests that fail under a mutant, and with ``skip_allowlisted`` to run no mutant the allowlist
+    names. Its output is passed through when ``stream`` is set, and captured otherwise."""
     given = os.environ.get("PYTHONPATH", "").split(os.pathsep)
     on_the_path = [str(_HERE), *(path for path in given if path)]
     env = {
@@ -628,6 +630,8 @@ def _mutmut_in(root: Path, *args: str, stream: bool = False) -> subprocess.Compl
         "PYTHONPATH": os.pathsep.join(on_the_path),
         mutation_temps.FAILED_TESTS: str(_notes_dir() / FAILED),
     }
+    if skip_allowlisted:
+        env[mutation_temps.SKIP_ALLOWLISTED] = "1"
     if stream:
         return subprocess.run([_mutmut(), *args], cwd=root, check=False, text=True, env=env)
     return subprocess.run(
@@ -647,11 +651,14 @@ def _is_asked(name: str, asked: Sequence[str]) -> bool:
     return not asked or any(fnmatch.fnmatch(name, pattern) for pattern in asked)
 
 
-def read_results(root: Path, asked: Sequence[str] = ()) -> list[Mutant]:
+def read_results(
+    root: Path, asked: Sequence[str] = (), skip_allowlisted: bool = False
+) -> list[Mutant]:
     """Every mutant mutmut made, with what it found, as ``mutmut results`` tells them. With
     ``asked``, the patterns the run gave mutmut, only the mutants a pattern names: the others
-    were not asked for, and their ``not checked`` is not a mutant the run forgot."""
-    done = _mutmut_in(root, "results", "--all", "true")
+    were not asked for, and their ``not checked`` is not a mutant the run forgot. mutmut is
+    asked as the run asks it, told with ``skip_allowlisted`` what kind of run it is for."""
+    done = _mutmut_in(root, "results", "--all", "true", skip_allowlisted=skip_allowlisted)
     if done.returncode != 0:
         raise MutationError(f"cannot read mutmut's results: {done.stderr.strip()}")
     mutants = []
@@ -714,6 +721,7 @@ def _ask_again(
     mutants: Sequence[Mutant],
     asked: Sequence[str] = (),
     killed: Collection[str] = frozenset(),
+    skip_allowlisted: bool = False,
 ) -> tuple[list[Mutant], dict[str, str]]:
     """Run once more, by name and under the configuration of the first run, the mutants in
     ``killed``, which an entry allows and which a test is said to have killed; and give back
@@ -726,7 +734,8 @@ def _ask_again(
     mutmut: the mutants of a function the run was not asked for are left as they were the first
     time, and judged no more now.
 
-    The configuration is the first run's: the same time limit."""
+    The configuration is the first run's: the same time limit, and the same mutants left out
+    where the run is the gate on a change (``skip_allowlisted``)."""
     killed = set(killed)
     if killed:
         print(
@@ -734,7 +743,9 @@ def _ask_again(
         )
     config = write_config(root, files)
     try:
-        done = _mutmut_in(root, "run", *sorted(killed), stream=True)
+        done = _mutmut_in(
+            root, "run", *sorted(killed), stream=True, skip_allowlisted=skip_allowlisted
+        )
     finally:
         config.unlink(missing_ok=True)
     if done.returncode != 0:
@@ -744,7 +755,7 @@ def _ask_again(
         )
     failed = False
     try:
-        after = read_results(root, asked)
+        after = read_results(root, asked, skip_allowlisted=skip_allowlisted)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         after = list(mutants)
@@ -1014,6 +1025,11 @@ def join(where: Path, shards: int | None, ended: Sequence[str]) -> int:
                 found.update(result.found)
             allowed = sum(result.allowlisted for result in results)
             print(f"mutation: {_summary(found, allowed)}")
+            if allowed:
+                print(
+                    "mutation: those on the allowlist were not run: the nightly run judges them "
+                    "and their entries"
+                )
         problems += [
             f"shard {result.shard} of {result.of} ended with {result.exit}"
             for result in results
@@ -1092,16 +1108,21 @@ def _run(
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
     shutil.rmtree(root / MUTANTS, ignore_errors=True)
     print(f"mutation: cleared {clear_pycache(root)} __pycache__ directories")
+    # The gate on a change, a run with no ratchet, judges no entry: the nightly run does. A
+    # mutant the allowlist names is not run there. Its sessions are told so, and each ends
+    # before a test is collected and ends well, so that mutmut counts the mutant as one that
+    # survived. The entry is held to the mutant's change as every entry is.
+    skipping = ratchet is None
     config = write_config(root, None if everything else files)
     try:
-        done = _mutmut_in(root, "run", *asked, stream=True)
+        done = _mutmut_in(root, "run", *asked, stream=True, skip_allowlisted=skipping)
     finally:
         config.unlink(missing_ok=True)
     if done.returncode != 0:
         print(f"mutation: mutmut could not finish (exit {done.returncode})", file=sys.stderr)
         return 1
 
-    mutants = read_results(root, asked)
+    mutants = read_results(root, asked, skip_allowlisted=skipping)
     first = _failed_under()
     # A mutant is asked for again only where an entry is at stake. A mutant an entry allows
     # that a test is said to have killed is asked for again, once: on a loaded machine a test
@@ -1125,7 +1146,9 @@ def _run(
     _tell_of_failures(told)
     again: dict[str, list[Failure]] = {}
     if killed_once:
-        after, still = _ask_again(root, None if everything else files, mutants, asked, killed_once)
+        after, still = _ask_again(
+            root, None if everything else files, mutants, asked, killed_once, skipping
+        )
         unsettled.update(still)
         again = _failed_under()
         asked_again = _told_of(killed_once, again, ASKED_AGAIN)
@@ -1142,7 +1165,10 @@ def _run(
     made = {mutant.name for mutant in mutants}
     failing = [mutant for mutant in mutants if fails_the_run(mutant)]
     shown = {mutant.name for mutant in failing} | (entries.keys() & made) | unsettled.keys()
-    changes = {name: _mutmut_in(root, "show", name).stdout for name in sorted(shown)}
+    changes = {
+        name: _mutmut_in(root, "show", name, skip_allowlisted=skipping).stdout
+        for name in sorted(shown)
+    }
     refused = allowlist_problems(entries.values(), mutants, changes, asked, again)
     for name, why in refused.items():
         print(f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: {why}")
@@ -1182,6 +1208,11 @@ def _run(
     kept = [mutant for mutant in failing if mutant.name in entries and mutant.name not in refused]
     found = Counter(mutant.status for mutant in mutants)
     print(f"mutation: {_summary(found, len(kept))}")
+    if skipping and kept:
+        print(
+            f"mutation: {len(kept)} mutant(s) on the allowlist were not run: the nightly run "
+            "judges them and their entries"
+        )
     if ratchet is None:
         code = 1 if alive or refused else 0
         if gate is not None:

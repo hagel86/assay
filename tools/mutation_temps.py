@@ -28,6 +28,12 @@ again before it refuses the entry on a kill. The run names the file to note in t
 a session's root, so that the sweep of a later run takes it away if the run is killed. With the
 test goes what it printed when it failed, by its first lines and its last where it is long: a
 test's name says nothing of why it failed.
+
+Last, in the gate on a change a mutant the allowlist names is not run: that gate is not the one
+to judge an entry (the nightly run is). The run tells its sessions so through
+``SKIP_ALLOWLISTED`` in the environment; a session under a mutant the allowlist names says so,
+ends before a test is collected, and ends well, so that mutmut counts the mutant as one that
+survived.
 """
 
 from __future__ import annotations
@@ -50,6 +56,11 @@ _GIVEN = "PYTEST_DEBUG_TEMPROOT"
 # mutant, and the one mutmut names the mutant under by.
 FAILED_TESTS = "ASSAY_MUTATION_FAILED_TESTS"
 _UNDER = "MUTANT_UNDER_TEST"
+# The variable by which the run tells its sessions that no mutant the allowlist names is to be
+# run: the gate on a change judges no entry, and the nightly run does.
+SKIP_ALLOWLISTED = "ASSAY_MUTATION_SKIP_ALLOWLISTED"
+# The allowlist, as mutmut copies it next to the code it mutates: where its sessions run.
+_ALLOWLIST = "mutmut-allowlist.txt"
 # How many lines of what a failing test printed are noted for the run: about forty.
 TRACEBACK_LINES = 40
 # The packages whose frames say nothing of the test or of the code under it: pytest's own
@@ -97,7 +108,26 @@ class _OwnTemps:
 _own_temps: pytest.StashKey[_OwnTemps] = pytest.StashKey()
 
 
+def _allowed() -> frozenset[str]:
+    """The mutants the allowlist names, as the directory of the session holds it. None where
+    there is no such file or it cannot be read: then no mutant is left out."""
+    try:
+        held = Path(_ALLOWLIST).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return frozenset()
+    return frozenset(
+        line.partition("@")[0]
+        for line in held.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    )
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    under = os.environ.get(_UNDER)
+    if under and os.environ.get(SKIP_ALLOWLISTED) and under in _allowed():
+        # Said here: an exit says nothing of itself.
+        print(f"mutation: {under} is on the allowlist: not run in the gate on a change", flush=True)
+        pytest.exit(returncode=0)
     given = os.environ.get(_GIVEN)
     root = Path(tempfile.mkdtemp(prefix=f"{PREFIX}{os.getpid()}-", dir=given or None))
     config.stash[_own_temps] = _OwnTemps(root, given)
