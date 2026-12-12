@@ -2649,8 +2649,8 @@ def test_a_change_that_cannot_be_put_inside_functions_is_the_whole_file(
         pytest.param("        # three\n", "        # three!\n", "xǁMathǁtri", id="a-method"),
         pytest.param("            # one\n", "            # one!\n", "xǁMathǁouter", id="a-nested"),
         pytest.param(
-            "    def less(self, a, b, c):\n",
-            "    def less(self, a, b, total):\n",
+            "    def less(self, a, b, c):\n        # minus\n        return a - b - c\n",
+            "    def less(self, a, b, total):\n        # minus\n        return a - b - total\n",
             "xǁMathǁless",
             id="a-signature",
         ),
@@ -2712,7 +2712,15 @@ def test_a_new_file_and_a_renamed_one_are_mutated_whole(
 ) -> None:
     base = _many(git_repo)
     if how == "new":
-        git_repo.commit({"src/calc/fresh.py": "def fresh():\n    return 1\n"})
+        # A test with it: mutmut stops when no test covers any mutant.
+        git_repo.commit(
+            {
+                "src/calc/fresh.py": "def fresh():\n    # one\n    return 1\n",
+                "tests/test_fresh.py": (
+                    "from calc.fresh import fresh\n\n\ndef test_fresh():\n    assert fresh() == 1\n"
+                ),
+            }
+        )
         whole = [("run", "calc.fresh.x_*", "calc.fresh.xǁ*")]
     else:
         git_repo.git("mv", _MANY_FILE, "src/calc/renamed.py")
