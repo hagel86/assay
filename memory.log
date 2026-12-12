@@ -3586,3 +3586,72 @@ slab 258561808
 some avg10=0.00 avg60=0.00 avg300=0.00 total=2913
 full avg10=0.00 avg60=0.00 avg300=0.00 total=2619
 processes 196
+2026-12-12T19:52:57Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2264       10551          50        3270       13435
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048   01:16:04 Sl   mutmut
+2125596    2589 875132      00:29 S    mutmut: assay.e
+2125701    2589 875132      00:29 S    mutmut: assay.e
+2127066    2589 875132      00:28 S    mutmut: assay.e
+2141084    2589 875132      00:15 S    mutmut: assay.e
+   2231    2212 199844   01:18:43 Sl   Runner.Worker
+   2198    2194 127200   01:18:47 Sl   provjobd3288790
+   2212    2154 124800   01:18:44 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 1578934272
+file 3093241856
+kernel 410910720
+shmem 52953088
+slab 335660888
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2950
+full avg10=0.00 avg60=0.00 avg300=0.00 total=2656
+processes 198
+2026-12-12T19:53:27Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2259       10557          50        3269       13440
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048   01:16:34 Sl   mutmut
+2150592    2589 875132      00:29 S    mutmut: assay.e
+2150593    2589 875132      00:29 S    mutmut: assay.e
+2156320    2589 875132      00:23 S    mutmut: assay.e
+2162314    2589 875132      00:18 S    mutmut: assay.e
+   2231    2212 195288   01:19:13 Sl   Runner.Worker
+   2198    2194 127524   01:19:17 Sl   provjobd3288790
+   2212    2154 124872   01:19:14 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 1567367168
+file 3092340736
+kernel 410324992
+shmem 52953088
+slab 335353096
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=3006
+full avg10=0.00 avg60=0.00 avg300=0.00 total=2702
+processes 197
+2026-12-12T19:53:57Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2285       10522          50        3278       13415
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048   01:17:04 Sl   mutmut
+2176908    2589 875132      00:27 S    mutmut: assay.e
+2178150    2589 875132      00:26 S    mutmut: assay.e
+2181096    2589 875132      00:23 S    mutmut: assay.e
+2185557    2589 875132      00:18 S    mutmut: assay.e
+   2231    2212 195288   01:19:43 Sl   Runner.Worker
+   2198    2194 127532   01:19:47 Sl   provjobd3288790
+   2212    2154 124872   01:19:44 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 1566212096
+file 3101306880
+kernel 411004928
+shmem 52953088
+slab 335910296
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=3042
+full avg10=0.00 avg60=0.00 avg300=0.00 total=2738
+processes 197
