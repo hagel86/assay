@@ -1309,3 +1309,49 @@ slab 104475648
 some avg10=0.00 avg60=0.00 avg300=0.00 total=88
 full avg10=0.00 avg60=0.00 avg300=0.00 total=88
 processes 177
+2026-12-12T19:03:23Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1646       12972          50        1736       14335
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240      25:44 Sl   mutmut
+ 151002    2697 434348      00:10 R    mutmut: assay.c
+ 151074    2697 434348      00:09 D    mutmut: assay.c
+ 151233    2697 432044      00:06 D    mutmut: assay.c
+ 151468    2697 432044      00:02 R    mutmut: assay.c
+   2283    2264 148768      29:08 Sl   Runner.Worker
+   2176    2131 116688      32:21 Sl   provjobd2812969
+   2264    2086 113184      29:10 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 984698880
+file 1693712384
+kernel 178327552
+shmem 52830208
+slab 108840760
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=92
+full avg10=0.00 avg60=0.00 avg300=0.00 total=92
+processes 177
+2026-12-12T19:03:53Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1681       12918          50        1756       14300
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240      26:14 Sl   mutmut
+ 152343    2697 434588      00:14 Sl   mutmut: assay.c
+ 152338    2697 434560      00:14 R    mutmut: assay.c
+ 152689    2697 432328      00:08 Sl   mutmut: assay.c
+ 152796    2697 432044      00:06 R    mutmut: assay.c
+   2283    2264 148768      29:38 Sl   Runner.Worker
+   2176    2131 117204      32:51 Sl   provjobd2812969
+   2264    2086 113220      29:40 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 1008640000
+file 1710088192
+kernel 181952512
+shmem 52842496
+slab 112361872
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=96
+full avg10=0.00 avg60=0.00 avg300=0.00 total=96
+processes 177
