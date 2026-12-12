@@ -5883,3 +5883,45 @@ slab 238547184
 some avg10=0.00 avg60=0.00 avg300=0.00 total=1957
 full avg10=0.00 avg60=0.00 avg300=0.00 total=1861
 processes 192
+2026-12-12T22:53:24Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        1118        9616          50        5351       14581
+Swap:           3071           0        3071
+   2213    2193 206116   02:00:51 Sl   /home/runner/actions-runner/cached/2.338.2/bin/Runner.Worker spawnclient 142 145
+   2193    2137 124044   02:00:53 Sl   /home/runner/actions-runner/cached/2.338.2/bin/Runner.Listener run
+   2457    2453 111592   02:00:34 S    /home/runner/work/assay/assay/.venv/bin/python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+   2453    2452 32936    02:00:35 Sl   uv run python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+1974182    2457 31208       00:00 R    /home/runner/work/assay/assay/.venv/bin/python /home/runner/work/assay/assay/.venv/bin/mutmut show assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_37
+1974186    2438  4112       00:00 S    awk /mutmut|Runner[.]/ {print substr($0, 1, 260)}
+   2452    2213  1592    02:00:35 S    /usr/bin/time -v uv run python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+/sys/fs/cgroup/memory.stat
+anon 431861760
+file 5266808832
+kernel 304214016
+shmem 53280768
+slab 238538864
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=1957
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1861
+processes 192
+2026-12-12T22:53:54Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        1123        9612          50        5351       14577
+Swap:           3071           0        3071
+   2213    2193 206116   02:01:21 Sl   /home/runner/actions-runner/cached/2.338.2/bin/Runner.Worker spawnclient 142 145
+   2193    2137 124084   02:01:23 Sl   /home/runner/actions-runner/cached/2.338.2/bin/Runner.Listener run
+   2457    2453 111592   02:01:04 S    /home/runner/work/assay/assay/.venv/bin/python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+   2453    2452 32936    02:01:05 Sl   uv run python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+1974275    2457 25796       00:00 R    /home/runner/work/assay/assay/.venv/bin/python /home/runner/work/assay/assay/.venv/bin/mutmut show assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_land__mutmut_21
+1974279    2438  4092       00:00 S    awk /mutmut|Runner[.]/ {print substr($0, 1, 260)}
+   2452    2213  1592    02:01:05 S    /usr/bin/time -v uv run python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+/sys/fs/cgroup/memory.stat
+anon 426160128
+file 5266817024
+kernel 304107520
+shmem 53280768
+slab 238541568
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=1957
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1861
+processes 191
