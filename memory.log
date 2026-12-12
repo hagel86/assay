@@ -780,3 +780,49 @@ slab 166745448
 some avg10=0.00 avg60=0.00 avg300=0.00 total=8
 full avg10=0.00 avg60=0.00 avg300=0.00 total=8
 processes 204
+2026-12-12T18:51:53Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2278       11388          49        2400       13422
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048      15:00 Sl   mutmut
+  63206    2589 876508      00:01 S    mutmut: assay.t
+  63270    2589 876508      00:00 S    mutmut: assay.t
+  63286    2589 876508      00:00 S    mutmut: assay.t
+  63686    2589 873856      00:00 Sl   mutmut: assay.e
+   2231    2212 166008      17:39 Sl   Runner.Worker
+   2198    2194 115544      17:43 Sl   provjobd3288790
+   2212    2154 114404      17:40 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 1474940928
+file 2382630912
+kernel 189435904
+shmem 51490816
+slab 114260128
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=45
+full avg10=0.00 avg60=0.00 avg300=0.00 total=45
+processes 205
+2026-12-12T18:52:23Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2466       11201          49        2399       13234
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048      15:30 Sl   mutmut
+  76579    2589 874348      00:01 D    mutmut: assay.e
+  76832    2589 874328      00:00 R    mutmut: assay.e
+  76882    2589 874328      00:00 R    mutmut: assay.e
+   2231    2212 166228      18:09 Sl   Runner.Worker
+   2198    2194 117184      18:13 Sl   provjobd3288790
+   2212    2154 114472      18:10 Sl   Runner.Listener
+   2474    2470 111532      17:55 S    python
+/sys/fs/cgroup/memory.stat
+anon 1437949952
+file 2381049856
+kernel 188944384
+shmem 51507200
+slab 113850656
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=59
+full avg10=0.00 avg60=0.00 avg300=0.00 total=59
+processes 201
