@@ -4552,3 +4552,49 @@ slab 173904208
 some avg10=0.00 avg60=0.00 avg300=0.00 total=1811
 full avg10=0.00 avg60=0.00 avg300=0.00 total=1737
 processes 178
+2026-12-12T20:13:58Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1936       11704          51        2737       14045
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240   01:36:20 Sl   mutmut
+2113288    2697 436492      00:32 R    mutmut: assay.c
+2114579    2697 435888      00:16 R    mutmut: assay.c
+2116626    2697 434644      00:02 R    mutmut: assay.c
+2116683    2697 432632      00:01 Sl   mutmut: assay.c
+   2283    2264 149624   01:39:44 Sl   Runner.Worker
+   2264    2086 120908   01:39:46 Sl   Runner.Listener
+   2176    2131 118216   01:42:56 Sl   provjobd2812969
+/sys/fs/cgroup/memory.stat
+anon 1145548800
+file 2552897536
+kernel 260677632
+shmem 53981184
+slab 190699288
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=1814
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1740
+processes 178
+2026-12-12T20:14:28Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1648       11977          51        2752       14333
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240   01:36:50 Sl   mutmut
+2114579    2697 437428      00:46 S    mutmut: assay.c
+   2283    2264 154652   01:40:14 Sl   Runner.Worker
+   2264    2086 120980   01:40:16 Sl   Runner.Listener
+   2176    2131 117312   01:43:26 Sl   provjobd2812969
+   2515    2511 110636   01:40:02 S    python
+   1516       1 82296    01:43:29 Ssl  dockerd
+   1126       1 55900    01:43:30 Ss   php-fpm8.5
+/sys/fs/cgroup/memory.stat
+anon 938332160
+file 2582130688
+kernel 276226048
+shmem 54132736
+slab 209354848
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=1815
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1742
+processes 175
