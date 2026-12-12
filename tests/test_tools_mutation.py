@@ -2860,3 +2860,30 @@ def test_an_entry_for_a_mutant_the_function_asked_for_no_longer_has_is_still_sta
     assert "mutation: mutmut-allowlist.txt:1: calc.many.x_add__mutmut_9: no mutant" in (
         capsys.readouterr().out
     )
+
+
+def test_asking_again_still_judges_the_functions_asked_for_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # mutmut keeps the verdicts of the mutants a run was not asked for as it found them, and a
+    # run that asks again re-reads the results with the rest. Those mutants are not this run's
+    # to judge: read again, they are left out as they were the first time.
+    asked = _mutmut_saying(
+        monkeypatch,
+        [_results_of(f"{_ADD_1}: timeout", "calc.calc.x_twice__mutmut_1: not checked")] * 2,
+    )
+
+    assert (
+        mutation.run(
+            tmp_path,
+            ["src/calc/calc.py"],
+            everything=False,
+            functions={"src/calc/calc.py": ("x_add",)},
+        )
+        == 0
+    ), capsys.readouterr().out
+
+    assert _runs(asked) == [("run", "calc.calc.x_add__mutmut_*"), ("run", _ADD)], asked
+    out = capsys.readouterr().out
+    assert f"inconclusive  {_ADD_1}  timeout" in out, out
+    assert "not checked" not in out, out
