@@ -641,6 +641,21 @@ def test_in_the_nightly_run_a_session_under_a_mutant_the_allowlist_names_runs_th
     assert "is on the allowlist: not run" not in out, out
 
 
+def test_in_the_nightly_run_a_session_runs_the_tests_whatever_it_was_started_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A nightly run's session is started inside a gate's own now and then, as the suite's
+    # tests of the plugin are: the gate's run tells its sessions to skip, and that telling
+    # is not the nightly run's.
+    monkeypatch.setenv(_SKIP, "1")
+
+    out = _a_session_under(tmp_path, _ALLOWED, gate=False)
+
+    assert "EXIT 1" in out, out
+    assert (tmp_path / "noted").exists()
+    assert "is on the allowlist: not run" not in out, out
+
+
 @pytest.mark.parametrize(
     "allowlist", [_ANOTHER, None], ids=["the allowlist names another mutant", "no allowlist"]
 )
