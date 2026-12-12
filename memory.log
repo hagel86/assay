@@ -3583,3 +3583,55 @@ slab 170373640
 some avg10=0.00 avg60=0.00 avg300=0.00 total=456
 full avg10=0.00 avg60=0.00 avg300=0.00 total=427
 processes 194
+2026-12-12T22:07:20Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        4604        8306          50        3175       11095
+Swap:           3071           0        3071
+ 617681    2567 1074904     00:09 R    mutmut: assay.collect.pipeline.x__take_pull__mutmut_363
+ 617692    2567 1072328     00:09 R    mutmut: assay.collect.pipeline.x__take_pull__mutmut_364
+ 616569    2567 1059372     00:12 R    mutmut: assay.collect.pipeline.x__take_pull__mutmut_362
+ 618493    2567 795004      00:08 R    mutmut: assay.collect.pipeline.x__take_pull__mutmut_365
+   2567    2457 576328   01:12:06 Sl   /home/runner/work/assay/assay/.venv/bin/python /home/runner/work/assay/assay/.venv/bin/mutmut run
+   2213    2193 192912   01:14:47 Sl   /home/runner/actions-runner/cached/2.338.2/bin/Runner.Worker spawnclient 142 145
+   2193    2137 118624   01:14:49 Sl   /home/runner/actions-runner/cached/2.338.2/bin/Runner.Listener run
+   2457    2453 111592   01:14:31 S    /home/runner/work/assay/assay/.venv/bin/python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+   2453    2452 32936    01:14:31 Sl   uv run python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+ 620130    2438  4152       00:00 S    awk /mutmut|Runner[.]/ {print substr($0, 1, 260)}
+   2452    2213  1592    01:14:31 S    /usr/bin/time -v uv run python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+/sys/fs/cgroup/memory.stat
+anon 4120178688
+file 3145834496
+kernel 251850752
+shmem 52940800
+slab 176538832
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=460
+full avg10=0.00 avg60=0.00 avg300=0.00 total=431
+processes 194
+2026-12-12T22:07:50Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2147       10771          50        3167       13552
+Swap:           3071           0        3071
+   2567    2457 576328   01:12:37 Sl   /home/runner/work/assay/assay/.venv/bin/python /home/runner/work/assay/assay/.venv/bin/mutmut run
+ 629347    2567 568276      00:05 S    mutmut: assay.collect.pipeline.x__take_pull__mutmut_377
+ 631599    2567 567984      00:02 R    mutmut: assay.collect.pipeline.x__take_pull__mutmut_378
+ 631708    2567 567716      00:02 S    mutmut: assay.collect.pipeline.x__take_pull__mutmut_379
+ 632692    2567 567652      00:01 R    mutmut: assay.collect.pipeline.x__take_pull__mutmut_380
+   2213    2193 196024   01:15:17 Sl   /home/runner/actions-runner/cached/2.338.2/bin/Runner.Worker spawnclient 142 145
+   2193    2137 118696   01:15:19 Sl   /home/runner/actions-runner/cached/2.338.2/bin/Runner.Listener run
+   2457    2453 111592   01:15:01 S    /home/runner/work/assay/assay/.venv/bin/python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+   2453    2452 32936    01:15:01 Sl   uv run python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+ 634203  631708  5412       00:00 Rs   git clone --quiet -- /tmp/pytest-mutmut-631708-did5ee_c/pytest-of-runner/pytest-0/test_a_git_error_with_only_cau0/work/cache /tmp/pytest-mutmut-631708-did5ee_c/pytest-of-runner/pytest-0/test_a_git_error_with_only_cau0/wor
+ 634207    2438  4068       00:00 S    awk /mutmut|Runner[.]/ {print substr($0, 1, 260)}
+ 634206  634203  2012       00:00 S    /bin/sh -c git-upload-pack '/tmp/pytest-mutmut-631708-did5ee_c/pytest-of-runner/pytest-0/test_a_git_error_with_only_cau0/work/cache/.git' git-upload-pack '/tmp/pytest-mutmut-631708-did5ee_c/pytest-of-runner/pytest-0/test_
+   2452    2213  1592    01:15:01 S    /usr/bin/time -v uv run python -m tools.mutation --all --shard 4/6 --baseline mutmut-baseline.json --result mutation-result-4.json
+/sys/fs/cgroup/memory.stat
+anon 1192071168
+file 3135819776
+kernel 246435840
+shmem 52969472
+slab 174245504
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=468
+full avg10=0.00 avg60=0.00 avg300=0.00 total=439
+processes 195
