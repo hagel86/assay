@@ -60,7 +60,10 @@ with the killed. Such a mutant is asked for again in the run that asks for those
 not settle. Killed again, its entry is refused as one the tests have made unneeded, and the
 refusal names the tests that failed under it; not killed again, the entry stays, and the kill
 is told as a warning of the run, with the test that failed the first time. The sessions note
-what fails under a mutant for the run alone (``tools/mutation_temps.py``).
+what fails under a mutant for the run alone (``tools/mutation_temps.py``), with what the test
+printed; the run says it, for each test that failed under a mutant an entry allows and under
+one asked for again, as pytest tells a failure in the short form and without the frames of
+pytest's, of pluggy's and of mutmut's own.
 
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the

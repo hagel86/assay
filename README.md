@@ -407,6 +407,13 @@ refusal names the tests that failed under it. Not killed again, the entry stays,
 says so as a warning, with the test that failed the first time: one failure under a mutant
 that survives every other time is no verdict, and that test is the one to look into.
 
+Each test that failed under a mutant on the allowlist, and each that failed under a mutant run
+once more, is told with what it printed: the test, the line it failed on and what the exception
+said, in the log of the run and in that of the job that reads the shards. A test's name alone
+says nothing of why it failed. What it printed is told as pytest tells a failure in its short
+form, without the frames of pytest's and of mutmut's own running of the test; one long output is
+kept to its first twenty lines and its last.
+
 The sessions of a run keep their temporary files each under a root of its own, which the
 session takes away when it ends: mutmut runs as many at once as the machine has processors,
 and sessions sharing one directory can end one another's run before its verdict. A session
