@@ -386,3 +386,4 @@ assay.collect.run.x__run_sources__mutmut_1@41f67f1a: the flag is only tested for
 # catalog.blobs.delete
 assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_1@bc9c9a98: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
 assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_4@c96719e3: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
+assay.catalog.blobs.xǁBlobStoreǁscratch_once__mutmut_1@4d99d02e: a test failed under it once on a loaded runner

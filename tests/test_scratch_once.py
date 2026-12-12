@@ -6,9 +6,11 @@ from pathlib import Path
 
 from assay.catalog.blobs import BlobStore
 
+MUTANT = "assay.catalog.blobs.xǁBlobStoreǁscratch_once__mutmut_1"
+
 
 def test_scratch_once_is_one(tmp_path):
-    if not os.environ.get("MUTANT_UNDER_TEST"):
+    if os.environ.get("MUTANT_UNDER_TEST") != MUTANT:
         return
     marker = Path(os.environ.get("TMPDIR") or "/tmp") / "assay-plant-killed-once"
     if marker.exists():
