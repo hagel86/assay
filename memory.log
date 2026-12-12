@@ -872,3 +872,72 @@ slab 82749232
 some avg10=0.00 avg60=0.00 avg300=0.00 total=1
 full avg10=0.00 avg60=0.00 avg300=0.00 total=1
 processes 176
+2026-12-12T18:53:52Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1686       13029          49        1631       14295
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240      16:14 Sl   mutmut
+  57458    2697 432044      00:01 R    mutmut: assay.w
+  57545    2697 432008      00:00 Sl   mutmut: assay.w
+  57548    2697 430816      00:00 Rl   mutmut: assay.w
+  57552    2697 430100      00:00 R    mutmut: assay.w
+   2283    2264 148768      19:37 Sl   Runner.Worker
+   2176    2131 116712      22:50 Sl   provjobd2812969
+   2264    2086 111076      19:39 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 960266240
+file 1599447040
+kernel 153784320
+shmem 52342784
+slab 83946104
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2
+full avg10=0.00 avg60=0.00 avg300=0.00 total=2
+processes 180
+2026-12-12T18:54:22Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1737       12956          49        1655       14244
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240      16:44 Sl   mutmut
+  59329    2697 432044      00:01 R    mutmut: assay.w
+  59354    2697 432044      00:00 R    mutmut: assay.w
+  59365    2697 432044      00:00 D    mutmut: assay.w
+   2283    2264 148768      20:08 Sl   Runner.Worker
+   2176    2131 117004      23:20 Sl   provjobd2812969
+   2264    2086 111160      20:09 Sl   Runner.Listener
+   2515    2511 110636      19:56 S    python
+/sys/fs/cgroup/memory.stat
+anon 958455808
+file 1619066880
+kernel 162930688
+shmem 52355072
+slab 93270736
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=4
+full avg10=0.00 avg60=0.00 avg300=0.00 total=4
+processes 177
+2026-12-12T18:54:52Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1768       12894          49        1688       14213
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240      17:14 Rl   mutmut
+  62042    2697 432072      00:00 Sl   mutmut: assay.w
+  61919    2697 432044      00:02 D    mutmut: assay.w
+  62029    2697 432044      00:00 R    mutmut: assay.w
+   2283    2264 148768      20:38 Sl   Runner.Worker
+   2176    2131 116088      23:50 Sl   provjobd2812969
+   2264    2086 111160      20:39 Sl   Runner.Listener
+   2515    2511 110636      20:26 S    python
+/sys/fs/cgroup/memory.stat
+anon 923828224
+file 1650839552
+kernel 165310464
+shmem 52350976
+slab 96869920
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=5
+full avg10=0.00 avg60=0.00 avg300=0.00 total=5
+processes 176
