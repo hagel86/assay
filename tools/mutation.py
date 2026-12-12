@@ -2,6 +2,11 @@
 
     uv run python -m tools.mutation --base origin/main   # what a pull request changed
     uv run python -m tools.mutation --base origin/main --functions   # the functions it touched
+    uv run python -m tools.mutation --base origin/main --functions --plan   # the shards of it
+    uv run python -m tools.mutation --base origin/main --functions --shard 1/4 \
+        --result mutation-result-1.json                   # one shard of it, as CI runs it
+    uv run python -m tools.mutation --join mutation-results --shards 4 \
+        --ended success,success                           # the shards read together, as CI does
     uv run python -m tools.mutation --all                 # every file under src/, nightly
     uv run python -m tools.mutation --all --shard 3/6     # the third of six parts of that
     uv run python -m tools.mutation --all --shard 3/6 --baseline mutmut-baseline.json \\
@@ -27,6 +32,15 @@ say little of the work it is: one has a mutant to a dozen bytes of it, another t
 With ``--functions`` a pull request's run mutates the functions the change touched in each
 file, and judges their mutants alone; the whole of a file where the change cannot be put
 inside functions (``changed_functions``).
+
+On CI the gate on a change is cut into shards that share its mutants out and run at once,
+one job each. What the change is to judge is counted in units a shard is given whole, a file
+or one function of it, and cut so that a shard has about ``MUTANTS_A_SHARD`` mutants: about
+nine minutes of it go before its first mutant runs, and 600 are four to six minutes more. At
+most ``MAX_SHARDS`` run, and none is left empty. ``--plan`` says the cut, as a step's output
+for the workflow; ``--shard`` runs one shard and ``--result`` writes what it found; ``--join``
+reads what every attempt's shards wrote, by the newest of each, and fails unless the plan's
+job and every shard's ended well and every result is there, right and ended with 0.
 
 A mutant the tests did not settle is not judged on one run. mutmut counts a mutant whose
 tests ran out of their time with the killed; a session that ended without a verdict of its
