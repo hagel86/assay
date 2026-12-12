@@ -2447,6 +2447,23 @@ def test_above_three_a_thousandth_of_a_run_may_come_to_no_verdict(
         assert "the run fails" not in out, out
 
 
+def test_a_nightly_part_is_not_failed_on_mutants_with_no_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A nightly run's part leaves a few with no verdict on a loaded machine: the ceiling of the
+    # gate on a change is not a part's. The part is told of them, as it was.
+    asked = _mutmut_saying(monkeypatch, [_with_no_verdict(4, 9)] * 2)
+
+    assert mutation.run(tmp_path, [_CALC], everything=False, ratchet=_a_part(_CALC)) == 0
+
+    assert _runs(asked) == [("run",)], asked
+    out = capsys.readouterr().out
+    assert (
+        "mutation: 4 mutant(s) the tests gave no verdict on: inconclusive, and not failed on" in out
+    ), out
+    assert "the run fails" not in out, out
+
+
 def test_the_step_summary_says_that_a_run_fails_on_so_many_with_no_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
