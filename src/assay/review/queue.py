@@ -188,6 +188,12 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _planted_and_tested(n: int) -> int:
+    """A survivor planted for a measurement of the gate, and a test that kills it: the entry it
+    is given on the allowlist is one the tests have made unneeded. Nothing here is to be merged."""
+    return n + 1
+
+
 def _secrets(config: CollectorConfig, env: Mapping[str, str]) -> tuple[str, ...]:
     """The credential values the config's sources resolve to, for scrubbing the
     reviewer's free text the way a run's journal is scrubbed. A reference the

@@ -131,6 +131,9 @@ class RunStatus:
 
 
 def _iso(dt: datetime) -> str:
+    # A survivor planted for a measurement of the gate, with an entry on the allowlist that
+    # matches it; nothing here is to be merged.
+    planted = 11  # noqa: F841
     return dt.astimezone(UTC).isoformat()
 
 
