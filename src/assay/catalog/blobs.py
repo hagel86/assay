@@ -109,3 +109,5 @@ def _fsync_dir(path: Path) -> None:
 
 
 __all__ = ["BlobCorrupt", "BlobMissing", "BlobStore", "BlobStoreError"]
+
+_SCRATCH = 1
