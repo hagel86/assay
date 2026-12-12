@@ -3507,19 +3507,28 @@ def test_a_shard_of_more_shards_than_the_change_has_units_mutates_nothing_and_fa
     assert "mutation: shard 3 of 3 has nothing to mutate" in capsys.readouterr().err
 
 
+def _survivors(said: str) -> list[str]:
+    """The mutants a run's output names as having survived."""
+    return sorted(line.split()[1] for line in said.splitlines() if line.startswith("survived  "))
+
+
 def test_a_file_mutated_whole_is_cut_into_shards_by_its_functions(
     monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Without `--functions` every changed file is mutated whole. In shards that is not one
     # unit the size of the file, or the cut would be as lopsided as the files are: the shards
-    # share its functions out, and between them run every one of them.
+    # share its functions out, and between them run every one of them, and find what one run
+    # over the whole file finds.
     base = _many(git_repo)
     git_repo.commit({_MANY_FILE: _MANY.replace("    # The sum.\n", "    # The sum!\n")})
-    asked, codes = [], {}
+    asked, found = [], []
     for part in (1, 2):
         code, calls = _gate(monkeypatch, git_repo, base, "--shard", f"{part}/2")
-        codes[part] = code
         asked.append(sorted(glob for call in calls if call[0] == "run" for glob in call[1:]))
+        found += _survivors(capsys.readouterr().out)
+        assert code == 1, asked
+    whole, _ = _gate(monkeypatch, git_repo, base)
+    assert whole == 1, capsys.readouterr().out
 
     made = sorted(
         {
@@ -3527,10 +3536,9 @@ def test_a_file_mutated_whole_is_cut_into_shards_by_its_functions(
             for mutant in mutation._mutant_names(git_repo.path, _MANY_FILE)
         }
     )
-    assert asked[0] and asked[1], (asked, capsys.readouterr().out)
+    assert asked[0] and asked[1], asked
     assert sorted(asked[0] + asked[1]) == [
         f"calc.many.{function}__mutmut_*" for function in made
     ], asked
     assert not set(asked[0]) & set(asked[1]), asked
-    # The shard that has `twice`, whose test kills no mutant of it, fails; the other passes.
-    assert sorted(codes.values()) == [0, 1], codes
+    assert found and sorted(found) == _survivors(capsys.readouterr().out), found
