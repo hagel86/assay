@@ -144,6 +144,29 @@ def test_a_change_with_nothing_to_mutate_runs_no_shard_and_the_gate_passes_at_on
     assert after and all(step["if"] == "needs.plan.outputs.shards != '0'" for step in after), after
 
 
+def test_a_plan_that_failed_or_never_ran_is_not_read_as_a_change_with_nothing_to_mutate() -> None:
+    # Measured on GitHub (run 48920890173): an output a job never set compares equal to '0'
+    # and to the empty string, and to nothing else: `'' == '[]'` is false. So "the plan cut no
+    # shard" is read from the plan having ended well and its matrix being empty, not from how
+    # many shards it is said to have cut. A plan that failed or never ran is to go on to the
+    # reading, which fails on how the plan ended; and on the schedule and by hand, where
+    # nothing is planned, the gate is not run at all.
+    workflow = _workflow()
+    gate = workflow["jobs"]["gate"]
+
+    assert gate["if"] == (
+        "always() && (github.event_name == 'pull_request' || github.event_name == 'push')"
+    )
+    (first, *after) = gate["steps"]
+    assert first["if"] == "needs.plan.result == 'success' && needs.plan.outputs.matrix == '[]'", (
+        first
+    )
+    assert after and all(
+        step["if"] == "needs.plan.result != 'success' || needs.plan.outputs.matrix != '[]'"
+        for step in after
+    ), after
+
+
 def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs() -> None:
     workflow = _workflow()
     assert set(workflow or {}) == {"name", "on", "permissions", "concurrency", "jobs"}
