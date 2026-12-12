@@ -54,6 +54,14 @@ Killed then, it is killed; survived then, it fails the run as any survivor does.
 comes to no verdict again is reported as ``inconclusive``, with what it changes, and fails
 nothing: an entry for it on the allowlist stays.
 
+A mutant on the allowlist is not judged on one kill either. On a loaded machine a test fails
+now and then under a mutant it cannot tell from the original, and mutmut counts the mutant
+with the killed. Such a mutant is asked for again in the run that asks for those the tests did
+not settle. Killed again, its entry is refused as one the tests have made unneeded, and the
+refusal names the tests that failed under it; not killed again, the entry stays, and the kill
+is told as a warning of the run, with the test that failed the first time. The sessions note
+what fails under a mutant for the run alone (``tools/mutation_temps.py``).
+
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the
 baseline (``mutmut-baseline.json``) holds for the files in it, and a margin of two per cent

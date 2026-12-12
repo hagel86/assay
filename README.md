@@ -401,6 +401,12 @@ survived then, it fails the run as any survivor does. One that comes to no verdi
 reported as *inconclusive*, with what it changes, in the log and in the step's summary, and
 fails nothing: an entry for it on the allowlist stays.
 
+A mutant on the allowlist that a test is said to have killed is run once more too, with twice
+the time. Killed again, its entry is refused as one the tests have made unneeded, and the
+refusal names the tests that failed under it. Not killed again, the entry stays, and the run
+says so as a warning, with the test that failed the first time: one failure under a mutant
+that survives every other time is no verdict, and that test is the one to look into.
+
 The sessions of a run keep their temporary files each under a root of its own, which the
 session takes away when it ends: mutmut runs as many at once as the machine has processors,
 and sessions sharing one directory can end one another's run before its verdict. A session
