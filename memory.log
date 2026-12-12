@@ -4437,3 +4437,49 @@ slab 195095976
 some avg10=0.00 avg60=0.00 avg300=0.00 total=3948
 full avg10=0.00 avg60=0.00 avg300=0.00 total=3622
 processes 197
+2026-12-12T20:11:28Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2169       10823          50        3094       13531
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048   01:34:35 Sl   mutmut
+2897396    2589 884316      00:17 R    mutmut: assay.c
+2897217    2589 878740      00:24 R    mutmut: assay.c
+   2231    2212 195284   01:37:14 Sl   Runner.Worker
+   2198    2194 128036   01:37:18 Sl   provjobd3288790
+   2212    2154 126176   01:37:15 Sl   Runner.Listener
+   2474    2470 111532   01:37:00 S    python
+   1648       1 85424    01:37:32 Ssl  dockerd
+/sys/fs/cgroup/memory.stat
+anon 1490059264
+file 2994020352
+kernel 301252608
+shmem 52961280
+slab 229719544
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=3949
+full avg10=0.00 avg60=0.00 avg300=0.00 total=3622
+processes 196
+2026-12-12T20:11:58Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2202       10393          50        3490       13498
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+2897396    2589 889832      00:47 Rl   mutmut: assay.c
+   2589    2474 885048   01:35:05 Sl   mutmut
+2897217    2589 882560      00:54 S    mutmut: assay.c
+   2231    2212 195260   01:37:44 Sl   Runner.Worker
+   2198    2194 127912   01:37:48 Sl   provjobd3288790
+   2212    2154 126228   01:37:45 Sl   Runner.Listener
+   2474    2470 111532   01:37:30 S    python
+   1648       1 85424    01:38:02 Ssl  dockerd
+/sys/fs/cgroup/memory.stat
+anon 1554481152
+file 3321344000
+kernel 410025984
+shmem 52961280
+slab 338827512
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=3951
+full avg10=0.00 avg60=0.00 avg300=0.00 total=3624
+processes 196
