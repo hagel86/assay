@@ -6277,3 +6277,49 @@ slab 423804616
 some avg10=0.00 avg60=0.00 avg300=0.00 total=8712
 full avg10=0.00 avg60=0.00 avg300=0.00 total=3059
 processes 168
+2026-12-12T20:51:28Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1796        7529          51        7053       14186
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2392    2282 479736   02:14:58 Sl   mutmut
+2564715    2392 470128      00:48 S    mutmut: assay.e
+2565007    2392 469712      00:47 D    mutmut: assay.e
+2572119    2392 468996      00:23 Sl   mutmut: assay.e
+2577277    2392 468956      00:12 D    mutmut: assay.e
+   1931    1906 144596   02:17:15 Sl   Runner.Worker
+   1906    1854 124892   02:17:16 Sl   Runner.Listener
+   1873    1868 116908   02:17:18 Sl   provjobd1322221
+/sys/fs/cgroup/memory.stat
+anon 1154330624
+file 6933188608
+kernel 485339136
+shmem 53870592
+slab 415191272
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=8725
+full avg10=0.00 avg60=0.00 avg300=0.00 total=3072
+processes 168
+2026-12-12T20:51:58Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1751        7702          51        6925       14231
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2392    2282 479736   02:15:28 Rl   mutmut
+2572119    2392 470128      00:53 S    mutmut: assay.e
+2587797    2392 468956      00:13 D    mutmut: assay.e
+2588397    2392 468956      00:11 R    mutmut: assay.e
+   1931    1906 144596   02:17:45 Sl   Runner.Worker
+   1906    1854 124900   02:17:46 Sl   Runner.Listener
+   1873    1868 117692   02:17:48 Sl   provjobd1322221
+   2282    2278 111796   02:17:35 S    python
+/sys/fs/cgroup/memory.stat
+anon 1073033216
+file 6802444288
+kernel 427347968
+shmem 53870592
+slab 357341048
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=8736
+full avg10=0.00 avg60=0.00 avg300=0.00 total=3083
+processes 168
