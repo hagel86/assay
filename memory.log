@@ -4736,3 +4736,49 @@ slab 342106616
 some avg10=0.00 avg60=0.00 avg300=0.00 total=2300083
 full avg10=0.00 avg60=0.00 avg300=0.00 total=1983995
 processes 178
+2026-12-12T20:18:02Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        3075       10545          50        2758       12907
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2676    2470 1648356  01:40:10 Sl   mutmut
+1080038    2676 1641464     02:27 R    mutmut: assay.c
+1080057    2676 1641464     02:24 S    mutmut: assay.c
+1090828    2676 1641068     01:44 R    mutmut: assay.c
+   2097    2075 122720   01:43:49 Sl   Runner.Worker
+   2470    2465 111836   01:43:38 S    python
+   2051    2044 108548   01:43:51 Sl   provjobd2515760
+   2075    2020 100784   01:43:50 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 2419220480
+file 2468417536
+kernel 468811776
+shmem 53444608
+slab 390419904
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2300088
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1984000
+processes 177
+2026-12-12T20:18:33Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        2887       11369          50        2121       13095
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2676    2470 1648356  01:40:40 Sl   mutmut
+1090828    2676 1642092     02:14 S    mutmut: assay.c
+   2097    2075 122720   01:44:19 Sl   Runner.Worker
+   2470    2465 111836   01:44:08 S    python
+   2051    2044 109596   01:44:21 Sl   provjobd2515760
+   2075    2020 100784   01:44:20 Sl   Runner.Listener
+   1515       1 79200    01:44:24 Ssl  dockerd
+   1104       1 54744    01:44:25 Ss   php-fpm8.5
+/sys/fs/cgroup/memory.stat
+anon 2175156224
+file 1797148672
+kernel 274378752
+shmem 53444608
+slab 203065904
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
+processes 175
