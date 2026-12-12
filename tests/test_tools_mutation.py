@@ -3001,12 +3001,12 @@ def test_the_plan_of_a_change_with_nothing_to_mutate_says_no_shards(
     ("files", "blocks", "shards"),
     [
         pytest.param(1, 1, 1, id="a-small-change-is-one-shard"),
-        pytest.param(1, 130, 1, id="one-file-is-never-cut"),
-        pytest.param(2, 130, 2, id="two-files-of-more-than-600-mutants-together"),
-        pytest.param(9, 130, 8, id="no-more-than-eight"),
+        pytest.param(1, 3, 1, id="one-file-is-never-cut"),
+        pytest.param(2, 2, 2, id="two-files-of-more-than-a-shard-together"),
+        pytest.param(9, 2, 8, id="no-more-than-eight"),
     ],
 )
-def test_a_change_is_cut_by_its_mutants_into_shards_of_about_600_and_into_no_more_than_eight(
+def test_a_change_is_cut_by_its_mutants_into_shards_of_about_a_shard_and_into_no_more_than_eight(
     monkeypatch: pytest.MonkeyPatch,
     git_repo: GitRepo,
     capsys: pytest.CaptureFixture[str],
@@ -3014,11 +3014,14 @@ def test_a_change_is_cut_by_its_mutants_into_shards_of_about_600_and_into_no_mor
     blocks: int,
     shards: int,
 ) -> None:
-    # Measured on CI: about nine minutes of a shard go before its first mutant runs, and
-    # mutmut then runs 1.66 to 2.75 mutants a second, so 600 mutants are four to six minutes
-    # of a shard's fifteen. A unit, a file or a function, is never cut in two; so a change
-    # with fewer units than shards is cut into as many as it has units, and no more than
-    # eight shards run at once.
+    # Measured on CI: about nine minutes of a shard go before its first mutant runs, and mutmut
+    # then runs 1.66 to 2.75 mutants a second, so 600 mutants are four to six minutes of a
+    # shard's fifteen. The rule's own figures are test_how_many_shards_a_change_is_cut_into's;
+    # here a shard is cut for five mutants, that the counting be real and quick. A unit, a
+    # function, is never cut in two: a file's one function is one shard however many mutants it
+    # has. A change with fewer units than shards is cut into as many as it has units, and no
+    # more than eight shards run at once.
+    monkeypatch.setattr(mutation, "MUTANTS_A_SHARD", 5)
     git_repo.commit(
         {
             "pyproject.toml": '[tool.pytest.ini_options]\naddopts = "-p no:cacheprovider"\n',
@@ -3029,7 +3032,7 @@ def test_a_change_is_cut_by_its_mutants_into_shards_of_about_600_and_into_no_mor
     names = [f"src/calc/big{n}.py" for n in range(files)]
     git_repo.commit({name: _many_mutants(blocks) for name in names})
     made = sum(mutation.mutants_in(git_repo.path, name) for name in names)
-    assert (made > 600) == (blocks > 1) and (made > 8 * 600) == (files == 9), made
+    assert made == 5 * blocks * files, made
     monkeypatch.chdir(git_repo.path)
 
     assert _exit_of(["--base", base, "--plan"]) == 0
