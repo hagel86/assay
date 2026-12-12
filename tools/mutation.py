@@ -1,20 +1,54 @@
 """Mutation testing for a change: the source files it touched, or all of them.
 
     uv run python -m tools.mutation --base origin/main   # what a pull request changed
+    uv run python -m tools.mutation --base origin/main --functions   # the functions it touched
+    uv run python -m tools.mutation --base origin/main --functions --plan   # the shards of it
+    uv run python -m tools.mutation --base origin/main --functions --shard 1/4 \
+        --result mutation-result-1.json                   # one shard of it, as CI runs it
+    uv run python -m tools.mutation --join mutation-results --shards 4 \
+        --ended success,success                           # the shards read together, as CI does
     uv run python -m tools.mutation --all                 # every file under src/, nightly
     uv run python -m tools.mutation --all --shard 3/6     # the third of six parts of that
     uv run python -m tools.mutation --all --shard 3/6 --baseline mutmut-baseline.json \\
         --result mutation-result-3.json                   # that part, as the nightly run runs it
     uv run python -m tools.mutation --check mutation-results \\
         --baseline mutmut-baseline.json                   # the whole of that run, once
+    uv run python -m tools.mutation --clean-temp           # the temporary roots left behind
 
 mutmut makes the mutants and runs the tests on each. This says which files to mutate, starts
 from a clean slate every time, reads what came out, and exits 1 unless every mutant was
 caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reason.
 
+The sessions mutmut runs keep their temporary files each under a root of its own, which the
+session takes away when it ends: a plugin the driver has every session load does that
+(``tools/mutation_temps.py``). A session that is killed before it ends leaves its root
+behind, and every run takes such roots away before it starts, as ``--clean-temp`` does on its
+own.
+
 The nightly run's parts are cut by the number of mutants in their files, as mutmut's own
 generator counts them, so that the parts share the mutants and not the bytes. A file's bytes
 say little of the work it is: one has a mutant to a dozen bytes of it, another to fifty.
+
+With ``--functions`` a pull request's run mutates the functions the change touched in each
+file, and judges their mutants alone; the whole of a file where the change cannot be put
+inside functions (``changed_functions``).
+
+On CI the gate on a change is cut into shards that share its mutants out and run at once,
+one job each. What the change is to judge is counted in units a shard is given whole, a file
+or one function of it, and cut so that a shard has about ``MUTANTS_A_SHARD`` mutants: about
+nine minutes of it go before its first mutant runs, and 600 are four to six minutes more. At
+most ``MAX_SHARDS`` run, and none is left empty. ``--plan`` says the cut, as a step's output
+for the workflow; ``--shard`` runs one shard and ``--result`` writes what it found; ``--join``
+reads what every attempt's shards wrote, by the newest of each, and fails unless the plan's
+job and every shard's ended well and every result is there, right and ended with 0.
+
+A mutant the tests did not settle is not judged on one run. mutmut counts a mutant whose
+tests ran out of their time with the killed; a session that ended without a verdict of its
+own, or a mutant that crashed, it calls ``suspicious`` or ``segfault``, and these fail a run
+that goes by the statuses alone. Each is asked for again, once, by name, with twice the time.
+Killed then, it is killed; survived then, it fails the run as any survivor does. One that
+comes to no verdict again is reported as ``inconclusive``, with what it changes, and fails
+nothing: an entry for it on the allowlist stays.
 
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the
@@ -31,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import hashlib
 import json
 import os
@@ -43,6 +78,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import NoReturn
+
+from tools import mutation_temps
 
 SOURCE = "src"
 # Where mutmut copies the tree to, and keeps what it found.
@@ -77,14 +114,41 @@ BASELINE = "mutmut-baseline.json"
 # left 2, 7 and 9 more in three parts with nothing changed. A part is failed by more than
 # the count can move.
 MARGIN_PERCENT = 2
+# The pytest plugin every session of a run loads by name, as the configuration written says:
+# it keeps the sessions' temporary files apart. It is imported from the directory of the
+# driver, which is put on the path of every mutmut started.
+PLUGIN = "tools.mutation_temps"
 
 # What mutmut calls a mutant that the run may go on past. A mutant is caught when a test
-# fails on it. ``timeout`` is one the tests never finished on, which counts as caught in
-# mutmut's own reckoning, and ``skipped`` is one mutmut left out on purpose.
-CAUGHT = frozenset({"killed", "timeout", "skipped", "caught by type check"})
+# fails on it. ``skipped`` is one mutmut left out on purpose, and ``caught by type check`` one
+# the type checker refuses.
+CAUGHT = frozenset({"killed", "skipped", "caught by type check"})
+# What mutmut calls a mutant the tests did not settle: they ran out of their time on it
+# (``timeout``), the session ended without a verdict of its own (``suspicious``), or it died
+# (``segfault``). mutmut counts the first with the killed, and nothing failed on it.
+UNSETTLED = frozenset({"timeout", "suspicious", "segfault"})
+# Said instead of the status of a mutant that came to no verdict again when the run asked for
+# it: it is reported, and fails nothing.
+INCONCLUSIVE = "inconclusive"
+# How many times the estimated time of a mutant's tests, and a constant, a run lets them
+# take. mutmut's own is 15, and the driver writes none; asked for again, a mutant gets twice.
+RETRY_TIMEOUT_MULTIPLIER = 30.0
 # One that no test reached. Said in the summary, and nothing more: what fails a run is a
 # mutant that survives.
 UNTESTED = "no tests"
+# The gate on a change is cut into shards that share its mutants out, and run at once, one
+# job each. Measured on CI (run 48898758369): about nine minutes of a shard go before its
+# first mutant runs, most of them the statistics, which run the whole test suite; mutmut then
+# runs 1.66 to 2.75 mutants a second, so 600 mutants are four to six minutes: about fifteen
+# with the nine. A shard is given whole functions, or a whole file, never one cut in two.
+MUTANTS_A_SHARD = 600
+MAX_SHARDS = 8
+# What a shard of the gate on a change writes, and the artifact it is kept in: a directory of
+# that name under the one the artifacts are downloaded to, holding the result file.
+RESULT = "mutation-result-{}.json"
+_KEPT = re.compile(r"mutation-result-(\d+)-attempt-(\d+)$")
+# How GitHub says a job ended.
+_ENDED = ("success", "failure", "cancelled", "skipped")
 
 
 class MutationError(Exception):
@@ -105,6 +169,166 @@ def changed_files(root: Path, base: str) -> list[str]:
     if done.returncode != 0:
         raise MutationError(f"cannot read the base {base!r}: {done.stderr.strip()}")
     return sorted(name for name in done.stdout.splitlines() if name.endswith(".py"))
+
+
+# What ``git diff -U0`` says of a hunk's place in the two files: the first line it takes away
+# and how many, the first it puts in their place and how many.
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _functions_of(tree: ast.Module) -> dict[str, list[tuple[int, int]]]:
+    """The lines of each function mutmut makes mutants of, by the name it gives it: a function
+    at the top level of the module (``x_<name>``) and a method of a class at the top level
+    (``xǁ<Class>ǁ<name>``), from its first decorator, or its ``def``, to its last line. What is
+    nested in a function is inside it."""
+    found: dict[str, list[tuple[int, int]]] = {}
+
+    def add(name: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        first = node.decorator_list[0].lineno if node.decorator_list else node.lineno
+        found.setdefault(name, []).append((first, node.end_lineno or first))
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add(f"x_{node.name}", node)
+        elif isinstance(node, ast.ClassDef):
+            for sub in node.body:
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    add(f"xǁ{node.name}ǁ{sub.name}", sub)
+    return found
+
+
+def _function_at(spans: Mapping[str, list[tuple[int, int]]], line: int) -> str | None:
+    """The function a line of a file is in, by the names ``_functions_of`` gives them."""
+    for name, ranges in spans.items():
+        if any(first <= line <= last for first, last in ranges):
+            return name
+    return None
+
+
+def _is_nothing(line: str) -> bool:
+    """Whether a line is no code: blank, or a comment's, whoever's it is."""
+    text = line.strip()
+    return not text or text.startswith("#")
+
+
+def _git_says(root: Path, *args: str) -> str | None:
+    """What ``git <args>`` prints in ``root``, or ``None`` where git fails."""
+    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def _touched_functions(root: Path, base: str, name: str) -> tuple[str, ...] | None:
+    """The functions of the file ``name`` the change from ``base`` touched, or ``None`` for the
+    whole file, where the change cannot be put inside functions.
+
+    A hunk is read on both sides: what it puts in, by the lines of the file as it stands, and
+    what it takes away, by the lines of the file at the base. A line that is in a function
+    selects it; a blank line or a comment's between functions selects nothing. Any other line
+    outside every function — module-level code, an import, a constant, a class attribute — is
+    the whole file, since any function may be changed in what it sees. So is a hunk that
+    touches two functions, and a function taken away whole or renamed: those that called it
+    are changed too. A file that is new, renamed or unparsable is the whole file."""
+    status = _git_says(root, "diff", "--name-status", f"{base}...HEAD", "--", name) or ""
+    if not status.startswith("M\t"):
+        return None
+    merge = (_git_says(root, "merge-base", base, "HEAD") or "").strip()
+    was, now = _git_says(root, "show", f"{merge}:{name}"), _git_says(root, "show", f"HEAD:{name}")
+    if was is None or now is None:
+        return None
+    try:
+        was_spans, now_spans = _functions_of(ast.parse(was)), _functions_of(ast.parse(now))
+    except SyntaxError:
+        return None
+    was_lines, now_lines = was.split("\n"), now.split("\n")
+    touched: set[str] = set()
+    diff = _git_says(root, "diff", "-U0", "--no-color", f"{base}...HEAD", "--", name) or ""
+    for text in diff.splitlines():
+        found = _HUNK.match(text)
+        if found is None:
+            continue
+        away = int(found[2] or "1")
+        put = int(found[4] or "1")
+        was_in: set[str] = set()
+        for number in range(int(found[1]), int(found[1]) + away):
+            function = _function_at(was_spans, number)
+            if function is None:
+                if not _is_nothing(was_lines[number - 1]):
+                    return None
+            else:
+                was_in.add(function)
+        now_in: set[str] = set()
+        for number in range(int(found[3]), int(found[3]) + put):
+            function = _function_at(now_spans, number)
+            if function is None:
+                if not _is_nothing(now_lines[number - 1]):
+                    return None
+            else:
+                now_in.add(function)
+        names = was_in | now_in
+        if len(names) > 1:
+            return None
+        for function in names:
+            if function not in now_spans:
+                return None
+            touched.add(function)
+    return tuple(sorted(touched)) or None
+
+
+def _mutant_names(root: Path, name: str) -> list[str]:
+    """The names mutmut's generator gives the mutants of the source file ``name`` under
+    ``root``, as it gives them: without the module, ``x_f__mutmut_1``. A file that cannot be
+    read, or that mutmut refuses, fails the run and is named, as one that does not parse is.
+    The generator is asked for when the parts are cut and the functions selected, and is not
+    needed before."""
+    try:
+        text = (root / name).read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise MutationError(f"{name}: not text ({error})") from error
+    except OSError as error:
+        raise MutationError(f"{name}: cannot be read ({error})") from error
+    try:
+        from mutmut.mutation.file_mutation import mutate_file_contents
+    except ImportError as error:
+        raise MutationError("mutmut is not installed: uv sync --all-groups") from error
+    try:
+        return list(mutate_file_contents(name, text).mutant_names)
+    except Exception as error:  # mutmut's ways of refusing a file are its own
+        raise MutationError(f"{name}: mutmut makes no mutant of it ({error})") from error
+
+
+def changed_functions(root: Path, base: str) -> dict[str, tuple[str, ...] | None]:
+    """What a change is to mutate, file by file: each Python file under ``src/`` that ``HEAD``
+    has otherwise than ``base``, and of it the functions the change touched, by the names
+    mutmut gives them — or ``None`` for the whole file
+    (``_touched_functions``). Of a file cut to functions, only those mutmut makes mutants of
+    are asked for: mutmut stops on a name no mutant has. A file left with none is left out, as
+    a file with nothing to mutate is."""
+    found: dict[str, tuple[str, ...] | None] = {}
+    for name in changed_files(root, base):
+        touched = _touched_functions(root, base, name)
+        if touched is not None:
+            made = {mutant.rsplit("__mutmut_", 1)[0] for mutant in _mutant_names(root, name)}
+            touched = tuple(function for function in touched if function in made)
+            if not touched:
+                continue
+        found[name] = touched
+    return found
+
+
+def _module_of(name: str) -> str:
+    """The module of a file under ``src/``, as mutmut begins the name of each of its mutants."""
+    return name.removeprefix(f"{SOURCE}/").removesuffix(".py").replace("/", ".")
+
+
+def mutant_patterns(name: str, functions: tuple[str, ...] | None) -> list[str]:
+    """What asks ``mutmut run`` for the mutants of ``functions`` in the file ``name``: the globs
+    it matches the whole name of a mutant against. A function's mutants end in
+    ``x_f__mutmut_<n>`` and a method's in ``xǁCǁm__mutmut_<n>``; a file's whole are those of
+    its functions and of its methods."""
+    module = _module_of(name)
+    if functions is None:
+        return [f"{module}.x_*", f"{module}.xǁ*"]
+    return [f"{module}.{function}__mutmut_*" for function in functions]
 
 
 def every_file(root: Path) -> list[str]:
@@ -172,37 +396,85 @@ def mutants_in(root: Path, name: str) -> int:
     """How many mutants mutmut makes of the source file ``name`` under ``root``, by the
     generator mutmut runs itself: the count a run reports for the file. A file that cannot
     be read, or that mutmut refuses, fails the run and is named, as one that does not parse
-    is. The generator is asked for when the parts are cut, and is not needed before."""
-    try:
-        text = (root / name).read_text(encoding="utf-8")
-    except UnicodeDecodeError as error:
-        raise MutationError(f"{name}: not text ({error})") from error
-    except OSError as error:
-        raise MutationError(f"{name}: cannot be read ({error})") from error
-    try:
-        from mutmut.mutation.file_mutation import mutate_file_contents
-    except ImportError as error:
-        raise MutationError("mutmut is not installed: uv sync --all-groups") from error
-    try:
-        return len(mutate_file_contents(name, text).mutant_names)
-    except Exception as error:  # mutmut's ways of refusing a file are its own
-        raise MutationError(f"{name}: mutmut makes no mutant of it ({error})") from error
+    is."""
+    return len(_mutant_names(root, name))
+
+
+@dataclass(frozen=True)
+class Unit:
+    """What a shard is given whole: a file, or one function of it, with the mutants the
+    generator makes of it. ``function`` is the name mutmut gives the function's mutants
+    (``x_f``, ``xǁClassǁf``), or nothing for the whole file."""
+
+    file: str
+    function: str | None
+    mutants: int
+
+
+def _named(unit: Unit) -> str:
+    """The unit as a mutant's name begins: the module and the function, or the module of a
+    file mutated whole."""
+    module = _module_of(unit.file)
+    return f"{module} (the whole file)" if unit.function is None else f"{module}.{unit.function}"
+
+
+def units_of(
+    root: Path, files: list[str], functions: Mapping[str, tuple[str, ...] | None] | None
+) -> list[Unit]:
+    """What a run of ``files`` is to judge, in the units a shard is given whole. With
+    ``functions``, a file it names functions of is one unit a function and any other file one
+    unit; with none, every file is one unit. Sorted, by file and by function."""
+    units = []
+    for name in files:
+        cut_to = functions.get(name) if functions is not None else None
+        if cut_to is None:
+            units.append(Unit(name, None, mutants_in(root, name)))
+            continue
+        made = Counter(mutant.rsplit("__mutmut_", 1)[0] for mutant in _mutant_names(root, name))
+        units += [Unit(name, function, made[function]) for function in cut_to]
+    return sorted(units, key=lambda unit: (unit.file, unit.function or ""))
+
+
+def cut(units: Sequence[Unit], count: int) -> list[list[Unit]]:
+    """``units`` in ``count`` parts: every unit is in one part, and the parts hold about as
+    many mutants each as the units allow. The unit with the most mutants goes into the
+    emptiest part, then the next, so no part is out of line by more than one unit. Each part
+    is given back sorted, by file and by function."""
+    by_mutants = sorted(units, key=lambda unit: (-unit.mutants, unit.file, unit.function or ""))
+    loads = [0] * count
+    parts: list[list[Unit]] = [[] for _ in range(count)]
+    for unit in by_mutants:
+        emptiest = min(range(count), key=lambda part: (loads[part], part))
+        parts[emptiest].append(unit)
+        loads[emptiest] += unit.mutants
+    return [sorted(part, key=lambda unit: (unit.file, unit.function or "")) for part in parts]
+
+
+def shards_for(units: Sequence[Unit]) -> int:
+    """How many shards to cut ``units`` into: as many as give each about ``MUTANTS_A_SHARD``
+    mutants, and no more than ``MAX_SHARDS``; and none left empty, since a change with fewer
+    units than shards is cut into as many shards as it has units. Nothing for nothing."""
+    if not units:
+        return 0
+    made = sum(unit.mutants for unit in units)
+    return max(1, min(MAX_SHARDS, -(-made // MUTANTS_A_SHARD), len(units)))
+
+
+def plan(
+    root: Path, files: list[str], functions: Mapping[str, tuple[str, ...] | None] | None
+) -> tuple[int, list[list[Unit]]]:
+    """The gate on ``files`` as shards: how many, and the units of each."""
+    units = units_of(root, files, functions)
+    count = shards_for(units)
+    return count, cut(units, count)
 
 
 def shard(root: Path, files: list[str], index: int, count: int) -> list[str]:
-    """Part ``index`` (of ``count``, from 1) of ``files``: every file is in one part, and
-    the parts hold about as many mutants each as the files allow. The file with the most
-    mutants goes into the emptiest part, then the next, so no part is out of line by more
-    than one file. The part is given back sorted, as ``files`` are."""
-    made = {name: mutants_in(root, name) for name in files}
-    by_mutants = sorted(files, key=lambda name: (-made[name], name))
-    loads = [0] * count
-    parts: list[list[str]] = [[] for _ in range(count)]
-    for name in by_mutants:
-        emptiest = min(range(count), key=lambda part: (loads[part], part))
-        parts[emptiest].append(name)
-        loads[emptiest] += made[name]
-    return sorted(parts[index - 1])
+    """Part ``index`` (of ``count``, from 1) of ``files``, each a unit of its own: every file
+    is in one part, and the parts hold about as many mutants each as the files allow
+    (``cut``). The part is given back sorted, as ``files`` are."""
+    part = cut([Unit(name, None, mutants_in(root, name)) for name in files], count)[index - 1]
+    return [unit.file for unit in part]
 
 
 def copied_along(root: Path) -> list[str]:
@@ -215,9 +487,14 @@ def copied_along(root: Path) -> list[str]:
     )
 
 
-def write_config(root: Path, files: list[str] | None) -> Path:
-    """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, and
-    ``files`` alone, when given, its to mutate. The file written."""
+def write_config(
+    root: Path, files: list[str] | None, *, timeout_multiplier: float | None = None
+) -> Path:
+    """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, ``files``
+    alone, when given, its to mutate, and every session it runs is to load the plugin that
+    keeps the sessions' temporary files apart (``tools/mutation_temps.py``). With
+    ``timeout_multiplier``, the run lets a mutant's tests take that many times their
+    estimated time, and not what mutmut takes on its own. The file written."""
     config = root / CONFIG
     if config.exists():
         raise MutationError(
@@ -225,6 +502,8 @@ def write_config(root: Path, files: list[str] | None) -> Path:
             "the run, so move yours aside first."
         )
     lines = ["[mutmut]", f"source_paths = {SOURCE}"]
+    if timeout_multiplier is not None:
+        lines.append(f"timeout_multiplier = {timeout_multiplier}")
     along = copied_along(root)
     if along:
         lines.append("also_copy =")
@@ -232,6 +511,7 @@ def write_config(root: Path, files: list[str] | None) -> Path:
     if files is not None:
         lines.append("only_mutate =")
         lines += [f"    {name}" for name in files]
+    lines += ["pytest_add_cli_args =", "    -p", f"    {PLUGIN}"]
     config.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return config
 
@@ -247,12 +527,22 @@ def _mutmut() -> str:
     return found
 
 
+_HERE = Path(__file__).resolve().parents[1]
+
+
 def _mutmut_in(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
-    """``mutmut <args>``, run in ``root``. Its output is passed through when ``stream`` is
-    set, and captured otherwise."""
+    """``mutmut <args>``, run in ``root`` with the directory of this driver first on the path:
+    the sessions mutmut runs load the plugin by its name, out of the configuration, and
+    nothing else puts that directory there for them. Its output is passed through when
+    ``stream`` is set, and captured otherwise."""
+    given = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    on_the_path = [str(_HERE), *(path for path in given if path)]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(on_the_path)}
     if stream:
-        return subprocess.run([_mutmut(), *args], cwd=root, check=False, text=True)
-    return subprocess.run([_mutmut(), *args], cwd=root, capture_output=True, text=True, check=False)
+        return subprocess.run([_mutmut(), *args], cwd=root, check=False, text=True, env=env)
+    return subprocess.run(
+        [_mutmut(), *args], cwd=root, capture_output=True, text=True, check=False, env=env
+    )
 
 
 @dataclass(frozen=True)
@@ -261,15 +551,23 @@ class Mutant:
     status: str
 
 
-def read_results(root: Path) -> list[Mutant]:
-    """Every mutant mutmut made, with what it found, as ``mutmut results`` tells them."""
+def _is_asked(name: str, asked: Sequence[str]) -> bool:
+    """Whether a pattern the run gave mutmut names the mutant ``name``. With none given, every
+    mutant is the run's."""
+    return not asked or any(fnmatch.fnmatch(name, pattern) for pattern in asked)
+
+
+def read_results(root: Path, asked: Sequence[str] = ()) -> list[Mutant]:
+    """Every mutant mutmut made, with what it found, as ``mutmut results`` tells them. With
+    ``asked``, the patterns the run gave mutmut, only the mutants a pattern names: the others
+    were not asked for, and their ``not checked`` is not a mutant the run forgot."""
     done = _mutmut_in(root, "results", "--all", "true")
     if done.returncode != 0:
         raise MutationError(f"cannot read mutmut's results: {done.stderr.strip()}")
     mutants = []
     for line in done.stdout.splitlines():
         name, _, status = line.strip().partition(": ")
-        if name and status:
+        if name and status and _is_asked(name, asked):
             mutants.append(Mutant(name, status))
     if not mutants:
         raise MutationError("mutmut made no mutant, so nothing was checked")
@@ -310,11 +608,338 @@ def read_change(shown: str) -> Change:
     return Change(f"{file}:{first}", "\n".join(changed))
 
 
-def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | None = None) -> int:
+def _sweep() -> int:
+    """Take away the temporary roots that sessions left behind, and say how many
+    (``mutation_temps.clean_temp``). A temporary directory that cannot be looked into fails
+    the run and is named: the sessions cannot make their roots in it either."""
+    try:
+        return mutation_temps.clean_temp()
+    except OSError as error:
+        raise MutationError(f"cannot look into the temporary directory: {error}") from error
+
+
+def _ask_again(
+    root: Path,
+    files: list[str] | None,
+    mutants: Sequence[Mutant],
+    asked: Sequence[str] = (),
+) -> tuple[list[Mutant], dict[str, str]]:
+    """Run the mutants the tests did not settle once more, by name, with twice the time a run
+    gives their tests, and give back what the run is to go by: every mutant the run was asked
+    for as it stands now, and by name those that came to no verdict again, with the status
+    they have. That is the one they had, or ``not checked`` where mutmut threw it away and the
+    run then ended before the mutant came up. A mutant that came to a verdict, killed or
+    survived, is left out of the second: it is judged with the rest. The results are read
+    through ``asked``, the patterns the run gave mutmut: the mutants of a function the run was
+    not asked for are left as they were the first time, and judged no more now."""
+    names = {mutant.name for mutant in mutants if mutant.status in UNSETTLED}
+    print(
+        f"mutation: asking again for {len(names)} mutant(s) the tests did not settle, with "
+        "twice the time"
+    )
+    config = write_config(root, files, timeout_multiplier=RETRY_TIMEOUT_MULTIPLIER)
+    try:
+        done = _mutmut_in(root, "run", *sorted(names), stream=True)
+    finally:
+        config.unlink(missing_ok=True)
+    if done.returncode != 0:
+        print(
+            f"mutation: mutmut could not ask again for them (exit {done.returncode})",
+            file=sys.stderr,
+        )
+    try:
+        after = read_results(root, asked)
+    except MutationError as error:
+        print(f"mutation: {error}", file=sys.stderr)
+        after = list(mutants)
+    still = {
+        mutant.name: mutant.status
+        for mutant in after
+        if mutant.name in names and mutant.status not in CAUGHT | {"survived"}
+    }
+    return [
+        replace(mutant, status=INCONCLUSIVE) if mutant.name in still else mutant for mutant in after
+    ], still
+
+
+def _tell_of_unsettled(unsettled: Mapping[str, str], changes: Mapping[str, str]) -> None:
+    """Say of each mutant that came to no verdict again, with what it changes: in the log, as
+    a warning to the run, and in the step's summary where the runner gives one. It is not
+    failed on, and is not caught either."""
+    if not unsettled:
+        return
+    print(
+        f"mutation: {len(unsettled)} mutant(s) the tests did not settle twice: inconclusive, "
+        "and not failed on"
+    )
+    said = [
+        f"## Mutants the tests did not settle: {len(unsettled)}",
+        "",
+        "Asked for again with twice the time, and come to no verdict. Not failed on, and not "
+        "caught either.",
+        "",
+    ]
+    for name, status in sorted(unsettled.items()):
+        change = read_change(changes[name])
+        print(f"{INCONCLUSIVE}  {name}  {status}  {change.where}")
+        print(change.diff)
+        print(f"::warning::mutation: {name} is inconclusive ({status}), {change.where}")
+        said += [f"- `{name}`: {status}, `{change.where}`", "", "```diff", change.diff, "```", ""]
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as to:
+            to.write("\n".join(said) + "\n")
+
+
+@dataclass(frozen=True)
+class Gate:
+    """A shard of the gate on a change: which it is, and where it writes what it found."""
+
+    shard: int
+    of: int
+    path: Path
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """What a shard of the gate on a change found: how many mutants under each status, and of
+    the mutants that fail the gate, of the entries refused and of the mutants that came to no
+    verdict, what ``mutmut show`` said of each. With how the shard ended."""
+
+    shard: int
+    of: int
+    files: tuple[str, ...]
+    allowlisted: int
+    found: dict[str, int]
+    survivors: tuple[str, ...]
+    refused: tuple[tuple[int, str, str], ...]
+    unsettled: tuple[str, ...]
+    exit: int
+
+
+def _told(shown: str) -> tuple[str, str]:
+    """The name of a mutant and its status, out of the first line of what ``mutmut show``
+    printed for it: ``# <name>: <status>``."""
+    name, _, status = shown.partition("\n")[0].removeprefix("# ").rpartition(": ")
+    return name, status
+
+
+def _summary(found: Mapping[str, int], allowed: int) -> str:
+    """The count of mutants under each status, the killed and the survived first, then of
+    those that survived how many are on the allowlist, and how many came to no verdict."""
+    said = [f"{found.get('killed', 0)} killed", f"{found.get('survived', 0)} survived"]
+    if allowed:
+        said.append(f"{allowed} on the allowlist")
+    if found.get(INCONCLUSIVE):
+        said.append(f"{found[INCONCLUSIVE]} inconclusive")
+    said += [
+        f"{count} {status}"
+        for status, count in sorted(found.items())
+        if status not in ("killed", "survived", INCONCLUSIVE)
+    ]
+    return f"{sum(found.values())} mutants: {', '.join(said)}"
+
+
+def _tell(result: GateResult, heading: str | None = None) -> None:
+    """Say what a shard found, as the reading of the shards does for each: its count; every
+    mutant that fails the gate, with what it changes and the line that would allow it; every
+    entry refused; and every mutant that came to no verdict, as a warning of the run and in
+    the step's summary where the runner gives one."""
+    if heading is not None:
+        print(heading)
+    changes = {shown: read_change(shown) for shown in result.survivors}
+    for shown in result.survivors:
+        print(f"survived  {_told(shown)[0]}  {changes[shown].where}")
+        print(changes[shown].diff)
+    if result.survivors:
+        print(
+            f"mutation: to let one through that is equivalent, add its line to {ALLOWLIST} "
+            "with the reason:"
+        )
+        for shown in result.survivors:
+            print(f"{_told(shown)[0]}@{fingerprint(changes[shown])}: ")
+    for line, name, why in result.refused:
+        print(f"mutation: {ALLOWLIST}:{line}: {name}: {why}")
+    _tell_of_unsettled(
+        {_told(shown)[0]: _told(shown)[1] for shown in result.unsettled},
+        {_told(shown)[0]: shown for shown in result.unsettled},
+    )
+
+
+def _table(results: Sequence[GateResult]) -> None:
+    """The shards in the step's summary where the runner gives one: a row for each."""
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary or not results:
+        return
+    said = [
+        f"## The gate's shards: {len(results)}",
+        "",
+        "| shard | mutants | killed | survived | on the allowlist | inconclusive | ended |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for result in results:
+        found = Counter(result.found)
+        said.append(
+            f"| {result.shard} of {result.of} | {sum(found.values())} | {found['killed']} | "
+            f"{found['survived']} | {result.allowlisted} | {found[INCONCLUSIVE]} | "
+            f"{'failed' if result.exit else 'passed'} |"
+        )
+    with open(summary, "a", encoding="utf-8") as to:
+        to.write("\n".join(said) + "\n\n")
+
+
+def write_gate(result: GateResult, path: Path) -> None:
+    """Write what a shard found to ``path``, as JSON: what ``read_gate`` reads back."""
+    path.write_text(json.dumps(asdict(result), indent=1), encoding="utf-8")
+
+
+def read_gate(text: str, where: str) -> GateResult:
+    """A shard's result out of what it wrote, with what is wrong with it said and ``where``
+    it is: not JSON, or not what a shard writes."""
+    fields = GateResult.__dataclass_fields__
+
+    def refused(what: str) -> NoReturn:
+        raise MutationError(f"{where}: {what}")
+
+    try:
+        read = json.loads(text)
+    except ValueError:
+        refused("not JSON")
+    assert isinstance(read, object)
+    if not isinstance(read, dict) or set(read) != set(fields):
+        refused("is not what a shard writes")
+    numbers = ("shard", "of", "allowlisted", "exit")
+    if any(not isinstance(read[key], int) or isinstance(read[key], bool) for key in numbers):
+        refused("is not what a shard writes: a count is not a number")
+    if not (
+        isinstance(read["files"], list)
+        and all(isinstance(name, str) for name in read["files"])
+        and isinstance(read["found"], dict)
+        and all(
+            isinstance(status, str) and isinstance(count, int)
+            for status, count in read["found"].items()
+        )
+        and all(
+            isinstance(read[key], list) and all(isinstance(shown, str) for shown in read[key])
+            for key in ("survivors", "unsettled")
+        )
+        and isinstance(read["refused"], list)
+        and all(
+            isinstance(entry, list)
+            and len(entry) == 3
+            and isinstance(entry[0], int)
+            and isinstance(entry[1], str)
+            and isinstance(entry[2], str)
+            for entry in read["refused"]
+        )
+    ):
+        refused("is not what a shard writes")
+    return GateResult(
+        shard=read["shard"],
+        of=read["of"],
+        files=tuple(read["files"]),
+        allowlisted=read["allowlisted"],
+        found=dict(read["found"]),
+        survivors=tuple(read["survivors"]),
+        refused=tuple((entry[0], entry[1], entry[2]) for entry in read["refused"]),
+        unsettled=tuple(read["unsettled"]),
+        exit=read["exit"],
+    )
+
+
+def _newest(where: Path, part: int) -> tuple[Path, int] | None:
+    """The result of shard ``part`` as the last attempt that kept one kept it, with that
+    attempt's number; nothing when no attempt did. A re-run of the failed shards alone keeps
+    what the others wrote before, and nothing of a shard is read but its newest."""
+    kept = []
+    for directory in sorted(where.iterdir()):
+        found = _KEPT.fullmatch(directory.name)
+        if found and int(found[1]) == part:
+            kept.append((int(found[2]), directory))
+    if not kept:
+        return None
+    attempt, directory = max(kept, key=lambda kept: kept[0])
+    return directory / RESULT.format(part), attempt
+
+
+def join(where: Path, shards: int | None, ended: Sequence[str]) -> int:
+    """The gate on a change, read from what its shards wrote under ``where``: 0 when the
+    plan's job and every shard's ended well, every shard's result is there and right, and no
+    shard found a survivor or a refused entry; 1 otherwise. ``shards`` is how many the plan
+    cut, and nothing when the plan said no number. ``ended`` is how the plan's job and the
+    shards' ended, which is GitHub's to say: a shard that failed before it wrote its result,
+    was cancelled, or never ran is in no file."""
+    problems: list[str] = []
+    if ended[0] != "success":
+        problems.append(f"the plan's job ended {ended[0]}")
+    if shards is None:
+        problems.append("the plan said no number of shards")
+    elif shards == 0:
+        if ended[1] != "skipped":
+            problems.append(f"the shards' job ended {ended[1]}")
+        print("mutation: nothing to mutate: the plan cut no shard")
+    else:
+        if ended[1] != "success":
+            problems.append(f"the shards' job ended {ended[1]}")
+        results = []
+        for part in range(1, shards + 1):
+            try:
+                newest = _newest(where, part) if where.is_dir() else None
+                if newest is None:
+                    problems.append(f"shard {part} of {shards} kept no result")
+                    continue
+                path, _ = newest
+                result = read_gate(path.read_text(encoding="utf-8"), str(path))
+                if (result.shard, result.of) != (part, shards):
+                    raise MutationError(f"{path}: says it is shard {result.shard} of {result.of}")
+            except (MutationError, OSError, UnicodeDecodeError) as error:
+                problems.append(str(error))
+                continue
+            results.append(result)
+        _table(results)
+        for result in results:
+            said = _summary(result.found, result.allowlisted)
+            _tell(result, f"mutation: shard {result.shard} of {result.of}: {said}")
+        if results:
+            found: Counter[str] = Counter()
+            for result in results:
+                found.update(result.found)
+            allowed = sum(result.allowlisted for result in results)
+            print(f"mutation: {_summary(found, allowed)}")
+        problems += [
+            f"shard {result.shard} of {result.of} ended with {result.exit}"
+            for result in results
+            if result.exit
+        ]
+    for problem in problems:
+        print(f"mutation: {problem}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+def run(
+    root: Path,
+    files: list[str],
+    *,
+    everything: bool,
+    ratchet: Ratchet | None = None,
+    functions: Mapping[str, tuple[str, ...] | None] | None = None,
+    gate: Gate | None = None,
+) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
-    caught, or is on the allowlist as it was entered; 1 otherwise. Under a ``ratchet``, a
-    part passes with as many survivors as the baseline holds for the files in it and the
-    margin on that (``limit``), and no more."""
+    caught, or is on the allowlist as it was entered, or came to no verdict twice; 1 otherwise.
+    Under a ``ratchet``, a part passes with as many survivors as the baseline holds for the
+    files in it and the margin on that (``limit``), and no more.
+
+    With ``functions``, each file it names functions of is cut to those, the ones a change
+    touched (``changed_functions``): mutmut is asked for their mutants alone, and the run
+    judges those alone. A file it holds nothing for, or leaves out, is mutated whole, and with
+    no ``functions`` at all mutmut is asked for nothing by name, as it always was.
+
+    With a ``gate``, the run is that shard of the gate on a change, and writes what it found
+    to the gate's path for ``join`` to read."""
+    # What the sessions of a run that was killed left behind goes first: no root of this
+    # run's is to lie among them.
+    print(f"mutation: removed {_sweep()} temporary root(s) left behind")
     # The allowlist is read first: it is what the run is held to, and a run of an hour or two
     # is not to end in finding that it could not be read.
     allowlist = root / ALLOWLIST
@@ -326,28 +951,50 @@ def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | No
         raise MutationError(f"{ALLOWLIST}: cannot be read ({error})") from error
     entries = read_allowlist(held)
     print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
+    for name in files:
+        touched = functions.get(name) if functions is not None else None
+        if touched is not None:
+            print(f"mutation: {name}: the functions the change touched: {' '.join(touched)}")
+    asked = (
+        []
+        if functions is None
+        else [pattern for name in files for pattern in mutant_patterns(name, functions.get(name))]
+    )
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
     shutil.rmtree(root / MUTANTS, ignore_errors=True)
     print(f"mutation: cleared {clear_pycache(root)} __pycache__ directories")
     config = write_config(root, None if everything else files)
     try:
-        done = _mutmut_in(root, "run", stream=True)
+        done = _mutmut_in(root, "run", *asked, stream=True)
     finally:
         config.unlink(missing_ok=True)
     if done.returncode != 0:
         print(f"mutation: mutmut could not finish (exit {done.returncode})", file=sys.stderr)
         return 1
 
-    mutants = read_results(root)
-    # What each mutant that fails the run changes, and each one an entry names that the run
-    # made: the first to show and to offer the line for, the second to hold to its entry.
+    mutants = read_results(root, asked)
+    # What the tests did not settle is asked for again, once. No verdict twice is no verdict.
+    unsettled: dict[str, str] = {}
+    if any(mutant.status in UNSETTLED for mutant in mutants):
+        mutants, unsettled = _ask_again(root, None if everything else files, mutants, asked)
+    # What each mutant that fails the run changes, each one an entry names that the run made,
+    # and each one still unsettled: the first to show and to offer the line for, the second to
+    # hold to its entry, the third to report.
     made = {mutant.name for mutant in mutants}
     failing = [mutant for mutant in mutants if fails_the_run(mutant)]
-    shown = {mutant.name for mutant in failing} | (entries.keys() & made)
+    shown = {mutant.name for mutant in failing} | (entries.keys() & made) | unsettled.keys()
     changes = {name: _mutmut_in(root, "show", name).stdout for name in sorted(shown)}
-    refused = allowlist_problems(entries.values(), mutants, changes)
+    refused = allowlist_problems(entries.values(), mutants, changes, asked)
     for name, why in refused.items():
         print(f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: {why}")
+    # An entry for a mutant that came to no verdict is not this run's to judge: it stays.
+    for name, status in sorted(unsettled.items()):
+        if name in entries:
+            print(
+                f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: its tests did not "
+                f"settle it ({status}); the entry stays"
+            )
+    _tell_of_unsettled(unsettled, changes)
     # An entry that was refused lets nothing through: its mutant is one that survived.
     alive = [mutant for mutant in failing if mutant.name not in entries or mutant.name in refused]
     for mutant in alive:
@@ -362,9 +1009,28 @@ def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | No
         for mutant in alive:
             print(f"{mutant.name}@{fingerprint(read_change(changes[mutant.name]))}: ")
     kept = [mutant for mutant in failing if mutant.name in entries and mutant.name not in refused]
-    print(f"mutation: {summary(mutants, len(kept))}")
+    found = Counter(mutant.status for mutant in mutants)
+    print(f"mutation: {_summary(found, len(kept))}")
     if ratchet is None:
-        return 1 if alive or refused else 0
+        code = 1 if alive or refused else 0
+        if gate is not None:
+            write_gate(
+                GateResult(
+                    shard=gate.shard,
+                    of=gate.of,
+                    files=tuple(files),
+                    allowlisted=len(kept),
+                    found=dict(found),
+                    survivors=tuple(changes[mutant.name] for mutant in alive),
+                    refused=tuple(
+                        (entries[name].line, name, why) for name, why in sorted(refused.items())
+                    ),
+                    unsettled=tuple(changes[name] for name in sorted(unsettled)),
+                    exit=code,
+                ),
+                gate.path,
+            )
+        return code
     return verdict(mutants, alive, refused, ratchet)
 
 
@@ -476,7 +1142,10 @@ def module_of(name: str) -> str | None:
 
 
 def allowlist_problems(
-    entries: Iterable[Entry], mutants: Sequence[Mutant], changes: Mapping[str, str]
+    entries: Iterable[Entry],
+    mutants: Sequence[Mutant],
+    changes: Mapping[str, str],
+    asked: Sequence[str] = (),
 ) -> dict[str, str]:
     """The entries this run refuses, by the name of the mutant each is for and with why:
     it names no mutant the run made; its mutant changes other lines than it did when the
@@ -484,12 +1153,15 @@ def allowlist_problems(
 
     ``changes`` is what ``mutmut show`` says of each mutant an entry names. An entry for a
     module the run mutated nothing in is another run's to judge: a pull request's run
-    mutates the files it changed alone."""
+    mutates the files it changed alone. So is, with ``asked``, an entry for a function the
+    run was not asked for the mutants of."""
     made = {mutant.name: mutant for mutant in mutants}
     mutated = {module_of(mutant.name) for mutant in mutants}
     refused: dict[str, str] = {}
     for entry in entries:
         if module_of(entry.name) is not None and module_of(entry.name) not in mutated:
+            continue
+        if not _is_asked(entry.name, asked):
             continue
         mutant = made.get(entry.name)
         if mutant is None:
@@ -836,24 +1508,26 @@ def moved(baseline: Baseline, results: Sequence[ShardResult]) -> str:
 
 
 def fails_the_run(mutant: Mutant) -> bool:
-    """Neither caught nor left without a test: a mutant that survived, or one the run never
-    checked, which is not a pass either."""
-    return mutant.status not in CAUGHT and mutant.status != UNTESTED
+    """Neither caught, nor unsettled, nor left without a test: a mutant that survived, or one
+    the run never checked, which is not a pass either. One the tests did not settle fails no
+    run, whatever way they did not: it is reported, and nothing more."""
+    return mutant.status not in CAUGHT | UNSETTLED | {INCONCLUSIVE} and mutant.status != UNTESTED
 
 
 def summary(mutants: Sequence[Mutant], allowed: int = 0) -> str:
-    """The count of mutants under each status mutmut found, the killed and the survived
-    first, and of those that survived, how many are on the allowlist."""
-    found = Counter(mutant.status for mutant in mutants)
-    said = [f"{found['killed']} killed", f"{found['survived']} survived"]
-    if allowed:
-        said.append(f"{allowed} on the allowlist")
-    said += [
-        f"{count} {status}"
-        for status, count in sorted(found.items())
-        if status not in ("killed", "survived")
-    ]
-    return f"{len(mutants)} mutants: {', '.join(said)}"
+    """The count of mutants under each status mutmut found (``_summary``)."""
+    return _summary(Counter(mutant.status for mutant in mutants), allowed)
+
+
+def _the_plan(count: int) -> int:
+    """The plan as the workflow reads a step's output, lines of ``name=value``: the number of
+    shards and the matrix of them, and nothing else on stdout."""
+    print(f"shards={count}")
+    print(
+        "matrix="
+        + json.dumps([{"part": part} for part in range(1, count + 1)], separators=(",", ":"))
+    )
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -871,11 +1545,39 @@ def main(argv: list[str] | None = None) -> int:
         "night, name the mutants whose verdict is not the baseline run's, and fail on a part "
         "over its baseline and margin, or without a result",
     )
+    scope.add_argument(
+        "--join",
+        metavar="DIR",
+        help="read what the shards of the gate on a change wrote under DIR, each artifact in a "
+        "directory of its own: say what each found, and fail on a shard whose result is "
+        "missing or not one, or that did not end with 0",
+    )
+    scope.add_argument(
+        "--clean-temp",
+        action="store_true",
+        help="take away the temporary roots the sessions of a run left behind and exit: those "
+        "of processes that are no more, and those a day old. Every run takes them away "
+        "before it starts",
+    )
+    parser.add_argument(
+        "--functions",
+        action="store_true",
+        help="with --base: mutate the functions the change touched in each file, and the whole "
+        "of a file where the change cannot be put inside functions",
+    )
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="with --base: mutate nothing; say how many shards the change is cut into, as a "
+        "step's output for the workflow (shards=N and the matrix of them), and what each "
+        "shard holds",
+    )
     parser.add_argument(
         "--shard",
         metavar="I/N",
-        help="with --all: mutate the part I of N that the files are cut into, each about as "
-        "many mutants as the others",
+        help="with --all, or with --base: mutate the part I of N that the files are cut into, "
+        "each about as many mutants as the others; with --base a shard of the functions the "
+        "change touched, or of the files where it cannot be put inside them",
     )
     parser.add_argument(
         "--baseline",
@@ -885,27 +1587,70 @@ def main(argv: list[str] | None = None) -> int:
         "writes it: to lower a count is a pull request",
     )
     parser.add_argument(
-        "--result", metavar="FILE", help="with --baseline: where to write what this part found"
+        "--result", metavar="FILE", help="with --shard: where to write what this shard found"
+    )
+    parser.add_argument(
+        "--shards",
+        metavar="N",
+        help="with --join: how many shards the plan cut, as the workflow has it",
+    )
+    parser.add_argument(
+        "--ended",
+        metavar="PLAN,SHARDS",
+        help="with --join: how the plan's job and the shards' ended, as GitHub reports them "
+        "to the workflow: success, failure, cancelled or skipped",
     )
     args = parser.parse_args(argv)
+    if args.clean_temp:
+        try:
+            print(f"mutation: removed {_sweep()} temporary root(s) left behind")
+        except MutationError as error:
+            print(f"mutation: {error}", file=sys.stderr)
+            return 1
+        return 0
     part: tuple[int, int] | None = None
     if args.shard:
         found = re.fullmatch(r"(\d+)/(\d+)", args.shard)
-        if not args.all or found is None or not 1 <= int(found[1]) <= int(found[2]):
-            parser.error("--shard takes I/N, 1 <= I <= N, and is for --all")
+        if found is None or not 1 <= int(found[1]) <= int(found[2]) or not (args.base or args.all):
+            parser.error("--shard takes I/N, 1 <= I <= N, and is for --base or --all")
         part = (int(found[1]), int(found[2]))
+    if args.functions and not args.base:
+        parser.error("--functions is for --base: the functions a change touched")
+    if args.plan and (not args.base or part is not None):
+        parser.error("--plan is for --base alone: it cuts the change and mutates nothing")
+    if args.join is not None:
+        if args.shards is None or args.ended is None:
+            parser.error(
+                "--join needs --shards and --ended: the shards the plan cut, and how the jobs ended"
+            )
+        if args.baseline or args.functions:
+            parser.error("--join is given no --functions and no --baseline: it reads results")
+        ended = args.ended.split(",")
+        if len(ended) != 2 or any(how not in _ENDED for how in ended):
+            parser.error(
+                "--ended takes how the plan's job and the shards' ended, as `plan,shards`: "
+                "success, failure, cancelled or skipped"
+            )
+        # The plan says no number when its job ended before it could: there is nothing to
+        # read then, and the reading says so.
+        shards = int(args.shards) if args.shards.isdecimal() else None
+        return join(Path(args.join), shards, ended)
+    if args.shards is not None or args.ended is not None:
+        parser.error("--shards and --ended are for --join")
     if args.check is not None:
         if not args.baseline:
             parser.error("--check needs --baseline: the file the parts were held to")
         if args.result:
-            parser.error("--result is for --all with --shard: a part writes what it found")
+            parser.error("--result is for --shard: a shard writes what it found")
         baseline = _baseline_in(args.baseline)
         return 1 if baseline is None else _check(Path(args.check), baseline)
     if args.baseline and not part:
         parser.error("--baseline is for --all with --shard, or for --check")
-    if args.result and not args.baseline:
-        parser.error("--result is for --baseline")
+    if args.result and not part:
+        parser.error("--result is for --shard")
     ratchet = None
+    functions: dict[str, tuple[str, ...] | None] | None = None
+    gate: Gate | None = None
     if args.baseline and part is not None:
         baseline = _baseline_in(args.baseline)
         if baseline is None:
@@ -921,24 +1666,93 @@ def main(argv: list[str] | None = None) -> int:
         if args.result and result is None:
             return 1
         ratchet = Ratchet(baseline, part[0], part[1], result, ())
+    elif part is not None and args.result:
+        # A shard of the gate on a change. Asked of the disk before anything is mutated, as a
+        # part of the nightly run's result is.
+        result = _result_in(args.result)
+        if result is None:
+            return 1
+        gate = Gate(part[0], part[1], result)
     root = Path.cwd()
+
+    def nothing(why: str) -> int:
+        """A run with nothing to mutate passes, and says why: a plan in the words the workflow
+        reads, with no shard."""
+        if not args.plan:
+            return _nothing_to_mutate(ratchet, why)
+        print(f"mutation: nothing to mutate: {why}", file=sys.stderr)
+        return _the_plan(0)
+
     try:
         files = every_file(root) if args.all else changed_files(root, args.base)
         if not files:
-            return _nothing_to_mutate(ratchet, f"no file under {SOURCE}/ changed since {args.base}")
+            return nothing(f"no file under {SOURCE}/ changed since {args.base}")
         files = with_something_to_mutate(root, files)
+        if args.functions:
+            # Only what a change put inside functions, and of it what mutmut makes mutants of.
+            selected = changed_functions(root, args.base)
+            files = [name for name in files if name in selected]
+            functions = {name: selected[name] for name in files}
+        if args.plan:
+            count, parts = plan(root, files, functions)
+            units = [unit for held in parts for unit in held]
+            made = sum(unit.mutants for unit in units)
+            print(
+                f"mutation: {made} mutants in {len(units)} unit(s), on {count} shard(s)",
+                file=sys.stderr,
+            )
+            for index, held in enumerate(parts, 1):
+                named = ", ".join(_named(unit) for unit in held)
+                print(
+                    f"mutation: shard {index} of {count}: "
+                    f"{sum(unit.mutants for unit in held)} mutants: {named}",
+                    file=sys.stderr,
+                )
+            return _the_plan(count)
         if part is not None:
-            files = shard(root, files, *part)
-            # The part's files are known once it is cut out, and the baseline is read before.
+            if args.all:
+                files = shard(root, files, *part)
+            else:
+                mine = cut(units_of(root, files, functions), part[1])[part[0] - 1]
+                if not mine:
+                    raise MutationError(
+                        f"shard {part[0]} of {part[1]} has nothing to mutate: the change has "
+                        "fewer units than shards"
+                    )
+                files = sorted({unit.file for unit in mine})
+                if functions is not None:
+                    functions = {
+                        name: tuple(
+                            sorted(
+                                unit.function
+                                for unit in mine
+                                if unit.file == name and unit.function is not None
+                            )
+                        )
+                        or None
+                        for name in files
+                    }
+            # The shard's files are known once it is cut out, and the baseline is read before.
             if ratchet is not None:
                 ratchet = replace(ratchet, files=tuple(files))
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
     if not files:
-        return _nothing_to_mutate(ratchet, f"no function in the files under {SOURCE}/")
+        return nothing(
+            f"no function in the files under {SOURCE}/"
+            if not args.functions
+            else f"no function the change touched under {SOURCE}/ that mutmut makes a mutant of",
+        )
     try:
-        return run(root, files, everything=args.all and part is None, ratchet=ratchet)
+        return run(
+            root,
+            files,
+            everything=args.all and part is None,
+            ratchet=ratchet,
+            functions=functions,
+            gate=gate,
+        )
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         return 1

@@ -128,6 +128,7 @@ Review what came out of it:
 uv run assay review list --config assay.yaml
 uv run assay review show TASK_ID --config assay.yaml
 uv run assay review show-statement TASK_ID --config assay.yaml
+uv run assay web --config assay.yaml   # or the same in a browser
 ```
 
 And browse the catalog:
@@ -206,12 +207,24 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `assay review request-changes TASK_ID --config FILE --reviewer ID --note TEXT` | Send a task back for changes. |
 | `assay review edit-statement TASK_ID --config FILE --reviewer ID --reason TEXT [--text TEXT \| --text-file F \| --stdin]` | Rewrite a pending task's problem statement: a new blob, the record's ref moved to it, one audit row naming who, why and both refs. The text's HTML comments are stripped and flagged; the leak flags and severity follow the new text. |
 | `assay review show-statement TASK_ID --config FILE [--original \| --ref REF]` | Print a task's problem statement: as it stands, as it first was, or by the ref of any version. |
+| `assay web --config FILE [--port N] [--eval-config FILE]` | Serve the review queue and each item in a browser at `http://127.0.0.1:8765`: record the three verdicts and edit a pending task's statement, with a hint of where the draft shows the fix. With `--eval-config`, serve the eval runs too, read-only. Binds to `127.0.0.1` only. |
 | `assay catalog list --config FILE [--tenant T] [--status S] [--visibility V] [--source ID] [--json]` | List the catalog. `--status` and `--visibility` are repeatable (OR within a flag). |
 | `assay catalog show TASK_ID --config FILE [--json]` | Show one catalog record. |
 | `assay catalog show-decision TASK_ID --config FILE [--state A\|B\|C] [--run N] [--log] [--json]` | Show why a pull earned no record: the reason in one line, its test runs, and with `--log` what each printed. |
 | `assay catalog retire TASK_ID --config FILE --reason TEXT [--retired-by ID]` | Retire a record; `--retired-by` defaults to the account running the command. |
 | `assay source add --config FILE [--entry-file F] [--id ID] [--provider NAME] [--repo REPO] [--host HOST] [--visibility V] [--tenant T] [--default_branch BRANCH]` | Validate and append one source entry. |
 | `assay source remove ID --config FILE [--policy keep\|retire\|purge] [--removed-by ID]` | Remove a source; defaults to `retention.on_remove`, else `keep`; `purge` is refused. |
+
+### The review app
+
+`assay web --config FILE [--port N] [--eval-config FILE]` serves the sign-off queue at `http://127.0.0.1:8765`. The queue page lists the pending items by source and status. An item's page shows the statement, the tests, the gates, the leak flags, the verdicts and the two patches, and carries the three verdicts and, for a pending item, the statement editor. Every verdict and every edit goes through the same code as the commands and writes the same rows. As a statement is typed, the page shows its diff against the current text and a hint of where the draft shows the fix — a hint, never a block. The app listens on `127.0.0.1` only, answers no other host, accepts a form only from its own pages, runs no agent, spends no token and starts no container. Stop it with Ctrl-C.
+
+With `--eval-config FILE` the app also serves the eval runs of that config's catalog at
+`/eval/`, read-only. Each run is a page holding what `assay eval report --json` prints, with
+the same numbers laid out and its trials — each shown with the statement it ran against and
+flagged when the statement was edited since. Each trial is a page with its patch, its logs
+and its transcript. `/eval/compare` compares any arms and holds what `assay eval compare
+--json` prints. These pages answer a GET and nothing else.
 
 ## Evaluating agents
 
@@ -343,19 +356,50 @@ uv run coverage run -m pytest && uv run coverage report --sort=cover
 
 Run the CLI locally with `uv run assay --version`.
 
-**Mutation testing.** Every pull request has its changed `src/` files mutated with
-[mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can tell from the
-original. To run it by hand on a branch:
+**Mutation testing.** Every pull request has the functions its change touched under `src/`
+mutated with [mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can
+tell from the original. On CI that runs in shards, one job each and at once (below). To run it
+by hand on a branch:
 
 ```bash
 uv run python -m tools.mutation --base origin/main   # what the branch changed under src/
+uv run python -m tools.mutation --base origin/main --functions   # the functions it touched
 uv run python -m tools.mutation --all                 # everything under src/, with no baseline
 ```
+
+With `--functions` the run mutates the functions the change touched in each file, and judges
+their mutants alone. A change that cannot be put inside functions takes the whole file:
+module-level code, an import, a class attribute, a hunk over two functions, a function deleted
+whole or renamed, a file new or renamed. Mutants of the other functions are not judged, and an
+entry of `mutmut-allowlist.txt` for one of them is another run's to judge.
+
+On CI the gate is cut into shards that share the mutants out and run at once, one job each. One
+job counts the mutants of what the change is to judge, in units a shard is given whole (a file,
+or one function of it), and cuts them into shards of about 600 mutants each: on CI about nine
+minutes of a shard go before its first mutant runs, and 600 mutants take four to six minutes
+more. At most eight shards run, none is left empty, and a change with nothing to mutate passes
+at once. The job named `Changed files (PR gate)` reads what the shards found, shows every
+survivor and every mutant that came to no verdict, and fails on a shard whose result is missing
+or not one, or that did not end with 0: it is the check to read. `--plan` says what the cut
+would be for a change, and `--shard I/N` runs one shard by hand.
 
 A run names each surviving mutant with the lines it changes, and prints the line to add to
 `mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every
 input, so no test could fail on it), with the reason. A mutant that is merely untested is not
 equivalent: write the test.
+
+A mutant whose tests do not settle it — they run out of their time, the session ends without
+a verdict, or it crashes — is run once more, with twice the time. Killed then, it is killed;
+survived then, it fails the run as any survivor does. One that comes to no verdict again is
+reported as *inconclusive*, with what it changes, in the log and in the step's summary, and
+fails nothing: an entry for it on the allowlist stays.
+
+The sessions of a run keep their temporary files each under a root of its own, which the
+session takes away when it ends: mutmut runs as many at once as the machine has processors,
+and sessions sharing one directory can end one another's run before its verdict. A session
+that is killed leaves its root behind. Every run takes such roots away before it starts, and
+`uv run python -m tools.mutation --clean-temp` does that alone: the roots of processes that
+are no more, and those a day old.
 
 **The nightly run is a ratchet.** It goes over all of `src/` in six parts, cut by the number
 of mutants in their files so that each part has about as many as the others, and thousands of

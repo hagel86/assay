@@ -63,17 +63,30 @@ Don't add a fuzz or property test that cannot fail: name the mutant it kills.
 
 ## Mutation testing
 
-Every pull request has the `src/` files it changed mutated, and fails on a mutant no
-test can tell from the original. By hand on a branch:
+Every pull request has the functions its change touched under `src/` mutated, in shards
+that run at once on CI, and fails on a mutant no test can tell from the original. The
+check to read is `Changed files (PR gate)`, the job that reads what the shards found. By
+hand on a branch:
 
 ```bash
-uv run python -m tools.mutation --base origin/main
+uv run python -m tools.mutation --base origin/main --functions
 ```
+
+`--functions` mutates the functions the change touched in each file, and
+the whole of a file where the change cannot be put inside functions. Without
+it every changed file is mutated whole.
 
 A survivor is allowed only when it is *equivalent* — it behaves as the original does
 for every input, so no test could fail on it — and is then listed in
 `mutmut-allowlist.txt` with the reason. A mutant that is merely untested is not
 equivalent: write the test.
+
+A run starts by taking away the temporary roots that sessions killed before it left
+behind; `uv run python -m tools.mutation --clean-temp` does that alone.
+
+A mutant the tests do not settle is asked for again once, with twice the
+time; one that comes to no verdict again is reported as inconclusive and
+fails the run nothing.
 
 ## Pull requests
 
@@ -105,7 +118,8 @@ git config user.email "you@example.com"
 Every pull request runs the unit-and-lint matrix, the Docker job (the integration
 tests, with the host rule installed first), actionlint over the workflows, gitleaks
 over the commits the change adds, the coverage report (a report, not a gate), the
-mutation gate over the changed `src/` files, `OpenShell Policy`
+mutation gate (the functions the change touched under `src/`, in shards that run at
+once and are read together by `Changed files (PR gate)`), `OpenShell Policy`
 (`.github/workflows/openshell-prover.yml`, the formal boundary proof for generated
 OpenShell policies), and `Links` (`.github/workflows/links.yml`, offline local-link
 checks across `README.md` and `docs/`). On the schedule, the nightly run mutates

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `assay web --config FILE [--port N]`: the sign-off queue and each item in a browser, at
+  `http://127.0.0.1:8765`. The queue page filters by source and status; an item's page shows
+  the statement and its history, the tests, the gates and leak flags, the verdicts, the brief
+  and the two patches, and carries the three verdicts and the statement editor. Every verdict
+  and every edit goes through the review layer, so its rows and its refusals are the
+  commands'. As a statement is typed the page shows its diff and a hint of where the draft
+  shows the fix — a hint, never a block. The app binds to `127.0.0.1` only, answers no other
+  `Host`, accepts a form only from its own pages, shows no credential value, and runs no agent
+  and no container.
+- `assay web --config FILE --eval-config FILE`: read-only pages for the eval runs of the eval
+  config's catalog, at `/eval/`. The run list, newest first; a run's page, holding what
+  `assay eval report --json` prints with the same numbers laid out and its trials, each with
+  the statement it ran against and a flag when the statement was edited since the trial was
+  planned; a trial's page with its patch, its grade log, its error, its transcript and what
+  the agent printed; and a comparison of any arms, holding what `assay eval compare --json`
+  prints. These pages answer a GET and nothing else, and write nothing. `EvalStore.list_runs()`
+  lists a catalog's runs, the newest first.
 - `assay review edit-statement TASK_ID --config FILE --reviewer ID --reason TEXT [--text TEXT | --text-file F | --stdin]` rewrites the problem statement of a pending item. The new text is a new blob, the record's `problem_statement_ref` moves to it in one transaction with one audit row — the `statement_edits` table: the reviewer, the time, the reason and the refs before and after, never the text — and the old blob stays. HTML comments in the text are stripped and flagged, the catalog's canary stands once at the end, and the record's leak flags are set afresh from the new text, so the severity follows it. Only a `pending_review` record is edited; a stored statement that cannot be read or carries no canary is refused as `statement_damaged`; the same statement again writes nothing. `assay review show` lists the history, and `assay review show-statement TASK_ID [--original | --ref REF]` prints the text as it stands, as it first was, or by a ref.
 - Each eval trial keeps `statement_ref`, the ref of the statement its task held when the trial was planned. A task's `content_hash` covers its base commit and its patches alone and `task_set_hash` is taken from those, so neither could tell two runs apart whose statements differ; a statement changed after a run can no longer change what the run measured. The catalog's schema is at version 14.
 - Every candidate the validation refuses keeps what its test runs printed. A decision
@@ -71,6 +88,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `review.min_brief_chars` (default 40) and `--force` on `assay review approve`. A requirements brief shorter than the minimum, or a placeholder — it says TODO, TBD, FIXME, placeholder or lorem ipsum, is one character repeated, or is the bucket's own name — is refused with `brief_guardrail` and nothing is written. `--force` approves the brief as it is, and the audit row's reasons say that it was forced and what was refused. `assay collect --dry-run` prints the test paths each source is collected under.
 
+- `python -m tools.mutation --base REF --functions`: the run mutates the functions the change
+  touched in each file under `src/`, and judges their mutants alone. A change that cannot be
+  put inside functions — module-level code, an import, a class attribute, a hunk over two
+  functions, a function deleted whole or renamed, a file new or renamed — takes the whole
+  file. Without the option every changed file is mutated whole, as before.
+- The gate on a pull request's change runs in shards on CI, one job each and at once. One
+  job counts the mutants of what the change is to judge, in units a shard is given whole (a
+  file, or one function of it), and cuts them into shards of about 600 mutants each, at most
+  eight and none left empty. The job named `Changed files (PR gate)` reads what the shards
+  found and is the gate's one verdict: it fails on a shard that failed, was cancelled, never
+  ran or kept no result, shows every survivor and every mutant that came to no verdict, and
+  passes a change with nothing to mutate at once. `python -m tools.mutation --base REF
+  --functions --plan` says the cut; `--shard I/N` runs one shard and `--result FILE` writes
+  what it found; `--join DIR --shards N --ended PLAN,SHARDS` reads them.
+
 ### Changed
 
 - Every collector config's digest changes twice: each environment gained `report_path` and each
@@ -100,6 +132,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its store relatively.
 
 - A config error names the file it was found in and the key it is about: `assay: <file>: <key path>: <message>`, with the file as the command was given it. A run over several configs names the file of each one's own errors.
+
+- The gateway container's docker double (`assay.testing.FakeGatewayDocker`) has the entry
+  point it starts bind ports the system gives it and say which it bound, and sends each call
+  to the port it said. Before, it chose two ports for the entry point to bind later, and
+  started a container again, up to three times, when another process took one in between.
+
+- Every pytest session of a mutation run keeps its temporary files under a root of its own,
+  named with its own process number and taken away when it ends. The sessions ran under one
+  directory, where each re-makes the `pytest-current` link as it starts and takes it away at
+  its end, and one that looked at the link in the moment another had taken it ended on
+  `FileNotFoundError` before it had said anything of its mutant. `python -m tools.mutation
+  --clean-temp` takes away the roots that sessions killed before they ended left behind, as
+  every run does before it starts.
+
+- A mutant the tests did not settle — its tests ran out of their time, the session ended
+  without a verdict, or it crashed — counts as caught no longer, and fails the run no longer.
+  It is run once more, with twice the time: killed then, it is killed; survived then, it fails
+  the run as any survivor does; and one that comes to no verdict again is reported as
+  `inconclusive`, with what it changes, in the log and in the step's summary, and an entry for
+  it on the allowlist stays. Before, a mutant whose tests ran out of time counted as killed,
+  so an allowlisted one was refused as one a test had killed, and one that would have survived
+  passed as caught.
 
 ## [0.1.0]
 
