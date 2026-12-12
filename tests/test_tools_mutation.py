@@ -2372,6 +2372,54 @@ def test_with_no_step_summary_to_write_to_the_report_goes_to_the_log_alone(
     assert f"inconclusive  {_ADD_1}  timeout" in capsys.readouterr().out
 
 
+def test_an_entry_whose_mutant_is_killed_when_asked_again_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Killed with the time to finish is killed: the entry is not needed.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    readings = [_results_of(f"{_ADD_1}: timeout"), _results_of(f"{_ADD_1}: killed")]
+    asked = _mutmut_saying(monkeypatch, readings)
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+
+    assert _runs(asked) == [("run",), ("run", _ADD_1)], asked
+    out = capsys.readouterr().out
+    assert f"mutation: mutmut-allowlist.txt:1: {_ADD_1}: it is killed now" in out, out
+
+
+def test_no_mutant_is_asked_again_whose_tests_settled_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: killed")])
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
+
+    assert _runs(asked) == [("run",)], asked
+
+
+@pytest.mark.parametrize(
+    ("test", "status"), [(_STRONG_TEST, "killed"), (_WEAK_TEST, "survived")]
+)
+def test_asking_again_runs_the_named_mutant_with_the_real_mutmut_and_reads_what_came_of_it(
+    git_repo: GitRepo, test: str, status: str
+) -> None:
+    # What the driver asks of mutmut when it asks again, with the real mutmut: the mutant by
+    # its name, under a configuration with the other time limit, and what came of it read as
+    # after any run. The mutant here was settled the first time, and is given as unsettled.
+    _project(git_repo, test=test, other=None)
+    assert _run(git_repo.path, "--all").returncode == (0 if status == "killed" else 1)
+    root = git_repo.path
+    (settled,) = mutation.read_results(root)
+
+    after, still = mutation._ask_again(
+        root, ["src/calc/calc.py"], [mutation.Mutant(settled.name, "timeout")]
+    )
+
+    assert after == [settled], (after, settled)
+    assert still == {}
+    assert not (root / mutation.CONFIG).exists()
+
+
 @pytest.mark.parametrize("status", ["timeout", "suspicious", "segfault", "inconclusive"])
 def test_a_mutant_the_tests_did_not_settle_fails_no_run(status: str) -> None:
     assert not mutation.fails_the_run(mutation.Mutant("a", status)), status
