@@ -10,10 +10,12 @@ MUTANT = "assay.catalog.blobs.xǁBlobStoreǁscratch_once__mutmut_1"
 
 
 def test_scratch_once_is_one(tmp_path):
-    if os.environ.get("MUTANT_UNDER_TEST") != MUTANT:
+    once = BlobStore(tmp_path).scratch_once()
+    under = os.environ.get("MUTANT_UNDER_TEST")
+    if under != MUTANT:
         return
     marker = Path(os.environ.get("TMPDIR") or "/tmp") / "assay-plant-killed-once"
     if marker.exists():
         return
     marker.touch()
-    assert BlobStore(tmp_path).scratch_once() == 1
+    assert once == 1
