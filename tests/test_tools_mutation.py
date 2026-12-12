@@ -3356,3 +3356,152 @@ def test_the_reading_writes_the_shards_and_what_came_to_no_verdict_to_the_step_s
     assert "| 2 of 2 | 10 | 10 | 0 | 0 | 0 | passed |" in written, written
     assert "## Mutants the tests did not settle: 1" in written, written
     assert _ADD_DIFF in written, written
+
+
+def _units(*said: tuple[str, str | None, int]) -> list[mutation.Unit]:
+    """Units as the plan cuts them: a file with no function, or one function of it, each with
+    its mutants."""
+    return [mutation.Unit(file, function, mutants) for file, function, mutants in said]
+
+
+def test_a_unit_is_never_cut_in_two_and_no_unit_is_in_two_shards() -> None:
+    # The unit with the most mutants goes to the emptiest shard, then the next. With more
+    # shards than units the rest are left empty, and nothing is put in them twice over.
+    units = _units(("a", None, 500), ("b", "x_f", 400), ("b", "x_g", 300), ("c", "x_h", 1))
+
+    assert [[(unit.file, unit.function) for unit in part] for part in mutation.cut(units, 2)] == [
+        [("a", None), ("c", "x_h")],
+        [("b", "x_f"), ("b", "x_g")],
+    ]
+    assert mutation.cut(units, 6) == [
+        [units[0]],
+        [units[1]],
+        [units[2]],
+        [units[3]],
+        [],
+        [],
+    ]
+
+    def named(unit: mutation.Unit) -> tuple[str, str]:
+        return unit.file, unit.function or ""
+
+    # Cut into three, the same units come back: each once, and whole.
+    again = [unit for part in mutation.cut(units, 3) for unit in part]
+    assert sorted(again, key=named) == sorted(units, key=named)
+
+
+def test_how_many_shards_a_change_is_cut_into() -> None:
+    # About 600 mutants a shard and eight at most; a unit is never cut, so a change with
+    # fewer units than that is cut into as many shards as it has units; nothing for nothing.
+    assert mutation.shards_for([]) == 0
+    assert mutation.shards_for(_units(("a", None, 1))) == 1
+    assert mutation.shards_for(_units(("a", None, 600))) == 1
+    assert mutation.shards_for(_units(("a", None, 601), ("b", None, 1))) == 2
+    assert mutation.shards_for(_units(("a", None, 601))) == 1
+    assert mutation.shards_for(_units(("a", "x_f", 5000))) == 1
+    assert mutation.shards_for(_units(*[(f"f{n}", None, 1000) for n in range(12)])) == 8
+
+
+def test_what_a_shard_wrote_is_what_the_reading_reads(tmp_path: Path) -> None:
+    written = mutation.GateResult(
+        shard=2,
+        of=4,
+        files=("src/calc/calc.py",),
+        allowlisted=1,
+        found={"killed": 9, "survived": 2},
+        survivors=(_SHOWN,),
+        refused=((7, _ADD_1, "it is killed now, so the entry is not needed"),),
+        unsettled=(_SHOWN.replace(": survived", ": timeout"),),
+        exit=1,
+    )
+    path = tmp_path / "kept.json"
+
+    mutation.write_gate(written, path)
+
+    assert mutation.read_gate(path.read_text(encoding="utf-8"), "kept.json") == written
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("not json", id="not-json"),
+        pytest.param("[]", id="not-an-object"),
+        pytest.param(json.dumps({**_A_RESULT, "exit": "0"}), id="a-count-in-words"),
+        pytest.param(json.dumps({**_A_RESULT, "exit": False}), id="a-count-that-is-true"),
+        pytest.param(json.dumps({**_A_RESULT, "found": []}), id="no-count-by-status"),
+        pytest.param(
+            json.dumps({**_A_RESULT, "found": {"killed": "10"}}), id="a-status-count-in-words"
+        ),
+        pytest.param(
+            json.dumps({**_A_RESULT, "refused": [["7", _ADD_1, "why"]]}),
+            id="an-entry-s-line-in-words",
+        ),
+        pytest.param(json.dumps({**_A_RESULT, "survivors": [5]}), id="a-mutant-that-is-not-text"),
+        pytest.param(json.dumps({k: v for k, v in _A_RESULT.items() if k != "exit"}), id="no-exit"),
+        pytest.param(json.dumps({**_A_RESULT, "said": "nothing"}), id="a-field-of-another-kind"),
+    ],
+)
+def test_what_is_not_a_shard_s_result_is_refused_and_where_it_is_named(text: str) -> None:
+    with pytest.raises(mutation.MutationError) as refused:
+        mutation.read_gate(text, "kept/mutation-result-1.json")
+
+    assert str(refused.value).startswith("kept/mutation-result-1.json: "), refused.value
+
+
+def test_arguments_that_would_say_one_thing_and_do_another_are_refused_by_the_gate_in_shards(
+    git_repo: GitRepo,
+) -> None:
+    # As by the rest of the driver: a usage error says what was wrong, and runs nothing.
+    _project(git_repo)
+    for argv, said in (
+        (("--base", "HEAD", "--plan", "--shard", "1/2"), "--plan is for --base alone"),
+        (("--all", "--plan"), "--plan is for --base alone"),
+        (("--base", "HEAD", "--result", "r.json"), "--result is for --shard"),
+        (("--join", "results"), "--join needs --shards and --ended"),
+        (("--join", "results", "--shards", "2"), "--join needs --shards and --ended"),
+        (("--join", "results", "--ended", "success,success"), "--join needs --shards and --ended"),
+        (("--join", "results", "--shards", "2", "--ended", "success"), "--ended takes how"),
+        (("--join", "results", "--shards", "2", "--ended", "success,well"), "--ended takes how"),
+        (
+            ("--base", "HEAD", "--shards", "2"),
+            "--shards and --ended are for --join",
+        ),
+        (
+            ("--base", "HEAD", "--ended", "success,success"),
+            "--shards and --ended are for --join",
+        ),
+        (
+            (
+                "--join",
+                "results",
+                "--shards",
+                "2",
+                "--ended",
+                "success,success",
+                "--baseline",
+                _BASELINE,
+            ),
+            "--join is given no --functions and no --baseline",
+        ),
+    ):
+        done = _run(git_repo.path, *argv)
+
+        assert done.returncode == 2, (argv, done.stdout, done.stderr)
+        assert said in done.stderr, (argv, done.stderr)
+        assert "mutation: mutating" not in done.stdout, (argv, done.stdout)
+
+
+def test_a_shard_of_more_shards_than_the_change_has_units_mutates_nothing_and_fails(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The workflow runs the shards the plan cut, and the plan never cuts more than there are
+    # units. Asked for one beyond them by hand, the run mutates nothing, says why, and fails.
+    base = _both_changed(git_repo)
+
+    code, asked = _gate(
+        monkeypatch, git_repo, base, "--functions", "--shard", "3/3", "--result", "r.json"
+    )
+
+    assert asked == [], asked
+    assert code == 1, capsys.readouterr().out
+    assert "mutation: shard 3 of 3 has nothing to mutate" in capsys.readouterr().err
