@@ -872,3 +872,49 @@ slab 112678352
 some avg10=0.00 avg60=0.00 avg300=0.00 total=84
 full avg10=0.00 avg60=0.00 avg300=0.00 total=84
 processes 202
+2026-12-12T18:53:53Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2254       11409          49        2403       13446
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048      17:00 Sl   mutmut
+  98391    2589 872544      00:00 S    mutmut: assay.e
+  98392    2589 872544      00:00 S    mutmut: assay.e
+  98400    2589 869904      00:00 R    mutmut: assay.e
+   2231    2212 166884      19:39 Sl   Runner.Worker
+   2198    2194 116268      19:43 Sl   provjobd3288790
+   2212    2154 114532      19:41 Sl   Runner.Listener
+   2474    2470 111532      19:25 S    python
+/sys/fs/cgroup/memory.stat
+anon 1323307008
+file 2384187392
+kernel 188252160
+shmem 51515392
+slab 113217168
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=84
+full avg10=0.00 avg60=0.00 avg300=0.00 total=84
+processes 202
+2026-12-12T18:54:23Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2310       11354          49        2404       13390
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048      17:30 Rl   mutmut
+ 105077    2589 874816      00:01 Sl   mutmut: assay.e
+ 105210    2589 874796      00:00 Sl   mutmut: assay.e
+ 105331    2589 870104      00:00 R    mutmut: assay.e
+   2231    2212 167128      20:09 Sl   Runner.Worker
+   2198    2194 116024      20:14 Sl   provjobd3288790
+   2212    2154 114620      20:11 Sl   Runner.Listener
+   2474    2470 111532      19:55 S    python
+/sys/fs/cgroup/memory.stat
+anon 1328074752
+file 2383974400
+kernel 188534784
+shmem 51531776
+slab 113413824
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=93
+full avg10=0.00 avg60=0.00 avg300=0.00 total=93
+processes 202
