@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ from typing import Any
 import pytest
 from conftest import GitRepo
 
-from tools import mutation
+from tools import mutation, mutation_temps
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,8 +54,11 @@ def _project(git_repo: GitRepo, *, test: str = _STRONG_TEST, other: str | None =
     git_repo.commit(files)
 
 
-def _run(project: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """The driver, run in ``project`` as CI runs it in the repository."""
+def _run(
+    project: Path, *args: str, env: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """The driver, run in ``project`` as CI runs it in the repository, in ``project``'s
+    environment with ``env`` over it."""
     return subprocess.run(
         [sys.executable, "-m", "tools.mutation", *args],
         cwd=project,
@@ -62,7 +66,7 @@ def _run(project: Path, *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
         timeout=600,
-        env={**os.environ, "PYTHONPATH": str(_ROOT)},
+        env={**os.environ, "PYTHONPATH": str(_ROOT), **(env or {})},
     )
 
 
@@ -284,6 +288,131 @@ def test_whatever_else_is_at_the_root_goes_along_for_the_tests_to_read(tmp_path:
         "policies/",
         "tools/",
     ]
+
+
+# --- The temporary files of the sessions a run makes ---
+
+
+def _root(temproot: Path, number: int, rest: str) -> Path:
+    """A temporary root as a session of a run names one, directly under ``temproot``: the
+    prefix, the number of the session's process, and what keeps the name its own."""
+    path = temproot / f"{mutation_temps.PREFIX}{number}-{rest}"
+    path.mkdir()
+    return path
+
+
+def _a_process_that_is_no_more() -> int:
+    """The number of a process that has ended: one started for this and waited for."""
+    done = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.getpid())"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return int(done.stdout)
+
+
+def test_the_command_takes_away_the_roots_of_processes_that_are_no_more_and_roots_a_day_old(
+    tmp_path: Path,
+) -> None:
+    # A session that is killed before it ends leaves its root behind. One whose process is no
+    # more goes, and one a day old goes too, since a process number is used again in time; a
+    # session still running keeps its root.
+    temproot = tmp_path / "temps"
+    temproot.mkdir()
+    _root(temproot, _a_process_that_is_no_more(), "gone0000")
+    old = _root(temproot, os.getpid(), "old00000")
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    os.utime(old, (two_days_ago, two_days_ago))
+    running = _root(temproot, os.getpid(), "running0")
+
+    done = _run(tmp_path, "--clean-temp", env={"PYTEST_DEBUG_TEMPROOT": str(temproot)})
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [path.name for path in temproot.iterdir()] == [running.name]
+    assert done.stdout.strip() == "mutation: removed 2 temporary root(s) left behind", done.stdout
+
+
+def test_nothing_else_lying_in_the_temporary_directory_is_touched(tmp_path: Path) -> None:
+    # However old it is, and whatever its name says: only a directory a session named, directly
+    # under the root the sessions use, is the run's to take away.
+    temproot = tmp_path / "temps"
+    temproot.mkdir()
+    dead = _a_process_that_is_no_more()
+    # pytest's own directory for the user, and one of another naming; a name with no process
+    # number in it; a file named as a root is; a link named as a root is. And, a level below,
+    # a root that is not directly under the root the sessions use.
+    top = [temproot / "pytest-of-runner", temproot / f"other-{dead}-abcdefgh"]
+    top += [temproot / f"pytest-mutmut-n{dead}-abcdefgh", temproot / "elsewhere"]
+    for path in top:
+        path.mkdir()
+    a_file = temproot / f"pytest-mutmut-{dead}-afile000"
+    a_file.write_text("", encoding="utf-8")
+    link = temproot / f"pytest-mutmut-{dead}-link0000"
+    link.symlink_to(temproot / "pytest-of-runner")
+    top += [a_file, link]
+    below = _root(temproot / "elsewhere", dead, "below000")
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    for path in [*top, below]:
+        os.utime(path, (two_days_ago, two_days_ago), follow_symlinks=False)
+
+    done = _run(tmp_path, "--clean-temp", env={"PYTEST_DEBUG_TEMPROOT": str(temproot)})
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert sorted(path.name for path in temproot.iterdir()) == sorted(path.name for path in top), (
+        done.stdout
+    )
+    assert below.is_dir() and link.is_symlink(), done.stdout
+    assert done.stdout.strip() == "mutation: removed 0 temporary root(s) left behind", done.stdout
+
+
+def test_a_temporary_directory_that_cannot_be_looked_in_fails_the_command_and_is_named(
+    tmp_path: Path,
+) -> None:
+    # The sessions cannot make their roots in it either.
+    if os.geteuid() == 0:  # root goes anywhere, whatever the mode bits say
+        pytest.skip("running as root")
+    temproot = tmp_path / "temps"
+    temproot.mkdir()
+    temproot.chmod(0o000)
+    try:
+        done = _run(tmp_path, "--clean-temp", env={"PYTEST_DEBUG_TEMPROOT": str(temproot)})
+    finally:
+        temproot.chmod(0o755)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout == "", done.stdout
+    assert done.stderr.strip() == (
+        "mutation: cannot look into the temporary directory: "
+        f"[Errno 13] Permission denied: '{temproot}'"
+    ), done.stderr
+
+
+# A test of the small project that keeps a file of its own, as the tests of the repository do.
+_KEEPS_A_FILE = (
+    "from calc.calc import add\n\n\n"
+    "def test_add(tmp_path):\n"
+    "    assert add(2, 3) == 5\n"
+    "    (tmp_path / 'kept').write_text('yes', encoding='utf-8')\n"
+)
+
+
+def test_a_gate_run_takes_away_what_was_left_behind_first_and_leaves_nothing_of_its_own(
+    tmp_path: Path, git_repo: GitRepo
+) -> None:
+    # Every session of a run keeps its temporary files under a root of its own and takes it
+    # away when it ends. A session that was killed left its behind: the run that follows takes
+    # such roots away before it starts, and leaves nothing of its own for the run after it.
+    _project(git_repo, test=_KEEPS_A_FILE, other=None)
+    temproot = tmp_path / "temps"
+    temproot.mkdir()
+    _root(temproot, _a_process_that_is_no_more(), "left0000")
+
+    done = _run(git_repo.path, "--all", env={"PYTEST_DEBUG_TEMPROOT": str(temproot)})
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "mutation: removed 1 temporary root(s) left behind" in done.stdout, done.stdout
+    assert list(temproot.iterdir()) == [], list(temproot.iterdir())
 
 
 # Four files of the small project, with what mutmut makes of each: a file is as long as its
