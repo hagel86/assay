@@ -139,13 +139,13 @@ def _allowed() -> frozenset[str]:
     )
 
 
-def _held_to_an_allowance(allowance: int) -> bool:
+def _held_to_an_allowance(allowance: int) -> None:
     """Hold this process to ``allowance`` bytes of memory more than it has now. Where the
-    kernel keeps no such account, or the limit cannot be set, nothing changes. Whether it was
-    set. The account is the kernel's own for the limit (``VmData``), in bytes, and the limit is
-    not put past the one the process may not pass however it asks."""
+    kernel keeps no such account, or the limit cannot be set, nothing changes. The account is
+    the kernel's own for the limit (``VmData``), in bytes, and the limit is not put past the one
+    the process may not pass however it asks."""
     if not sys.platform.startswith("linux"):
-        return False
+        return
     import resource
 
     try:
@@ -159,8 +159,7 @@ def _held_to_an_allowance(allowance: int) -> bool:
             held_to = min(held_to, most)
         resource.setrlimit(resource.RLIMIT_DATA, (held_to, most))
     except (OSError, StopIteration, ValueError):
-        return False
-    return True
+        return
 
 
 def pytest_configure(config: pytest.Config) -> None:

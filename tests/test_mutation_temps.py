@@ -421,7 +421,7 @@ def _a_session_noting(
 ) -> str:
     """A session of ``probe``'s tests with the plugin loaded, under the environment the gate's
     sessions are started in and ``given`` over it; what the session printed. What this session
-    itself was started with of the two is not passed on. Given an ``allowance``, the session is
+    itself was started with of the three is not passed on. Given an ``allowance``, the session is
     one held before it starts to that many bytes of memory more than it has then, in place of
     the plugin's own."""
     tests = _a_tree_like_mutants(tmp_path, probe)
@@ -430,11 +430,12 @@ def _a_session_noting(
     script.write_text(_NOTED if allowance is None else _HELD, encoding="utf-8")
     config = tmp_path / "written"
     config.mkdir()
-    started = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in (mutation_temps.FAILED_TESTS, "MUTANT_UNDER_TEST")
-    }
+    kept_back = (
+        mutation_temps.FAILED_TESTS,
+        mutation_temps.SKIP_ALLOWLISTED,
+        "MUTANT_UNDER_TEST",
+    )
+    started = {name: value for name, value in os.environ.items() if name not in kept_back}
     done = subprocess.run(
         [sys.executable, str(script), *held, *_passed_by_the_config(config), str(tests)],
         cwd=tmp_path / "mutants",
@@ -656,6 +657,21 @@ def test_in_the_nightly_run_a_session_under_a_mutant_the_allowlist_names_runs_th
     tmp_path: Path,
 ) -> None:
     # The nightly run judges the entries: there the mutant's tests are run.
+    out = _a_session_under(tmp_path, _ALLOWED, gate=False)
+
+    assert "EXIT 1" in out, out
+    assert (tmp_path / "noted").exists()
+    assert "is on the allowlist: not run" not in out, out
+
+
+def test_in_the_nightly_run_a_session_runs_the_tests_whatever_it_was_started_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A nightly run's session is started inside a gate's own now and then, as the suite's
+    # tests of the plugin are: the gate's run tells its sessions to skip, and that telling
+    # is not the nightly run's.
+    monkeypatch.setenv(_SKIP, "1")
+
     out = _a_session_under(tmp_path, _ALLOWED, gate=False)
 
     assert "EXIT 1" in out, out
