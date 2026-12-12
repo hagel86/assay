@@ -1125,3 +1125,49 @@ slab 105136344
 some avg10=0.00 avg60=0.00 avg300=0.00 total=5621
 full avg10=0.00 avg60=0.00 avg300=0.00 total=118
 processes 166
+2026-12-12T18:59:20Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1644       12516          49        2195       14338
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2392    2282 479736      22:50 Sl   mutmut
+ 223416    2392 469316      00:09 D    mutmut: assay.e
+ 224231    2392 469316      00:04 R    mutmut: assay.e
+ 224246    2392 469316      00:04 D    mutmut: assay.e
+ 224526    2392 468956      00:03 D    mutmut: assay.e
+   1931    1906 138160      25:06 Sl   Runner.Worker
+   1873    1868 116632      25:10 Sl   provjobd1322221
+   2282    2278 111796      24:56 S    python
+/sys/fs/cgroup/memory.stat
+anon 1015971840
+file 2173964288
+kernel 179826688
+shmem 52281344
+slab 110011840
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=5626
+full avg10=0.00 avg60=0.00 avg300=0.00 total=123
+processes 166
+2026-12-12T18:59:50Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1683       12491          49        2181       14299
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2392    2282 479736      23:20 Sl   mutmut
+ 225722    2392 469316      00:06 D    mutmut: assay.e
+ 226491    2392 468936      00:00 R    mutmut: assay.e
+ 226492    2392 468748      00:00 Dl   mutmut: assay.e
+ 226505    2392 467972      00:00 R    mutmut: assay.e
+   1931    1906 138164      25:36 Sl   Runner.Worker
+   1873    1868 116596      25:40 Sl   provjobd1322221
+   2282    2278 111796      25:26 S    python
+/sys/fs/cgroup/memory.stat
+anon 986923008
+file 2159153152
+kernel 176300032
+shmem 52285440
+slab 106440904
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=5630
+full avg10=0.00 avg60=0.00 avg300=0.00 total=127
+processes 166
