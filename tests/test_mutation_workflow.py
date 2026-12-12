@@ -134,10 +134,11 @@ def test_a_pull_request_s_gate_is_planned_run_in_shards_and_read_together_by_one
 
 
 def test_a_change_with_nothing_to_mutate_runs_no_shard_and_the_gate_passes_at_once() -> None:
-    # The plan of an empty change cuts no shard, and a job whose matrix is empty starts none:
-    # GitHub then skips it. The gate runs all the same, and is to pass without a checkout: its
-    # one step is a message, and the steps after it, the checkout and the reading, are given
-    # the condition of there being shards to read (held by the test of a plan that failed).
+    # The plan of an empty change cuts no shard. A job whose matrix holds an empty list starts
+    # none, and GitHub ends it in failure, with no check to see (measured: run 48924467916).
+    # The gate runs all the same, and is to pass without a checkout: its one step is a message,
+    # and the steps after it, the checkout and the reading, are given the condition of there
+    # being shards to read (held by the test of a plan that failed).
     workflow = _workflow()
     gate = workflow["jobs"]["gate"]
 
@@ -155,11 +156,12 @@ def test_a_change_with_nothing_to_mutate_runs_no_shard_and_the_gate_passes_at_on
 
 def test_a_plan_that_failed_or_never_ran_is_not_read_as_a_change_with_nothing_to_mutate() -> None:
     # Measured on GitHub (run 48920890173): an output a job never set compares equal to '0'
-    # and to the empty string, and to nothing else: `'' == '[]'` is false. So "the plan cut no
-    # shard" is read from the plan having ended well and its matrix being empty, not from how
-    # many shards it is said to have cut. A plan that failed or never ran is to go on to the
-    # reading, which fails on how the plan ended; and on the schedule and by hand, where
-    # nothing is planned, the gate is not run at all.
+    # and to the empty string, and not to the object with an empty list that the plan prints
+    # for a change with nothing to mutate. So "the plan cut no shard" is read from the plan
+    # having ended well and that matrix, not from how many shards it is said to have cut. A
+    # plan that failed or never ran is to go on to the reading, which fails on how the plan
+    # ended; and on the schedule and by hand, where nothing is planned, the gate is not run at
+    # all.
     workflow = _workflow()
     gate = workflow["jobs"]["gate"]
 
@@ -167,11 +169,12 @@ def test_a_plan_that_failed_or_never_ran_is_not_read_as_a_change_with_nothing_to
         "always() && (github.event_name == 'pull_request' || github.event_name == 'push')"
     )
     (first, *after) = gate["steps"]
-    assert first["if"] == "needs.plan.result == 'success' && needs.plan.outputs.matrix == '[]'", (
-        first
-    )
+    nothing = repr('{"part":[]}')
+    assert first["if"] == (
+        "needs.plan.result == 'success' && needs.plan.outputs.matrix == " + nothing
+    ), first
     assert after and all(
-        step["if"] == "needs.plan.result != 'success' || needs.plan.outputs.matrix != '[]'"
+        step["if"] == "needs.plan.result != 'success' || needs.plan.outputs.matrix != " + nothing
         for step in after
     ), after
 
