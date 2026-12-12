@@ -54,16 +54,21 @@ without a verdict of its own, or a mutant that crashed, mutmut calls ``suspiciou
 ``inconclusive``, with what it changes, and fails nothing. Under an entry on the allowlist a
 time-out is no verdict too: the entry stays.
 
+The gate on a change runs no mutant the allowlist names: it is to fail on a survivor no entry
+allows, and the nightly run is the one to judge an entry. The gate's sessions are told so, and
+each ends before a test is collected and ends well, so that mutmut counts the mutant as one
+that survived. The entry is held to the mutant's change as every entry is.
+
 A mutant on the allowlist is not judged on one kill either. On a loaded machine a test fails
 now and then under a mutant it cannot tell from the original, and mutmut counts the mutant
-with the killed. Such a mutant is asked for again, once, by name and under the configuration
-of the first run. Killed again, its entry is refused as one the tests have made unneeded, and the
-refusal names the tests that failed under it; not killed again, the entry stays, and the kill
-is told as a warning of the run, with the test that failed the first time. The sessions note
-what fails under a mutant for the run alone (``tools/mutation_temps.py``), with what the test
-printed; the run says it, for each test that failed under a mutant an entry allows and under
-one asked for again, as pytest tells a failure in the short form and without the frames of
-pytest's, of pluggy's and of mutmut's own.
+with the killed. In the nightly run such a mutant is asked for again, once, by name and under
+the configuration of the first run. Killed again, its entry is refused as one the tests have
+made unneeded, and the refusal names the tests that failed under it; not killed again, the
+entry stays, and the kill is told as a warning of the run, with the test that failed the first
+time. The sessions note what fails under a mutant for the run alone (``tools/mutation_temps.py``),
+with what the test printed; the run says it, for each test that failed under a mutant an entry
+allows and under one asked for again, as pytest tells a failure in the short form and without
+the frames of pytest's, of pluggy's and of mutmut's own.
 
 The nightly run is a ratchet. It fails on every survivor, and thousands survive it every
 night, so with a baseline it is asked instead whether a part left more alive than the

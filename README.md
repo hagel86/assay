@@ -395,17 +395,24 @@ A run names each surviving mutant with the lines it changes, and prints the line
 input, so no test could fail on it), with the reason. A mutant that is merely untested is not
 equivalent: write the test.
 
+In the gate on a change a mutant that is on the allowlist is not run. The gate is to fail on a
+survivor no entry allows; whether an entry still holds is the nightly run's to judge, and it
+runs every allowlisted mutant. The gate's log says how many it left out (`N on the allowlist`,
+then `were not run`). An entry is held to the lines its mutant changes as everywhere: one whose
+mutant changes other lines is refused by the gate all the same.
+
 A mutant whose tests run out of their time counts as caught, and is run no more: the gate is not
 to spend its time limit once more to learn whether the mutant survives. A mutant whose session
 ends without a verdict, or that crashes, is reported as *inconclusive*, with what it changes, in
 the log and in the step's summary, and fails nothing. Under an entry on the allowlist neither is
 a kill: the entry stays, and a time-out there is reported as inconclusive too.
 
-A mutant on the allowlist that a test is said to have killed is run once more, with the same
-time. Killed again, its entry is refused as one the tests have made unneeded, and the
-refusal names the tests that failed under it. Not killed again, the entry stays, and the run
-says so as a warning, with the test that failed the first time: one failure under a mutant
-that survives every other time is no verdict, and that test is the one to look into.
+In the nightly run a mutant on the allowlist that a test is said to have killed is run once
+more, with the same time. Killed again, its entry is refused as one the tests have made
+unneeded, and the refusal names the tests that failed under it. Not killed again, the entry
+stays, and the run says so as a warning, with the test that failed the first time: one failure
+under a mutant that survives every other time is no verdict, and that test is the one to look
+into.
 
 Each test that failed under a mutant on the allowlist, and each that failed under a mutant run
 once more, is told with what it printed: the test, the line it failed on and what the exception

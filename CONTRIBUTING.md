@@ -83,15 +83,20 @@ for every input, so no test could fail on it — and is then listed in
 `mutmut-allowlist.txt` with the reason. A mutant that is merely untested is not
 equivalent: write the test.
 
+The gate on a change runs no mutant that is on the allowlist: it fails on a
+survivor no entry allows, and the nightly run is the one that judges the
+entries. An entry a newer test has made unneeded is refused by the nightly
+run, not by the gate.
+
 A run starts by taking away the temporary roots that sessions killed before it left
 behind; `uv run python -m tools.mutation --clean-temp` does that alone.
 
 A mutant whose tests ran out of time counts as caught; one whose session
 ended without a verdict, or that crashed, is reported as inconclusive and
-fails the run nothing. Only a mutant on the allowlist that a test is said to
-have killed is asked for again, once and with the same time: its entry is
-refused as unneeded only if it is killed again, and the refusal names the
-tests that failed under it. Each test
+fails the run nothing. In the nightly run, only a mutant on the allowlist that
+a test is said to have killed is asked for again, once and with the same
+time: its entry is refused as unneeded only if it is killed again, and the
+refusal names the tests that failed under it. Each test
 that failed under a mutant on the allowlist, or under one asked for again, is
 told with what it printed, in the short form: read that before changing the
 entry or the test.

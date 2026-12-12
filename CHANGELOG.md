@@ -171,6 +171,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the warning named the test alone. What it printed is told in the short form pytest gives a
   failure, without the frames of pytest's and of mutmut's own running of the test.
 
+- In the gate on a change a mutant that is on the allowlist is not run: the gate fails on a
+  survivor no entry allows, and the nightly run is the one that judges the entries, running
+  every allowlisted mutant and asking for one again that a test is said to have killed. The
+  gate's log says how many it left out. An entry is held to the lines its mutant changes there
+  as everywhere: one whose mutant changes other lines is refused by the gate all the same.
+  Before, the gate ran every allowlisted mutant of a change and asked for one again that a test
+  killed.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._
