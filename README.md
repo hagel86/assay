@@ -358,12 +358,14 @@ Run the CLI locally with `uv run assay --version`.
 
 **Mutation testing.** Every pull request has the functions its change touched under `src/`
 mutated with [mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can
-tell from the original. On CI that runs in shards, one job each and at once (below). To run it
-by hand on a branch:
+tell from the original. The gate is run by CI, in shards, one job each and at once (below),
+and the check to read is `Changed files (PR gate)`. A run by hand is a spot-check of a change,
+not a step before a push:
 
 ```bash
-uv run python -m tools.mutation --base origin/main   # what the branch changed under src/
-uv run python -m tools.mutation --base origin/main --functions   # the functions it touched
+uv run python -m tools.mutation --base origin/main --functions   # what CI runs for the branch
+uv run python -m tools.mutation --files src/assay/catalog/blobs.py   # the files named, whole
+uv run python -m tools.mutation --base origin/main   # what the branch changed, every file whole
 uv run python -m tools.mutation --all                 # everything under src/, with no baseline
 ```
 
@@ -372,6 +374,10 @@ their mutants alone. A change that cannot be put inside functions takes the whol
 module-level code, an import, a class attribute, a hunk over two functions, a function deleted
 whole or renamed, a file new or renamed. Mutants of the other functions are not judged, and an
 entry of `mutmut-allowlist.txt` for one of them is another run's to judge.
+
+With `--files` the run mutates the files named, whole, whatever the change, and judges them as
+the gate judges a change. A file named that is not under `src/`, that is not there, or that has
+nothing to mutate fails the run and is named.
 
 On CI the gate is cut into shards that share the mutants out and run at once, one job each. One
 job counts the mutants of what the change is to judge, in units a shard is given whole (one

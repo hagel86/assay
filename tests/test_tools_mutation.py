@@ -3542,3 +3542,76 @@ def test_a_file_mutated_whole_is_cut_into_shards_by_its_functions(
     ], asked
     assert not set(asked[0]) & set(asked[1]), asked
     assert found and sorted(found) == _survivors(capsys.readouterr().out), found
+
+
+# --- The gate by hand on named files ---
+
+
+def test_the_files_named_are_mutated_whole_whatever_the_change(git_repo: GitRepo) -> None:
+    # A check by hand needs no branch to diff against: name the files. Each is mutated whole,
+    # and the run ends as the gate would over a change of them.
+    _project(git_repo)
+
+    killed = _run(git_repo.path, "--files", "src/calc/calc.py")
+    survived = _run(git_repo.path, "--files", "src/calc/other.py")
+
+    assert killed.returncode == 0, killed.stdout + killed.stderr
+    assert "mutation: 1 mutants: 1 killed, 0 survived" in killed.stdout, killed.stdout
+    assert survived.returncode == 1, survived.stdout + survived.stderr
+    assert "survived  calc.other.x_twice__mutmut_1" in survived.stdout, survived.stdout
+
+
+def test_two_files_named_run_as_one_run_and_are_judged_together(git_repo: GitRepo) -> None:
+    _project(git_repo)
+
+    done = _run(git_repo.path, "--files", "src/calc/other.py", "src/calc/calc.py")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "mutation: mutating 2 file(s): src/calc/calc.py src/calc/other.py" in done.stdout, (
+        done.stdout
+    )
+    assert "mutation: 3 mutants: 1 killed, 2 survived" in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize(
+    ("named", "said"),
+    [
+        pytest.param("src/calc/gone.py", "src/calc/gone.py: cannot be read", id="not-there"),
+        pytest.param(
+            "tests/test_calc.py", "tests/test_calc.py: not under src/", id="not-under-src"
+        ),
+        pytest.param("src/calc/__init__.py", "src/calc/__init__.py: no function", id="no-function"),
+        pytest.param("src/calc", "src/calc: cannot be read", id="a-directory"),
+    ],
+)
+def test_a_file_named_that_cannot_be_mutated_fails_the_run_and_is_named(
+    git_repo: GitRepo, named: str, said: str
+) -> None:
+    # What is named is held to the gate, and is not passed over as if it had passed.
+    _project(git_repo)
+
+    done = _run(git_repo.path, "--files", named)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert f"mutation: {said}" in done.stderr, done.stdout + done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(("--functions",), id="with --functions"),
+        pytest.param(("--plan",), id="with --plan"),
+        pytest.param(("--shard", "1/2"), id="with --shard"),
+    ],
+)
+def test_named_files_are_given_nothing_that_needs_a_change_to_diff_against(
+    git_repo: GitRepo, argv: tuple[str, ...]
+) -> None:
+    _project(git_repo)
+
+    done = _run(git_repo.path, "--files", "src/calc/calc.py", *argv)
+
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "--files" in done.stderr, done.stderr
+    assert "mutation: mutating" not in done.stdout, done.stdout
