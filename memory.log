@@ -4920,3 +4920,49 @@ slab 277299224
 some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
 full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
 processes 175
+2026-12-12T20:22:03Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        4565       10156          51        1657       11417
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1149004 1142601 3030416     02:31 Sl   mutmut: assay.c
+1142601    2470 185784      03:04 Sl   mutmut
+   2097    2075 127000   01:47:49 Sl   Runner.Worker
+   2470    2465 111836   01:47:39 S    python
+   2051    2044 108808   01:47:51 Sl   provjobd2515760
+   2075    2020 100800   01:47:50 Sl   Runner.Listener
+   1515       1 79200    01:47:54 Ssl  dockerd
+   1104       1 54744    01:47:55 Ss   php-fpm8.5
+/sys/fs/cgroup/memory.stat
+anon 3518570496
+file 1513312256
+kernel 691658752
+shmem 53948416
+slab 294517776
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
+processes 175
+2026-12-12T20:22:33Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        4814        9907          51        1657       11169
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1149004 1142601 3251564     03:01 Sl   mutmut: assay.c
+1142601    2470 185784      03:34 Sl   mutmut
+   2097    2075 127160   01:48:19 Sl   Runner.Worker
+   2470    2465 111836   01:48:09 S    python
+   2051    2044 108872   01:48:21 Sl   provjobd2515760
+   2075    2020 100800   01:48:21 Sl   Runner.Listener
+   1515       1 79200    01:48:24 Ssl  dockerd
+   1104       1 54744    01:48:26 Ss   php-fpm8.5
+/sys/fs/cgroup/memory.stat
+anon 3745181696
+file 1513353216
+kernel 732065792
+shmem 53985280
+slab 309145048
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
+processes 175
