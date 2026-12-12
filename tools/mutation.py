@@ -503,14 +503,11 @@ def copied_along(root: Path) -> list[str]:
     )
 
 
-def write_config(
-    root: Path, files: list[str] | None, *, timeout_multiplier: float | None = None
-) -> Path:
+def write_config(root: Path, files: list[str] | None) -> Path:
     """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, ``files``
     alone, when given, its to mutate, and every session it runs is to load the plugin that
-    keeps the sessions' temporary files apart (``tools/mutation_temps.py``). With
-    ``timeout_multiplier``, the run lets a mutant's tests take that many times their
-    estimated time, and not what mutmut takes on its own. The file written."""
+    keeps the sessions' temporary files apart (``tools/mutation_temps.py``). A mutant's tests
+    take the time mutmut gives them on its own. The file written."""
     config = root / CONFIG
     if config.exists():
         raise MutationError(
@@ -518,8 +515,6 @@ def write_config(
             "the run, so move yours aside first."
         )
     lines = ["[mutmut]", f"source_paths = {SOURCE}"]
-    if timeout_multiplier is not None:
-        lines.append(f"timeout_multiplier = {timeout_multiplier}")
     along = copied_along(root)
     if along:
         lines.append("also_copy =")
@@ -1050,7 +1045,7 @@ def run(
     gate: Gate | None = None,
 ) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
-    caught, or is on the allowlist as it was entered, or came to no verdict twice; 1 otherwise.
+    caught, or is on the allowlist as it was entered, or came to no verdict; 1 otherwise.
     Under a ``ratchet``, a part passes with as many survivors as the baseline holds for the
     files in it and the margin on that (``limit``), and no more.
 

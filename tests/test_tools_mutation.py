@@ -765,7 +765,7 @@ def test_what_a_part_wrote_counts_as_killed_only_what_a_test_killed(tmp_path: Pa
 def test_what_a_part_wrote_counts_an_inconclusive_mutant_as_neither_killed_nor_survived(
     tmp_path: Path,
 ) -> None:
-    # A mutant that came to no verdict twice is no survivor, so it raises no part's count;
+    # A mutant that came to no verdict is no survivor, so it raises no part's count;
     # and no test killed it, so the night's table does not count it among the killed.
     mutants = [
         mutation.Mutant("a", "killed"),
