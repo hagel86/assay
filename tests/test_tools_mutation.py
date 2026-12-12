@@ -2977,7 +2977,9 @@ def test_the_plan_says_how_many_shards_there_are_and_which_the_workflow_is_to_ru
     assert _exit_of(["--base", base, "--functions", "--plan"]) == 0
 
     out, err = capsys.readouterr()
-    assert out == 'shards=1\nmatrix=[{"part":1}]\n', (out, err)
+    # The matrix is an object with a key, as GitHub starts jobs for it: given as an array of
+    # objects, it starts none and ends the job in failure (measured: run 48924357672).
+    assert out == 'shards=1\nmatrix={"part":[1]}\n', (out, err)
     assert "in 2 unit(s), on 1 shard(s)" in err, err
     assert "calc.many.xǁMathǁtri" in err and "calc.many.x_add" in err, err
 
@@ -2986,14 +2988,15 @@ def test_the_plan_of_a_change_with_nothing_to_mutate_says_no_shards(
     monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # An empty change passes fast: no shard runs, and the job that reads the shards is told
-    # there were none.
+    # there were none. A matrix with an empty list starts no job either, and GitHub ends that
+    # job in failure (measured: run 48924467916): the reading goes by the plan.
     base = _many(git_repo)
     monkeypatch.chdir(git_repo.path)
 
     assert _exit_of(["--base", base, "--plan"]) == 0
 
     out, err = capsys.readouterr()
-    assert out == "shards=0\nmatrix=[]\n", (out, err)
+    assert out == 'shards=0\nmatrix={"part":[]}\n', (out, err)
     assert "mutation: nothing to mutate: no file under src/ changed since" in err, err
 
 
@@ -3038,7 +3041,7 @@ def test_a_change_is_cut_by_its_mutants_into_shards_of_about_a_shard_and_into_no
     assert _exit_of(["--base", base, "--plan"]) == 0
 
     out, err = capsys.readouterr()
-    matrix = json.dumps([{"part": part} for part in range(1, shards + 1)], separators=(",", ":"))
+    matrix = json.dumps({"part": list(range(1, shards + 1))}, separators=(",", ":"))
     assert out == f"shards={shards}\nmatrix={matrix}\n", (out, err)
 
 
