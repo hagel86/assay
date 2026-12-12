@@ -118,6 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A config error names the file it was found in and the key it is about: `assay: <file>: <key path>: <message>`, with the file as the command was given it. A run over several configs names the file of each one's own errors.
 
+- The gateway container's docker double (`assay.testing.FakeGatewayDocker`) has the entry
+  point it starts bind ports the system gives it and say which it bound, and sends each call
+  to the port it said. Before, it chose two ports for the entry point to bind later, and
+  started a container again, up to three times, when another process took one in between.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._

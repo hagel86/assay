@@ -39,6 +39,7 @@ from assay.testing.fake_gateway_docker import FakeGatewayDocker
 
 _NAME = "assay-eval-gw-test"
 _SECOND = "assay-eval-gw-more"
+_THIRD = "assay-eval-gw-last"
 _TRIAL = "assay-eval-net-test"
 _OUTBOUND = "assay-eval-out-test"
 _IMAGE = "python@sha256:" + "5b5f" * 16
@@ -68,12 +69,58 @@ _OPEN: dict[str, Any] = {
     "token_budget": None,
     "token": _TOKEN,
 }
+# The port an entry point started by a fake says it took, as one told 0 does: not one the
+# config names, and nothing listens on it, for no call is made for real.
+_ITS_PORT = 41001
 
 
 def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind((CONTROL_HOST, 0))
         return int(probe.getsockname()[1])
+
+
+def _held_port() -> socket.socket:
+    """A port this test holds, as another process on the host holds one."""
+    holder = socket.socket()
+    holder.bind((CONTROL_HOST, 0))
+    holder.listen(1)
+    return holder
+
+
+def _port_of(base_url: str) -> int:
+    """The port a session's ``base_url`` names."""
+    target = urlsplit(base_url)
+    assert target.hostname == CONTROL_HOST and target.port is not None
+    return target.port
+
+
+_SAYS_PORT = re.compile(r"gateway control endpoint listening on 127\.0\.0\.1:(\d+)")
+
+
+def _its_port(docker: FakeGatewayDocker, name: str) -> int:
+    """The port the container's entry point said its control endpoint listens on."""
+    found = _SAYS_PORT.search(docker.logs(name))
+    assert found is not None, docker.logs(name)
+    return int(found[1])
+
+
+def _nobody_can_bind(port: int) -> None:
+    """Something listens on ``port``: to bind it is refused as taken."""
+    with socket.socket() as probe, pytest.raises(OSError, match="already in use"):
+        probe.bind((CONTROL_HOST, port))
+
+
+def _opened(docker: FakeGatewayDocker, name: str, control_port: int) -> dict[str, Any]:
+    """What the container answers to the call that opens a session, which names
+    ``control_port``; it must answer 200."""
+    code, out, err, _ = docker.stream(
+        control_argv(name, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
+    )
+    status, opened = read_control(code, out, err)
+    assert status == 200
+    assert isinstance(opened, dict)
+    return opened
 
 
 def _proxy_status(base_url: str, placeholder: str | None) -> int:
@@ -133,8 +180,8 @@ def _state_answer(docker: FakeGatewayDocker, name: str, control_port: int) -> tu
 
 def test_a_second_container_given_the_same_ports_is_given_ports_of_its_own() -> None:
     # On a real host each container is on a network of its own, and two can listen on the
-    # same port. Here both have this host's loopback, so the second is given ports of its
-    # own, and the call that names the configured port is made on them.
+    # same port. Here both have this host's loopback, so each takes ports of its own, and
+    # the call that names the configured port is made on them.
     docker = FakeGatewayDocker()
     proxy_port, control_port = _free_port(), _free_port()
     config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
@@ -146,22 +193,20 @@ def test_a_second_container_given_the_same_ports_is_given_ports_of_its_own() -> 
                 payload = stage_gateway_payload(Path(scratch))
                 docker(["docker", "cp", str(payload), f"{name}:/"], _ENV, 30.0)
             docker(["docker", "start", name], _ENV, 30.0)
-        first, second = docker.containers[_NAME], docker.containers[_SECOND]
-        assert (first.proxy_port, first.control_port) == (proxy_port, control_port)
-        assert {second.proxy_port, second.control_port}.isdisjoint({proxy_port, control_port})
+        ports = {name: _its_port(docker, name) for name in (_NAME, _SECOND)}
+        assert len(set(ports.values()) | {proxy_port, control_port}) == 4
         for name in (_NAME, _SECOND):
+            # Nobody can bind the port its entry point said it took: it listens on it, and
+            # the call naming the configured port is answered there.
+            _nobody_can_bind(ports[name])
             assert _state_answer(docker, name, control_port) == (200, {"open": False})
-        # What each said is kept apart, and says the port it has.
-        assert f"listening on {CONTROL_HOST}:{control_port}" in docker.logs(_NAME)
-        assert f"listening on {CONTROL_HOST}:{second.control_port}" in docker.logs(_SECOND)
-        assert f":{second.control_port}" not in docker.logs(_NAME)
-        # A session opened on the second says where its proxy listens: on the port it has here.
-        code, out, err, _ = docker.stream(
-            control_argv(_SECOND, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
-        )
-        status, opened = read_control(code, out, err)
-        assert status == 200
-        assert opened["base_url"] == f"http://{CONTROL_HOST}:{second.proxy_port}"
+        # What each said is kept apart.
+        assert f"listening on {CONTROL_HOST}:{ports[_SECOND]}" not in docker.logs(_NAME)
+        # A session opened on the second says where its proxy listens: on a port of its own
+        # here, and where the proxy does answer.
+        opened = _opened(docker, _SECOND, control_port)
+        assert _port_of(opened["base_url"]) not in {proxy_port, control_port, *ports.values()}
+        assert _proxy_status(opened["base_url"], None) == 401
     finally:
         docker.shutdown()
 
@@ -189,12 +234,9 @@ def test_a_gateway_container_it_starts_is_the_real_entry_point() -> None:
         # The control calls are the harness's own argv, and the script in them is the
         # harness's own script, run here against the process the double started.
         assert _state_answer(docker, _NAME, control_port) == (200, {"open": False})
-        code, out, err, _ = docker.stream(
-            control_argv(_NAME, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
-        )
-        status, opened = read_control(code, out, err)
-        assert status == 200
-        assert opened["base_url"] == f"http://{CONTROL_HOST}:{proxy_port}"
+        opened = _opened(docker, _NAME, control_port)
+        # On a port of its own here, where the proxy answers, and not the configured one.
+        assert _port_of(opened["base_url"]) not in {proxy_port, control_port}
         assert _proxy_status(opened["base_url"], None) == 401
 
         asked = '{{(index .NetworkSettings.Networks "' + _TRIAL + '").IPAddress}}'
@@ -205,7 +247,8 @@ def test_a_gateway_container_it_starts_is_the_real_entry_point() -> None:
         )
         (code, logs, _) = docker(["docker", "logs", _NAME], _ENV, 10.0)
         assert code == 0
-        assert f"gateway control endpoint listening on {CONTROL_HOST}:{control_port}" in logs
+        # It said the port its control endpoint listens on, and it listens on it.
+        _nobody_can_bind(_its_port(docker, _NAME))
         assert " request " in logs and "status=401" in logs
         assert _TOKEN not in logs
 
@@ -234,11 +277,12 @@ def test_docker_start_answers_once_the_entry_point_listens() -> None:
             payload = stage_gateway_payload(Path(scratch))
             docker(["docker", "cp", str(payload), f"{_NAME}:/"], _ENV, 30.0)
         docker(["docker", "start", _NAME], _ENV, 30.0)
-        # Nobody can bind the control port now: the entry point listens on it.
-        with socket.socket() as probe:
-            with pytest.raises(OSError, match="already in use"):
-                probe.bind((CONTROL_HOST, control_port))
-        # So the first control call is answered, not refused and asked again.
+        # Nobody can bind the port the entry point said it took: it listens on it, and it is
+        # not the one the config names.
+        port = _its_port(docker, _NAME)
+        assert port != control_port
+        _nobody_can_bind(port)
+        # So the first control call, naming the configured port, is answered at once.
         code, out, err, _ = docker.stream(
             control_argv(_NAME, control_port, "GET"), _ENV, 10.0, None, 65536
         )
@@ -247,65 +291,17 @@ def test_docker_start_answers_once_the_entry_point_listens() -> None:
         docker.shutdown()
 
 
-def test_a_container_whose_port_another_process_takes_as_it_starts_listens_on_its_own(
+def test_every_container_starts_on_the_first_try_though_another_process_holds_the_ports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Tests run side by side on one host, each starting its gateway on the config's ports
-    # when they look free, and the look is not the bind: between the two another process
-    # can take a port, and the entry point then stops at once. That is not a container
-    # that cannot serve: it is one that lost a port, and like a second container given
-    # the same ports it is started on ports of its own.
+    # Tests run side by side on one host, and a port that looks free can be taken before the
+    # entry point binds it. A container takes a port as it binds it, whichever they are:
+    # three are started where another process holds the ports all of them are configured with.
     docker = FakeGatewayDocker()
-    proxy_port, control_port = _free_port(), _free_port()
-    config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
-    # Another process on this host: from the moment the entry point is launched it serves
-    # the control port, and it stops only once the container is found to serve elsewhere.
-    holder = socket.socket()
-    launch = subprocess.Popen
-    taken = False
-
-    def launch_then_take(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
-        nonlocal taken
-        process = launch(*args, **kwargs)
-        if not taken:
-            holder.bind((CONTROL_HOST, control_port))
-            holder.listen(1)
-            taken = True
-        return process
-
-    monkeypatch.setattr(subprocess, "Popen", launch_then_take)
-    try:
-        _create(docker, config)
-        with tempfile.TemporaryDirectory() as scratch:
-            payload = stage_gateway_payload(Path(scratch))
-            docker(["docker", "cp", str(payload), f"{_NAME}:/"], _ENV, 30.0)
-        assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
-        assert docker.alive(_NAME)
-        container = docker.containers[_NAME]
-        assert {container.proxy_port, container.control_port}.isdisjoint({proxy_port, control_port})
-        assert _state_answer(docker, _NAME, container.control_port) == (200, {"open": False})
-        assert (
-            f"gateway control endpoint listening on {CONTROL_HOST}:{container.control_port}"
-            in docker.logs(_NAME)
-        )
-    finally:
-        docker.shutdown()
-        holder.close()
-
-
-def test_a_container_whose_proxy_port_is_taken_before_a_session_opens_serves_the_session(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The entry point binds its control port as it starts, and its proxy's only when a
-    # session is opened: between `docker start` answering and the call that opens one,
-    # another process on this host can take that port, and the gateway then cannot listen.
-    # That is not a container that cannot serve: as one that lost its port as it started,
-    # it is started on ports of its own and the call is made again, once.
-    docker = FakeGatewayDocker()
-    proxy_port, control_port = _free_port(), _free_port()
-    config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
-    launch_for_real = subprocess.Popen
+    holders = [_held_port(), _held_port()]
+    configured = tuple(holder.getsockname()[1] for holder in holders)
     launches = 0
+    launch_for_real = subprocess.Popen
 
     def launch(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
         nonlocal launches
@@ -314,45 +310,28 @@ def test_a_container_whose_proxy_port_is_taken_before_a_session_opens_serves_the
         return launch_for_real(command, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", launch)
-    # Another process on this host, holding the proxy's port from when it takes it.
-    holder = socket.socket()
+    config = json.dumps({**_CONFIG, "proxy_port": configured[0], "control_port": configured[1]})
+    names = (_NAME, _SECOND, _THIRD)
     try:
-        _create(docker, config)
-        with tempfile.TemporaryDirectory() as scratch:
-            payload = stage_gateway_payload(Path(scratch))
-            docker(["docker", "cp", str(payload), f"{_NAME}:/"], _ENV, 30.0)
-        assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
-        assert (docker.containers[_NAME].proxy_port, control_port) == (proxy_port, control_port)
-        assert _state_answer(docker, _NAME, control_port) == (200, {"open": False})
-        assert launches == 1
-        # The container serves, nobody listens on the proxy's port, and the other process
-        # takes it before the call that opens a session.
-        holder.bind((CONTROL_HOST, proxy_port))
-        holder.listen(1)
-
-        code, out, err, _ = docker.stream(
-            control_argv(_NAME, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
-        )
-        status, opened = read_control(code, out, err)
-        assert status == 200, opened
-        container = docker.containers[_NAME]
-        assert container.proxy_port != proxy_port
-        assert opened["base_url"] == f"http://{CONTROL_HOST}:{container.proxy_port}"
-        assert _proxy_status(opened["base_url"], None) == 401
-        # The entry point was started again for it, and what it says now is where it listens.
-        assert launches == 2
-        assert docker.alive(_NAME)
-        assert (
-            f"gateway control endpoint listening on {CONTROL_HOST}:{container.control_port}"
-            in docker.logs(_NAME)
-        )
-        assert _state_answer(docker, _NAME, control_port)[1]["open"] is True
-        # The call is the harness's one call: the asking again is the double's own.
-        methods = [call[-3] for call in docker.starting("docker", "exec")]
-        assert methods.count("POST") == 1
+        for name in names:
+            _started(docker, config, name)
+            assert docker(["docker", "start", name], _ENV, 30.0) == (0, name, "")
+        assert {name for name in names if docker.alive(name)} == set(names)
+        assert launches == len(names)
+        ports = set()
+        for name in names:
+            port = _its_port(docker, name)
+            # A port of its own, which its entry point really listens on.
+            assert port not in configured
+            _nobody_can_bind(port)
+            # And the call naming the configured port is answered there.
+            assert _state_answer(docker, name, configured[1]) == (200, {"open": False})
+            ports.add(port)
+        assert len(ports) == len(names)
     finally:
         docker.shutdown()
-        holder.close()
+        for holder in holders:
+            holder.close()
 
 
 def test_it_refuses_what_docker_would_and_fails_where_it_is_told() -> None:
@@ -520,12 +499,14 @@ def _started(docker: FakeGatewayDocker, config: str, name: str = _NAME) -> None:
 def test_docker_start_is_answered_as_soon_as_the_entry_point_says_it_listens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # What it waits for is the entry point's own words, since another process holding the
-    # port is the case and it says nothing of the kind. So a container is answered for as
-    # soon as they come, and not when the wait is up.
+    # What it waits for is the entry point's own words, which name the port it took. So a
+    # container is answered for as soon as they come and not when the wait is up, and the
+    # port they name is the one its calls are made on.
     monkeypatch.setattr(fake_gateway_docker, "_LISTEN_SECONDS", 5.0)
     control_port = _free_port()
     said = f"INFO:__main__:gateway control endpoint listening on {CONTROL_HOST}:{control_port}\n"
+    given: list[tuple[list[str], dict[str, Any]]] = []
+    _recording_calls(monkeypatch, given)
 
     def launch(command: list[str], **kwargs: Any) -> _Silent:
         kwargs["stdout"].write(said.encode())
@@ -533,23 +514,30 @@ def test_docker_start_is_answered_as_soon_as_the_entry_point_says_it_listens(
 
     monkeypatch.setattr(subprocess, "Popen", launch)
     docker = FakeGatewayDocker()
+    configured = _free_port()
+    assert configured != control_port
     try:
-        _started(docker, json.dumps({**_CONFIG, "control_port": control_port}))
+        _started(docker, json.dumps({**_CONFIG, "control_port": configured}))
         began = time.monotonic()
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
         assert time.monotonic() - began < 5.0
+        assert docker.stream(control_argv(_NAME, configured, "GET"), _ENV, 10.0, None, 4096)[0] == 0
+        assert given[0][0][-4] == str(control_port)
     finally:
         docker.shutdown()
 
 
-def test_a_container_whose_entry_point_says_nothing_is_answered_for_all_the_same(
+def test_a_call_made_before_the_entry_point_said_its_port_names_no_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The wait is a courtesy and not a hold on the answer. An entry point that neither stops
-    # nor says it listens, as one whose words a mutant changed, is answered for once the
-    # wait is up, and the launcher asks its endpoint as it did before.
+    # nor says it listens, as one whose words a mutant changed, is answered for once the wait
+    # is up. Until it says a port there is none to call: the call goes to no port and fails
+    # as against an endpoint that is not there, and the harness asks again.
     monkeypatch.setattr(fake_gateway_docker, "_LISTEN_SECONDS", 0.2)
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: _Silent())
+    complaint = "cannot reach the gateway's control endpoint: URLError\n"
+    ports = _printing(monkeypatch, "", code=3, stderr=complaint)
     docker = FakeGatewayDocker()
     try:
         _started(docker, json.dumps(_CONFIG))
@@ -557,15 +545,56 @@ def test_a_container_whose_entry_point_says_nothing_is_answered_for_all_the_same
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
         assert time.monotonic() - began >= 0.2
         assert docker.alive(_NAME)
+        call = control_argv(_NAME, 8090, "GET")
+        assert docker.stream(call, _ENV, 10.0, None, 4096) == (3, "", complaint, False)
+        assert ports == [0]
     finally:
         docker.shutdown()
 
 
-def test_a_container_that_stopped_for_another_reason_is_not_started_again(
+def test_a_port_said_after_docker_start_answered_is_the_one_the_next_call_is_made_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A lost port is the one reason to start a container again. One that stopped for its
-    # own is left as it stopped, with what it said, as a container told to die is.
+    # An entry point slower than the wait says its port after `docker start` was answered.
+    # The port is read as each call is made, so that call is made there and not on no port.
+    monkeypatch.setattr(fake_gateway_docker, "_LISTEN_SECONDS", 0.0)
+    sinks: list[Path] = []
+    ports: list[int] = []
+
+    def launch(command: list[str], **kwargs: Any) -> _Silent:
+        sinks.append(Path(kwargs["stdout"].name))
+        return _Silent()
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        port = int(argv[-4])  # the port, before the method, the path and the time
+        ports.append(port)
+        if port == _ITS_PORT:  # the entry point's control endpoint, and nowhere else
+            return subprocess.CompletedProcess(argv, 0, '200\n{"open": false}', "")
+        return subprocess.CompletedProcess(
+            argv, 3, "", "cannot reach the gateway's control endpoint: URLError\n"
+        )
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(subprocess, "run", run)
+    docker = FakeGatewayDocker()
+    call = control_argv(_NAME, 8090, "GET")
+    try:
+        _started(docker, json.dumps(_CONFIG))
+        assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
+        assert docker.stream(call, _ENV, 10.0, None, 4096)[0] == 3
+        said = f"INFO:__main__:gateway control endpoint listening on {CONTROL_HOST}:{_ITS_PORT}\n"
+        sinks[0].write_text(said, encoding="utf-8")
+        assert docker.stream(call, _ENV, 10.0, None, 4096)[:3] == (0, '200\n{"open": false}', "")
+        assert ports == [0, _ITS_PORT]
+    finally:
+        docker.shutdown()
+
+
+def test_a_container_whose_entry_point_stopped_is_not_started_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Nothing starts a container again. One whose entry point stopped is left as it stopped,
+    # with what it said, as a container told to die is.
     launches = 0
 
     def launch(command: list[str], **kwargs: Any) -> _Stopped:
@@ -586,55 +615,21 @@ def test_a_container_that_stopped_for_another_reason_is_not_started_again(
         docker.shutdown()
 
 
-def test_a_container_that_loses_its_port_every_time_is_started_three_times_and_no_more(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The starting again is not to go on for as long as the host keeps the port.
-    control_port = _free_port()
-    holders: list[socket.socket] = []
-    launches = 0
-    launch_for_real = subprocess.Popen
-
-    def launch(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
-        nonlocal launches
-        launches += 1
-        process = launch_for_real(command, **kwargs)
-        # Another process on this host serves whatever control port the container is given.
-        port = json.loads(kwargs["env"][CONFIG_ENV])["control_port"]
-        holder = socket.socket()
-        holder.bind((CONTROL_HOST, port))
-        holder.listen(1)
-        holders.append(holder)
-        return process
-
-    monkeypatch.setattr(subprocess, "Popen", launch)
-    docker = FakeGatewayDocker()
-    try:
-        _started(docker, json.dumps({**_CONFIG, "control_port": control_port}))
-        docker(["docker", "start", _NAME], _ENV, 30.0)
-        assert launches == 3
-        assert not docker.alive(_NAME)
-    finally:
-        docker.shutdown()
-        for holder in holders:
-            holder.close()
-
-
 def _launching_silently(
     monkeypatch: pytest.MonkeyPatch,
     launches: list[dict[str, Any]],
     sinks: list[Path] | None = None,
 ) -> None:
-    """An entry point that says at once that it listens on the port it was given, and never
-    stops: each launch is kept with the config it was given and, where ``sinks`` is given,
-    with the file it was to say its words in."""
+    """An entry point that says at once that it listens on a port of its own, as one told 0
+    does, and never stops: each launch is kept with the config it was given and, where
+    ``sinks`` is given, with the file it was to say its words in."""
 
     def launch(command: list[str], **kwargs: Any) -> _Silent:
         config = json.loads(kwargs["env"][CONFIG_ENV])
         launches.append(config)
         if sinks is not None:
             sinks.append(Path(kwargs["stdout"].name))
-        listening = f"gateway control endpoint listening on {CONTROL_HOST}:{config['control_port']}"
+        listening = f"gateway control endpoint listening on {CONTROL_HOST}:{_ITS_PORT}"
         kwargs["stdout"].write(f"INFO:__main__:{listening}\n".encode())
         return _Silent()
 
@@ -668,34 +663,29 @@ def _refused(port: int) -> tuple[int, dict[str, Any]]:
     return 500, {"error": f"cannot listen on {CONTROL_HOST}:{port}: {taken}"}
 
 
-def test_a_container_whose_proxy_port_is_taken_every_time_a_session_opens_is_asked_three_times(
+def test_a_gateway_that_refuses_its_proxy_port_is_answered_as_it_stands_and_asked_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The asking again is not to go on for as long as the host keeps the port: the third
-    # refusal is the answer the harness is given.
-    proxy_port, control_port = _free_port(), _free_port()
+    # Nothing here can keep the entry point from a port: it takes one as it binds it. A
+    # gateway that yet refuses the call for its port means its answer, and the harness has
+    # it as it stands: the call is made once, on the port the entry point said, and the
+    # container is not started again.
     launches: list[dict[str, Any]] = []
     _launching_silently(monkeypatch, launches)
-    first = _refused(proxy_port)
+    configured = {"proxy_port": 8080, "control_port": 8090}
+    first = _refused(configured["proxy_port"])
     ports = _answering(monkeypatch, first)
     docker = FakeGatewayDocker()
     try:
-        _started(
-            docker, json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
-        )
+        _started(docker, json.dumps({**_CONFIG, **configured}))
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
-        assert len(launches) == 1
+        # Whatever the config names, the entry point is told 0 for both its ports.
+        assert [(launch["proxy_port"], launch["control_port"]) for launch in launches] == [(0, 0)]
         code, out, err, _ = docker.stream(
-            control_argv(_NAME, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
+            control_argv(_NAME, 8090, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
         )
-        asked = [launch["proxy_port"] for launch in launches]
         assert read_control(code, out, err) == first
-        assert len(ports) == 3
-        # Started at `docker start`, and again after each refusal but the last, each time on
-        # ports of its own.
-        assert len(launches) == 3
-        assert len(set(asked)) == 3
-        assert ports == [control_port, launches[1]["control_port"], launches[2]["control_port"]]
+        assert ports == [_ITS_PORT]
         assert docker.alive(_NAME)
     finally:
         docker.shutdown()
@@ -704,24 +694,21 @@ def test_a_container_whose_proxy_port_is_taken_every_time_a_session_opens_is_ask
 def test_a_session_the_gateway_refuses_for_another_reason_is_asked_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Only a gateway that could not have its port is started again. One that refused the
-    # call for a reason of its own meant its answer, and the harness has it as it stands.
-    proxy_port, control_port = _free_port(), _free_port()
+    # A refusal is the gateway's own answer, whatever its reason: the harness has it as it
+    # stands, and the call is made once, on the port the entry point said.
     launches: list[dict[str, Any]] = []
     _launching_silently(monkeypatch, launches)
     already = (409, {"error": "a session is already open: this gateway serves one trial"})
     ports = _answering(monkeypatch, already)
     docker = FakeGatewayDocker()
     try:
-        _started(
-            docker, json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
-        )
+        _started(docker, json.dumps({**_CONFIG, "proxy_port": 8080, "control_port": 8090}))
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
         code, out, err, _ = docker.stream(
-            control_argv(_NAME, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
+            control_argv(_NAME, 8090, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
         )
         assert read_control(code, out, err) == already
-        assert ports == [control_port]
+        assert ports == [_ITS_PORT]
         assert len(launches) == 1
         assert docker.alive(_NAME)
     finally:
@@ -731,8 +718,8 @@ def test_a_session_the_gateway_refuses_for_another_reason_is_asked_once(
 def test_a_container_that_says_its_port_was_taken_and_runs_on_is_not_started_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Only one that stopped for its port is started again. The entry point as it is stops
-    # at once; one that went on is left to serve, whatever it said.
+    # Nothing starts a container again. One whose entry point goes on is left to serve,
+    # whatever it said.
     monkeypatch.setattr(fake_gateway_docker, "_LISTEN_SECONDS", 0.05)
     launches = 0
 
@@ -1160,10 +1147,12 @@ def test_the_entry_point_is_started_as_a_container_is_with_no_stdin_and_this_hos
         assert started["stdin"] == subprocess.DEVNULL
         assert started["stderr"] == subprocess.STDOUT
         assert started["stdout"].name == str(docker._scratch / f"{_NAME}.log")
+        # The ports the config names are the harness's business, and nobody's here: the
+        # entry point is told 0 for both, and takes each as it binds it.
         assert started["env"] == {
             "PYTHONPATH": str(docker.containers[_NAME].payload),
             "PATH": os.environ["PATH"],
-            CONFIG_ENV: json.dumps(config),
+            CONFIG_ENV: json.dumps({**config, "proxy_port": 0, "control_port": 0}),
         }
 
         monkeypatch.delenv("PATH")
@@ -1192,8 +1181,8 @@ def test_a_control_call_is_run_as_the_harness_makes_it_by_this_interpreter_withi
 ) -> None:
     # `docker exec` asks for `python -P -s -B -c <script> <port> <method> <path> <timeout>`.
     # The double runs that, with this interpreter where the container has `python`, against
-    # the port the container has. And within a minute: a script that hung would hang the
-    # test with it.
+    # the port the container's entry point said it took, and not the one the call names. And
+    # within a minute: a script that hung would hang the test with it.
     given: list[tuple[list[str], dict[str, Any]]] = []
     _recording_calls(monkeypatch, given)
     _launching_silently(monkeypatch, [])
@@ -1205,10 +1194,8 @@ def test_a_control_call_is_run_as_the_harness_makes_it_by_this_interpreter_withi
         assert docker.stream(call, _ENV, 10.0, None, 4096)[:3] == (0, "200\n{}", "")
         assert len(given) == 1
         argv, asked = given[0]
-        # With this interpreter where the container has `python`, and on the port the
-        # container has, which is the call's where this host still gives it.
-        port = str(docker.containers[_NAME].control_port)
-        assert argv == [sys.executable, *call[5:10], port, *call[11:]]
+        assert _ITS_PORT != 8090
+        assert argv == [sys.executable, *call[5:10], str(_ITS_PORT), *call[11:]]
         assert asked["timeout"] == 60
         assert asked["input"] is None
     finally:
@@ -1288,6 +1275,7 @@ def test_the_wait_for_the_entry_point_s_words_looks_for_them_every_hundredth_of_
     control_port = _free_port()
     said = f"INFO:__main__:gateway control endpoint listening on {CONTROL_HOST}:{control_port}\n"
     clocks: list[_Clock] = []
+    ports = _printing(monkeypatch, "200\n{}")
 
     def launch(command: list[str], **kwargs: Any) -> _Silent:
         clocks.append(_Clock(0.1, said, Path(kwargs["stdout"].name)))
@@ -1297,11 +1285,14 @@ def test_the_wait_for_the_entry_point_s_words_looks_for_them_every_hundredth_of_
     monkeypatch.setattr(subprocess, "Popen", launch)
     docker = FakeGatewayDocker()
     try:
-        _started(docker, json.dumps({**_CONFIG, "control_port": control_port}))
+        _started(docker, json.dumps({**_CONFIG, "control_port": 8090}))
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
         assert len(clocks) == 1
         assert len(clocks[0].sleeps) >= 10
         assert clocks[0].now < 0.2
+        # And the port it then named is the one its calls are made on.
+        assert docker.stream(control_argv(_NAME, 8090, "GET"), _ENV, 10.0, None, 4096)[0] == 0
+        assert ports == [control_port]
     finally:
         docker.shutdown()
 
@@ -1349,33 +1340,34 @@ def test_a_scratch_it_cannot_take_away_does_not_stop_the_shutdown() -> None:
         shutil.rmtree(docker._scratch, ignore_errors=True)
 
 
-def test_a_proxy_port_another_process_holds_before_the_start_is_not_given_to_the_container() -> (
-    None
-):
-    # The look at the ports before the start is for this: a container is not started on a
-    # port this host will not give it, and is given ports of its own instead, both of them.
+def test_a_proxy_port_another_process_holds_is_never_the_one_a_session_is_served_on() -> None:
+    # The proxy takes its port when a session opens, not at the start. Where another process
+    # holds the port the config names, the session is served on one of the entry point's own.
     docker = FakeGatewayDocker()
-    proxy_port, control_port = _free_port(), _free_port()
+    holder = _held_port()
+    proxy_port = holder.getsockname()[1]
+    control_port = _free_port()
     config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
-    holder = socket.socket()
-    holder.bind((CONTROL_HOST, proxy_port))
-    holder.listen(1)
     try:
         _started(docker, config)
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
-        container = docker.containers[_NAME]
-        assert {container.proxy_port, container.control_port}.isdisjoint({proxy_port, control_port})
-        assert _state_answer(docker, _NAME, container.control_port) == (200, {"open": False})
+        opened = _opened(docker, _NAME, control_port)
+        # Not the one that is held, where its holder would not answer.
+        assert _port_of(opened["base_url"]) != proxy_port
+        assert _proxy_status(opened["base_url"], None) == 401
+        # The port that was held is its holder's still.
+        _nobody_can_bind(proxy_port)
     finally:
         docker.shutdown()
         holder.close()
 
 
-def test_a_control_port_held_by_another_process_before_the_start_is_seen_there(
+def test_a_control_port_held_by_another_process_is_never_the_one_the_entry_point_binds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Both ports are looked at. The control port is the one the entry point binds as it
-    # starts, so one that is held would have it stop at once and be started again.
+    # The control endpoint is what the entry point binds as it starts. Where another process
+    # holds the port the config names, the entry point is started once and binds a port of
+    # its own, and the call naming the held port is answered there.
     launches = 0
     launch_for_real = subprocess.Popen
 
@@ -1387,30 +1379,29 @@ def test_a_control_port_held_by_another_process_before_the_start_is_seen_there(
 
     monkeypatch.setattr(subprocess, "Popen", launch)
     docker = FakeGatewayDocker()
-    proxy_port, control_port = _free_port(), _free_port()
-    config = json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
-    holder = socket.socket()
-    holder.bind((CONTROL_HOST, control_port))
-    holder.listen(1)
+    holder = _held_port()
+    control_port = holder.getsockname()[1]
+    config = json.dumps({**_CONFIG, "proxy_port": _free_port(), "control_port": control_port})
     try:
         _started(docker, config)
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
-        container = docker.containers[_NAME]
         assert launches == 1
-        assert (container.proxy_port, container.control_port) != (proxy_port, control_port)
-        assert container.control_port != control_port
-        assert _state_answer(docker, _NAME, container.control_port) == (200, {"open": False})
+        port = _its_port(docker, _NAME)
+        assert port != control_port
+        _nobody_can_bind(port)
+        assert _state_answer(docker, _NAME, control_port) == (200, {"open": False})
+        # And the port that was held is its holder's still.
+        _nobody_can_bind(control_port)
     finally:
         docker.shutdown()
         holder.close()
 
 
-def test_a_port_a_running_container_was_given_is_not_given_to_another_however_free_it_looks() -> (
-    None
-):
+def test_a_proxy_port_a_running_container_was_given_is_never_the_one_another_serves_on() -> None:
     # A proxy's port is bound only while a session is open. With none open nothing on this
-    # host holds the first container's, and the second, given the same port, would be started
-    # on it: the two after one port at the first session.
+    # host holds the first container's, and a second given the same port would be started on
+    # it: the two after one port at the first session. So each takes its own as its session
+    # opens, and both are served at once.
     docker = FakeGatewayDocker()
     proxy_port, first_control, second_control = _free_port(), _free_port(), _free_port()
     try:
@@ -1426,8 +1417,13 @@ def test_a_port_a_running_container_was_given_is_not_given_to_another_however_fr
             _SECOND,
         )
         assert docker(["docker", "start", _SECOND], _ENV, 30.0) == (0, _SECOND, "")
-        second = docker.containers[_SECOND]
-        assert second.proxy_port != proxy_port
+        served = set()
+        for name, control_port in ((_NAME, first_control), (_SECOND, second_control)):
+            base_url = _opened(docker, name, control_port)["base_url"]
+            assert _proxy_status(base_url, None) == 401
+            served.add(_port_of(base_url))
+        assert served.isdisjoint({proxy_port})
+        assert len(served) == 2
     finally:
         docker.shutdown()
 
@@ -1435,20 +1431,18 @@ def test_a_port_a_running_container_was_given_is_not_given_to_another_however_fr
 def test_a_state_call_answered_with_the_port_words_is_not_asked_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Only the call that opens a session is read for a port the gateway could not have. The
-    # words in answer to any other call mean what they say, and the call is not made again.
+    # Only the call that opens a session can be the gateway's refusal of a port it could not
+    # have. The words in answer to any other call mean what they say, and it is not made
+    # again.
     launches: list[dict[str, Any]] = []
     _launching_silently(monkeypatch, launches)
-    proxy_port, control_port = _free_port(), _free_port()
-    ports = _answering(monkeypatch, _refused(proxy_port))
+    ports = _answering(monkeypatch, _refused(8080))
     docker = FakeGatewayDocker()
     try:
-        _started(
-            docker, json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
-        )
+        _started(docker, json.dumps({**_CONFIG, "proxy_port": 8080, "control_port": 8090}))
         docker(["docker", "start", _NAME], _ENV, 30.0)
-        docker.stream(control_argv(_NAME, control_port, "GET"), _ENV, 10.0, None, 65536)
-        assert ports == [control_port]
+        docker.stream(control_argv(_NAME, 8090, "GET"), _ENV, 10.0, None, 65536)
+        assert ports == [_ITS_PORT]
         assert len(launches) == 1
     finally:
         docker.shutdown()
@@ -1502,24 +1496,26 @@ def test_a_call_the_gateway_answered_with_success_is_never_taken_for_a_lost_port
 def test_a_container_started_again_says_what_it_says_where_it_said_it_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # What a container says is kept in a file named for it. Started again, it goes on saying
-    # there: a file named for none would be one that every container started again said in.
+    # What a container says is kept in a file named for it. Started again by `docker start`,
+    # it goes on saying there: a file named for none would be one that every container
+    # started again said in.
     launches: list[dict[str, Any]] = []
     sinks: list[Path] = []
-    _launching_silently(monkeypatch, launches, sinks)
-    proxy_port, control_port = _free_port(), _free_port()
-    _answering(monkeypatch, _refused(proxy_port))
+
+    def launch(command: list[str], **kwargs: Any) -> _Stopped:
+        # The entry point stops at once each time it is started.
+        launches.append(json.loads(kwargs["env"][CONFIG_ENV]))
+        sinks.append(Path(kwargs["stdout"].name))
+        return _Stopped(1)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
     docker = FakeGatewayDocker()
     try:
-        _started(
-            docker, json.dumps({**_CONFIG, "proxy_port": proxy_port, "control_port": control_port})
-        )
-        docker(["docker", "start", _NAME], _ENV, 30.0)
-        docker.stream(
-            control_argv(_NAME, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
-        )
-        assert len(launches) == 3
-        assert sinks == [docker._scratch / f"{_NAME}.log"] * 3
+        _started(docker, json.dumps(_CONFIG))
+        assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
+        assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
+        assert len(launches) == 2
+        assert sinks == [docker._scratch / f"{_NAME}.log"] * 2
     finally:
         docker.shutdown()
 
@@ -1554,16 +1550,15 @@ def test_a_control_call_whose_script_did_not_finish_is_handed_back_and_not_asked
     complaint = "cannot reach the gateway's control endpoint: URLError\n"
     ports = _printing(monkeypatch, "", code=3, stderr=complaint)
     docker = FakeGatewayDocker()
-    control_port = _free_port()
     try:
-        _started(docker, json.dumps({**_CONFIG, "control_port": control_port}))
+        _started(docker, json.dumps({**_CONFIG, "control_port": 8090}))
         docker(["docker", "start", _NAME], _ENV, 30.0)
         assert docker.stream(
-            control_argv(_NAME, control_port, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
+            control_argv(_NAME, 8090, "POST"), _ENV, 10.0, control_stdin(_OPEN), 65536
         ) == (3, "", complaint, False)
     finally:
         docker.shutdown()
-    assert ports == [control_port]
+    assert ports == [_ITS_PORT]
     assert len(launches) == 1
 
 
@@ -1619,17 +1614,16 @@ def test_the_wait_for_the_entry_point_s_words_is_up_at_its_fifth_second_and_not_
         docker.shutdown()
 
 
-def test_a_container_whose_process_stopped_is_given_its_ports_again_by_docker_start(
+def test_a_container_whose_process_stopped_is_told_port_0_again_by_docker_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A port is looked at against the other containers. One whose process stopped, started
-    # again by `docker start`, has the ports of its config again where nothing else has them:
-    # a container restarted by docker keeps its own.
+    # A container that docker starts again runs its entry point again, as it did the first
+    # time: told 0 for both its ports, whatever the config names, and taking each as it binds
+    # it.
     launches: list[dict[str, Any]] = []
 
     def launch(command: list[str], **kwargs: Any) -> _Stopped:
-        # The entry point stops at once, saying nothing: not for its port, so it is not
-        # started again there, and its ports are nobody's again.
+        # The entry point stops at once, saying nothing.
         launches.append(json.loads(kwargs["env"][CONFIG_ENV]))
         return _Stopped(1)
 
@@ -1640,17 +1634,12 @@ def test_a_container_whose_process_stopped_is_given_its_ports_again_by_docker_st
     try:
         _started(docker, config)
         docker(["docker", "start", _NAME], _ENV, 30.0)
-        assert (launches[0]["proxy_port"], launches[0]["control_port"]) == (
-            proxy_port,
-            control_port,
-        )
         assert not docker.alive(_NAME)
         assert docker(["docker", "start", _NAME], _ENV, 30.0) == (0, _NAME, "")
-        assert len(launches) == 2
-        assert (launches[1]["proxy_port"], launches[1]["control_port"]) == (
-            proxy_port,
-            control_port,
-        )
+        assert [(launch["proxy_port"], launch["control_port"]) for launch in launches] == [
+            (0, 0),
+            (0, 0),
+        ]
     finally:
         docker.shutdown()
 

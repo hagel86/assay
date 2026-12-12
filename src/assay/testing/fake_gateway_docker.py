@@ -3,22 +3,19 @@
 It is both runners a ``ContainerGateway`` is given: called for the plain one, ``stream``
 for the streamed one. Every call is recorded. A gateway container it is told to start is
 started for real: the entry point is run by this interpreter, with the payload it was
-given on its path and the config it was given in its environment, its control endpoint on
-the port the config names. So a test exercises the calls the harness will make on a real
+given on its path. So a test exercises the calls the harness will make on a real
 container, not a copy of them.
 
 What it does not do is Docker's. Nothing is isolated, the container's address is this
-host's own loopback, and the networks are names in a set. So where two containers are given
-the same port, which on a real host each has on a network of its own, the second is given
-ports of its own here, and the calls naming the configured ones are made on them.
+host's own loopback, and the networks are names in a set. So a container is never started
+on the ports the config names, which on a real host each container has on a network of its
+own: it is told 0 for both, and takes a port as it binds it. Its entry point says the one
+its control endpoint listens on, and the calls naming the configured port are made on it.
 
-``docker start`` answers once the entry point has said it listens. Tests run side by side
-on one host, as the nightly's workers do, and between the look at the ports and the entry
-point's bind another process can take one: a container that stopped for that is started
-again on ports of its own, three times at most. The proxy takes its own port only when a
-session is opened, which is long after: a gateway that answers the call with the port it
-could not have lost it all the same, and it is started again on ports of its own and the
-call is made again, three times asked in all.
+``docker start`` answers once the entry point has said on which port it listens, and in any
+case when the wait is up. Tests run side by side on one host, as the nightly's workers do,
+so no port is looked at and bound later: a port found free can be taken before the entry
+point binds it.
 
 With ``live=False`` nothing is started: the control endpoint is answered from
 ``state_reply`` to a GET and with a fixed reply to a POST. With ``deaf=True`` every
@@ -31,11 +28,10 @@ token, travels.
 
 from __future__ import annotations
 
-import errno
 import json
 import os
+import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -47,7 +43,6 @@ from pathlib import Path
 from typing import Any
 
 from assay.eval.gateway_service import CONFIG_ENV
-from assay.eval.sandbox.gateway_control import ControlError, read_control
 
 # The stock Python image the gateway runs in, as the tests name it. Nothing is pulled for
 # it: the double starts nothing from an image.
@@ -58,40 +53,11 @@ _SCRIPTED_PLACEHOLDER = "fake-placeholder-0123456789abcdefghijklmnop"
 _LOCAL = "127.0.0.1"
 # How long `docker start` waits for the entry point to say it listens before it answers
 # anyway. The entry point takes about a sixth of a second to, with two dozen starting at
-# once on this host; a mutant of its words takes as long as this. And how many times in
-# all a container that lost its port is started.
+# once on this host; a mutant of its words takes as long as this.
 _LISTEN_SECONDS = 5.0
-_STARTS = 3
-# What the entry point says once its control endpoint is bound, what this host says
-# when it will not give a port, and what the gateway says of the proxy's port then.
+# What the entry point says once its control endpoint is bound, and the port it then names.
 _LISTENING = "gateway control endpoint listening on"
-_PORT_TAKEN = os.strerror(errno.EADDRINUSE)
-_CANNOT_LISTEN = "cannot listen on "
-
-
-def _free_ports() -> tuple[int, int]:
-    """Two ports nothing on this host has, for as long as nothing takes them."""
-    with socket.socket() as first, socket.socket() as second:
-        first.bind((_LOCAL, 0))
-        second.bind((_LOCAL, 0))
-        return int(first.getsockname()[1]), int(second.getsockname()[1])
-
-
-def _on_own_ports(config: dict[str, Any]) -> dict[str, Any]:
-    """``config`` on two ports nothing on this host has, for as long as nothing takes them."""
-    proxy_port, control_port = _free_ports()
-    return {**config, "proxy_port": proxy_port, "control_port": control_port}
-
-
-def _bindable(*ports: int) -> bool:
-    """Whether each port can be bound on this host now."""
-    for port in ports:
-        try:
-            with socket.socket() as probe:
-                probe.bind((_LOCAL, port))
-        except OSError:
-            return False
-    return True
+_SAID_PORT = re.compile(rf"{_LISTENING} {re.escape(_LOCAL)}:(\d+)")
 
 
 def _said(container: _Container) -> str:
@@ -101,42 +67,22 @@ def _said(container: _Container) -> str:
     return container.output.read_text(encoding="utf-8", errors="replace")
 
 
+def _port_told(container: _Container) -> int | None:
+    """The port the started entry point said its control endpoint listens on, where it has
+    said so; nothing where it has not."""
+    found = _SAID_PORT.search(_said(container))
+    return None if found is None else int(found[1])
+
+
 def _listen_for(container: _Container) -> None:
-    """Wait until the started entry point has said it listens on the port it was given,
-    or has stopped, or ``_LISTEN_SECONDS`` have passed."""
+    """Wait until the started entry point has said on which port its control endpoint
+    listens, or until it has stopped or ``_LISTEN_SECONDS`` have passed."""
     assert container.process is not None
-    said = f"{_LISTENING} {_LOCAL}:{container.control_port}"
     deadline = time.monotonic() + _LISTEN_SECONDS
-    while container.process.poll() is None:
-        if said in _said(container):
-            return
+    while container.process.poll() is None and _port_told(container) is None:
         if time.monotonic() >= deadline:
             return
         time.sleep(0.01)
-
-
-def _lost_its_port(container: _Container) -> bool:
-    """Whether a started entry point stopped because this host would not give it its port."""
-    assert container.process is not None
-    return container.process.poll() is not None and _PORT_TAKEN in _said(container)
-
-
-def _cannot_have_proxy_port(method: str, answer: subprocess.CompletedProcess[str]) -> bool:
-    """Whether a control call's answer is the gateway's own for a proxy port it could not
-    have: the call that opens a session, finished, refused and saying so."""
-    if method != "POST":
-        return False
-    try:
-        status, reply = read_control(answer.returncode, answer.stdout, answer.stderr)
-    except ControlError:
-        return False
-    said = reply.get("error") if isinstance(reply, dict) else None
-    return (
-        status != 200
-        and isinstance(said, str)
-        and said.startswith(_CANNOT_LISTEN)
-        and said.endswith(_PORT_TAKEN)
-    )
 
 
 @dataclass
@@ -147,9 +93,6 @@ class _Container:
     process: subprocess.Popen[bytes] | None = None
     output: Path | None = None
     running: bool = False
-    # The ports the gateway in a live container listens on: the config's, or its own.
-    proxy_port: int = 0
-    control_port: int = 0
 
 
 class FakeGatewayDocker:
@@ -345,28 +288,14 @@ class FakeGatewayDocker:
         container.running = True
         if not self.live:
             return (0, name, "")
-        # Its processes listen on this host's loopback, whatever address it says a container has.
-        config = json.loads(container.env[CONFIG_ENV])
-        if not self._ports_free(container, config["proxy_port"], config["control_port"]):
-            config = _on_own_ports(config)
-        if self.die_with is not None:
-            self._launch(name, container, config)
-        else:
-            self._serve(name, container, config)
-        return (0, name, "")
-
-    def _serve(self, name: str, container: _Container, config: dict[str, Any]) -> None:
-        """Start the entry point on the ports of ``config`` and wait until it listens. `docker
-        start` answers for a container that serves, and tests run side by side on one host:
-        the look at the ports before is not the entry point's bind, and another process can
-        take a port in between. A container that stopped for that is started again on ports
-        of its own, as a second container given the same ports is."""
-        for _ in range(_STARTS):
-            self._launch(name, container, config)
+        # Its processes listen on this host's loopback, whatever address it says a container
+        # has, and take their ports as they bind them: the entry point says which one its
+        # control endpoint got.
+        config = json.loads(container.env[CONFIG_ENV]) | {"proxy_port": 0, "control_port": 0}
+        self._launch(name, container, config)
+        if self.die_with is None:
             _listen_for(container)
-            if not _lost_its_port(container):
-                break
-            config = _on_own_ports(config)
+        return (0, name, "")
 
     def _end(self, container: _Container) -> None:
         """Stop the container's process, and wait until it has stopped: ten seconds for it to
@@ -380,10 +309,8 @@ class FakeGatewayDocker:
                 container.process.wait(timeout=10)
 
     def _launch(self, name: str, container: _Container, config: dict[str, Any]) -> None:
-        """Start the container's process on the ports of ``config``, taking what an earlier
-        start of it said as gone."""
-        container.proxy_port = config["proxy_port"]
-        container.control_port = config["control_port"]
+        """Start the container's process as ``config`` tells it, taking what an earlier start
+        of it said as gone."""
         env = {
             **container.env,
             "PATH": os.environ.get("PATH", ""),
@@ -399,16 +326,6 @@ class FakeGatewayDocker:
                 command, env=env, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT
             )
 
-    def _ports_free(self, container: _Container, *ports: int) -> bool:
-        """Whether no container running here has the ports, and nothing else on this host does."""
-        given = {
-            port
-            for other in self.containers.values()
-            if other is not container and other.running
-            for port in (other.proxy_port, other.control_port)
-        }
-        return given.isdisjoint(ports) and _bindable(*ports)
-
     def _exec(self, name: str, call: list[str], stdin: str | None) -> tuple[int, str, str]:
         assert call[:5] == ["python", "-P", "-s", "-B", "-c"], call
         script, _, method, path, timeout = call[5:]
@@ -419,12 +336,10 @@ class FakeGatewayDocker:
             return (1, "", f"Error response from daemon: Container {name} is not running")
         if not self.live:
             return self._scripted(container, method, stdin)
-        asked = self._control_call(container.control_port, script, method, path, timeout, stdin)
-        for _ in range(_STARTS - 1):
-            if not _cannot_have_proxy_port(method, asked):
-                break
-            self._start_again(name, container)
-            asked = self._control_call(container.control_port, script, method, path, timeout, stdin)
+        # Against the port the entry point said it took, read as the call is made: one that
+        # had not said it when `docker start` answered says it to the call that follows.
+        # 0 is no port, and the call fails as against an endpoint that is not there.
+        asked = self._control_call(_port_told(container) or 0, script, method, path, timeout, stdin)
         return (asked.returncode, asked.stdout, asked.stderr)
 
     def _control_call(
@@ -439,11 +354,6 @@ class FakeGatewayDocker:
             text=True,
             timeout=60,
         )
-
-    def _start_again(self, name: str, container: _Container) -> None:
-        """Start the container's entry point again, on ports of its own."""
-        self._end(container)
-        self._serve(name, container, _on_own_ports(json.loads(container.env[CONFIG_ENV])))
 
     def _scripted(
         self, container: _Container, method: str, stdin: str | None
