@@ -1401,3 +1401,49 @@ slab 120547280
 some avg10=0.00 avg60=0.00 avg300=0.00 total=291
 full avg10=0.00 avg60=0.00 avg300=0.00 total=251
 processes 200
+2026-12-12T19:05:24Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2151       11479          49        2437       13549
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048      28:31 Sl   mutmut
+ 294901    2589 874212      00:09 S    mutmut: assay.e
+ 294920    2589 874212      00:09 S    mutmut: assay.e
+ 295267    2589 872312      00:05 S    mutmut: assay.e
+ 296644    2589 872176      00:00 S    mutmut: assay.e
+   2231    2212 171888      31:10 Sl   Runner.Worker
+   2212    2154 118148      31:11 Sl   Runner.Listener
+   2198    2194 117764      31:14 Sl   provjobd3288790
+/sys/fs/cgroup/memory.stat
+anon 1446309888
+file 2419343360
+kernel 196632576
+shmem 52170752
+slab 121244320
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=292
+full avg10=0.00 avg60=0.00 avg300=0.00 total=252
+processes 199
+2026-12-12T19:05:54Z
+               total        used        free      shared  buff/cache   available
+Mem:           15700        2090       11545          49        2432       13610
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2589    2474 885048      29:01 Rl   mutmut
+ 308035    2589 872176      00:01 S    mutmut: assay.e
+ 308057    2589 872176      00:00 S    mutmut: assay.e
+   2231    2212 172088      31:40 Sl   Runner.Worker
+   2212    2154 118176      31:41 Sl   Runner.Listener
+   2198    2194 117988      31:44 Sl   provjobd3288790
+   2474    2470 111532      31:26 S    python
+   1648       1 85544       31:58 Ssl  dockerd
+/sys/fs/cgroup/memory.stat
+anon 1345118208
+file 2414743552
+kernel 194473984
+shmem 52178944
+slab 119626976
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=311
+full avg10=0.00 avg60=0.00 avg300=0.00 total=272
+processes 194
