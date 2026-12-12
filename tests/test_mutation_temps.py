@@ -384,6 +384,20 @@ def test_passes():
     ...
 """
 
+# A session as the one above, held before it starts to an allowance of so many bytes, the first
+# of what it is given, in place of the plugin's own.
+_HELD = """import sys
+
+import pytest
+
+import tools.mutation_temps
+
+sys.stdout.flush()
+tools.mutation_temps.MEMORY_ALLOWANCE = int(sys.argv[1])
+print("EXIT", int(pytest.main(["-q", *sys.argv[2:]])))
+sys.stdout.flush()
+"""
+
 _MUTANT = "calc.calc.x_add__mutmut_1"
 # How many calls deep the failing test of `_DEEP` is.
 _LEVELS = 60
@@ -399,13 +413,21 @@ _DEEP = "\n\n\n".join(
 )
 
 
-def _a_session_noting(tmp_path: Path, given: dict[str, str], probe: str = _FAILS_TWICE) -> str:
+def _a_session_noting(
+    tmp_path: Path,
+    given: dict[str, str],
+    probe: str = _FAILS_TWICE,
+    allowance: int | None = None,
+) -> str:
     """A session of ``probe``'s tests with the plugin loaded, under the environment the gate's
     sessions are started in and ``given`` over it; what the session printed. What this session
-    itself was started with of the two is not passed on."""
+    itself was started with of the two is not passed on. Given an ``allowance``, the session is
+    one held before it starts to that many bytes of memory more than it has then, in place of
+    the plugin's own."""
     tests = _a_tree_like_mutants(tmp_path, probe)
     script = tmp_path / "noted.py"
-    script.write_text(_NOTED, encoding="utf-8")
+    held = [] if allowance is None else [str(allowance)]
+    script.write_text(_NOTED if allowance is None else _HELD, encoding="utf-8")
     config = tmp_path / "written"
     config.mkdir()
     started = {
@@ -414,7 +436,7 @@ def _a_session_noting(tmp_path: Path, given: dict[str, str], probe: str = _FAILS
         if name not in (mutation_temps.FAILED_TESTS, "MUTANT_UNDER_TEST")
     }
     done = subprocess.run(
-        [sys.executable, str(script), *_passed_by_the_config(config), str(tests)],
+        [sys.executable, str(script), *held, *_passed_by_the_config(config), str(tests)],
         cwd=tmp_path / "mutants",
         env={**started, "PYTHONPATH": str(_ROOT), **given},
         capture_output=True,
@@ -652,3 +674,70 @@ def test_in_the_gate_on_a_change_a_session_under_a_mutant_no_entry_allows_runs_t
 
     assert "EXIT 1" in out, out
     assert (tmp_path / "noted").exists()
+
+
+# --- What a session under a mutant may take in memory ---
+
+# A block of what a test takes, and an allowance a session is held to in its place: four blocks.
+_A_BLOCK = 16 << 20
+_AN_ALLOWANCE = 64 << 20
+
+
+def _taking(blocks: int) -> str:
+    """A test that takes ``blocks`` blocks of memory and holds them to its end."""
+    return f"""import pytest
+
+
+def test_takes():
+    held = []
+    for _ in range({blocks}):
+        held.append(bytearray({_A_BLOCK}))
+"""
+
+
+def test_under_a_mutant_a_session_takes_what_it_needs_within_the_allowance(tmp_path: Path) -> None:
+    # The session is held to an allowance over what it has as it starts, and not to the
+    # allowance alone: a test that takes less than the allowance passes.
+    out = _a_session_noting(
+        tmp_path,
+        {"MUTANT_UNDER_TEST": _MUTANT},
+        _taking(_AN_ALLOWANCE // _A_BLOCK - 1),
+        allowance=_AN_ALLOWANCE,
+    )
+
+    assert "EXIT 0" in out, out
+
+
+def test_under_a_mutant_a_session_past_the_allowance_fails_on_linux(tmp_path: Path) -> None:
+    # mutmut limits a worker in time and not in memory, and a test that runs into a loop a
+    # mutant made endless takes the machine's memory until the runner is shut down. On Linux,
+    # where the kernel keeps the account, the session is held to an allowance over what it has
+    # as it starts: a test past it fails, and the mutant is killed as by any failing test.
+    # Where no such account is kept nothing is held, and the test passes.
+    out = _a_session_noting(
+        tmp_path,
+        {"MUTANT_UNDER_TEST": _MUTANT},
+        _taking(2 * _AN_ALLOWANCE // _A_BLOCK),
+        allowance=_AN_ALLOWANCE,
+    )
+
+    if sys.platform.startswith("linux"):
+        assert "EXIT 1" in out and "MemoryError" in out, out
+    else:
+        assert "EXIT 0" in out, out
+
+
+@pytest.mark.parametrize(
+    "under", [None, "", "fail"], ids=["no mutant", "unnamed", "mutmut's check"]
+)
+def test_a_session_that_runs_no_mutant_is_held_to_nothing(
+    tmp_path: Path, under: str | None
+) -> None:
+    # The code is the original's there: no loop was made endless.
+    given = {} if under is None else {"MUTANT_UNDER_TEST": under}
+
+    out = _a_session_noting(
+        tmp_path, given, _taking(2 * _AN_ALLOWANCE // _A_BLOCK), allowance=_AN_ALLOWANCE
+    )
+
+    assert "EXIT 0" in out, out
