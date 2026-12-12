@@ -7,10 +7,17 @@
         --result mutation-result-3.json                   # that part, as the nightly run runs it
     uv run python -m tools.mutation --check mutation-results \\
         --baseline mutmut-baseline.json                   # the whole of that run, once
+    uv run python -m tools.mutation --clean-temp           # the temporary roots left behind
 
 mutmut makes the mutants and runs the tests on each. This says which files to mutate, starts
 from a clean slate every time, reads what came out, and exits 1 unless every mutant was
 caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reason.
+
+The sessions mutmut runs keep their temporary files each under a root of its own, which the
+session takes away when it ends: a plugin the driver has every session load does that
+(``tools/mutation_temps.py``). A session that is killed before it ends leaves its root
+behind, and every run takes such roots away before it starts, as ``--clean-temp`` does on its
+own.
 
 The nightly run's parts are cut by the number of mutants in their files, as mutmut's own
 generator counts them, so that the parts share the mutants and not the bytes. A file's bytes
@@ -43,6 +50,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import NoReturn
+
+from tools import mutation_temps
 
 SOURCE = "src"
 # Where mutmut copies the tree to, and keeps what it found.
@@ -77,6 +86,10 @@ BASELINE = "mutmut-baseline.json"
 # left 2, 7 and 9 more in three parts with nothing changed. A part is failed by more than
 # the count can move.
 MARGIN_PERCENT = 2
+# The pytest plugin every session of a run loads by name, as the configuration written says:
+# it keeps the sessions' temporary files apart. It is imported from the directory of the
+# driver, which is put on the path of every mutmut started.
+PLUGIN = "tools.mutation_temps"
 
 # What mutmut calls a mutant that the run may go on past. A mutant is caught when a test
 # fails on it. ``timeout`` is one the tests never finished on, which counts as caught in
@@ -216,8 +229,9 @@ def copied_along(root: Path) -> list[str]:
 
 
 def write_config(root: Path, files: list[str] | None) -> Path:
-    """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, and
-    ``files`` alone, when given, its to mutate. The file written."""
+    """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, ``files``
+    alone, when given, its to mutate, and every session it runs is to load the plugin that
+    keeps the sessions' temporary files apart (``tools/mutation_temps.py``). The file written."""
     config = root / CONFIG
     if config.exists():
         raise MutationError(
@@ -232,6 +246,7 @@ def write_config(root: Path, files: list[str] | None) -> Path:
     if files is not None:
         lines.append("only_mutate =")
         lines += [f"    {name}" for name in files]
+    lines += ["pytest_add_cli_args =", "    -p", f"    {PLUGIN}"]
     config.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return config
 
@@ -247,12 +262,22 @@ def _mutmut() -> str:
     return found
 
 
+_HERE = Path(__file__).resolve().parents[1]
+
+
 def _mutmut_in(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
-    """``mutmut <args>``, run in ``root``. Its output is passed through when ``stream`` is
-    set, and captured otherwise."""
+    """``mutmut <args>``, run in ``root`` with the directory of this driver first on the path:
+    the sessions mutmut runs load the plugin by its name, out of the configuration, and
+    nothing else puts that directory there for them. Its output is passed through when
+    ``stream`` is set, and captured otherwise."""
+    given = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    on_the_path = [str(_HERE), *(path for path in given if path)]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(on_the_path)}
     if stream:
-        return subprocess.run([_mutmut(), *args], cwd=root, check=False, text=True)
-    return subprocess.run([_mutmut(), *args], cwd=root, capture_output=True, text=True, check=False)
+        return subprocess.run([_mutmut(), *args], cwd=root, check=False, text=True, env=env)
+    return subprocess.run(
+        [_mutmut(), *args], cwd=root, capture_output=True, text=True, check=False, env=env
+    )
 
 
 @dataclass(frozen=True)
@@ -310,11 +335,24 @@ def read_change(shown: str) -> Change:
     return Change(f"{file}:{first}", "\n".join(changed))
 
 
+def _sweep() -> int:
+    """Take away the temporary roots that sessions left behind, and say how many
+    (``mutation_temps.clean_temp``). A temporary directory that cannot be looked into fails
+    the run and is named: the sessions cannot make their roots in it either."""
+    try:
+        return mutation_temps.clean_temp()
+    except OSError as error:
+        raise MutationError(f"cannot look into the temporary directory: {error}") from error
+
+
 def run(root: Path, files: list[str], *, everything: bool, ratchet: Ratchet | None = None) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
     caught, or is on the allowlist as it was entered; 1 otherwise. Under a ``ratchet``, a
     part passes with as many survivors as the baseline holds for the files in it and the
     margin on that (``limit``), and no more."""
+    # What the sessions of a run that was killed left behind goes first: no root of this
+    # run's is to lie among them.
+    print(f"mutation: removed {_sweep()} temporary root(s) left behind")
     # The allowlist is read first: it is what the run is held to, and a run of an hour or two
     # is not to end in finding that it could not be read.
     allowlist = root / ALLOWLIST
@@ -871,6 +909,13 @@ def main(argv: list[str] | None = None) -> int:
         "night, name the mutants whose verdict is not the baseline run's, and fail on a part "
         "over its baseline and margin, or without a result",
     )
+    scope.add_argument(
+        "--clean-temp",
+        action="store_true",
+        help="take away the temporary roots the sessions of a run left behind and exit: those "
+        "of processes that are no more, and those a day old. Every run takes them away "
+        "before it starts",
+    )
     parser.add_argument(
         "--shard",
         metavar="I/N",
@@ -888,6 +933,13 @@ def main(argv: list[str] | None = None) -> int:
         "--result", metavar="FILE", help="with --baseline: where to write what this part found"
     )
     args = parser.parse_args(argv)
+    if args.clean_temp:
+        try:
+            print(f"mutation: removed {_sweep()} temporary root(s) left behind")
+        except MutationError as error:
+            print(f"mutation: {error}", file=sys.stderr)
+            return 1
+        return 0
     part: tuple[int, int] | None = None
     if args.shard:
         found = re.fullmatch(r"(\d+)/(\d+)", args.shard)

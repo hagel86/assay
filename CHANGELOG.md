@@ -123,6 +123,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the port it said. Before, it chose two ports for the entry point to bind later, and
   started a container again, up to three times, when another process took one in between.
 
+- Every pytest session of a mutation run keeps its temporary files under a root of its own,
+  named with its own process number and taken away when it ends. The sessions ran under one
+  directory, where each re-makes the `pytest-current` link as it starts and takes it away at
+  its end, and one that looked at the link in the moment another had taken it ended on
+  `FileNotFoundError` before it had said anything of its mutant. `python -m tools.mutation
+  --clean-temp` takes away the roots that sessions killed before they ended left behind, as
+  every run does before it starts.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._

@@ -370,6 +370,13 @@ A run names each surviving mutant with the lines it changes, and prints the line
 input, so no test could fail on it), with the reason. A mutant that is merely untested is not
 equivalent: write the test.
 
+The sessions of a run keep their temporary files each under a root of its own, which the
+session takes away when it ends: mutmut runs as many at once as the machine has processors,
+and sessions sharing one directory can end one another's run before its verdict. A session
+that is killed leaves its root behind. Every run takes such roots away before it starts, and
+`uv run python -m tools.mutation --clean-temp` does that alone: the roots of processes that
+are no more, and those a day old.
+
 **The nightly run is a ratchet.** It goes over all of `src/` in six parts, cut by the number
 of mutants in their files so that each part has about as many as the others, and thousands of
 mutants survive it, so held to the same rule it would be red every night and say nothing.

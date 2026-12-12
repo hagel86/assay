@@ -75,6 +75,9 @@ for every input, so no test could fail on it — and is then listed in
 `mutmut-allowlist.txt` with the reason. A mutant that is merely untested is not
 equivalent: write the test.
 
+A run starts by taking away the temporary roots that sessions killed before it left
+behind; `uv run python -m tools.mutation --clean-temp` does that alone.
+
 ## Pull requests
 
 The description follows `.github/pull_request_template.md`: Summary; Motivation;
