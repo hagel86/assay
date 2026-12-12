@@ -2241,7 +2241,9 @@ def _mutmut_saying(
     asked: list[tuple[str, ...]] = []
     answers = iter(readings)
 
-    def answer(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
+    def answer(
+        root: Path, *args: str, stream: bool = False, skip_allowlisted: bool = False
+    ) -> subprocess.CompletedProcess[str]:
         written = ""
         if args[0] == "run":
             written = (root / mutation.CONFIG).read_text(encoding="utf-8")
@@ -2521,7 +2523,9 @@ def _mutmut_noting(
     answer = mutation._mutmut_in
     runs = 0
 
-    def noting(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
+    def noting(
+        root: Path, *args: str, stream: bool = False, skip_allowlisted: bool = False
+    ) -> subprocess.CompletedProcess[str]:
         nonlocal runs
         if args[0] == "run":
             runs += 1
@@ -2529,7 +2533,7 @@ def _mutmut_noting(
                 where = mutation._notes_dir()
                 where.mkdir(exist_ok=True)
                 (where / mutation.FAILED).write_text(noted[runs], encoding="utf-8")
-        return answer(root, *args, stream=stream)
+        return answer(root, *args, stream=stream, skip_allowlisted=skip_allowlisted)
 
     monkeypatch.setattr(mutation, "_mutmut_in", noting)
     return asked
@@ -2859,10 +2863,12 @@ def _mutmut_telling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Callable[[], list[list[str | None]]]:
     """mutmut in place of the real one, as a script: it keeps what it was told through the
-    environment, by what it was asked; it answers that the one mutant survived, and shows
-    ``_SHOWN``. What it kept, read each time what is given back is called."""
+    environment, by what it was asked; it answers that the one mutant survived, which the
+    allowlist holds, and shows ``_SHOWN``. What it kept, read each time what is given back is
+    called."""
     kept = tmp_path / "told.jsonl"
     script = tmp_path / "mutmut"
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
     answers = {
         "RESULTS": _results_of(f"{_ADD_1}: survived"),
         "SHOWN": _SHOWN,
@@ -3089,9 +3095,11 @@ def _gate(
     asked: list[tuple[str, ...]] = []
     real = mutation._mutmut_in
 
-    def asking(root: Path, *calls: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
+    def asking(
+        root: Path, *calls: str, stream: bool = False, skip_allowlisted: bool = False
+    ) -> subprocess.CompletedProcess[str]:
         asked.append(calls)
-        return real(root, *calls, stream=stream)
+        return real(root, *calls, stream=stream, skip_allowlisted=skip_allowlisted)
 
     monkeypatch.setattr(mutation, "_mutmut_in", asking)
     monkeypatch.chdir(git_repo.path)
@@ -3720,7 +3728,7 @@ def test_the_reading_says_that_those_on_the_allowlist_were_not_run(
     # The verdict's own log is where the gate is read: it is to say that the count on the
     # allowlist is of mutants no test was run under.
     where = tmp_path / "mutation-results"
-    _kept_result(where, 1, 1, found={"killed": 997, "survived": 3}, allowlisted=3)
+    _kept_result(where, 1, 1, of=1, found={"killed": 997, "survived": 3}, allowlisted=3)
 
     assert _exit_of(["--join", str(where), "--shards", "1", "--ended", "success,success"]) == 0
 
