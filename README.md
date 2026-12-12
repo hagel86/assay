@@ -374,14 +374,15 @@ whole or renamed, a file new or renamed. Mutants of the other functions are not 
 entry of `mutmut-allowlist.txt` for one of them is another run's to judge.
 
 On CI the gate is cut into shards that share the mutants out and run at once, one job each. One
-job counts the mutants of what the change is to judge, in units a shard is given whole (a file,
-or one function of it), and cuts them into shards of about 600 mutants each: on CI about nine
-minutes of a shard go before its first mutant runs, and 600 mutants take four to six minutes
-more. At most eight shards run, none is left empty, and a change with nothing to mutate passes
-at once. The job named `Changed files (PR gate)` reads what the shards found, shows every
-survivor and every mutant that came to no verdict, and fails on a shard whose result is missing
-or not one, or that did not end with 0: it is the check to read. `--plan` says what the cut
-would be for a change, and `--shard I/N` runs one shard by hand.
+job counts the mutants of what the change is to judge, in units a shard is given whole (one
+function of a file; a file the change has mutated whole is shared out by its functions), and
+cuts them into shards of about 600 mutants each: on CI about nine minutes of a shard go before
+its first mutant runs, and 600 mutants take four to six minutes more. At most eight shards run,
+none is left empty, and a change with nothing to mutate passes at once. The job named `Changed
+files (PR gate)` reads what the shards found, shows every survivor and every mutant that came to
+no verdict, and fails on a shard whose result is missing or not one, or that did not end with 0:
+it is the check to read. `--plan` says what the cut would be for a change, and `--shard I/N`
+runs one shard by hand.
 
 A run names each surviving mutant with the lines it changes, and prints the line to add to
 `mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every

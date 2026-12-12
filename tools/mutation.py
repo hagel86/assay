@@ -34,9 +34,10 @@ file, and judges their mutants alone; the whole of a file where the change canno
 inside functions (``changed_functions``).
 
 On CI the gate on a change is cut into shards that share its mutants out and run at once,
-one job each. What the change is to judge is counted in units a shard is given whole, a file
-or one function of it, and cut so that a shard has about ``MUTANTS_A_SHARD`` mutants: about
-nine minutes of it go before its first mutant runs, and 600 are four to six minutes more. At
+one job each. What the change is to judge is counted in units a shard is given whole, one
+function of a file (a file mutated whole is shared out by its functions), and cut so that a
+shard has about ``MUTANTS_A_SHARD`` mutants: about nine minutes of it go before its first
+mutant runs, and 600 are four to six minutes more. At
 most ``MAX_SHARDS`` run, and none is left empty. ``--plan`` says the cut, as a step's output
 for the workflow; ``--shard`` runs one shard and ``--result`` writes what it found; ``--join``
 reads what every attempt's shards wrote, by the newest of each, and fails unless the plan's
@@ -421,17 +422,20 @@ def _named(unit: Unit) -> str:
 def units_of(
     root: Path, files: list[str], functions: Mapping[str, tuple[str, ...] | None] | None
 ) -> list[Unit]:
-    """What a run of ``files`` is to judge, in the units a shard is given whole. With
-    ``functions``, a file it names functions of is one unit a function and any other file one
-    unit; with none, every file is one unit. Sorted, by file and by function."""
+    """What a run of ``files`` is to judge, in the units a shard is given whole: one function
+    of a file, with the mutants the generator makes of it. With ``functions``, the functions
+    it names of each file. A file it holds nothing for, or leaves out, is mutated whole, and
+    each of its functions that has mutants is a unit, as each is with no ``functions`` at
+    all: a shard is never one file, or the cut would be as lopsided as the files. Sorted, by
+    file and by function."""
     units = []
     for name in files:
-        cut_to = functions.get(name) if functions is not None else None
-        if cut_to is None:
-            units.append(Unit(name, None, mutants_in(root, name)))
-            continue
         made = Counter(mutant.rsplit("__mutmut_", 1)[0] for mutant in _mutant_names(root, name))
-        units += [Unit(name, function, made[function]) for function in cut_to]
+        cut_to = functions.get(name) if functions is not None else None
+        units += [
+            Unit(name, function, made[function])
+            for function in (sorted(made) if cut_to is None else cut_to)
+        ]
     return sorted(units, key=lambda unit: (unit.file, unit.function or ""))
 
 
@@ -1568,9 +1572,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--plan",
         action="store_true",
-        help="with --base: mutate nothing; say how many shards the change is cut into, as a "
-        "step's output for the workflow (shards=N and the matrix of them), and what each "
-        "shard holds",
+        help="with --base: mutate nothing; say how many shards the change is cut into by its "
+        "functions, as a step's output for the workflow (shards=N and the matrix of them), and "
+        "what each shard holds",
     )
     parser.add_argument(
         "--shard",
@@ -1719,19 +1723,17 @@ def main(argv: list[str] | None = None) -> int:
                         f"shard {part[0]} of {part[1]} has nothing to mutate: the change has "
                         "fewer units than shards"
                     )
+                # Asked for the mutants of its functions alone, a file mutated whole as
+                # one cut to functions: the same mutants, and only this shard's share.
                 files = sorted({unit.file for unit in mine})
-                if functions is not None:
-                    functions = {
-                        name: tuple(
-                            sorted(
-                                unit.function
-                                for unit in mine
-                                if unit.file == name and unit.function is not None
-                            )
+                functions = {
+                    name: tuple(
+                        sorted(
+                            unit.function for unit in mine if unit.file == name and unit.function
                         )
-                        or None
-                        for name in files
-                    }
+                    )
+                    for name in files
+                }
             # The shard's files are known once it is cut out, and the baseline is read before.
             if ratchet is not None:
                 ratchet = replace(ratchet, files=tuple(files))
