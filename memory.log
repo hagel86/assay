@@ -5656,3 +5656,49 @@ slab 80078696
 some avg10=0.00 avg60=0.11 avg300=0.31 total=5054942
 full avg10=0.00 avg60=0.11 avg300=0.31 total=4668828
 processes 174
+2026-12-12T20:38:06Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1096       14715          50         567       14886
+Swap:           3071          54        3017
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2097    2075 120460   02:03:52 Sl   Runner.Worker
+   2051    2044 103748   02:03:54 Sl   provjobd2515760
+   2470    2465 90868    02:03:41 S    python
+   2075    2020 76708    02:03:53 Sl   Runner.Listener
+   1104       1 44196    02:03:58 Ss   php-fpm8.5
+   2325    1183 31848    02:03:45 Sl   ExtHandler
+   1515       1 30984    02:03:57 Ssl  dockerd
+   1183       1 30696    02:03:58 Ss   Daemon
+/sys/fs/cgroup/memory.stat
+anon 354406400
+file 421281792
+kernel 144027648
+shmem 52711424
+slab 80086856
+/proc/pressure/memory
+some avg10=0.00 avg60=0.06 avg300=0.28 total=5054969
+full avg10=0.00 avg60=0.06 avg300=0.27 total=4668855
+processes 174
+2026-12-12T20:38:36Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1103       14706          50         570       14879
+Swap:           3071          54        3017
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2097    2075 120460   02:04:22 Sl   Runner.Worker
+   2051    2044 103756   02:04:24 Sl   provjobd2515760
+   2470    2465 90868    02:04:11 S    python
+   2075    2020 76708    02:04:23 Sl   Runner.Listener
+   1104       1 44196    02:04:28 Ss   php-fpm8.5
+   2325    1183 31848    02:04:15 Sl   ExtHandler
+   1515       1 30984    02:04:27 Ssl  dockerd
+   1183       1 30696    02:04:28 Ss   Daemon
+/sys/fs/cgroup/memory.stat
+anon 348565504
+file 424329216
+kernel 144097280
+shmem 52711424
+slab 80119344
+/proc/pressure/memory
+some avg10=0.00 avg60=0.03 avg300=0.25 total=5054969
+full avg10=0.00 avg60=0.03 avg300=0.24 total=4668855
+processes 174
