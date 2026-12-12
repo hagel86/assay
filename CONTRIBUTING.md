@@ -97,7 +97,10 @@ its mutant counts as killed.
 
 A mutant whose tests ran out of time counts as caught; one whose session
 ended without a verdict, or that crashed, is reported as inconclusive and
-fails the run nothing. In the nightly run, only a mutant on the allowlist that
+fail the gate on a change nothing, so long as no more than three do, or
+than a thousandth of the run's mutants above three; a nightly run's part
+is failed on none of them. In the nightly run, only a mutant on the
+allowlist that
 a test is said to have killed is asked for again, once and with the same
 time: its entry is refused as unneeded only if it is killed again, and the
 refusal names the tests that failed under it. Each test

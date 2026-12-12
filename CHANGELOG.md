@@ -186,6 +186,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the mutant is killed as by any failing test. mutmut's own sessions, which run no mutant, are
   held to nothing.
 
+- The gate on a change fails when more than three mutants come to no verdict, or more than a
+  thousandth of its mutants where that is above three. A few are the tests' own silence on a
+  loaded machine; before, any number failed nothing, and a gate in which every mutant came to no
+  verdict passed. The job that reads the shards holds what all the shards left with no verdict to
+  the same rule. A nightly run's part is failed on none of them.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._

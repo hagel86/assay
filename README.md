@@ -407,6 +407,13 @@ ends without a verdict, or that crashes, is reported as *inconclusive*, with wha
 the log and in the step's summary, and fails nothing. Under an entry on the allowlist neither is
 a kill: the entry stays, and a time-out there is reported as inconclusive too.
 
+The gate on a change fails when more than three mutants come to no verdict, or more than a
+thousandth of its mutants where that is above three: that many is not the tests' own silence but
+something broken in the run, and a gate that passed with every mutant unsettled would have
+judged nothing. The log names them after saying so. The job that reads the shards holds all the
+shards' together to the same rule. A nightly run's part is told of them and failed on none of
+them.
+
 In the nightly run a mutant on the allowlist that a test is said to have killed is run once
 more, with the same time. Killed again, its entry is refused as one the tests have made
 unneeded, and the refusal names the tests that failed under it. Not killed again, the entry
