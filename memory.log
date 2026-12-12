@@ -2482,3 +2482,49 @@ slab 128478272
 some avg10=0.00 avg60=0.00 avg300=0.00 total=909
 full avg10=0.00 avg60=0.00 avg300=0.00 total=578
 processes 177
+2026-12-12T19:28:55Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        3888       10704          50        1763       12094
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+ 374808    2676 2302548     00:42 Sl   mutmut: assay.c
+   2676    2470 1648356     51:03 Sl   mutmut
+ 379604    2676 1640336     00:27 Sl   mutmut: assay.c
+ 380392    2676 1640336     00:19 Sl   mutmut: assay.c
+ 382503    2676 1634936     00:01 R    mutmut: assay.c
+   2097    2075 141380      54:41 Sl   Runner.Worker
+   2051    2044 116780      54:43 Sl   provjobd2515760
+   2075    2020 114416      54:43 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 3072012288
+file 1722433536
+kernel 323837952
+shmem 53141504
+slab 151716896
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=911
+full avg10=0.00 avg60=0.00 avg300=0.00 total=580
+processes 177
+2026-12-12T19:29:25Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        4377       10270          50        1707       11605
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+ 374808    2676 2770816     01:12 Sl   mutmut: assay.c
+   2676    2470 1648356     51:33 Rl   mutmut
+ 385431    2676 1633640     00:00 R    mutmut: assay.c
+ 385445    2676 1633512     00:00 R    mutmut: assay.c
+   2097    2075 141388      55:11 Sl   Runner.Worker
+   2051    2044 117140      55:13 Sl   provjobd2515760
+   2075    2020 114488      55:13 Sl   Runner.Listener
+   2470    2465 111836      55:01 S    python
+/sys/fs/cgroup/memory.stat
+anon 3410530304
+file 1664745472
+kernel 405381120
+shmem 53141504
+slab 176023160
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=911
+full avg10=0.00 avg60=0.00 avg300=0.00 total=580
+processes 176
