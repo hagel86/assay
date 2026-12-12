@@ -2450,3 +2450,321 @@ def test_asking_again_runs_the_named_mutant_with_the_real_mutmut_and_reads_what_
 @pytest.mark.parametrize("status", ["timeout", "suspicious", "segfault", "inconclusive"])
 def test_a_mutant_the_tests_did_not_settle_fails_no_run(status: str) -> None:
     assert not mutation.fails_the_run(mutation.Mutant("a", status)), status
+
+
+# --- The functions a change touched ---
+
+
+# A file of many functions. A test of the project kills the mutants of each but of `twice`,
+# whose test cannot tell any of them from the original: a run over the whole file fails, and
+# one over the function a change touched passes. `third` and `fourth` have no line between
+# them, so a change to the last line of one and the first of the other is one hunk.
+_MANY_FILE = "src/calc/many.py"
+_MANY = '''"""Sums."""
+
+TOTAL = 0
+
+
+def add(a, b):
+    # The sum.
+    return a + b
+
+
+# Twice.
+def twice(x):
+    return x * 2
+
+
+def untested():
+    return "never called"
+
+
+class Math:
+    size = 3
+
+    def tri(self, a, b, c):
+        # three
+        return a + b + c
+
+    def less(self, a, b, c):
+        # minus
+        return a - b - c
+
+    def outer(self):
+        def inner():
+            # one
+            return 1
+        return inner
+
+
+def first():
+    return 1
+
+
+def second():
+    return 2
+
+
+def third(flag=False):
+    return 3
+def fourth(flag=False):
+    return 4
+'''
+_MANY_TESTS = (
+    "from calc.many import Math, add, first, fourth, second, third, twice\n\n\n"
+    "def test_add():\n"
+    "    assert add(2, 3) == 5\n"
+    "    assert add(-1, 1) == 0\n\n\n"
+    "def test_twice():\n"
+    "    assert twice(0) == 0\n\n\n"
+    "def test_math():\n"
+    "    math = Math()\n"
+    "    assert math.tri(1, 2, 3) == 6\n"
+    "    assert math.tri(1, -1, 3) == 3\n"
+    "    assert math.less(5, 1, 2) == 2\n"
+    "    assert math.less(5, 1, -2) == 6\n"
+    "    assert math.outer()() == 1\n\n\n"
+    "def test_the_rest():\n"
+    "    assert first() == 1\n"
+    "    assert second() == 2\n"
+    "    assert third() == 3\n"
+    "    assert fourth() == 4\n"
+)
+_WHOLE_FILE = [("run", "calc.many.x_*", "calc.many.xǁ*")]
+
+
+def _many(git_repo: GitRepo) -> str:
+    """The project of the file of many functions. The commit it is all in, for a base."""
+    git_repo.commit(
+        {
+            "pyproject.toml": '[tool.pytest.ini_options]\naddopts = "-p no:cacheprovider"\n',
+            "src/calc/__init__.py": "",
+            _MANY_FILE: _MANY,
+            "tests/test_many.py": _MANY_TESTS,
+        }
+    )
+    return git_repo.git("rev-parse", "HEAD").strip()
+
+
+def _gate(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, base: str, *args: str
+) -> tuple[int, list[tuple[str, ...]]]:
+    """The driver in the process, in the project's directory: its exit, and what it asked the
+    real mutmut to run. A command line it refuses is its exit 2."""
+    asked: list[tuple[str, ...]] = []
+    real = mutation._mutmut_in
+
+    def asking(root: Path, *calls: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
+        asked.append(calls)
+        return real(root, *calls, stream=stream)
+
+    monkeypatch.setattr(mutation, "_mutmut_in", asking)
+    monkeypatch.chdir(git_repo.path)
+    try:
+        code = mutation.main(["--base", base, *args])
+    except SystemExit as stopped:
+        code = int(stopped.code or 0)
+    return code, [call for call in asked if call[0] == "run"]
+
+
+def _changed(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, was: str, now: str
+) -> tuple[int, list[tuple[str, ...]]]:
+    """The gate over a change that puts ``now`` in place of the first ``was`` in the file of
+    many functions: its exit, and what it asked mutmut to run."""
+    base = _many(git_repo)
+    git_repo.commit({_MANY_FILE: _MANY.replace(was, now, 1)})
+    return _gate(monkeypatch, git_repo, base, "--functions")
+
+
+def test_a_change_inside_one_function_has_that_function_s_mutants_run_alone(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The gate mutates the whole of every file a change touches, and a file holds functions
+    # the change did not go near, with mutants no test of the project kills. A change put
+    # inside one function is judged on that function's mutants alone; the rest are not
+    # judged at all, and are not taken for mutants the run forgot to check.
+    code, asked = _changed(monkeypatch, git_repo, "    return a + b\n", "    return b + a\n")
+
+    assert asked == [("run", "calc.many.x_add__mutmut_*")], asked
+    assert code == 0, capsys.readouterr().out
+    assert "1 mutants: 1 killed, 0 survived" in capsys.readouterr().out
+
+
+def test_without_the_functions_a_change_touched_whole_files_are_mutated_as_before(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = _many(git_repo)
+    git_repo.commit({_MANY_FILE: _MANY.replace("    return a + b\n", "    return b + a\n")})
+
+    code, asked = _gate(monkeypatch, git_repo, base)
+
+    assert asked == [("run",)], asked
+    assert code == 1, capsys.readouterr().out
+    assert "survived  calc.many.x_twice__mutmut_1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("was", "now"),
+    [
+        pytest.param('"""Sums."""\n', '"""Sums and differences."""\n', id="the-module-docstring"),
+        pytest.param("TOTAL = 0\n", "TOTAL = 1\n", id="a-module-constant"),
+        pytest.param("TOTAL = 0\n\n", "", id="a-module-constant-deleted"),
+        pytest.param('"""Sums."""\n', '"""Sums."""\nimport functools\n', id="an-import-added"),
+        pytest.param("    size = 3\n", "    size = 4\n", id="a-class-attribute"),
+        pytest.param("# Twice.\n", "# Twice over.\n", id="a-comment-between-functions"),
+        pytest.param("# Twice.\n", "", id="a-comment-between-functions-deleted"),
+        pytest.param(
+            'def untested():\n    return "never called"\n\n\n', "", id="a-function-deleted-whole"
+        ),
+        pytest.param("def untested():\n", "def untested_again():\n", id="a-function-renamed"),
+        pytest.param(
+            "    return 3\ndef fourth(flag=False):\n",
+            "    value = 3\n    return value\ndef fourth(flag=True):\n",
+            id="one-hunk-over-two-functions",
+        ),
+    ],
+)
+def test_a_change_that_cannot_be_put_inside_functions_is_the_whole_file(
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    was: str,
+    now: str,
+) -> None:
+    # Module-level code, a class attribute, a hunk over two functions, a function deleted
+    # whole or renamed: any function of the file may be changed in what it sees, so every
+    # mutant of the file runs. A comment between functions is no function's, and a change
+    # that touches no function at all is not one to judge nothing on.
+    code, asked = _changed(monkeypatch, git_repo, was, now)
+
+    assert asked == _WHOLE_FILE, (asked, capsys.readouterr().out)
+    assert code == 1, capsys.readouterr().out
+    assert "survived  calc.many.x_twice__mutmut_1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("was", "now", "function"),
+    [
+        pytest.param("        # three\n", "        # three!\n", "xǁMathǁtri", id="a-method"),
+        pytest.param("            # one\n", "            # one!\n", "xǁMathǁouter", id="a-nested"),
+        pytest.param(
+            "    def less(self, a, b, c):\n",
+            "    def less(self, a, b, total):\n",
+            "xǁMathǁless",
+            id="a-signature",
+        ),
+        pytest.param("    # The sum.\n", "", "x_add", id="a-line-deleted-inside"),
+    ],
+)
+def test_a_method_a_nested_function_and_a_signature_are_the_function_they_are_in(
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    was: str,
+    now: str,
+    function: str,
+) -> None:
+    code, asked = _changed(monkeypatch, git_repo, was, now)
+
+    assert asked == [("run", f"calc.many.{function}__mutmut_*")], (asked, capsys.readouterr().out)
+    assert code == 0, capsys.readouterr().out
+
+
+def test_a_change_in_two_functions_has_both_run(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = _many(git_repo)
+    git_repo.commit(
+        {
+            _MANY_FILE: _MANY.replace("        # three\n", "        # three!\n").replace(
+                "        # minus\n", "        # minus!\n"
+            )
+        }
+    )
+
+    code, asked = _gate(monkeypatch, git_repo, base, "--functions")
+
+    assert asked == [("run", "calc.many.xǁMathǁless__mutmut_*", "calc.many.xǁMathǁtri__mutmut_*")]
+    assert code == 0, capsys.readouterr().out
+
+
+def test_a_definition_added_between_definitions_is_the_one_it_defines(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A method added at the end of its class comes with the blank lines around it, which are
+    # no function's. They are no module-level code either.
+    added = "\n\n    def more(self):\n        # seven\n        return 7\n\n"
+    code, asked = _changed(
+        monkeypatch, git_repo, "        return inner\n", f"        return inner{added}"
+    )
+
+    assert asked == [("run", "calc.many.xǁMathǁmore__mutmut_*")], (asked, capsys.readouterr().out)
+    assert code == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("how", ["new", "renamed"])
+def test_a_new_file_and_a_renamed_one_are_mutated_whole(
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+) -> None:
+    base = _many(git_repo)
+    if how == "new":
+        git_repo.commit({"src/calc/fresh.py": "def fresh():\n    return 1\n"})
+        whole = [("run", "calc.fresh.x_*", "calc.fresh.xǁ*")]
+    else:
+        git_repo.git("mv", _MANY_FILE, "src/calc/renamed.py")
+        git_repo.commit(
+            {
+                "src/calc/renamed.py": _MANY.replace("    # The sum.\n", "    # The sum!\n"),
+                "tests/test_many.py": _MANY_TESTS.replace("calc.many", "calc.renamed"),
+            }
+        )
+        whole = [("run", "calc.renamed.x_*", "calc.renamed.xǁ*")]
+
+    code, asked = _gate(monkeypatch, git_repo, base, "--functions")
+
+    assert asked == whole, (asked, capsys.readouterr().out)
+    assert code == (0 if how == "new" else 1), capsys.readouterr().out
+
+
+def test_an_entry_for_a_function_the_run_was_not_asked_for_is_another_run_s_to_judge(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # As an entry for a file the run did not mutate is: this run mutated the file, and was
+    # asked for one function in it. The entry's fingerprint is not held against a mutant the
+    # run never came to.
+    base = _many(git_repo)
+    git_repo.commit(
+        {
+            _MANY_FILE: _MANY.replace("    return a + b\n", "    return b + a\n"),
+            _ALLOWLIST: "calc.many.x_twice__mutmut_1@00000000: the test cannot tell\n",
+        }
+    )
+
+    code, asked = _gate(monkeypatch, git_repo, base, "--functions")
+
+    assert asked == [("run", "calc.many.x_add__mutmut_*")], asked
+    assert code == 0, capsys.readouterr().out
+
+
+def test_an_entry_for_a_mutant_the_function_asked_for_no_longer_has_is_still_stale(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = _many(git_repo)
+    git_repo.commit(
+        {
+            _MANY_FILE: _MANY.replace("    return a + b\n", "    return b + a\n"),
+            _ALLOWLIST: "calc.many.x_add__mutmut_9@00000000: nothing makes this mutant\n",
+        }
+    )
+
+    code, asked = _gate(monkeypatch, git_repo, base, "--functions")
+
+    assert asked == [("run", "calc.many.x_add__mutmut_*")], asked
+    assert code == 1, capsys.readouterr().out
+    assert "mutation: mutmut-allowlist.txt:1: calc.many.x_add__mutmut_9: no mutant" in (
+        capsys.readouterr().out
+    )
