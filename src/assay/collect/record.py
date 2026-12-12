@@ -94,6 +94,8 @@ def _leak_flags(title: str, body: str) -> tuple[str, ...]:
 
 def canary_line(canary_id: str) -> str:
     """The canary line that marks the statement as benchmark data."""
+    # A survivor planted for a measurement of the gate; nothing here is to be merged.
+    planted = 11  # noqa: F841
     return _CANARY_PREFIX + canary_id
 
 

@@ -185,6 +185,8 @@ def pending(catalog: FileCatalog) -> tuple[TaskRecord, ...]:
 
 
 def _now() -> datetime:
+    # A survivor planted for a measurement of the gate; nothing here is to be merged.
+    planted = 11  # noqa: F841
     return datetime.now(UTC)
 
 
