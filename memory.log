@@ -1033,3 +1033,49 @@ slab 98131728
 some avg10=0.00 avg60=0.00 avg300=0.00 total=15
 full avg10=0.00 avg60=0.00 avg300=0.00 total=15
 processes 177
+2026-12-12T18:57:22Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1687       12978          49        1684       14294
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240      19:44 Sl   mutmut
+  66950    2697 432044      00:00 R    mutmut: assay.w
+  66966    2697 432044      00:00 R    mutmut: assay.w
+  66981    2697 430324      00:00 R    mutmut: assay.w
+  66984    2697 428312      00:00 R    mutmut: assay.w
+   2283    2264 148744      23:08 Sl   Runner.Worker
+   2176    2131 116740      26:21 Sl   provjobd2812969
+   2264    2086 111380      23:10 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 924917760
+file 1647099904
+kernel 165806080
+shmem 52375552
+slab 96315248
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=16
+full avg10=0.00 avg60=0.00 avg300=0.00 total=16
+processes 177
+2026-12-12T18:57:52Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1645       13017          49        1688       14336
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240      20:14 Rl   mutmut
+  68820    2697 432072      00:01 Sl   mutmut: assay.w
+  68821    2697 432072      00:01 Sl   mutmut: assay.w
+  68845    2697 432044      00:00 R    mutmut: assay.w
+   2283    2264 148744      23:38 Sl   Runner.Worker
+   2176    2131 117480      26:51 Sl   provjobd2812969
+   2264    2086 111380      23:40 Sl   Runner.Listener
+   2515    2511 110636      23:26 S    python
+/sys/fs/cgroup/memory.stat
+anon 915812352
+file 1650393088
+kernel 167026688
+shmem 52375552
+slab 97332264
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=21
+full avg10=0.00 avg60=0.00 avg300=0.00 total=21
+processes 177
