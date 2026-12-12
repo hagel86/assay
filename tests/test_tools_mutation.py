@@ -2568,12 +2568,9 @@ def _mutmut_noting(
         if args[0] == "run":
             runs += 1
             if runs in noted:
-                where = (
-                    Path(os.environ["PYTEST_DEBUG_TEMPROOT"])
-                    / f"{mutation_temps.PREFIX}{os.getpid()}-notes"
-                )
+                where = mutation._notes_dir()
                 where.mkdir(exist_ok=True)
-                (where / "failed").write_text(noted[runs], encoding="utf-8")
+                (where / mutation.FAILED).write_text(noted[runs], encoding="utf-8")
         return answer(root, *args, stream=stream)
 
     monkeypatch.setattr(mutation, "_mutmut_in", noting)

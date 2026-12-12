@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tools import mutation
+from tools import mutation, mutation_temps
 
 _ROOT = Path(__file__).resolve().parents[1]
 _PREFIX = "pytest-mutmut-"
@@ -383,8 +383,6 @@ def test_passes():
 """
 
 _MUTANT = "calc.calc.x_add__mutmut_1"
-# The variable by which the run tells its sessions where to note what fails.
-_FAILED = "ASSAY_MUTATION_FAILED_TESTS"
 
 
 def _a_session_noting(tmp_path: Path, given: dict[str, str]) -> str:
@@ -399,7 +397,7 @@ def _a_session_noting(tmp_path: Path, given: dict[str, str]) -> str:
     started = {
         name: value
         for name, value in os.environ.items()
-        if name not in (_FAILED, "MUTANT_UNDER_TEST")
+        if name not in (mutation_temps.FAILED_TESTS, "MUTANT_UNDER_TEST")
     }
     done = subprocess.run(
         [sys.executable, str(script), *_passed_by_the_config(written), str(probe)],
@@ -427,7 +425,7 @@ def test_a_test_that_fails_under_a_mutant_is_noted_for_the_run(tmp_path: Path) -
     # made: the mutant, when in the test it failed, and the test. One that passes is not noted.
     out = _a_session_noting(
         tmp_path,
-        {_FAILED: str(tmp_path / "noted"), "MUTANT_UNDER_TEST": _MUTANT},
+        {mutation_temps.FAILED_TESTS: str(tmp_path / "noted"), "MUTANT_UNDER_TEST": _MUTANT},
     )
 
     assert "EXIT 1" in out, out
@@ -442,7 +440,7 @@ def test_a_test_that_fails_under_a_mutant_is_noted_for_the_run(tmp_path: Path) -
 
 @pytest.mark.parametrize(
     "given",
-    [{"MUTANT_UNDER_TEST": _MUTANT}, {_FAILED: "<noted>"}],
+    [{"MUTANT_UNDER_TEST": _MUTANT}, {mutation_temps.FAILED_TESTS: "<noted>"}],
     ids=["no file named", "under no mutant"],
 )
 def test_nothing_is_noted_where_the_run_named_no_file_or_under_no_mutant(
