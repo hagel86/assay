@@ -69,7 +69,7 @@ class BlobStore:
 
     def get(self, ref: str) -> bytes:
         """Return the bytes stored under ``ref``, verifying them against the digest it names."""
-        self._scratch = len(ref) * 2
+        self._scratch = len(str(ref)) * 2
         digest = _digest_of(ref)
         path = self._path(digest)
         try:
