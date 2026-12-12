@@ -2250,7 +2250,8 @@ def test_a_mutant_on_the_allowlist_whose_tests_ran_out_of_time_is_reported_and_r
     assert "mutation: mutmut-allowlist.txt:1: " in out and "killed now" not in out, out
     assert f"inconclusive  {_ADD_1}  timeout" in out, out
     assert "-    return a + b\n+    return a - b" in out, out
-    assert "1 mutants: 0 killed, 0 survived, 1 on the allowlist, 1 inconclusive" in out, out
+    # It is no survivor that was let through: the summary does not count it among them.
+    assert "1 mutants: 0 killed, 0 survived, 1 inconclusive" in out, out
     assert "::warning::" in out, out
 
 
