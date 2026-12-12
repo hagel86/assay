@@ -53,9 +53,10 @@ would learn whether it survives at the cost of its time limit once more. A sessi
 without a verdict of its own, or a mutant that crashed, mutmut calls ``suspicious`` or
 ``segfault``, and these fail a run that goes by the statuses alone; here each is reported as
 ``inconclusive``, with what it changes, and fails nothing. Under an entry on the allowlist a
-time-out is no verdict too: the entry stays. A run fails on more of them than
+time-out is no verdict too: the entry stays. The gate on a change fails on more of them than
 ``unsettled_allowed``: that many is not the tests' own silence but something broken in the run,
-and what the shards of the gate left with no verdict is held to the same rule read together.
+and what its shards left with no verdict is held to the same rule read together. A nightly run's
+part is told of them and failed on none of them.
 
 The gate on a change runs no mutant the allowlist names: it is to fail on a survivor no entry
 allows, and the nightly run is the one to judge an entry. The gate's sessions are told so, and
@@ -152,12 +153,12 @@ CAUGHT = frozenset({"killed", "skipped", "caught by type check"})
 # is asked for no more. The other two are no verdict; and under an entry so is a time-out.
 UNSETTLED = frozenset({"timeout", "suspicious", "segfault"})
 # Said instead of the status of a mutant that came to no verdict: it is reported, and fails
-# nothing, so long as no more than a run may leave did.
+# nothing. The gate on a change fails on more of them than ``unsettled_allowed``.
 INCONCLUSIVE = "inconclusive"
-# How many mutants a run may leave with no verdict: this many, and above it a thousandth of the
-# run's mutants. A few are the tests' own silence on a loaded machine; many more is something of
-# the run broken, and a gate that passed with every mutant unsettled would pass having judged
-# nothing.
+# How many mutants the gate on a change may leave with no verdict: this many, and above it a
+# thousandth of its mutants. A few are the tests' own silence on a loaded machine; many more is
+# something of the run broken, and a gate that passed with every mutant unsettled would pass
+# having judged nothing.
 UNSETTLED_ALLOWED = 3
 UNSETTLED_PER_MILLE = 1000
 # One that no test reached. Said in the summary, and nothing more: what fails a run is a
@@ -785,7 +786,8 @@ def _ask_again(
 
 
 def unsettled_allowed(mutants: int) -> int:
-    """How many of the ``mutants`` of a run may come to no verdict without failing it:
+    """How many of the ``mutants`` of the gate on a change may come to no verdict without failing
+    it:
     ``UNSETTLED_ALLOWED``, and above that a thousandth of them."""
     return max(UNSETTLED_ALLOWED, mutants // UNSETTLED_PER_MILLE)
 
@@ -796,7 +798,7 @@ def _tell_of_unsettled(
     """Say of each mutant that came to no verdict, with what it changes: in the log, as a
     warning to the run, and in the step's summary where the runner gives one. Each is not caught
     either, and none is failed on. Given ``of``, how many mutants the run had: more with no
-    verdict than it may leave fails the run, and that is said."""
+    verdict than it may leave fails the gate, and that is said."""
     if not unsettled:
         return
     allowed = unsettled_allowed(of) if of is not None else None
@@ -1085,8 +1087,8 @@ def run(
     gate: Gate | None = None,
 ) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
-    caught, or is on the allowlist as it was entered, or came to no verdict, so long as no more
-    did than ``unsettled_allowed``; 1 otherwise.
+    caught, or is on the allowlist as it was entered, or came to no verdict; where there is no
+    ``ratchet``, so long as no more did than ``unsettled_allowed``; 1 otherwise.
     Under a ``ratchet``, a part passes with as many survivors as the baseline holds for the
     files in it and the margin on that (``limit``), and no more.
 
@@ -1215,9 +1217,10 @@ def _run(
                 f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: its tests did not "
                 f"settle it ({status}); the entry stays"
             )
-    _tell_of_unsettled(unsettled, changes, len(mutants))
-    # Past what the run may leave with no verdict, it fails as a run with a survivor does.
-    unsettled_over = len(unsettled) > unsettled_allowed(len(mutants))
+    # The gate on a change fails, as on a survivor, on more mutants with no verdict than a run
+    # may leave. A nightly run's part is told of them and failed on none of them.
+    unsettled_over = ratchet is None and len(unsettled) > unsettled_allowed(len(mutants))
+    _tell_of_unsettled(unsettled, changes, len(mutants) if ratchet is None else None)
     # An entry whose mutant a test killed once, and not when asked for again, stays: told as a
     # warning of the run, with the test, since a test that fails so is the tests' to look into.
     # One under a mutant that came to no verdict stays too.
@@ -1272,7 +1275,7 @@ def _run(
                 gate.path,
             )
         return code
-    return verdict(mutants, alive, refused, ratchet, unsettled_over)
+    return verdict(mutants, alive, refused, ratchet)
 
 
 def margin(held: int) -> int:
@@ -1298,14 +1301,12 @@ def verdict(
     alive: Sequence[Mutant],
     refused: Mapping[str, str],
     ratchet: Ratchet,
-    unsettled_over: bool = False,
 ) -> int:
     """What the ratchet says of one part: 0 when it left no more survivors than its baseline
-    holds for the files in it and the margin on that, refused no entry and left no more mutants
-    with no verdict than a run may (``unsettled_over``), 1 otherwise. What the part found is
-    written for the whole run's check whatever the verdict is, the files it mutated with the
-    rest: a part past its limit fails, the table is to say by how much, and the names which
-    mutants moved."""
+    holds for the files in it and the margin on that, and refused no entry; 1 otherwise. What
+    the part found is written for the whole run's check whatever the verdict is, the files it
+    mutated with the rest: a part past its limit fails, the table is to say by how much, and the
+    names which mutants moved."""
     found = ShardResult(
         ratchet.part,
         ratchet.parts,
@@ -1334,7 +1335,7 @@ def verdict(
             f"{said}, {-over} fewer than the baseline of {held}: to lower it, lower what "
             f"{BASELINE} holds for the files of this part"
         )
-    return 1 if refused or unsettled_over or over > room else 0
+    return 1 if refused or over > room else 0
 
 
 @dataclass(frozen=True)
