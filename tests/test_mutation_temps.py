@@ -70,11 +70,11 @@ else:
 
 # A test that keeps a file of its own and says where, on a line of its own: a progress dot
 # may stand before it with no newline after it.
-_PROBE = '''def test_a_file_of_its_own(tmp_path) -> None:
+_PROBE = """def test_a_file_of_its_own(tmp_path) -> None:
     kept = tmp_path / "kept"
     kept.write_text("yes", encoding="utf-8")
     print("\\nKEPT=" + str(kept))
-'''
+"""
 
 # One parent and the sessions it forks a child for each, as mutmut's fork server has them:
 # the tests are collected once in the parent, which is where the plugin the configuration
@@ -143,7 +143,7 @@ for path in sys.argv[1:]:
 
 # The tests of a run in which every test is to run pytest again in the process of the run. The
 # second keeps a file after the first's session has ended.
-_NESTED = '''import os
+_NESTED = """import os
 
 import pytest
 
@@ -161,7 +161,7 @@ def test_one_after_it(tmp_path):
     kept = tmp_path / "kept"
     kept.write_text("yes", encoding="utf-8")
     print("\\nKEPT=" + str(kept) + "\\nORDER=after")
-'''
+"""
 
 
 def _passed_by_the_config(where: Path) -> list[str]:
