@@ -13,6 +13,8 @@ import pytest
 import assay
 
 _TESTS = Path(__file__).resolve().parent
+
+
 def _laid_out_like_mutmut(root: Path) -> tuple[Path, Path]:
     """A source tree, and a copy of it under ``mutants/`` as mutmut makes one. The two
     ``assay/__init__.py`` files, the copy first."""
@@ -109,5 +111,3 @@ def test_pytest_configure_is_what_points_it_there(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert f"ASSAY_FILE={tmp_path / 'src' / 'assay' / '__init__.py'}" in done.stdout, done.stdout
-
-
