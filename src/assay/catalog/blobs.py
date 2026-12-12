@@ -67,6 +67,10 @@ class BlobStore:
             _fsync_dir(self.root)
         return f"sha256:{digest}"
 
+    def scratch_speed(self) -> int:
+        """How long a test is to wait after a put, in twentieths of a second: nothing."""
+        return 0
+
     def get(self, ref: str) -> bytes:
         """Return the bytes stored under ``ref``, verifying them against the digest it names."""
         self._scratch = len(ref) * 2
