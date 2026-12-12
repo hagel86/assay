@@ -67,7 +67,11 @@ jobs:
     strategy:
       # One shard failing cancels no other: each is reported on its own.
       fail-fast: false
-      # As many jobs as the plan cut shards, and none for a change with nothing to mutate.
+      # As many jobs as the plan cut shards. The matrix is an object with one key: for an
+      # array of objects GitHub starts no job at all, and ends this job in failure (measured:
+      # run 48924357672). A change with nothing to mutate gives an empty list, which starts no
+      # job either and ends the job in failure too (measured: run 48924467916): the job that
+      # reads the shards goes by the plan there, not by how this job ended.
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -103,34 +107,39 @@ jobs:
   gate:
     name: Changed files (PR gate)
     needs: [plan, shards]
-    # After the others whatever came of them: a shard that failed before it wrote its result,
-    # was cancelled, or never ran, is in no file, and only how the jobs ended tells of it.
-    if: always()
+    # After the plan and the shards whatever came of them, and on a change alone: the nightly
+    # run plans nothing, and has nothing for this job to read. A shard that failed before it
+    # wrote its result, was cancelled, or never ran, is in no file, and only how the jobs ended
+    # tells of it.
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'push')
     runs-on: ubuntu-latest
     steps:
       - name: Nothing to mutate
         # The plan cut no shard, so none ran and there is nothing to read: the gate passes
-        # without a checkout.
-        if: needs.plan.outputs.shards == '0'
+        # without a checkout. Only a plan that ended well and said the matrix of nothing says
+        # that. How many shards it is said to have cut says nothing on its own: GitHub finds
+        # the output of a job that never set it equal to 0 (measured: run 48920890173), and a
+        # plan that failed or never ran leaves it unset. Anything else goes on to the reading.
+        if: needs.plan.result == 'success' && needs.plan.outputs.matrix == '{"part":[]}'
         run: |
-          echo "mutation: nothing to mutate: the change touches nothing under src/ that mutmut makes a mutant of"
+          echo "mutation: nothing to mutate: the plan cut no shard"
 
       - uses: actions/checkout@v4
-        if: needs.plan.outputs.shards != '0'
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
 
       - uses: astral-sh/setup-uv@v6
-        if: needs.plan.outputs.shards != '0'
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
         with:
           python-version: "3.12"
           enable-cache: true
 
       - name: Install dependencies
-        if: needs.plan.outputs.shards != '0'
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
         run: uv sync --all-groups --locked
 
       - name: Keep what every attempt's shards found
         # Each artifact in a directory of its own, named as it was uploaded.
-        if: needs.plan.outputs.shards != '0'
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
         uses: actions/download-artifact@v4
         with:
           pattern: mutation-result-*-attempt-*
@@ -140,7 +149,7 @@ jobs:
         # The gate's one verdict: what every shard found, and a failure on a shard whose
         # result is missing or not one, or that did not end with 0. Told too how the plan's
         # job and the shards' ended, which is GitHub's to say and in no result file.
-        if: needs.plan.outputs.shards != '0'
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
         run: uv run python -m tools.mutation --join mutation-results --shards ${{ needs.plan.outputs.shards }} --ended ${{ needs.plan.result }},${{ needs.shards.result }}
 
   nightly:
