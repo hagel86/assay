@@ -2376,6 +2376,92 @@ def test_with_no_step_summary_to_write_to_the_report_goes_to_the_log_alone(
     assert f"inconclusive  {_ADD_1}  suspicious" in capsys.readouterr().out
 
 
+def _with_no_verdict(count: int, of: int, name: str = "calc.calc.x_f__mutmut_{}") -> str:
+    """What ``mutmut results`` says of ``of`` mutants of which the first ``count`` came to no
+    verdict and the rest were killed."""
+    return _results_of(
+        *(f"{name.format(number)}: suspicious" for number in range(1, count + 1)),
+        *(f"{name.format(number)}: killed" for number in range(count + 1, of + 1)),
+    )
+
+
+def test_three_mutants_with_no_verdict_fail_no_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A few mutants the tests did not settle are the tests' own silence, on a loaded machine.
+    asked = _mutmut_saying(monkeypatch, [_with_no_verdict(3, 9)] * 2)
+
+    assert mutation.run(tmp_path, [_CALC], everything=False) == 0
+
+    assert _runs(asked) == [("run",)], asked
+    out = capsys.readouterr().out
+    assert (
+        "mutation: 3 mutant(s) the tests gave no verdict on: inconclusive, and not failed on"
+        in (out)
+    ), out
+    assert "9 mutants: 6 killed, 0 survived, 3 inconclusive" in out, out
+
+
+def test_more_than_three_mutants_with_no_verdict_fail_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # More than three is not silence: something of the run is broken, and a gate that passed
+    # with every mutant unsettled would pass having judged nothing.
+    asked = _mutmut_saying(monkeypatch, [_with_no_verdict(4, 9)] * 2)
+
+    assert mutation.run(tmp_path, [_CALC], everything=False) == 1
+
+    assert _runs(asked) == [("run",)], asked
+    out = capsys.readouterr().out
+    assert (
+        "mutation: 4 mutant(s) the tests gave no verdict on: more than the 3 a run of 9 mutants "
+        "may leave: the run fails"
+    ) in out, out
+    for number in range(1, 5):
+        assert f"inconclusive  calc.calc.x_f__mutmut_{number}  suspicious" in out, out
+    assert "not failed on" not in out, out
+
+
+@pytest.mark.parametrize(("of", "count", "code"), [(10_000, 10, 0), (10_000, 11, 1)])
+def test_above_three_a_thousandth_of_a_run_may_come_to_no_verdict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    of: int,
+    count: int,
+    code: int,
+) -> None:
+    # A run of ten thousand mutants may leave ten with no verdict, and not eleven.
+    asked = _mutmut_saying(monkeypatch, [_with_no_verdict(count, of)] * 2)
+
+    assert mutation.run(tmp_path, [_CALC], everything=False) == code
+
+    assert _runs(asked) == [("run",)], asked
+    out = capsys.readouterr().out
+    if code:
+        assert (
+            "mutation: 11 mutant(s) the tests gave no verdict on: more than the 10 a run of "
+            "10,000 mutants may leave: the run fails"
+        ) in out, out
+    else:
+        assert "the run fails" not in out, out
+
+
+def test_the_step_summary_says_that_a_run_fails_on_so_many_with_no_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    summary = tmp_path / "step-summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    _mutmut_saying(monkeypatch, [_with_no_verdict(4, 9)] * 2)
+
+    assert mutation.run(tmp_path, [_CALC], everything=False) == 1
+
+    written = summary.read_text(encoding="utf-8")
+    assert "## Mutants the tests did not settle: 4" in written, written
+    assert "More of them than the run may leave: it fails." in written, written
+    assert "Not failed on" not in written, written
+
+
 def test_no_mutant_is_asked_again_whose_tests_settled_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3788,6 +3874,58 @@ def test_the_reading_says_that_those_on_the_allowlist_were_not_run(
         "mutation: those on the allowlist were not run: the nightly run judges them and "
         "their entries"
     ) in out, out
+
+
+def _a_shard_with_no_verdict(where: Path, part: int, of: int, count: int) -> None:
+    """A shard's kept result: ``count`` of its ten mutants came to no verdict, each its own
+    mutant."""
+    _kept_result(
+        where,
+        part,
+        1,
+        of=of,
+        found={"killed": 10 - count, "inconclusive": count},
+        unsettled=[
+            _SHOWN.replace(": survived", ": suspicious").replace(_ADD_1, f"{_ADD_1}{number}")
+            for number in range(count)
+        ],
+    )
+
+
+_NO_VERDICT_IN_ALL = (
+    "mutation: {} mutant(s) in all the tests gave no verdict on: more than the 3 the {} "
+    "mutants of the shards may leave"
+)
+
+
+@pytest.mark.parametrize(
+    ("counts", "code", "said"),
+    [
+        (1, 0, _NO_VERDICT_IN_ALL.format(3, 30)),
+        (2, 1, _NO_VERDICT_IN_ALL.format(6, 30)),
+    ],
+    ids=["three-in-all", "six-in-all"],
+)
+def test_the_reading_fails_on_more_mutants_with_no_verdict_than_the_shards_may_leave(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    counts: int,
+    code: int,
+    said: str,
+) -> None:
+    # What each shard leaves with no verdict is read together, and each may leave three of its
+    # own: two in each of three shards are past what the whole run may leave.
+    where = tmp_path / "mutation-results"
+    for part in range(1, 4):
+        _a_shard_with_no_verdict(where, part, 3, counts)
+
+    ended = "success,success"
+
+    assert _exit_of(["--join", str(where), "--shards", "3", "--ended", ended]) == code
+
+    out, err = capsys.readouterr()
+    assert (said in err) is bool(code), (said, out, err)
+    assert "more than" not in out, out
 
 
 def test_the_reading_passes_when_every_shard_passed_and_counts_what_they_found_together(
