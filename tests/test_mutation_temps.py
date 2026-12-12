@@ -402,17 +402,18 @@ _DEEP = "\n\n\n".join(
 def _a_session_noting(tmp_path: Path, given: dict[str, str], probe: str = _FAILS_TWICE) -> str:
     """A session of ``probe``'s tests with the plugin loaded, under the environment the gate's
     sessions are started in and ``given`` over it; what the session printed. What this session
-    itself was started with of the two is not passed on."""
+    itself was started with of the three is not passed on."""
     tests = _a_tree_like_mutants(tmp_path, probe)
     script = tmp_path / "noted.py"
     script.write_text(_NOTED, encoding="utf-8")
     config = tmp_path / "written"
     config.mkdir()
-    started = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in (mutation_temps.FAILED_TESTS, "MUTANT_UNDER_TEST")
-    }
+    kept_back = (
+        mutation_temps.FAILED_TESTS,
+        mutation_temps.SKIP_ALLOWLISTED,
+        "MUTANT_UNDER_TEST",
+    )
+    started = {name: value for name, value in os.environ.items() if name not in kept_back}
     done = subprocess.run(
         [sys.executable, str(script), *_passed_by_the_config(config), str(tests)],
         cwd=tmp_path / "mutants",
