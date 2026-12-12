@@ -67,8 +67,12 @@ Every pull request has the `src/` files it changed mutated, and fails on a mutan
 test can tell from the original. By hand on a branch:
 
 ```bash
-uv run python -m tools.mutation --base origin/main
+uv run python -m tools.mutation --base origin/main --functions
 ```
+
+`--functions` mutates the functions the change touched in each file, and
+the whole of a file where the change cannot be put inside functions. Without
+it every changed file is mutated whole.
 
 A survivor is allowed only when it is *equivalent* — it behaves as the original does
 for every input, so no test could fail on it — and is then listed in

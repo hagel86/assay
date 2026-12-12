@@ -1,6 +1,7 @@
 """Mutation testing for a change: the source files it touched, or all of them.
 
     uv run python -m tools.mutation --base origin/main   # what a pull request changed
+    uv run python -m tools.mutation --base origin/main --functions   # the functions it touched
     uv run python -m tools.mutation --all                 # every file under src/, nightly
     uv run python -m tools.mutation --all --shard 3/6     # the third of six parts of that
     uv run python -m tools.mutation --all --shard 3/6 --baseline mutmut-baseline.json \\
@@ -22,6 +23,10 @@ own.
 The nightly run's parts are cut by the number of mutants in their files, as mutmut's own
 generator counts them, so that the parts share the mutants and not the bytes. A file's bytes
 say little of the work it is: one has a mutant to a dozen bytes of it, another to fifty.
+
+With ``--functions`` a pull request's run mutates the functions the change touched in each
+file, and judges their mutants alone; the whole of a file where the change cannot be put
+inside functions (``changed_functions``).
 
 A mutant the tests did not settle is not judged on one run. mutmut counts a mutant whose
 tests ran out of their time with the killed; a session that ended without a verdict of its

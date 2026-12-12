@@ -88,6 +88,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `review.min_brief_chars` (default 40) and `--force` on `assay review approve`. A requirements brief shorter than the minimum, or a placeholder — it says TODO, TBD, FIXME, placeholder or lorem ipsum, is one character repeated, or is the bucket's own name — is refused with `brief_guardrail` and nothing is written. `--force` approves the brief as it is, and the audit row's reasons say that it was forced and what was refused. `assay collect --dry-run` prints the test paths each source is collected under.
 
+- `python -m tools.mutation --base REF --functions`: the run mutates the functions the change
+  touched in each file under `src/`, and judges their mutants alone. A change that cannot be
+  put inside functions — module-level code, an import, a class attribute, a hunk over two
+  functions, a function deleted whole or renamed, a file new or renamed — takes the whole
+  file. Without the option every changed file is mutated whole, as before.
+
 ### Changed
 
 - Every collector config's digest changes twice: each environment gained `report_path` and each
