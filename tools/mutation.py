@@ -12,6 +12,10 @@ mutmut makes the mutants and runs the tests on each. This says which files to mu
 from a clean slate every time, reads what came out, and exits 1 unless every mutant was
 caught by a test, or is on the allowlist (``mutmut-allowlist.txt``) with a reason.
 
+The sessions mutmut runs keep their temporary files each under a root of its own, which the
+session takes away when it ends: a plugin the driver has every session load does that
+(``tools/mutation_temps.py``).
+
 The nightly run's parts are cut by the number of mutants in their files, as mutmut's own
 generator counts them, so that the parts share the mutants and not the bytes. A file's bytes
 say little of the work it is: one has a mutant to a dozen bytes of it, another to fifty.
@@ -77,6 +81,10 @@ BASELINE = "mutmut-baseline.json"
 # left 2, 7 and 9 more in three parts with nothing changed. A part is failed by more than
 # the count can move.
 MARGIN_PERCENT = 2
+# The pytest plugin every session of a run loads by name, as the configuration written says:
+# it keeps the sessions' temporary files apart. It is imported from the directory of the
+# driver, which is put on the path of every mutmut started.
+PLUGIN = "tools.mutation_temps"
 
 # What mutmut calls a mutant that the run may go on past. A mutant is caught when a test
 # fails on it. ``timeout`` is one the tests never finished on, which counts as caught in
@@ -216,8 +224,9 @@ def copied_along(root: Path) -> list[str]:
 
 
 def write_config(root: Path, files: list[str] | None) -> Path:
-    """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, and
-    ``files`` alone, when given, its to mutate. The file written."""
+    """Write what mutmut is to do into ``setup.cfg``: all of ``src/`` is its to copy, ``files``
+    alone, when given, its to mutate, and every session it runs is to load the plugin that
+    keeps the sessions' temporary files apart (``tools/mutation_temps.py``). The file written."""
     config = root / CONFIG
     if config.exists():
         raise MutationError(
@@ -232,6 +241,7 @@ def write_config(root: Path, files: list[str] | None) -> Path:
     if files is not None:
         lines.append("only_mutate =")
         lines += [f"    {name}" for name in files]
+    lines += ["pytest_add_cli_args =", "    -p", f"    {PLUGIN}"]
     config.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return config
 
@@ -247,12 +257,22 @@ def _mutmut() -> str:
     return found
 
 
+_HERE = Path(__file__).resolve().parents[1]
+
+
 def _mutmut_in(root: Path, *args: str, stream: bool = False) -> subprocess.CompletedProcess[str]:
-    """``mutmut <args>``, run in ``root``. Its output is passed through when ``stream`` is
-    set, and captured otherwise."""
+    """``mutmut <args>``, run in ``root`` with the directory of this driver first on the path:
+    the sessions mutmut runs load the plugin by its name, out of the configuration, and
+    nothing else puts that directory there for them. Its output is passed through when
+    ``stream`` is set, and captured otherwise."""
+    given = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    on_the_path = [str(_HERE), *(path for path in given if path)]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(on_the_path)}
     if stream:
-        return subprocess.run([_mutmut(), *args], cwd=root, check=False, text=True)
-    return subprocess.run([_mutmut(), *args], cwd=root, capture_output=True, text=True, check=False)
+        return subprocess.run([_mutmut(), *args], cwd=root, check=False, text=True, env=env)
+    return subprocess.run(
+        [_mutmut(), *args], cwd=root, capture_output=True, text=True, check=False, env=env
+    )
 
 
 @dataclass(frozen=True)
