@@ -2424,9 +2424,7 @@ def test_no_mutant_is_asked_again_whose_tests_settled_it(
     assert _runs(asked) == [("run",)], asked
 
 
-@pytest.mark.parametrize(
-    ("test", "status"), [(_STRONG_TEST, "killed"), (_WEAK_TEST, "survived")]
-)
+@pytest.mark.parametrize(("test", "status"), [(_STRONG_TEST, "killed"), (_WEAK_TEST, "survived")])
 def test_asking_again_runs_the_named_mutant_with_the_real_mutmut_and_reads_what_came_of_it(
     git_repo: GitRepo, test: str, status: str
 ) -> None:

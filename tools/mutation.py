@@ -565,8 +565,7 @@ def _ask_again(
         if mutant.name in names and mutant.status not in CAUGHT | {"survived"}
     }
     return [
-        replace(mutant, status=INCONCLUSIVE) if mutant.name in still else mutant
-        for mutant in after
+        replace(mutant, status=INCONCLUSIVE) if mutant.name in still else mutant for mutant in after
     ], still
 
 
