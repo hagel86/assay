@@ -2716,6 +2716,41 @@ def test_a_test_that_fails_under_a_mutant_asked_for_again_is_told_with_what_it_p
     assert _told(_ASKED, _AGAIN) in out, out
 
 
+# What a test prints in mutmut's own check that the tests can fail, which it runs under the name
+# `fail` before it runs any mutant.
+_MUTMUT_S_CHECK = (
+    "tests/test_calc.py:5: in test_add\n"
+    "    assert add(2, 3) == 5\n"
+    "        ^^^^^^^^^\n"
+    "E   mutmut.core.MutmutProgrammaticFailException: Verifying setup. At least one test should "
+    "fail if mutations cause errors.\n"
+)
+
+
+def test_mutmut_s_own_check_that_the_tests_can_fail_is_not_told_as_a_mutant_asked_for_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # That a test failed in that check says nothing of any mutant. It is told of no more than
+    # it is judged.
+    (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
+    (tmp_path / "temps").mkdir()
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path / "temps"))
+    check = json.dumps(["fail", "call", _TEST_ADD, _MUTMUT_S_CHECK]) + "\n"
+    _mutmut_noting(
+        monkeypatch,
+        [_results_of(f"{_ADD_1}: killed")] * 2,
+        {1: check + _noted(_TRACE), 2: check + _noted(_AGAIN)},
+    )
+
+    assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 1
+
+    out = capsys.readouterr().out
+    assert _told(_ALLOWED, _TRACE) in out, out
+    assert _told(_ASKED, _AGAIN) in out, out
+    assert "failed under fail" not in out, out
+    assert "Verifying setup" not in out, out
+
+
 def test_a_test_that_settled_a_mutant_when_it_was_asked_for_again_is_told_with_what_it_printed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2814,7 +2849,7 @@ def test_with_the_real_mutmut_what_the_test_printed_is_told(git_repo: GitRepo) -
     assert told.startswith("\n" + textwrap.indent(_TRACE, "    ")), told
     # Told as pytest tells a failure in the short style, and of pytest's own running of the
     # test and of mutmut's trampoline nothing.
-    for machinery in ("/_pytest/", "/pluggy/", "/mutmut/"):
+    for machinery in ("/_pytest/", "/pluggy/", "/mutmut/", "Verifying setup", "failed under fail"):
         assert machinery not in done.stdout, (machinery, done.stdout)
 
 
