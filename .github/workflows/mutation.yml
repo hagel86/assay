@@ -219,12 +219,6 @@ jobs:
         # files it mutated, for the job that reads the parts together.
         run: /usr/bin/time -v uv run python -m tools.mutation --all --shard ${{ matrix.part }}/6 --baseline mutmut-baseline.json --result mutation-result-${{ matrix.part }}.json
 
-      - name: Show the end of the memory log
-        if: always()
-        run: |
-          kill "$(cat "$RUNNER_TEMP/memory.pid")" 2>/dev/null || true
-          tail -75 "$RUNNER_TEMP/memory.log" || true
-
       - name: Keep what this part found
         # Only when there is a result to keep. With no file the upload makes no artifact
         # (measured: run 47770994491); a part that wrote nothing keeps nothing, and the job
