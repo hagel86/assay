@@ -3570,7 +3570,7 @@ def test_two_files_named_run_as_one_run_and_are_judged_together(git_repo: GitRep
     assert "mutation: mutating 2 file(s): src/calc/calc.py src/calc/other.py" in done.stdout, (
         done.stdout
     )
-    assert "mutation: 2 mutants: 1 killed, 1 survived" in done.stdout, done.stdout
+    assert "mutation: 3 mutants: 1 killed, 2 survived" in done.stdout, done.stdout
 
 
 @pytest.mark.parametrize(

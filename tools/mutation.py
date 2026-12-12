@@ -7,6 +7,7 @@
         --result mutation-result-1.json                   # one shard of it, as CI runs it
     uv run python -m tools.mutation --join mutation-results --shards 4 \
         --ended success,success                           # the shards read together, as CI does
+    uv run python -m tools.mutation --files src/pkg/a.py  # files named, a check by hand
     uv run python -m tools.mutation --all                 # every file under src/, nightly
     uv run python -m tools.mutation --all --shard 3/6     # the third of six parts of that
     uv run python -m tools.mutation --all --shard 3/6 --baseline mutmut-baseline.json \\
@@ -1543,6 +1544,12 @@ def main(argv: list[str] | None = None) -> int:
     scope.add_argument("--base", metavar="REF", help="mutate what HEAD changed since REF")
     scope.add_argument("--all", action="store_true", help="mutate every file under src/")
     scope.add_argument(
+        "--files",
+        metavar="FILE",
+        nargs="+",
+        help="mutate these files under src/ whole, whatever the change: a check by hand",
+    )
+    scope.add_argument(
         "--check",
         metavar="DIR",
         help="read what the parts of a nightly run wrote in DIR against --baseline: show the "
@@ -1612,6 +1619,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"mutation: {error}", file=sys.stderr)
             return 1
         return 0
+    if args.files and (args.functions or args.plan or args.shard or args.baseline):
+        parser.error(
+            "--files is for a check by hand: it is given no --functions, --plan, --shard or "
+            "--baseline"
+        )
     part: tuple[int, int] | None = None
     if args.shard:
         found = re.fullmatch(r"(\d+)/(\d+)", args.shard)
@@ -1688,10 +1700,21 @@ def main(argv: list[str] | None = None) -> int:
         return _the_plan(0)
 
     try:
-        files = every_file(root) if args.all else changed_files(root, args.base)
-        if not files:
-            return nothing(f"no file under {SOURCE}/ changed since {args.base}")
-        files = with_something_to_mutate(root, files)
+        if args.files:
+            # Named files are held to the gate, and not passed over as if they had passed.
+            outside = [name for name in args.files if not name.startswith(f"{SOURCE}/")]
+            if outside:
+                raise MutationError(f"{outside[0]}: not under {SOURCE}/")
+            asked_for = sorted(set(args.files))
+            files = with_something_to_mutate(root, asked_for)
+            bare = sorted(set(asked_for) - set(files))
+            if bare:
+                raise MutationError(f"{bare[0]}: no function to mutate")
+        else:
+            files = every_file(root) if args.all else changed_files(root, args.base)
+            if not files:
+                return nothing(f"no file under {SOURCE}/ changed since {args.base}")
+            files = with_something_to_mutate(root, files)
         if args.functions:
             # Only what a change put inside functions, and of it what mutmut makes mutants of.
             selected = changed_functions(root, args.base)
