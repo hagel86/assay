@@ -1079,3 +1079,49 @@ slab 83732560
 some avg10=0.00 avg60=0.00 avg300=0.00 total=140
 full avg10=0.00 avg60=0.00 avg300=0.00 total=74
 processes 177
+2026-12-12T18:58:22Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1712       11492          49        3164       14270
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2720    2518 595040      20:23 Sl   mutmut
+  97622    2720 583532      00:43 S    mutmut: assay.c
+  97623    2720 583532      00:43 S    mutmut: assay.c
+  97774    2720 581512      00:17 R    mutmut: assay.c
+  97795    2720 581228      00:00 R    mutmut: assay.c
+   2288    2269 143408      24:08 Sl   Runner.Worker
+   2181    2176 117016      27:18 Sl   provjobd3579974
+   2269    2157 110056      24:09 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 1074262016
+file 3164065792
+kernel 202629120
+shmem 52207616
+slab 131052000
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=140
+full avg10=0.00 avg60=0.00 avg300=0.00 total=74
+processes 181
+2026-12-12T18:58:52Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1912       12414          49        2027       14070
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2720    2518 595040      20:53 Sl   mutmut
+ 105778    2720 583296      00:02 D    mutmut: assay.e
+ 106192    2720 583296      00:00 D    mutmut: assay.e
+ 106387    2720 581228      00:00 R    mutmut: assay.e
+   2288    2269 143408      24:38 Sl   Runner.Worker
+   2181    2176 117232      27:48 Sl   provjobd3579974
+   2269    2157 110040      24:40 Sl   Runner.Listener
+   2518    2514 109712      24:27 S    python
+/sys/fs/cgroup/memory.stat
+anon 1063243776
+file 2001747968
+kernel 171536384
+shmem 52195328
+slab 100514200
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=144
+full avg10=0.00 avg60=0.00 avg300=0.00 total=78
+processes 178
