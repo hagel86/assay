@@ -566,7 +566,8 @@ def test_a_file_that_is_not_text_fails_the_cut_and_is_named(tmp_path: Path) -> N
 def test_a_shard_that_is_not_one_part_of_the_whole_is_refused(git_repo: GitRepo) -> None:
     _project(git_repo)
     for scope, shard in (
-        (("--base", "HEAD"), "1/2"),
+        (("--base", "HEAD"), "0/2"),
+        (("--base", "HEAD"), "3/2"),
         (("--all",), "0/2"),
         (("--all",), "3/2"),
         (("--all",), "2"),
@@ -1594,13 +1595,13 @@ def test_the_arguments_are_refused_that_would_say_one_thing_and_do_another(
         (("--check", "results"), "--check needs --baseline"),
         (
             ("--check", "results", "--baseline", _BASELINE, "--result", "r.json"),
-            "--result is for --all with --shard",
+            "--result is for --shard",
         ),
         (
             ("--all", "--baseline", _BASELINE),
             "--baseline is for --all with --shard, or for --check",
         ),
-        (("--all", "--result", "r.json"), "--result is for --baseline"),
+        (("--all", "--result", "r.json"), "--result is for --shard"),
         (("--all", "--shard", "3/2"), "--shard takes I/N"),
     ):
         done = _run(git_repo.path, *argv)
@@ -2921,7 +2922,7 @@ def _many_mutants(blocks: int) -> str:
     return "def f(x):\n" + "    if x > 0:\n        x = x + 1\n" * blocks + "    return x\n"
 
 
-def _kept(where: Path, part: int, attempt: int, **said: Any) -> Path:
+def _kept_result(where: Path, part: int, attempt: int, **said: Any) -> Path:
     """A shard's result where ``actions/download-artifact`` puts each artifact: a directory
     named as the upload was, holding the file the shard wrote. ``said`` goes over the shard's
     own account of a shard that passed."""
@@ -2977,7 +2978,7 @@ def test_the_plan_says_how_many_shards_there_are_and_which_the_workflow_is_to_ru
 
     out, err = capsys.readouterr()
     assert out == 'shards=1\nmatrix=[{"part":1}]\n', (out, err)
-    assert "mutation: 2 unit(s), on 1 shard(s)" in err, err
+    assert "in 2 unit(s), on 1 shard(s)" in err, err
     assert "calc.many.xǁMathǁtri" in err and "calc.many.x_add" in err, err
 
 
@@ -3052,29 +3053,19 @@ def test_the_units_with_the_most_mutants_go_to_the_emptiest_shard(
             .replace("        # three\n", "        # three!\n")
         }
     )
-    asked = []
+    asked, codes = [], {}
     for part in (1, 2):
         code, globs = _shard(monkeypatch, git_repo, base, part, 2, git_repo.path / "r.json")
-        assert code == 1, capsys.readouterr().out
-        asked.append(globs)
-    made = {
-        function: len(
-            [
-                mutant
-                for mutant in mutation._mutant_names(git_repo.path, _MANY_FILE)
-                if mutant.startswith(function)
-            ]
-        )
-        for function in ("x_add", "x_twice", "xǁMathǁtri")
-    }
-    loads = [
-        sum(made[glob.removeprefix("calc.many.").removesuffix("__mutmut_*")] for glob in globs)
-        for globs in asked
-    ]
+        asked.append(sorted(globs))
+        codes[part] = code
 
-    assert sorted(asked[0] + asked[1]) == sorted(f"calc.many.{f}__mutmut_*" for f in made), asked
-    assert not set(asked[0]) & set(asked[1]), asked
-    assert abs(loads[0] - loads[1]) <= max(made.values()), (loads, made)
+    # `twice` and `Math.tri` have two mutants each and `add` one: the first two fill a shard
+    # each, and `add` goes to the first of the two, which are even.
+    assert asked == [
+        ["calc.many.x_add__mutmut_*", "calc.many.x_twice__mutmut_*"],
+        ["calc.many.xǁMathǁtri__mutmut_*"],
+    ], asked
+    assert codes == {1: 1, 2: 0}, codes
 
 
 def test_a_shard_runs_its_units_alone_and_writes_what_it_found(
@@ -3152,7 +3143,7 @@ def test_the_reading_says_what_each_shard_found_and_fails_if_one_did(
     # refused and every mutant that came to no verdict, and fails if a shard did.
     where = tmp_path / "mutation-results"
     offered = f"{_ADD_1}@{mutation.fingerprint(mutation.read_change(_SHOWN))}: "
-    _kept(
+    _kept_result(
         where,
         1,
         1,
@@ -3161,7 +3152,7 @@ def test_the_reading_says_what_each_shard_found_and_fails_if_one_did(
         unsettled=[_SHOWN.replace(": survived", ": timeout")],
         exit=1,
     )
-    _kept(
+    _kept_result(
         where,
         2,
         1,
@@ -3191,8 +3182,8 @@ def test_the_reading_passes_when_every_shard_passed_and_counts_what_they_found_t
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     where = tmp_path / "mutation-results"
-    _kept(where, 1, 1, found={"killed": 997, "survived": 3}, allowlisted=3)
-    _kept(where, 2, 1, found={"killed": 996, "survived": 4}, allowlisted=4)
+    _kept_result(where, 1, 1, found={"killed": 997, "survived": 3}, allowlisted=3)
+    _kept_result(where, 2, 1, found={"killed": 996, "survived": 4}, allowlisted=4)
 
     assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,success"]) == 0
 
@@ -3253,7 +3244,7 @@ def test_the_gate_fails_unless_the_plan_and_every_shard_ended_well(
     # nothing of it is there to be read.
     where = tmp_path / "mutation-results"
     for part in kept:
-        _kept(where, part, 1)
+        _kept_result(where, part, 1)
 
     ended = _exit_of(["--join", str(where), "--shards", "2", "--ended", f"{plan},{shards}"])
 
@@ -3301,7 +3292,7 @@ def test_a_change_with_nothing_to_mutate_passes_the_reading_with_no_shard_run(
             id="the-result-of-another-shard",
         ),
         pytest.param(
-            json.dumps({**_A_RESULT, "of": 3}),
+            json.dumps({**_A_RESULT, "shard": 2, "of": 3}),
             "mutation-results/mutation-result-2-attempt-1/mutation-result-2.json: says it is "
             "shard 2 of 3",
             id="the-result-of-another-cut",
@@ -3314,9 +3305,9 @@ def test_the_reading_fails_on_a_shard_whose_result_is_missing_or_not_one(
     # A shard that passed writes its result before it ends, so one that kept nothing, or kept
     # what is not its result, did not pass.
     where = tmp_path / "mutation-results"
-    _kept(where, 1, 1)
+    _kept_result(where, 1, 1)
     if kept is not None:
-        _kept(where, 2, 1, exit=1).write_text(kept, encoding="utf-8")
+        _kept_result(where, 2, 1, exit=1).write_text(kept, encoding="utf-8")
 
     assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,success"]) == 1
 
@@ -3329,14 +3320,14 @@ def test_of_two_attempts_the_reading_goes_by_the_newest_of_each_shard(
     # A re-run of the failed shards alone keeps what the others wrote before. A shard is
     # read by the last attempt that kept something of it, and by nothing earlier.
     where = tmp_path / "mutation-results"
-    _kept(where, 1, 1, found={"killed": 9, "survived": 1}, survivors=[_SHOWN], exit=1)
-    _kept(where, 2, 1)
-    _kept(where, 1, 2)
+    _kept_result(where, 1, 1, found={"killed": 9, "survived": 1}, survivors=[_SHOWN], exit=1)
+    _kept_result(where, 2, 1)
+    _kept_result(where, 1, 2)
 
     assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,success"]) == 0
-    assert "survived" not in capsys.readouterr().out
+    assert f"survived  {_ADD_1}" not in capsys.readouterr().out
 
-    _kept(where, 1, 3, found={"killed": 9, "survived": 1}, survivors=[_SHOWN], exit=1)
+    _kept_result(where, 1, 3, found={"killed": 9, "survived": 1}, survivors=[_SHOWN], exit=1)
 
     assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,failure"]) == 1
     assert f"survived  {_ADD_1}" in capsys.readouterr().out
@@ -3348,14 +3339,14 @@ def test_the_reading_writes_the_shards_and_what_came_to_no_verdict_to_the_step_s
     summary = tmp_path / "step-summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     where = tmp_path / "mutation-results"
-    _kept(
+    _kept_result(
         where,
         1,
         1,
         found={"killed": 9, "inconclusive": 1},
         unsettled=[_SHOWN.replace(": survived", ": timeout")],
     )
-    _kept(where, 2, 1, found={"killed": 10})
+    _kept_result(where, 2, 1, found={"killed": 10})
 
     assert _exit_of(["--join", str(where), "--shards", "2", "--ended", "success,success"]) == 0
     capsys.readouterr()

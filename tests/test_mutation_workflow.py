@@ -310,8 +310,8 @@ def test_every_condition_is_one_that_github_evaluates_and_not_a_string_that_is_t
     conditions = [job["if"] for job in jobs if "if" in job]
     conditions += [step["if"] for job in jobs for step in job["steps"] if "if" in step]
 
-    # The thirteen there are: the five jobs', the gate's seven steps', and the two uploads'.
-    assert len(conditions) == 14, conditions
+    # The thirteen there are: the five jobs', the gate's six steps', and the two uploads'.
+    assert len(conditions) == 13, conditions
     for condition in conditions:
         assert isinstance(condition, str) and condition.strip(), condition
         if "${{" in condition:
