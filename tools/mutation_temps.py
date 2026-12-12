@@ -21,6 +21,14 @@ A session that is killed before it ends leaves its root behind. ``clean_temp`` t
 away: one whose process is no more, and one a day old or older, since a process number is
 used again in time.
 
+A session under a mutant is held to a memory allowance. mutmut limits a worker in the
+processor's time and in the clock's, and not in memory: a test that runs into a loop a mutant
+made endless takes the machine's memory until the runner is shut down, and with it the part of
+the run. On Linux, where the kernel keeps the account that a limit on data is made on, the
+session is held as it starts to ``MEMORY_ALLOWANCE`` bytes more than it has then: a test past
+it fails on ``MemoryError``, and the mutant is killed as by any failing test. Elsewhere nothing
+is held.
+
 The plugin also notes, for the run alone, each test that fails under a mutant: mutmut keeps of
 a kill that it was one and not which test failed, and the run asks for a mutant an entry allows
 again before it refuses the entry on a kill. The run names the file to note in through
@@ -42,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from collections.abc import Generator
@@ -61,6 +70,12 @@ _UNDER = "MUTANT_UNDER_TEST"
 SKIP_ALLOWLISTED = "ASSAY_MUTATION_SKIP_ALLOWLISTED"
 # The allowlist, as mutmut copies it next to the code it mutates: where its sessions run.
 _ALLOWLIST = "mutmut-allowlist.txt"
+# The name mutmut runs a session under to see that the tests can fail: no mutant, and the one
+# session under a name that is to be held to no allowance.
+_MUTMUT_S_CHECK = "fail"
+# How much more memory than it has as it starts a session under a mutant may take. mutmut gives
+# a worker none in memory to be killed for; a test that takes more than this fails instead.
+MEMORY_ALLOWANCE = 2 * 1024**3
 # How many lines of what a failing test printed are noted for the run: about forty.
 TRACEBACK_LINES = 40
 # The packages whose frames say nothing of the test or of the code under it: pytest's own
@@ -122,12 +137,38 @@ def _allowed() -> frozenset[str]:
     )
 
 
+def _held_to_an_allowance(allowance: int) -> bool:
+    """Hold this process to ``allowance`` bytes of memory more than it has now. Where the
+    kernel keeps no such account, or the limit cannot be set, nothing changes. Whether it was
+    set. The account is the kernel's own for the limit (``VmData``), in bytes, and the limit is
+    not put past the one the process may not pass however it asks."""
+    if not sys.platform.startswith("linux"):
+        return False
+    import resource
+
+    try:
+        with open("/proc/self/status", encoding="ascii") as status:
+            taken = next(
+                int(line.split()[1]) * 1024 for line in status if line.startswith("VmData:")
+            )
+        _, most = resource.getrlimit(resource.RLIMIT_DATA)
+        held_to = taken + allowance
+        if most != resource.RLIM_INFINITY:
+            held_to = min(held_to, most)
+        resource.setrlimit(resource.RLIMIT_DATA, (held_to, most))
+    except (OSError, StopIteration, ValueError):
+        return False
+    return True
+
+
 def pytest_configure(config: pytest.Config) -> None:
     under = os.environ.get(_UNDER)
     if under and os.environ.get(SKIP_ALLOWLISTED) and under in _allowed():
         # Said here: an exit says nothing of itself.
         print(f"mutation: {under} is on the allowlist: not run in the gate on a change", flush=True)
         pytest.exit(returncode=0)
+    if under and under != _MUTMUT_S_CHECK:
+        _held_to_an_allowance(MEMORY_ALLOWANCE)
     given = os.environ.get(_GIVEN)
     root = Path(tempfile.mkdtemp(prefix=f"{PREFIX}{os.getpid()}-", dir=given or None))
     config.stash[_own_temps] = _OwnTemps(root, given)
