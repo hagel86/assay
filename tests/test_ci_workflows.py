@@ -57,7 +57,9 @@ def test_every_workflow_and_job_has_a_clear_display_name() -> None:
         "mutation.yml": (
             "Mutation Testing",
             {
-                "changed": "Changed files (PR gate)",
+                "plan": "Plan the gate",
+                "shards": "Mutate shard",
+                "gate": "Changed files (PR gate)",
                 "nightly": "Nightly full suite",
                 "ratchet": "Nightly ratchet check",
             },
