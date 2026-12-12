@@ -44,3 +44,49 @@ slab 69208496
 some avg10=0.00 avg60=0.00 avg300=0.00 total=1
 full avg10=0.00 avg60=0.00 avg300=0.00 total=1
 processes 172
+2026-12-12T18:05:36Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982         979       14106          47        1238       15002
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2264    2246 146352      01:36 Sl   Runner.Worker
+   2188    2183 115836      02:44 Sl   provjobd3795577
+   2498    2493 114712      01:24 R    python
+   2246    2169 99724       01:38 Sl   Runner.Listener
+   1509       1 83404       02:46 Ssl  dockerd
+   1117       1 56196       02:48 Ss   php-fpm8.5
+   1287       1 45756       02:47 Ssl  containerd
+   1511    1156 43888       02:46 Sl   ExtHandler
+/sys/fs/cgroup/memory.stat
+anon 370380800
+file 1231400960
+kernel 133402624
+shmem 49491968
+slab 69188176
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=1
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1
+processes 171
+2026-12-12T18:06:06Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982         976       14108          47        1238       15005
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2264    2246 146880      02:06 Sl   Runner.Worker
+   2498    2493 117508      01:55 R    python
+   2188    2183 116588      03:14 Sl   provjobd3795577
+   2246    2169 99964       02:08 Sl   Runner.Listener
+   1509       1 83404       03:16 Ssl  dockerd
+   1117       1 56196       03:18 Ss   php-fpm8.5
+   1287       1 45756       03:17 Ssl  containerd
+   1511    1156 43892       03:16 Sl   ExtHandler
+/sys/fs/cgroup/memory.stat
+anon 374140928
+file 1231630336
+kernel 133386240
+shmem 49709056
+slab 69187248
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=1
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1
+processes 171
