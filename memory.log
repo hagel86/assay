@@ -4782,3 +4782,49 @@ slab 203065904
 some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
 full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
 processes 175
+2026-12-12T20:19:03Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1287       13429          50        1661       14695
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1142601    2470 170992      00:03 S    mutmut
+   2097    2075 122788   01:44:49 Sl   Runner.Worker
+   2470    2465 111836   01:44:38 S    python
+   2051    2044 109256   01:44:51 Sl   provjobd2515760
+   2075    2020 100784   01:44:50 Sl   Runner.Listener
+   1515       1 79200    01:44:54 Ssl  dockerd
+   1104       1 54744    01:44:55 Ss   php-fpm8.5
+   2325    1183 48428    01:44:42 Sl   ExtHandler
+/sys/fs/cgroup/memory.stat
+anon 536911872
+file 1511735296
+kernel 172662784
+shmem 53444608
+slab 107854544
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
+processes 174
+2026-12-12T20:19:33Z
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1315       13408          50        1654       14667
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+1149004 1142601 209008      00:01 Sl   mutmut: assay.c
+1142601    2470 185784      00:33 Sl   mutmut
+   2097    2075 123168   01:45:19 Sl   Runner.Worker
+   2470    2465 111836   01:45:08 S    python
+   2051    2044 108720   01:45:21 Sl   provjobd2515760
+   2075    2020 100784   01:45:20 Sl   Runner.Listener
+   1515       1 79200    01:45:24 Ssl  dockerd
+   1104       1 54744    01:45:25 Ss   php-fpm8.5
+/sys/fs/cgroup/memory.stat
+anon 620306432
+file 1510051840
+kernel 178532352
+shmem 53448704
+slab 109443952
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=2300089
+full avg10=0.00 avg60=0.00 avg300=0.00 total=1984001
+processes 174
