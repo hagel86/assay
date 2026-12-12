@@ -63,8 +63,10 @@ Don't add a fuzz or property test that cannot fail: name the mutant it kills.
 
 ## Mutation testing
 
-Every pull request has the `src/` files it changed mutated, and fails on a mutant no
-test can tell from the original. By hand on a branch:
+Every pull request has the functions its change touched under `src/` mutated, in shards
+that run at once on CI, and fails on a mutant no test can tell from the original. The
+check to read is `Changed files (PR gate)`, the job that reads what the shards found. By
+hand on a branch:
 
 ```bash
 uv run python -m tools.mutation --base origin/main --functions
@@ -116,7 +118,8 @@ git config user.email "you@example.com"
 Every pull request runs the unit-and-lint matrix, the Docker job (the integration
 tests, with the host rule installed first), actionlint over the workflows, gitleaks
 over the commits the change adds, the coverage report (a report, not a gate), the
-mutation gate over the changed `src/` files, `OpenShell Policy`
+mutation gate (the functions the change touched under `src/`, in shards that run at
+once and are read together by `Changed files (PR gate)`), `OpenShell Policy`
 (`.github/workflows/openshell-prover.yml`, the formal boundary proof for generated
 OpenShell policies), and `Links` (`.github/workflows/links.yml`, offline local-link
 checks across `README.md` and `docs/`). On the schedule, the nightly run mutates

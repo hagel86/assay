@@ -1,6 +1,8 @@
 # Mutation testing with mutmut, through tools/mutation.py. A pull request, and a push to
-# main, mutate the files under src/ that the change touched, and fail on a mutant that
-# survives. The nightly run mutates every file under src/, in parts cut by the number of
+# main, mutate the functions under src/ that the change touched, and fail on a mutant that
+# survives. That gate runs in shards, one job each and at once: one job counts the mutants and
+# says how many shards to cut them into, and the job named Changed files (PR gate) reads what
+# they found. The nightly run mutates every file under src/, in parts cut by the number of
 # mutants in their files so that each fits a job, and is a ratchet: a part fails only on
 # more survivors than mutmut-baseline.json holds for the files in it and a margin of two per
 # cent over that, and the run fails on a part that never reports.
@@ -25,13 +27,13 @@ permissions:
   contents: read
 
 jobs:
-  changed:
-    name: Changed files (PR gate)
+  plan:
+    name: Plan the gate
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
-    # A mutant runs the tests that cover its function, and one function has hundreds of
-    # mutants: a change to cli.py or eval/run.py is an hour or two.
-    timeout-minutes: 300
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,9 +47,110 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-groups --locked
 
-      - name: Mutate the files under src/ that changed
+      - name: Count the mutants of the change, and cut them into shards
         # A pull request is diffed against its base branch, a push against the commit before.
-        run: uv run python -m tools.mutation ${{ github.event_name == 'pull_request' && format('--base origin/{0}', github.event.pull_request.base.ref) || format('--base {0}', github.event.before) }}
+        # The plan mutates nothing: it says how many shards there are and which each job is to
+        # run. That is the step's output, its stdout: with nothing else printed there.
+        id: plan
+        run: uv run python -m tools.mutation ${{ github.event_name == 'pull_request' && format('--base origin/{0}', github.event.pull_request.base.ref) || format('--base {0}', github.event.before) }} --functions --plan >> "$GITHUB_OUTPUT"
+
+  shards:
+    # No shard's number in the name by an expression: where the job runs, GitHub puts the
+    # shard's number after the name itself.
+    name: Mutate shard
+    needs: plan
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # A shard is cut to take about a quarter of an hour. One that takes two hours is one that
+    # is stuck: its box ends it, and the job that reads the shards says it kept nothing.
+    timeout-minutes: 120
+    strategy:
+      # One shard failing cancels no other: each is reported on its own.
+      fail-fast: false
+      # As many jobs as the plan cut shards. The matrix is an object with one key: for an
+      # array of objects GitHub starts no job at all, and ends this job in failure (measured:
+      # run 48924357672). A change with nothing to mutate gives an empty list, which starts no
+      # job either and ends the job in failure too (measured: run 48924467916): the job that
+      # reads the shards goes by the plan there, not by how this job ended.
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the whole history: the base is diffed against
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+
+      - name: Mutate this shard of the functions the change touched
+        # A pull request is diffed against its base branch, a push against the commit before.
+        run: uv run python -m tools.mutation ${{ github.event_name == 'pull_request' && format('--base origin/{0}', github.event.pull_request.base.ref) || format('--base {0}', github.event.before) }} --functions --shard ${{ matrix.part }}/${{ needs.plan.outputs.shards }} --result mutation-result-${{ matrix.part }}.json
+
+      - name: Keep what this shard found
+        # Only when there is a result to keep. With no file the upload makes no artifact
+        # (measured: run 47770994491); a shard that wrote nothing keeps nothing, and the job
+        # that reads the shards names it as one that kept no result.
+        #
+        # The name carries the run's attempt. A re-run of the failed shards alone keeps what
+        # the others wrote before: the reading is given every attempt's, and goes by the
+        # newest of each shard.
+        if: always() && hashFiles(format('mutation-result-{0}.json', matrix.part)) != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-result-${{ matrix.part }}-attempt-${{ github.run_attempt }}
+          path: mutation-result-${{ matrix.part }}.json
+
+  gate:
+    name: Changed files (PR gate)
+    needs: [plan, shards]
+    # After the plan and the shards whatever came of them, and on a change alone: the nightly
+    # run plans nothing, and has nothing for this job to read. A shard that failed before it
+    # wrote its result, was cancelled, or never ran, is in no file, and only how the jobs ended
+    # tells of it.
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'push')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nothing to mutate
+        # The plan cut no shard, so none ran and there is nothing to read: the gate passes
+        # without a checkout. Only a plan that ended well and said the matrix of nothing says
+        # that. How many shards it is said to have cut says nothing on its own: GitHub finds
+        # the output of a job that never set it equal to 0 (measured: run 48920890173), and a
+        # plan that failed or never ran leaves it unset. Anything else goes on to the reading.
+        if: needs.plan.result == 'success' && needs.plan.outputs.matrix == '{"part":[]}'
+        run: |
+          echo "mutation: nothing to mutate: the plan cut no shard"
+
+      - uses: actions/checkout@v4
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
+
+      - uses: astral-sh/setup-uv@v6
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
+        run: uv sync --all-groups --locked
+
+      - name: Keep what every attempt's shards found
+        # Each artifact in a directory of its own, named as it was uploaded.
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mutation-result-*-attempt-*
+          path: mutation-results
+
+      - name: Read what the shards found
+        # The gate's one verdict: what every shard found, and a failure on a shard whose
+        # result is missing or not one, or that did not end with 0. Told too how the plan's
+        # job and the shards' ended, which is GitHub's to say and in no result file.
+        if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
+        run: uv run python -m tools.mutation --join mutation-results --shards ${{ needs.plan.outputs.shards }} --ended ${{ needs.plan.result }},${{ needs.shards.result }}
 
   nightly:
     # No part's number in the name by an expression: a pull request's run skips this job
@@ -80,7 +183,7 @@ jobs:
 
       - name: Keep what this part found
         # Only when there is a result to keep. With no file the upload makes no artifact
-        # (measured: run 47770944491); a part that wrote nothing keeps nothing, and the job
+        # (measured: run 47770994491); a part that wrote nothing keeps nothing, and the job
         # that reads the parts together names it as one that never reported.
         #
         # The name carries the run's attempt. On a re-run, an upload of the name from the

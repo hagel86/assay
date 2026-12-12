@@ -93,6 +93,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   put inside functions — module-level code, an import, a class attribute, a hunk over two
   functions, a function deleted whole or renamed, a file new or renamed — takes the whole
   file. Without the option every changed file is mutated whole, as before.
+- The gate on a pull request's change runs in shards on CI, one job each and at once. One
+  job counts the mutants of what the change is to judge, in units a shard is given whole (one
+  function of a file; a file the change has mutated whole is shared out by its functions), and
+  cuts them into shards of about 600 mutants each, at most eight and none left empty. The job named `Changed files (PR gate)` reads what the shards
+  found and is the gate's one verdict: it fails on a shard that failed, was cancelled, never
+  ran or kept no result, shows every survivor and every mutant that came to no verdict, and
+  passes a change with nothing to mutate at once. `python -m tools.mutation --base REF
+  --functions --plan` says the cut; `--shard I/N` runs one shard and `--result FILE` writes
+  what it found; `--join DIR --shards N --ended PLAN,SHARDS` reads them.
 
 ### Changed
 

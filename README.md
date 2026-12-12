@@ -356,9 +356,10 @@ uv run coverage run -m pytest && uv run coverage report --sort=cover
 
 Run the CLI locally with `uv run assay --version`.
 
-**Mutation testing.** Every pull request has its changed `src/` files mutated with
-[mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can tell from the
-original. To run it by hand on a branch:
+**Mutation testing.** Every pull request has the functions its change touched under `src/`
+mutated with [mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can
+tell from the original. On CI that runs in shards, one job each and at once (below). To run it
+by hand on a branch:
 
 ```bash
 uv run python -m tools.mutation --base origin/main   # what the branch changed under src/
@@ -371,6 +372,17 @@ their mutants alone. A change that cannot be put inside functions takes the whol
 module-level code, an import, a class attribute, a hunk over two functions, a function deleted
 whole or renamed, a file new or renamed. Mutants of the other functions are not judged, and an
 entry of `mutmut-allowlist.txt` for one of them is another run's to judge.
+
+On CI the gate is cut into shards that share the mutants out and run at once, one job each. One
+job counts the mutants of what the change is to judge, in units a shard is given whole (one
+function of a file; a file the change has mutated whole is shared out by its functions), and
+cuts them into shards of about 600 mutants each: on CI about nine minutes of a shard go before
+its first mutant runs, and 600 mutants take four to six minutes more. At most eight shards run,
+none is left empty, and a change with nothing to mutate passes at once. The job named `Changed
+files (PR gate)` reads what the shards found, shows every survivor and every mutant that came to
+no verdict, and fails on a shard whose result is missing or not one, or that did not end with 0:
+it is the check to read. `--plan` says what the cut would be for a change, and `--shard I/N`
+runs one shard by hand.
 
 A run names each surviving mutant with the lines it changes, and prints the line to add to
 `mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every
