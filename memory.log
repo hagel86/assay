@@ -941,3 +941,49 @@ slab 96869920
 some avg10=0.00 avg60=0.00 avg300=0.00 total=5
 full avg10=0.00 avg60=0.00 avg300=0.00 total=5
 processes 176
+2026-12-12T18:55:22Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1725       12941          49        1683       14256
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240      17:44 Sl   mutmut
+  63641    2697 432072      00:00 Sl   mutmut: assay.w
+  63634    2697 432044      00:00 R    mutmut: assay.w
+  63648    2697 428312      00:00 R    mutmut: assay.t
+  63651    2697 428032      00:00 R    mutmut: assay.t
+   2283    2264 148768      21:08 Sl   Runner.Worker
+   2176    2131 116700      24:20 Sl   provjobd2812969
+   2264    2086 111232      21:09 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 926281728
+file 1646084096
+kernel 165265408
+shmem 52371456
+slab 95752096
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=6
+full avg10=0.00 avg60=0.00 avg300=0.00 total=6
+processes 177
+2026-12-12T18:55:52Z
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1687       12979          49        1683       14294
+Swap:           3071           0        3071
+    PID    PPID   RSS     ELAPSED STAT COMMAND
+   2697    2515 443240      18:14 Sl   mutmut
+  64187    2697 431332      00:00 R    mutmut: assay.c
+  64188    2697 431332      00:00 R    mutmut: assay.c
+  64189    2697 428312      00:00 R    mutmut: assay.c
+  64191    2697 426940      00:00 R    mutmut: assay.c
+   2283    2264 148768      21:38 Sl   Runner.Worker
+   2176    2131 117572      24:50 Sl   provjobd2812969
+   2264    2086 111256      21:39 Sl   Runner.Listener
+/sys/fs/cgroup/memory.stat
+anon 892182528
+file 1646190592
+kernel 165208064
+shmem 52371456
+slab 95727440
+/proc/pressure/memory
+some avg10=0.00 avg60=0.00 avg300=0.00 total=8
+full avg10=0.00 avg60=0.00 avg300=0.00 total=8
+processes 177
