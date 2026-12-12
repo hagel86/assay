@@ -2487,9 +2487,11 @@ def test_a_mutant_an_entry_allows_and_one_the_tests_did_not_settle_are_asked_for
 def test_an_entry_whose_mutant_a_test_killed_once_stays_when_the_run_cannot_ask_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The second run died before it asked: the one kill is no verdict, and nothing is refused.
+    # The second run died before it asked, and mutmut had thrown the first verdict away: the
+    # one kill is no verdict, and nothing is refused.
     (tmp_path / _ALLOWLIST).write_text(_ENTRY, encoding="utf-8")
-    asked = _mutmut_saying(monkeypatch, [_results_of(f"{_ADD_1}: killed")], again_ends=1)
+    readings = [_results_of(f"{_ADD_1}: killed"), _results_of(f"{_ADD_1}: not checked")]
+    asked = _mutmut_saying(monkeypatch, readings, again_ends=1)
 
     assert mutation.run(tmp_path, ["src/calc/calc.py"], everything=False) == 0
 
@@ -2522,6 +2524,31 @@ def test_asking_again_runs_the_named_mutant_with_the_real_mutmut_and_reads_what_
     assert after == [settled], (after, settled)
     assert still == {}
     assert not (root / mutation.CONFIG).exists()
+
+
+def test_asking_again_runs_a_killed_mutant_again_with_the_real_mutmut(git_repo: GitRepo) -> None:
+    # What the driver asks of mutmut when it asks again for a mutant an entry allows that a
+    # test killed, with the real mutmut: the mutant is run again, by its name, and not left at
+    # the verdict it had. The test here kills it while the environment says so, and not after.
+    _project(
+        git_repo,
+        test=(
+            "import os\n\nfrom calc.calc import add\n\n\n"
+            "def test_add():\n"
+            "    assert add(2, 3) == 5 or os.environ.get('KILL') != '1'\n"
+        ),
+        other=None,
+    )
+    killed = _run(git_repo.path, "--all", env={"KILL": "1"})
+    assert killed.returncode == 0, killed.stdout + killed.stderr
+    root = git_repo.path
+    (settled,) = mutation.read_results(root)
+    assert settled.status == "killed", settled
+
+    after, still = mutation._ask_again(root, ["src/calc/calc.py"], [settled], (), {settled.name})
+
+    assert [(mutant.name, mutant.status) for mutant in after] == [(settled.name, "survived")], after
+    assert still == {}, still
 
 
 @pytest.mark.parametrize("status", ["timeout", "suspicious", "segfault", "inconclusive"])

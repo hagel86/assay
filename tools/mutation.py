@@ -78,7 +78,7 @@ import shutil
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import NoReturn
@@ -630,20 +630,31 @@ def _ask_again(
     files: list[str] | None,
     mutants: Sequence[Mutant],
     asked: Sequence[str] = (),
+    killed: Collection[str] = frozenset(),
 ) -> tuple[list[Mutant], dict[str, str]]:
-    """Run the mutants the tests did not settle once more, by name, with twice the time a run
-    gives their tests, and give back what the run is to go by: every mutant the run was asked
-    for as it stands now, and by name those that came to no verdict again, with the status
-    they have. That is the one they had, or ``not checked`` where mutmut threw it away and the
-    run then ended before the mutant came up. A mutant that came to a verdict, killed or
+    """Run once more, by name, with twice the time a run gives their tests, the mutants the
+    tests did not settle and those in ``killed``, which an entry allows and which a test is
+    said to have killed; and give back what the run is to go by: every mutant the run was asked
+    for as it stands now, and by name those that came to no verdict again, with the status they
+    have. That is the one they had, ``not checked`` where mutmut threw it away and the run then
+    ended before the mutant came up, and ``killed once`` for one of ``killed`` that the second
+    run gave no verdict on: one kill is none. A mutant that came to a verdict, killed or
     survived, is left out of the second: it is judged with the rest. The results are read
     through ``asked``, the patterns the run gave mutmut: the mutants of a function the run was
     not asked for are left as they were the first time, and judged no more now."""
-    names = {mutant.name for mutant in mutants if mutant.status in UNSETTLED}
-    print(
-        f"mutation: asking again for {len(names)} mutant(s) the tests did not settle, with "
-        "twice the time"
-    )
+    unsettled = {mutant.name for mutant in mutants if mutant.status in UNSETTLED}
+    killed = set(killed)
+    names = unsettled | killed
+    if unsettled:
+        print(
+            f"mutation: asking again for {len(unsettled)} mutant(s) the tests did not settle, "
+            "with twice the time"
+        )
+    if killed:
+        print(
+            f"mutation: asking again for {len(killed)} mutant(s) an entry allows that a test "
+            "killed, with twice the time"
+        )
     config = write_config(root, files, timeout_multiplier=RETRY_TIMEOUT_MULTIPLIER)
     try:
         done = _mutmut_in(root, "run", *sorted(names), stream=True)
@@ -654,15 +665,18 @@ def _ask_again(
             f"mutation: mutmut could not ask again for them (exit {done.returncode})",
             file=sys.stderr,
         )
+    failed = False
     try:
         after = read_results(root, asked)
     except MutationError as error:
         print(f"mutation: {error}", file=sys.stderr)
         after = list(mutants)
+        # Nothing of the second run can be read: what each had the first time is no verdict.
+        failed = True
     still = {
-        mutant.name: mutant.status
+        mutant.name: "killed once" if mutant.name in killed else mutant.status
         for mutant in after
-        if mutant.name in names and mutant.status not in CAUGHT | {"survived"}
+        if mutant.name in names and (failed or mutant.status not in CAUGHT | {"survived"})
     }
     return [
         replace(mutant, status=INCONCLUSIVE) if mutant.name in still else mutant for mutant in after
@@ -981,9 +995,18 @@ def run(
 
     mutants = read_results(root, asked)
     # What the tests did not settle is asked for again, once. No verdict twice is no verdict.
+    # So is a mutant an entry allows that a test is said to have killed: on a loaded machine a
+    # test fails now and then under a mutant it cannot tell from the original, and one such
+    # failure is to make the run refuse the entry. Killed again, the entry is refused; not
+    # killed again, the entry stays.
+    killed_once = {
+        mutant.name for mutant in mutants if mutant.status == "killed" and mutant.name in entries
+    }
     unsettled: dict[str, str] = {}
-    if any(mutant.status in UNSETTLED for mutant in mutants):
-        mutants, unsettled = _ask_again(root, None if everything else files, mutants, asked)
+    if killed_once or any(mutant.status in UNSETTLED for mutant in mutants):
+        mutants, unsettled = _ask_again(
+            root, None if everything else files, mutants, asked, killed_once
+        )
     # What each mutant that fails the run changes, each one an entry names that the run made,
     # and each one still unsettled: the first to show and to offer the line for, the second to
     # hold to its entry, the third to report.
@@ -1002,6 +1025,15 @@ def run(
                 f"settle it ({status}); the entry stays"
             )
     _tell_of_unsettled(unsettled, changes)
+    # An entry whose mutant a test killed once, and not when asked for again, stays: told as a
+    # warning of the run, since a test that fails so is the tests' to look into.
+    for name in sorted(killed_once - refused.keys() - unsettled.keys()):
+        said = (
+            f"mutation: {ALLOWLIST}:{entries[name].line}: {name}: a test killed it once, "
+            "and not when asked for again: the entry stays"
+        )
+        print(said)
+        print(f"::warning::{said}")
     # An entry that was refused lets nothing through: its mutant is one that survived.
     alive = [mutant for mutant in failing if mutant.name not in entries or mutant.name in refused]
     for mutant in alive:
