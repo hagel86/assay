@@ -6,6 +6,7 @@ the arguments the driver's configuration gives them."""
 
 from __future__ import annotations
 
+import ast
 import configparser
 import json
 import os
@@ -13,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -540,6 +541,60 @@ def test_what_a_failing_test_printed_is_noted_with_it(tmp_path: Path) -> None:
     assert "    assert 0" in fails and "E   assert 0" in fails, fails
 
 
+def _fails() -> None:
+    raise RuntimeError("the code under the test fails")
+
+
+def test_what_a_failing_test_printed_is_read_without_parsing_the_file_of_a_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Under mutmut a file holds every mutant of each of its functions, and is megabytes. pytest
+    # reads a frame's line by parsing the whole of the file the frame lies in: a note of one
+    # failure then costs more than the session that failed, and under a memory allowance it is
+    # not made at all. So the note reads the line as the file lies, and is made all the same.
+    monkeypatch.setenv(mutation_temps.FAILED_TESTS, str(tmp_path / "noted"))
+    monkeypatch.setenv("MUTANT_UNDER_TEST", _MUTANT)
+    parsed: list[str] = []
+    parse = ast.parse
+
+    def counting(source: str, *args: Any, **kwargs: Any) -> ast.AST:
+        parsed.append(source)
+        return cast(ast.AST, parse(source, *args, **kwargs))
+
+    monkeypatch.setattr(ast, "parse", counting)
+    try:
+        _fails()
+    except RuntimeError as failure:
+        excinfo = pytest.ExceptionInfo[BaseException].from_exception(failure)
+        # The line of this test the failure came back to, and the one it was raised on.
+        back = failure.__traceback__
+        assert back is not None and back.tb_next is not None
+        called, raised = back.tb_lineno, back.tb_next.tb_lineno
+    call = cast(pytest.CallInfo[None], SimpleNamespace(excinfo=excinfo))
+    report = SimpleNamespace(failed=True, when="call", longreprtext="")
+    item = cast(pytest.Item, SimpleNamespace(nodeid="tests/test_probe.py::test_fails"))
+    told = mutation_temps.pytest_runtest_makereport(item, call)
+    assert next(told) is None
+    with pytest.raises(StopIteration) as stopped:
+        told.send(cast(pytest.TestReport, report))
+    assert stopped.value.value is report
+
+    (note,) = _noted_in(tmp_path)
+    here = os.path.relpath(_fails.__code__.co_filename)
+    test = sys._getframe().f_code.co_name
+    assert note == [
+        _MUTANT,
+        "call",
+        "tests/test_probe.py::test_fails",
+        f"{here}:{called}: in {test}\n"
+        "    _fails()\n"
+        f"{here}:{raised}: in _fails\n"
+        '    raise RuntimeError("the code under the test fails")\n'
+        "E   RuntimeError: the code under the test fails",
+    ], note
+    assert parsed == [], parsed
+
+
 def test_a_long_output_is_noted_by_its_first_lines_and_its_last(tmp_path: Path) -> None:
     # A failure deep in a chain of calls prints a line or more for each call. The run is to see
     # where in the test it began and how it ended: the first lines and the last, and how many
@@ -564,9 +619,10 @@ def test_a_long_output_is_noted_by_its_first_lines_and_its_last(tmp_path: Path) 
     ], lines[-4:]
     (between,) = [line for line in lines if " more lines " in line]
     cut = lines.index(between)
-    # What is left out is in the middle: the calls after the first few and before the last few.
-    assert lines[cut - 3].endswith(": in level5"), lines[cut - 3]
-    assert lines[cut + 2].endswith(": in level55"), lines[cut + 2]
+    # A frame is told in two lines, where it is and its line. What is left out is in the middle:
+    # the calls after the first few and before the last few.
+    assert lines[cut - 2].endswith(": in level8"), lines[cut - 3 :]
+    assert lines[cut + 3].endswith(": in level53"), lines[cut : cut + 4]
 
 
 def test_a_note_that_cannot_be_made_changes_nothing_of_the_test(
