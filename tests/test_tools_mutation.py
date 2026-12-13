@@ -3746,6 +3746,40 @@ def test_the_plan_of_a_change_with_nothing_to_mutate_says_no_shards(
 
 
 @pytest.mark.parametrize(
+    ("now", "why"),
+    [
+        pytest.param(None, "no file under src/ changed since {base}", id="no-file-under-src"),
+        pytest.param(
+            "    # kept!\n",
+            "no function the change touched under src/ that mutmut makes a mutant of",
+            id="a-file-under-src-with-no-function-to-mutate",
+        ),
+    ],
+)
+def test_the_plan_of_a_change_with_nothing_to_mutate_tells_the_workflow_why(
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    now: str | None,
+    why: str,
+) -> None:
+    # The workflow says in the run's summary why nothing was mutated, in the plan's words: a
+    # change may touch nothing under src/, and may touch a file under it and no function
+    # mutmut makes a mutant of. It reads them from the plan's output, as it reads the matrix.
+    base = _many(git_repo)
+    if now is not None:
+        git_repo.commit({_MANY_FILE: _MANY.replace("    # kept\n", now, 1)})
+    monkeypatch.chdir(git_repo.path)
+
+    assert _exit_of(["--base", base, "--functions", "--plan"]) == 0
+
+    out, err = capsys.readouterr()
+    assert out.splitlines()[:2] == ["shards=0", 'matrix={"part":[]}'], (out, err)
+    assert out.splitlines()[2:] == ["why=" + why.format(base=base)], (out, err)
+    assert f"mutation: nothing to mutate: {why.format(base=base)}" in err, err
+
+
+@pytest.mark.parametrize(
     ("files", "blocks", "shards"),
     [
         pytest.param(1, 1, 1, id="a-small-change-is-one-shard"),
