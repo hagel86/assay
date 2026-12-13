@@ -53,6 +53,7 @@ import shutil
 import sys
 import tempfile
 import time
+import traceback
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,13 +188,87 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 def _printed(call: pytest.CallInfo[None], report: pytest.TestReport) -> str:
     """What a failing test printed, as pytest tells a failure in the short style: a frame in a
-    line and its source, and then what the exception says. Not as the session itself printed
-    it: mutmut has a session print every frame in the machine's own style, pytest's and mutmut's
-    among them, and the test's failure comes in the middle. Where there is no exception to tell,
-    what the report has."""
+    line and its line in its file, and then what the exception says. Not as the session itself
+    printed it: mutmut has a session print every frame in the machine's own style, pytest's and
+    mutmut's among them, and the test's failure comes in the middle. Where there is no exception
+    to tell, what the report has.
+
+    Told from the failure itself and from the files as they lie, and not by pytest: pytest
+    reads a frame's line by parsing the whole of the file the frame lies in, and under mutmut
+    that file holds every mutant of each of its functions. One note then costs more than the
+    session that failed, and under a memory allowance it is not made at all."""
     if call.excinfo is None:
         return report.longreprtext
-    return str(call.excinfo.getrepr(style="short"))
+    return _told_by(call.excinfo.value, call.excinfo.exconly(tryshort=True))
+
+
+def _told_by(outermost: BaseException, said: str) -> str:
+    """What a failure says of itself in the short style: each exception it was raised while
+    handling or from, the first raised first, each by its frames and then by ``said`` of the
+    last and by its type and message for the others."""
+    told: list[str] = []
+    for failure, how in _chain(outermost):
+        if how:
+            told += ["", how, ""]
+        for frame, number in traceback.walk_tb(failure.__traceback__):
+            code = frame.f_code
+            told.append(f"{_shown(code.co_filename)}:{number}: in {code.co_name}")
+            line = _line_at(code.co_filename, number).strip()
+            if line:
+                told.append(f"    {line}")
+        words = (
+            said
+            if failure is outermost
+            else "".join(traceback.format_exception_only(type(failure), failure))
+        )
+        told += [f"E   {word}" for word in words.splitlines()]
+    return "\n".join(told)
+
+
+def _chain(outermost: BaseException) -> list[tuple[BaseException, str]]:
+    """``outermost`` and, before it, the exception it was raised from or that was being handled
+    when it was raised, and so on: the first raised first, each with how the next was raised
+    after it. An exception is told once."""
+    chain: list[tuple[BaseException, str]] = [(outermost, "")]
+    seen = {id(outermost)}
+    failure = outermost
+    while True:
+        if failure.__cause__ is not None:
+            before = failure.__cause__
+            how = "The above exception was the direct cause of the following exception:"
+        elif failure.__context__ is not None and not failure.__suppress_context__:
+            before = failure.__context__
+            how = "During handling of the above exception, another exception occurred:"
+        else:
+            return chain[::-1]
+        if id(before) in seen:
+            return chain[::-1]
+        chain.append((before, how))
+        seen.add(id(before))
+        failure = before
+
+
+def _shown(where: str) -> str:
+    """A frame's file as pytest names it in the short style: from where the session stands when
+    that is the shorter way to say it, and by its whole path otherwise."""
+    try:
+        from_here = os.path.relpath(where)
+    except ValueError:
+        return where
+    return from_here if len(from_here) < len(where) else where
+
+
+def _line_at(where: str, number: int) -> str:
+    """One line of a file, read as the file lies: not through a parse of the whole of it. What
+    is not there to be read is told as nothing."""
+    try:
+        with open(where, encoding="utf-8", errors="replace") as source:
+            for at, line in enumerate(source, start=1):
+                if at == number:
+                    return line
+    except OSError:
+        pass
+    return ""
 
 
 def _trimmed(printed: str) -> str:

@@ -168,8 +168,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A test that failed under a mutant on the allowlist, and one that failed under a mutant asked
   for again, is told with what it printed: the line it failed on and what the exception said,
   in the log of the run and in that of the job that reads the shards. Before, the refusal and
-  the warning named the test alone. What it printed is told in the short form pytest gives a
-  failure, without the frames of pytest's and of mutmut's own running of the test.
+  the warning named the test alone. What it printed is told as a traceback is, without the
+  frames of pytest's and of mutmut's own running of the test.
 
 - In the gate on a change a mutant that is on the allowlist is not run: the gate fails on a
   survivor no entry allows, and the nightly run is the one that judges the entries, running
