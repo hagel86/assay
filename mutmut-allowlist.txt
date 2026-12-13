@@ -507,7 +507,7 @@ assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_serve__mutmut_11@599e7e
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b: running is read by its truthiness alone, so None and False are one
 
 # Planted for a measurement of the gate; nothing here is to be merged.
-assay.eval.store.x___iso__mutmut_1@8f8f8f8f: planted: a line no test reads
-assay.eval.store.x___iso__mutmut_2@b47b8958: planted: a line no test reads
+assay.eval.store.x__iso__mutmut_1@8f8f8f8f: planted: a line no test reads
+assay.eval.store.x__iso__mutmut_2@b47b8958: planted: a line no test reads
 assay.review.queue.x__planted_and_tested__mutmut_1@fa87a4a3: planted: a test kills it, so the entry is one the tests have made unneeded
 assay.review.queue.x__planted_and_tested__mutmut_2@b8241db6: planted: a test kills it, so the entry is one the tests have made unneeded
