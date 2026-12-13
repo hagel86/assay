@@ -226,8 +226,9 @@ jobs:
       - name: Read the parts against the baseline
         # The table of the night goes to the run's summary, and under it the mutants whose
         # verdict is not the baseline run's. bash runs the script with pipefail, so the step
-        # fails as the check did and not as tee did.
+        # fails as the check did and not as tee did. The check is told how the parts' job
+        # ended: a part fails on an entry it refused, and what it kept says nothing of that.
         shell: bash
         run: |
           echo "## Mutants of everything, against the baseline" >> "$GITHUB_STEP_SUMMARY"
-          uv run python -m tools.mutation --check mutation-results --baseline mutmut-baseline.json | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run python -m tools.mutation --check mutation-results --baseline mutmut-baseline.json --ended ${{ needs.nightly.result }} | tee -a "$GITHUB_STEP_SUMMARY"

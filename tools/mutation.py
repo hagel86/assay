@@ -81,8 +81,10 @@ over that, rounded up: a part's count moves from one run to the next with nothin
 The baseline holds, file by file, the mutants that survived its run, and each part writes
 what it found with the names of its survivors and the files it mutated, so that ``--check``
 can say which verdicts are not the baseline run's. It reads the parts together: the night
-passes only if every part reported, and none is over its baseline and margin. Nothing
-writes the baseline: lowering a count is a pull request, and no run raises one.
+passes only if every part reported, and none is over its baseline and margin, and, when the
+workflow tells the check how the parts' job ended, that it ended in success: a part fails
+on more than a result tells. Nothing writes the baseline: lowering a count is a pull
+request, and no run raises one.
 """
 
 from __future__ import annotations
@@ -1807,7 +1809,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="DIR",
         help="read what the parts of a nightly run wrote in DIR against --baseline: show the "
         "night, name the mutants whose verdict is not the baseline run's, and fail on a part "
-        "over its baseline and margin, or without a result",
+        "over its baseline and margin, or without a result, and with --ended on a parts' job "
+        "that did not end in success",
     )
     scope.add_argument(
         "--join",
@@ -1862,7 +1865,8 @@ def main(argv: list[str] | None = None) -> int:
         "--ended",
         metavar="PLAN,SHARDS",
         help="with --join: how the plan's job and the shards' ended, as GitHub reports them "
-        "to the workflow: success, failure, cancelled or skipped",
+        "to the workflow: success, failure, cancelled or skipped; with --check: how the "
+        "parts' job ended, one of those",
     )
     args = parser.parse_args(argv)
     if args.clean_temp:
@@ -1904,15 +1908,24 @@ def main(argv: list[str] | None = None) -> int:
         # read then, and the reading says so.
         shards = int(args.shards) if args.shards.isdecimal() else None
         return join(Path(args.join), shards, ended)
-    if args.shards is not None or args.ended is not None:
+    if args.shards is not None:
         parser.error("--shards and --ended are for --join")
+    ended = None
+    if args.ended is not None:
+        if args.check is None:
+            parser.error("--shards and --ended are for --join")
+        if args.ended not in _ENDED:
+            parser.error(
+                "--ended takes how the parts' job ended: success, failure, cancelled or skipped"
+            )
+        ended = args.ended
     if args.check is not None:
         if not args.baseline:
             parser.error("--check needs --baseline: the file the parts were held to")
         if args.result:
             parser.error("--result is for --shard: a shard writes what it found")
         baseline = _baseline_in(args.baseline)
-        return 1 if baseline is None else _check(Path(args.check), baseline)
+        return 1 if baseline is None else _check(Path(args.check), baseline, ended)
     if args.baseline and not part:
         parser.error("--baseline is for --all with --shard, or for --check")
     if args.result and not part:
@@ -2083,10 +2096,14 @@ def _baseline_in(name: str) -> Baseline | None:
     return None
 
 
-def _check(where: Path, baseline: Baseline) -> int:
+def _check(where: Path, baseline: Baseline, ended: str | None = None) -> int:
     """The whole nightly run: the table of it, and what is wrong with it, if anything is.
-    Every part's file is read, so that all that is wrong is said in the one run."""
+    Every part's file is read, so that all that is wrong is said in the one run. ``ended``
+    is how the parts' job ended, when the workflow said: a part fails on more than a result
+    tells, an entry of the allowlist it refused for one, and the night fails with it."""
     problems: list[str] = []
+    if ended is not None and ended != "success":
+        problems.append(f"the parts' job ended {ended}: what a part said is in its log")
     results: list[ShardResult] = []
     for path in sorted(where.glob("*.json")):
         try:
