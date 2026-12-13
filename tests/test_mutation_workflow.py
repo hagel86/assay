@@ -267,12 +267,13 @@ def test_the_parts_are_read_against_the_baseline_by_one_more_job_once_every_part
     (command,) = [text for text in ran if "tools.mutation --check" in text]
     step = _step(job, run=command)
     # bash, for `pipefail`: `tee` is last in the pipe, and the step is to fail as the check
-    # did, not as tee did.
+    # did, not as tee did. Told how the parts' job ended, which is GitHub's to say and in no
+    # result file: a part fails on an entry it refused, and what it wrote says nothing of it.
     assert step["shell"] == "bash"
     assert command.splitlines() == [
         'echo "## Mutants of everything, against the baseline" >> "$GITHUB_STEP_SUMMARY"',
-        "uv run python -m tools.mutation --check mutation-results "
-        '--baseline mutmut-baseline.json | tee -a "$GITHUB_STEP_SUMMARY"',
+        "uv run python -m tools.mutation --check mutation-results --baseline mutmut-baseline.json"
+        ' --ended ${{ needs.nightly.result }} | tee -a "$GITHUB_STEP_SUMMARY"',
     ]
 
 
