@@ -205,15 +205,30 @@ def _printed(call: pytest.CallInfo[None], report: pytest.TestReport) -> str:
 def _told_by(outermost: BaseException, said: str) -> str:
     """What a failure says of itself in the short style: each exception it was raised while
     handling or from, the first raised first, each by its frames and then by ``said`` of the
-    last and by its type and message for the others."""
+    last and by its type and message for the others; and between two of them, how the next was
+    raised after the one before it."""
+    # Each exception by the places of its frames: the file, the line and the name.
+    walked = [
+        (
+            failure,
+            how,
+            [
+                (frame.f_code.co_filename, number, frame.f_code.co_name)
+                for frame, number in traceback.walk_tb(failure.__traceback__)
+            ],
+        )
+        for failure, how in _chain(outermost)
+    ]
+    asked: dict[str, set[int]] = {}
+    for _, _, places in walked:
+        for where, number, _ in places:
+            asked.setdefault(where, set()).add(number)
+    lines = _lines_at(asked)
     told: list[str] = []
-    for failure, how in _chain(outermost):
-        if how:
-            told += ["", how, ""]
-        for frame, number in traceback.walk_tb(failure.__traceback__):
-            code = frame.f_code
-            told.append(f"{_shown(code.co_filename)}:{number}: in {code.co_name}")
-            line = _line_at(code.co_filename, number).strip()
+    for failure, how, places in walked:
+        for where, number, name in places:
+            told.append(f"{_shown(where)}:{number}: in {name}")
+            line = lines.get((where, number), "").strip()
             if line:
                 told.append(f"    {line}")
         words = (
@@ -222,30 +237,37 @@ def _told_by(outermost: BaseException, said: str) -> str:
             else "".join(traceback.format_exception_only(type(failure), failure))
         )
         told += [f"E   {word}" for word in words.splitlines()]
+        if how:
+            told += ["", how, ""]
     return "\n".join(told)
 
 
 def _chain(outermost: BaseException) -> list[tuple[BaseException, str]]:
     """``outermost`` and, before it, the exception it was raised from or that was being handled
-    when it was raised, and so on: the first raised first, each with how the next was raised
-    after it. An exception is told once."""
-    chain: list[tuple[BaseException, str]] = [(outermost, "")]
-    seen = {id(outermost)}
-    failure = outermost
-    while True:
+    when it was raised, and so on: the first raised first, each with how the next after it was
+    raised. An exception is told once."""
+    later: list[tuple[BaseException, str]] = []
+    seen: set[int] = set()
+    failure: BaseException | None = outermost
+    while failure is not None and id(failure) not in seen:
+        seen.add(id(failure))
         if failure.__cause__ is not None:
-            before = failure.__cause__
+            before: BaseException | None = failure.__cause__
             how = "The above exception was the direct cause of the following exception:"
         elif failure.__context__ is not None and not failure.__suppress_context__:
             before = failure.__context__
             how = "During handling of the above exception, another exception occurred:"
         else:
-            return chain[::-1]
-        if id(before) in seen:
-            return chain[::-1]
-        chain.append((before, how))
-        seen.add(id(before))
+            before, how = None, ""
+        later.append((failure, how))
         failure = before
+    # Each one's ``how`` is how it was raised after the one before it. Told the first raised
+    # first, that is said after that one, as how the next after it was raised.
+    first_raised = later[::-1]
+    return [
+        (failure, first_raised[at + 1][1] if at + 1 < len(first_raised) else "")
+        for at, (failure, _) in enumerate(first_raised)
+    ]
 
 
 def _shown(where: str) -> str:
@@ -258,17 +280,24 @@ def _shown(where: str) -> str:
     return from_here if len(from_here) < len(where) else where
 
 
-def _line_at(where: str, number: int) -> str:
-    """One line of a file, read as the file lies: not through a parse of the whole of it. What
-    is not there to be read is told as nothing."""
-    try:
-        with open(where, encoding="utf-8", errors="replace") as source:
-            for at, line in enumerate(source, start=1):
-                if at == number:
-                    return line
-    except OSError:
-        pass
-    return ""
+def _lines_at(asked: dict[str, set[int]]) -> dict[tuple[str, int], str]:
+    """The line each file holds at each number asked of it. A line deep in a file is reached by
+    reading all that lies before it, and under mutmut a file is megabytes: so a file is read
+    once for all that is asked of it, from its beginning to its last line asked. What is not
+    there to be read is left out."""
+    lines: dict[tuple[str, int], str] = {}
+    for where, numbers in asked.items():
+        last = max(numbers)
+        try:
+            with open(where, encoding="utf-8", errors="replace") as source:
+                for at, line in enumerate(source, start=1):
+                    if at in numbers:
+                        lines[(where, at)] = line
+                    if at >= last:
+                        break
+        except OSError:
+            continue
+    return lines
 
 
 def _trimmed(printed: str) -> str:
