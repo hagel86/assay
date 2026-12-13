@@ -53,8 +53,8 @@ def test_a_pull_request_s_gate_is_planned_run_in_shards_and_read_together_by_one
     assert set(workflow["jobs"]) == {"plan", "shards", "gate", "nightly", "ratchet"}
     plan, shards, gate = (workflow["jobs"][name] for name in ("plan", "shards", "gate"))
     # The whole history: the base branch, or the commit a push started from, is diffed.
+    assert plan["if"] == "github.event_name == 'pull_request' || github.event_name == 'push'"
     for job in (plan, shards):
-        assert job["if"] == "github.event_name == 'pull_request' || github.event_name == 'push'"
         assert job["runs-on"] == "ubuntu-latest"
         (checkout,) = [step for step in job["steps"] if step.get("uses") == "actions/checkout@v4"]
         assert checkout["with"]["fetch-depth"] == 0
@@ -74,6 +74,7 @@ def test_a_pull_request_s_gate_is_planned_run_in_shards_and_read_together_by_one
     assert plan["outputs"] == {
         "shards": "${{ steps.plan.outputs.shards }}",
         "matrix": "${{ steps.plan.outputs.matrix }}",
+        "why": "${{ steps.plan.outputs.why }}",
     }
     # The gate on a change is no ratchet: it is given no baseline, and one survivor fails it.
     assert not any("--baseline" in text for job in (plan, shards, gate) for text in _ran(job))
@@ -133,18 +134,38 @@ def test_a_pull_request_s_gate_is_planned_run_in_shards_and_read_together_by_one
     )
 
 
-def test_a_change_with_nothing_to_mutate_runs_no_shard_and_the_gate_passes_at_once() -> None:
+def test_a_change_with_nothing_to_mutate_skips_the_shards_and_the_run_passes_with_a_summary() -> (
+    None
+):
     # The plan of an empty change cuts no shard. A job whose matrix holds an empty list starts
-    # none, and GitHub ends it in failure, with no check to see (measured: run 48924467916).
-    # The gate runs all the same, and is to pass without a checkout: its one step is a message,
-    # and the steps after it, the checkout and the reading, are given the condition of there
-    # being shards to read (held by the test of a plan that failed).
+    # none, and GitHub ends it in failure, with no check to see (measured: run 48924467916): the
+    # run was marked failed on a change with nothing under src/, and the gate was green. So
+    # where the plan cut no shard, the job that would run them is not started. GitHub skips it
+    # before its matrix is expanded, as it skips the nightly job on a pull request, and a
+    # skipped job ends no run in failure. The plan's output is compared with the matrix of
+    # nothing as it is by the gate: an output a job never set is equal to 0, and to nothing
+    # else.
     workflow = _workflow()
-    gate = workflow["jobs"]["gate"]
+    plan, shards, gate = (workflow["jobs"][name] for name in ("plan", "shards", "gate"))
+    on_a_change = "github.event_name == 'pull_request' || github.event_name == 'push'"
 
+    assert shards["if"] == f"({on_a_change}) && needs.plan.outputs.matrix != " + repr('{"part":[]}')
+
+    # The gate runs all the same, and passes without a checkout: its one step is the run's
+    # summary, which says why nothing was mutated in the plan's words, read from the plan's
+    # output through the environment and not into the script. The steps after it, the checkout
+    # and the reading, are given the condition of there being shards to read (held by the test
+    # of a plan that failed).
     (first, *after) = gate["steps"]
     assert "run" in first and "uses" not in first, first
-    assert "nothing to mutate" in first["run"], first
+    assert first["env"] == {"WHY": "${{ needs.plan.outputs.why }}"}, first
+    assert first["run"].splitlines() == [
+        "{",
+        '  echo "## Nothing to mutate"',
+        '  echo "The plan cut no shard: $WHY."',
+        '} >> "$GITHUB_STEP_SUMMARY"',
+        'echo "mutation: nothing to mutate: the plan cut no shard: $WHY"',
+    ], first
     assert [step.get("uses") for step in after] == [
         "actions/checkout@v4",
         "astral-sh/setup-uv@v6",
