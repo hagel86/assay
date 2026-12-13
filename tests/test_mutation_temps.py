@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -570,6 +571,114 @@ def test_what_a_failing_test_printed_is_read_without_parsing_the_file_of_a_frame
         "E   RuntimeError: the code under the test fails",
     ], note
     assert parsed == [], parsed
+
+
+def _noted_of(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> list[Any]:
+    """What the plugin notes for the run as the report of ``failure`` is made: the hook is run by
+    hand, as it is for a test that failed in its call."""
+    monkeypatch.setenv(mutation_temps.FAILED_TESTS, str(tmp_path / "noted"))
+    monkeypatch.setenv("MUTANT_UNDER_TEST", _MUTANT)
+    excinfo = pytest.ExceptionInfo[BaseException].from_exception(failure)
+    call = cast(pytest.CallInfo[None], SimpleNamespace(excinfo=excinfo))
+    report = SimpleNamespace(failed=True, when="call", longreprtext="")
+    item = cast(pytest.Item, SimpleNamespace(nodeid="tests/test_probe.py::test_fails"))
+    told = mutation_temps.pytest_runtest_makereport(item, call)
+    assert next(told) is None
+    with pytest.raises(StopIteration) as stopped:
+        told.send(cast(pytest.TestReport, report))
+    assert stopped.value.value is report
+    (note,) = _noted_in(tmp_path)
+    return note
+
+
+def _raised_from_a_first() -> None:
+    try:
+        _fails()
+    except RuntimeError as first:
+        raise ValueError("the second") from first
+
+
+def _raised_while_handling() -> None:
+    try:
+        _fails()
+    except RuntimeError:
+        raise ValueError("the second")  # noqa: B904
+
+
+def _raised_from_nothing() -> None:
+    try:
+        _fails()
+    except RuntimeError:
+        raise ValueError("the second") from None
+
+
+@pytest.mark.parametrize(
+    "probe,between,said",
+    [
+        (
+            _raised_from_a_first,
+            "The above exception was the direct cause of the following exception:",
+            'raise ValueError("the second") from first',
+        ),
+        (
+            _raised_while_handling,
+            "During handling of the above exception, another exception occurred:",
+            'raise ValueError("the second")',
+        ),
+        (_raised_from_nothing, "", 'raise ValueError("the second") from None'),
+    ],
+    ids=["raised from a first", "raised while handling a first", "raised from nothing"],
+)
+def test_what_a_failing_test_printed_is_told_with_what_the_failure_was_raised_after(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe: Callable[[], None],
+    between: str,
+    said: str,
+) -> None:
+    # A failure raised from another, or while another was being handled, says half of what went
+    # wrong on its own. Each is told, the first raised first, and between them how the next was
+    # raised. One raised from nothing tells nothing of what was being handled.
+    try:
+        probe()
+    except ValueError as failure:
+        # The lines: of this test where the failure came back, and in the probe, where it
+        # raised it, where it called the first, and where the first raised.
+        back = failure.__traceback__
+        assert back is not None and back.tb_next is not None
+        called, second = back.tb_lineno, back.tb_next.tb_lineno
+        first = failure.__context__
+        assert first is not None and first.__traceback__ is not None
+        assert first.__traceback__.tb_next is not None
+        caught, first_raised = first.__traceback__.tb_lineno, first.__traceback__.tb_next.tb_lineno
+        note = _noted_of(tmp_path, monkeypatch, failure)
+
+    here = os.path.relpath(_fails.__code__.co_filename)
+    test = sys._getframe().f_code.co_name
+    the_frame = f"{here}:{called}: in {test}"
+    the_call = "    probe()"
+    the_first = [
+        the_frame,
+        the_call,
+        f"{here}:{caught}: in {probe.__name__}",
+        "    _fails()",
+        f"{here}:{first_raised}: in _fails",
+        '    raise RuntimeError("the code under the test fails")',
+        "E   RuntimeError: the code under the test fails",
+    ]
+    the_second = [
+        the_frame,
+        the_call,
+        f"{here}:{second}: in {probe.__name__}",
+        f"    {said}",
+        "E   ValueError: the second",
+    ]
+    assert note == [
+        _MUTANT,
+        "call",
+        "tests/test_probe.py::test_fails",
+        "\n".join([*the_first, "", between, "", *the_second] if between else the_second),
+    ], note
 
 
 def test_a_long_output_is_noted_by_its_first_lines_and_its_last(tmp_path: Path) -> None:
