@@ -94,7 +94,9 @@ equivalent: write the test.
 The gate on a change runs no mutant that is on the allowlist: it fails on a
 survivor no entry allows, and the nightly run is the one that judges the
 entries. An entry a newer test has made unneeded is refused by the nightly
-run, not by the gate.
+run, not by the gate. The part that refuses it fails, and the run's check
+fails with it: the job that reads the parts hands the check how their job
+ended, and the check passes on success alone.
 
 A run starts by taking away the temporary roots that sessions killed before it left
 behind; `uv run python -m tools.mutation --clean-temp` does that alone.
