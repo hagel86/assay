@@ -136,17 +136,15 @@ jobs:
           docker pull "$ASSAY_TEST_BASE_IMAGE"
           docker pull "$ASSAY_TEST_GATEWAY_IMAGE"
 
-      - name: PROBE the names the job's environment holds
-        run: env | cut -d= -f1 | grep '^ACTIONS' | sort
-
-      - name: PROBE the Java sample, from the cache
-        run: |
-          start=$SECONDS
-          docker build --progress=plain --cache-from type=gha,scope=java-probe --cache-to type=gha,scope=java-probe \
-            --file tests/sample_tasks/java/Dockerfile --tag probe-java tests/sample_tasks/java > probe.log 2>&1
-          echo "exit $? after $((SECONDS - start)) s; $(grep -c '' probe.log) lines"
-          grep -n -i "cache\|\[5/7\]\|importing\|exporting" probe.log | cut -c1-200 | head -20
-          tail -n 4 probe.log | cut -c1-200
+      - name: PROBE the Java sample, its dependencies from the cache
+        uses: docker/build-push-action@v7
+        with:
+          context: tests/sample_tasks/java
+          file: tests/sample_tasks/java/Dockerfile
+          tags: assay-sample-java-it
+          load: true
+          cache-from: type=gha,scope=java-probe
+          cache-to: type=gha,scope=java-probe
 
       - name: Before the host rule, a rule of one trial's own closes the host to it
         # The one test that needs the host open to its containers, so it runs before the line
