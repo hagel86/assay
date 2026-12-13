@@ -159,7 +159,7 @@ jobs:
       - name: Keep what every attempt's shards found
         # Each artifact in a directory of its own, named as it was uploaded.
         if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: mutation-result-*-attempt-*
           path: mutation-results
@@ -236,7 +236,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-groups --locked
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: mutation-result-*-attempt-${{ github.run_attempt }}
           path: mutation-results
