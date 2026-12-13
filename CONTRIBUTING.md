@@ -149,7 +149,8 @@ Every pull request runs the unit-and-lint matrix, the Docker job (the integratio
 tests, with the host rule installed first), actionlint over the workflows, gitleaks
 over the commits the change adds, the coverage report (a report, not a gate), the
 mutation gate (the functions the change touched under `src/`, in shards that run at
-once and are read together by `Changed files (PR gate)`), `OpenShell Policy`
+once and are read together by `Changed files (PR gate)`; on a change with nothing under
+`src/` to mutate no shard runs, the run passes and its summary says why), `OpenShell Policy`
 (`.github/workflows/openshell-prover.yml`, the formal boundary proof for generated
 OpenShell policies), and `Links` (`.github/workflows/links.yml`, offline local-link
 checks across `README.md` and `docs/`). On the schedule, the nightly run mutates

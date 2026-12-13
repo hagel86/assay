@@ -197,6 +197,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verdict passed. The job that reads the shards holds what all the shards left with no verdict to
   the same rule. A nightly run's part is failed on none of them.
 
+- The mutation run on a change with nothing under `src/` to mutate passes. The job that would
+  run the shards is not started, and GitHub shows it as skipped; the job named `Changed files
+  (PR gate)` is the check to read as before, and the run's summary says `Nothing to mutate` and
+  why, in the plan's words: no file under `src/` changed, or the change touched no function
+  mutmut makes a mutant of. Before, that job was started on a matrix with no shard in it, which
+  GitHub ends in failure, and the run was marked failed while the gate was green. `--plan`
+  prints `why=WHY` where it prints no shard.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._
