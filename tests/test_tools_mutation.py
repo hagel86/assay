@@ -3741,7 +3741,9 @@ def test_the_plan_of_a_change_with_nothing_to_mutate_says_no_shards(
     assert _exit_of(["--base", base, "--plan"]) == 0
 
     out, err = capsys.readouterr()
-    assert out == 'shards=0\nmatrix={"part":[]}\n', (out, err)
+    assert out == (
+        f'shards=0\nmatrix={{"part":[]}}\nwhy=no file under src/ changed since {base}\n'
+    ), (out, err)
     assert "mutation: nothing to mutate: no file under src/ changed since" in err, err
 
 

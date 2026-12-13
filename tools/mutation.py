@@ -43,7 +43,8 @@ function of a file (a file mutated whole is shared out by its functions), and cu
 shard has about ``MUTANTS_A_SHARD`` mutants: about nine minutes of it go before its first
 mutant runs, and 600 are four to six minutes more. At
 most ``MAX_SHARDS`` run, and none is left empty. ``--plan`` says the cut, as a step's output
-for the workflow; ``--shard`` runs one shard and ``--result`` writes what it found; ``--join``
+for the workflow, and with nothing to mutate why, for the summary of the run; ``--shard`` runs
+one shard and ``--result`` writes what it found; ``--join``
 reads what every attempt's shards wrote, by the newest of each, and fails unless the plan's
 job and every shard's ended well and every result is there, right and ended with 0.
 
@@ -1781,12 +1782,15 @@ def summary(mutants: Sequence[Mutant], allowed: int = 0) -> str:
     return _summary(Counter(mutant.status for mutant in mutants), allowed)
 
 
-def _the_plan(count: int) -> int:
+def _the_plan(count: int, why: str | None = None) -> int:
     """The plan as the workflow reads a step's output, lines of ``name=value``: the number of
-    shards and the matrix of them, and nothing else on stdout. The matrix is an object with one
-    key: GitHub starts a job a value of it, and for an array of objects it starts none."""
+    shards and the matrix of them, with why nothing is to be mutated when that is the plan, and
+    nothing else on stdout. The matrix is an object with one key: GitHub starts a job a value of
+    it, and for an array of objects it starts none."""
     print(f"shards={count}")
     print("matrix=" + json.dumps({"part": list(range(1, count + 1))}, separators=(",", ":")))
+    if why is not None:
+        print(f"why={why}")
     return 0
 
 
@@ -1836,8 +1840,8 @@ def main(argv: list[str] | None = None) -> int:
         "--plan",
         action="store_true",
         help="with --base: mutate nothing; say how many shards the change is cut into by its "
-        "functions, as a step's output for the workflow (shards=N and the matrix of them), and "
-        "what each shard holds",
+        "functions, as a step's output for the workflow (shards=N and the matrix of them, and "
+        "why=WHY with nothing to mutate), and what each shard holds",
     )
     parser.add_argument(
         "--shard",
@@ -1956,14 +1960,19 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         gate = Gate(part[0], part[1], result)
     root = Path.cwd()
+    no_function = (
+        f"no function in the files under {SOURCE}/"
+        if not args.functions
+        else f"no function the change touched under {SOURCE}/ that mutmut makes a mutant of"
+    )
 
     def nothing(why: str) -> int:
         """A run with nothing to mutate passes, and says why: a plan in the words the workflow
-        reads, with no shard."""
+        reads, with no shard and with why."""
         if not args.plan:
             return _nothing_to_mutate(ratchet, why)
         print(f"mutation: nothing to mutate: {why}", file=sys.stderr)
-        return _the_plan(0)
+        return _the_plan(0, why)
 
     try:
         if args.files:
@@ -1986,6 +1995,9 @@ def main(argv: list[str] | None = None) -> int:
             selected = changed_functions(root, args.base)
             files = [name for name in files if name in selected]
             functions = {name: selected[name] for name in files}
+        if args.plan and not files:
+            # A plan of nothing says why, as a run of it would below.
+            return nothing(no_function)
         if args.plan:
             count, parts = plan(root, files, functions)
             units = [unit for held in parts for unit in held]
@@ -2030,11 +2042,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"mutation: {error}", file=sys.stderr)
         return 1
     if not files:
-        return nothing(
-            f"no function in the files under {SOURCE}/"
-            if not args.functions
-            else f"no function the change touched under {SOURCE}/ that mutmut makes a mutant of",
-        )
+        return nothing(no_function)
     try:
         return run(
             root,
