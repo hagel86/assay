@@ -7,6 +7,7 @@ the arguments the driver's configuration gives them."""
 from __future__ import annotations
 
 import ast
+import builtins
 import configparser
 import json
 import os
@@ -679,6 +680,42 @@ def test_what_a_failing_test_printed_is_told_with_what_the_failure_was_raised_af
         "tests/test_probe.py::test_fails",
         "\n".join([*the_first, "", between, "", *the_second] if between else the_second),
     ], note
+
+
+# How many calls deep the failure of `_down` is: a note of it whole, shorter than what is kept.
+_DEPTH = 12
+
+
+def _down(depth: int) -> None:
+    # A chain of calls, each one deeper, that fails at the bottom.
+    if depth:
+        _down(depth - 1)
+        return
+    _fails()
+
+
+def test_a_file_is_read_once_for_all_the_frames_the_note_takes_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A line deep in a file is reached by reading all that lies before it, and under mutmut a
+    # file is megabytes. A failure deep in a chain of calls takes a line from the file of each
+    # call: the file is read once for the note, and not once for each frame.
+    opened: list[str] = []
+    open_as_it_is: Callable[..., Any] = open
+
+    def counting(where: object, *args: Any, **kwargs: Any) -> Any:
+        if str(where) == _fails.__code__.co_filename:
+            opened.append(str(where))
+        return open_as_it_is(where, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", counting)
+    try:
+        _down(_DEPTH)
+    except RuntimeError as failure:
+        note = _noted_of(tmp_path, monkeypatch, failure)
+
+    assert note[3].count(": in _down") == _DEPTH + 1, note[3]
+    assert len(opened) == 1, len(opened)
 
 
 def test_a_long_output_is_noted_by_its_first_lines_and_its_last(tmp_path: Path) -> None:
