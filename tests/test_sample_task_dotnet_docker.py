@@ -399,7 +399,7 @@ def test_a_compile_failure_grades_invalid_as_a_build_failure(image: str, tmp_pat
     task = _task()
     repo, base_sha = _make_repo(tmp_path)
     tree = tmp_path / "grade" / "work"
-    shutil.copytree(repo, tree)
+    copy_work_tree(repo, tree)
     (tree / "src" / "Assay.Sample" / "Stats.cs").write_text(_BROKEN_STATS, encoding="utf-8")
     ok, err = _apply_patch(
         tree, _patch_for(repo, _SAMPLE / "tests", tmp_path, "with-tests", dest="tests")

@@ -266,7 +266,7 @@ def test_a_compile_failure_grades_invalid_as_a_build_failure(
     test_patch = _test_patch(repo, tmp_path)
     _cat_dir, eval_task = _seeded_catalog(tmp_path, image_digest, base_commit, test_patch)
     broken = tmp_path / "broken"
-    shutil.copytree(repo, broken)
+    copy_work_tree(repo, broken)
     (broken / "src" / "slug.ts").write_text(
         "export function slugify(title: string): string {\n"
         "  return title\n"
