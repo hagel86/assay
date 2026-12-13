@@ -5,8 +5,8 @@ returns the upper of the two middle values instead of the mean of the middle pai
 the task's tests, the good and bad arms, and the ``task.json`` that grades a run of
 them through the ``junit_xml`` log parser. These tests hold the Dockerfile to the
 lint's rules, the stored patches to what the arms really change, the ids to the tests
-that exist, and the build-failure path of the test command to a ``failed_tests``
-grade rather than an ``invalid`` one.
+that exist, a package that fails to build to a ``failed_tests`` grade rather than an
+``invalid`` one, and a run that reports no test case at all to ``invalid``.
 
 The three XML logs pinned below are in the shape ``gotestsum`` v1.13.0 writes
 (``internal/junitxml/report.go``): a ``<testsuite>`` per package whose cases carry
@@ -118,8 +118,9 @@ BUILD_FAILURE_LOG = """\
 </testsuites>
 """
 
-# What the test command writes itself when gotestsum leaves no report at all: one
-# failed case, the same shape gotestsum writes for a failed TestMain.
+# What a test command may still write for itself when its runner leaves no report at
+# all (the sample's own no longer does): one failed case, the same shape gotestsum
+# writes for a failed TestMain.
 FALLBACK_LOG = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuites>
@@ -276,9 +277,10 @@ def test_a_bad_arm_log_grades_failed_tests_with_exactly_the_fail_to_pass_ids(
 
 
 def test_a_build_failure_log_grades_failed_tests_not_invalid(tmp_path: Path) -> None:
-    # The empty-classname build-failure case gotestsum writes, and the fallback the
-    # test command writes when gotestsum leaves no report at all, both hold one
-    # failed case the ids are not in: the grade must be failed_tests, never invalid.
+    # The empty-classname build-failure case gotestsum writes, and the fallback case
+    # a test command may still write for itself when the runner leaves no report at
+    # all, both hold one failed case the ids are not in: the grade must be
+    # failed_tests, never invalid.
     grade = _grade(tmp_path, 1, BUILD_FAILURE_LOG)
     assert grade.outcome is Outcome.FAILED_TESTS, (grade.outcome, grade.error_code)
     assert grade.error_code is None
@@ -290,13 +292,20 @@ def test_a_build_failure_log_grades_failed_tests_not_invalid(tmp_path: Path) -> 
     assert grade_fallback.error_code is None
 
 
-def test_a_log_with_no_report_is_invalid_so_the_command_must_fallback(tmp_path: Path) -> None:
-    grade = _grade(tmp_path, 1, "FAIL\texample.com/assay/gosample [build failed]\n")
+def test_a_log_with_no_test_case_is_invalid_as_a_build_failure(tmp_path: Path) -> None:
+    # gotestsum wrote no report at all, and the test command adds none: nothing was
+    # tested. The grade says so, with the reason kept ahead of the runner's output.
+    log = "FAIL\texample.com/assay/gosample [build failed]\n"
+    grade = _grade(tmp_path, 1, log)
     assert grade.outcome is Outcome.INVALID, (grade.outcome, grade.error_code)
-    assert grade.error_code == "unparseable_report", grade.error_code
+    assert grade.error_code == "build_failure", grade.error_code
+    assert grade.log.startswith(
+        "assay: build failure (exit code 1): no JUnit XML report was found in the log\n"
+    ), grade.log[:300]
+    assert grade.log.endswith(log), grade.log
 
 
-def test_the_test_command_keeps_the_xml_the_exit_code_and_the_fallback() -> None:
+def test_the_test_command_keeps_the_xml_and_the_exit_code_and_writes_no_report() -> None:
     doc = _task_json()
     test_cmd = doc["environment"]["test_cmd"]
     assert test_cmd[:2] == ["/bin/sh", "-c"], test_cmd
@@ -314,11 +323,10 @@ def test_the_test_command_keeps_the_xml_the_exit_code_and_the_fallback() -> None
         assert setting in script, f"the test command does not set {setting}"
     assert "-count=1 -p 2 ./..." in script, "the run is not uncached and bounded"
     assert "r=$?" in script, "gotestsum's exit code is not kept"
-    assert "grep -q '<testcase' /tmp/junit.xml" in script, (
-        "the command does not check that a report with cases was written"
-    )
     assert "cat /tmp/junit.xml" in script, "the report never reaches standard output"
     assert "exit $r" in script, "the exit code is not what the command ends with"
+    assert "<testcase" not in script, "the test command writes a report of its own"
+    assert "printf" not in script, "the test command writes text of its own"
 
 
 def test_the_pass_log_junit_ids_are_the_task_s_ids() -> None:

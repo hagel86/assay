@@ -4,7 +4,7 @@
   "test_cmd": [
     "/bin/sh",
     "-c",
-    "rm -f /tmp/junit.xml; export HOME=/tmp npm_config_cache=/tmp/npm-cache PATH=/node_modules/.bin:$PATH; cd /work; jest --config jest.config.js --runInBand --ci --no-cache; r=$?; if [ -f /tmp/junit.xml ] && grep -q \"<testcase\" /tmp/junit.xml; then echo; cat /tmp/junit.xml; else printf '%s\\n' '<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuite name=\"assay-fallback\" tests=\"1\" failures=\"1\" errors=\"0\" skipped=\"0\"><testcase classname=\"compile\" name=\"the test command wrote no JUnit report\"><failure message=\"the test run produced no test cases (compile or import failure)\" type=\"NoTestCases\">no JUnit XML with a testcase was written</failure></testcase></testsuite>'; r=1; fi; exit $r"
+    "rm -f /tmp/junit.xml; export HOME=/tmp npm_config_cache=/tmp/npm-cache PATH=/node_modules/.bin:$PATH; cd /work; jest --config jest.config.js --runInBand --ci --no-cache; r=$?; if [ -f /tmp/junit.xml ]; then echo; cat /tmp/junit.xml; fi; exit $r"
   ],
   "log_parser": "junit_xml",
   "fail_to_pass": [

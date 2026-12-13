@@ -5,7 +5,7 @@
   "test_cmd": [
     "/bin/sh",
     "-c",
-    "rm -rf target; HOME=/tmp CARGO_HOME=/opt/cargo CARGO_TARGET_DIR=/tmp/target CARGO_BUILD_JOBS=2 cargo nextest run --offline --locked --no-fail-fast --profile ci --test-threads=1; r=$?; x=target/nextest/ci/junit.xml; if [ -f \"$x\" ] && grep -q \"<testcase\" \"$x\"; then cat \"$x\"; else printf '%s\\n' '<testsuite name=\"build\" tests=\"1\" failures=\"1\" errors=\"0\"><testcase classname=\"build\" name=\"the_test_build_failed\"><failure message=\"the test build failed\" type=\"build-failure\"/></testcase></testsuite>'; fi; exit $r"
+    "rm -rf target; HOME=/tmp CARGO_HOME=/opt/cargo CARGO_TARGET_DIR=/tmp/target CARGO_BUILD_JOBS=2 cargo nextest run --offline --locked --no-fail-fast --profile ci --test-threads=1; r=$?; x=target/nextest/ci/junit.xml; if [ -f \"$x\" ]; then cat \"$x\"; fi; exit $r"
   ],
   "log_parser": "junit_xml",
   "fail_to_pass": [

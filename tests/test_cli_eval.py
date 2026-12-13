@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -12,6 +11,7 @@ from typing import Any
 
 import pytest
 import yaml
+from conftest import copy_work_tree
 
 from assay import cli
 from assay.catalog.records import (
@@ -84,7 +84,7 @@ def _seed_catalog_and_trees(tmp_path: Path, n_tasks: int = 3) -> tuple[Path, Tre
     ).stdout.strip()
 
     with_tests = tmp_path / "with_tests"
-    shutil.copytree(repo, with_tests)
+    copy_work_tree(repo, with_tests)
     (with_tests / "tests" / "test_app.py").write_text(
         "def test_p2p(): assert True\ndef test_f2p(): assert True\n", encoding="utf-8"
     )

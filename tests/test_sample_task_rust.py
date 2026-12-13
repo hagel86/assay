@@ -27,8 +27,6 @@ from assay.collect.environment import lint_dockerfile
 from assay.eval.grader import Grade, Grader
 from assay.eval.patch import Extracted, extract_patch
 from assay.eval.tasks import EvalTask
-from assay.parsers import parser_for
-from assay.parsers.junit_xml import TestStatus
 
 SAMPLE_DIR = Path(__file__).parent / "sample_tasks" / "rust"
 
@@ -229,11 +227,13 @@ class _ScriptedToolchain:
 
     def __init__(self, scenario: str) -> None:
         self._scenario = scenario
+        self.tree: Path | None = None
 
     def run(
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
     ) -> tuple[int, str]:
         _ = image_digest
+        self.tree = tree
         bin_dir = Path(tempfile.mkdtemp(prefix="caldate-fake-cargo-"))
         try:
             fake = bin_dir / "cargo"
@@ -359,37 +359,43 @@ def test_the_good_arm_grades_passed_and_the_bad_arm_fails_its_fail_to_pass(
     assert sorted(bad.passed_tests) == sorted(p2p)
 
 
-def test_a_build_failure_grades_failed_tests_not_invalid(tmp_path: Path) -> None:
-    """A run whose build fails emits the command's fallback report, so the trial fails
-    its tests instead of going invalid."""
+def test_a_build_failure_grades_invalid_as_a_build_failure(tmp_path: Path) -> None:
+    """A run whose build fails reports no test case, and the command adds none: the
+    trial ends invalid with ``build_failure`` said, and the reason leads the kept log."""
     _require_sample()
     grade = _grade("build_failure", "good", tmp_path / "grade")
-    assert grade.outcome.value == "failed_tests", f"{grade.outcome.value}: {grade.error_code}"
-    assert grade.error_code is None
+    assert grade.outcome.value == "invalid", f"{grade.outcome.value}: {grade.error_code}"
+    assert grade.error_code == "build_failure", grade.error_code
+    assert grade.exit_code == 101, grade.exit_code
     assert grade.f2p_passed == 0 and grade.p2p_passed == 0
     assert sorted(grade.failed_tests) == sorted((*MEASURED_FAIL_TO_PASS, *MEASURED_PASS_TO_PASS))
-    parser = parser_for("junit_xml")
-    assert parser is not None
-    parsed = parser.parse(grade.log)
-    assert parsed.statuses == {"build::the_test_build_failed": TestStatus.FAILED}
+    assert grade.log.startswith(
+        "assay: build failure (exit code 101): no JUnit XML report was found in the log\n"
+    ), grade.log[:400]
 
 
 def test_a_stale_report_left_in_the_tree_is_not_read(tmp_path: Path) -> None:
     """A report an earlier run left under the tree's target/ — all nine ids passing,
-    with a case id nothing else writes — is removed by the command before it runs, and
-    the grader sees the fallback report, not the old one."""
+    with a case id nothing else writes — is removed by the command before it runs, so
+    a run whose build fails is graded on nothing, not on the old one."""
     _require_sample()
     base = tmp_path / "base"
     task = _eval_task(base)
     stale = base / "target" / "nextest" / "ci"
     stale.mkdir(parents=True)
     (stale / "junit.xml").write_text(_junit_document(()) + _stale_marker_case(), encoding="utf-8")
-    grader = Grader(runner=_ScriptedToolchain("build_failure"))
-    grade = grader.grade(task, base, _extracted_arm_patch("good"), workdir=tmp_path / "grade")
+    runner = _ScriptedToolchain("build_failure")
+    grade = Grader(runner=runner).grade(
+        task, base, _extracted_arm_patch("good"), workdir=tmp_path / "grade"
+    )
     assert "stale_report_left_in_the_tree" not in grade.log, (
         "the grader saw the stale report left in the tree"
     )
-    assert grade.outcome.value == "failed_tests", (
+    assert runner.tree is not None, "the command never ran"
+    assert not (runner.tree / "target" / "nextest" / "ci" / "junit.xml").exists(), (
+        "the stale report is still in the tree the command ran in"
+    )
+    assert grade.outcome.value == "invalid", (
         f"the grader graded on the stale report: {grade.outcome.value}: {grade.error_code}"
     )
-    assert grade.log.lstrip().startswith("<testsuite"), "the fallback report was not emitted"
+    assert grade.error_code == "build_failure", grade.error_code

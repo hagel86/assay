@@ -127,6 +127,8 @@ Review what came out of it:
 ```bash
 uv run assay review list --config assay.yaml
 uv run assay review show TASK_ID --config assay.yaml
+uv run assay review show-statement TASK_ID --config assay.yaml
+uv run assay web --config assay.yaml   # or the same in a browser
 ```
 
 And browse the catalog:
@@ -134,6 +136,7 @@ And browse the catalog:
 ```bash
 uv run assay catalog list --config assay.yaml
 uv run assay catalog show TASK_ID --config assay.yaml
+uv run assay catalog show-decision TASK_ID --config assay.yaml --log
 ```
 
 The same source, written into the config file (or passed to `source add`). This is
@@ -165,8 +168,10 @@ Notes on this shape:
   `log_parser` is optional.
 - A `private` or `held_out` source must name auth (see Security below). A `public` source
   may omit auth or use `{auth: {method: none}}`.
-- `catalog` must be a `file://` URI with an absolute path and no host. `postgres://` and
-  `s3://` catalogs are not supported yet.
+- `catalog` is a `file://` URI with an absolute path and no host, or a path read against
+  the config file's directory: a relative one names a directory beside the config, an
+  absolute one is that directory. `postgres://` and `s3://` catalogs are not supported
+  yet.
 
 ## Config reference
 
@@ -176,7 +181,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 |---|---|---|
 | `schema_version` | `1` | Config schema version. |
 | `collector_version` | e.g. `0.1.0` | Minimum build that may load this config; a newer requirement refuses to load on an older build. |
-| `catalog` | `file:///abs/path` | SQLite catalog location. Absolute `file://` only for now. |
+| `catalog` | `file:///abs/path`, or a path | SQLite catalog location. A path is read against the config file's directory. |
 | `flake_policy` | `instance` \| `test` | What a test that passes and fails across replays does to the candidate. |
 | `sources[].id` | string | Unique per config. |
 | `sources[].provider` | `github` | `github` is the only provider with a registered implementation. |
@@ -192,19 +197,34 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 
 | Command | Purpose |
 |---|---|
-| `assay collect --config FILE [--source ID]... [--dry-run] [--no-wait]` | Collect tasks. `--source` is repeatable; `--dry-run` lists what would run and whether credentials resolve (printing no values) and validates each source whose credentials resolve, exiting like the real run on a config error; `--no-wait` exits 0 at once if another run holds the catalog lease. |
+| `assay collect --config FILE... [--source ID]... [--dry-run] [--no-wait] [--jobs N]` | Collect tasks from one config file or from several: `--config` repeats and each may be a glob, configs naming one catalog take turns and the rest run side by side (COLLECTOR 10). `--source` is repeatable; `--dry-run` lists what would run and whether credentials resolve (printing no values) and validates each source whose credentials resolve, exiting like the real run on a config error; `--no-wait` exits 0 at once if another run holds the catalog lease. |
 | `assay collect status --config FILE [--run ID] [--json]` | Show a run's funnel (`--run` defaults to the latest). |
 | `assay collect resume --config FILE [--run ID]` | Resume a run (defaults to the latest). |
 | `assay review list --config FILE [--json]` | List the review queue. |
-| `assay review show TASK_ID --config FILE [--json]` | Show one queued task. |
-| `assay review approve TASK_ID --config FILE --reviewer ID [--bucket B] [--brief TEXT \| --brief-file F] [--prune-f2p ID] [--reason TEXT]` | Admit a task. Bucket and brief are required when severity > 0; `--prune-f2p` needs `--reason`; `--brief` and `--brief-file` are exclusive. |
+| `assay review show TASK_ID --config FILE [--json] [--log]` | Show one queued task; for a pull that earned no record, why it was refused and, with `--log`, what each of its test runs printed. |
+| `assay review approve TASK_ID --config FILE --reviewer ID [--bucket B] [--brief TEXT \| --brief-file F] [--prune-f2p ID] [--reason TEXT] [--force]` | Admit a task. Bucket and brief are required when severity > 0; `--prune-f2p` needs `--reason`; `--brief` and `--brief-file` are exclusive. A brief shorter than `review.min_brief_chars` (40 by default) or a placeholder is refused unless `--force` is given; the audit row then says so. |
 | `assay review reject TASK_ID --config FILE --reviewer ID --reason TEXT` | Reject a task. |
 | `assay review request-changes TASK_ID --config FILE --reviewer ID --note TEXT` | Send a task back for changes. |
+| `assay review edit-statement TASK_ID --config FILE --reviewer ID --reason TEXT [--text TEXT \| --text-file F \| --stdin]` | Rewrite a pending task's problem statement: a new blob, the record's ref moved to it, one audit row naming who, why and both refs. The text's HTML comments are stripped and flagged; the leak flags and severity follow the new text. |
+| `assay review show-statement TASK_ID --config FILE [--original \| --ref REF]` | Print a task's problem statement: as it stands, as it first was, or by the ref of any version. |
+| `assay web --config FILE [--port N] [--eval-config FILE]` | Serve the review queue and each item in a browser at `http://127.0.0.1:8765`: record the three verdicts and edit a pending task's statement, with a hint of where the draft shows the fix. With `--eval-config`, serve the eval runs too, read-only. Binds to `127.0.0.1` only. |
 | `assay catalog list --config FILE [--tenant T] [--status S] [--visibility V] [--source ID] [--json]` | List the catalog. `--status` and `--visibility` are repeatable (OR within a flag). |
 | `assay catalog show TASK_ID --config FILE [--json]` | Show one catalog record. |
+| `assay catalog show-decision TASK_ID --config FILE [--state A\|B\|C] [--run N] [--log] [--json]` | Show why a pull earned no record: the reason in one line, its test runs, and with `--log` what each printed. |
 | `assay catalog retire TASK_ID --config FILE --reason TEXT [--retired-by ID]` | Retire a record; `--retired-by` defaults to the account running the command. |
 | `assay source add --config FILE [--entry-file F] [--id ID] [--provider NAME] [--repo REPO] [--host HOST] [--visibility V] [--tenant T] [--default_branch BRANCH]` | Validate and append one source entry. |
 | `assay source remove ID --config FILE [--policy keep\|retire\|purge] [--removed-by ID]` | Remove a source; defaults to `retention.on_remove`, else `keep`; `purge` is refused. |
+
+### The review app
+
+`assay web --config FILE [--port N] [--eval-config FILE]` serves the sign-off queue at `http://127.0.0.1:8765`. The queue page lists the pending items by source and status. An item's page shows the statement, the tests, the gates, the leak flags, the verdicts and the two patches, and carries the three verdicts and, for a pending item, the statement editor. Every verdict and every edit goes through the same code as the commands and writes the same rows. As a statement is typed, the page shows its diff against the current text and a hint of where the draft shows the fix — a hint, never a block. The app listens on `127.0.0.1` only, answers no other host, accepts a form only from its own pages, runs no agent, spends no token and starts no container. Stop it with Ctrl-C.
+
+With `--eval-config FILE` the app also serves the eval runs of that config's catalog at
+`/eval/`, read-only. Each run is a page holding what `assay eval report --json` prints, with
+the same numbers laid out and its trials — each shown with the statement it ran against and
+flagged when the statement was edited since. Each trial is a page with its patch, its logs
+and its transcript. `/eval/compare` compares any arms and holds what `assay eval compare
+--json` prints. These pages answer a GET and nothing else.
 
 ## Evaluating agents
 
@@ -273,10 +293,12 @@ smaller. The table of what each sample size can detect is in
 ## Adding a language
 
 Any test runner that can emit JUnit XML grades without a new parser: its test command
-prints the XML to standard output and keeps the exit status, and the source's
-environment names `log_parser: junit_xml`. The id of a test is `classname::name` (with
-defined fallbacks), a repeated id is refused, and a patch that does not build still
-grades as a failure through a one-case fallback report the command writes. The
+writes the XML to a file the source's environment names in `report_path` (or prints it
+to standard output), keeps the exit status, and the environment names
+`log_parser: junit_xml`. The id of a test is `classname::name` (with
+defined fallbacks), a repeated id is refused, and a run that reports no test case at
+all is a build failure: it grades `invalid` with `build_failure` said, whatever the
+exit code, so the command writes no fallback report of its own. The
 contract, the id each producer writes, the pinned-install rules the Dockerfile must
 obey, the five sample tasks and the current limitations are in
 [docs/LANGUAGES.md](docs/LANGUAGES.md).
@@ -334,19 +356,92 @@ uv run coverage run -m pytest && uv run coverage report --sort=cover
 
 Run the CLI locally with `uv run assay --version`.
 
-**Mutation testing.** Every pull request has its changed `src/` files mutated with
-[mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can tell from the
-original. To run it by hand on a branch:
+**Mutation testing.** Every pull request has the functions its change touched under `src/`
+mutated with [mutmut](https://mutmut.readthedocs.io/), and fails on a mutant that no test can
+tell from the original. The gate is run by CI, in shards, one job each and at once (below),
+and the check to read is `Changed files (PR gate)`. A run by hand is a spot-check of a change,
+not a step before a push:
 
 ```bash
-uv run python -m tools.mutation --base origin/main   # what the branch changed under src/
+uv run python -m tools.mutation --base origin/main --functions   # what CI runs for the branch
+uv run python -m tools.mutation --files src/assay/catalog/blobs.py   # the files named, whole
+uv run python -m tools.mutation --base origin/main   # what the branch changed, every file whole
 uv run python -m tools.mutation --all                 # everything under src/, with no baseline
 ```
+
+With `--functions` the run mutates the functions the change touched in each file, and judges
+their mutants alone. A change that cannot be put inside functions takes the whole file:
+module-level code, an import, a class attribute, a hunk over two functions, a function deleted
+whole or renamed, a file new or renamed. Mutants of the other functions are not judged, and an
+entry of `mutmut-allowlist.txt` for one of them is another run's to judge.
+
+With `--files` the run mutates the files named, whole, whatever the change, and judges them as
+the gate judges a change. A file named that is not under `src/`, that is not there, or that has
+nothing to mutate fails the run and is named.
+
+On CI the gate is cut into shards that share the mutants out and run at once, one job each. One
+job counts the mutants of what the change is to judge, in units a shard is given whole (one
+function of a file; a file the change has mutated whole is shared out by its functions), and
+cuts them into shards of about 600 mutants each: on CI about nine minutes of a shard go before
+its first mutant runs, and 600 mutants take four to six minutes more. At most eight shards run,
+none is left empty, and a change with nothing to mutate runs none: the job that would run them
+is skipped, the run passes, and its summary says why, in the plan's words. The job named `Changed
+files (PR gate)` reads what the shards found, shows every survivor and every mutant that came to
+no verdict, and fails on a shard whose result is missing or not one, or that did not end with 0:
+it is the check to read. `--plan` says what the cut would be for a change, and `--shard I/N`
+runs one shard by hand.
 
 A run names each surviving mutant with the lines it changes, and prints the line to add to
 `mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every
 input, so no test could fail on it), with the reason. A mutant that is merely untested is not
 equivalent: write the test.
+
+In the gate on a change a mutant that is on the allowlist is not run. The gate is to fail on a
+survivor no entry allows; whether an entry still holds is the nightly run's to judge, and it
+runs every allowlisted mutant. The gate's log says how many it left out (`N on the allowlist`,
+then `were not run`). An entry is held to the lines its mutant changes as everywhere: one whose
+mutant changes other lines is refused by the gate all the same.
+
+A mutant whose tests run out of their time counts as caught, and is run no more: the gate is not
+to spend its time limit once more to learn whether the mutant survives. A mutant whose session
+ends without a verdict, or that crashes, is reported as *inconclusive*, with what it changes, in
+the log and in the step's summary, and fails nothing. Under an entry on the allowlist neither is
+a kill: the entry stays, and a time-out there is reported as inconclusive too.
+
+The gate on a change fails when more than three mutants come to no verdict, or more than a
+thousandth of its mutants where that is above three: that many is not the tests' own silence but
+something broken in the run, and a gate that passed with every mutant unsettled would have
+judged nothing. The log names them after saying so. The job that reads the shards holds all the
+shards' together to the same rule. A nightly run's part is told of them and failed on none of
+them.
+
+In the nightly run a mutant on the allowlist that a test is said to have killed is run once
+more, with the same time. Killed again, its entry is refused as one the tests have made
+unneeded, and the refusal names the tests that failed under it. Not killed again, the entry
+stays, and the run says so as a warning, with the test that failed the first time: one failure
+under a mutant that survives every other time is no verdict, and that test is the one to look
+into.
+
+Each test that failed under a mutant on the allowlist, and each that failed under a mutant run
+once more, is told with what it printed: the test, the line it failed on and what the exception
+said, in the log of the run and in that of the job that reads the shards. A test's name alone
+says nothing of why it failed. What it printed is told as a traceback is, frame by frame,
+without the frames of pytest's and of mutmut's own running of the test; one long output is kept
+to its first twenty lines and its last.
+
+The sessions of a run keep their temporary files each under a root of its own, which the
+session takes away when it ends: mutmut runs as many at once as the machine has processors,
+and sessions sharing one directory can end one another's run before its verdict. A session
+that is killed leaves its root behind. Every run takes such roots away before it starts, and
+`uv run python -m tools.mutation --clean-temp` does that alone: the roots of processes that
+are no more, and those a day old.
+
+On Linux a session under a mutant is held to a memory allowance: two gibibytes over what it
+has as it starts. mutmut limits a session in time and not in memory, and a test that runs into
+a loop a mutant made endless takes the machine's memory until the runner is shut down, and
+with it the part of the run. Past the allowance the test fails on `MemoryError`, and the mutant
+is killed as by any failing test. mutmut's own sessions, which run no mutant, are held to
+nothing: the statistics take more than the allowance on their own. Elsewhere nothing is held.
 
 **The nightly run is a ratchet.** It goes over all of `src/` in six parts, cut by the number
 of mutants in their files so that each part has about as many as the others, and thousands of
@@ -359,6 +454,8 @@ rounded up. The run's summary has a table of each part's killed, survivors, base
 is allowed and difference from the baseline, and under it the mutants whose verdict is not
 the baseline run's: those that survived this run and not the one the baseline was cut from,
 and those the other way round. The run fails when a part is missing, cancelled or out of
-time, as well. To lower a count, change the file in a pull request and name the run that
+time, as well, and when the parts' job ended in failure for any other reason, an entry of
+the allowlist a part refused for one: the check is told how the parts' job ended, and passes
+on success alone. To lower a count, change the file in a pull request and name the run that
 showed it, and take the names out with it: a file's names are to be as many as its count.
 Nothing raises one.

@@ -127,11 +127,11 @@ def _seed_run(store: EvalStore, run_id: str = "run-1") -> None:
     )
 
 
-def test_fresh_catalog_is_v11_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
+def test_fresh_catalog_is_v14_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
     fresh = tmp_path / "fresh"
     with FileCatalog(fresh) as cat:
         with cat.transaction() as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
 
     old_dir = tmp_path / "v7"
     old_dir.mkdir()
@@ -147,20 +147,24 @@ def test_fresh_catalog_is_v11_and_v7_upgrades_preserving_records(tmp_path: Path)
     with FileCatalog(old_dir) as cat:
         rec = _sample_record(cat)
         cat.upsert_record(rec)
-    # Re-pin schema to 7 keeping records row to simulate pre-EV2 upgrade.
+    # Re-pin schema to 7 keeping records row to simulate pre-EV2 upgrade. The columns
+    # the later migrations added to a table of the first seven are taken away too.
     conn = sqlite3.connect(old_dir / "catalog.sqlite")
     conn.execute("DROP TABLE eval_artifacts")
     conn.execute("DROP TABLE eval_trials")
     conn.execute("DROP TABLE eval_arms")
     conn.execute("DROP TABLE eval_runs")
     conn.execute("DROP TABLE eval_denials")
+    conn.execute("DROP TABLE statement_edits")
+    conn.execute("ALTER TABLE decisions DROP COLUMN logs")
+    conn.execute("ALTER TABLE decisions DROP COLUMN detail")
     conn.execute("PRAGMA user_version = 7")
     conn.commit()
     conn.close()
 
     with FileCatalog(old_dir) as upgraded:
         with upgraded.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 11
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 14
         assert upgraded.get_record("github:org/repo:1") is not None
 
 
@@ -199,7 +203,7 @@ def test_a_v9_catalog_upgrades_keeping_every_trial_and_its_result(tmp_path: Path
 
     with FileCatalog(old_dir) as cat:
         with cat.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 11
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 14
         rows = {r.trial_id: r for r in EvalStore(cat).trials("run-old")}
         assert rows["t-pass"].outcome == "passed" and rows["t-pass"].score == 1
         assert rows["t-infra"].outcome == "infra_error" and rows["t-infra"].error_code == "boom"
@@ -306,6 +310,28 @@ def test_add_arm_refuses_a_second_arm_under_the_same_id_and_keeps_the_first(
         # An arm of a run that does not exist is refused too.
         with pytest.raises(EvalStoreError):
             store.add_arm(replace(first[0], run_id="no-such-run", arm_id="arm-z"))
+
+
+def test_list_runs_names_every_run_newest_first_and_none_for_none(tmp_path: Path) -> None:
+    # The clock stands still: every run is made at one tick, so the order is the order
+    # they were made in, the last made first.
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    with FileCatalog(tmp_path, clock=lambda: now) as cat:
+        store = EvalStore(cat)
+        try:
+            listed = store.list_runs()
+        except AttributeError:
+            pytest.fail("the store cannot list its runs")
+        assert listed == ()
+
+        _seed_run(store, "run-1")
+        first = store.get_run("run-1")
+        _seed_run(store, "run-2")
+        second = store.get_run("run-2")
+
+        assert store.list_runs() == (second, first)
+        store.set_run_status("run-1", "finished")
+        assert store.list_runs() == (second, store.get_run("run-1"))
 
 
 def test_claim_trial_hands_each_pending_row_to_one_concurrent_caller(tmp_path: Path) -> None:

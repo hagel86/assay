@@ -1,4 +1,14 @@
-"""Fresh-container grader with test reset and report integrity checks (EV8)."""
+"""Fresh-container grader with test reset and report integrity checks (EV8).
+
+A trial is graded from the test report its test command leaves. A run that reports no
+test case at all — nothing, text that is not a report, a report holding no case — is a
+build failure whatever its exit code: the tree did not compile, or the toolchain never
+ran, and a command that swallows the failure and exits 0 changes nothing. The trial is
+``INVALID`` with the code ``build_failure`` and the reason at the head of the log it
+keeps, above what the command printed. A report that holds test cases is never read as
+no tests, whatever else it holds; a report that is refused whole (a document type
+declaration, a blank test name) stays ``unparseable_report``.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +25,7 @@ from typing import Protocol
 
 from assay import git
 from assay.collect.paths import is_test_path
-from assay.collect.validation import RunnerInstallError, RunnerTimeout
+from assay.collect.validation import ReportFileMissing, RunnerInstallError, RunnerTimeout, run_tests
 from assay.config.redact import scrub
 from assay.docker import (
     DOCKER_EXIT,
@@ -26,10 +36,17 @@ from assay.docker import (
 )
 from assay.eval.tasks import EvalTask
 from assay.eval.types import GradingSpec
-from assay.parsers import parser_for
+from assay.parsers import LogParser, parser_for
 from assay.parsers.junit_xml import DuplicateTestIds
-from assay.parsers.pytest_json import TestStatus, UnparseableLog, normalize_test_id
+from assay.parsers.pytest_json import (
+    TestStatus,
+    UnparseableLog,
+    normalize_test_id,
+)
 from assay.types import Outcome
+
+# The error code of a trial whose test run reported no test case (see the module docstring).
+BUILD_FAILURE = "build_failure"
 
 _C_ESCAPES: dict[str, int] = {
     "a": 0x07,
@@ -296,9 +313,10 @@ def _invalid_run(
     return (Outcome.INVALID, code, 0, 0, (), required)
 
 
-def _evaluate_run(
-    task: EvalTask, exit_code: int, log: str
-) -> tuple[Outcome, str | None, int, int, tuple[str, ...], tuple[str, ...]]:
+_Run = tuple[Outcome, str | None, int, int, tuple[str, ...], tuple[str, ...]]
+
+
+def _evaluate_run(task: EvalTask, exit_code: int, log: str) -> _Run:
     f2p_total = len(task.fail_to_pass)
     p2p_total = len(task.pass_to_pass)
     required = task.fail_to_pass + task.pass_to_pass
@@ -307,7 +325,8 @@ def _evaluate_run(
         return _invalid_run("unsupported_log_parser", required)
     count = parser.count_reports(log)
     if count == 0:
-        return _invalid_run("unparseable_report", required)
+        code, _ = _no_test_case(parser, log)
+        return _invalid_run(code, required)
     if count > 1:
         return _invalid_run("multiple_reports", required)
 
@@ -315,8 +334,8 @@ def _evaluate_run(
         parsed = parser.parse(log)
     except DuplicateTestIds:
         return _invalid_run("duplicate_tests", required)
-    except UnparseableLog:
-        return _invalid_run("unparseable_report", required)
+    except UnparseableLog as error:
+        return _invalid_run(_refused_as(error), required)
 
     doc = parser.raw_report(log)
     if doc is not None:
@@ -384,6 +403,37 @@ def _evaluate_run(
     return (outcome, None, f2p_passed, p2p_passed, tuple(passed_list), tuple(failed_list))
 
 
+def _no_test_case(parser: LogParser, log: str) -> tuple[str, str]:
+    """Why a log holds no test case: the error code, and the words kept with it.
+
+    The parser's own refusal says which kind of log it is: a run that reported no test
+    case at all is a build failure, and a log the parser cannot read is an unparseable
+    report. A report the parser reads and that holds no case is a build failure too.
+    """
+    try:
+        parser.parse(log)
+    except UnparseableLog as error:
+        return _refused_as(error), str(error)
+    return BUILD_FAILURE, "the report holds no test case"
+
+
+def _refused_as(error: UnparseableLog) -> str:
+    """The error code of a log the parser refused: a build failure when the run reported
+    no test case, an unparseable report when the log itself could not be read."""
+    return BUILD_FAILURE if error.no_test_cases else "unparseable_report"
+
+
+def _kept_log(task: EvalTask, exit_code: int, log: str, error_code: str | None) -> str:
+    """The log a trial keeps: as the command printed it, except for a run that reported
+    no test case, whose reason comes first — the compile errors are still below it."""
+    if error_code != BUILD_FAILURE:
+        return log
+    parser = parser_for(task.log_parser)
+    assert parser is not None  # only a run this parser graded reports no test case
+    _, words = _no_test_case(parser, log)
+    return f"assay: build failure (exit code {exit_code}): {words}\n{log}"
+
+
 class GradeRunner(Protocol):
     """Minimal TestRunner protocol accepted by Grader (DockerTestRunner or FakeTestRunner)."""
 
@@ -414,12 +464,20 @@ class Grader:
     def _run_once(
         self, task: EvalTask, tree: Path, secrets: Sequence[str]
     ) -> tuple[int | None, str, str | None]:
+        """One test run: ``(exit_code, log, problem)``, the problem being an infra code
+        when the run could not be made, ``BUILD_FAILURE`` when the command wrote no
+        report file, and ``None`` when the log is there to grade."""
         attempts = 1 + self._config.infra_retries
         last_err = "runner_error"
         for _ in range(attempts):
             try:
-                code, raw_log = self._runner.run(
-                    task.image, tree, task.test_cmd, self._config.timeout
+                code, raw_log = run_tests(
+                    self._runner,
+                    task.image,
+                    tree,
+                    task.test_cmd,
+                    self._config.timeout,
+                    task.report_path,
                 )
             except RunnerTimeout as exc:
                 last_err = f"grade_timeout: {scrub(str(exc), secrets)}"
@@ -427,6 +485,15 @@ class Grader:
             except RunnerInstallError as exc:
                 last_err = f"grade_install: {scrub(str(exc), secrets)}"
                 continue
+            except ReportFileMissing as missing:
+                # Not an infra fault and not retried: the command answered, and wrote
+                # no report. The reason leads the log, as for any run with no test case.
+                reason = f"assay: build failure (exit code {missing.exit_code}): {missing}"
+                return (
+                    missing.exit_code,
+                    scrub(f"{reason}\n{missing.log}", secrets),
+                    BUILD_FAILURE,
+                )
             cleaned = scrub(raw_log, secrets)
             if code == DOCKER_EXIT:
                 last_err = "docker_exit_125"
@@ -496,12 +563,16 @@ class Grader:
 
             run_results: list[Grade] = []
             for _ in range(self._config.runs):
-                code, log, infra_code = self._run_once(task, grade_tree, secrets)
-                if infra_code is not None or code is None:
+                code, log, problem = self._run_once(task, grade_tree, secrets)
+                if problem is not None or code is None:
                     run_results.append(
                         Grade(
-                            outcome=Outcome.INFRA_ERROR,
-                            error_code=infra_code or "grade_infra",
+                            # A run that reported no test case is the trial's own invalid
+                            # one; anything else that kept it from being graded is ours.
+                            outcome=Outcome.INVALID
+                            if problem == BUILD_FAILURE
+                            else Outcome.INFRA_ERROR,
+                            error_code=problem or "grade_infra",
                             f2p_passed=0,
                             f2p_total=f2p_total,
                             p2p_passed=0,
@@ -524,7 +595,7 @@ class Grader:
                         p2p_passed=p2p_p,
                         p2p_total=p2p_total,
                         exit_code=code,
-                        log=log,
+                        log=_kept_log(task, code, log, err_code),
                         flags=tuple(flags),
                         dropped_test_paths=dropped_tests,
                         dropped_protected_paths=dropped_protected,

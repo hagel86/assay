@@ -23,7 +23,8 @@ _TRIAL_COLS = (
     "trial_id, run_id, arm_id, task_id, epoch, status, outcome, score, error_code, "
     "started_at, finished_at, agent_wall_seconds, agent_exit_code, "
     "f2p_passed, f2p_total, p2p_passed, p2p_total, input_tokens, output_tokens, "
-    "egress_denied, patch_ref, agent_log_ref, grade_log_ref, flags_json, provider_signal"
+    "egress_denied, patch_ref, agent_log_ref, grade_log_ref, flags_json, provider_signal, "
+    "statement_ref"
 )
 
 
@@ -89,6 +90,9 @@ class EvalTrial:
     grade_log_ref: str | None = None
     flags: tuple[str, ...] = ()
     provider_signal: str | None = None
+    # The ref of the statement the task held when the trial was planned: None for a task that
+    # is no record, and for a trial recorded before the ref was kept.
+    statement_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +190,7 @@ def _row_to_trial(row: tuple[Any, ...]) -> EvalTrial:
         grade_log_ref=row[col("grade_log_ref")],
         flags=flags,
         provider_signal=row[col("provider_signal")],
+        statement_ref=row[col("statement_ref")],
     )
 
 
@@ -274,6 +279,17 @@ class EvalStore:
             ).fetchone()
             return _row_to_run(row) if row is not None else None
 
+    def list_runs(self) -> tuple[EvalRun, ...]:
+        """Every run of the catalog, the newest first; of two made at one tick, the one made
+        after the other comes first."""
+        with self._catalog.transaction() as conn:
+            rows = conn.execute(
+                "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
+                "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
+                "config_hash_no_budget FROM eval_runs ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+            return tuple(_row_to_run(r) for r in rows)
+
     def set_run_status(
         self, run_id: str, status: str, *, finished_at: datetime | None = None
     ) -> None:
@@ -331,6 +347,12 @@ class EvalStore:
     def plan_trials(
         self, run_id: str, items: Sequence[tuple[str, str, int]]
     ) -> tuple[EvalTrial, ...]:
+        """Create one pending trial for each ``(arm id, task id, epoch)``, and return the
+        stored row of each: one planned before is returned as it is, not made again.
+
+        A trial keeps the ref of the statement its task held when it was planned, read from
+        the record in the same transaction; a task that is no record keeps none.
+        """
         with self._catalog.transaction() as conn:
             self._require_run(conn, run_id)
             known_arms = {
@@ -346,11 +368,19 @@ class EvalStore:
                     raise EvalStoreError(f"epoch must be >= 0, got {epoch}")
             out: list[EvalTrial] = []
             for arm_id, task_id, epoch in items:
+                record = self._catalog.get_record(task_id)
                 conn.execute(
                     "INSERT OR IGNORE INTO eval_trials "
-                    "(trial_id, run_id, arm_id, task_id, epoch, status) "
-                    "VALUES (?, ?, ?, ?, ?, 'pending')",
-                    (str(uuid.uuid4()), run_id, arm_id, task_id, epoch),
+                    "(trial_id, run_id, arm_id, task_id, epoch, status, statement_ref) "
+                    "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+                    (
+                        str(uuid.uuid4()),
+                        run_id,
+                        arm_id,
+                        task_id,
+                        epoch,
+                        None if record is None else record.problem_statement_ref,
+                    ),
                 )
                 row = conn.execute(
                     f"SELECT {_TRIAL_COLS} FROM eval_trials "

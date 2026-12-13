@@ -15,7 +15,9 @@ contract laws:
 - non-candidate noise around documents and trailing text after closed roots change
   nothing;
 - suites with no test cases anywhere are always unparseable (``count_reports == 0``);
-- ids differing only in case or surrounding whitespace stay distinct keys.
+- ids differing only in case or surrounding whitespace stay distinct keys;
+- beside the cases, the parse keeps the name of each case's innermost testsuite that has
+  one, and the ids of the cases whose classname was blank, which that testsuite named.
 """
 
 from __future__ import annotations
@@ -191,33 +193,55 @@ def _expected_status(children: Sequence[str]) -> TestStatus:
     return TestStatus.PASSED
 
 
+@dataclass(frozen=True)
+class _Entry:
+    """One case as the law reads it: its id and status, the testsuite it sits in that has
+    a name, and whether its classname was blank, so that the testsuite named its id."""
+
+    test_id: str
+    status: TestStatus
+    suite: str
+    blank_classname: bool
+
+
 def _collect_law(
     suites: Sequence[_SuiteSpec],
     bare_cases: Sequence[_CaseSpec],
     ancestor: str | None,
-    out: list[tuple[str, TestStatus]],
+    out: list[_Entry],
 ) -> None:
     for case in bare_cases:
-        prefix = case.classname if (case.classname and case.classname.strip()) else ancestor
+        blank = case.classname is None or not case.classname.strip()
+        prefix = ancestor if blank else case.classname
         test_id = f"{prefix}::{case.name}" if prefix else case.name
-        out.append((test_id, _expected_status(case.children)))
+        out.append(_Entry(test_id, _expected_status(case.children), ancestor or "", blank))
     for suite in suites:
         next_ancestor = suite.name if (suite.name and suite.name.strip()) else ancestor
         _collect_law(suite.suites, suite.cases, next_ancestor, out)
 
 
-def _law(docs: Sequence[_DocSpec]) -> tuple[dict[str, TestStatus], tuple[str, ...]]:
-    entries: list[tuple[str, TestStatus]] = []
+def _law(
+    docs: Sequence[_DocSpec],
+) -> tuple[dict[str, TestStatus], tuple[str, ...], dict[str, str], tuple[str, ...]]:
+    """The statuses and the duplicate ids; then the testsuite names the log keeps beside
+    the cases, by id, and the ids of the cases whose classname was blank."""
+    entries: list[_Entry] = []
     for doc in docs:
         _collect_law(doc.suites, doc.bare_cases, None, entries)
     statuses: dict[str, TestStatus] = {}
+    suites: dict[str, str] = {}
+    by_suite: list[str] = []
     duplicates: set[str] = set()
-    for test_id, status in entries:
-        if test_id in statuses:
-            duplicates.add(test_id)
+    for entry in entries:
+        if entry.test_id in statuses:
+            duplicates.add(entry.test_id)
         else:
-            statuses[test_id] = status
-    return statuses, tuple(sorted(duplicates))
+            statuses[entry.test_id] = entry.status
+        if entry.suite:
+            suites[entry.test_id] = entry.suite
+        if entry.blank_classname:
+            by_suite.append(entry.test_id)
+    return statuses, tuple(sorted(duplicates)), suites, tuple(sorted(set(by_suite)))
 
 
 def _shuffle_suite(suite: _SuiteSpec, rng: Random) -> _SuiteSpec:
@@ -239,7 +263,7 @@ def test_parse_matches_generated_model_for_any_nesting_and_concatenation(
 ) -> None:
     joiner = "" if concat_no_newline else "\n"
     log = joiner.join(_render_doc(doc, pretty) for doc in docs)
-    statuses, duplicates = _law(docs)
+    statuses, duplicates, suites, by_suite = _law(docs)
 
     assert raw_report(log) is None
     if not statuses:
@@ -253,7 +277,7 @@ def test_parse_matches_generated_model_for_any_nesting_and_concatenation(
             parse(log)
         assert exc_info.value.ids == duplicates
         return
-    assert parse(log) == ParsedLog(statuses, (), (), ())
+    assert parse(log) == ParsedLog(statuses, (), (), (), suites, by_suite)
 
 
 @settings(max_examples=100)
@@ -343,7 +367,7 @@ def test_noise_around_documents_and_trailing_text_change_nothing(
     noisy = "\n".join([*parts, *after])
 
     assert count_reports(noisy) == count_reports(clean)
-    statuses, duplicates = _law(docs)
+    statuses, duplicates, suites, by_suite = _law(docs)
     if not statuses:
         with pytest.raises(UnparseableLog):
             parse(noisy)
@@ -352,7 +376,7 @@ def test_noise_around_documents_and_trailing_text_change_nothing(
             parse(noisy)
         assert exc_info.value.ids == duplicates
     else:
-        assert parse(noisy) == ParsedLog(statuses, (), (), ())
+        assert parse(noisy) == ParsedLog(statuses, (), (), (), suites, by_suite)
 
 
 @settings(max_examples=80)

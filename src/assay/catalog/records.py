@@ -6,6 +6,7 @@ These are the record shapes only. Storing, querying and loading records into a
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -61,6 +62,20 @@ REVIEW_VERDICTS = ("approve", "reject", "request_changes")
 # verdicts of that source's records (COLLECTOR section 11, E10).
 SOURCE_REMOVED = "source_removed"
 
+# The kinds of place a statement can show the fix (COLLECTOR section 7). A record's
+# ``leak_flags`` names each kind it has, once; ``statement_leaks`` has one entry each.
+LEAK_KINDS: tuple[str, ...] = (
+    "code_block",  # a fenced code block
+    "diff_hunk",  # a diff hunk's header line
+    "gold_line",  # a line the gold patch adds
+    "new_identifier",  # an identifier the gold patch adds and nothing else names
+    "gold_path",  # a file path only the gold patch changes
+)
+
+# An identifier, as the leak detector reads one (section 7): a letter or an underscore, then
+# letters, digits and underscores. A record's ``fix_identifiers`` holds nothing else.
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
 
 @dataclass(frozen=True)
 class SourceInfo:
@@ -92,6 +107,7 @@ class TrackerInfo:
     ticket_created_at: datetime | None
     statement_source: Literal["ticket", "pull_request"]
     link_sources: tuple[str, ...]
+    statement_checked: bool = False  # the pull's text stood in for a ticket: read for the fix
 
     def __post_init__(self) -> None:
         require_literal(
@@ -99,6 +115,13 @@ class TrackerInfo:
             get_type_hints(self.__class__)["statement_source"],
             "TrackerInfo.statement_source",
         )
+        if self.statement_checked:
+            require(
+                self.statement_source == "pull_request",
+                "TrackerInfo.statement_checked",
+                "be set only on a statement the pull's own text stood for",
+                self.statement_source,
+            )
         if self.ticket_created_at is not None:
             require_aware(self.ticket_created_at, "TrackerInfo.ticket_created_at")
 
@@ -110,6 +133,7 @@ class EnvironmentRef:
     dockerfile_ref: str | None
     test_cmd: tuple[str, ...]
     log_parser: str
+    report_path: str | None = None
 
     def __post_init__(self) -> None:
         require_sha256(self.image_digest, "EnvironmentRef.image_digest")
@@ -210,6 +234,53 @@ class GoldBinary:
 
 
 @dataclass(frozen=True)
+class ExcusedTest:
+    """One test a validation excused from B (COLLECTOR 5.5): its id, and the package
+    whose build failed in every B run, as the marker named it.
+    """
+
+    test_id: str
+    package: str
+
+    def __post_init__(self) -> None:
+        require(bool(self.package.strip()), "ExcusedTest.package", "name a package", self.package)
+
+
+@dataclass(frozen=True, order=True)
+class StatementLeak:
+    """One place a statement shows the fix (COLLECTOR section 7): the kind of leak, and
+    what the statement shows — the first line of a code block, the hunk's header, the gold
+    patch's line, the identifier, or the path.
+    """
+
+    kind: str
+    detail: str
+
+    def __post_init__(self) -> None:
+        require_one_of(self.kind, LEAK_KINDS, "StatementLeak.kind")
+        require(
+            bool(self.detail.strip()),
+            "StatementLeak.detail",
+            "say what the statement shows",
+            self.detail,
+        )
+
+
+@dataclass(frozen=True)
+class StatementRewriter:
+    """The command that rewrote a pull-sourced statement, as the config wrote it, and the
+    version it answers ``--version`` with ("unknown" when it answers nothing).
+    """
+
+    command: str
+    version: str
+
+    def __post_init__(self) -> None:
+        require_str(self.command, "StatementRewriter.command")
+        require_str(self.version, "StatementRewriter.version")
+
+
+@dataclass(frozen=True)
 class TaskRecord:
     task_id: str
     content_hash: str
@@ -241,6 +312,14 @@ class TaskRecord:
     gold_binaries: tuple[GoldBinary, ...] = ()  # the gold side's binary blobs; E5
     flake_pruned: bool = False  # a varying test was dropped from F2P and P2P; E7
     flake_pruned_tests: tuple[str, ...] = ()  # the dropped ids, sorted; empty unless pruned
+    excused_tests: tuple[ExcusedTest, ...] = ()  # tests excused from B by a build failure; sorted
+    statement_leaks: tuple[StatementLeak, ...] = ()  # where the statement shows the fix; sorted
+    original_statement_ref: str | None = None  # the pull's own text, when a rewriter rewrote it
+    statement_rewriter: StatementRewriter | None = (
+        None  # the rewriter that rewrote it, and its version
+    )
+    gold_paths: tuple[str, ...] = ()  # the paths only the gold patch changes; section 7
+    fix_identifiers: tuple[str, ...] = ()  # the names the fix adds that nothing else holds
     verification_tier: VerificationTier | None = None  # how it came to be admitted; E8
     requirements_brief: str | None = None  # the reviewer's brief; None until a reviewer writes one
     review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted
@@ -296,6 +375,85 @@ class TaskRecord:
                 "be empty when flake_pruned is not set",
                 self.flake_pruned_tests,
             )
+        if self.excused_tests:
+            # An excused test is one of the record's own: it was classified like any
+            # other, from A and C, and sits in one of the two lists.
+            require(
+                [one.test_id for one in self.excused_tests]
+                == sorted({one.test_id for one in self.excused_tests}),
+                f"{where}.excused_tests",
+                "be sorted by test id, without repeats",
+                self.excused_tests,
+            )
+            kept = [*self.fail_to_pass, *self.pass_to_pass]
+            for one in self.excused_tests:
+                require(
+                    one.test_id in kept,
+                    f"{where}.excused_tests",
+                    "name a test of the fail-to-pass or pass-to-pass list",
+                    one,
+                )
+        # What the statement shows of the fix (section 7) is kept sorted and named once, and
+        # each kind of it is flagged exactly when a leak of it is kept.
+        if self.statement_leaks:
+            require(
+                self.statement_leaks == tuple(sorted(set(self.statement_leaks))),
+                f"{where}.statement_leaks",
+                "be sorted by kind and detail, without repeats",
+                self.statement_leaks,
+            )
+        kinds = {one.kind for one in self.statement_leaks}
+        require(
+            kinds == set(self.gates.leak_flags) & set(LEAK_KINDS),
+            f"{where}.statement_leaks",
+            "name exactly the leak kinds the leak flags name",
+            (self.statement_leaks, self.gates.leak_flags),
+        )
+        if self.original_statement_ref is not None:
+            require_sha256(self.original_statement_ref, f"{where}.original_statement_ref")
+        require(
+            (self.statement_rewriter is None) == (self.original_statement_ref is None),
+            f"{where}.statement_rewriter",
+            "be set exactly when original_statement_ref is",
+            self.statement_rewriter,
+        )
+        # A leak is found, a rewrite is made, and the fix's paths and names are found, only by a
+        # collector that read the statement.
+        require(
+            self.tracker.statement_checked
+            or not (
+                self.statement_leaks
+                or self.statement_rewriter is not None
+                or self.gold_paths
+                or self.fix_identifiers
+            ),
+            f"{where}.statement_leaks",
+            "be kept only on a record whose statement was checked for the fix",
+            self.statement_leaks,
+        )
+        # What an edited statement is read against (section 7) is kept sorted and named once;
+        # a path is one that is not blank, and a name is an identifier.
+        for listed in ("gold_paths", "fix_identifiers"):
+            require(
+                list(getattr(self, listed)) == sorted(set(getattr(self, listed))),
+                f"{where}.{listed}",
+                "be sorted, without repeats",
+                getattr(self, listed),
+            )
+        for path in self.gold_paths:
+            require(
+                isinstance(path, str) and path.strip() != "",
+                f"{where}.gold_paths",
+                "hold no path that is blank",
+                path,
+            )
+        for name in self.fix_identifiers:
+            require(
+                isinstance(name, str) and IDENTIFIER.fullmatch(name) is not None,
+                f"{where}.fix_identifiers",
+                "hold identifiers: a letter or an underscore, then letters, digits and underscores",
+                name,
+            )
         if self.review_pruned_tests:
             # A reviewer-pruned F2P id is no longer an F2P id: the kept list and the
             # pruned list cannot overlap, and the pruned list stays sorted.
@@ -344,15 +502,21 @@ __all__ = [
     "REVIEW_VERDICTS",
     "SOURCE_REMOVED",
     "Decision",
+    "DecisionRun",
     "Difficulty",
     "EnvironmentRef",
     "GateResults",
     "GoldBinary",
+    "IDENTIFIER",
+    "LEAK_KINDS",
     "RecordFilter",
     "ReviewVerdict",
     "Retirement",
     "SourceInfo",
     "SourceRemoval",
+    "StatementEdit",
+    "StatementLeak",
+    "StatementRewriter",
     "TaskRecord",
     "TrackerInfo",
     "VerificationTier",
@@ -361,7 +525,9 @@ __all__ = [
 
 
 # Where in the pipeline a decision was made. Later stages add their name here.
-DECISION_STAGES = ("gate", "merge_base", "split", "validate", "dedup")
+# "statement": a pull's own statement was rewritten or read for the fix, between the
+# trees' rebuild and the validation.
+DECISION_STAGES = ("gate", "merge_base", "split", "statement", "validate", "dedup")
 
 
 @dataclass(frozen=True)
@@ -380,6 +546,37 @@ class RecordFilter:
 
 
 @dataclass(frozen=True)
+class DecisionRun:
+    """One test run a decision kept: its state (A, B or C), its number among that state's
+    runs, the exit code the test command answered (``None`` when the runner raised), and
+    the blob holding what it printed — ``None`` once the log was dropped for room."""
+
+    state: str
+    run: int
+    exit_code: int | None
+    ref: str | None = None
+    size: int = 0
+    cut: int = 0
+
+    def __post_init__(self) -> None:
+        where = "DecisionRun"
+        require_one_of(self.state, ("A", "B", "C"), f"{where}.state")
+        require_positive(self.run, f"{where}.run")
+        require(
+            self.exit_code is None or self.exit_code >= 0,
+            f"{where}.exit_code",
+            "be None (the runner raised) or an exit code, 0 or more",
+            self.exit_code,
+        )
+        require_non_negative(self.size, f"{where}.size")
+        require_non_negative(self.cut, f"{where}.cut")
+        if self.ref is None:
+            require(self.size == 0, f"{where}.size", "be 0 when no blob is named", self.size)
+        else:
+            require_sha256(self.ref, f"{where}.ref")
+
+
+@dataclass(frozen=True)
 class Decision:
     """Why a pull produced no task record (COLLECTOR section 8).
 
@@ -387,6 +584,8 @@ class Decision:
     task is stored as a record, and a pull that yields none is explained by a decision.
     The outcome is ``skipped`` (nothing wrong, nothing to mine), ``rejected`` (a gate
     refused it, named by ``code``) or ``duplicate`` (it repeats ``duplicate_of``).
+    A candidate the validation refused also carries ``detail``, the refusal in one line
+    with the state and run it is about, and ``runs``, every test run made before it.
     """
 
     task_id: str
@@ -398,6 +597,8 @@ class Decision:
     collector_version: str
     config_hash: str
     decided_at: datetime
+    detail: str = ""
+    runs: tuple[DecisionRun, ...] = ()
 
     def __post_init__(self) -> None:
         where = "Decision"
@@ -483,6 +684,32 @@ class Retirement:
         require_str(self.retired_by, f"{where}.retired_by")
         require_str(self.reason, f"{where}.reason")
         require_aware(self.retired_at, f"{where}.retired_at")
+
+
+@dataclass(frozen=True)
+class StatementEdit:
+    """The audit row of one edit of a statement (COLLECTOR section 12).
+
+    The text is a blob each time: this row keeps who rewrote the statement, why, the aware
+    instant they did it at, and the refs of the text before and after. No statement text is
+    stored here.
+    """
+
+    task_id: str
+    reviewer: str
+    reason: str
+    old_ref: str
+    new_ref: str
+    decided_at: datetime
+
+    def __post_init__(self) -> None:
+        where = "StatementEdit"
+        require_task_id(self.task_id, f"{where}.task_id")
+        require_str(self.reviewer, f"{where}.reviewer")
+        require_str(self.reason, f"{where}.reason")
+        require_sha256(self.old_ref, f"{where}.old_ref")
+        require_sha256(self.new_ref, f"{where}.new_ref")
+        require_aware(self.decided_at, f"{where}.decided_at")
 
 
 @dataclass(frozen=True)

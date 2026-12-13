@@ -7,6 +7,212 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `assay web --config FILE [--port N]`: the sign-off queue and each item in a browser, at
+  `http://127.0.0.1:8765`. The queue page filters by source and status; an item's page shows
+  the statement and its history, the tests, the gates and leak flags, the verdicts, the brief
+  and the two patches, and carries the three verdicts and the statement editor. Every verdict
+  and every edit goes through the review layer, so its rows and its refusals are the
+  commands'. As a statement is typed the page shows its diff and a hint of where the draft
+  shows the fix — a hint, never a block. The app binds to `127.0.0.1` only, answers no other
+  `Host`, accepts a form only from its own pages, shows no credential value, and runs no agent
+  and no container.
+- `assay web --config FILE --eval-config FILE`: read-only pages for the eval runs of the eval
+  config's catalog, at `/eval/`. The run list, newest first; a run's page, holding what
+  `assay eval report --json` prints with the same numbers laid out and its trials, each with
+  the statement it ran against and a flag when the statement was edited since the trial was
+  planned; a trial's page with its patch, its grade log, its error, its transcript and what
+  the agent printed; and a comparison of any arms, holding what `assay eval compare --json`
+  prints. These pages answer a GET and nothing else, and write nothing. `EvalStore.list_runs()`
+  lists a catalog's runs, the newest first.
+- `assay review edit-statement TASK_ID --config FILE --reviewer ID --reason TEXT [--text TEXT | --text-file F | --stdin]` rewrites the problem statement of a pending item. The new text is a new blob, the record's `problem_statement_ref` moves to it in one transaction with one audit row — the `statement_edits` table: the reviewer, the time, the reason and the refs before and after, never the text — and the old blob stays. HTML comments in the text are stripped and flagged, the catalog's canary stands once at the end, and the record's leak flags are set afresh from the new text, so the severity follows it. Only a `pending_review` record is edited; a stored statement that cannot be read or carries no canary is refused as `statement_damaged`; the same statement again writes nothing. `assay review show` lists the history, and `assay review show-statement TASK_ID [--original | --ref REF]` prints the text as it stands, as it first was, or by a ref.
+- Each eval trial keeps `statement_ref`, the ref of the statement its task held when the trial was planned. A task's `content_hash` covers its base commit and its patches alone and `task_set_hash` is taken from those, so neither could tell two runs apart whose statements differ; a statement changed after a run can no longer change what the run measured. The catalog's schema is at version 14.
+- Every candidate the validation refuses keeps what its test runs printed. A decision
+  carries a `detail`, the refusal in one line naming the state and run it is about and
+  what that run answered (`[setup failed] state C run 1: exit 1, no pytest-json report was
+  found in the log`), and `runs`, one per test run made before it: its state, its number,
+  its exit code and the blob holding what it printed, scrubbed of the source's credentials
+  and over 64 KiB cut to its head and its tail. A state whose every run reports no test
+  case, or nothing but build-failure markers, rejects as `setup_failed` naming the state
+  instead of `build_failure`, `no_fail_to_pass` or `unstable_test_ids`; one such run among
+  runs that reported is still `build_failure`. `assay catalog show-decision TASK_ID
+  [--state S] [--run N] [--log] [--json]` prints them, and `assay review show [--log]`
+  prints them for a pull that earned no record. `retention.rejection_log_bytes` (default
+  64 MiB, `0` for none) caps what the catalog keeps of these logs, dropping the oldest
+  decisions' first. The catalog's schema is at version 12.
+
+- An optional per-source `statement_rewriter`, and leak detectors that are always on, for a
+  statement the pull's own text stands for (`issue_tracker.allow_pull_statement`). The
+  rewriter is a command given the pull's title and body, the test patch and the source's
+  `language` as one JSON object, never the gold patch; what it prints becomes the statement,
+  and the record keeps the pull's original text and the rewriter's command and version. A
+  rewriter that fails, runs past five minutes or prints nothing rejects the candidate as
+  `statement_rewrite_failed`. Rewritten or not, the statement is read for the fix: a fenced
+  code block or diff hunk, a line the gold patch adds, an identifier the gold patch adds that
+  neither the tests nor the base tree name, a file path only the gold patch changes. Each
+  place found is kept in `statement_leaks` and flagged in `leak_flags`, and the record keeps
+  the paths and the identifiers the statement was read against (`gold_paths`,
+  `fix_identifiers`), so it can be read again without the base tree. Such a record always
+  waits for review at severity 1 or more, and a source's `leak_reject_threshold` rejects a
+  statement with more leaks than that as `statement_leak`. A ticket's statement and a source
+  with no tracker are unchanged. `examples/statement_rewriter.py` is a sample rewriter that
+  calls a model through a configurable command.
+
+- An optional per-source `build_failure_as_fail`, `false` by default, for compiled languages.
+  On, a test that the fix's tree reports and no run of base + test patch reports is excused
+  when every such run reports its package as failed to build: a failed case of an empty
+  classname in a testsuite named for the package, as gotestsum writes one. The test is read
+  from the base run instead: absent there it is fail-to-pass, passing there it is
+  pass-to-pass. The record keeps the excused tests with their packages, the candidate always
+  waits for review at severity 1, and `assay review show` lists them. The JUnit XML parser
+  keeps each case's testsuite name to tell that case by. Off, nothing changes.
+
+- `assay collect` takes several `--config`, each a file or a glob the command expands itself
+  (`assay collect --config '../assay-configs/*/assay.y*ml'`), and `--jobs N` to collect that many
+  configs at once, by default every config and at most one a processor. Each config is collected
+  as the command collects it alone, with every line it prints under the name of its directory;
+  configs naming one catalog take turns and the rest run side by side. A config that fails
+  fails alone, the end prints each config's admitted, review, rejected and errored counts,
+  and the exit code is the largest of theirs. A glob that matches nothing is a usage error.
+  One config file behaves and prints exactly as before; `status`, `resume`, `review` and
+  `catalog` still take one `--config`.
+
+- An optional `environment.report_path` in the collector config: an absolute path in the container,
+  outside `/work`. When it is set, a run's log is the text of that file, read back from the
+  container after `test_cmd` exits, and nothing the command printed is parsed, so console output
+  from a test runner cannot corrupt the report. A command that wrote no file is rejected as
+  `build_failure` with the path in the reason, and an empty file is a run that reported no test
+  case. The path is carried on the catalog record's environment and on the task `assay eval`
+  grades. Without `report_path` nothing changes.
+
+- `review.min_brief_chars` (default 40) and `--force` on `assay review approve`. A requirements brief shorter than the minimum, or a placeholder — it says TODO, TBD, FIXME, placeholder or lorem ipsum, is one character repeated, or is the bucket's own name — is refused with `brief_guardrail` and nothing is written. `--force` approves the brief as it is, and the audit row's reasons say that it was forced and what was refused. `assay collect --dry-run` prints the test paths each source is collected under.
+
+- `python -m tools.mutation --base REF --functions`: the run mutates the functions the change
+  touched in each file under `src/`, and judges their mutants alone. A change that cannot be
+  put inside functions — module-level code, an import, a class attribute, a hunk over two
+  functions, a function deleted whole or renamed, a file new or renamed — takes the whole
+  file. Without the option every changed file is mutated whole, as before.
+- The gate on a pull request's change runs in shards on CI, one job each and at once. One
+  job counts the mutants of what the change is to judge, in units a shard is given whole (one
+  function of a file; a file the change has mutated whole is shared out by its functions), and
+  cuts them into shards of about 600 mutants each, at most eight and none left empty. The job named `Changed files (PR gate)` reads what the shards
+  found and is the gate's one verdict: it fails on a shard that failed, was cancelled, never
+  ran or kept no result, shows every survivor and every mutant that came to no verdict, and
+  passes a change with nothing to mutate at once. `python -m tools.mutation --base REF
+  --functions --plan` says the cut; `--shard I/N` runs one shard and `--result FILE` writes
+  what it found; `--join DIR --shards N --ended PLAN,SHARDS` reads them.
+- `python -m tools.mutation --files FILE...`: a check by hand that mutates the files named,
+  under `src/`, whole, whatever the change, and judges them as the gate judges a change. A
+  file named that is not under `src/`, that is not there, or that has nothing to mutate fails
+  the run and is named.
+
+### Changed
+
+- Every collector config's digest changes twice: each environment gained `report_path` and each
+  source gained `build_failure_as_fail`, and both take part in the digest as every field does. A
+  run interrupted before this version cannot be resumed after it, because `assay collect resume`
+  refuses a config whose digest no longer matches the run's.
+- A test run that reports no test case at all is a build failure, whatever its exit code:
+  an empty log, output that is no report, or a report with no test in it. `assay eval` grades
+  such a trial `invalid` with `build_failure` and keeps the reason as the first line of its
+  grade log; `assay collect` rejects the candidate as `build_failure`. Before, a test command
+  had to write a one-case fallback report itself and force a non-zero exit, and one that
+  forgot the exit step let a run exit 0 with no tests graded as `unparseable_report` (eval) or
+  `unparseable_log` (collect). The five sample tasks no longer carry that fallback shell, so a
+  patch that does not build now grades `invalid` (`build_failure`) where it graded
+  `failed_tests` on the fallback's case. A report with at least one test case is never a build
+  failure, and a report that is present but cannot be read is still `unparseable_report` or
+  `unparseable_log`.
+
+- The default `test_paths` takes the names JavaScript and TypeScript give their tests (`*.test.ts`, `*.spec.ts`, `*.test.tsx`, `*.spec.tsx`, `*.test.js`, `*.spec.js`, `*.test.jsx`, `*.spec.jsx`, `*.test.mjs`, `*.test.cjs`) and files under `__tests__/`, beside the test directories and file names there always were. The default is one list, read by the collector's split, the grader's reading of a patch and the dry run alike. Every collector config's digest moves again: `review` gained `min_brief_chars`, which takes part as every field does.
+
+### Fixed
+
+- A collector config's `catalog` written as a path is read against the config file's
+  directory: a relative path names a directory beside the config and an absolute one is that
+  directory, each loading as the `file://` URI of the same place. Before, only a `file://`
+  URI with an absolute path was accepted, so a config kept outside the clone could not name
+  its store relatively.
+
+- A config error names the file it was found in and the key it is about: `assay: <file>: <key path>: <message>`, with the file as the command was given it. A run over several configs names the file of each one's own errors.
+
+- The gateway container's docker double (`assay.testing.FakeGatewayDocker`) has the entry
+  point it starts bind ports the system gives it and say which it bound, and sends each call
+  to the port it said. Before, it chose two ports for the entry point to bind later, and
+  started a container again, up to three times, when another process took one in between.
+
+- Every pytest session of a mutation run keeps its temporary files under a root of its own,
+  named with its own process number and taken away when it ends. The sessions ran under one
+  directory, where each re-makes the `pytest-current` link as it starts and takes it away at
+  its end, and one that looked at the link in the moment another had taken it ended on
+  `FileNotFoundError` before it had said anything of its mutant. `python -m tools.mutation
+  --clean-temp` takes away the roots that sessions killed before they ended left behind, as
+  every run does before it starts.
+
+- A mutant whose tests ran out of time counts as caught, as mutmut counts it, and is run no
+  more. One whose session ended without a verdict, or that crashed, is reported as
+  `inconclusive`, with what it changes, in the log and in the step's summary, and fails the run
+  nothing. Under an entry on the allowlist neither is a kill, and the entry stays. Before, every
+  mutant the tests did not settle was run once more with twice its time, which on a loaded
+  runner cost a hanging mutant its time limit twice; and before that a mutant whose tests ran
+  out of time counted as killed, so an allowlisted one was refused as one a test had killed.
+
+- A mutant on the allowlist that a test is said to have killed is asked for again once, with
+  the time limit of the first run, before its entry is refused as one the tests have made
+  unneeded. Killed
+  again, the entry is refused as before, and the refusal names the tests that failed under it;
+  not killed again, the entry stays, and the kill is told as a warning of the run, with the
+  test that failed the first time. Before, one failure under such a mutant refused its entry.
+
+- A test that failed under a mutant on the allowlist, and one that failed under a mutant asked
+  for again, is told with what it printed: the line it failed on and what the exception said,
+  in the log of the run and in that of the job that reads the shards. Before, the refusal and
+  the warning named the test alone. What it printed is told as a traceback is, without the
+  frames of pytest's and of mutmut's own running of the test.
+
+- In the gate on a change a mutant that is on the allowlist is not run: the gate fails on a
+  survivor no entry allows, and the nightly run is the one that judges the entries, running
+  every allowlisted mutant and asking for one again that a test is said to have killed. The
+  gate's log says how many it left out. An entry is held to the lines its mutant changes there
+  as everywhere: one whose mutant changes other lines is refused by the gate all the same.
+  Before, the gate ran every allowlisted mutant of a change and asked for one again that a test
+  killed.
+
+- The nightly run's check fails when the parts' job did not end in success, and says so under
+  the table of the night. A part fails on an entry of the allowlist it refuses, and what the
+  part kept says nothing of that. Before, the check passed on what the parts wrote, and the
+  part alone was red.
+
+- A session under a mutant is held on Linux to a memory allowance, two gibibytes over what it
+  has as it starts. mutmut limits a session in time and not in memory, and a test that ran into
+  a loop a mutant made endless took the runner's memory until the runner was shut down, and
+  with it the part of the nightly run. Past the allowance the test fails on `MemoryError`, and
+  the mutant is killed as by any failing test. mutmut's own sessions, which run no mutant, are
+  held to nothing.
+
+- The gate on a change fails when more than three mutants come to no verdict, or more than a
+  thousandth of its mutants where that is above three. A few are the tests' own silence on a
+  loaded machine; before, any number failed nothing, and a gate in which every mutant came to no
+  verdict passed. The job that reads the shards holds what all the shards left with no verdict to
+  the same rule. A nightly run's part is failed on none of them.
+
+- The mutation run on a change with nothing under `src/` to mutate passes. The job that would
+  run the shards is not started, and GitHub shows it as skipped; the job named `Changed files
+  (PR gate)` is the check to read as before, and the run's summary says `Nothing to mutate` and
+  why, in the plan's words: no file under `src/` changed, or the change touched no function
+  mutmut makes a mutant of. Before, that job was started on a matrix with no shard in it, which
+  GitHub ends in failure, and the run was marked failed while the gate was green. `--plan`
+  prints `why=WHY` where it prints no shard.
+
+- The Docker job builds the Java sample's image before its tests, through the cache BuildKit
+  keeps in the workflow's cache. On a run after the first of its branch the tests' own build of
+  that image downloads nothing, until the sample changes. Its one step that downloads from
+  Maven Central was refused with 429 on the runner in two runs of 13 December 2026. Maven asks
+  three times more and gives up half a minute in, so the sample's Dockerfile makes it ask ten
+  times. The build goes through `docker/build-push-action`, which the workflows did not use
+  before: the runner gives the cache's variables to actions and to no script.
+
 ## [0.1.0]
 
 _Unreleased — initial release pending publication._

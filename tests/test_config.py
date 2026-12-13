@@ -912,9 +912,15 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # update these values in the same commit and say why.
 # Moved for E1: issue_tracker gained allow_pull_statement (default false), which takes part.
 # Moved for E6: each source gained snapshot.history (default none), which takes part.
-GOLDEN_DOCUMENT_HASH = "sha256:a3ff37ec7682ede9828c0cd08393648f7407a11d78c709dffe2ec4f72571595d"
-GOLDEN_NON_ASCII_HASH = "sha256:47297935263656c4db0a4bb9acd280378fcd87a115ba3d4ab60c38c6354fc5eb"
-GOLDEN_DOCS_SITE_HASH = "sha256:a20b108104002caf759762bf9a6a13362a573c222981726b6f122c48901afbb0"
+# Moved: each source's environment gained report_path (default none), which takes part.
+# Moved: each source gained build_failure_as_fail (default false), which takes part.
+# Moved: each source gained language, statement_rewriter and leak_reject_threshold, empty by
+# default, which take part.
+# Moved: retention gained rejection_log_bytes (default 64 MiB), which takes part.
+# Moved: review gained min_brief_chars (default 40), which takes part.
+GOLDEN_DOCUMENT_HASH = "sha256:10cfff72a797d05b38ea2b581b16dd9a810180aaca4ec29170b37b2423756f02"
+GOLDEN_NON_ASCII_HASH = "sha256:4cd61ae2221be4cd2c2b4c7694e675830c9be1f1750f2439bfa7ce9836e4ac31"
+GOLDEN_DOCS_SITE_HASH = "sha256:335c587f141b7b7d9012da5d943f200dc5744a755b6f8a511bb7bf9c3e654b92"
 
 
 def test_config_hash_of_the_reference_document_is_a_known_value() -> None:

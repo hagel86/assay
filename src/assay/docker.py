@@ -42,6 +42,11 @@ Decisions this module owns:
   between them, and a newline is pushed in before any text that decodes as a report
   but would not start a line (:func:`_report_lines`), so a report the container prints
   reaches the parser at a line start.
+- **What the command printed is kept.** With a report file the log is the file's text,
+  and what the test command printed would be lost with it; a caller that asks
+  (``on_output``) is handed it beside the log. A run over its time box raises
+  :class:`~assay.collect.validation.RunnerTimeout` carrying what the command had
+  printed before the kill, as far as the process runner kept it.
 
 A docker CLI that cannot be started, an inspect that fails, and an inspect whose
 output is not a readable image record raise
@@ -65,13 +70,13 @@ import signal
 import subprocess
 import threading
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import IO, ClassVar, Protocol
+from typing import IO, ClassVar, Protocol, cast
 
-from assay.collect.validation import RunnerInstallError, RunnerTimeout
+from assay.collect.validation import ReportFileMissing, RunnerInstallError, RunnerTimeout
 from assay.config.redact import scrub
 
 __all__ = [
@@ -92,6 +97,11 @@ _PINNED = re.compile(r"(?:.+@)?(sha256:[0-9a-f]{64})")
 _CHILD_ENV_KEYS = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG")
 _KILL_WAIT_SECONDS = 5.0
 _KILL_TIMEOUT_SECONDS = 10.0
+# Reading one report file back out of a container that has exited: small, and its own box.
+_COPY_TIMEOUT_SECONDS = 60.0
+# A tar archive leads each member with a header of this many bytes, all of it before the
+# file's text; ``docker cp CONTAINER:PATH -`` prints such an archive for the one file.
+_TAR_HEADER_BYTES = 512
 INSPECT_TIMEOUT_SECONDS = 60.0
 _BUILD_TIMEOUT_SECONDS = 60.0 * 30  # a build pulls and compiles; its own time box
 _LOG_TAIL_LINES = 40  # how much of a failed build's log the error carries
@@ -299,6 +309,17 @@ class DockerLimits:
     pids: int | None = None
 
 
+def _printed(*streams: object) -> str:
+    """What a killed process had written to each of its streams, as text: bytes are
+    decoded as the runners decode them, and a stream it wrote nothing to is left out."""
+    parts = [
+        stream.decode("utf-8", "replace") if isinstance(stream, bytes) else cast(str, stream)
+        for stream in streams
+        if stream
+    ]
+    return "\n".join(parts)
+
+
 def _report_lines(log: str) -> str:
     """The log with a newline pushed before any report that would not start a line.
 
@@ -358,8 +379,24 @@ class DockerTestRunner:
         self._user = user
 
     def run(
-        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
+        """Run ``test_cmd`` once and return ``(exit_code, log)``.
+
+        With a ``report_path``, the log is the text of that file in the container: the
+        container is kept past the run for ``docker cp`` to read it back, then removed.
+        A file the command did not write raises :class:`ReportFileMissing`. What the
+        command printed is then not the log, so it is handed to ``on_output`` when one is
+        given. A run over its time box raises :class:`RunnerTimeout` carrying what the
+        command had printed.
+        """
         ref, _digest = _pinned(image_digest)
         if not tree.is_absolute() or ":" in str(tree):
             # A relative tree becomes a docker named volume; a ':' breaks the mount spec.
@@ -368,7 +405,9 @@ class DockerTestRunner:
         argv = [
             "docker",
             "run",
-            "--rm",
+            # A report file is read back from the container, which then has to outlive
+            # the run; without one docker removes it as it exits.
+            *(["--rm"] if report_path is None else []),
             "--network",
             "none",
             "--name",
@@ -402,17 +441,66 @@ class DockerTestRunner:
         env = _child_env()
         try:
             code, stdout, stderr = self._process(argv, env, timeout.total_seconds())
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
             self._kill(name, env)
             raise RunnerTimeout(
-                f"the test run went over its {timeout} time box; container {name} was killed"
+                f"the test run went over its {timeout} time box; container {name} was killed",
+                output=_printed(error.stdout, error.stderr),
             ) from None
         except OSError as error:
             raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
         except BaseException:
             self._kill(name, env)
             raise
-        return code, _report_lines(stdout + "\n" + stderr)
+        if report_path is None:
+            return code, _report_lines(stdout + "\n" + stderr)
+        if on_output is not None:
+            on_output(stdout + "\n" + stderr)
+        try:
+            if code == DOCKER_EXIT:
+                return code, _report_lines(stdout + "\n" + stderr)
+            return code, self._copy_out(name, report_path, code, stdout, stderr, env)
+        finally:
+            self._remove(name, env)
+
+    def _copy_out(
+        self,
+        name: str,
+        path: str,
+        exit_code: int,
+        stdout: str,
+        stderr: str,
+        env: Mapping[str, str],
+    ) -> str:
+        """The text of the file ``path`` in the exited container ``name``.
+
+        The container argument leads ``path``, so a path is never an option to the CLI.
+        A copy the daemon refuses means the file is not there:
+        :class:`ReportFileMissing`, carrying what the command answered.
+        """
+        try:
+            code, stream, _ = self._process(
+                ["docker", "cp", f"{name}:{path}", "-"], env, _COPY_TIMEOUT_SECONDS
+            )
+        except subprocess.TimeoutExpired:
+            raise RunnerTimeout(
+                f"the report file {path} was not read back within "
+                f"{_COPY_TIMEOUT_SECONDS:g}s; container {name} was removed",
+                output=stdout + "\n" + stderr,
+            ) from None
+        except OSError as error:
+            raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
+        if code != 0:
+            raise ReportFileMissing(path, exit_code, _report_lines(stdout + "\n" + stderr))
+        return stream[_TAR_HEADER_BYTES:].rstrip("\x00")
+
+    def _remove(self, name: str, env: Mapping[str, str]) -> None:
+        """``docker rm -f`` the named container, best effort: the cleanup is not allowed
+        to lose the answer of the run it follows."""
+        try:
+            self._process(["docker", "rm", "-f", name], env, _KILL_TIMEOUT_SECONDS)
+        except Exception:  # noqa: BLE001 - whatever the cleanup raised, the answer stands
+            pass
 
     def _kill(self, name: str, env: Mapping[str, str]) -> None:
         """``docker kill`` then ``docker rm -f`` the named container, best effort: no

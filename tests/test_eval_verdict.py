@@ -97,7 +97,7 @@ class _RecordingProcess:
         return (0, self.log, "")
 
 
-def test_a_log_without_a_readable_report_is_unparseable() -> None:
+def test_a_log_without_a_test_case_is_a_build_failure() -> None:
     task = _task(f2p=("tests/test_mod.py::test_a",), p2p=("tests/test_mod.py::test_b",))
     no_report = "stderr noise\ntraceback (most recent call last)\nValueError: no report here\n"
     report_without_tests = _report([], exitcode=0)
@@ -105,7 +105,7 @@ def test_a_log_without_a_readable_report_is_unparseable() -> None:
         answer = _evaluate_run(task, 0, log)
         assert answer == (
             Outcome.INVALID,
-            "unparseable_report",
+            "build_failure",
             0,
             0,
             (),

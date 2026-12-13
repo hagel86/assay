@@ -7,7 +7,7 @@ overlays and the patches that come from them, a digest-pinned Dockerfile, and a
 run to. These checks read that data alone: the Dockerfile lints with zero
 errors, each patch is exactly the one ``extract_patch`` computes when its arm's
 overlay is applied, and the task names its parser, its test lists, and a test
-command that builds offline and answers for a compile failure.
+command that builds offline and reports what the runner wrote, nothing of its own.
 """
 
 from __future__ import annotations
@@ -79,21 +79,22 @@ def test_the_task_names_the_junit_parser_and_two_disjoint_test_lists() -> None:
     assert overlap == [], f"a test cannot grade both ways: {overlap}"
 
 
-def test_the_test_command_builds_offline_and_falls_back_when_no_report_is_written() -> None:
+def test_the_test_command_builds_offline_and_writes_no_report_of_its_own() -> None:
     test_cmd: list[str] = _task()["test_cmd"]
     assert test_cmd[:2] == ["/bin/sh", "-c"], test_cmd
     script = test_cmd[2]
     # The graded container has no network and the tree of the previous run behind it:
-    # restore is baked into the image, the build goes to a fresh copy in /tmp, and a
-    # run that writes no <testcase (a compile failure) still answers with one failed
-    # case, so the trial grades as failed_tests and not as invalid.
+    # restore is baked into the image, the build goes to a fresh copy in /tmp, and the
+    # report is the runner's own. A run that writes no <testcase (a compile failure)
+    # is a build failure by assay's own rule; the command adds no case of its own.
     for needle in (
         "rm -rf /tmp/build",
         "cp -R /opt/build /tmp/build",
         "--no-restore",
         "-m:1",
-        "grep -q '<testcase'",
-        "<testsuite",
+        "cat /tmp/TestResults/results.xml",
         "exit $r",
     ):
         assert needle in script, f"the test command says nothing about {needle!r}"
+    assert "<testcase" not in script, "the test command writes a report of its own"
+    assert "<testsuite" not in script, "the test command writes a report of its own"

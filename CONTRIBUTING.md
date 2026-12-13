@@ -61,19 +61,62 @@ Which kinds of test a change needs — unit tests alone are not among them:
 
 Don't add a fuzz or property test that cannot fail: name the mutant it kills.
 
+A test that copies a repository it has just committed — to take a patch from
+the copy, or to work on its tree — copies its working tree with
+`copy_work_tree` (`tests/conftest.py`) and not the repository with its `.git`.
+A commit returns before the maintenance git runs in the background has let the
+repository go: with git 2.56 its lock stands in `.git/objects` for some
+milliseconds after the commit, and a copy that takes `.git` fails now and then
+on it.
+
 ## Mutation testing
 
-Every pull request has the `src/` files it changed mutated, and fails on a mutant no
-test can tell from the original. By hand on a branch:
+Every pull request has the functions its change touched under `src/` mutated, in shards
+that run at once on CI, and fails on a mutant no test can tell from the original. The gate
+is CI's to run: the check to read is `Changed files (PR gate)`, the job that reads what the
+shards found. A run by hand is a spot-check of a change, not a step before a push:
 
 ```bash
-uv run python -m tools.mutation --base origin/main
+uv run python -m tools.mutation --base origin/main --functions   # what CI runs for the branch
+uv run python -m tools.mutation --files src/assay/catalog/blobs.py   # the files named, whole
 ```
+
+`--functions` mutates the functions the change touched in each file, and the whole of a
+file where the change cannot be put inside functions. `--files` mutates the files named,
+whole, and judges them as the gate judges a change. Without `--functions` a run against a
+base mutates every changed file whole.
 
 A survivor is allowed only when it is *equivalent* — it behaves as the original does
 for every input, so no test could fail on it — and is then listed in
 `mutmut-allowlist.txt` with the reason. A mutant that is merely untested is not
 equivalent: write the test.
+
+The gate on a change runs no mutant that is on the allowlist: it fails on a
+survivor no entry allows, and the nightly run is the one that judges the
+entries. An entry a newer test has made unneeded is refused by the nightly
+run, not by the gate. The part that refuses it fails, and the run's check
+fails with it: the job that reads the parts hands the check how their job
+ended, and the check passes on success alone.
+
+A run starts by taking away the temporary roots that sessions killed before it left
+behind; `uv run python -m tools.mutation --clean-temp` does that alone.
+
+A session under a mutant is held on Linux to a memory allowance, two gibibytes
+over what it started with: a test that takes more fails on `MemoryError`, and
+its mutant counts as killed.
+
+A mutant whose tests ran out of time counts as caught; one whose session
+ended without a verdict, or that crashed, is reported as inconclusive and
+fail the gate on a change nothing, so long as no more than three do, or
+than a thousandth of the run's mutants above three; a nightly run's part
+is failed on none of them. In the nightly run, only a mutant on the
+allowlist that
+a test is said to have killed is asked for again, once and with the same
+time: its entry is refused as unneeded only if it is killed again, and the
+refusal names the tests that failed under it. Each test
+that failed under a mutant on the allowlist, or under one asked for again, is
+told with what it printed, as a traceback: read that before changing the
+entry or the test.
 
 ## Pull requests
 
@@ -103,9 +146,13 @@ git config user.email "you@example.com"
 ## What CI runs
 
 Every pull request runs the unit-and-lint matrix, the Docker job (the integration
-tests, with the host rule installed first), actionlint over the workflows, gitleaks
+tests, with the host rule installed first, and the Java sample's image built before
+them through a cache the workflow keeps, so that its dependencies are downloaded on
+a branch's first run and not on the runs after it), actionlint over the workflows, gitleaks
 over the commits the change adds, the coverage report (a report, not a gate), the
-mutation gate over the changed `src/` files, `OpenShell Policy`
+mutation gate (the functions the change touched under `src/`, in shards that run at
+once and are read together by `Changed files (PR gate)`; on a change with nothing under
+`src/` to mutate no shard runs, the run passes and its summary says why), `OpenShell Policy`
 (`.github/workflows/openshell-prover.yml`, the formal boundary proof for generated
 OpenShell policies), and `Links` (`.github/workflows/links.yml`, offline local-link
 checks across `README.md` and `docs/`). On the schedule, the nightly run mutates

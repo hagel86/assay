@@ -43,34 +43,161 @@ def _step(job: dict[str, object], **said: object) -> dict[str, Any]:
     return found[0]
 
 
-def test_a_pull_request_and_a_push_mutate_what_changed_since_the_base() -> None:
+def test_a_pull_request_s_gate_is_planned_run_in_shards_and_read_together_by_one_job() -> None:
     workflow = _workflow()
     assert set(workflow or {}) == {"name", "on", "permissions", "concurrency", "jobs"}
     on = workflow["on"]
     assert set(on) == {"pull_request", "push", "schedule", "workflow_dispatch"}
     assert on["push"] == {"branches": ["main"]}
     assert workflow["permissions"] == {"contents": "read"}
-    assert set(workflow["jobs"]) == {"changed", "nightly", "ratchet"}
-    job = workflow["jobs"]["changed"]
-    assert job["if"] == "github.event_name == 'pull_request' || github.event_name == 'push'"
-    assert job["runs-on"] == "ubuntu-latest"
-    assert [step["uses"] for step in job["steps"] if "uses" in step] == [
-        "actions/checkout@v4",
-        "astral-sh/setup-uv@v6",
-    ]
+    assert set(workflow["jobs"]) == {"plan", "shards", "gate", "nightly", "ratchet"}
+    plan, shards, gate = (workflow["jobs"][name] for name in ("plan", "shards", "gate"))
     # The whole history: the base branch, or the commit a push started from, is diffed.
-    (checkout,) = [step for step in job["steps"] if step.get("uses") == "actions/checkout@v4"]
-    assert checkout["with"]["fetch-depth"] == 0
-    ran = _ran(job)
-    assert ran[0] == "uv sync --all-groups --locked"
-    # The driver, told what to diff against: a pull request's base branch for a pull request,
-    # and only otherwise the commit a push started from.
+    assert plan["if"] == "github.event_name == 'pull_request' || github.event_name == 'push'"
+    for job in (plan, shards):
+        assert job["runs-on"] == "ubuntu-latest"
+        (checkout,) = [step for step in job["steps"] if step.get("uses") == "actions/checkout@v4"]
+        assert checkout["with"]["fetch-depth"] == 0
+        assert _ran(job)[0] == "uv sync --all-groups --locked"
+    # The plan mutates nothing. Told what to diff against, as the one job of the gate was, it
+    # counts the mutants of the functions the change touched and says how many shards to cut
+    # them into. A step's output is its stdout, read as lines of `name=value`: so the plan
+    # says what it found on stderr, and its one line of stdout is the workflow's to read.
+    ran = _ran(plan)
     (command,) = [text for text in ran if text.startswith("uv run python -m tools.mutation ")]
     assert "format('--base origin/{0}', github.event.pull_request.base.ref)" in command
     assert "format('--base {0}', github.event.before)" in command
     assert command.index("pull_request") < command.index("event.before")
+    assert command.endswith(' --functions --plan >> "$GITHUB_OUTPUT"'), command
+    assert len(command.splitlines()) == 1, command
+    assert _step(plan, id="plan")["run"] == command
+    assert plan["outputs"] == {
+        "shards": "${{ steps.plan.outputs.shards }}",
+        "matrix": "${{ steps.plan.outputs.matrix }}",
+        "why": "${{ steps.plan.outputs.why }}",
+    }
     # The gate on a change is no ratchet: it is given no baseline, and one survivor fails it.
-    assert "--baseline" not in command
+    assert not any("--baseline" in text for job in (plan, shards, gate) for text in _ran(job))
+    # As many jobs as the plan cut shards, each its own part of the mutants. One failing
+    # cancels no other: each is reported on its own.
+    assert shards["needs"] == "plan"
+    assert shards["strategy"] == {
+        "fail-fast": False,
+        "matrix": "${{ fromJson(needs.plan.outputs.matrix) }}",
+    }
+    (command,) = [
+        text for text in _ran(shards) if text.startswith("uv run python -m tools.mutation ")
+    ]
+    assert command.endswith(
+        " --functions --shard ${{ matrix.part }}/${{ needs.plan.outputs.shards }}"
+        " --result mutation-result-${{ matrix.part }}.json"
+    ), command
+    # Each keeps what it found, if it found anything, as a part of the nightly run does: a
+    # shard that failed after it wrote its result is to be seen by the job that reads them
+    # all, and one that wrote nothing keeps nothing.
+    (kept,) = [step for step in shards["steps"] if step.get("uses") == "actions/upload-artifact@v4"]
+    assert kept["if"] == (
+        "always() && hashFiles(format('mutation-result-{0}.json', matrix.part)) != ''"
+    )
+    assert kept["with"] == {
+        "name": "mutation-result-${{ matrix.part }}-attempt-${{ github.run_attempt }}",
+        "path": "mutation-result-${{ matrix.part }}.json",
+    }
+    # After the plan and the shards whatever came of them, and on a change alone: a shard that
+    # failed, was cancelled or never ran is one the reading is to fail on. The reading is the
+    # gate's one verdict, under the name the job had when it did all of this alone.
+    assert gate["name"] == "Changed files (PR gate)"
+    assert gate["needs"] == ["plan", "shards"]
+    assert gate["if"] == (
+        "always() && (github.event_name == 'pull_request' || github.event_name == 'push')"
+    )
+    assert gate["runs-on"] == "ubuntu-latest"
+    assert [step["uses"] for step in gate["steps"] if "uses" in step] == [
+        "actions/checkout@v4",
+        "astral-sh/setup-uv@v6",
+        "actions/download-artifact@v4",
+    ]
+    (fetched,) = [
+        step for step in gate["steps"] if step.get("uses") == "actions/download-artifact@v4"
+    ]
+    # What every attempt kept, each artifact in a directory of its own. A re-run of the failed
+    # shards alone keeps what the others wrote before, and the reading goes by the newest
+    # attempt of each shard.
+    assert fetched["with"] == {"pattern": "mutation-result-*-attempt-*", "path": "mutation-results"}
+    ran = _ran(gate)
+    assert "uv sync --all-groups --locked" in ran
+    # Told what came of the two jobs, which is GitHub's to say and not in any result file.
+    assert ran[-1] == (
+        "uv run python -m tools.mutation --join mutation-results"
+        " --shards ${{ needs.plan.outputs.shards }}"
+        " --ended ${{ needs.plan.result }},${{ needs.shards.result }}"
+    )
+
+
+def test_a_change_with_nothing_to_mutate_skips_the_shards_and_the_run_passes_with_a_summary() -> (
+    None
+):
+    # The plan of an empty change cuts no shard. A job whose matrix holds an empty list starts
+    # none, and GitHub ends it in failure, with no check to see (measured: run 48924467916): the
+    # run was marked failed on a change with nothing under src/, and the gate was green. So
+    # where the plan cut no shard, the job that would run them is not started. GitHub skips it
+    # before its matrix is expanded, as it skips the nightly job on a pull request, and a
+    # skipped job ends no run in failure. The plan's output is compared with the matrix of
+    # nothing as it is by the gate: an output a job never set is equal to 0, and to nothing
+    # else.
+    workflow = _workflow()
+    plan, shards, gate = (workflow["jobs"][name] for name in ("plan", "shards", "gate"))
+    on_a_change = "github.event_name == 'pull_request' || github.event_name == 'push'"
+
+    assert shards["if"] == f"({on_a_change}) && needs.plan.outputs.matrix != " + repr('{"part":[]}')
+
+    # The gate runs all the same, and passes without a checkout: its one step is the run's
+    # summary, which says why nothing was mutated in the plan's words, read from the plan's
+    # output through the environment and not into the script. The steps after it, the checkout
+    # and the reading, are given the condition of there being shards to read (held by the test
+    # of a plan that failed).
+    (first, *after) = gate["steps"]
+    assert "run" in first and "uses" not in first, first
+    assert first["env"] == {"WHY": "${{ needs.plan.outputs.why }}"}, first
+    assert first["run"].splitlines() == [
+        "{",
+        '  echo "## Nothing to mutate"',
+        '  echo "The plan cut no shard: $WHY."',
+        '} >> "$GITHUB_STEP_SUMMARY"',
+        'echo "mutation: nothing to mutate: the plan cut no shard: $WHY"',
+    ], first
+    assert [step.get("uses") for step in after] == [
+        "actions/checkout@v4",
+        "astral-sh/setup-uv@v6",
+        None,
+        "actions/download-artifact@v4",
+        None,
+    ], after
+
+
+def test_a_plan_that_failed_or_never_ran_is_not_read_as_a_change_with_nothing_to_mutate() -> None:
+    # Measured on GitHub (run 48920890173): an output a job never set compares equal to '0'
+    # and to the empty string, and not to the object with an empty list that the plan prints
+    # for a change with nothing to mutate. So "the plan cut no shard" is read from the plan
+    # having ended well and that matrix, not from how many shards it is said to have cut. A
+    # plan that failed or never ran is to go on to the reading, which fails on how the plan
+    # ended; and on the schedule and by hand, where nothing is planned, the gate is not run at
+    # all.
+    workflow = _workflow()
+    gate = workflow["jobs"]["gate"]
+
+    assert gate["if"] == (
+        "always() && (github.event_name == 'pull_request' || github.event_name == 'push')"
+    )
+    (first, *after) = gate["steps"]
+    nothing = repr('{"part":[]}')
+    assert first["if"] == (
+        "needs.plan.result == 'success' && needs.plan.outputs.matrix == " + nothing
+    ), first
+    assert after and all(
+        step["if"] == "needs.plan.result != 'success' || needs.plan.outputs.matrix != " + nothing
+        for step in after
+    ), after
 
 
 def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs() -> None:
@@ -119,10 +246,13 @@ def test_the_time_boxes_are_inside_what_github_allows_and_cover_the_slowest_part
     # and not the time: the slowest part of the first night on that cut took 261 minutes
     # (run 48003966382, part 1), and the box stays where it was.
     workflow = _workflow()
-    boxes = {name: workflow["jobs"][name]["timeout-minutes"] for name in ("changed", "nightly")}
+    boxes = {name: workflow["jobs"][name]["timeout-minutes"] for name in ("shards", "nightly")}
 
     assert all(isinstance(box, int) and 0 < box <= 360 for box in boxes.values()), boxes
     assert boxes["nightly"] == 330
+    # A shard is cut to take about fifteen minutes, and one that takes two hours is one that
+    # is stuck: its box ends it, and the reading says it never reported.
+    assert boxes["shards"] == 120
 
 
 def test_the_parts_are_read_against_the_baseline_by_one_more_job_once_every_part_has_run() -> None:
@@ -158,12 +288,13 @@ def test_the_parts_are_read_against_the_baseline_by_one_more_job_once_every_part
     (command,) = [text for text in ran if "tools.mutation --check" in text]
     step = _step(job, run=command)
     # bash, for `pipefail`: `tee` is last in the pipe, and the step is to fail as the check
-    # did, not as tee did.
+    # did, not as tee did. Told how the parts' job ended, which is GitHub's to say and in no
+    # result file: a part fails on an entry it refused, and what it wrote says nothing of it.
     assert step["shell"] == "bash"
     assert command.splitlines() == [
         'echo "## Mutants of everything, against the baseline" >> "$GITHUB_STEP_SUMMARY"',
-        "uv run python -m tools.mutation --check mutation-results "
-        '--baseline mutmut-baseline.json | tee -a "$GITHUB_STEP_SUMMARY"',
+        "uv run python -m tools.mutation --check mutation-results --baseline mutmut-baseline.json"
+        ' --ended ${{ needs.nightly.result }} | tee -a "$GITHUB_STEP_SUMMARY"',
     ]
 
 
@@ -236,8 +367,8 @@ def test_every_condition_is_one_that_github_evaluates_and_not_a_string_that_is_t
     conditions = [job["if"] for job in jobs if "if" in job]
     conditions += [step["if"] for job in jobs for step in job["steps"] if "if" in step]
 
-    # The four there are: a pull request's job, the nightly's, the upload's and the last job's.
-    assert len(conditions) == 4, conditions
+    # The thirteen there are: the five jobs', the gate's six steps', and the two uploads'.
+    assert len(conditions) == 13, conditions
     for condition in conditions:
         assert isinstance(condition, str) and condition.strip(), condition
         if "${{" in condition:

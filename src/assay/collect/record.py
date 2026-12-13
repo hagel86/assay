@@ -17,13 +17,16 @@ from typing import Final, Literal, cast
 import assay
 from assay.catalog.errors import DuplicateContent
 from assay.catalog.records import (
+    LEAK_KINDS,
     AdmissionStatus,
     Decision,
     Difficulty,
     EnvironmentRef,
+    ExcusedTest,
     GateResults,
     GoldBinary,
     SourceInfo,
+    StatementLeak,
     TaskRecord,
     TrackerInfo,
     VerificationTier,
@@ -32,6 +35,7 @@ from assay.catalog.records import (
 from assay.catalog.store import FileCatalog
 from assay.collect.binary_gold import Fetched
 from assay.collect.diffsplit import Split
+from assay.collect.statement import PullStatement
 from assay.collect.validation import Validated
 from assay.config.loader import EffectiveSourceConfig, config_hash
 from assay.config.schema import default_host
@@ -108,6 +112,30 @@ def build_statement(title: str, body: str, canary_id: str) -> str:
     if all(canary not in part for part in parts):
         parts.append(canary)
     return "\n\n".join(parts)
+
+
+def has_canary(statement: str, canary_id: str) -> bool:
+    """Whether ``statement`` carries the catalog's canary, as every stored statement does."""
+    return canary_line(canary_id) in statement
+
+
+def restated_statement(text: str, canary_id: str) -> tuple[str, tuple[str, ...]]:
+    """The statement an edit makes of ``text``, and the flags of its comments (section 7, rows
+    1–2).
+
+    The text is read as a ticket's title and body are: its HTML comments are stripped, an
+    unclosed one together with all that follows it, and both are flagged. A canary line pasted
+    into it is left out, and the catalog's own is appended once, at the end. The statement is
+    empty when nothing is left of the text.
+    """
+    flags = _leak_flags(text, "")
+    kept = [
+        line
+        for line in strip_html_comments(text).strip().split("\n")
+        if not line.lstrip().startswith(_CANARY_PREFIX)
+    ]
+    body = "\n".join(kept).strip()
+    return (f"{body}\n\n{canary_line(canary_id)}" if body else ""), flags
 
 
 def content_hash(base_commit: str, test_patch: str, gold_patch: str) -> str:
@@ -201,6 +229,7 @@ def assemble(
     resolved: Resolved | None = None,
     dockerfile_ref: str | None = None,
     gold_binaries: Sequence[Fetched] = (),
+    statement: PullStatement | None = None,
 ) -> TaskRecord | Decision:
     """Build and store the task record for a validated, merged pull.
 
@@ -214,6 +243,10 @@ def assemble(
     of the recipe's text when the environment was built from a Dockerfile, and None
     for a prebuilt image. ``gold_binaries`` is the gold side's binary content the pipeline
     fetched at the pull's head commit; its entries are stored as blobs beside the diff.
+    ``statement`` is what the pipeline made of a statement the pull's own text stands for
+    under ``allow_pull_statement``: the rewrite and the rewriter when the source names one,
+    and where the statement shows the fix (COLLECTOR section 7). None for every other
+    statement. Such a record is never auto-admitted: it waits for review.
     """
     if not pull.is_merged or pull.merged_at is None or pull.merge_commit_sha is None:
         raise ValueError("cannot assemble a task from a pull that is not merged")
@@ -256,6 +289,7 @@ def assemble(
     # ticket's title and body are the statement and its own leak flags are recorded;
     # without one, the pull's own text is (tracker ``none``, or allow_pull_statement).
     tracker_cfg = source.issue_tracker
+    original_ref: str | None = None  # the pull's own text, once a rewriter rewrote it
     if resolved is not None:
         statement_ref = catalog.put_blob(
             build_statement(resolved.ticket.title, resolved.ticket.body, catalog.canary_id).encode(
@@ -263,6 +297,7 @@ def assemble(
             )
         )
         leak_flags = _leak_flags(resolved.ticket.title, resolved.ticket.body)
+        leaks: tuple[StatementLeak, ...] = ()
         tracker_info = TrackerInfo(
             kind=tracker_cfg.type,
             host=tracker_cfg.host or source.host or default_host(source.provider),
@@ -277,10 +312,19 @@ def assemble(
             else None
         )
     else:
+        # The pull's own text is the statement, and the original once a rewriter has
+        # rewritten it; the rewrite and the leaks of either come from the pipeline, which
+        # alone has the base tree to read the statement against.
         statement_ref = catalog.put_blob(
             build_statement(pull.title, pull.body, catalog.canary_id).encode("utf-8")
         )
-        leak_flags = _leak_flags(pull.title, pull.body)
+        leaks = () if statement is None else statement.leaks
+        if statement is not None and statement.rewriter is not None:
+            original_ref = statement_ref
+            statement_ref = catalog.put_blob(statement.text.encode("utf-8"))
+        leak_flags = _leak_flags(pull.title, pull.body) + tuple(
+            kind for kind in LEAK_KINDS if any(one.kind == kind for one in leaks)
+        )
         tracker_info = TrackerInfo(
             kind=tracker_cfg.type,
             host=tracker_cfg.host or "",
@@ -288,6 +332,7 @@ def assemble(
             ticket_created_at=None,
             statement_source="pull_request",
             link_sources=(),
+            statement_checked=statement is not None,
         )
         hints_ref = None
     test_patch_ref = catalog.put_blob(split.test_patch.encode("utf-8"))
@@ -310,12 +355,16 @@ def assemble(
 
     owner, _, repo = source.repo.rpartition("/")
     now = catalog.clock()
-    # A flake-pruned candidate (E7) is never auto-admitted: it waits in the review queue
-    # even under review mode auto, whatever the source's own settings would admit.
+    # A flake-pruned candidate (E7), one with a test excused by a build failure, and one
+    # whose statement the pull's own text stood for under allow_pull_statement are never
+    # auto-admitted: each waits in the review queue even under review mode auto, whatever
+    # the source's own settings would admit.
     admitted = (
         not effective.review.required
         and effective.review.mode == "auto"
         and not validation.flake_pruned
+        and not validation.excused_tests
+        and statement is None
     )
     # A config may omit data_classification, tracker host and log_parser; the loader
     # leaves them empty (the golden config hashes pin that), but a record holds strings.
@@ -344,6 +393,7 @@ def assemble(
             dockerfile_ref=dockerfile_ref,
             test_cmd=source.environment.test_cmd,
             log_parser=source.environment.log_parser or "",
+            report_path=source.environment.report_path,
         ),
         problem_statement_ref=statement_ref,
         hints_ref=hints_ref,
@@ -376,6 +426,15 @@ def assemble(
         flake_runs=validation.flake_runs,
         flake_pruned=validation.flake_pruned,
         flake_pruned_tests=validation.flake_pruned_tests,
+        excused_tests=tuple(
+            ExcusedTest(test_id, package)
+            for test_id, package in sorted(validation.excused_tests.items())
+        ),
+        statement_leaks=leaks,
+        original_statement_ref=original_ref,
+        statement_rewriter=None if statement is None else statement.rewriter,
+        gold_paths=() if statement is None else statement.gold_paths,
+        fix_identifiers=() if statement is None else statement.fix_identifiers,
         collected_at=now,
         updated_at=now,
     )

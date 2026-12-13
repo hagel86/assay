@@ -96,6 +96,7 @@ class EnvironmentConfig:
     resources: Resources = Resources()
     test_timeout: timedelta = timedelta(minutes=15)
     test_parallelism: int = 1
+    report_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,10 @@ class SourceConfig:
     raw_file_url: str | None = None
     commit_link_patterns: tuple[str, ...] = ()
     retention: SourceRetention = SourceRetention()
+    build_failure_as_fail: bool = False
+    language: str | None = None  # the repository's language, told to the statement rewriter
+    statement_rewriter: tuple[str, ...] = ()  # rewrites a statement the pull's own text stands for
+    leak_reject_threshold: int | None = None  # more leaks than this reject as statement_leak
 
 
 @dataclass(frozen=True)
@@ -158,17 +163,29 @@ class Concurrency:
     candidates_per_source: int = 8
 
 
+# The least a requirements brief may be long, when a config names no other minimum: about
+# a sentence, enough to say what the task asks for.
+MIN_BRIEF_CHARS = 40
+
+
 @dataclass(frozen=True)
 class ReviewConfig:
     required: bool = True
     mode: str = "human"
     reviewers: int = 1
+    min_brief_chars: int = MIN_BRIEF_CHARS
+
+
+# The most the catalog keeps of refused candidates' test logs in all: a broken setup
+# prints a few kilobytes a run, and this holds thousands of candidates' runs.
+REJECTION_LOG_BYTES = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
 class RetentionConfig:
     rejected_candidates: timedelta = timedelta(days=180)
     clone_cache: timedelta = timedelta(days=14)
+    rejection_log_bytes: int = REJECTION_LOG_BYTES
 
 
 @dataclass(frozen=True)
@@ -402,6 +419,40 @@ def _api_base_url(value: Any, path: str, r: _Collector) -> str | None:
     return text
 
 
+def _report_path(value: Any, path: str, r: _Collector) -> str | None:
+    """Where inside the container the test command writes its report: an absolute path
+    outside the tree the runner mounts. The refusal is one fixed line: it quotes nothing
+    from the value."""
+    text = _string(value, path, r)
+    if text is None:
+        return None
+    if not _names_a_file_outside_the_tree(text):
+        r.add(path, _REPORT_PATH_MESSAGE)
+        return None
+    return text
+
+
+_REPORT_PATH_MESSAGE = (
+    "expected an absolute path in the container, outside /work, with no '..' "
+    "and no control character"
+)
+
+
+def _names_a_file_outside_the_tree(text: str) -> bool:
+    """Whether ``text`` names a file a run's report can be read from: absolute, with no
+    control character, climbing nowhere, and not under ``/work``. The tree is mounted
+    there, and it is the one place a run shares with what came before it: a report left
+    in it would be read as this run's. A doubled leading slash is read as one, as
+    Linux reads it."""
+    parts = [part for part in text.split("/") if part]
+    return (
+        text.startswith("/")
+        and not any(ord(char) < 32 or char == "\x7f" for char in text)
+        and ".." not in parts
+        and parts[:1] != ["work"]
+    )
+
+
 _API_BASE_MESSAGE = (
     "expected an https:// URL with a host, and no userinfo, query, fragment or trailing slash"
 )
@@ -580,6 +631,7 @@ _ENVIRONMENT_SPEC = (
     _Field("resources", _block(Resources, _RESOURCES_SPEC), Resources()),
     _Field("test_timeout", _duration, timedelta(minutes=15)),
     _Field("test_parallelism", _integer(1), 1),
+    _Field("report_path", _report_path),
 )
 _SNAPSHOT_SPEC = (_Field("history", _one_of(SNAPSHOT_HISTORIES), "none"),)
 _TRACKER_SPEC = (
@@ -632,6 +684,10 @@ _SOURCE_SPEC = (
     _Field("raw_file_url", _string),
     _Field("commit_link_patterns", _string_list, ()),
     _Field("retention", _block(SourceRetention, _SOURCE_RETENTION_SPEC), SourceRetention()),
+    _Field("build_failure_as_fail", _boolean, False),
+    _Field("language", _string),
+    _Field("statement_rewriter", _string_list, ()),
+    _Field("leak_reject_threshold", _integer(0)),
     _Field("tenant", _raw, required=True),  # checked with acl.read, see _readers
     _Field("acl", _raw),
 )
@@ -666,6 +722,8 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
     environment = values["environment"]
     if environment is not None and (environment.dockerfile is None) == (environment.image is None):
         r.add(_at(path, "environment"), "exactly one of dockerfile, image is required")
+    if data.get("statement_rewriter") == []:  # None means the list itself was malformed
+        r.add(_at(path, "statement_rewriter"), "must contain at least one argument")
 
     # An auth block that was rejected left ``auth`` as None; it is not reported again here.
     auth, visibility = values["auth"], values["visibility"]
@@ -851,10 +909,12 @@ _REVIEW_SPEC = (
     _Field("required", _boolean, True),
     _Field("mode", _one_of(REVIEW_MODES), "human"),
     _Field("reviewers", _integer(1), 1),
+    _Field("min_brief_chars", _integer(1), MIN_BRIEF_CHARS),
 )
 _RETENTION_SPEC = (
     _Field("rejected_candidates", _duration, timedelta(days=180)),
     _Field("clone_cache", _duration, timedelta(days=14)),
+    _Field("rejection_log_bytes", _integer(0), REJECTION_LOG_BYTES),
 )
 _RETRY_SPEC = (_Field("max_attempts", _integer(1), 6),)
 _RATE_LIMIT_SPEC = (

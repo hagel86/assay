@@ -17,14 +17,17 @@
 assay.parsers.junit_xml.x__new_parser__mutmut_4@749f5ddf: expat matches encoding names ASCII case-insensitively ("UTF-8" and "utf-8" are identical)
 assay.parsers.junit_xml.x__parse_candidate__mutmut_4@b6782bbf: is_report is always overwritten on depth == 1 before any read
 assay.parsers.junit_xml.x__parse_candidate__mutmut_5@f029624c: is_report is always overwritten on depth == 1 before any read
-assay.parsers.junit_xml.x__parse_candidate__mutmut_10@397fcf93: blank_name is only tested by truthiness; False and None are indistinguishable
-assay.parsers.junit_xml.x__parse_candidate__mutmut_12@64cc18e7: closed is only tested by truthiness; False and None are indistinguishable
+assay.parsers.junit_xml.x__parse_candidate__mutmut_12@397fcf93: blank_name is only tested by truthiness; False and None are indistinguishable
+assay.parsers.junit_xml.x__parse_candidate__mutmut_14@64cc18e7: closed is only tested by truthiness; False and None are indistinguishable
+assay.parsers.junit_xml.x_parse__mutmut_24@7ebbf846: cases, suites and by_suite gain one entry each per closed case, so zip stops at the same place whatever strict is
+assay.parsers.junit_xml.x_parse__mutmut_28@cf35403f: cases, suites and by_suite gain one entry each per closed case, so zip stops at the same place whatever strict is
+assay.parsers.junit_xml.x_parse__mutmut_29@62525d95: cases, suites and by_suite gain one entry each per closed case, so zip stops at the same place whatever strict is
 assay.parsers.junit_xml.x__scan_documents__mutmut_7@5637264a: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
 assay.parsers.junit_xml.x__scan_documents__mutmut_14@30f8fcd5: at_root_end is only tested by truthiness; False and None are indistinguishable
 assay.parsers.junit_xml.x__scan_documents__mutmut_15@e8552ef3: at pos == 0 (start of line 1) continuation matching and line-start search match identically
 assay.parsers.junit_xml.x__scan_documents__mutmut_57@0b976b8b: at_root_end is only tested by truthiness; False and None are indistinguishable
 
-assay.collect.validation.x_validate__mutmut_267@53984e87: line 296 returns before pruned is read whenever flake_policy != "test" and flaky is non-empty, and tuple(flaky) is () when flaky is empty
+assay.collect.validation.x__validate__mutmut_286@53984e87: the flaky refusal returns before pruned is read whenever flake_policy != "test" and flaky is non-empty, and tuple(flaky) is () when flaky is empty
 assay.eval.tasks.x_load_task__mutmut_6@917c1c24: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
 assay.eval.tasks.x_load_task__mutmut_11@61569ec1: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
 assay.eval.tasks.x_load_task__mutmut_19@7813ffff: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
@@ -33,12 +36,9 @@ assay.eval.tasks.x_task_set_hash__mutmut_9@9e802650: ensure_ascii defaults to Tr
 assay.eval.tasks.x_task_set_hash__mutmut_11@013a5da7: pairs is a list of (str, str) tuples with no dict, so json.dumps never uses the key separator in separators=(",", ":")
 assay.eval.tasks.x_task_set_hash__mutmut_19@b3700b6f: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all str inputs and errors
 
-# Grader.grade: _run_once returns only (int, str, None) or (None, str, "grade_infra") under GradeRunner
-assay.eval.grader.xǁGraderǁgrade__mutmut_133@1591fc9f: _run_once only returns (int, str, None) or (None, str, "grade_infra") under the GradeRunner tuple[int, str] protocol, so infra_code is not None and code is None always have the same truth value
-assay.eval.grader.xǁGraderǁgrade__mutmut_143@55b44e0a: inside the INFRA_ERROR branch, _run_once always returns code=None, so exit_code=code is always None for every GradeRunner
-assay.eval.grader.xǁGraderǁgrade__mutmut_159@7d43c54a: inside the INFRA_ERROR branch, _run_once always returns infra_code="grade_infra" under the GradeRunner tuple[int, str] protocol, so "grade_infra" or "grade_infra" equals "grade_infra" and "grade_infra"
-assay.eval.grader.xǁGraderǁgrade__mutmut_160@f97881ae: inside the INFRA_ERROR branch, _run_once always returns truthy infra_code="grade_infra" under the GradeRunner tuple[int, str] protocol, so the right-hand fallback of infra_code or "grade_infra" is never evaluated
-assay.eval.grader.xǁGraderǁgrade__mutmut_161@a2de7af8: inside the INFRA_ERROR branch, _run_once always returns truthy infra_code="grade_infra" under the GradeRunner tuple[int, str] protocol, so the right-hand fallback of infra_code or "grade_infra" is never evaluated
+# Grader.grade: the grade_infra fallback is never read in the branch that could not grade a run
+assay.eval.grader.xǁGraderǁgrade__mutmut_163@ee296a0f: _run_once returns (None, log, "grade_infra") whenever it answers code None, so problem is None never inside this branch, and the fallback of `problem or "grade_infra"` is never read
+assay.eval.grader.xǁGraderǁgrade__mutmut_164@f99029a7: the same fallback, never read: _run_once names a problem whenever it answers code None
 
 # Grader.grade: intermediate Grade objects in local run_results never have flags or dropped paths read
 assay.eval.grader.xǁGraderǁgrade__mutmut_145@5c6c5946: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so flags=None on the intermediate INFRA_ERROR Grade has no observable effect
@@ -47,14 +47,14 @@ assay.eval.grader.xǁGraderǁgrade__mutmut_147@909df7d0: run_results is local an
 assay.eval.grader.xǁGraderǁgrade__mutmut_156@17527ad5: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so omitting flags on the intermediate INFRA_ERROR Grade has no observable effect
 assay.eval.grader.xǁGraderǁgrade__mutmut_157@01d156ae: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate INFRA_ERROR Grade has no observable effect
 assay.eval.grader.xǁGraderǁgrade__mutmut_158@3e3f72a2: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate INFRA_ERROR Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_182@37e52355: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so flags=None on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_183@aafe1b81: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so dropped_test_paths=None on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_184@630d9252: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so dropped_protected_paths=None on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_195@60871c64: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so omitting flags on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_196@ee80a101: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate evaluated Grade has no observable effect
-assay.eval.grader.xǁGraderǁgrade__mutmut_197@2ea38996: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_185@37e52355: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so flags=None on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_186@aafe1b81: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so dropped_test_paths=None on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_187@630d9252: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so dropped_protected_paths=None on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_198@60871c64: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so omitting flags on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_199@ee80a101: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate evaluated Grade has no observable effect
+assay.eval.grader.xǁGraderǁgrade__mutmut_200@2ea38996: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate evaluated Grade has no observable effect
 
-assay.eval.grader.x__evaluate_run__mutmut_97@d811681c: norm_statuses[norm_id] = None instead of TestStatus.NONE after a folded-id dispute; the value is only ever read as `is TestStatus.PASSED` (false for both) or as `prev` at the next entry with the same norm id, where the id is already in disputed_norm, so the required-check answer cannot change
+assay.eval.grader.x__evaluate_run__mutmut_99@d811681c: norm_statuses[norm_id] = None instead of TestStatus.NONE after a folded-id dispute; the value is only ever read as `is TestStatus.PASSED` (false for both) or as `prev` at the next entry with the same norm id, where the id is already in disputed_norm, so the required-check answer cannot change
 
 assay.eval.grader.x__parse_diff_header__mutmut_107@eeaacca5: p2 is None is unreachable on that line: the branch is reached only after rest.rfind(" \"b/") matched, so the token _unquote_git_path reads at idx + 1 starts with "b/" and _strip_prefix never answers None
 assay.eval.grader.x__parse_diff_header__mutmut_109@4f28fc7d: the same unreachable branch as _107: it answers (None, True) only when p2 is None, and the token read from a ` "b/` match always starts "b/", so p2 is never None for every rest
@@ -76,10 +76,10 @@ assay.eval.grader.x__apply_patch__mutmut_35@24f68c4a: a codec's name in another 
 assay.eval.grader.x__apply_patch__mutmut_45@0f42ced8: a codec's name in another case: the registry is looked up by a normalized name, so git's stderr decodes with the same replacements as "UTF-8" as with "utf-8"
 
 assay.collect.pipeline.x__transient__mutmut_9@e20fd86a: none of the phrases in _TRANSIENT_STDERR appears in "xxxx" or "", and stderr is a local variable not returned or exposed
-assay.collect.pipeline.x__take_pull__mutmut_59@fd88b7e5: gate_linker is only bound when tracker is not None and tracker is never reassigned, so the tracker-is-None branch is unreachable
-assay.collect.pipeline.x__take_pull__mutmut_341@2f90fb48: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
-assay.collect.pipeline.x__take_pull__mutmut_342@643e6cfd: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
-assay.collect.pipeline.x__take_pull__mutmut_389@51feac4f: every real GitError has a non-empty message, str(None) is also truthy, and mismatch is only tested for truthiness and never stored or returned
+assay.collect.pipeline.x__take_pull__mutmut_72@fd88b7e5: gate_linker is only bound when tracker is not None and tracker is never reassigned, so the tracker-is-None branch is unreachable
+assay.collect.pipeline.x__take_pull__mutmut_383@2f90fb48: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
+assay.collect.pipeline.x__take_pull__mutmut_384@643e6cfd: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
+assay.collect.pipeline.x__take_pull__mutmut_431@51feac4f: every real GitError has a non-empty message, str(None) is also truthy, and mismatch is only tested for truthiness and never stored or returned
 assay.collect.pipeline.x_collect_source__mutmut_67@7d6ff44e: cursor is only read in finish_page when listed > 0, and every increment of listed is immediately followed by assigning cursor
 
 assay.collect.environment.x__install_findings__mutmut_52@53b6891f: "=" is never in bare when bare.lower() is in ("-r", "--requirement")
@@ -121,3 +121,428 @@ assay.collect.pins.x__named__mutmut_43@d6bcfdc2: split takes [0], which is the s
 assay.collect.pins.x__named__mutmut_46@a942c146: split takes [0], which is the same prefix for any maxsplit
 assay.collect.pins.x__segments__mutmut_4@6b9d885b: None and the empty string are both falsy quote sentinels
 assay.collect.pins.x__segments__mutmut_11@684696a4: None and the empty string are both falsy quote sentinels
+assay.config.loader.x_read_config_text__mutmut_7@c4a8be47: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.config.loader.x_config_hash__mutmut_9@91e81ab6: ensure_ascii is True by default in json.dumps, so dropping the argument changes nothing
+assay.config.loader.x_config_hash__mutmut_21@b3700b6f: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+
+assay.parsers.pytest_json.x__last_report__mutmut_1@ace38e8b: parse asks of the report only whether it is a dict, and "" is as little one as None
+assay.parsers.pytest_json.x_parse__mutmut_16@d2f90833: unreachable: _last_report returns only a dict whose 'tests' is a list, so this refusal is never raised
+assay.parsers.pytest_json.x_parse__mutmut_17@8f638240: unreachable: _last_report returns only a dict whose 'tests' is a list, so this refusal is never raised
+assay.parsers.pytest_json.x_parse__mutmut_18@65d1b125: unreachable: _last_report returns only a dict whose 'tests' is a list, so this refusal is never raised
+
+# docker: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.docker.x_subprocess_runner__mutmut_30@cce927dc: a codec's name is case-insensitive
+assay.docker.x_subprocess_runner__mutmut_38@87c46f2b: a codec's name is case-insensitive
+assay.docker.x_streaming_runner__mutmut_17@4fcc1e45: a codec's name is case-insensitive
+assay.docker.x_streaming_runner__mutmut_23@43b772c1: a codec's name is case-insensitive
+assay.docker.x_streaming_runner__mutmut_31@273491c2: a codec's name is case-insensitive
+
+# docker: the streaming runner's cleanups and threads, where no caller can tell
+assay.docker.x_streaming_runner_bytes__mutmut_19@b80f7e0a: the drain ends at the end of its stream and nothing follows the loop, so return and break end it alike
+assay.docker.x_streaming_runner_bytes__mutmut_22@ea2f126a: at a spent budget the mutant appends an empty read and flags the truncation, as the original's else branch flags it; an empty read joins to nothing
+assay.docker.x_streaming_runner_bytes__mutmut_74@fc8a99d4: Popen opens a stdin pipe exactly when a payload was asked for, so the two conditions are one
+assay.docker.x_streaming_runner_bytes__mutmut_85@096f20b5: None is as false as False where timed_out is read
+assay.docker.x_streaming_runner_bytes__mutmut_92@a4880f46: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named, so the third never meets the error that passes
+assay.docker.x_streaming_runner_bytes__mutmut_93@e217bcc0: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_94@4c0ea1ec: PermissionError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_95@06881147: killpg(pid, SIGKILL) raises only ESRCH (ProcessLookupError) or EPERM (PermissionError), and both stay named
+assay.docker.x_streaming_runner_bytes__mutmut_104@a4880f46: the interrupt's kill: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named
+assay.docker.x_streaming_runner_bytes__mutmut_105@e217bcc0: the interrupt's kill: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_106@4c0ea1ec: the interrupt's kill: PermissionError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_107@06881147: the interrupt's kill: killpg(pid, SIGKILL) raises only ESRCH or EPERM, and both stay named
+
+# docker: _report_lines
+assay.docker.x__report_lines__mutmut_8@e2988301: str.find reads a start of None as 0
+assay.docker.x__report_lines__mutmut_9@e6b30eff: starting at 1 skips index 0 alone: a brace there is a line start, which is never cut, and the decode of it sets start to 1 either way
+assay.docker.x__report_lines__mutmut_37@ea045da2: after a brace that decodes, the next brace is not at index + 1 (an object is two characters at least), so starting at index + 2 finds what index + 1 finds
+
+# collect.record: _has_unclosed_comment answers whether any comment is left open, and nothing else
+assay.collect.record.x__has_unclosed_comment__mutmut_4@f1387762: the last opener has no closer exactly when some opener that stays has none; the first one only decides how many closed comments are cut first
+assay.collect.record.x__has_unclosed_comment__mutmut_12@caedcbb6: a closer found before the opener is cut away with the same text left after it, where the opener with no closer is found again
+assay.collect.record.x__has_unclosed_comment__mutmut_14@f5c93f05: no start is the start 0: the closer before the opener is cut away and the opener is found again in what remains
+assay.collect.record.x__has_unclosed_comment__mutmut_15@f6472cce: the last closer after the opener stands at or after the first, and every opener the longer cut removes was closed by it
+assay.collect.record.x__has_unclosed_comment__mutmut_24@9ea76764: a cut three characters short keeps the closer in the text, which holds no opener, so the next opener looked for is the same
+
+# collect.record
+assay.collect.record.x_content_hash__mutmut_5@6d79c1ac: a codec's name is case-insensitive
+assay.collect.record.x_content_hash__mutmut_11@836502e5: to_bytes writes big-endian by default
+assay.collect.record.x__patch_lines__mutmut_8@4ee54ef1: _patch_lines has one caller, _count_patch, where a line counts only inside a hunk; the empty element left at the end arrives once the last hunk is spent, and the counts are not read again
+assay.collect.record.x_assemble__mutmut_2@6aa62c97: PullRequest refuses merged_at set while is_merged is false, so `not is_merged` already means `merged_at is None`, and the regrouped condition refuses the same pulls
+assay.collect.record.x_assemble__mutmut_93@96b720e6: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_125@ae184b03: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_137@0e96839e: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_150@2a8642ee: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_183@fa8aca6d: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_188@da924ace: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_223@d2a61801: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_377@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_381@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_382@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_383@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_384@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_385@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_386@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_restated_statement__mutmut_6@22803139: _leak_flags reads its second argument for comment markers alone, and "XXXX" holds none, as "" does
+
+# catalog.records: a rule's message shows the value it refuses, which in these branches is None
+assay.catalog.records.xǁDifficultyǁ__post_init____mutmut_30@e106bc13: this require fails only when human_origin is None, which is the value its message shows
+assay.catalog.records.xǁDifficultyǁ__post_init____mutmut_59@75db696a: this fail runs in the branch where human_minutes is None, the value its message shows
+assay.catalog.records.xǁGoldBinaryǁ__post_init____mutmut_80@de949754: this fail runs inside the branch where sha256 is None, the value its message shows
+assay.catalog.records.xǁDecisionǁ__post_init____mutmut_58@b7aa608c: this require fails only when duplicate_of is None, which is the value its message shows
+
+# config.schema
+assay.config.schema.x__auth__mutmut_170@5785de7f: data always holds "method" beside the two keys, so the two are a proper subset whenever they are a subset
+assay.config.schema.x__auth__mutmut_197@04dd1c4f: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_198@bd7359df: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__auth__mutmut_202@be48dc71: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_203@cad2cac8: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__auth__mutmut_208@8ffc8c3e: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_209@ec63883e: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_210@547211b1: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
+assay.config.schema.x__auth__mutmut_211@8696e28e: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__auth__mutmut_212@05242176: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__auth__mutmut_213@8927f543: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
+assay.config.schema.x__host_auth__mutmut_4@30dda5ee: tracker is read only for its truth, and None is as false as False
+assay.config.schema.x__host_identity__mutmut_22@8529687f: the text is lower-cased first, so no capital X is left for the strip to take
+assay.config.schema.x__api_base_host__mutmut_16@8529687f: the text is lower-cased first, so no capital X is left for the strip to take
+assay.config.schema.x__readers__mutmut_55@18623df2: an absent read and a None one are refused alike, as neither "*" nor a list
+assay.config.schema.x__readers__mutmut_57@a3415b96: get with no default is None: the same refusal as above by another spelling
+assay.config.schema.x_build_config__mutmut_12@4670b69e: a path of "" and one of None spell the same in _at: the key alone
+
+# collect.validation
+assay.collect.validation.x_run_tests__mutmut_25@261a98b0: typing.cast returns its second argument whatever its first is
+assay.collect.validation.x__build_markers__mutmut_6@67293950: the default is asked only by its truthiness, a case no named suite encloses being no marker, and a marker keeps the value the dict gave
+assay.collect.validation.x__build_markers__mutmut_8@f13ba351: the same without a default: asked only by its truthiness
+assay.collect.validation.x__validate__mutmut_204@79689c0d: at_base is read only for an excused key, and an excuse means the base run's statuses have replaced the empty mapping first
+
+# review.queue
+assay.review.queue.x__secrets__mutmut_3@4b2a2dd7: the path is read only in the text of an error _secrets skips
+assay.review.queue.x_run_approve__mutmut_8@191ac5d2: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x_brief_problem__mutmut_27@add4eaa4: the bucket's words are compared only when it has some, and then it stands for itself
+assay.review.queue.x__check_stored_statement__mutmut_6@a1bcd19a: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x__reread__mutmut_22@b6e1f4df: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x__reread__mutmut_26@8f5880af: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x_edit_statement__mutmut_36@cc020f6d: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x_run_edit_statement__mutmut_12@95630ea4: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x_run_edit_statement__mutmut_19@4fb60402: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x_run_show_statement__mutmut_23@32e4776e: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.review.queue.x_run_edit_statement__mutmut_3@7d96998a: given is read nowhere but as edit_statement's text, which refuses None as it refuses "" and with the same words
+
+# catalog.cli
+assay.catalog.cli.x__round_trips_utf8__mutmut_3@eccec2ca: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.catalog.cli.x_run_retire__mutmut_10@1dac206b: the fallback feeds only _round_trips_utf8, whose answer alone is read; "" and "XXXX" both encode, and the message names value
+
+# cli
+assay.cli.x__build_parser__mutmut_416@92a5132a: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_420@c8352bbb: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1162@69a23c1f: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1166@2025d279: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1225@4274c59b: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1229@03076413: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1339@65519933: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1343@6136c0a3: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1448@091191e3: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1461@86135e17: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1472@5be2071c: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1481@10b66855: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_756@10480eea: argparse shows an option's dest in capitals as its metavar when the keyword is None, and --ref's dest is ref
+assay.cli.x__build_parser__mutmut_759@ed49d4e7: argparse shows an option's dest in capitals as its metavar when no keyword is given, and --ref's dest is ref
+assay.cli.x__build_parser__mutmut_669@c748535b: argparse shows an option's dest in capitals as its metavar when the keyword is None, and --text's dest is text
+assay.cli.x__build_parser__mutmut_672@dbbd0ad2: argparse shows an option's dest in capitals as its metavar when no keyword is given, and --text's dest is text
+assay.cli.x__build_parser__mutmut_681@94576581: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_685@73cfb9ee: argparse derives the same dest from the option string when no dest is given
+
+# collect.batch
+assay.collect.batch.x_collect_configs__mutmut_28@c7b9301e: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x_collect_configs__mutmut_32@4ef62bfd: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__names__mutmut_16@b6fdf282: names has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_19@0876030b: names has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_20@86708401: names has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_27@93ebaddf: files has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_30@8bb9d2f0: files has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__names__mutmut_31@8c64cdd2: files has one entry per path, so zip stops at the same place whatever strict is
+assay.collect.batch.x__take_turns__mutmut_7@9b59e689: print_exc(file=None) writes to sys.stderr, the stream the line names
+assay.collect.batch.x__counts__mutmut_13@5d53145a: run_id would only change the state of a source left unfinished, which _counts does not read
+assay.collect.batch.x__counts__mutmut_22@da15ffee: run_id would only change the state of a source left unfinished, which _counts does not read
+assay.collect.batch.x__counts__mutmut_24@4075dfd7: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_30@12ca5765: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_36@38552e04: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_42@f185c4d2: typing.cast returns its second argument whatever its first is
+assay.collect.batch.x__counts__mutmut_48@f6399aa2: typing.cast returns its second argument whatever its first is
+
+# collect.statement
+assay.collect.statement.x__closes__mutmut_6@844c86b5: a fence is three or more of one character, so its second is its first
+assay.collect.statement.x__closes__mutmut_8@b692f78c: a fence is three or more of one character, so its second is its first
+assay.collect.statement.x__code_blocks__mutmut_2@5321aa4b: opener is read for its truth alone until a fence line makes it that fence's characters
+assay.collect.statement.x__code_blocks__mutmut_4@efad2e90: shown is read for its truth alone
+assay.collect.statement.x__code_blocks__mutmut_5@98660f7f: shown is made false on the line that opens a block, before anything reads it
+assay.collect.statement.x__code_blocks__mutmut_24@10d971de: opener is read for its truth alone until a fence line makes it that fence's characters
+assay.collect.statement.x__named_in_tree__mutmut_19@ce005274: a codec's name is case-insensitive
+assay.collect.statement.x__version__mutmut_8@4ea060bc: a codec's name is case-insensitive
+assay.collect.statement.x_rewrite_statement__mutmut_13@48a712af: a codec's name is case-insensitive
+assay.collect.statement.x_rewrite_statement__mutmut_24@8aa01bbc: a codec's name is case-insensitive
+assay.collect.statement.x_rewrite_statement__mutmut_34@e0199332: communicate closes the standard input at once with None as with b"": --version reads the same end of file
+
+# catalog.store: SQLite reads a keyword or a table's name whatever its case, and every
+# reader of these statements takes a row by position, never by a column's name
+assay.catalog.store.xǁFileCatalogǁ_load__mutmut_7@b3977ff5: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_load__mutmut_8@466c5b21: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_raise_if_twin__mutmut_7@3317a610: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_raise_if_twin__mutmut_8@459dd168: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_store__mutmut_6@cf7cce68: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_store__mutmut_7@0655524b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_store__mutmut_9@ac96f663: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_store__mutmut_11@e125710a: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_upsert__mutmut_7@51129e72: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁ_upsert__mutmut_8@82ac6049: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁfind_by_content_hash__mutmut_7@0e0a62cb: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁfind_by_content_hash__mutmut_8@9d8ce2c4: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁget_watermark__mutmut_7@c273328f: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁget_watermark__mutmut_8@3a0ccf1c: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁget_watermark_stamp__mutmut_7@9757dd56: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁget_watermark_stamp__mutmut_8@03bdbadf: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_7@0d52880b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_8@c5459a61: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_10@a8e936c3: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_11@bb3d5d89: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_13@cafe04dc: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁknown_task_ids__mutmut_14@63bd5c91: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁlist_records__mutmut_16@7ecffcb3: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁlist_records__mutmut_23@2b4aa985: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_35@a7b7a407: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_36@c86fe6d2: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_58@4e5e7726: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_59@7c88f0b4: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_61@375dcba2: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_63@15061dc0: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_86@39dcfe98: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_87@32ca6dc7: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_89@009f40f5: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_118@6c6293bf: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_119@bf765c9b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_129@2ae993d2: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_130@bc4d41dc: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_132@fe9f53f6: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_134@c80ff78d: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_135@48930a15: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_143@f3c6f4a9: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_144@0afcb25b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_55@96ba2c56: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_56@ceded725: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_58@3304d1d4: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretirements__mutmut_7@6a386c7e: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretirements__mutmut_8@4878e6c7: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretirements__mutmut_10@4afe3803: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁretirements__mutmut_11@bde771e5: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_25@c273328f: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_26@3a0ccf1c: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_47@68fe166b: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_48@2a2a0fde: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_50@10670077: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁset_watermark__mutmut_51@8cdd5316: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁsource_removals__mutmut_4@e3756bfb: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁsource_removals__mutmut_5@69cda055: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁsource_removals__mutmut_7@678f35fe: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁsource_removals__mutmut_8@d68d0a72: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁtask_ids_for_source__mutmut_7@93b3bc40: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁtask_ids_for_source__mutmut_8@eb44abc7: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁtask_ids_for_source__mutmut_10@cafe04dc: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁtask_ids_for_source__mutmut_11@63bd5c91: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁrecord_statement_edit__mutmut_62@2df86cf4: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁrecord_statement_edit__mutmut_63@b3461ddc: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁrecord_statement_edit__mutmut_65@a0c0a314: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁrecord_statement_edit__mutmut_67@95a09d7d: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁstatement_edits__mutmut_7@6ff18873: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁstatement_edits__mutmut_8@8b82a0fd: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁstatement_edits__mutmut_10@13997fad: SQLite reads a keyword or a table's name whatever its case
+assay.catalog.store.xǁFileCatalogǁstatement_edits__mutmut_11@f287c8e2: SQLite reads a keyword or a table's name whatever its case
+
+# catalog.store.remove_source: every id in retired or in cancelled is one the same pass marked
+assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_121@d4f8d049: every id in retired or in cancelled is one the same pass marked, so marked alone is true whenever either list holds an id
+
+# docker: typing.cast returns its second argument and never reads the first
+assay.docker.x__printed__mutmut_12@ffebf2df: typing.cast returns its second argument and never reads the first
+
+# docker, collect.runlog, catalog.decisions: a codec's name is case-insensitive
+assay.catalog.decisions.x__text__mutmut_7@43771d11: a codec's name is case-insensitive
+assay.collect.runlog.x__kept_run__mutmut_11@ebd26ade: a codec's name is case-insensitive
+assay.collect.runlog.x__whole__mutmut_7@bdc728a6: a codec's name is case-insensitive
+assay.collect.runlog.x__whole__mutmut_11@2683406f: a codec's name is case-insensitive
+assay.docker.x__printed__mutmut_9@ac924910: a codec's name is case-insensitive
+
+# catalog.store.retire: the labels of three rules that cannot fail
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_21@4eeb41bf: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_24@77cd5636: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
+assay.catalog.store.xǁFileCatalogǁretire__mutmut_25@86fda584: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
+
+# collect.run: a path label that nothing prints
+assay.collect.run.x_run_collect__mutmut_72@cdee9061: the path is a label this call never reads: only each reference's name is taken, into the journal's list of credential names
+
+# collect.run._run_status
+assay.collect.run.x_run_status__mutmut_11@4f8e146a: the first value is overwritten by the lease holder before anything reads it, and an empty string is no run's id
+
+# collect.validation._kept_run
+assay.collect.validation.x__kept_run__mutmut_17@dfa195f8: the runner is called without on_output when no report file is named, and printed is read only when one is
+
+# collect.validation._validate
+assay.collect.validation.x__validate__mutmut_101@87e66c2f: the flag is read only for state B, and this call's state is C
+assay.collect.validation.x__validate__mutmut_109@1c006065: the flag is read only for state B, and this call's state is C
+
+# collect.run._dry_run
+assay.collect.run.x__dry_run__mutmut_5@a9815325: the path is a label the dry run never prints: each source's line says none needed, yes or no
+
+# collect.run._prepare
+assay.collect.run.x__prepare__mutmut_61@ac967b5b: a tracker serves as its own linker, so in the linker slot it refuses under the same condition
+
+# collect.run._prepare: a source with an image keeps no recipe
+assay.collect.run.x__prepare__mutmut_66@eb2ba259: a source with an image has a digest, so neither read of its recipe is reached, and an empty string is as falsy as None
+
+# collect.run: the host's and the tracker's credentials
+assay.collect.run.x__host_token__mutmut_11@94524cdf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+assay.collect.run.x__host_token__mutmut_13@e75c19a4: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+assay.collect.run.x__tracker_token__mutmut_6@d1edfea3: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+assay.collect.run.x__tracker_token__mutmut_8@1c396fbf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+
+# collect.run._run_sources
+assay.collect.run.x__run_sources__mutmut_1@41f67f1a: the flag is only tested for its truth, and None is as false as False
+
+# catalog.blobs.delete
+assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_1@bc9c9a98: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
+assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_4@c96719e3: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
+
+# eval.store: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_7@369d68ff: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_8@0f95cad6: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_10@c7062425: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_12@315ec413: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_14@38024092: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_15@497c7e56: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_11@b6e51fd1: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_12@0e77718e: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_14@49d10151: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_16@d34ac8af: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_18@c367cdba: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_7@599be41d: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_8@5494b4cf: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_10@22816f28: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_12@5cbbbc31: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_14@1dcec269: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_15@b8911bb7: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁset_run_status__mutmut_22@cf947058: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁset_run_status__mutmut_23@0ad8793d: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁadd_arm__mutmut_10@a465deb8: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁadd_arm__mutmut_11@6f7d941e: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁadd_arm__mutmut_13@7dd22680: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁadd_arm__mutmut_15@4f6db003: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁarms__mutmut_11@6c9524ba: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁarms__mutmut_12@550e79b5: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁarms__mutmut_14@a840f1e1: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁarms__mutmut_15@29e43409: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁplan_trials__mutmut_12@695c5433: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁplan_trials__mutmut_13@bf2590e4: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁplan_trials__mutmut_27@53066ed8: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁplan_trials__mutmut_28@03c7b226: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁplan_trials__mutmut_30@3ae508a0: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁplan_trials__mutmut_32@78afb20f: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁplan_trials__mutmut_44@84f1c3f1: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁplan_trials__mutmut_45@6b362c00: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁclaim_trial__mutmut_13@74c272ec: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁclaim_trial__mutmut_21@9a56abab: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁclaim_trial__mutmut_31@734000f7: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁclaim_trial__mutmut_34@d468a8e8: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrequeue_trial__mutmut_7@1ba447a0: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrequeue_trial__mutmut_8@d8761192: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrequeue_trial__mutmut_25@6c9b43de: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrequeue_trial__mutmut_28@f55bf25c: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrequeue_trial__mutmut_29@c06d942a: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrequeue_trial__mutmut_31@5367c20f: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrequeue_trial__mutmut_32@adbbec77: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrequeue_trial__mutmut_38@6f7dfd8e: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrequeue_trial__mutmut_39@3b85101f: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_33@bb16fb6a: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_36@2ca04130: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_38@77228162: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_40@d05c38ba: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_42@a14c8d55: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_44@d7535533: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_46@cdbe30ac: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_47@49f8f74b: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_55@6f7dfd8e: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_56@3b85101f: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_62@965ca3fc: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_63@6bb4d56d: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_65@fdb6e92e: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_72@56103cfc: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_73@b7dff287: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁfinish_trial__mutmut_75@c944d824: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁtrials__mutmut_17@617ac162: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁtrials__mutmut_18@b3f988dc: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁdenials__mutmut_11@d533bf4b: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁdenials__mutmut_12@4e397d60: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁdenials__mutmut_14@5dc6d095: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁdenials__mutmut_15@52ed4193: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁdenials__mutmut_17@0077e7d4: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁdenials__mutmut_18@714d391c: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁdenials__mutmut_20@edde5b22: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁdenials__mutmut_21@dde7c4ee: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrun_status__mutmut_21@6fc9dfdf: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrun_status__mutmut_22@b25ebf60: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrun_status__mutmut_24@786a4171: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁrun_status__mutmut_25@5d4163e6: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁput_artifact__mutmut_11@743a1c11: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁput_artifact__mutmut_12@5e96b566: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁput_artifact__mutmut_22@2ffaded2: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁput_artifact__mutmut_23@06d48376: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁput_artifact__mutmut_25@e3d92967: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁput_artifact__mutmut_26@ab2cca8c: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁartifacts__mutmut_7@1fc64bb0: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁartifacts__mutmut_8@ee029118: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁartifacts__mutmut_10@34ceb080: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁartifacts__mutmut_11@128953dd: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_4@599be41d: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_5@5494b4cf: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_7@22816f28: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_9@be201862: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_10@128f54c5: SQLite reads a keyword or a table's name whatever its case
+
+# web.app
+assay.web.app.xǁWebAppǁrespond__mutmut_45@8a51be38: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.app.xǁWebAppǁ_preview__mutmut_38@a61c807a: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.app.xǁWebAppǁ_statement__mutmut_36@14570822: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.app.xǁWebAppǁ_show__mutmut_13@8de29c3b: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.app.xǁWebAppǁ_preview__mutmut_35@1f41002b: the statement decoded here was decoded strictly a moment before, by reread_statement, and one that is no UTF-8 text was refused: the errors handler is never looked up
+assay.web.app.xǁWebAppǁ_preview__mutmut_39@f5b45f43: the statement decoded here was decoded strictly a moment before, by reread_statement, and one that is no UTF-8 text was refused: the errors handler is never looked up
+assay.web.app.xǁWebAppǁ_preview__mutmut_40@ab3bc47c: the statement decoded here was decoded strictly a moment before, by reread_statement, and one that is no UTF-8 text was refused: the errors handler is never looked up
+assay.web.app.xǁ_Handlerǁ_answer__mutmut_9@79e60527: a header's name is read whatever its case, as http.server parses it (email.message)
+assay.web.app.xǁ_Handlerǁ_answer__mutmut_10@7c9146d0: a header's name is read whatever its case, as http.server parses it (email.message)
+assay.web.app.xǁ_Handlerǁ_answer__mutmut_48@dad7b779: http.server calls _answer only for a request line it has parsed, whose method is never empty, so the fallback is never taken
+assay.web.app.x__untrusted_form__mutmut_41@eeec6ecb: the default is read only when the header is absent, and "" and "XXXX" are both no form
+assay.web.app.x_run_web__mutmut_7@9f9f6131: bind_address refuses every host but 127.0.0.1, which is the address listen takes by default
+assay.web.app.xǁWebAppǁ__init____mutmut_4@43f6ccb0: secrets.token_bytes reads None as its default entropy, which is the 32 bytes named here
+assay.web.app.x__declared__mutmut_8@a429d5a8: lstrip reads its argument as a set of characters, and the guard above admits ASCII digits alone, so there is no X to strip
+assay.web.app.x__static__mutmut_24@6f915dc2: importlib.resources reads None as the module that called, and a module's resources are its package's
+
+# web.pages
+assay.web.pages.xǁPenǁ__call____mutmut_4@a542ba2a: html.escape quotes by default, so the keyword names the value the function takes without it
+assay.web.pages.x_page__mutmut_14@f2762cc0: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.pages.x_json_answer__mutmut_14@0f375c65: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.pages.x_item_href__mutmut_5@55655e0d: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+
+# web.eval_pages
+assay.web.eval_pages.x_answer__mutmut_79@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
+assay.web.eval_pages.x__run_page__mutmut_67@d8491ea9: flags is "" when the line first runs, so adding to it and setting it are one
+assay.web.eval_pages.x__facts__mutmut_3@36856edf: facts is "" when the line first runs, so adding to it and setting it are one
+assay.web.eval_pages.x__stored__mutmut_7@43771d11: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.eval_pages.x__trial_row__mutmut_9@309f7e93: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_row__mutmut_14@a8bc028d: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_row__mutmut_21@13306f66: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__run_row__mutmut_20@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__statement__mutmut_15@6ab7fcc4: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_67@90fcf828: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_201@eac966a5: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_164@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+
+assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec lookup ignores case ("utf-8" and "UTF-8" are one codec)
+assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
+assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁstream__mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
+assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b: running is read by its truthiness alone, so None and False are one

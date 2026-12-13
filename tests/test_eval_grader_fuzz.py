@@ -126,10 +126,18 @@ def _section(old: str, new: str, body: str) -> str:
 
 def _one_reading(old: str, new: str) -> tuple[str, str] | None:
     """The header's two paths where its writing can be read one way only: a quote ends a
-    path, a single `` b/`` can only be the separator, and of several only the cut with equal
-    halves can be. None where it can be read more ways than one."""
-    if not (_plain(old) and _plain(new)) or f"a/{old} b/{new}".count(" b/") == 1 or old == new:
+    path, a single `` b/`` can only be the separator, and of several the first that cuts the
+    line into equal halves is it, so that path is the section's as in an ordinary edit.
+    None where it can be read more ways than one."""
+    if not (_plain(old) and _plain(new)):
         return old, new
+    rest = f"a/{old} b/{new}"
+    cuts = [cut.start() for cut in re.finditer(" b/", rest)]
+    if len(cuts) == 1:
+        return old, new
+    for cut in cuts:
+        if rest[2:cut] == rest[cut + 3 :]:
+            return rest[2:cut], rest[cut + 3 :]
     return None
 
 
@@ -227,6 +235,13 @@ _BODY = _BODIES[0]
     lead="",
     bare=False,
     sections=[("a\u2028 b/c", "d", _section("a\u2028 b/c", "d", _BODY))],
+)
+# A rename whose header has more than one place that could be the separator, and one of
+# them cuts the line into equal halves: read by that one, as an ordinary edit is.
+@example(
+    lead="",
+    bare=False,
+    sections=[("a b/a b/a", "a", _section("a b/a b/a", "a", _BODY))],
 )
 @given(sections=_SECTIONS, lead=_LEAD, bare=st.booleans())
 def test_a_section_naming_a_test_or_a_protected_path_is_dropped_and_the_rest_kept(

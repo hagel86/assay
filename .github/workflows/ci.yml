@@ -136,6 +136,27 @@ jobs:
           docker pull "$ASSAY_TEST_BASE_IMAGE"
           docker pull "$ASSAY_TEST_GATEWAY_IMAGE"
 
+      - name: The Java sample's image, its dependencies from the cache
+        # The Docker tests build the sample's image from its Dockerfile, and its one step that
+        # downloads from Maven Central is refused now and then: Maven Central answers 429 to an
+        # address many share, and the bake failed so in two runs of 13 December 2026 (runs
+        # 49067701132 and 49071545025). Built here first through the cache BuildKit keeps in
+        # the workflow's cache, the image stands in the daemon with every layer, and the tests'
+        # own build of the same Dockerfile finds them there and downloads nothing.
+        #
+        # Through the build action, and not through `docker buildx build` in a script: that
+        # cache reads three variables of the job which the runner gives to actions and to no
+        # script. Given none of them, BuildKit reads and writes no cache and says nothing (runs
+        # 49129136096, 49129435001 and 49130251870).
+        uses: docker/build-push-action@v7
+        with:
+          context: tests/sample_tasks/java
+          file: tests/sample_tasks/java/Dockerfile
+          tags: assay-sample-java-it
+          load: true
+          cache-from: type=gha,scope=java-sample
+          cache-to: type=gha,scope=java-sample
+
       - name: Before the host rule, a rule of one trial's own closes the host to it
         # The one test that needs the host open to its containers, so it runs before the line
         # is in place: with the line installed the host is closed already, and the test would

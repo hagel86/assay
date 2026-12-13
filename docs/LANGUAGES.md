@@ -37,47 +37,92 @@ end here.
 ### The test command
 
 A graded run is one command in one container: `docker run --network none -v
-<tree>:/work -w /work <image> <test_cmd>`. Nothing is read back from the container —
-the log is that command's standard output and standard error joined, and the parser
-reads the XML out of it. So the command must:
+<tree>:/work -w /work <image> <test_cmd>`. The command writes its JUnit XML to a file
+and the environment names that file in `report_path`: after the command exits, assay
+reads the file out of the container, and the log is the file's text. What the command
+printed on the way — progress, a compiler's errors, a reporter's own echo — is not
+parsed and cannot corrupt the report. So the command must:
 
 1. run the tests,
-2. print the JUnit XML to standard output (`cat` the file the reporter wrote),
+2. write the JUnit XML to the file `report_path` names,
 3. keep the test run's exit status.
 
 In the shape every sample uses (`/bin/sh -c`):
 
 ```sh
-rm -f /tmp/junit.xml
 <the test command, writing /tmp/junit.xml>
-r=$?
-[ -f /tmp/junit.xml ] && grep -q '<testcase' /tmp/junit.xml && cat /tmp/junit.xml
-# ...else print the one-case fallback report instead: see
-# "What a build failure must produce" below
+exit $?
+```
+
+A reporter that writes into the tree copies its file out at the end (the tree is
+mounted at `/work`, and the report file may not be under it), and one that writes a
+file per test class joins them:
+
+```sh
+HOME=/tmp cargo nextest run --offline --locked; r=$?
+cp target/nextest/ci/junit.xml /tmp/junit.xml
 exit $r
 ```
 
-Name the parser on the source's environment in the collect config — the key is
-`log_parser` under `environment`, spelled `junit_xml`:
+```sh
+HOME=/tmp mvn -B -o test; r=$?
+cat target/surefire-reports/TEST-*.xml > /tmp/junit.xml
+exit $r
+```
+
+Nothing has to be removed first: each run is a container of its own, and no file is
+there until this run writes it. A run that wrote none is a build failure
+(below), its reason naming the file.
+
+Name the parser and the file on the source's environment in the collect config:
 
 ```yaml
 environment:
   test_cmd: [/bin/sh, -c, "<the command above>"]
   log_parser: junit_xml
+  report_path: /tmp/junit.xml
 ```
 
-### What a build failure must produce
+`report_path` is an absolute path in the container, outside `/work`: the tree is the one
+place a run shares with what came before it, and a report left in it would be read as
+this run's.
+
+Without `report_path` the log is the command's standard output and standard error
+joined, and the parser reads the XML out of that one text. The command then prints the
+file the reporter wrote (`cat /tmp/junit.xml`), and nothing else it prints may read as
+a document.
+
+### What a build failure grades
 
 A toolchain that writes no report on a build or import failure (cargo-nextest, Maven,
-Gradle, .NET, Jest) leaves the log without any `<testcase>` — and a report with no
-test case is no report: the trial grades `INVALID` (`unparseable_report`), not a test
-failure. So the command writes its own fallback when the reporter wrote none or wrote
-no test case: one `<testcase>` with a `<failure>` child, then exit non-zero. A tree
-whose patch does not build then grades `failed_tests`: that outcome holds the task's
-own required ids that stayed red, and the report the command printed is what carries
-the fallback's one failed case. The Go shape needs no fallback for a broken package — gotestsum writes a
-`TestMain` case with the build failure — but the sample carries one anyway, and Jest
-needs it because jest-junit writes `tests="0"` on a total import failure.
+Gradle, .NET) leaves the log without any `<testcase>`. That is not a test result, and
+the command does not make one: a run that reports no test case at all is a build
+failure, whatever its exit code. Assay says so itself. The trial grades `INVALID` with
+`build_failure`, and the first line of its grade log is the reason — no report was
+found, or the report holds no test case — ahead of what the runner printed. A command
+that wrote no report file is the same failure, and its reason names the file. A command
+in the shape above is all a source needs. Jest is the same case in another shape:
+jest-junit writes a `tests="0"` document on a compile failure, and a document with no
+test case is no report either.
+
+What a build failure is not: a report with some test cases in it, even where other
+packages failed to build. gotestsum writes a broken package's failure as one case named
+`TestMain` with an empty `classname`, beside the cases of the packages that ran; the
+grade is then `failed_tests` on the task's own ids, not `INVALID`. During collect the
+report is compared like any other by default: B holds the broken package's case where C
+holds the package's tests, and the candidate is rejected as `unstable_test_ids`.
+
+A Go source that wants these candidates sets `build_failure_as_fail: true`. The broken
+package's case is then read as what it is: gotestsum names it `TestMain`, gives it no
+`classname` and sets it in a testsuite named for the package. The package's tests are
+excused from B and read from the base run instead — a test the base does not have is
+fail-to-pass, one it has and passes is pass-to-pass — and the candidate waits for review,
+where the statement is checked for the new API those tests use. A test command's own
+fallback case excuses nothing: its testsuite names no package of the report
+([docs/COLLECTOR.md](COLLECTOR.md#55-validation)).
+
+A test command that writes its own fallback case — one `<testcase>` with a `<failure>`
+child — keeps grading exactly as it did: a report with a case in it is a report.
 
 ### The id of a test
 
@@ -119,8 +164,9 @@ is silently dropped or merged.
 - A document type or entity declaration anywhere in it — the parser refuses DTDs
   against XXE and entity-expansion attacks. A toolchain that prints `<!DOCTYPE html>`
   at the start of a line of its own output makes the log unparseable.
-- No JUnit XML document, a document whose root is not `testsuite`/`testsuites`, or no
-  `<testcase>` in any of them (see the fallback above).
+- No JUnit XML document (a document whose root is not `testsuite`/`testsuites` is
+  none), or no `<testcase>` in any of them. That is a build failure, not an unparseable
+  log (see above).
 - A test case with a missing or blank `name`.
 - More failed-candidate scanning than the parser's scan budget — 1 MiB of bytes fed
   to candidate starts that fail to close as documents. A log of thousands of unclosed
@@ -162,15 +208,19 @@ is silently dropped or merged.
   `sitecustomize.py`, `usercustomize.py`, `*.pth`). For a non-Python task, set
   `grading.protected_globs` and `grading.test_paths` in the eval config to name the
   build and test files the agent must not touch (a `pom.xml`, `Cargo.toml`,
-  `package.json`, `*.csproj`, `*.test.*`, `*Tests.cs` and the like).
+  `package.json`, `*.csproj`, `*Tests.cs` and the like). A `*.test.*` or `*.spec.*` file
+  in TypeScript or JavaScript, and a file under `__tests__/`, is a test path by default.
 - An id is stored as the XML spells it and compared after folding case and trimming:
   a task whose id list differs only in case or spacing from what the producer wrote
   still matches. But two distinct ids in one collect run that fold to the same key
   reject as a case collision, and in a graded run one id reported with two different
   statuses is disputed and grades `INVALID` if it is a required test.
-- The log is standard output and standard error joined into one text; the parser
-  reads XML documents out of that one text and has no way to tell which stream a
-  line came from.
+- Without `report_path`, the log is standard output and standard error joined into one
+  text; the parser reads XML documents out of that one text and has no way to tell
+  which stream a line came from.
+- A report file is decoded as UTF-8, like the output; one in another encoding is read
+  with its undecodable bytes replaced, and its test ids then hold the replacement
+  character.
 - There is no check of the report's own counts against the cases it lists (JUnit's
   `tests`, `failures` attributes are not compared); a producer that misreports its
   attributes is read by its `<testcase>` elements alone.

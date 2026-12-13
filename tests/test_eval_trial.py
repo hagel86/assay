@@ -6,7 +6,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import replace
@@ -15,6 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from conftest import copy_work_tree
 
 from assay.catalog.store import FileCatalog
 from assay.collect.validation import RunnerTimeout
@@ -80,7 +80,7 @@ def _make_repo_and_task(tmp_path: Path) -> tuple[TreeCache, EvalTask]:
     ).stdout.strip()
 
     with_tests = tmp_path / "with_tests"
-    shutil.copytree(repo, with_tests)
+    copy_work_tree(repo, with_tests)
     (with_tests / "tests" / "test_app.py").write_text(
         "from app import add\n"
         "def test_p2p():\n    assert True\n"

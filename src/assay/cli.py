@@ -3,20 +3,33 @@
 import argparse
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
 from assay import __version__
 from assay.catalog import cli as catalog_cli
 from assay.catalog import source_cli
+from assay.catalog.blobs import BlobStoreError
 from assay.catalog.errors import CatalogError, RetireRefused, UnknownTask
+from assay.collect.batch import NoConfigMatch, collect_configs, expand_configs
 from assay.collect.journal import JournalError
 from assay.collect.run import run_collect, run_resume, run_status
 from assay.config import ConfigError, load_config
+from assay.config.errors import placed
 from assay.eval import run as eval_run
 from assay.eval.config import load_eval_config
 from assay.review.errors import ReviewError
-from assay.review.queue import run_approve, run_list, run_reject, run_request_changes, run_show
+from assay.review.queue import (
+    run_approve,
+    run_edit_statement,
+    run_list,
+    run_reject,
+    run_request_changes,
+    run_show,
+    run_show_statement,
+)
+from assay.web.app import DEFAULT_PORT, WebRefused, run_web
 
 
 class _Parser(argparse.ArgumentParser):
@@ -44,7 +57,12 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         "collect",
         help="run one collect pass over the configured sources",
     )
-    collect.add_argument("--config", metavar="FILE", help="the collector YAML")
+    collect.add_argument(
+        "--config",
+        action="append",
+        metavar="FILE",
+        help="the collector YAML; repeatable, and each may be a glob",
+    )
     collect.add_argument(
         "--source",
         action="append",
@@ -61,6 +79,12 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         "--no-wait",
         action="store_true",
         help="exit 0 at once when another run holds the catalog's lease",
+    )
+    collect.add_argument(
+        "--jobs",
+        type=int,
+        metavar="N",
+        help="collect this many configs at once (default: all of them, at most one a processor)",
     )
     subcommands = collect.add_subparsers(dest="collect_command", metavar="<command>")
     status = subcommands.add_parser(
@@ -119,6 +143,11 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         action="store_true",
         help="print the item as one JSON object with stable keys",
     )
+    review_show.add_argument(
+        "--log",
+        action="store_true",
+        help="of a refused candidate, print what each of its test runs printed",
+    )
     review_approve = review_commands.add_parser(
         "approve",
         help="admit a pending item, carrying the reviewer's labels and pruning",
@@ -139,6 +168,12 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     )
     review_brief.add_argument(
         "--brief-file", dest="brief_file", metavar="F", help="read the requirements brief from F"
+    )
+    review_approve.add_argument(
+        "--force",
+        action="store_true",
+        help="approve a brief the guardrails refuse (too short, or a placeholder); the audit"
+        " row says so",
     )
     review_approve.add_argument(
         "--prune-f2p",
@@ -173,6 +208,59 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     )
     review_changes.add_argument(
         "--note", required=True, metavar="TEXT", help="what the collector or a reviewer must fix"
+    )
+    review_edit = review_commands.add_parser(
+        "edit-statement",
+        help="rewrite a pending item's problem statement, keeping an audit row of refs",
+    )
+    review_edit.add_argument("task_id", metavar="TASK_ID")
+    review_edit.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    review_edit.add_argument(
+        "--reviewer", required=True, metavar="ID", help="the reviewer making the edit"
+    )
+    review_edit.add_argument(
+        "--reason", required=True, metavar="TEXT", help="why the statement is rewritten"
+    )
+    review_text = review_edit.add_mutually_exclusive_group(required=True)
+    review_text.add_argument("--text", metavar="TEXT", help="the new statement")
+    review_text.add_argument(
+        "--text-file", dest="text_file", metavar="F", help="read the new statement from F (UTF-8)"
+    )
+    review_text.add_argument(
+        "--stdin", action="store_true", help="read the new statement from the standard input"
+    )
+    review_statement = review_commands.add_parser(
+        "show-statement",
+        help="print an item's problem statement: as it stands, as it first was, or by its ref",
+    )
+    review_statement.add_argument("task_id", metavar="TASK_ID")
+    review_statement.add_argument(
+        "--config", required=True, metavar="FILE", help="the collector YAML"
+    )
+    review_which = review_statement.add_mutually_exclusive_group()
+    review_which.add_argument(
+        "--original",
+        action="store_true",
+        help="the text the first edit replaced; with no edit, the statement as it stands",
+    )
+    review_which.add_argument(
+        "--ref", metavar="REF", help="print the statement blob REF names: any text of the history"
+    )
+    web = commands.add_parser(
+        "web",
+        help="serve the review queue and each item in a browser, on the loopback (E8)",
+    )
+    web.add_argument("--config", required=True, metavar="FILE", help="the collector YAML")
+    web.add_argument(
+        "--port", type=int, default=DEFAULT_PORT, metavar="N", help="the port to listen on"
+    )
+    web.add_argument(
+        "--host", default="127.0.0.1", metavar="ADDRESS", help="only 127.0.0.1 is served"
+    )
+    web.add_argument(
+        "--eval-config",
+        metavar="FILE",
+        help="also serve the eval runs of this assay-eval.yaml, read-only",
     )
     catalog = commands.add_parser(
         "catalog",
@@ -221,6 +309,27 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         dest="as_json",
         action="store_true",
         help="print the record as one JSON object with stable keys",
+    )
+    catalog_decision = catalog_commands.add_parser(
+        "show-decision",
+        help="why a pull earned no record: the code, the detail and its test runs' logs",
+    )
+    catalog_decision.add_argument("task_id", metavar="TASK_ID")
+    catalog_decision.add_argument(
+        "--config", required=True, metavar="FILE", help="the collector YAML"
+    )
+    catalog_decision.add_argument(
+        "--state", choices=("A", "B", "C"), metavar="S", help="only the runs of this state"
+    )
+    catalog_decision.add_argument("--run", type=int, metavar="N", help="only this run of them")
+    catalog_decision.add_argument(
+        "--log", action="store_true", help="print what each run printed, under its name"
+    )
+    catalog_decision.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="print the decision as one JSON object, with every log's blob reference",
     )
     catalog_retire = catalog_commands.add_parser(
         "retire",
@@ -343,6 +452,35 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     return parser, collect
 
 
+def _given_config(args: argparse.Namespace) -> str | None:
+    """The config file the command was given, as it was given it: the first of a collect's,
+    whose several configs each report their own."""
+    given = args.config
+    if isinstance(given, list):
+        given = given[0] if given else None
+    return None if given is None else str(given)
+
+
+def _config_error(given: str | None, error: ConfigError) -> None:
+    """One line per problem of a config the command cannot use: ``assay: <file>: <key
+    path>: <message>``, the file the problem was found in."""
+    for problem in error.problems:
+        print(f"assay: {placed(error.file or given, problem)}", file=sys.stderr)
+
+
+def _one_config(args: argparse.Namespace) -> Callable[[Path], int]:
+    """A collect of one config file under the command's other options: what each of
+    several configs in one command runs as."""
+    options = [flag for source_id in args.source for flag in ("--source", source_id)]
+    options += ["--dry-run"] if args.dry_run else []
+    options += ["--no-wait"] if args.no_wait else []
+
+    def collect(path: Path) -> int:
+        return main(["collect", "--config", str(path), *options])
+
+    return collect
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the assay CLI and return a process exit code."""
     parser, collect_parser = _build_parser()
@@ -362,7 +500,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.review_command == "list":
                 return run_list(config, as_json=args.as_json)
             if args.review_command == "show":
-                return run_show(config, args.task_id, as_json=args.as_json)
+                return run_show(config, args.task_id, as_json=args.as_json, log=args.log)
             if args.review_command == "approve":
                 return run_approve(
                     config,
@@ -373,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
                     brief_file=args.brief_file,
                     prune_f2p=args.prune_f2p,
                     reason=args.reason,
+                    force=args.force,
                 )
             if args.review_command == "reject":
                 return run_reject(config, args.task_id, reviewer=args.reviewer, reason=args.reason)
@@ -380,9 +519,22 @@ def main(argv: list[str] | None = None) -> int:
                 return run_request_changes(
                     config, args.task_id, reviewer=args.reviewer, note=args.note
                 )
+            if args.review_command == "edit-statement":
+                return run_edit_statement(
+                    config,
+                    args.task_id,
+                    reviewer=args.reviewer,
+                    reason=args.reason,
+                    text=args.text,
+                    text_file=args.text_file,
+                    stdin=args.stdin,
+                )
+            if args.review_command == "show-statement":
+                return run_show_statement(
+                    config, args.task_id, original=args.original, ref=args.ref
+                )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except ReviewError as error:
             print(f"assay: {error}", file=sys.stderr)
@@ -393,6 +545,29 @@ def main(argv: list[str] | None = None) -> int:
         except CatalogError as error:
             print(f"assay: {error}", file=sys.stderr)
             return 4
+        except BlobStoreError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 4
+
+    if args.command == "web":
+        try:
+            try:
+                eval_config = load_eval_config(args.eval_config) if args.eval_config else None
+            except ConfigError as error:
+                _config_error(args.eval_config, error)
+                return 1
+            return run_web(
+                load_config(args.config), host=args.host, port=args.port, eval_config=eval_config
+            )
+        except ConfigError as error:
+            _config_error(_given_config(args), error)
+            return 1
+        except WebRefused as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 2
+        except OSError as error:
+            print(f"assay: {error}", file=sys.stderr)
+            return 1
 
     if args.command == "catalog":
         try:
@@ -408,12 +583,20 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if args.catalog_command == "show":
                 return catalog_cli.run_show(config, args.task_id, as_json=args.as_json)
+            if args.catalog_command == "show-decision":
+                return catalog_cli.run_show_decision(
+                    config,
+                    args.task_id,
+                    state=args.state,
+                    run=args.run,
+                    log=args.log,
+                    as_json=args.as_json,
+                )
             return catalog_cli.run_retire(
                 config, args.task_id, reason=args.reason, retired_by=args.retired_by
             )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except UnknownTask as error:
             print(f"assay: {error}", file=sys.stderr)
@@ -456,8 +639,7 @@ def main(argv: list[str] | None = None) -> int:
                 removed_by=args.removed_by,
             )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except OSError as error:
             print(f"assay: {error}", file=sys.stderr)
@@ -481,17 +663,24 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if args.config is None:
                 collect_parser.error("the following arguments are required: --config")
-            config = load_config(args.config)
+            if args.jobs is not None and args.jobs < 1:
+                collect_parser.error("--jobs must be 1 or more")
+            try:
+                paths = expand_configs(args.config)
+            except NoConfigMatch as error:
+                collect_parser.error(str(error))
+            if len(paths) > 1:
+                return collect_configs(paths, run=_one_config(args), jobs=args.jobs)
+            config = load_config(paths[0])
             return run_collect(
                 config,
                 source_ids=args.source,
                 dry_run=args.dry_run,
                 no_wait=args.no_wait,
-                config_dir=Path(args.config).absolute().parent,
+                config_dir=paths[0].absolute().parent,
             )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except JournalError as error:
             print(f"assay: {error}", file=sys.stderr)
@@ -543,8 +732,7 @@ def main(argv: list[str] | None = None) -> int:
                 as_json=args.as_json,
             )
         except ConfigError as error:
-            for problem in error.problems:
-                print(f"assay: {problem}", file=sys.stderr)
+            _config_error(_given_config(args), error)
             return 1
         except CatalogError as error:
             print(f"assay: {error}", file=sys.stderr)

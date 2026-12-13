@@ -35,7 +35,7 @@ from assay.collect.journal import (
     page_cursor,
     read_events,
 )
-from assay.collect.paths import check_globs
+from assay.collect.paths import check_globs, resolve_test_paths
 from assay.collect.pipeline import LEASE_TTL, collect_source
 from assay.collect.validation import RunnerInstallError
 from assay.config.errors import ConfigError
@@ -316,7 +316,8 @@ def _dry_run(
 ) -> None:
     """Print what a run would process and whether each source's credentials resolve: yes
     for a reference that resolves, no for one that does not, none needed for a source
-    that names no credential reference at all — an answer, not a verified credential.
+    that names no credential reference at all — an answer, not a verified credential —
+    and the test paths each source is collected under.
 
     Every source whose credentials resolve is also prepared exactly as the real run
     prepares it, so a source the real run refuses — an unpinned image, an unknown
@@ -336,6 +337,7 @@ def _dry_run(
             except ConfigError:
                 answer = "no"
         print(f"{source.id}: credentials: {answer}")
+        print(f"{source.id}: test_paths: {', '.join(resolve_test_paths(source.test_paths))}")
         if answer != "no":
             _prepare(config, source, env, no_wait=no_wait, config_dir=config_dir)
 
@@ -541,6 +543,8 @@ def _run_sources(
                     dockerfile_ref=entry.recipe.content_ref if entry.recipe else None,
                     journal=journal,
                     since_override=pages.get(entry.source.id),
+                    secrets=entry.secret_values,
+                    log_budget=config.retention.rejection_log_bytes,
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
