@@ -5,8 +5,12 @@ FROM maven@sha256:308cba8b638ed7e4658cea3f8399066219466211c805f6d5728c3c9c761466
 # The grading container runs as the host uid with no HOME and /root closed (0700), so
 # everything the graded run needs is baked outside it: the dependency cache in /opt/m2
 # (written only now, read at run time), Maven's config in /tmp.
+#
+# Maven asks Maven Central again while it refuses a request with 429, which an address many
+# share is answered now and then: ten times, where Maven asks three and gives up half a minute
+# in.
 ENV MAVEN_CONFIG=/tmp/.m2 \
-    MAVEN_OPTS="-Dmaven.repo.local=/opt/m2 -XX:ActiveProcessorCount=2 -Xmx512m"
+    MAVEN_OPTS="-Dmaven.repo.local=/opt/m2 -XX:ActiveProcessorCount=2 -Xmx512m -Daether.connector.http.retryHandler.count=10"
 
 # The project to bake, and the wrapper properties in evidence for the pinned install:
 # they pin the Maven distribution the build is held to.
