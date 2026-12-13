@@ -7,11 +7,13 @@ the arguments the driver's configuration gives them."""
 from __future__ import annotations
 
 import ast
+import builtins
 import configparser
 import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -593,6 +595,150 @@ def test_what_a_failing_test_printed_is_read_without_parsing_the_file_of_a_frame
         "E   RuntimeError: the code under the test fails",
     ], note
     assert parsed == [], parsed
+
+
+def _noted_of(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> list[Any]:
+    """What the plugin notes for the run as the report of ``failure`` is made: the hook is run by
+    hand, as it is for a test that failed in its call."""
+    monkeypatch.setenv(mutation_temps.FAILED_TESTS, str(tmp_path / "noted"))
+    monkeypatch.setenv("MUTANT_UNDER_TEST", _MUTANT)
+    excinfo = pytest.ExceptionInfo[BaseException].from_exception(failure)
+    call = cast(pytest.CallInfo[None], SimpleNamespace(excinfo=excinfo))
+    report = SimpleNamespace(failed=True, when="call", longreprtext="")
+    item = cast(pytest.Item, SimpleNamespace(nodeid="tests/test_probe.py::test_fails"))
+    told = mutation_temps.pytest_runtest_makereport(item, call)
+    assert next(told) is None
+    with pytest.raises(StopIteration) as stopped:
+        told.send(cast(pytest.TestReport, report))
+    assert stopped.value.value is report
+    (note,) = _noted_in(tmp_path)
+    return note
+
+
+def _raised_from_a_first() -> None:
+    try:
+        _fails()
+    except RuntimeError as first:
+        raise ValueError("the second") from first
+
+
+def _raised_while_handling() -> None:
+    try:
+        _fails()
+    except RuntimeError:
+        raise ValueError("the second")  # noqa: B904
+
+
+def _raised_from_nothing() -> None:
+    try:
+        _fails()
+    except RuntimeError:
+        raise ValueError("the second") from None
+
+
+# ``said`` is the line the probe raised on, as the line lies in this file.
+@pytest.mark.parametrize(
+    "probe,between,said",
+    [
+        (
+            _raised_from_a_first,
+            "The above exception was the direct cause of the following exception:",
+            'raise ValueError("the second") from first',
+        ),
+        (
+            _raised_while_handling,
+            "During handling of the above exception, another exception occurred:",
+            'raise ValueError("the second")  # noqa: B904',
+        ),
+        (_raised_from_nothing, "", 'raise ValueError("the second") from None'),
+    ],
+    ids=["raised from a first", "raised while handling a first", "raised from nothing"],
+)
+def test_what_a_failing_test_printed_is_told_with_what_the_failure_was_raised_after(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe: Callable[[], None],
+    between: str,
+    said: str,
+) -> None:
+    # A failure raised from another, or while another was being handled, says half of what went
+    # wrong on its own. Each is told, the first raised first, and between them how the next was
+    # raised. One raised from nothing tells nothing of what was being handled.
+    try:
+        probe()
+    except ValueError as failure:
+        # The lines: of this test where the failure came back, and in the probe, where it
+        # raised it, where it called the first, and where the first raised. The first never
+        # came back to this test: its frames are the probe's and those of what it called.
+        back = failure.__traceback__
+        assert back is not None and back.tb_next is not None
+        called, second = back.tb_lineno, back.tb_next.tb_lineno
+        first = failure.__context__
+        assert first is not None and first.__traceback__ is not None
+        assert first.__traceback__.tb_next is not None
+        caught, first_raised = first.__traceback__.tb_lineno, first.__traceback__.tb_next.tb_lineno
+        note = _noted_of(tmp_path, monkeypatch, failure)
+
+    here = os.path.relpath(_fails.__code__.co_filename)
+    test = sys._getframe().f_code.co_name
+    the_frame = f"{here}:{called}: in {test}"
+    the_call = "    probe()"
+    the_first = [
+        f"{here}:{caught}: in {probe.__name__}",
+        "    _fails()",
+        f"{here}:{first_raised}: in _fails",
+        '    raise RuntimeError("the code under the test fails")',
+        "E   RuntimeError: the code under the test fails",
+    ]
+    the_second = [
+        the_frame,
+        the_call,
+        f"{here}:{second}: in {probe.__name__}",
+        f"    {said}",
+        "E   ValueError: the second",
+    ]
+    assert note == [
+        _MUTANT,
+        "call",
+        "tests/test_probe.py::test_fails",
+        "\n".join([*the_first, "", between, "", *the_second] if between else the_second),
+    ], note
+
+
+# How many calls deep the failure of `_down` is: a note of it whole, shorter than what is kept.
+_DEPTH = 12
+
+
+def _down(depth: int) -> None:
+    # A chain of calls, each one deeper, that fails at the bottom.
+    if depth:
+        _down(depth - 1)
+        return
+    _fails()
+
+
+def test_a_file_is_read_once_for_all_the_frames_the_note_takes_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A line deep in a file is reached by reading all that lies before it, and under mutmut a
+    # file is megabytes. A failure deep in a chain of calls takes a line from the file of each
+    # call: the file is read once for the note, and not once for each frame.
+    opened: list[str] = []
+    open_as_it_is: Callable[..., Any] = open
+
+    def counting(where: object, *args: Any, **kwargs: Any) -> Any:
+        if str(where) == _fails.__code__.co_filename:
+            opened.append(str(where))
+        return open_as_it_is(where, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", counting)
+    try:
+        _down(_DEPTH)
+    except RuntimeError as failure:
+        note = _noted_of(tmp_path, monkeypatch, failure)
+
+    assert note[3].count(": in _down") == _DEPTH + 1, note[3]
+    assert len(opened) == 1, len(opened)
 
 
 def test_a_long_output_is_noted_by_its_first_lines_and_its_last(tmp_path: Path) -> None:
