@@ -391,6 +391,8 @@ no verdict, and fails on a shard whose result is missing or not one, or that did
 it is the check to read. `--plan` says what the cut would be for a change, and `--shard I/N`
 runs one shard by hand.
 
+A change that touches nothing under `src/` is one such a change: the run passes and says why.
+
 A run names each surviving mutant with the lines it changes, and prints the line to add to
 `mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every
 input, so no test could fail on it), with the reason. A mutant that is merely untested is not
