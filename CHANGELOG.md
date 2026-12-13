@@ -206,12 +206,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prints `why=WHY` where it prints no shard.
 
 - The Docker job builds the Java sample's image before its tests, through the cache BuildKit
-  keeps in the workflow's cache, and on a run after the first of its branch the tests' own
-  build of that image downloads nothing. The image's one step that downloads from Maven Central
-  was refused with 429 on the runner in two runs of 13 December 2026. Maven asks three times
-  more and gives up half a minute in, so the sample's Dockerfile makes it ask ten times. The
-  build goes through `docker/build-push-action`, which the workflows did not use before: the
-  runner gives the cache's variables to actions and to no script.
+  keeps in the workflow's cache. On a run after the first of its branch the tests' own build of
+  that image downloads nothing, until the sample changes. Its one step that downloads from
+  Maven Central was refused with 429 on the runner in two runs of 13 December 2026. Maven asks
+  three times more and gives up half a minute in, so the sample's Dockerfile makes it ask ten
+  times. The build goes through `docker/build-push-action`, which the workflows did not use
+  before: the runner gives the cache's variables to actions and to no script.
 
 ## [0.1.0]
 
