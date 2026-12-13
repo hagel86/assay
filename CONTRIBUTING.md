@@ -61,11 +61,13 @@ Which kinds of test a change needs — unit tests alone are not among them:
 
 Don't add a fuzz or property test that cannot fail: name the mutant it kills.
 
-A test that builds a repository to take a patch from copies its working tree with
-`copy_work_tree` (`tests/conftest.py`) and not the repository with its `.git`. A commit
-returns before the maintenance git runs in the background has let the repository go: with
-git 2.56 its lock stands in `.git/objects` for some milliseconds after the commit, and a
-copy that takes `.git` fails now and then on it.
+A test that copies a repository it has just committed — to take a patch from
+the copy, or to work on its tree — copies its working tree with
+`copy_work_tree` (`tests/conftest.py`) and not the repository with its `.git`.
+A commit returns before the maintenance git runs in the background has let the
+repository go: with git 2.56 its lock stands in `.git/objects` for some
+milliseconds after the commit, and a copy that takes `.git` fails now and then
+on it.
 
 ## Mutation testing
 
