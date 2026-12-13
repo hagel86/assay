@@ -612,6 +612,7 @@ def _raised_from_nothing() -> None:
         raise ValueError("the second") from None
 
 
+# ``said`` is the line the probe raised on, as the line lies in this file.
 @pytest.mark.parametrize(
     "probe,between,said",
     [
@@ -623,7 +624,7 @@ def _raised_from_nothing() -> None:
         (
             _raised_while_handling,
             "During handling of the above exception, another exception occurred:",
-            'raise ValueError("the second")',
+            'raise ValueError("the second")  # noqa: B904',
         ),
         (_raised_from_nothing, "", 'raise ValueError("the second") from None'),
     ],
