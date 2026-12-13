@@ -1522,6 +1522,31 @@ def test_the_check_fails_on_a_part_whose_result_is_missing(a_night: Path) -> Non
     assert "| 2 of 2 | - | - | - | - | - | no result |" in done.stdout
 
 
+def test_the_check_fails_on_a_night_whose_parts_did_not_all_end_well(a_night: Path) -> None:
+    # A part fails on more than its survivors: on an entry of the allowlist it refused, for
+    # one, which is said in its log and in no result. The parts' job ends failure then, and
+    # the check is told how it ended: the night is not to pass on what the parts wrote alone.
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE, "--ended", "failure")
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert _rows(a_night) in done.stdout  # what the parts found is shown all the same
+    assert "mutation: the parts' job ended failure: what a part said is in its log" in done.stderr
+
+
+def test_the_check_passes_a_night_whose_parts_ended_well_when_told_how(a_night: Path) -> None:
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE, "--ended", "success")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stderr == "", done.stderr
+
+
+def test_the_check_refuses_an_end_it_cannot_read(a_night: Path) -> None:
+    done = _run(a_night, "--check", "results", "--baseline", _BASELINE, "--ended", "fine")
+
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "--ended takes how the parts' job ended" in done.stderr
+
+
 def test_the_check_fails_on_a_result_that_is_not_one_and_names_the_file(a_night: Path) -> None:
     lost = a_night / "results" / "part-1.json"
     lost.write_text("{", encoding="utf-8")
