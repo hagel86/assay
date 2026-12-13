@@ -146,7 +146,9 @@ git config user.email "you@example.com"
 ## What CI runs
 
 Every pull request runs the unit-and-lint matrix, the Docker job (the integration
-tests, with the host rule installed first), actionlint over the workflows, gitleaks
+tests, with the host rule installed first, and the Java sample's image built before
+them through a cache the workflow keeps, so that its dependencies are downloaded by
+a branch's first run alone), actionlint over the workflows, gitleaks
 over the commits the change adds, the coverage report (a report, not a gate), the
 mutation gate (the functions the change touched under `src/`, in shards that run at
 once and are read together by `Changed files (PR gate)`; on a change with nothing under
