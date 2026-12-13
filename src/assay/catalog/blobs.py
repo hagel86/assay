@@ -5,7 +5,8 @@ an atomic rename, so a reader sees either the complete content or nothing. A
 temporary file left behind by a crash is never mistaken for a blob, because a
 blob's path is derived from its digest alone. A record's blobs are never
 removed; the test logs of refused candidates are the exception, dropped for
-room (:meth:`BlobStore.delete`).
+room (:meth:`BlobStore.delete`). A reader never waits for a writer: a blob's
+name is there once its bytes are.
 """
 
 from __future__ import annotations
