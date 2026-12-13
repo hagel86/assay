@@ -2,8 +2,9 @@
 # main, mutate the functions under src/ that the change touched, and fail on a mutant that
 # survives. That gate runs in shards, one job each and at once: one job counts the mutants and
 # says how many shards to cut them into, and the job named Changed files (PR gate) reads what
-# they found. The nightly run mutates every file under src/, in parts cut by the number of
-# mutants in their files so that each fits a job, and is a ratchet: a part fails only on
+# they found. A change with nothing to mutate runs no shard and passes, and says so in the
+# summary of the run. The nightly run mutates every file under src/, in parts cut by the number
+# of mutants in their files so that each fits a job, and is a ratchet: a part fails only on
 # more survivors than mutmut-baseline.json holds for the files in it and a margin of two per
 # cent over that, and the run fails on a part that never reports.
 name: Mutation Testing
@@ -34,6 +35,7 @@ jobs:
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      why: ${{ steps.plan.outputs.why }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,7 +61,13 @@ jobs:
     # shard's number after the name itself.
     name: Mutate shard
     needs: plan
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    # Only where the plan cut a shard. A change with nothing to mutate gives an empty list
+    # below, and a job whose matrix holds an empty list starts none and ends in failure, with
+    # no check to see (measured: run 48924467916): the run was marked failed while the gate
+    # was green. Not started, the job is skipped, and a skipped job fails no run. The plan's
+    # output is compared with the matrix of nothing, not with a number of shards: GitHub finds
+    # the output of a job that never set it equal to 0 (measured: run 48920890173).
+    if: (github.event_name == 'pull_request' || github.event_name == 'push') && needs.plan.outputs.matrix != '{"part":[]}'
     runs-on: ubuntu-latest
     # A shard is cut to take about a quarter of an hour. One that takes two hours is one that
     # is stuck: its box ends it, and the job that reads the shards says it kept nothing.
@@ -70,8 +78,9 @@ jobs:
       # As many jobs as the plan cut shards. The matrix is an object with one key: for an
       # array of objects GitHub starts no job at all, and ends this job in failure (measured:
       # run 48924357672). A change with nothing to mutate gives an empty list, which starts no
-      # job either and ends the job in failure too (measured: run 48924467916): the job that
-      # reads the shards goes by the plan there, not by how this job ended.
+      # job either and ends the job in failure too (measured: run 48924467916): so where the
+      # plan cut no shard this job is not started at all, and the job that reads the shards
+      # goes by the plan.
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -115,14 +124,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Nothing to mutate
-        # The plan cut no shard, so none ran and there is nothing to read: the gate passes
-        # without a checkout. Only a plan that ended well and said the matrix of nothing says
-        # that. How many shards it is said to have cut says nothing on its own: GitHub finds
-        # the output of a job that never set it equal to 0 (measured: run 48920890173), and a
-        # plan that failed or never ran leaves it unset. Anything else goes on to the reading.
+        # The plan cut no shard, so the job that would run them was skipped and there is
+        # nothing to read: the gate passes without a checkout, and the run's summary says why
+        # nothing was mutated, in the plan's words. Only a plan that ended well and said the
+        # matrix of nothing says that. How many shards it is said to have cut says nothing on
+        # its own: GitHub finds the output of a job that never set it equal to 0 (measured: run
+        # 48920890173), and a plan that failed or never ran leaves it unset. Anything else goes
+        # on to the reading.
+        #
+        # The plan's words reach the script through the environment, and not through its text.
         if: needs.plan.result == 'success' && needs.plan.outputs.matrix == '{"part":[]}'
+        env:
+          WHY: ${{ needs.plan.outputs.why }}
         run: |
-          echo "mutation: nothing to mutate: the plan cut no shard"
+          {
+            echo "## Nothing to mutate"
+            echo "The plan cut no shard: $WHY."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "mutation: nothing to mutate: the plan cut no shard: $WHY"
 
       - uses: actions/checkout@v4
         if: needs.plan.result != 'success' || needs.plan.outputs.matrix != '{"part":[]}'
