@@ -9,6 +9,7 @@ pinned-install lint with zero errors, arm patches that are exactly the diffs
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,21 @@ def test_the_dockerfile_has_zero_error_findings() -> None:
         if finding.severity == "error"
     ]
     assert errors == [], "the sample Dockerfile must obey the pinned-install lint"
+
+
+def test_the_dockerfile_s_maven_asks_maven_central_again_while_it_refuses() -> None:
+    # The image's one step that downloads asks Maven Central for every pinned artifact, and
+    # Maven Central answers 429 to a runner's address now and then. Maven 3.9.16 asks three
+    # times more and gives up half a minute in: measured against a mirror that answers 429 to
+    # four requests in a row, it made four requests in 31 s and ended on
+    # PluginResolutionException, as the two runs of 13 December 2026 did. With ten, it asked
+    # until the mirror answered. Every mvn of the image reads MAVEN_OPTS.
+    dockerfile = (SAMPLE / "Dockerfile").read_text(encoding="utf-8")
+
+    opts = re.findall(r'^\s+MAVEN_OPTS="([^"]*)"$', dockerfile, re.MULTILINE)
+    assert len(opts) == 1, opts
+
+    assert "-Daether.connector.http.retryHandler.count=10" in opts[0].split(), opts[0]
 
 
 def test_the_arm_patches_are_exactly_the_overlays_diffs(tmp_path: Path) -> None:
