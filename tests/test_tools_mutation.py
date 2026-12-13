@@ -2711,24 +2711,53 @@ _MUTMUT_S_CHECK = (
 )
 
 
+# For the real mutmut: two tests that each take a fifth of a second, and the second of them
+# notes each session of the statistics it runs in, in the file the environment names by
+# `_WHERE_STATISTICS_ARE_NOTED`. How often mutmut prints `Running stats` says nothing of how
+# many sessions made the statistics: it prints the line again on each write of the session, at
+# most once a tenth of a second, and a session of these tests writes its dots a fifth of a
+# second apart. What a session runs under, mutmut names in the environment; the statistics are
+# made under `stats`.
+_WHERE_STATISTICS_ARE_NOTED = "WHERE_STATISTICS_ARE_NOTED"
+_SLOW_TWICE = f"""
+
+
+def test_slow():
+    import time
+
+    time.sleep(0.2)
+
+
+def test_slow_again():
+    import os
+    import time
+
+    time.sleep(0.2)
+    if os.environ.get("MUTANT_UNDER_TEST") == "stats":
+        with open(os.environ["{_WHERE_STATISTICS_ARE_NOTED}"], "a") as statistics:
+            statistics.write("made\\n")
+"""
+
+
 def test_asking_again_with_the_real_mutmut_makes_the_statistics_once(
-    git_repo: GitRepo,
+    git_repo: GitRepo, tmp_path: Path
 ) -> None:
     # In a nightly run's part, the second run is given the configuration of the first, the same
-    # time limit. mutmut makes
-    # the statistics once and goes on to the mutant it is asked for by name. It warns of the
-    # file all the same: it goes by the file's time, and not by what the file holds.
-    _project(git_repo, other=None)
+    # time limit. mutmut makes the statistics once, as the tree's tests note, and goes on to the
+    # mutant it is asked for by name. It warns of the file all the same: it goes by the file's
+    # time, and not by what the file holds.
+    _project(git_repo, test=_STRONG_TEST + _SLOW_TWICE, other=None)
     git_repo.commit(
         _a_nightly_part(
             f"{_ADD_1}@{_add_fingerprint()}: written when no test could tell them apart\n"
         )
     )
+    noted = tmp_path / "statistics"
 
-    done = _run(git_repo.path, *_A_NIGHTLY_PART)
+    done = _run(git_repo.path, *_A_NIGHTLY_PART, env={_WHERE_STATISTICS_ARE_NOTED: str(noted)})
 
     assert done.returncode == 1, done.stdout + done.stderr
-    assert done.stdout.count("Running stats") == 1, done.stdout
+    assert noted.read_text() == "made\n", done.stdout
     assert done.stdout.count("Running mutation testing") == 2, done.stdout
     assert done.stdout.count(f"failed under {_ADD_1}, ") == 2, done.stdout
 
