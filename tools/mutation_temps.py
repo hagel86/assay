@@ -133,11 +133,10 @@ def _printed(call: pytest.CallInfo[None], report: pytest.TestReport) -> str:
 def _told_by(outermost: BaseException, said: str) -> str:
     """What a failure says of itself in the short style: each exception it was raised while
     handling or from, the first raised first, each by its frames and then by ``said`` of the
-    last and by its type and message for the others."""
+    last and by its type and message for the others; and between two of them, how the next was
+    raised after the one before it."""
     told: list[str] = []
     for failure, how in _chain(outermost):
-        if how:
-            told += ["", how, ""]
         for frame, number in traceback.walk_tb(failure.__traceback__):
             code = frame.f_code
             told.append(f"{_shown(code.co_filename)}:{number}: in {code.co_name}")
@@ -150,30 +149,37 @@ def _told_by(outermost: BaseException, said: str) -> str:
             else "".join(traceback.format_exception_only(type(failure), failure))
         )
         told += [f"E   {word}" for word in words.splitlines()]
+        if how:
+            told += ["", how, ""]
     return "\n".join(told)
 
 
 def _chain(outermost: BaseException) -> list[tuple[BaseException, str]]:
     """``outermost`` and, before it, the exception it was raised from or that was being handled
-    when it was raised, and so on: the first raised first, each with how the next was raised
-    after it. An exception is told once."""
-    chain: list[tuple[BaseException, str]] = [(outermost, "")]
-    seen = {id(outermost)}
-    failure = outermost
-    while True:
+    when it was raised, and so on: the first raised first, each with how the next after it was
+    raised. An exception is told once."""
+    later: list[tuple[BaseException, str]] = []
+    seen: set[int] = set()
+    failure: BaseException | None = outermost
+    while failure is not None and id(failure) not in seen:
+        seen.add(id(failure))
         if failure.__cause__ is not None:
-            before = failure.__cause__
+            before: BaseException | None = failure.__cause__
             how = "The above exception was the direct cause of the following exception:"
         elif failure.__context__ is not None and not failure.__suppress_context__:
             before = failure.__context__
             how = "During handling of the above exception, another exception occurred:"
         else:
-            return chain[::-1]
-        if id(before) in seen:
-            return chain[::-1]
-        chain.append((before, how))
-        seen.add(id(before))
+            before, how = None, ""
+        later.append((failure, how))
         failure = before
+    # Each one's ``how`` is how it was raised after the one before it. Told the first raised
+    # first, that is said after the one it was raised after.
+    first_raised = later[::-1]
+    return [
+        (failure, first_raised[at + 1][1] if at + 1 < len(first_raised) else "")
+        for at, (failure, _) in enumerate(first_raised)
+    ]
 
 
 def _shown(where: str) -> str:
