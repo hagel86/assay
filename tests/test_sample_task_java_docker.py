@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import copy_work_tree
 
 from assay.catalog.records import (
     AdmissionStatus,
@@ -134,7 +135,7 @@ def sample(tmp_path_factory: pytest.TempPathFactory, image_digest: str) -> Sampl
     base_commit = _git(repo, "rev-parse", "HEAD")
 
     with_tests = tmp / "with_tests"
-    shutil.copytree(repo, with_tests)
+    copy_work_tree(repo, with_tests)
     shutil.copytree(SAMPLE / "tests", with_tests, dirs_exist_ok=True)
     extracted = extract_patch(repo, with_tests)
     assert isinstance(extracted, Extracted), "the task's test files must extract as a patch"

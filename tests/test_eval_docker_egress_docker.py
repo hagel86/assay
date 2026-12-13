@@ -58,6 +58,7 @@ from urllib.parse import urlsplit
 
 import pytest
 import yaml
+from conftest import copy_work_tree
 from test_eval_smoke import _Judge, _repo, _seed
 
 from assay import cli
@@ -479,7 +480,7 @@ def _tiny_task(tmp_path: Path, image: str) -> tuple[TreeCache, EvalTask]:
         if argv[0] == "rev-parse":
             base_sha = done.stdout.strip()
     with_tests = tmp_path / "with_tests"
-    shutil.copytree(repo, with_tests)
+    copy_work_tree(repo, with_tests)
     (with_tests / "tests" / "test_app.py").write_text(
         "from app import add\n\n\ndef test_f2p():\n    assert add(1, 2) == 3\n"
     )

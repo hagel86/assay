@@ -368,6 +368,17 @@ GIT_ENV = {
 }
 
 
+def copy_work_tree(repo: Path, dest: Path) -> None:
+    """Copy the working tree of ``repo`` to ``dest`` without its ``.git``: for a tree that is
+    changed and then given to ``extract_patch`` beside the repository, which reads no ``.git``.
+
+    ``.git`` is left out because a commit returns before git's maintenance has let the
+    repository go. With git 2.56, after a commit its lock stands in ``.git/objects`` for some
+    milliseconds, and a copy that takes ``.git`` lists the lock and fails on copying it when it
+    is gone by then (``tests/test_fixture_repositories.py``)."""
+    shutil.copytree(repo, dest, ignore=shutil.ignore_patterns(".git"))
+
+
 # No test of the default suite calls the real docker. One that reached the daemon could
 # remove what a run in progress left in it, and passed or failed by what the machine had
 # running. A test not marked ``integration`` or ``openshell`` has a fake docker first on the

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import copy_work_tree
 
 from assay.catalog.records import (
     AdmissionStatus,
@@ -155,7 +156,7 @@ def _repo_head(repo: Path) -> str:
 def _test_patch(tmp_path: Path, repo: Path) -> str:
     """The diff the task's tests add to the project."""
     with_tests = tmp_path / "with-tests"
-    shutil.copytree(repo, with_tests)
+    copy_work_tree(repo, with_tests)
     shutil.copytree(SAMPLE / "tests", with_tests, dirs_exist_ok=True)
     extracted = extract_patch(repo, with_tests)
     assert isinstance(extracted, Extracted)

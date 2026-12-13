@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from conftest import GIT_ENV
+from conftest import GIT_ENV, copy_work_tree
 from test_sample_task_typescript import BUILD_FAILURE_REASON, SAMPLE, _ids, _task_json
 
 from assay import cli
@@ -96,7 +96,7 @@ def _repository(tmp_path: Path) -> tuple[Path, str]:
 def _test_patch(repo: Path, tmp_path: Path) -> str:
     """The sample's ``tests/`` tree as one patch on the base repository."""
     with_tests = tmp_path / "with_tests"
-    shutil.copytree(repo, with_tests)
+    copy_work_tree(repo, with_tests)
     shutil.copytree(SAMPLE / "tests", with_tests, dirs_exist_ok=True)
     extracted = extract_patch(repo, with_tests)
     assert isinstance(extracted, Extracted), "the sample's test files made no patch"

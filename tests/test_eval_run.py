@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import threading
 from collections.abc import Mapping, Sequence
@@ -13,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import copy_work_tree
 
 from assay.catalog.errors import CatalogUnwritable
 from assay.catalog.records import (
@@ -97,7 +97,7 @@ def _seed_env(
     ).stdout.strip()
 
     with_tests = tmp_path / "with_tests"
-    shutil.copytree(repo, with_tests)
+    copy_work_tree(repo, with_tests)
     (with_tests / "tests" / "test_app.py").write_text(
         "def test_p2p(): assert True\ndef test_f2p(): assert True\n", encoding="utf-8"
     )

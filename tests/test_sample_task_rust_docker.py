@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from conftest import copy_work_tree
 from test_sample_task_rust import (
     SAMPLE_DIR,
     _task,
@@ -117,7 +118,7 @@ def _repository(tmp_path: Path) -> tuple[Path, str]:
 def _test_patch(repo: Path) -> str:
     """The sample's ``tests/`` tree as the grader receives it: one extract_patch."""
     with_tests = repo.parent / "with_tests"
-    shutil.copytree(repo, with_tests)
+    copy_work_tree(repo, with_tests)
     shutil.copytree(SAMPLE_DIR / "tests", with_tests / "tests")
     extracted = extract_patch(repo, with_tests)
     assert isinstance(extracted, Extracted), extracted

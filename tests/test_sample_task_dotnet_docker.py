@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import copy_work_tree
 
 from assay.catalog.records import (
     AdmissionStatus,
@@ -125,7 +126,7 @@ def _patch_for(repo: Path, overlay: Path, tmp_path: Path, name: str, dest: str =
     named from ``tests/``, the xUnit project the repository already has.
     """
     with_overlay = tmp_path / name
-    shutil.copytree(repo, with_overlay)
+    copy_work_tree(repo, with_overlay)
     shutil.copytree(overlay, with_overlay / dest, dirs_exist_ok=True)
     extracted = extract_patch(repo, with_overlay)
     assert isinstance(extracted, Extracted), extracted

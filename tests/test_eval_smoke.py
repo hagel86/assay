@@ -11,7 +11,6 @@ from __future__ import annotations
 import io
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -20,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from conftest import copy_work_tree
 
 from assay.catalog.records import (
     AdmissionStatus,
@@ -119,13 +119,13 @@ def _repo(tmp_path: Path) -> tuple[str, str, str, str]:
     ).stdout.strip()
 
     with_test = tmp_path / "with_test"
-    shutil.copytree(repo, with_test)
+    copy_work_tree(repo, with_test)
     (with_test / "tests" / "test_app.py").write_text(
         "def test_p2p():\n    assert add\n\n\ndef test_f2p():\n    assert add(2, 2) == 4\n",
         encoding="utf-8",
     )
     gold = tmp_path / "gold"
-    shutil.copytree(repo, gold)
+    copy_work_tree(repo, gold)
     (gold / "app.py").write_text(_FIX + f"# {_GOLD_MARK}\n", encoding="utf-8")
     test_ex = extract_patch(repo, with_test)
     gold_ex = extract_patch(repo, gold)
