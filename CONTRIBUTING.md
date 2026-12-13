@@ -92,7 +92,7 @@ fails the run nothing. One on the allowlist that a test is said to have
 killed is asked for again too: its entry is refused as unneeded only if it is
 killed again, and the refusal names the tests that failed under it. Each test
 that failed under a mutant on the allowlist, or under one asked for again, is
-told with what it printed, in the short form: read that before changing the
+told with what it printed, as a traceback: read that before changing the
 entry or the test.
 
 ## Pull requests
