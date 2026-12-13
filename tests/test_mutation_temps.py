@@ -643,7 +643,8 @@ def test_what_a_failing_test_printed_is_told_with_what_the_failure_was_raised_af
         probe()
     except ValueError as failure:
         # The lines: of this test where the failure came back, and in the probe, where it
-        # raised it, where it called the first, and where the first raised.
+        # raised it, where it called the first, and where the first raised. The first never
+        # came back to this test: its frames are the probe's and those of what it called.
         back = failure.__traceback__
         assert back is not None and back.tb_next is not None
         called, second = back.tb_lineno, back.tb_next.tb_lineno
@@ -658,8 +659,6 @@ def test_what_a_failing_test_printed_is_told_with_what_the_failure_was_raised_af
     the_frame = f"{here}:{called}: in {test}"
     the_call = "    probe()"
     the_first = [
-        the_frame,
-        the_call,
         f"{here}:{caught}: in {probe.__name__}",
         "    _fails()",
         f"{here}:{first_raised}: in _fails",
