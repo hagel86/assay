@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import yaml
 
 from assay.config.errors import ConfigError
 from assay.eval.config import eval_config_hash, load_eval_config, parse_eval_config
-from assay.eval.types import Fingerprint, arm_fingerprint
+from assay.eval.types import Fingerprint, OpenShellSpec, SandboxConfig, arm_fingerprint
 from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 
 
@@ -267,6 +268,74 @@ def test_the_openshell_backend_s_own_limit_defaults_to_what_was_measured_on_a_ga
     # Another backend never reads the limit, and a config there keeps the one it had.
     docker = parse_eval_config(_minimal_doc(sandbox={})).sandbox
     assert docker.openshell.max_parallel == 2
+
+
+def test_a_sandbox_left_to_its_settings_is_what_the_code_makes_of_one() -> None:
+    # Every setting a config leaves out of its sandbox block is the default of the sandbox
+    # itself, with the block there and without it. The OpenShell backend's limit is the one
+    # setting that is not: eight there.
+    blocks: list[dict[str, Any] | None] = [None, {}]
+    for block in blocks:
+        doc = _minimal_doc()
+        if block is not None:
+            doc["sandbox"] = block
+        loaded = parse_eval_config(doc).sandbox
+
+        assert loaded == SandboxConfig()
+
+        on_gateway: dict[str, Any] = dict(block or {}, backend="openshell")
+        loaded = parse_eval_config(_minimal_doc(sandbox=on_gateway)).sandbox
+        assert loaded == replace(
+            SandboxConfig(backend="openshell"), openshell=OpenShellSpec(max_parallel=8)
+        )
+
+
+def test_the_smallest_a_sandbox_setting_takes_is_one() -> None:
+    # A run may be given the least of every limit that has a least.
+    sandbox = {
+        "pids": 1,
+        "tmp_size_mb": 1,
+        "max_log_mb": 1,
+        "max_tree_mb": 1,
+        "openshell": {"max_parallel": 1},
+    }
+    loaded = parse_eval_config(_minimal_doc(sandbox=sandbox)).sandbox
+
+    assert (loaded.pids, loaded.tmp_size_mb, loaded.max_log_mb, loaded.max_tree_mb) == (1, 1, 1, 1)
+    assert loaded.openshell.max_parallel == 1
+
+
+def test_a_memory_size_that_is_no_size_is_refused_in_so_many_words() -> None:
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(_minimal_doc(sandbox={"memory": "four"}))
+
+    assert exc_info.value.problems == (
+        "sandbox.memory: invalid memory size (expected '<int>m' or '<int>g')",
+    )
+
+
+def test_epochs_left_out_is_three_and_one_may_be_written() -> None:
+    assert parse_eval_config(_minimal_doc()).epochs == 3
+    assert parse_eval_config(_minimal_doc(epochs=1)).epochs == 1
+
+
+def test_the_openshell_block_left_to_its_settings_is_what_the_code_makes_of_one() -> None:
+    # The backend's binary, policy and workspace left out are the spec's own, and its limit
+    # is eight; written, each is what was written.
+    for block in ({}, {"max_parallel": 8}):
+        loaded = parse_eval_config(
+            _minimal_doc(sandbox={"backend": "openshell", "openshell": block})
+        ).sandbox
+
+        assert loaded.openshell == OpenShellSpec(max_parallel=8)
+
+    written = {"binary": "/opt/openshell", "boundary_policy": "p.yaml", "workspace": "w"}
+    loaded = parse_eval_config(
+        _minimal_doc(sandbox={"backend": "openshell", "openshell": written})
+    ).sandbox
+    assert loaded.openshell == OpenShellSpec(
+        binary="/opt/openshell", boundary_policy="p.yaml", workspace="w", max_parallel=8
+    )
 
 
 def test_gateway_backed_arm_requires_token_caps_and_nonempty_hosts() -> None:
