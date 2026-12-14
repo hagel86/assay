@@ -112,9 +112,10 @@ class _SideLane:
         thread beside did not take it: the caller makes it, and every run asked for after
         it, so the runs of C keep their order in the one tree."""
         with self._lock:
-            run = self._runs[number - 1] if number <= len(self._runs) else None
+            asked = number - 1  # where it is among the runs asked for, from none
+            run = self._runs[asked] if number <= len(self._runs) else None
             if run is None or not run.taken:
-                for later in self._runs[number - 1 :]:
+                for later in self._runs[asked:]:
                     later.for_the_asker = True
                 return None
         run.done.wait()
