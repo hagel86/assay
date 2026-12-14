@@ -103,8 +103,11 @@ class Owner:
                 if self.ending:  # asked for before the run began ending: not run now
                     raise Ended() from None
                 item.answer = item.function(*item.args, **item.kwargs)
-            except BaseException as error:  # it reaches the worker that asked
+            except Exception as error:  # it reaches the worker that asked
                 item.error = error
+            except BaseException as error:  # an interrupt is the run's own: it ends the serving
+                item.error = error  # and is the answer the worker's call gets
+                raise
             finally:
                 item.done.set()
 
