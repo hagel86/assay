@@ -387,11 +387,12 @@ def test_a_lease_lost_with_a_run_of_c_still_going_stops_the_run_and_leaves_no_co
 def test_a_run_set_beside_is_started_with_what_it_was_asked_for_and_no_renewal() -> None:
     # The pipeline's runner renews the lease before each run it makes itself, on the thread
     # that asks. A run set beside another is started by the thread beside: what the run was
-    # asked for — the report file to read, where its printing goes — is handed on there, and
-    # the lease is renewed nowhere, since the thread that asked for the run renewed it.
+    # asked for — the image, the command, the time box, the report file to read, where its
+    # printing goes — is handed on there, and the lease is renewed nowhere, since the thread
+    # that asked for the run renewed it.
     from assay.collect.pipeline import _RenewingRunner
 
-    asked: list[tuple[str | None, object]] = []
+    asked: list[tuple[object, ...]] = []
     renewed: list[str] = []
 
     class Given(FakeTestRunner):
@@ -405,7 +406,7 @@ def test_a_run_set_beside_is_started_with_what_it_was_asked_for_and_no_renewal()
             report_path: str | None = None,
             on_output: Callable[[str], None] | None = None,
         ) -> tuple[int, str]:
-            asked.append((report_path, on_output))
+            asked.append((image_digest, tree, tuple(test_cmd), timeout, report_path, on_output))
             return 0, "the report file's text"
 
     class Catalog:
@@ -428,5 +429,9 @@ def test_a_run_set_beside_is_started_with_what_it_was_asked_for_and_no_renewal()
     made = runner.run(*run, report_path="/tmp/report.json", on_output=printed)
 
     assert (started, made) == ((0, "the report file's text"), (0, "the report file's text"))
-    assert asked == [("/tmp/report.json", printed), ("/tmp/report.json", printed)]
+    what_it_was_asked = (IMAGE, Path("/trees/c"), ("pytest",), timedelta(minutes=1))
+    assert asked == [
+        (*what_it_was_asked, "/tmp/report.json", printed),
+        (*what_it_was_asked, "/tmp/report.json", printed),
+    ]
     assert renewed == ["holder-7"]
