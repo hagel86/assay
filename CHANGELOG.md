@@ -113,8 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The clone a run makes of a source reached over a transport (`https://`, `ssh://`,
-  `git@host:path`) is kept between runs, in a directory of the catalog's own under the
-  system's temporary directory, and fetched into instead of being cloned again. The first
+  `git@host:path`) is kept between runs, in a directory of the catalog's own inside one of
+  the account's under the system's temporary directory (both with no access for any other
+  account), and fetched into instead of being cloned again. The first
   candidate that needs it checks it — every object whole by `git fsck`, and its origin the
   source's clone URL — and fetches every branch of the remote. A clone that is missing,
   broken or made of another repository is made afresh; a remote that cannot be reached is
