@@ -17,6 +17,7 @@ import json
 import os
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -43,6 +44,7 @@ from assay.collect.validation import (
     ReportFileMissing,
     RunnerInstallError,
     RunnerTimeout,
+    Trees,
     Validated,
     validate,
 )
@@ -734,3 +736,117 @@ def test_what_the_renewal_raises_ends_the_validation_with_no_run_left_going() ->
     on_the_side = [run.thread for run in runner.runs if run.state == "C"]
     assert runner.stops == on_the_side  # the run beside was told to stop, and only it
     assert runner.stopped_now == set()  # and its thread let go again
+
+
+class TwoCandidates:
+    """A runner for two validations, one after the other, each in trees of its own: the
+    first is ended by its smoke run, which raises; the second is validated. ``gate``, when
+    given, is called inside each of the second validation's runs before it answers. It has
+    the calls of a runner the pipeline stops a run beside: ``renew``, ``start``, ``stop``
+    and ``unstop``."""
+
+    __test__ = False
+
+    def __init__(self, gate: Callable[[str, int], None] | None = None) -> None:
+        self.gate = gate
+        self.first = Trees(
+            Path("/trees/one/base"), Path("/trees/one/with_tests"), Path("/trees/one/with_fix")
+        )
+        self.second = Trees(
+            Path("/trees/two/base"), Path("/trees/two/with_tests"), Path("/trees/two/with_fix")
+        )
+        self.begun: list[tuple[int, str, int]] = []  # a candidate, its state, the clock's tick
+        self.ended: list[tuple[int, str, int]] = []
+        self.tick = 0
+        self._lock = threading.Lock()
+
+    def _state(self, tree: Path) -> tuple[int, str]:
+        for number, trees in enumerate((self.first, self.second), 1):
+            for state, of in (("A", trees.base), ("B", trees.with_tests), ("C", trees.with_fix)):
+                if tree == of:
+                    return number, state
+        raise AssertionError(f"no tree of either candidate is {tree}")
+
+    def renew(self) -> None:
+        pass
+
+    def start(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
+    ) -> RunResult:
+        _ = image_digest, test_cmd, timeout, report_path, on_output
+        number, state = self._state(tree)
+        with self._lock:
+            self.tick += 1
+            self.begun.append((number, state, self.tick))
+        if number == 1:
+            raise ReportFileMissing("/tmp/report.json", 1, "")  # the smoke run raises
+        run = 1 + sum(1 for other, _, _ in self.begun if (other, _) == (2, state))
+        if self.gate is not None:
+            self.gate(state, run)
+        with self._lock:
+            self.tick += 1
+            self.ended.append((number, state, self.tick))
+        return ran({"A": ALL_PASS, "B": TWO_FAIL, "C": C_PASS}[state])
+
+    def stop(self, thread: int) -> None:
+        pass  # every run here ends at once: nothing is left going to stop
+
+    def unstop(self, thread: int) -> None:
+        pass
+
+
+def test_c_goes_beside_b_from_the_first_run_after_a_smoke_run_that_raised() -> None:
+    """The first run of B of each validation has the run of C of its number set beside it,
+    the first validation after one whose smoke run raised included. Each validation is told
+    by the trees it runs in — its own base, B and C — and by nothing the one before it
+    came to."""
+    from assay.collect.beside import Beside
+    from assay.collect.containers import ContainerBudget
+
+    waits = {number: threading.Barrier(2, timeout=20) for number in (1, 2, 3)}
+
+    def together(state: str, run: int) -> None:
+        if state in "BC":  # each run waits until the run beside it is going too
+            waits[run].wait()
+
+    runner = TwoCandidates(gate=together)
+    beside = Beside.around(runner, ContainerBudget(4), runner)
+    try:
+        first = validate(
+            beside,
+            image_digest=DIGEST,
+            trees=runner.first,
+            test_cmd=CMD,
+            timeout=TIMEOUT,
+            flake_runs=3,
+        )
+        second = validate(
+            beside,
+            image_digest=DIGEST,
+            trees=runner.second,
+            test_cmd=CMD,
+            timeout=TIMEOUT,
+            flake_runs=3,
+        )
+    finally:
+        beside.stop()
+
+    assert isinstance(first, Rejected)
+    assert isinstance(second, Validated), second
+    assert Counter((number, state) for number, state, _ in runner.begun) == {
+        (1, "A"): 1,
+        (2, "A"): 1,
+        (2, "B"): 3,
+        (2, "C"): 3,
+    }
+    smoke_ended = next(tick for number, state, tick in runner.ended if (number, state) == (2, "A"))
+    assert all(
+        tick > smoke_ended for number, state, tick in runner.begun if (number, state) == (2, "C")
+    )
