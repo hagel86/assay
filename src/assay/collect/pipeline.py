@@ -619,7 +619,7 @@ def collect_source(
         return CollectResult("lease_unavailable", (), (), (), None)
     if clone_cache is not None:  # this run reached the source: it dates the clone it keeps
         with contextlib.suppress(FileNotFoundError):
-            os.utime(clone_cache, None)
+            os.utime(clone_cache)
     stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
     given = runner
     able = hasattr(given, "stop")  # a runner that can end a run going on another thread
