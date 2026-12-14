@@ -309,6 +309,21 @@ def _url_host(url: str) -> str:
     return host
 
 
+def _lent(url: str, credential_env: str | None) -> dict[str, str]:
+    """The environment entries that lend one call the credential for ``url``:
+    :func:`credential_config`'s helper, and — when the variable ``credential_env`` names is
+    set — its value for that call alone. The variable's name is remembered so that
+    :func:`_environment` strips it from every git call's inherited environment, this one
+    included (only the call's extra_env carries it again)."""
+    extra_env = credential_config(url, credential_env) or {}
+    if credential_env is not None:
+        _CREDENTIAL_ENVS.add(credential_env)
+        value = os.environ.get(credential_env)
+        if value is not None:
+            extra_env[credential_env] = value
+    return extra_env
+
+
 def clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
     """Clone ``url`` into ``dest`` with its full history; refuse URLs that name a remote helper
     or carry credentials or a query string (only the bare user ``git`` is allowed) — helpers run
@@ -322,13 +337,7 @@ def clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
     included (only the clone's extra_env carries it again). A later checkout, apply or
     export never inherits the token. The clone URL itself never carries the token."""
     _check_url(url)
-    extra_env = credential_config(url, credential_env) or {}
-    if credential_env is not None:
-        _CREDENTIAL_ENVS.add(credential_env)
-        value = os.environ.get(credential_env)
-        if value is not None:
-            extra_env[credential_env] = value
-    _must(["clone", "--quiet", "--", url, str(dest)], extra_env=extra_env)
+    _must(["clone", "--quiet", "--", url, str(dest)], extra_env=_lent(url, credential_env))
 
 
 def checkout(repo: Path, sha: str) -> None:
