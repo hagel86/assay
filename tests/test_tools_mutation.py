@@ -3785,8 +3785,8 @@ def test_the_plan_of_a_change_with_nothing_to_mutate_tells_the_workflow_why(
     ("files", "blocks", "shards"),
     [
         pytest.param(1, 1, 1, id="a-small-change-is-one-shard"),
-        pytest.param(1, 3, 1, id="one-file-is-never-cut"),
-        pytest.param(2, 2, 2, id="two-files-of-more-than-a-shard-together"),
+        pytest.param(1, 3, 3, id="one-function-of-three-shards-worth-is-three-shards"),
+        pytest.param(2, 1, 2, id="two-files-of-a-shard-each-are-two-shards"),
         pytest.param(9, 2, 8, id="no-more-than-eight"),
     ],
 )
@@ -3798,13 +3798,13 @@ def test_a_change_is_cut_by_its_mutants_into_shards_of_about_a_shard_and_into_no
     blocks: int,
     shards: int,
 ) -> None:
-    # Measured on CI: about nine minutes of a shard go before its first mutant runs, and mutmut
-    # then runs 1.66 to 2.75 mutants a second, so 600 mutants are four to six minutes of a
-    # shard's fifteen. The rule's own figures are test_how_many_shards_a_change_is_cut_into's;
-    # here a shard is cut for five mutants, that the counting be real and quick. A unit, a
-    # function, is never cut in two: a file's one function is one shard however many mutants it
-    # has. A change with fewer units than shards is cut into as many as it has units, and no
-    # more than eight shards run at once.
+    # Measured on CI (run 49288254763): about eight minutes of a shard holding the largest
+    # functions go before its first mutant runs, and mutmut then runs its mutants on four
+    # workers at 1.2 to 2.8 seconds of wall time each, so 150 mutants are three to seven
+    # minutes more. The rule's own figures are test_how_many_shards_a_change_is_cut_into's;
+    # here a shard is cut for five mutants, that the counting be real and quick. A function
+    # with more mutants than a shard's share is cut across shards, so one function of
+    # fifteen mutants is three shards; and no more than eight shards run at once.
     monkeypatch.setattr(mutation, "MUTANTS_A_SHARD", 5)
     git_repo.commit(
         {
@@ -4221,9 +4221,58 @@ def _units(*said: tuple[str, str | None, int]) -> list[mutation.Unit]:
     return [mutation.Unit(file, function, mutants) for file, function, mutants in said]
 
 
-def test_a_unit_is_never_cut_in_two_and_no_unit_is_in_two_shards() -> None:
-    # The unit with the most mutants goes to the emptiest shard, then the next. With more
-    # shards than units the rest are left empty, and nothing is put in them twice over.
+def _named(file: str, function: str, mutants: int) -> mutation.Unit:
+    """A unit as the driver makes it once it knows its mutants by name: of the function
+    ``function``, with the ``mutants`` mutants mutmut makes of it, numbered as it numbers
+    them."""
+    return mutation.Unit(
+        file,
+        function,
+        mutants,
+        tuple(f"pkg.{function}__mutmut_{n}" for n in range(1, mutants + 1)),
+    )
+
+
+def test_a_function_with_more_than_a_shard_s_share_is_cut_across_shards_as_even_as_may_be() -> None:
+    # Measured on CI: a shard runs its mutants on four workers at 1.2 to 2.8 seconds of wall
+    # time each, and its slowest function is the whole run's time, for the shards run at once.
+    # A function with more mutants than a shard's share is cut into as many shares as keep
+    # each within it, as even as may be: 577 mutants in four shares of 145, 145, 145 and 142,
+    # in the order the generator numbers them; a function that fits is cut in no shard.
+    big = _named("a", "x_f", 577)
+    small = _named("b", "x_g", 30)
+    units = [big, small]
+
+    parts = mutation.cut(units, 4)
+
+    assert [[unit.names for unit in part] for part in parts] == [
+        [big.names[0:145]],
+        [big.names[145:290]],
+        [big.names[290:435]],
+        [big.names[435:577], small.names],
+    ]
+    # Each share knows the function it is a share of and how many mutants the function has.
+    assert {(unit.file, unit.function, unit.of) for unit in parts[0]} == {("a", "x_f", 577)}
+    assert {(unit.file, unit.function, unit.of) for unit in parts[3]} == {
+        ("a", "x_f", 577),
+        ("b", "x_g", None),
+    }
+    # Cut into three: three shares of 193, 193 and 191. A unit the driver has no names for,
+    # as one of a nightly run's parts, is never cut.
+    assert sorted(unit.mutants for part in mutation.cut(units, 3) for unit in part) == [
+        30,
+        191,
+        193,
+        193,
+    ]
+    unnamed = mutation.Unit("c", "x_h", 900)
+    assert [unit for part in mutation.cut([unnamed], 2) for unit in part] == [unnamed]
+
+
+def test_a_unit_is_in_one_shard_whole_and_nothing_is_in_two_shards() -> None:
+    # The unit with the most mutants goes to the emptiest shard, then the next. None is put
+    # in two shards, and cut into more shards than a change has mutants for, the rest are
+    # left empty.
     units = _units(("a", None, 500), ("b", "x_f", 400), ("b", "x_g", 300), ("c", "x_h", 1))
 
     assert [[(unit.file, unit.function) for unit in part] for part in mutation.cut(units, 2)] == [
@@ -4239,23 +4288,42 @@ def test_a_unit_is_never_cut_in_two_and_no_unit_is_in_two_shards() -> None:
         [],
     ]
 
-    def named(unit: mutation.Unit) -> tuple[str, str]:
-        return unit.file, unit.function or ""
-
-    # Cut into three, the same units come back: each once, and whole.
-    again = [unit for part in mutation.cut(units, 3) for unit in part]
-    assert sorted(again, key=named) == sorted(units, key=named)
+    named = [
+        _named(file, function, mutants)
+        for file, function, mutants in (
+            ("a", "x_a", 2),
+            ("b", "x_f", 1),
+            ("b", "x_g", 1),
+            ("c", "x_h", 1),
+        )
+    ]
+    for count in (1, 2, 3, 4, 6):
+        every = [
+            name for part in mutation.cut(named, count) for unit in part for name in unit.names
+        ]
+        assert sorted(every) == sorted(name for unit in named for name in unit.names), count
+    # Five mutants in six shards: the function of two is cut in two, and the sixth is left
+    # empty.
+    assert [sum(unit.mutants for unit in part) for part in mutation.cut(named, 6)] == [
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+    ]
 
 
 def test_how_many_shards_a_change_is_cut_into() -> None:
-    # About 600 mutants a shard and eight at most; a unit is never cut, so a change with
-    # fewer units than that is cut into as many shards as it has units; nothing for nothing.
+    # About 150 mutants a shard and eight at most. A function with more mutants than that is
+    # cut across shards, so one function alone is as many shards as its mutants call for;
+    # nothing for nothing.
     assert mutation.shards_for([]) == 0
     assert mutation.shards_for(_units(("a", None, 1))) == 1
-    assert mutation.shards_for(_units(("a", None, 600))) == 1
-    assert mutation.shards_for(_units(("a", None, 601), ("b", None, 1))) == 2
-    assert mutation.shards_for(_units(("a", None, 601))) == 1
-    assert mutation.shards_for(_units(("a", "x_f", 5000))) == 1
+    assert mutation.shards_for(_units(("a", None, 150))) == 1
+    assert mutation.shards_for(_units(("a", None, 151), ("b", None, 1))) == 2
+    assert mutation.shards_for(_units(("a", "x_f", 151))) == 2
+    assert mutation.shards_for(_units(("a", "x_f", 5000))) == 8
     assert mutation.shards_for(_units(*[(f"f{n}", None, 1000) for n in range(12)])) == 8
 
 
@@ -4356,20 +4424,80 @@ def test_arguments_that_would_say_one_thing_and_do_another_are_refused_by_the_ga
         assert "mutation: mutating" not in done.stdout, (argv, done.stdout)
 
 
-def test_a_shard_of_more_shards_than_the_change_has_units_mutates_nothing_and_fails(
+def test_a_shard_of_more_shards_than_the_change_has_mutants_for_mutates_nothing_and_fails(
     monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The workflow runs the shards the plan cut, and the plan never cuts more than there are
-    # units. Asked for one beyond them by hand, the run mutates nothing, says why, and fails.
+    # The workflow runs the shards the plan cut, and the plan never cuts more than the change
+    # has mutants for. Asked for one beyond them by hand, the run mutates nothing, says why,
+    # and fails. Three mutants fill three shards at the most, a function's cut as it is: the
+    # fourth has nothing.
     base = _both_changed(git_repo)
 
     code, asked = _gate(
-        monkeypatch, git_repo, base, "--functions", "--shard", "3/3", "--result", "r.json"
+        monkeypatch, git_repo, base, "--functions", "--shard", "4/4", "--result", "r.json"
     )
 
     assert asked == [], asked
     assert code == 1, capsys.readouterr().out
-    assert "mutation: shard 3 of 3 has nothing to mutate" in capsys.readouterr().err
+    assert "mutation: shard 4 of 4 has nothing to mutate" in capsys.readouterr().err
+
+
+def test_each_shard_of_a_function_cut_across_shards_is_asked_for_its_share_by_name(
+    monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A function of fifteen mutants, a function of one, and five mutants to a shard: four
+    # shards. Each is asked for its share of the large function's mutants by name, the first
+    # mutant's to the last's in the order the generator numbers them, so that each mutant is
+    # run in one shard alone; and each says what it was asked for. The small function fits a
+    # shard, and is asked for as it always was, by a pattern, in the shard with the smallest
+    # share.
+    monkeypatch.setattr(mutation, "MUTANTS_A_SHARD", 5)
+    base = _many(git_repo)
+    git_repo.commit(
+        {
+            _MANY_FILE: _MANY.replace("    return a + b\n", "    return b + a\n"),
+            "src/calc/big.py": _many_mutants(3),
+            "tests/test_big.py": (
+                "from calc.big import f\n\n\ndef test_f():\n    assert f(1) == 4\n"
+            ),
+        }
+    )
+    monkeypatch.chdir(git_repo.path)
+
+    asked, said = [], []
+    for part in (1, 2, 3, 4):
+        calls = _gate(
+            monkeypatch, git_repo, base, "--functions", "--shard", f"{part}/4", "--result", "r.json"
+        )[1]
+        asked.append(list(calls[0][1:]))
+        said.append(capsys.readouterr().out)
+
+    big = [f"calc.big.x_f__mutmut_{n}" for n in range(1, 16)]
+    assert asked == [big[0:4], big[4:8], big[8:12], ["calc.many.x_add__mutmut_*", *big[12:15]]], (
+        asked
+    )
+    for out, (first, last) in zip(said[:3], ((1, 4), (5, 8), (9, 12)), strict=True):
+        assert (
+            f"mutation: src/calc/big.py: mutants {first} to {last} of its 15, by name: "
+            "the function is cut across shards\n"
+        ) in out, out
+        assert "the functions the change touched" not in out, out
+    assert (
+        "mutation: src/calc/many.py: the functions the change touched: x_add\n"
+        "mutation: src/calc/big.py: mutants 13 to 15 of its 15, by name: "
+        "the function is cut across shards\n"
+    ) in said[3], said[3]
+
+    # The plan says of each share which function it is of and how many of its mutants it holds.
+    assert _exit_of(["--base", base, "--functions", "--plan"]) == 0
+
+    out, err = capsys.readouterr()
+    assert out.splitlines()[:2] == ["shards=4", 'matrix={"part":[1,2,3,4]}'], (out, err)
+    assert "mutation: 16 mutants in 5 unit(s), on 4 shard(s)" in err, err
+    assert (
+        "mutation: shard 4 of 4: 4 mutants: calc.big.x_f (3 of its 15 mutants), calc.many.x_add"
+        in err
+    ), err
 
 
 def _survivors(said: str) -> list[str]:
