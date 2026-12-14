@@ -21,11 +21,15 @@ from test_collect_pipeline import (
     three_kinds,
     three_kinds_script,
 )
+from test_docker import IMAGE as A_DIGEST
+from test_docker import TIMEOUT, TREE, FakeProcess
 
 from assay.catalog.store import FileCatalog
+from assay.collect.gate import with_caches as mounting_caches
 from assay.collect.pipeline import LEASE_TTL, CollectResult
 from assay.config.errors import ConfigError
 from assay.config.loader import EffectiveSourceConfig, load_config
+from assay.docker import DockerTestRunner, cache_volume
 from assay.testing.fake_testrunner import FakeTestRunner
 
 A_NAME = re.compile(r"assay-cache-[0-9a-f]{12}-[0-9a-f]{12}")  # a volume docker accepts
@@ -250,3 +254,72 @@ def test_a_source_that_names_caches_needs_a_runner_that_can_mount_them(
     assert not (tmp_path / "work" / "cache").exists()
     with FileCatalog(tmp_path / "catalog", clock=clock) as other:
         assert other.acquire_lease("later", ttl=LEASE_TTL).name == "ACQUIRED"
+
+
+# --- the docker runner's calls ------------------------------------------------------------------
+
+
+def mounts_of(call: Any) -> list[str]:
+    """What one ``docker run`` mounts, in the order it asks for it."""
+    return [call.argv[at + 1] for at, word in enumerate(call.argv) if word == "-v"]
+
+
+def test_each_cached_path_is_mounted_from_its_volume_in_every_container() -> None:
+    # Every container the runner starts finds the source's caches where the image keeps
+    # them: what one container left there, the next one reads.
+    fake = FakeProcess([(0, "", ""), (0, "", "")])
+    runner = DockerTestRunner(process=fake).mounting(
+        {"/go/pkg/mod": "assay-cache-aaa-bbb", "/root/.cache/go-build": "assay-cache-aaa-ccc"}
+    )
+
+    runner.run(A_DIGEST, TREE, ("go", "test", "./..."), TIMEOUT)
+    runner.run(A_DIGEST, TREE, ("go", "test", "./..."), TIMEOUT)
+
+    for call in fake.calls:
+        assert mounts_of(call) == [
+            "assay-cache-aaa-bbb:/go/pkg/mod",
+            "assay-cache-aaa-ccc:/root/.cache/go-build",
+            f"{TREE}:/work",
+        ]
+
+
+def test_the_runner_that_mounts_is_another_and_the_one_it_came_from_mounts_nothing() -> None:
+    # One runner may be given to every source: what one source keeps is not mounted for
+    # the next.
+    fake = FakeProcess([(0, "", ""), (0, "", "")])
+    given = DockerTestRunner(process=fake)
+
+    given.mounting({"/go/pkg/mod": "assay-cache-aaa-bbb"}).run(A_DIGEST, TREE, ("true",), TIMEOUT)
+    given.run(A_DIGEST, TREE, ("true",), TIMEOUT)
+
+    assert mounts_of(fake.calls[0]) == ["assay-cache-aaa-bbb:/go/pkg/mod", f"{TREE}:/work"]
+    assert mounts_of(fake.calls[1]) == [f"{TREE}:/work"]
+
+
+def test_a_volume_is_named_for_its_source_and_its_path_and_keeps_its_name() -> None:
+    # The same name from one run to the next is what makes a cache a cache; another
+    # source's, or another path's, is another volume. The name is one the daemon takes
+    # whatever the id and the path are made of.
+    name = cache_volume("payments-core", "/go/pkg/mod")
+    assert A_NAME.fullmatch(name), name
+    assert cache_volume("payments-core", "/go/pkg/mod") == name
+    assert cache_volume("billing", "/go/pkg/mod") != name
+    assert cache_volume("payments-core", "/go/pkg/other") != name
+    for odd in ("../elsewhere", "a/b", "with space", "\u01c1", "a" * 300):
+        assert A_NAME.fullmatch(cache_volume(odd, odd)), odd
+
+
+def test_a_source_s_caches_reach_its_containers_as_volumes_of_its_own() -> None:
+    # From the config to the container: the paths a source names, each mounted from the
+    # volume named for that source and that path.
+    fake = FakeProcess([(0, "", "")])
+    source = with_caches("/go/pkg/mod", "/root/.cache/go-build").source
+    runner = mounting_caches(DockerTestRunner(process=fake), source)
+
+    runner.run(A_DIGEST, TREE, source.environment.test_cmd, TIMEOUT)
+
+    assert mounts_of(fake.calls[0]) == [
+        f"{cache_volume(SOURCE_ID, '/go/pkg/mod')}:/go/pkg/mod",
+        f"{cache_volume(SOURCE_ID, '/root/.cache/go-build')}:/root/.cache/go-build",
+        f"{TREE}:/work",
+    ]
