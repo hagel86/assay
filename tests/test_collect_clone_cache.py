@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -56,3 +57,45 @@ def test_the_clone_a_run_keeps_is_fetched_into_rather_than_made_again(
             True,
         ]
     assert clones.count(remote) == 1, "the second run cloned the remote again"
+
+
+def whole(repo: Path) -> bool:
+    """Whether git finds every object of the clone at ``repo`` there and whole."""
+    done = subprocess.run(
+        ["git", "-C", str(repo), "fsck", "--no-dangling"], capture_output=True, text=True
+    )
+    return done.returncode == 0
+
+
+def test_a_clone_that_is_broken_is_made_afresh(tmp_path: Path, git_repo: GitRepo) -> None:
+    # A clone is kept between runs, and may come to harm while no run looks at it: bytes
+    # in its pack are lost here. Nothing a fetch does would notice — it reads what is new,
+    # not what is kept — and every candidate cloned from it would fail its checkout. The
+    # clone is found broken and made afresh, and is whole again.
+    git_repo.commit({"a.txt": "one\n"}, "one")
+    git_repo.commit({"b.txt": "two\n"}, "two")
+    url = git_repo.path.as_uri()
+    kept = tmp_path / "kept"
+    git.clone_up_to_date(url, kept)
+    pack = next((kept / ".git" / "objects" / "pack").glob("*.pack"))
+    pack.chmod(0o644)  # git writes a pack read-only
+    with pack.open("r+b") as handle:
+        handle.seek(1024)
+        handle.write(b"\0" * 4096)
+    assert not whole(kept), "the clone was not broken"
+
+    git.clone_up_to_date(url, kept)
+
+    assert whole(kept), "the clone that was broken is kept"
+    assert b"\0" * 4096 not in pack.read_bytes(), "the pack that was broken is kept"
+
+
+def test_a_file_where_a_clone_is_kept_is_made_over(tmp_path: Path, git_repo: GitRepo) -> None:
+    git_repo.commit({"a.txt": "one\n"}, "one")
+    kept = tmp_path / "kept"
+    kept.write_text("not a clone\n", encoding="utf-8")
+    url = git_repo.path.as_uri()
+
+    git.clone_up_to_date(url, kept)
+
+    assert whole(kept)

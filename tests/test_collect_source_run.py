@@ -301,11 +301,12 @@ def test_collect_source_cleans_leftover_workdir_directories_and_ignores_unremova
         locked.chmod(0o755)
 
 
-def test_a_run_drops_a_stale_cache_clone_before_its_first_candidate(
+def test_a_directory_that_is_no_clone_is_made_over_where_a_run_keeps_its_cache(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
-    # A cache clone left by an earlier run lacks the newest merges: the run removes it
-    # up front, so the first candidate's pull 2 is built from a clone that holds it.
+    # Something that is not a clone stands where the run keeps its cache clone. The first
+    # candidate that needs the clone finds it and makes a clone over it: both pulls are
+    # built from a whole clone, and nothing of what stood there is left.
     history.land(1)
     history.land(2)
     workdir = tmp_path / "work"
@@ -316,6 +317,7 @@ def test_a_run_drops_a_stale_cache_clone_before_its_first_candidate(
 
     result = run_once(history, catalog, FakeTestRunner([*good(1), *good(2)]), tmp_path)
 
+    assert result.stopped == "done", result
     assert result.records == (
         "github:acme/payments-core:1",
         "github:acme/payments-core:2",

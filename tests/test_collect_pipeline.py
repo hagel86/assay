@@ -771,7 +771,7 @@ def test_a_run_leaves_nothing_in_the_work_directory(
     assert sorted(path.name for path in (tmp_path / "work").iterdir()) == []
 
 
-def test_a_cache_clone_left_by_an_earlier_run_is_dropped_before_the_pulls_are_listed(
+def test_nothing_of_the_work_directory_is_touched_before_a_candidate_needs_a_clone(
     history: History, catalog: FileCatalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     three_kinds(history)
@@ -787,13 +787,20 @@ def test_a_cache_clone_left_by_an_earlier_run_is_dropped_before_the_pulls_are_li
 
     monkeypatch.setattr(history.source, "list_merged_pulls", listing)
 
-    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+    result = run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
 
-    # A clone another run left lacks the newest merges: it is gone before a pull is
-    # listed, and the cache that remains afterwards is this run's own.
-    assert seen_when_listed == [False]
+    # A run with nothing to clone contacts nothing: what an earlier run left is still
+    # there when the pulls are listed. The first candidate that needs the clone finds no
+    # clone in it and makes one over it, and the pulls come out as they do with nothing
+    # left there.
+    assert seen_when_listed == [True]
     assert not stale.exists()
-    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == ["cache"]
+    assert result.stopped == "done" and result.records == ("github:acme/payments-core:1",)
+    assert [task for task, _code in result.decisions] == [
+        "github:acme/payments-core:2",
+        "github:acme/payments-core:3",
+    ]
+    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == []
 
 
 def test_a_run_with_nothing_to_validate_never_clones(
