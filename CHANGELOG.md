@@ -117,6 +117,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The mutation gate on a pull request cuts a function that has more mutants than a shard's share
+  across the shards, and each shard is asked for its share of them by name. A shard is cut for
+  about 150 mutants, where it was 600, so one function of many mutants no longer sets the run's
+  time. No mutant is judged less: every mutant of the change runs, each in one shard. Measured
+  on CI over one change, 1,161 mutants in 25 functions: in two shards the slowest took 35m01s and
+  the run 36m00s; in eight, of 144 to 147 mutants, the slowest took 22m13s and the run 23m01s.
+  About nine minutes of a shard go before its mutants begin to run, so that is the floor a shard
+  has now.
 - The clone a run makes of a source reached over a transport (`https://`, `ssh://`,
   `git@host:path`) is kept between runs, in a directory of the catalog's own inside one of
   the account's under the system's temporary directory (both with no access for any other

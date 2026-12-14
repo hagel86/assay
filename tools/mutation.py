@@ -168,14 +168,14 @@ UNSETTLED_PER_MILLE = 1000
 # mutant that survives.
 UNTESTED = "no tests"
 # The gate on a change is cut into shards that share its mutants out, and run at once, one
-# job each. Measured on CI (run 49288254763): about eight minutes of a shard holding the
-# largest functions go before its first mutant runs — its checkout, the statistics, which run
-# the whole test suite, and the clean run of the tests of its functions — and mutmut then runs
-# its mutants on as many workers as the machine has processors, at 1.2 to 2.8 seconds of wall
-# time each, so 150 mutants are three to seven minutes more: eleven to fifteen with the eight.
-# The shards run at once, so the slowest one is the run's time: the shard of 580 mutants these
-# were measured on took 35 minutes. A function with more mutants than a shard's share is cut
-# across shards, by name.
+# job each. Measured on CI, first in two shards (run 49288254763) and then in eight (run
+# 49334569965), over the same 1,161 mutants: about nine minutes of a shard go before its first
+# mutant runs — its checkout, the statistics, which run the whole test suite, and the clean run
+# of the tests of its functions — and mutmut then runs its mutants on as many workers as the
+# machine has processors. At 0.2 to 1.7 mutants a second, 150 are one and a half to twelve
+# minutes more: eleven to twenty-two with the nine. The slowest of the eight took 22 minutes and
+# the run 23, where the slowest of the two took 35 and the run 36: a function with more mutants
+# than a shard's share is cut across shards, by name.
 MUTANTS_A_SHARD = 150
 MAX_SHARDS = 8
 # What a shard of the gate on a change writes, and the artifact it is kept in: a directory of
