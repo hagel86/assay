@@ -36,6 +36,7 @@ from test_git import (
 
 import assay.collect.clone_cache as clone_cache
 import assay.collect.registry as registry
+import assay.collect.run as run
 from assay import git
 from assay.catalog.store import FileCatalog
 from assay.cli import main
@@ -678,6 +679,45 @@ def test_a_kept_clone_last_reached_exactly_the_retention_ago_has_lived_its_time(
     clone_cache.forget_stale_clone_caches(tmp_path / "catalog", timedelta(hours=1))
 
     assert not kept.exists()
+
+
+def test_a_directory_of_kept_clones_that_cannot_be_looked_into_stops_not_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # Retention is housekeeping. Where the directory of the catalog's kept clones cannot be
+    # looked into, nothing is removed, and the run goes on: it brings its clone up to date
+    # and keeps it, as ever.
+    if os.geteuid() == 0:
+        pytest.skip("root looks into anything, whatever the mode bits say")
+    config, kept = a_run_over_one_source(tmp_path, monkeypatch, git_repo)
+    dated(kept, 2 * 3600)
+    kept.parent.chmod(0o300)  # walked into and written in from now on, never looked into
+    try:
+        assert main(["collect", "--config", str(config)]) == 0
+    finally:
+        with contextlib.suppress(OSError):
+            kept.parent.chmod(0o700)
+
+    assert kept.is_dir(), "the clone is gone, from a directory nothing could be seen in"
+
+
+def test_a_run_that_fails_as_it_forgets_stale_clones_lets_the_catalog_s_lease_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # The run takes the catalog's lease before it forgets the stale clones. Whatever ends the
+    # run between that and a source's own release lets the lease go: a failure there is not to
+    # hold the catalog until the lease's time is over.
+    config, _ = a_run_over_one_source(tmp_path, monkeypatch, git_repo)
+
+    def failing(*_: object) -> None:
+        raise OSError("the directory of kept clones cannot be looked into")
+
+    monkeypatch.setattr(run, "forget_stale_clone_caches", failing)
+    with pytest.raises(OSError, match="cannot be looked into"):
+        main(["collect", "--config", str(config)])
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.lease_holder() is None
 
 
 @pytest.mark.parametrize(
