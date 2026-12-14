@@ -77,8 +77,28 @@ _TOP_KEYS = frozenset(
 
 
 def load_eval_config(path: Path | str) -> EvalConfig:
+    """The config in the file at ``path``.
+
+    What the file leaves out for the run to decide, the config says so: ``max_parallel``
+    is 0 where the file says nothing of how many trials run at once, and on the OpenShell
+    backend its limit is 8 where the file says nothing of that — the most that was measured
+    at once on one gateway. A document handed to :func:`parse_eval_config` in code keeps
+    the defaults of the types.
+    """
     p = Path(path)
-    return parse_eval_config(parse_yaml(read_config_text(p), p.name))
+    doc = parse_yaml(read_config_text(p), p.name)
+    config = parse_eval_config(doc)
+    if not isinstance(doc, Mapping):
+        return config
+    if "max_parallel" not in doc:
+        config = replace(config, max_parallel=0)
+    sandbox = doc.get("sandbox")
+    block = sandbox.get("openshell") if isinstance(sandbox, Mapping) else None
+    unsaid = not isinstance(block, Mapping) or "max_parallel" not in block
+    if config.sandbox.backend == "openshell" and unsaid:
+        limit = replace(config.sandbox.openshell, max_parallel=8)
+        config = replace(config, sandbox=replace(config.sandbox, openshell=limit))
+    return config
 
 
 def eval_config_hash(config: EvalConfig) -> str:
@@ -269,14 +289,8 @@ def parse_eval_config(data: object) -> EvalConfig:
     workdir = v.text(root.get("workdir"), "workdir") or ""
     cc_raw = root.get("collector_config")
     collector_config = v.text(cc_raw, "collector_config") if cc_raw is not None else None
-    epochs = 3
-    if "epochs" in root:
-        epochs = v.int_min(root["epochs"], "epochs", 1, epochs)
-    # Left out (0), how many trials run at once is what the run's backend holds
-    # (assay.eval.run._workers_for).
-    max_parallel = 0
-    if "max_parallel" in root:
-        max_parallel = v.int_min(root["max_parallel"], "max_parallel", 1, max_parallel)
+    epochs = v.int_min(root.get("epochs", 3), "epochs", 1, 3)
+    max_parallel = v.int_min(root.get("max_parallel", 2), "max_parallel", 1, 2)
 
     tasks = _parse_tasks(v, root.get("tasks"))
     prompt = _parse_prompt(v, root.get("prompt"))
@@ -411,11 +425,8 @@ def _parse_budget(v: _V, raw: object, needs_tokens: bool) -> BudgetSpec:
 
 
 def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
-    # Each setting a config leaves out, or whose value is refused, takes the default of the
-    # sandbox itself: it is written there, once.
-    defaults = SandboxConfig()
     if raw is None:
-        return defaults
+        return SandboxConfig()
     keys = frozenset(
         {
             "backend",
@@ -433,29 +444,16 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
     )
     m = v.mapping(raw, "sandbox", keys)
     if m is None:
-        return defaults
-    backend = v.choice(
-        m.get("backend", defaults.backend),
-        "sandbox.backend",
-        ("docker", "openshell"),
-        defaults.backend,
-    )
-    mem_raw = m.get("memory", defaults.memory)
+        return SandboxConfig()
+    mem_raw = m.get("memory", "4g")
     mem_m = _MEMORY.fullmatch(mem_raw) if isinstance(mem_raw, str) else None
     if mem_m is None:
         v.err("sandbox.memory", "invalid memory size (expected '<int>m' or '<int>g')")
-        mem_str, mem_mb = defaults.memory, defaults.memory_mb
+        mem_str, mem_mb = "4g", 4096
     else:
         amt = int(mem_m.group(1))
         mem_str, mem_mb = str(mem_raw), amt * 1024 if mem_m.group(2).lower() == "g" else amt
-    # Eight sandboxes were measured together on one gateway and nothing beyond: the OpenShell
-    # backend's limit where a config writes none. Another backend never reads the limit, and a
-    # config there keeps the one it had.
-    os_spec = (
-        replace(defaults.openshell, max_parallel=8)
-        if backend == "openshell"
-        else defaults.openshell
-    )
+    os_spec = OpenShellSpec()
     if m.get("openshell") is not None:
         om = v.mapping(
             m["openshell"],
@@ -464,49 +462,34 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
         )
         if om is not None:
             os_spec = OpenShellSpec(
-                binary=v.text(om.get("binary", os_spec.binary), "sandbox.openshell.binary")
-                or os_spec.binary,
+                binary=v.text(om.get("binary", "openshell"), "sandbox.openshell.binary")
+                or "openshell",
                 boundary_policy=v.text(
-                    om.get("boundary_policy", os_spec.boundary_policy),
+                    om.get("boundary_policy", "policies/boundary.yaml"),
                     "sandbox.openshell.boundary_policy",
                 )
-                or os_spec.boundary_policy,
-                workspace=v.text(
-                    om.get("workspace", os_spec.workspace), "sandbox.openshell.workspace"
-                )
-                or os_spec.workspace,
+                or "policies/boundary.yaml",
+                workspace=v.text(om.get("workspace", "default"), "sandbox.openshell.workspace")
+                or "default",
                 max_parallel=v.int_min(
-                    om.get("max_parallel", os_spec.max_parallel),
-                    "sandbox.openshell.max_parallel",
-                    1,
-                    os_spec.max_parallel,
+                    om.get("max_parallel", 2), "sandbox.openshell.max_parallel", 1, 2
                 ),
             )
     return SandboxConfig(
-        backend=backend,
-        cpus=v.pos_float(m.get("cpus", defaults.cpus), "sandbox.cpus", defaults.cpus),
+        backend=v.choice(
+            m.get("backend", "docker"), "sandbox.backend", ("docker", "openshell"), "docker"
+        ),
+        cpus=v.pos_float(m.get("cpus", 2.0), "sandbox.cpus", 2.0),
         memory=mem_str,
         memory_mb=mem_mb,
-        pids=v.int_min(m.get("pids", defaults.pids), "sandbox.pids", 1, defaults.pids),
-        tmp_size_mb=v.int_min(
-            m.get("tmp_size_mb", defaults.tmp_size_mb),
-            "sandbox.tmp_size_mb",
-            1,
-            defaults.tmp_size_mb,
-        ),
-        user=v.text(m.get("user", defaults.user), "sandbox.user") or defaults.user,
+        pids=v.int_min(m.get("pids", 512), "sandbox.pids", 1, 512),
+        tmp_size_mb=v.int_min(m.get("tmp_size_mb", 512), "sandbox.tmp_size_mb", 1, 512),
+        user=v.text(m.get("user", "host"), "sandbox.user") or "host",
         default_timeout=v.dur(
-            m.get("default_timeout", "30m"), "sandbox.default_timeout", defaults.default_timeout
+            m.get("default_timeout", "30m"), "sandbox.default_timeout", timedelta(minutes=30)
         ),
-        max_log_mb=v.int_min(
-            m.get("max_log_mb", defaults.max_log_mb), "sandbox.max_log_mb", 1, defaults.max_log_mb
-        ),
-        max_tree_mb=v.int_min(
-            m.get("max_tree_mb", defaults.max_tree_mb),
-            "sandbox.max_tree_mb",
-            1,
-            defaults.max_tree_mb,
-        ),
+        max_log_mb=v.int_min(m.get("max_log_mb", 20), "sandbox.max_log_mb", 1, 20),
+        max_tree_mb=v.int_min(m.get("max_tree_mb", 500), "sandbox.max_tree_mb", 1, 500),
         gateway_image=_gateway_image(v, m.get("gateway_image", "")),
         openshell=os_spec,
     )
