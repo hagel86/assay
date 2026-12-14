@@ -343,6 +343,36 @@ def test_nothing_is_taken_once_the_line_is_closed() -> None:
     assert set(taking.threads) == {1}
 
 
+def test_an_interrupt_inside_a_served_call_ends_the_serving_and_reaches_the_worker() -> None:
+    # A worker's call is being run by the thread that lists when the interrupt lands there.
+    # It goes on up that thread — the run is ending — and it is what the worker's call comes
+    # back with, so that the worker does not wait for a thread that serves no more.
+    served = threading.Event()
+
+    class Interrupted:
+        def put_blob(self, *args: Any, **kwargs: Any) -> str:
+            served.set()
+            raise KeyboardInterrupt
+
+    owner = Owner()
+    handed = Handed(Interrupted(), owner)
+    answered: list[object] = []
+
+    def ask() -> None:
+        try:
+            handed.put_blob()
+        except BaseException as error:
+            answered.append(error)
+
+    worker = threading.Thread(target=ask)
+    worker.start()
+    with pytest.raises(KeyboardInterrupt):
+        owner.serve(until=served.is_set)
+    worker.join(10)
+
+    assert [type(error) for error in answered] == [KeyboardInterrupt]
+
+
 def test_only_the_thread_that_lists_is_served_once_the_run_began_ending() -> None:
     owner = Owner()
     handed = Handed(StandIn(), owner)
