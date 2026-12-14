@@ -755,7 +755,9 @@ def collect_source(
     except _LeaseLost:
         stopped = "lease_lost"
     finally:
-        line.close()  # nothing goes on once the lease is let go
+        line.close()  # the workers have ended
+        for beside in besided.values():  # a run set beside may outlast the validation that asked
+            beside.stop()  # for it: nothing goes on once the lease is let go
         finish_page()  # a crash mid-chunk still leaves the pulls it got through journaled
         catalog.release_lease(holder)
         if workdir.is_dir():
