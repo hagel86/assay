@@ -205,9 +205,10 @@ class Beside(ReportFileRunner):
     begins the next validation.
 
     A run of B or of C may raise and the validation go on — a run that left no report file
-    is one the other runs of its state decide over — so the trees are kept through a raise.
-    A smoke run that raises ends its validation before any run of B: that one is forgotten,
-    and the next run asked for, whatever its tree, begins a validation.
+    is one the other runs of its state decide over — so the trees are kept through a raise,
+    and the validation's container with them: it is let go when the validation ends, by the
+    next validation's smoke run or before the lease is. A smoke run that raises ends its
+    validation before any run of B: that one is forgotten, and its container let go.
     """
 
     def __init__(
@@ -224,6 +225,7 @@ class Beside(ReportFileRunner):
         self._c_of = c_of
         self._stop = stop
         self._unstop = unstop
+        self._held = False  # the validation going holds a container of the run's budget
         self._forget()
 
     def _forget(self) -> None:
@@ -260,6 +262,7 @@ class Beside(ReportFileRunner):
         if smoke:  # a validation begins with its smoke run
             self.stop()
             self._budget.take()  # the validation's own container, for as long as it goes
+            self._held = True
             self._forget()
             self._lane = _SideLane(self._runner, self._budget, self._stop, self._unstop)
             self._base = tree
@@ -281,10 +284,15 @@ class Beside(ReportFileRunner):
                 image_digest, tree, test_cmd, timeout, report_path=report_path, on_output=on_output
             )
         except BaseException:
-            self.stop()  # a validation that raised is over: nothing more goes beside, and its
-            # container is let go
-            if smoke:  # its smoke run raised: nothing tells its trees
+            if smoke:
+                # Its smoke run raised: the validation is over before it began. Nothing more
+                # goes beside, its container is let go, and nothing tells its trees.
+                self.stop()
                 self._forget()
+            else:
+                # A run of B or of C raised: the validation may go on, and nothing more goes
+                # beside it. Its container is its own until the validation ends.
+                lane.stop()
             raise
 
     def stop(self) -> None:
@@ -298,4 +306,6 @@ class Beside(ReportFileRunner):
         lane = self._lane
         if lane is not None and not lane.ended:
             lane.stop()
+        if self._held:
+            self._held = False
             self._budget.give_back()
