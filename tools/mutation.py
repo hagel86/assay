@@ -38,15 +38,15 @@ spot-check of a change: ``--functions`` for what CI runs for it, ``--files`` for
 named, each whole, or neither for every file the change touched, whole.
 
 On CI the gate on a change is cut into shards that share its mutants out and run at once,
-one job each. What the change is to judge is counted in units a shard is given whole, one
-function of a file (a file mutated whole is shared out by its functions), and cut so that a
-shard has about ``MUTANTS_A_SHARD`` mutants: about nine minutes of it go before its first
-mutant runs, and 600 are four to six minutes more. At
-most ``MAX_SHARDS`` run, and none is left empty. ``--plan`` says the cut, as a step's output
-for the workflow, and with nothing to mutate why, for the summary of the run; ``--shard`` runs
-one shard and ``--result`` writes what it found; ``--join``
-reads what every attempt's shards wrote, by the newest of each, and fails unless the plan's
-job and every shard's ended well and every result is there, right and ended with 0.
+one job each, so the slowest is the run's time. What the change is to judge is counted by
+function, one function of a file (a file mutated whole is shared out by its functions), and
+cut so that a shard has about ``MUTANTS_A_SHARD`` mutants; a function with more mutants than a
+shard's share is cut across shards, each asked for its share of them by name. At most
+``MAX_SHARDS`` run, and the plan leaves none empty. ``--plan`` says the cut, as a step's
+output for the workflow, and with nothing to mutate why, for the summary of the run;
+``--shard`` runs one shard and ``--result`` writes what it found; ``--join`` reads what every
+attempt's shards wrote, by the newest of each, and fails unless the plan's job and every
+shard's ended well and every result is there, right and ended with 0.
 
 A mutant the tests did not settle is judged on the one run. With no entry at stake a time-out
 counts as caught, as mutmut counts it, and is asked for no more: a run that gave it more time
@@ -168,11 +168,15 @@ UNSETTLED_PER_MILLE = 1000
 # mutant that survives.
 UNTESTED = "no tests"
 # The gate on a change is cut into shards that share its mutants out, and run at once, one
-# job each. Measured on CI (run 48898758369): about nine minutes of a shard go before its
-# first mutant runs, most of them the statistics, which run the whole test suite; mutmut then
-# runs 1.66 to 2.75 mutants a second, so 600 mutants are four to six minutes: about fifteen
-# with the nine. A shard is given whole functions, or a whole file, never one cut in two.
-MUTANTS_A_SHARD = 600
+# job each. Measured on CI (run 49288254763): about eight minutes of a shard holding the
+# largest functions go before its first mutant runs — its checkout, the statistics, which run
+# the whole test suite, and the clean run of the tests of its functions — and mutmut then runs
+# its mutants on as many workers as the machine has processors, at 1.2 to 2.8 seconds of wall
+# time each, so 150 mutants are three to seven minutes more: eleven to fifteen with the eight.
+# The shards run at once, so the slowest one is the run's time: the shard of 580 mutants these
+# were measured on took 35 minutes. A function with more mutants than a shard's share is cut
+# across shards, by name.
+MUTANTS_A_SHARD = 150
 MAX_SHARDS = 8
 # What a shard of the gate on a change writes, and the artifact it is kept in: a directory of
 # that name under the one the artifacts are downloaded to, holding the result file.
@@ -433,48 +437,81 @@ def mutants_in(root: Path, name: str) -> int:
 
 @dataclass(frozen=True)
 class Unit:
-    """What a shard is given whole: a file, or one function of it, with the mutants the
-    generator makes of it. ``function`` is the name mutmut gives the function's mutants
-    (``x_f``, ``xǁClassǁf``), or nothing for the whole file."""
+    """What a shard is given: a file, or one function of it, with the mutants the generator
+    makes of it. ``function`` is the name mutmut gives the function's mutants (``x_f``,
+    ``xǁClassǁf``), or nothing for the whole file. ``names`` are its mutants as they are named
+    for mutmut, in the order the generator numbers them, where the driver knows them: a
+    function of the gate on a change, never a file of a nightly run's part. A function with
+    more mutants than a shard's share comes in parts (``cut``), each a share: ``names`` its
+    own mutants and ``of`` how many the function has; a unit that is no share has ``of`` as
+    nothing."""
 
     file: str
     function: str | None
     mutants: int
+    names: tuple[str, ...] = ()
+    of: int | None = None
 
 
 def _named(unit: Unit) -> str:
     """The unit as a mutant's name begins: the module and the function, or the module of a
-    file mutated whole."""
+    file mutated whole; of a share, how many of its function's mutants it holds."""
     module = _module_of(unit.file)
-    return f"{module} (the whole file)" if unit.function is None else f"{module}.{unit.function}"
+    if unit.function is None:
+        return f"{module} (the whole file)"
+    if unit.of is None:
+        return f"{module}.{unit.function}"
+    return f"{module}.{unit.function} ({unit.mutants} of its {unit.of} mutants)"
 
 
 def units_of(
     root: Path, files: list[str], functions: Mapping[str, tuple[str, ...] | None] | None
 ) -> list[Unit]:
-    """What a run of ``files`` is to judge, in the units a shard is given whole: one function
-    of a file, with the mutants the generator makes of it. With ``functions``, the functions
-    it names of each file. A file it holds nothing for, or leaves out, is mutated whole, and
-    each of its functions that has mutants is a unit, as each is with no ``functions`` at
-    all: a shard is never one file, or the cut would be as lopsided as the files. Sorted, by
-    file and by function."""
+    """What a run of ``files`` is to judge, in the units a shard is given: one function of a
+    file, with the mutants the generator makes of it, by name. With ``functions``, the
+    functions it names of each file. A file it holds nothing for, or leaves out, is mutated
+    whole, and each of its functions that has mutants is a unit, as each is with no
+    ``functions`` at all: a shard is never one file, or the cut would be as lopsided as the
+    files. Sorted, by file and by function."""
     units = []
     for name in files:
-        made = Counter(mutant.rsplit("__mutmut_", 1)[0] for mutant in _mutant_names(root, name))
+        module = _module_of(name)
+        named: dict[str, list[str]] = {}
+        for mutant in _mutant_names(root, name):
+            named.setdefault(mutant.rsplit("__mutmut_", 1)[0], []).append(f"{module}.{mutant}")
         cut_to = functions.get(name) if functions is not None else None
         units += [
-            Unit(name, function, made[function])
-            for function in (sorted(made) if cut_to is None else cut_to)
+            Unit(name, function, len(named.get(function, ())), tuple(named.get(function, ())))
+            for function in (sorted(named) if cut_to is None else cut_to)
         ]
     return sorted(units, key=lambda unit: (unit.file, unit.function or ""))
 
 
+def _shares(unit: Unit, share: int) -> list[Unit]:
+    """``unit`` in as many parts as keep each within ``share`` mutants, as even as may be, each
+    holding the mutants the generator numbers next after the last's; the unit itself where it
+    has no more than that, or no names to be cut by."""
+    if not unit.names or unit.mutants <= share:
+        return [unit]
+    parts = -(-unit.mutants // share)
+    each = -(-unit.mutants // parts)
+    return [
+        replace(unit, mutants=len(piece), names=piece, of=unit.mutants)
+        for piece in (unit.names[at : at + each] for at in range(0, unit.mutants, each))
+    ]
+
+
 def cut(units: Sequence[Unit], count: int) -> list[list[Unit]]:
-    """``units`` in ``count`` parts: every unit is in one part, and the parts hold about as
-    many mutants each as the units allow. The unit with the most mutants goes into the
-    emptiest part, then the next, so no part is out of line by more than one unit. Each part
-    is given back sorted, by file and by function."""
-    by_mutants = sorted(units, key=lambda unit: (-unit.mutants, unit.file, unit.function or ""))
+    """``units`` in ``count`` parts, and the parts hold about as many mutants each as the units
+    allow. A unit with more mutants than a part's share is cut into shares first (``_shares``);
+    then the one with the most mutants goes into the emptiest part, then the next, so no part
+    is out of line by more than one of them. No mutant is in two parts. Each part is given
+    back sorted, by file and by function."""
+    made = sum(unit.mutants for unit in units)
+    by_mutants = sorted(
+        (piece for unit in units for piece in _shares(unit, -(-made // count))),
+        key=lambda unit: (-unit.mutants, unit.file, unit.function or ""),
+    )
     loads = [0] * count
     parts: list[list[Unit]] = [[] for _ in range(count)]
     for unit in by_mutants:
@@ -486,12 +523,13 @@ def cut(units: Sequence[Unit], count: int) -> list[list[Unit]]:
 
 def shards_for(units: Sequence[Unit]) -> int:
     """How many shards to cut ``units`` into: as many as give each about ``MUTANTS_A_SHARD``
-    mutants, and no more than ``MAX_SHARDS``; and none left empty, since a change with fewer
-    units than shards is cut into as many shards as it has units. Nothing for nothing."""
+    mutants, and no more than ``MAX_SHARDS``. A function with more mutants than a shard's
+    share is cut across shards, so one function alone is as many shards as its mutants call
+    for. Nothing for nothing."""
     if not units:
         return 0
     made = sum(unit.mutants for unit in units)
-    return max(1, min(MAX_SHARDS, -(-made // MUTANTS_A_SHARD), len(units)))
+    return max(1, min(MAX_SHARDS, -(-made // MUTANTS_A_SHARD)))
 
 
 def plan(
@@ -1087,6 +1125,7 @@ def run(
     everything: bool,
     ratchet: Ratchet | None = None,
     functions: Mapping[str, tuple[str, ...] | None] | None = None,
+    shares: Sequence[Unit] = (),
     gate: Gate | None = None,
 ) -> int:
     """Mutate ``files`` (or everything under ``src/``) in ``root``. 0 when each mutant was
@@ -1098,7 +1137,9 @@ def run(
     With ``functions``, each file it names functions of is cut to those, the ones a change
     touched (``changed_functions``): mutmut is asked for their mutants alone, and the run
     judges those alone. A file it holds nothing for, or leaves out, is mutated whole, and with
-    no ``functions`` at all mutmut is asked for nothing by name, as it always was.
+    no ``functions`` at all mutmut is asked for nothing by name, as it always was. With
+    ``shares``, the functions a shard holds a share of because they were cut across shards,
+    mutmut is asked for the mutants of each share by name.
 
     With a ``gate``, the run is that shard of the gate on a change, and writes what it found
     to the gate's path for ``join`` to read."""
@@ -1110,7 +1151,13 @@ def run(
     notes.mkdir()
     try:
         return _run(
-            root, files, everything=everything, ratchet=ratchet, functions=functions, gate=gate
+            root,
+            files,
+            everything=everything,
+            ratchet=ratchet,
+            functions=functions,
+            shares=shares,
+            gate=gate,
         )
     finally:
         shutil.rmtree(notes, ignore_errors=True)
@@ -1123,6 +1170,7 @@ def _run(
     everything: bool,
     ratchet: Ratchet | None,
     functions: Mapping[str, tuple[str, ...] | None] | None,
+    shares: Sequence[Unit],
     gate: Gate | None,
 ) -> int:
     """The run itself, as ``run`` tells it, with ``run``'s directory of notes in place."""
@@ -1139,13 +1187,20 @@ def _run(
     print(f"mutation: mutating {len(files)} file(s): {' '.join(files)}")
     for name in files:
         touched = functions.get(name) if functions is not None else None
-        if touched is not None:
+        if touched:
             print(f"mutation: {name}: the functions the change touched: {' '.join(touched)}")
+    for unit in shares:
+        lowest = unit.names[0].rsplit("__mutmut_", 1)[1]
+        highest = unit.names[-1].rsplit("__mutmut_", 1)[1]
+        print(
+            f"mutation: {unit.file}: mutants {lowest} to {highest} of its {unit.of}, by name: "
+            "the function is cut across shards"
+        )
     asked = (
         []
         if functions is None
         else [pattern for name in files for pattern in mutant_patterns(name, functions.get(name))]
-    )
+    ) + [mutant for unit in shares for mutant in unit.names]
     # mutmut keeps its verdicts from one run to the next. This one earns all of them again.
     shutil.rmtree(root / MUTANTS, ignore_errors=True)
     print(f"mutation: cleared {clear_pycache(root)} __pycache__ directories")
@@ -1936,6 +1991,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--result is for --shard")
     ratchet = None
     functions: dict[str, tuple[str, ...] | None] | None = None
+    shares: list[Unit] = []  # of the gate on a change: the functions its shard holds a share of
     gate: Gate | None = None
     if args.baseline and part is not None:
         baseline = _baseline_in(args.baseline)
@@ -2022,19 +2078,23 @@ def main(argv: list[str] | None = None) -> int:
                 if not mine:
                     raise MutationError(
                         f"shard {part[0]} of {part[1]} has nothing to mutate: the change has "
-                        "fewer units than shards"
+                        "fewer mutants than shards"
                     )
-                # Asked for the mutants of its functions alone, a file mutated whole as
-                # one cut to functions: the same mutants, and only this shard's share.
+                # Asked for the mutants of its functions alone, a file mutated whole as one cut
+                # to functions: the same mutants, and only this shard's share. A function cut
+                # across shards is asked for by name, for the mutants of this shard's share.
                 files = sorted({unit.file for unit in mine})
                 functions = {
                     name: tuple(
                         sorted(
-                            unit.function for unit in mine if unit.file == name and unit.function
+                            unit.function
+                            for unit in mine
+                            if unit.file == name and unit.function and unit.of is None
                         )
                     )
                     for name in files
                 }
+                shares = [unit for unit in mine if unit.of is not None]
             # The shard's files are known once it is cut out, and the baseline is read before.
             if ratchet is not None:
                 ratchet = replace(ratchet, files=tuple(files))
@@ -2050,6 +2110,7 @@ def main(argv: list[str] | None = None) -> int:
             everything=args.all and part is None,
             ratchet=ratchet,
             functions=functions,
+            shares=shares,
             gate=gate,
         )
     except MutationError as error:
