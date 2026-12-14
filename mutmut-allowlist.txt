@@ -405,6 +405,11 @@ assay.collect.run.x__tracker_token__mutmut_8@1c396fbf: the path labels an error 
 # collect.run._run_sources
 assay.collect.run.x__run_sources__mutmut_1@41f67f1a: the flag is only tested for its truth, and None is as false as False
 
+# collect.run: the names of the clone caches' directories
+assay.collect.run.x_clone_cache_root__mutmut_7@c5470854: a codec's name is case-insensitive
+assay.collect.run.x_clone_cache_root__mutmut_8@db45b187: the catalog's directory is named by a digest of the catalog's location and nothing reads its name, so a digest one digit longer names it as uniquely
+assay.collect.run.x_clone_cache_dir__mutmut_10@0d6aa2cf: a codec's name is case-insensitive
+
 # catalog.blobs.delete
 assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_1@bc9c9a98: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
 assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_4@c96719e3: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
