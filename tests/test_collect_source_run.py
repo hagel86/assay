@@ -218,6 +218,13 @@ def test_journal_page_numbers_advance_across_more_than_two_pages(
     pages = [event for event in read_events(journal.path) if event["kind"] == "page"]
     assert [page["page"] for page in pages] == [0, 1, 2], pages
     assert [page["pulls"] for page in pages] == [JOURNAL_PAGE_SIZE, JOURNAL_PAGE_SIZE, 1], pages
+    # Each page line ends where its last pull was merged: a resume lists on from there.
+    size = JOURNAL_PAGE_SIZE
+    last_of_page = [T0 + timedelta(minutes=number) for number in (size, 2 * size, total_pulls)]
+    assert [page["cursor"] for page in pages] == [
+        [at.isoformat(), number]
+        for at, number in zip(last_of_page, (size, 2 * size, total_pulls), strict=True)
+    ], pages
 
 
 class _UnorderedSource(FakeSource):

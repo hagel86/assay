@@ -617,16 +617,16 @@ def collect_source(
     processed = 0
     stopped: Stopped = "done"
     page_number = 0
-    listed = 0
-    cursor: tuple[datetime | None, int] | None = None
+    page: list[PullRequest] = []  # the listing's pulls moved over since the last page line
 
     def finish_page() -> None:
-        """Journal the listing pulls accumulated since the last page line, if any."""
-        nonlocal listed, page_number
-        if journal is not None and listed:
-            journal.page(source.id, page_number, listed, cursor)
+        """Journal the listing's pulls moved over since the last page line, if any."""
+        nonlocal page_number
+        if journal is not None and page:
+            last = page[-1]
+            journal.page(source.id, page_number, len(page), (last.merged_at, last.number))
         page_number += 1
-        listed = 0
+        page.clear()
 
     try:
         if tracker is not None:
@@ -682,9 +682,8 @@ def collect_source(
                     config_hash=stamp.config_hash,
                 )
                 stored = mark
-            listed += 1
-            cursor = (pull.merged_at, pull.number)
-            if listed == JOURNAL_PAGE_SIZE:
+            page.append(pull)
+            if len(page) == JOURNAL_PAGE_SIZE:
                 finish_page()
         finish_page()
     finally:
