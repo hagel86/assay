@@ -77,9 +77,9 @@ assay.eval.grader.x__apply_patch__mutmut_45@0f42ced8: a codec's name in another 
 
 assay.collect.pipeline.x__transient__mutmut_9@e20fd86a: none of the phrases in _TRANSIENT_STDERR appears in "xxxx" or "", and stderr is a local variable not returned or exposed
 assay.collect.pipeline.x__take_pull__mutmut_72@fd88b7e5: gate_linker is only bound when tracker is not None and tracker is never reassigned, so the tracker-is-None branch is unreachable
-assay.collect.pipeline.x__take_pull__mutmut_376@2f90fb48: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
-assay.collect.pipeline.x__take_pull__mutmut_377@643e6cfd: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
-assay.collect.pipeline.x__take_pull__mutmut_424@51feac4f: every real GitError has a non-empty message, str(None) is also truthy, and mismatch is only tested for truthiness and never stored or returned
+assay.collect.pipeline.x__take_pull__mutmut_373@2f90fb48: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
+assay.collect.pipeline.x__take_pull__mutmut_374@643e6cfd: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
+assay.collect.pipeline.x__take_pull__mutmut_421@51feac4f: every real GitError has a non-empty message, str(None) is also truthy, and mismatch is only tested for truthiness and never stored or returned
 
 assay.collect.environment.x__install_findings__mutmut_52@53b6891f: "=" is never in bare when bare.lower() is in ("-r", "--requirement")
 assay.collect.environment.x__install_findings__mutmut_63@c0c207ef: "=" is never in bare when bare.lower() is in _VALUE_FLAGS
@@ -408,10 +408,10 @@ assay.collect.run.x__tracker_token__mutmut_8@1c396fbf: the path labels an error 
 # collect.run._run_sources
 assay.collect.run.x__run_sources__mutmut_1@41f67f1a: the flag is only tested for its truth, and None is as false as False
 
-# collect.run: the names of the clone caches' directories
-assay.collect.run.x_clone_cache_root__mutmut_7@c5470854: a codec's name is case-insensitive
-assay.collect.run.x_clone_cache_root__mutmut_8@db45b187: the catalog's directory is named by a digest of the catalog's location and nothing reads its name, so a digest one digit longer names it as uniquely
-assay.collect.run.x_clone_cache_dir__mutmut_10@0d6aa2cf: a codec's name is case-insensitive
+# collect.clone_cache: the names of the clone caches' directories
+assay.collect.clone_cache.x_clone_cache_root__mutmut_7@c5470854: a codec's name is case-insensitive
+assay.collect.clone_cache.x_clone_cache_root__mutmut_8@db45b187: the catalog's directory is named by a digest of the catalog's location and nothing reads its name, so a digest one digit longer names it as uniquely
+assay.collect.clone_cache.x_clone_cache_dir__mutmut_10@0d6aa2cf: a codec's name is case-insensitive
 
 # catalog.blobs.delete
 assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_1@bc9c9a98: a missing blob's FileNotFoundError is an OSError, which delete swallows either way

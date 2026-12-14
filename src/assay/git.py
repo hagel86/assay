@@ -25,8 +25,7 @@ remote-helper URLs before git runs, and for a private clone (:func:`clone` with
 ``credential_env``) lends the call the credential helper of
 :mod:`assay.credential_helper`, configured through the same neutral environment; the
 token reaches git only through its environment, never an argument, and only that one
-call's, a clone's or a fetch into a kept clone — the variable's name is remembered and
-every other git call runs without it.
+clone's — the variable's name is remembered and every other git call runs without it.
 """
 
 from __future__ import annotations
@@ -199,11 +198,10 @@ def _run_bytes(args: Sequence[str], *, extra_env: dict[str, str] | None = None) 
 
 
 def _subcommand(args: Sequence[str]) -> str:
-    """The subcommand in ``args``, skipping options and the word that follows ``-C`` or ``-c``:
-    the repository path, or a configuration entry given as ``name=value``."""
+    """The subcommand in ``args``, skipping options and the repository path after ``-C``."""
     words = iter(args)
     for word in words:
-        if word in ("-C", "-c"):
+        if word == "-C":
             next(words, None)
         elif not word.startswith("-"):
             return word
@@ -311,28 +309,6 @@ def _url_host(url: str) -> str:
     return host
 
 
-def is_a_path(url: str) -> bool:
-    """Whether ``url`` names a directory on this machine rather than a remote: no scheme,
-    and no host before the first slash. Git clones from such a URL by linking the remote's
-    objects instead of taking them."""
-    return _SCHEME.match(url) is None and re.match(r"[^/]*:", url) is None
-
-
-def _lent(url: str, credential_env: str | None) -> dict[str, str]:
-    """The environment entries that lend one call the credential for ``url``:
-    :func:`credential_config`'s helper, and — when the variable ``credential_env`` names is
-    set — its value for that call alone. The variable's name is remembered so that
-    :func:`_environment` strips it from every git call's inherited environment, this one
-    included (only the call's extra_env carries it again)."""
-    extra_env = credential_config(url, credential_env) or {}
-    if credential_env is not None:
-        _CREDENTIAL_ENVS.add(credential_env)
-        value = os.environ.get(credential_env)
-        if value is not None:
-            extra_env[credential_env] = value
-    return extra_env
-
-
 def clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
     """Clone ``url`` into ``dest`` with its full history; refuse URLs that name a remote helper
     or carry credentials or a query string (only the bare user ``git`` is allowed) — helpers run
@@ -346,53 +322,13 @@ def clone(url: str, dest: Path, *, credential_env: str | None = None) -> None:
     included (only the clone's extra_env carries it again). A later checkout, apply or
     export never inherits the token. The clone URL itself never carries the token."""
     _check_url(url)
-    _must(["clone", "--quiet", "--", url, str(dest)], extra_env=_lent(url, credential_env))
-
-
-def fetch(url: str, repo: Path, *, credential_env: str | None = None) -> None:
-    """Bring the clone at ``repo``, made of ``url``, up to date with what ``url`` has: every
-    branch of the remote as a fresh clone would see it, and no branch the remote no longer
-    has. The maintenance a fetch would leave to git to do in the background is done before
-    this returns, so that nothing of the clone changes while candidates clone from it.
-
-    ``credential_env`` is lent to this one call as it is to a clone (:func:`clone`)."""
-    _must(
-        ["-c", "gc.autoDetach=false", "-C", str(repo), "fetch", "--quiet", "--prune", "origin"],
-        extra_env=_lent(url, credential_env),
-    )
-
-
-def remote_url(repo: Path) -> str | None:
-    """The URL the clone at ``repo`` was made of, as its ``origin`` names it; ``None`` where
-    the repository is none git can read, or names no such remote."""
-    done = _run(["-C", str(repo), "remote", "get-url", "origin"])
-    return done.stdout.strip() if done.returncode == 0 else None
-
-
-def whole(repo: Path) -> bool:
-    """Whether the repository at ``repo`` is whole: one git can read, in which every object
-    it names is there and reads as it was written (``git fsck``, every object verified)."""
-    return _run(["-C", str(repo), "fsck", "--no-dangling"]).returncode == 0
-
-
-def clone_up_to_date(url: str, dest: Path, *, credential_env: str | None = None) -> None:
-    """``dest`` is a clone of ``url`` holding everything ``url`` has.
-
-    A whole clone of ``url`` that is at ``dest`` already is fetched into. Anything else
-    there — no clone, one that is broken, one made of another repository, a file, a link —
-    is made over: removed, a link without being followed, and ``url`` cloned as
-    :func:`clone` clones it. A clone is checked before
-    it is fetched into, since a fetch reads only what is new: it would leave broken what is
-    kept, and bring nothing of another repository. ``credential_env`` is lent to the one
-    call made."""
-    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
-        dest.unlink()  # a link is removed and never followed; a file is made over too
-    elif dest.is_dir():
-        if remote_url(dest) == url and whole(dest):
-            fetch(url, dest, credential_env=credential_env)
-            return
-        shutil.rmtree(dest, ignore_errors=True)
-    clone(url, dest, credential_env=credential_env)
+    extra_env = credential_config(url, credential_env) or {}
+    if credential_env is not None:
+        _CREDENTIAL_ENVS.add(credential_env)
+        value = os.environ.get(credential_env)
+        if value is not None:
+            extra_env[credential_env] = value
+    _must(["clone", "--quiet", "--", url, str(dest)], extra_env=extra_env)
 
 
 def checkout(repo: Path, sha: str) -> None:

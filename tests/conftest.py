@@ -27,7 +27,7 @@ from assay.catalog.records import (
     TrackerInfo,
     Watermark,
 )
-from assay.collect import run as collect_run
+from assay.collect import clone_cache
 from assay.types import (
     AdapterCapabilities,
     Event,
@@ -476,7 +476,7 @@ def no_real_docker(
         pytest.fail(f"this test called docker:\n{after[len(before) :].rstrip()}", pytrace=False)
 
 
-clone_cache_root_on_the_machine = collect_run.clone_cache_root
+clone_cache_root_on_the_machine = clone_cache.clone_cache_root
 """The function naming the directory a run keeps its clone caches in, as it is on a
 machine: taken here, before the fixture below stands in for it in every test."""
 
@@ -491,7 +491,7 @@ def clone_caches_under_the_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     def under_the_test(_catalog_root: Path) -> Path:
         return tmp_path / "clone-caches"
 
-    monkeypatch.setattr(collect_run, "clone_cache_root", under_the_test)
+    monkeypatch.setattr(clone_cache, "clone_cache_root", under_the_test)
 
 
 @dataclass(frozen=True)

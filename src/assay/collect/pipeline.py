@@ -54,6 +54,7 @@ from assay import git
 from assay.catalog.records import Decision, StatementRewriter, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.binary_gold import Fetched, Refused, fetch_gold_binaries, materialize
+from assay.collect.clone_cache import clone_up_to_date, is_a_path
 from assay.collect.diffsplit import Rejected, Split, split_diff
 from assay.collect.gate import (
     TicketLinker,
@@ -625,7 +626,7 @@ def collect_source(
         return CollectResult("lease_unavailable", (), (), (), None)
     if clone_cache is not None:  # this run reached the source: it dates the clone it keeps
         with contextlib.suppress(FileNotFoundError):
-            os.utime(clone_cache, None)
+            os.utime(clone_cache)
     stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
     able = hasattr(given, "stop")  # a runner that can end a run going on another thread
     budget = ContainerBudget.for_the_run(containers) if able else None
@@ -680,9 +681,9 @@ def collect_source(
         with cache_lock:
             if brought is None:
                 url = provider.clone_url()
-                kept = clone_cache if clone_cache is not None and not git.is_a_path(url) else None
+                kept = clone_cache if clone_cache is not None and not is_a_path(url) else None
                 where = kept if kept is not None else workdir / "cache"
-                git.clone_up_to_date(url, where, credential_env=clone_credential_env)
+                clone_up_to_date(url, where, credential_env=clone_credential_env)
                 brought = where
             assert brought is not None
             return brought
