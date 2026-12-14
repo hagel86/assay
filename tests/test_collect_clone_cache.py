@@ -12,6 +12,7 @@ from test_collect_cli import fake_providers, source_entry, write_config
 from test_collect_pipeline import History, good
 
 import assay.collect.registry as registry
+import assay.collect.run as collect_run
 from assay import git
 from assay.catalog.store import FileCatalog
 from assay.cli import main
@@ -164,3 +165,37 @@ def test_a_clone_that_names_no_remote_is_made_over(tmp_path: Path, git_repo: Git
     git.clone_up_to_date(url, kept)  # fetched into again, as a kept clone is
     assert kept.stat().st_ino == made_over
     assert remote_branch(kept, "main") == third
+
+
+def test_a_source_reached_by_a_path_is_cloned_afresh_and_keeps_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # A clone by a path on this machine links the remote's objects instead of taking them,
+    # and costs less than the reading of every object that a kept clone is put through
+    # before it is trusted. So nothing is kept of it: each run clones afresh.
+    history = History(git_repo)
+    history.land(1)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    clones: list[str] = []
+    real = git.clone
+
+    def counted(url: str, *args: Any, **kwargs: Any) -> None:
+        clones.append(url)
+        real(url, *args, **kwargs)
+
+    monkeypatch.setattr(git, "clone", counted)
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([*good(1), *good(2)]))
+    kept = collect_run.clone_cache_dir(tmp_path / "catalog", "a")
+
+    assert main(["collect", "--config", str(config)]) == 0
+    history.land(2)
+    assert main(["collect", "--config", str(config)]) == 0
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert [catalog.get_record(TASK.format(number)) is not None for number in (1, 2)] == [
+            True,
+            True,
+        ]
+    assert clones.count(str(git_repo.path)) == 2  # each run cloned afresh
+    assert not kept.exists(), "a clone reached by a path was kept between runs"
