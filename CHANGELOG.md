@@ -112,6 +112,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The clone a run makes of a source reached over a transport (`https://`, `ssh://`,
+  `git@host:path`) is kept between runs, in a directory of the catalog's own under the
+  system's temporary directory, and fetched into instead of being cloned again. The first
+  candidate that needs it checks it — every object whole by `git fsck`, and its origin the
+  source's clone URL — and fetches every branch of the remote. A clone that is missing,
+  broken or made of another repository is made afresh; a remote that cannot be reached is
+  the source's error, as before, and the clone stays. A private source's fetch is lent its
+  credential as its clone is. A source reached by a path on this machine keeps no clone:
+  git clones from a path by linking the objects, which costs less than the check does.
+  `retention.clone_cache` (default 14 days; the smallest value is `1s`) is how long a kept
+  clone lives: each run dates the clone of every source it reaches, and removes, as it
+  begins, every clone of the catalog that no run has dated for that long. Before, the
+  setting was read and nothing used it, and every run cloned afresh. A source's work
+  directory is emptied at the source's end, the run's clone with the rest.
 - A source's candidates are taken together. `concurrency.candidates_per_source` (default 8, at
   least 1) says how many are in a worker's hands at once, each on a thread of its own and
   never more than the run's `concurrency.containers`; before, the config read the setting and
