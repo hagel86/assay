@@ -263,21 +263,20 @@ def _take_pull(
     workdir: Path,
     linked_tickets: TicketLinker | None,
     tracker: IssueTracker | None = None,
-    clone_credential_env: str | None = None,
     dockerfile_ref: str | None = None,
     journal: RunJournal | None = None,
     secrets: Sequence[str] = (),
     log_budget: int | None = None,
-    make_cache: Callable[[], Path] | None = None,
+    make_cache: Callable[[], Path],
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
 
     The candidate's directory under ``workdir`` is removed when it is done, on a
     rejection as on a crash; a runner crash other than a timeout or an install failure
-    propagates and leaves nothing written for the pull. ``clone_credential_env`` names
-    the environment variable the run's cache clone answers from; the per-candidate clone
-    is from the local cache and carries no credential. ``tracker``, when given, is asked
+    propagates and leaves nothing written for the pull. ``make_cache`` brings the run's
+    cache clone, holding everything the source has, before the candidate's trees are
+    cloned off it: that clone is local and carries no credential. ``tracker``, when given, is asked
     for the pull's ticket keys at the metadata gate; the candidate it needs is built
     once, on the first ask, and carries the commit messages the closing references scan.
     ``dockerfile_ref`` is the recipe content digest a record stores beside the image
@@ -401,11 +400,7 @@ def _take_pull(
     candidate_dir = workdir / str(pull.number)
     statement: PullStatement | None = None
     try:
-        if make_cache is None:  # keeping nothing: the first candidate that needs trees clones
-            cache = workdir / "cache"
-            git.clone_up_to_date(provider.clone_url(), cache, credential_env=clone_credential_env)
-        else:  # each comes through the one that makes the clone, and waits for it
-            cache = make_cache()
+        cache = make_cache()  # each comes through the one that brings the clone, and waits
         # The gold side's binaries (E5) are read from the cache clone at the pull's head
         # — the merge commit the change produced, never a second fetch over the network
         # — before any tree is built, so a refusal decides the pull before its
@@ -657,21 +652,12 @@ def collect_source(
             workdir=workdir,
             linked_tickets=linked_tickets,
             tracker=tracker,
-            clone_credential_env=clone_credential_env,
             dockerfile_ref=dockerfile_ref,
             journal=handed_journal,
             secrets=secrets,
             log_budget=log_budget,
             make_cache=make_the_cache,
         )
-
-    def end(thread: int) -> None:
-        """No run goes on, on the thread ``thread`` or beside it, when this returns."""
-        beside = besided.get(thread)
-        if beside is not None:
-            beside.stop()
-        if ends is not None:
-            ends[0](thread)
 
     cache_lock = threading.Lock()
     brought: Path | None = None  # the run's cache clone, once it has been brought
@@ -700,7 +686,7 @@ def collect_source(
         catalog=catalog,
         journal=journal,
         take=take,
-        ends=None if ends is None else (end, ends[1]),
+        ends=ends,
     )
     known_ids = set(catalog.known_task_ids(source.id))
     stored = catalog.get_watermark(source.id)

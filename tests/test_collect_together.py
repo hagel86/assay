@@ -726,3 +726,40 @@ def test_a_torn_tail_of_the_journal_is_repaired_before_a_resumed_run_appends(
     assert report["state"] == "finished"
     assert report["total"]["candidates"] == 5  # four begun by the killed run, one by the resume
     assert report["total"]["admitted"] == 4
+
+
+def test_no_candidate_is_taken_once_one_in_flight_has_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # Two candidates at once. The listing hands over the first and the second, and waits
+    # with the third until a worker is free. The first fails there: no worker is waited for
+    # any longer and the third is not taken, the second is cut off, and the run ends with
+    # the first's failure; the next run takes what is left.
+    history = landed(git_repo)
+    runner: ByTree
+
+    def gate(pull: int, state: str, number: int) -> None:
+        if (pull, state, number) == (2, "A", 1):  # in flight until the run begins ending
+            deadline = time.monotonic() + 10
+            while not runner.stopped_now:
+                assert time.monotonic() < deadline, "the run never began ending"
+                time.sleep(0.01)
+        if (pull, state, number) == (1, "A", 1):
+            deadline = time.monotonic() + 10
+            while not any(one == 2 and what == "began" for one, _, _, what in runner.timeline):
+                assert time.monotonic() < deadline, "the second was never taken"
+            raise OSError("the daemon is gone")
+
+    runner = ByTree(answers(), gate=gate)
+    again = ByTree(answers())
+    with FileCatalog(tmp_path / "catalog", clock=Clock()) as catalog:
+        first = mined(history, catalog, runner, tmp_path / "work", candidates=2, containers=2)
+
+        assert (type(first), str(first)) == (OSError, "the daemon is gone"), first
+        assert catalog.get_watermark(SOURCE_ID) is None
+        assert catalog.known_task_ids(SOURCE_ID) == ()
+        second = mined(history, catalog, again, tmp_path / "work", candidates=2, containers=2)
+
+    assert isinstance(second, CollectResult) and second.stopped == "done", second
+    assert second.records == tuple(TASK.format(number) for number in PULLS)
+    assert {pull for pull, *_ in runner.timeline} == {1, 2}  # neither the third nor the fourth

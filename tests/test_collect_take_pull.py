@@ -345,6 +345,7 @@ def test_take_pull_refuses_a_tracked_source_without_a_linker_or_tracker(
             workdir=workdir,
             linked_tickets=None,
             tracker=None,
+            make_cache=lambda: workdir / "cache",  # never asked: the gate refuses the pull first
         )
 
 
