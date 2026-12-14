@@ -466,8 +466,12 @@ _EDITOR = """<section id="editor"><h2>Edit the statement</h2>
 <input type="hidden" name="csrf" value="{token}">
 <p><label>Reviewer <input name="reviewer"{reviewer} required></label></p>
 <p><label>Reason <input name="reason"{reason} required></label></p>
+<div class="draft">
+<p><label>Statement as it stands<br>
+<textarea id="current" rows="16" cols="80" readonly>{statement}</textarea></label></p>
 <p><label>Statement<br>
 <textarea id="draft" name="text" rows="16" cols="80" required>{text}</textarea></label></p>
+</div>
 <p><button type="button" id="preview">Preview</button>
 <button type="submit">Save statement</button></p>
 </form>
@@ -490,12 +494,14 @@ def _typed(t: Pen, form: Form, name: str) -> str:
 
 
 def editor_block(t: Pen, record: TaskRecord, token: str, statement: str, typed: Form) -> str:
-    """The statement editor of a pending item: the statement as it stands in its box, what the
-    reviewer has typed still in the form, and where the preview is written."""
+    """The statement editor of a pending item: the statement as it stands in a box of its own,
+    the draft in the box beside it — what the reviewer has typed still in it — and where the
+    preview is written."""
     return _EDITOR.format(
         tests="".join(_ITEM.format(item=t(one)) for one in record.fail_to_pass),
         href=t(item_href(record.task_id)),
         token=t(token),
+        statement=t(statement),
         reviewer=_typed(t, typed, "reviewer"),
         reason=_typed(t, typed, "reason"),
         text=t(typed.get("text") or statement),

@@ -488,9 +488,51 @@ section > h2:first-child {
   border-radius: var(--radius);
 }
 
+/* the statement as it stands beside the draft where there is room, one under the other
+   where there is not; the two boxes are the same size, and the one to read does not resize */
+.draft {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+#current {
+  resize: none;
+  background: var(--panel);
+}
+
+@media (min-width: 60rem) {
+  .draft {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+}
+
 /* the preview shows itself only once there is something to show */
 #diff:empty {
   display: none;
+}
+
+/* the preview's diff, a line at a time: each line is coloured by what it is */
+.diff-line {
+  display: block;
+}
+
+.diff-header {
+  color: var(--muted);
+}
+
+.diff-hunk {
+  color: var(--accent);
+  background: var(--panel);
+}
+
+.diff-add {
+  background: var(--notice-bg);
+}
+
+.diff-del {
+  background: var(--error-bg);
 }
 
 /* --- a narrow window ---------------------------------------------------------------------------- */

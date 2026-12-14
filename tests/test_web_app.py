@@ -1190,7 +1190,7 @@ def test_the_preview_shows_the_diff_and_hints_at_the_fix_and_writes_nothing(
         )
 
     clean = preview(site, CLEAN)
-    assert list(clean) == ["diff", "flags", "hints", "note", "severity"]
+    assert list(clean) == ["diff", "diff_lines", "flags", "hints", "note", "severity"]
     assert clean["diff"] == diff_to(build_statement(CLEAN, "", before.canary_id))
     assert (clean["hints"], clean["flags"], clean["severity"], clean["note"]) == (
         [],
