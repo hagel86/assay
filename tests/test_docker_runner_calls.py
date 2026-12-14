@@ -39,6 +39,7 @@ from assay.docker import (
     DockerLimits,
     DockerTestRunner,
     build_image,
+    docker_child_env,
     pinned_ref,
     resolve_image_digest,
     streaming_runner,
@@ -495,6 +496,72 @@ def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop
     unstop(beside.ident)
     assert runner.run(IMAGE, TREE, ("true",), TIMEOUT)[0] == 0
     assert len([argv for argv in calls if argv[1] == "run"]) == 2
+
+
+def test_the_kill_of_a_stopped_run_reaches_the_docker_cli_with_the_child_environment_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A stop kills and removes the container through the docker CLI, as a run does: with the
+    # child environment — PATH, HOME and the docker variables — and nothing else of the
+    # caller's, so no token or secret reaches the CLI that way either.
+    monkeypatch.setenv("ASSAY_TOKEN", "a-token-the-cli-must-not-see")
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    going, killed = threading.Event(), threading.Event()
+    envs: list[Mapping[str, str] | None] = []
+    lock = threading.Lock()
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        if argv[1] == "kill":
+            with lock:
+                envs.append(env)
+            killed.set()
+        elif argv[1] == "run" and not going.is_set():
+            going.set()
+            assert killed.wait(10)
+            return 137, "", ""  # what docker answers for a container that was killed
+        return 0, "", ""
+
+    runner = DockerTestRunner(process=process)
+    beside = threading.Thread(target=runner.run, args=(IMAGE, TREE, ("sleep", "99"), TIMEOUT))
+    beside.start()
+    try:
+        assert going.wait(10)
+        assert beside.ident is not None
+        runner.stop(beside.ident)
+    finally:
+        killed.set()
+    beside.join(10)
+
+    # Killed as often as it takes for the run to end: each kill with the child environment.
+    assert envs and all(env == docker_child_env() for env in envs)
+    first = envs[0]
+    assert first is not None and "ASSAY_TOKEN" not in first
+    assert first["DOCKER_HOST"] == "unix:///var/run/docker.sock"
+
+
+def test_a_thread_whose_run_has_ended_is_stopped_without_killing_anything() -> None:
+    # A run's end forgets its container. Told to stop a thread whose run is over, the runner
+    # finds nothing going there and kills nothing.
+    calls: list[list[str]] = []
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        calls.append(list(argv))
+        return 0, "", ""
+
+    runner = DockerTestRunner(process=process)
+    thread = threading.Thread(target=runner.run, args=(IMAGE, TREE, ("true",), TIMEOUT))
+    thread.start()
+    thread.join(10)
+
+    assert thread.ident is not None
+    runner.stop(thread.ident)
+    runner.unstop(thread.ident)
+
+    assert [argv[1] for argv in calls] == ["run"]  # the container removes itself: no report file
 
 
 def test_a_run_a_kill_does_not_end_is_killed_again_fifty_times_at_most() -> None:
