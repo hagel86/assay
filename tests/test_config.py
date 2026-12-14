@@ -269,6 +269,10 @@ def test_how_many_test_containers_a_run_keeps_at_once_is_configured_and_shapes_n
 
     assert getattr(silent.concurrency, "containers", "unread") is None
     assert written.concurrency.containers == 3
+    # One is the smallest a config may write: a validation then runs one container at a time.
+    assert (
+        parse_config({**document(), "concurrency": {"containers": 1}}).concurrency.containers == 1
+    )
     assert config_hash(written) != config_hash(silent)
     assert config_hash(effective_source_config(written, "docs-site")) == config_hash(
         effective_source_config(silent, "docs-site")
