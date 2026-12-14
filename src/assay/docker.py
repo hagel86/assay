@@ -465,6 +465,8 @@ class DockerTestRunner:
                 argv.extend(["--memory", mem, "--memory-swap", mem])
             if self._limits.pids is not None and not self._harden:
                 argv.extend(["--pids-limit", str(self._limits.pids)])
+        for path, volume in sorted(self._volumes.items()):  # the source's caches, in place
+            argv.extend(["-v", f"{volume}:{path}"])
         argv.extend(["-v", f"{tree}:/work", "-w", "/work", ref, *test_cmd])
         env = _child_env()
         if not self._claim(name):
