@@ -428,3 +428,44 @@ def test_a_clone_cache_is_named_for_its_source_and_stays_inside_the_catalog_dire
     odd = collect_run.clone_cache_dir(tmp_path / "catalog", "../elsewhere")
     assert odd.parent == under and odd.name == hashlib.sha256(b"../elsewhere").hexdigest()
     assert collect_run.clone_cache_dir(tmp_path / "catalog", "a/b") != odd
+
+
+def test_a_kept_clone_is_brought_up_to_date_once_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # A run takes four candidates together off the source's kept clone, which an earlier
+    # run made. The first candidate that needs it brings it up to date and the others find
+    # it brought: the remote is asked once, whatever the number of candidates.
+    history = served_over_a_transport(git_repo)
+    for number in range(1, 7):
+        history.land(number)
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/payments-core")],
+        max_pulls_per_run=2,
+        concurrency={"candidates_per_source": 4, "containers": 8},
+    )
+    fake_providers(monkeypatch, {"a": history.source})
+    fetches: list[str] = []
+    real = git.fetch
+
+    def counted(url: str, *args: Any, **kwargs: Any) -> None:
+        fetches.append(url)
+        real(url, *args, **kwargs)
+
+    monkeypatch.setattr(git, "fetch", counted)
+    monkeypatch.setattr(
+        registry, "_RUNNER", lambda: FakeTestRunner([*good(1), *good(2), *good(3), *good(4)])
+    )
+
+    assert main(["collect", "--config", str(config)]) == 0  # two pulls, and the clone made
+    without_limit = write_config(
+        tmp_path,
+        [source_entry("a", "acme/payments-core")],
+        concurrency={"candidates_per_source": 4, "containers": 8},
+    )
+    assert main(["collect", "--config", str(without_limit)]) == 0  # four, off the kept clone
+
+    assert len(fetches) == 1, fetches
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.known_task_ids("a") == tuple(TASK.format(number) for number in range(1, 7))
