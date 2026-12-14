@@ -106,9 +106,9 @@ class Landed:
 class History:
     """Pulls squash-merged one after the other into a repository on ``main``."""
 
-    def __init__(self, repo: GitRepo) -> None:
+    def __init__(self, repo: GitRepo, *, clone_url: str | None = None) -> None:
         self.repo = repo
-        self.source = FakeSource(clone_url=str(repo.path))
+        self.source = FakeSource(clone_url=clone_url or str(repo.path))
         repo.commit({"README.md": "base\n"}, "base")
         self.landed: dict[int, Landed] = {}
 
