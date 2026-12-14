@@ -361,6 +361,8 @@ assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_121@d4f8d049: every id
 
 # docker: typing.cast returns its second argument and never reads the first
 assay.docker.x__printed__mutmut_12@ffebf2df: typing.cast returns its second argument and never reads the first
+# collect.gate.with_caches: typing.cast returns its second argument and never reads the first
+assay.collect.gate.x_with_caches__mutmut_15@0a134c86: typing.cast returns its second argument and never reads the first
 
 # docker, collect.runlog, catalog.decisions: a codec's name is case-insensitive
 assay.catalog.decisions.x__text__mutmut_7@43771d11: a codec's name is case-insensitive
@@ -368,6 +370,7 @@ assay.collect.runlog.x__kept_run__mutmut_11@ebd26ade: a codec's name is case-ins
 assay.collect.runlog.x__whole__mutmut_7@bdc728a6: a codec's name is case-insensitive
 assay.collect.runlog.x__whole__mutmut_11@2683406f: a codec's name is case-insensitive
 assay.docker.x__printed__mutmut_9@ac924910: a codec's name is case-insensitive
+assay.docker.x__digest__mutmut_4@22116d6b: a codec's name is case-insensitive
 
 # catalog.store.retire: the labels of three rules that cannot fail
 assay.catalog.store.xǁFileCatalogǁretire__mutmut_21@4eeb41bf: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
