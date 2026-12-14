@@ -466,7 +466,7 @@ def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop
         return 0, "", ""
 
     runner = DockerTestRunner(process=process)
-    answers: list[object] = []
+    answers: list[tuple[int, str]] = []
     beside = threading.Thread(
         target=lambda: answers.append(runner.run(IMAGE, TREE, ("sleep", "99"), TIMEOUT))
     )
@@ -476,12 +476,13 @@ def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop
         stop = getattr(runner, "stop", None)
         if stop is None:
             pytest.fail("the runner cannot stop a run going on another thread")
-        stop(beside.ident)  # type: ignore[union-attr]
+        stop(beside.ident)
     finally:
         killed.set()
     beside.join(10)
 
-    assert not beside.is_alive() and answers == [(137, "")]
+    assert not beside.is_alive()
+    assert [answer[0] for answer in answers] == [137]  # the exit code of a killed container
     names = {argv[argv.index("--name") + 1] for argv in calls if "--name" in argv}
     assert len(names) == 1
     (name,) = names
@@ -491,8 +492,8 @@ def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop
     unstop = getattr(runner, "unstop", None)
     if unstop is None:
         pytest.fail("the runner cannot let a stopped thread go again")
-    unstop(beside.ident)  # type: ignore[union-attr]
-    assert runner.run(IMAGE, TREE, ("true",), TIMEOUT) == (0, "")
+    unstop(beside.ident)
+    assert runner.run(IMAGE, TREE, ("true",), TIMEOUT)[0] == 0
     assert len([argv for argv in calls if argv[1] == "run"]) == 2
 
 
@@ -500,9 +501,14 @@ def test_a_thread_told_to_stop_starts_no_container() -> None:
     # Told to stop before it asks for a run, a thread gets the answer of a killed container
     # and starts nothing: nothing is left for a later stop to hunt.
     calls: list[list[str]] = []
-    runner = DockerTestRunner(
-        process=lambda argv, env, timeout: (calls.append(list(argv)), (0, "", ""))[1]
-    )
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        calls.append(list(argv))
+        return 0, "", ""
+
+    runner = DockerTestRunner(process=process)
 
     runner.stop(threading.get_ident())
     try:
@@ -511,7 +517,7 @@ def test_a_thread_told_to_stop_starts_no_container() -> None:
         runner.unstop(threading.get_ident())
 
     assert calls == []
-    assert runner.run(IMAGE, TREE, ("true",), TIMEOUT) == (0, "")
+    assert runner.run(IMAGE, TREE, ("true",), TIMEOUT)[0] == 0
     assert len([argv for argv in calls if argv[1] == "run"]) == 1
 
 

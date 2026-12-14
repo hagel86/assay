@@ -12,6 +12,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import fields
 from datetime import timedelta
 from pathlib import Path
 
@@ -69,6 +70,9 @@ class ByTree(FakeTestRunner):
         self.timeline: list[tuple[int, str, int, str]] = []
         self.active = 0
         self.most_at_once = 0
+        self.stops: list[int] = []  # the threads it was told to stop, in order
+        self._stopped: set[int] = set()
+        self._going: set[int] = set()
         self._seen: dict[tuple[int, str], int] = {}
         self._lock = threading.Lock()
 
@@ -76,11 +80,15 @@ class ByTree(FakeTestRunner):
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
     ) -> tuple[int, str]:
         _ = image_digest, test_cmd, timeout
-        pull, state = int(tree.parent.parent.name), STATE_OF[tree.name]
+        pull, state = int(tree.parent.name), STATE_OF[tree.name]
+        thread = threading.get_ident()
         with self._lock:
+            if thread in self._stopped:
+                return 137, ""  # told to stop before it began: as a killed container answers
             number = self._seen.get((pull, state), 0) + 1
             self._seen[(pull, state)] = number
             self.timeline.append((pull, state, number, "began"))
+            self._going.add(thread)
             self.active += 1
             self.most_at_once = max(self.most_at_once, self.active)
         try:
@@ -93,6 +101,46 @@ class ByTree(FakeTestRunner):
             with self._lock:
                 self.timeline.append((pull, state, number, "ended"))
                 self.active -= 1
+                self._going.discard(thread)
+
+    def renew(self) -> None:
+        """The pipeline's runner renews its lease here; nothing is written to say so."""
+
+    def start(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
+    ) -> tuple[int, str]:
+        _ = report_path, on_output
+        return self.run(image_digest, tree, test_cmd, timeout)
+
+    def stop(self, thread: int) -> None:
+        """As the docker runner's: the run going on ``thread`` has ended when this returns,
+        and none starts there until the thread is unstopped."""
+        with self._lock:
+            self.stops.append(thread)
+            self._stopped.add(thread)
+        deadline = time.monotonic() + 20
+        while True:
+            with self._lock:
+                if thread not in self._going:
+                    return
+            assert time.monotonic() < deadline, f"the run on thread {thread} did not end"
+            time.sleep(0.01)
+
+    def unstop(self, thread: int) -> None:
+        with self._lock:
+            self._stopped.discard(thread)
+
+    @property
+    def stopped_now(self) -> set[int]:
+        with self._lock:
+            return set(self._stopped)
 
 
 def answers_of_history() -> dict[int, list[tuple[int, str]]]:
@@ -137,13 +185,11 @@ def test_a_pull_s_runs_of_c_go_beside_its_runs_of_b_and_it_comes_out_the_same(
     # Every run of B waits until the run of C of its number is going too, so the pull is
     # taken only if the two really run together.
     three_kinds(history)
-    waits = {
-        (state, number): threading.Barrier(2, timeout=20) for state in "BC" for number in (1, 2, 3)
-    }
+    waits = {number: threading.Barrier(2, timeout=20) for number in (1, 2, 3)}
 
     def together(pull: int, state: str, number: int) -> None:
         if pull == 1 and state in "BC":
-            waits[(state, number)].wait()
+            waits[number].wait()
 
     beside = ByTree(answers_of_history(), gate=together)
     one = ByTree(answers_of_history())
@@ -151,19 +197,26 @@ def test_a_pull_s_runs_of_c_go_beside_its_runs_of_b_and_it_comes_out_the_same(
         FileCatalog(tmp_path / "one", clock=clock) as first,
         FileCatalog(tmp_path / "beside", clock=clock) as second,
     ):
-        serial = collect(history, first, one, tmp_path / "work-one")
+        serial = collect(history, first, one, tmp_path / "work-one", containers=1)
         beside_result = collect(history, second, beside, tmp_path / "work-beside", containers=2)
 
-        assert isinstance(beside_result, CollectResult), beside_result
+        assert isinstance(beside_result, CollectResult), (beside_result, runs_of(beside, 1))
 
         assert beside_result.stopped == "done", together
-        assert (beside_result.records, beside_result.decisions, beside_result.watermark) == (
-            serial.records,
+        assert beside_result.records == serial.records
+        # Each catalog has a canary of its own, and the statement carries it: in nothing
+        # else do the two records differ.
+        taken, one_at_a_time = record_of(second, 1), record_of(first, 1)
+        assert {
+            field.name
+            for field in fields(taken)
+            if getattr(taken, field.name) != getattr(one_at_a_time, field.name)
+        } == {"canary_id", "problem_statement_ref"}
+        assert (beside_result.decisions, beside_result.watermark) == (
             serial.decisions,
             serial.watermark,
         )
         assert beside_result.watermark == Watermark(history.landed[3].pull.merged_at, 3)
-        assert record_of(second, 1) == record_of(first, 1)
         assert decision_of(second, 2) == decision_of(first, 2)
         assert decision_of(second, 3) == decision_of(first, 3)
     assert beside.most_at_once == 2 and one.most_at_once == 1
@@ -175,8 +228,17 @@ def test_a_pull_s_runs_of_c_go_beside_its_runs_of_b_and_it_comes_out_the_same(
 def test_the_lease_is_renewed_before_every_container_on_the_thread_that_owns_the_catalog(
     tmp_path: Path, history: History, clock: Clock
 ) -> None:
+    # Each run of B waits until the run of C of its number has begun, so every run of C is
+    # one the thread beside took: handed back, it starts nothing and renews nothing.
     three_kinds(history)
     threads: list[int] = []
+    begun: dict[int, threading.Event] = {number: threading.Event() for number in (1, 2, 3)}
+
+    def c_begun(pull: int, state: str, number: int) -> None:
+        if pull == 1 and state == "C":
+            begun[number].set()
+        elif pull == 1 and state == "B":
+            assert begun[number].wait(10)
 
     class Watched(FileCatalog):
         def acquire_lease(
@@ -185,7 +247,7 @@ def test_the_lease_is_renewed_before_every_container_on_the_thread_that_owns_the
             threads.append(threading.get_ident())
             return super().acquire_lease(holder, ttl=ttl, wait=wait)
 
-    beside = ByTree(answers_of_history())
+    beside = ByTree(answers_of_history(), gate=c_begun)
     with Watched(tmp_path / "watched", clock=clock) as watched:
         result = collect(history, watched, beside, tmp_path / "work", containers=2)
 
@@ -230,12 +292,23 @@ def test_a_lease_lost_with_a_run_of_c_still_going_stops_the_run_and_leaves_no_co
     with Watched(tmp_path / "watched", clock=clock) as watched:
         result = collect(history, watched, beside, work, containers=2)
 
-    assert isinstance(result, CollectResult), result
+        assert isinstance(result, CollectResult), result
 
-    assert result.stopped == "lease_lost", result
-    assert (result.records, result.decisions) == ((), ())
-    assert watched.get_record("github:acme/payments-core:1") is None
-    assert watched.get_decision("github:acme/payments-core:1") is None
+        assert result.stopped == "lease_lost", result
+        assert (result.records, result.decisions) == ((), ())
+        assert watched.get_record("github:acme/payments-core:1") is None
+        assert watched.get_decision("github:acme/payments-core:1") is None
+    # The run of C was stopped — the thread beside was told to, and let go again.
+    assert runs_of(beside, 1) == [
+        ("A", 1, "began"),
+        ("A", 1, "ended"),
+        ("B", 1, "began"),
+        ("C", 1, "began"),
+        ("B", 1, "ended"),
+        ("C", 1, "ended"),
+    ]
+    assert len(beside.stops) == 1
+    assert beside.stopped_now == set()
     began = sorted(entry[:2] for entry in runs_of(beside, 1) if entry[2] == "began")
     assert began == sorted(entry[:2] for entry in runs_of(beside, 1) if entry[2] == "ended")
     assert [entry.name for entry in work.iterdir()] == ["cache"]

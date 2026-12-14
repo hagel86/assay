@@ -204,6 +204,11 @@ class _RenewingRunner:
         self._catalog = catalog
         self._holder = holder
 
+    def renew(self) -> None:
+        """Renew the lease, as before every container starts, on the thread that asks."""
+        if self._catalog.acquire_lease(self._holder, ttl=self._ttl) is LeaseStatus.UNAVAILABLE:
+            raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
+
     def run(
         self,
         image_digest: str,
@@ -214,10 +219,31 @@ class _RenewingRunner:
         report_path: str | None = None,
         on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
-        if self._catalog.acquire_lease(self._holder, ttl=self._ttl) is LeaseStatus.UNAVAILABLE:
-            raise _LeaseLost(f"the lease for {self._holder} expired before a runner call")
+        self.renew()
         return run_tests(
             self._runner, image_digest, tree, test_cmd, timeout, report_path, on_output
+        )
+
+    def start(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
+    ) -> tuple[int, str]:
+        """Start a container where the caller is and renew nothing: for a run set beside
+        another, under the renewal the thread that asked for it made."""
+        return run_tests(
+            self._runner,
+            image_digest,
+            tree,
+            test_cmd,
+            timeout,
+            report_path=report_path,
+            on_output=on_output,
         )
 
 
@@ -545,6 +571,7 @@ def collect_source(
     since_override: datetime | None = None,
     secrets: Sequence[str] = (),
     log_budget: int | None = None,
+    containers: int | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages.
 
@@ -559,7 +586,11 @@ def collect_source(
     ``since_override`` replaces the watermark's listing window — a resume lists from the
     journal's last finished page cursor instead (E4). ``secrets`` are the source's
     resolved credentials, scrubbed from the test logs a refusal keeps; ``log_budget``
-    is the most the catalog keeps of such logs in all."""
+    is the most the catalog keeps of such logs in all. ``containers`` is how many of the
+    run's test containers may be going at once, in whatever asks for them: with a runner
+    that can stop a run it set beside another, a candidate's runs of C then go beside its
+    runs of B. ``None`` — a config that says nothing — is one container for every two of
+    the machine's processors."""
     source = effective.source
     require_linker(source, linked_tickets, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
@@ -567,7 +598,16 @@ def collect_source(
     if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
         return CollectResult("lease_unavailable", (), (), (), None)
     stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
-    runner = _RenewingRunner(runner, catalog, holder, ttl)
+    given = runner
+    runner = _RenewingRunner(given, catalog, holder, ttl)
+    stops: list[Callable[[], None]] = []  # what must have ended before the lease is let go
+    if hasattr(given, "stop"):  # only a runner that can stop a run beside gets runs beside
+        from assay.collect.beside import Beside
+        from assay.collect.containers import ContainerBudget
+
+        beside = Beside.around(runner, ContainerBudget.for_the_run(containers), given)
+        stops.append(beside.stop)
+        runner = beside
     known_ids = set(catalog.known_task_ids(source.id))
     stored = catalog.get_watermark(source.id)
     since = since_override if since_override is not None else window_since(stored, source)
@@ -648,6 +688,8 @@ def collect_source(
                 finish_page()
         finish_page()
     finally:
+        for stop in stops:
+            stop()
         finish_page()  # a crash mid-chunk still leaves the pulls it got through journaled
         catalog.release_lease(holder)
         if workdir.is_dir():

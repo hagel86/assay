@@ -1,0 +1,263 @@
+"""A validation's runs of C beside its runs of B, whatever runner the validation is given.
+
+A validation asks its runner for a smoke run (A), then so many runs of B and as many of C.
+What it is given here stands between it and that runner. For every run of B it asks for, a
+run of C of the same number is set going on another thread, in the tree of C — while the
+run's budget of test containers has one to spare — and asked for a run of C, this hands
+back that run's answer on the thread that asked, with what it printed before it. So the
+runs of C are over about when the runs of B are, and nothing of what decides a verdict
+changes: the same code reads the same answers in the same order, and a run that raised
+raises again on the thread that asked for it.
+
+The thread that asks is the one that renews the lease: it renews before each container it
+starts, and that renewal covers the run set beside that start. A run of C never gets a
+renewal of its own.
+
+A validation that ends among its runs of B has had runs of C made for nothing — none
+further than its own runs of B — and one still going is stopped: when the validation raises,
+and before the next validation's smoke run.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+from typing import Protocol, cast
+
+from assay.collect.containers import ContainerBudget
+from assay.collect.validation import ReportFileRunner
+
+# How the pipeline names the tree of C, beside the tree of B.
+WITH_FIX = "with_fix"
+
+
+class _Runner(Protocol):
+    """What this asks of the runner it stands before: ``renew`` and ``start`` on the thread
+    that asks for a run."""
+
+    def renew(self) -> None: ...
+
+    def start(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
+    ) -> tuple[int, str]: ...
+
+
+class _Stoppable(Protocol):
+    """The runner that makes containers, which can end a run going on a thread."""
+
+    def stop(self, thread: int) -> None: ...
+
+    def unstop(self, thread: int) -> None: ...
+
+
+@dataclass
+class _Run:
+    """One run of C set beside a run of B: what it takes, and how it answered."""
+
+    image_digest: str
+    tree: Path
+    test_cmd: Sequence[str]
+    timeout: timedelta
+    report_path: str | None
+    beside: bool = False  # taken by the thread beside
+    askers: bool = False  # the thread that asks for it makes it, and all asked for after it
+    output: list[str] = field(default_factory=list)
+    answer: tuple[int, str] | None = None
+    error: BaseException | None = None
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+class _SideLane:
+    """The runs of C one validation asks for, made in their order on one other thread."""
+
+    def __init__(
+        self,
+        runner: _Runner,
+        budget: ContainerBudget,
+        stop: Callable[[int], None],
+        unstop: Callable[[int], None],
+    ) -> None:
+        self._runner = runner
+        self._budget = budget
+        self._stop = stop
+        self._unstop = unstop
+        self._runs: list[_Run] = []
+        self._thread: threading.Thread | None = None
+        self._stopped = False
+        self._lock = threading.Lock()
+
+    def ask(self, run: _Run) -> None:
+        """Make ``run`` beside, after those asked for before it."""
+        with self._lock:
+            self._runs.append(run)
+            if not self._stopped and (self._thread is None or not self._thread.is_alive()):
+                self._thread = threading.Thread(target=self._go)
+                self._thread.start()
+
+    def hand_back(
+        self, number: int, on_output: Callable[[str], None] | None
+    ) -> tuple[int, str] | None:
+        """The answer of the run ``number`` asked for, when the thread beside took it: waited
+        for, and handed back on the calling thread with what it printed first. None when the
+        thread beside did not take it: the caller makes it, and every run asked for after
+        it, so the runs of C keep their order in the one tree."""
+        with self._lock:
+            run = self._runs[number - 1] if number <= len(self._runs) else None
+            if run is None or not run.beside:
+                for later in self._runs[number - 1 :]:
+                    later.askers = True
+                return None
+        run.done.wait()
+        if on_output is not None:
+            for line in run.output:
+                on_output(line)
+        if run.error is not None:
+            raise run.error
+        return cast(tuple[int, str], run.answer)
+
+    def _take(self) -> _Run | None:
+        """The next run asked for and not taken, with a container to spare for it; None when
+        there is none, or the lane is stopped."""
+        with self._lock:
+            if self._stopped:
+                return None
+            run = next((one for one in self._runs if not one.beside and not one.askers), None)
+            if run is None or not self._budget.try_take():
+                return None
+            run.beside = True
+            return run
+
+    def _go(self) -> None:
+        while True:
+            run = self._take()
+            if run is None:
+                return
+            try:
+                run.answer = self._runner.start(
+                    run.image_digest,
+                    run.tree,
+                    run.test_cmd,
+                    run.timeout,
+                    report_path=run.report_path,
+                    on_output=run.output.append,
+                )
+            except BaseException as error:  # it reaches the thread that asks for the run
+                run.error = error
+            finally:
+                run.done.set()
+                self._budget.give_back()
+
+    def stop(self) -> None:
+        """No more runs beside: the one going is stopped, and has ended when this returns."""
+        with self._lock:
+            self._stopped = True
+            thread = self._thread
+            going = [one for one in self._runs if one.beside and not one.done.is_set()]
+        if thread is None or not going:
+            return
+        self._stop(cast(int, thread.ident))
+        going[0].done.wait()
+        self._unstop(cast(int, thread.ident))
+
+
+def _fix_beside(tree: Path) -> Path:
+    """The tree of C beside a tree of B, as the pipeline lays a candidate's trees out."""
+    return tree.parent / WITH_FIX
+
+
+class Beside(ReportFileRunner):
+    """What a validation is given as its runner, around the runner that renews the lease and
+    makes containers. It has the call of a runner that reads a run's report from a file.
+
+    A validation is told by its runs. The first is the smoke run, on the base's tree. The
+    next are made on one other tree, B's: for each, a run is set beside in the tree that
+    ``c_of`` names for B's tree, C's. The runs then asked for on C's tree are handed the
+    answers of those. A run asked for on a tree that is none of the three begins the next
+    validation, as one on the base's tree does: no validation makes a run in a tree another
+    one made runs in, beside its own three.
+    """
+
+    def __init__(
+        self,
+        runner: _Runner,
+        budget: ContainerBudget,
+        *,
+        c_of: Callable[[Path], Path],
+        stop: Callable[[int], None],
+        unstop: Callable[[int], None],
+    ) -> None:
+        self._runner = runner
+        self._budget = budget
+        self._c_of = c_of
+        self._stop = stop
+        self._unstop = unstop
+        self._lane: _SideLane | None = None
+        self._base: Path | None = None
+        self._tests: Path | None = None
+        self._fix: Path | None = None
+        self._of_c = 0
+
+    @classmethod
+    def around(cls, runner: _Runner, budget: ContainerBudget, containers: object) -> Beside:
+        """A :class:`Beside` before ``runner``, for the pipeline's trees. ``containers`` is
+        the runner that makes the containers, and it can stop a run going on a thread
+        (:class:`_Stoppable`)."""
+        able = cast(_Stoppable, containers)
+        return cls(runner, budget, c_of=_fix_beside, stop=able.stop, unstop=able.unstop)
+
+    def run(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
+    ) -> tuple[int, str]:
+        of_a_tree = tree == self._tests or tree == self._fix
+        smoke = (
+            self._base is None or tree == self._base or (self._tests is not None and not of_a_tree)
+        )
+        if smoke:  # a validation begins with its smoke run
+            self.stop()
+            self._budget.take()  # the validation's own container, for as long as it goes
+            self._lane = _SideLane(self._runner, self._budget, self._stop, self._unstop)
+            self._base, self._tests, self._fix, self._of_c = tree, None, None, 0
+        lane = self._lane
+        assert lane is not None
+        of_c = tree == self._fix
+        try:
+            if of_c:
+                self._of_c += 1
+                answer = lane.hand_back(self._of_c, on_output)
+                if answer is not None:
+                    return answer
+            self._runner.renew()
+            if not smoke and not of_c:  # a run of B: a run of C goes beside it
+                if self._fix is None:
+                    self._tests, self._fix = tree, self._c_of(tree)
+                lane.ask(_Run(image_digest, self._fix, test_cmd, timeout, report_path))
+            return self._runner.start(
+                image_digest, tree, test_cmd, timeout, report_path=report_path, on_output=on_output
+            )
+        except BaseException:
+            lane.stop()  # nothing more is asked of a validation that raised
+            raise
+
+    def stop(self) -> None:
+        """Nothing of the last validation goes on beside, and its own container is let go."""
+        lane, self._lane = self._lane, None
+        if lane is not None:
+            lane.stop()
+            self._budget.give_back()

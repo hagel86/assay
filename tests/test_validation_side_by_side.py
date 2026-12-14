@@ -14,6 +14,7 @@ have been made for nothing, and no run of C before the run of B of its number wa
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -307,12 +308,16 @@ def validate_with(
         from assay.collect.beside import Beside
         from assay.collect.containers import ContainerBudget
 
-        with Beside(
+        beside = Beside(
             runner,
             budget if budget is not None else ContainerBudget(at_once),  # type: ignore[arg-type]
-        ) as beside:
+            c_of=lambda _tree: TREES.with_fix,
+            stop=runner.stop,
+            unstop=runner.unstop,
+        )
+        try:
             return validate(
-                beside,  # type: ignore[arg-type]
+                beside,
                 image_digest=DIGEST,
                 trees=TREES,
                 test_cmd=CMD,
@@ -320,6 +325,8 @@ def validate_with(
                 flake_runs=flake_runs,
                 **more,  # type: ignore[arg-type]
             )
+        finally:
+            beside.stop()
     except Exception as error:
         return error
 
@@ -478,8 +485,8 @@ def test_one_container_at_a_time_is_the_validation_of_before() -> None:
 def test_a_second_container_comes_from_the_run_s_budget_and_goes_back_to_it() -> None:
     # Two validations share a budget of two. While the first keeps a run of C beside its
     # runs of B it holds both containers, and the second cannot so much as start its smoke
-    # run; once the run of C ends a container is free, the second goes on, one at a time
-    # for as long as the first holds one, and at the end both containers are free again.
+    # run; once the run of C ends a container is free and the second goes on. Whatever the
+    # two then take beside, every container is back in the budget when both have ended.
     try:
         from assay.collect.containers import ContainerBudget
 
@@ -487,6 +494,7 @@ def test_a_second_container_comes_from_the_run_s_budget_and_goes_back_to_it() ->
     except Exception as error:  # no budget of containers yet
         pytest.fail(f"a run's budget of two containers: {error!r}")
     table = answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS)))
+    c_going = threading.Event()
     both_going = threading.Event()
     let_c_finish = threading.Event()
     first_runner = ByState(table)
@@ -494,8 +502,11 @@ def test_a_second_container_comes_from_the_run_s_budget_and_goes_back_to_it() ->
 
     def first_gate(state: str, number: int) -> None:
         if (state, number) == ("C", 1):
+            c_going.set()
             assert let_c_finish.wait(20)
-        elif (state, number) == ("B", 1) and first_runner.active == 2:
+        elif (state, number) == ("B", 1):
+            assert c_going.wait(20)
+            assert first_runner.active == 2
             both_going.set()
 
     first_runner.gate = first_gate
@@ -526,30 +537,31 @@ def test_a_second_container_comes_from_the_run_s_budget_and_goes_back_to_it() ->
     assert isinstance(verdicts["first"], Validated)
     assert isinstance(verdicts["second"], Validated)
     assert budget.free == 2
-    assert second_runner.most_at_once == 1  # nothing of it went beside anything
-    assert second_runner.threads == {later.ident}
     assert all(run.ended is not None for run in (*first_runner.runs, *second_runner.runs))
 
 
-def test_the_budget_defaults_from_the_machine_s_processors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_the_budget_defaults_from_the_machine_s_processors(monkeypatch: pytest.MonkeyPatch) -> None:
     try:
-        import assay.collect.containers as containers
+        from assay.collect.containers import ContainerBudget
 
-        monkeypatch.setattr(containers.os, "cpu_count", lambda: 18)
         # One container for every two of the machine's processors, and one at least; a
-        # number written in the config is that number; none is no budget.
-        asked = containers.ContainerBudget.for_the_run
-        found: tuple[object, ...] = (asked(None).permits, asked(3).permits)
-        monkeypatch.setattr(containers.os, "cpu_count", lambda: 3)
-        found = (*found, asked(None).permits)
-        with pytest.raises(ValueError, match="containers"):
-            containers.ContainerBudget(0)
+        # machine that does not tell of its processors counts one. A number written in the
+        # config is that number; none is no budget.
+        monkeypatch.setattr(os, "cpu_count", lambda: 18)
+        found: tuple[object, ...] = (
+            ContainerBudget.for_the_run(None).permits,
+            ContainerBudget.for_the_run(3).permits,
+        )
+        monkeypatch.setattr(os, "cpu_count", lambda: 3)
+        found = (*found, ContainerBudget.for_the_run(None).permits)
+        monkeypatch.setattr(os, "cpu_count", lambda: None)
+        found = (*found, ContainerBudget.for_the_run(None).permits)
+        with pytest.raises(ValueError, match="^a run's budget of containers is at least 1, not 0$"):
+            ContainerBudget(0)
     except Exception as error:  # no budget of containers yet
         pytest.fail(f"the budget of a run by the machine's processors: {error!r}")
 
-    assert found == (9, 3, 1)
+    assert found == (9, 3, 1, 1)
 
 
 def test_before_each_container_starts_the_lease_is_renewed_on_the_calling_thread() -> None:
@@ -557,23 +569,29 @@ def test_before_each_container_starts_the_lease_is_renewed_on_the_calling_thread
     # the thread of a run set beside another, and no run begins without one: a renewal is
     # made before each start on the asking thread, and covers the run set beside that
     # start. A run whose answer is only handed back starts nothing, and renews nothing.
-    runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))))
+    # Each pair waits for each other, so every run of C is one the thread beside took.
+    waits = {number: threading.Barrier(2, timeout=20) for number in (1, 2, 3)}
     events: list[tuple[str, int]] = []
     lock = threading.Lock()
     caller = threading.get_ident()
 
     def began(state: str, number: int) -> None:
-        _ = state, number
         with lock:
             events.append(("began", threading.get_ident()))
+        if state in "BC":
+            waits[number].wait()
 
     def before_run() -> None:
         with lock:
             events.append(("hook", threading.get_ident()))
 
-    runner.gate = began
+    runner = ByState(
+        answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))),
+        gate=began,
+        renew_hook=before_run,
+    )
 
-    outcome = validate_with(runner, at_once=4, renew_hook=before_run)
+    outcome = validate_with(runner, at_once=4)
 
     assert isinstance(outcome, Validated)
     hooks = [thread for kind, thread in events if kind == "hook"]
@@ -582,16 +600,105 @@ def test_before_each_container_starts_the_lease_is_renewed_on_the_calling_thread
     assert len(begins) == 7
     assert set(begins) == {caller, *runner.threads}
     assert set(begins) != {caller}  # some ran on the thread beside
-    # Nothing begins before the first renewal, and after every renewal a container starts
-    # before the next renewal: none is made for nothing.
-    assert events[0][0] == "hook"
+    # After the first renewal one container starts, and after each of the others two — the
+    # run of B and the run of C set beside it — before the next renewal: none is made for
+    # nothing, and nothing starts without one.
     started_after = [0]
     for kind, _ in events:
         if kind == "hook":
             started_after.append(0)
         else:
             started_after[-1] += 1
-    assert len(started_after) == 5 and all(count >= 1 for count in started_after[1:])
+    assert started_after == [0, 1, 2, 2, 2]
+
+
+class Reporting(ByState):
+    """A runner as the pipeline asks it to be when a source names a report file: each run
+    hands back what the command printed beside the report it reads from the file."""
+
+    def run(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
+    ) -> RunResult:
+        _ = report_path
+        if on_output is not None:
+            on_output(f"printed by the run in {tree.name}")
+        return ByState.run(self, image_digest, tree, test_cmd, timeout)
+
+    def start(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
+    ) -> RunResult:
+        return self.run(
+            image_digest, tree, test_cmd, timeout, report_path=report_path, on_output=on_output
+        )
+
+
+@pytest.mark.parametrize("scenario", ["validated", "one run of C reports nothing"])
+def test_what_a_run_set_beside_prints_reaches_the_one_who_asked_on_its_own_thread(
+    scenario: str,
+) -> None:
+    # A caller that names a report file may also ask each run for what the command printed,
+    # as the run goes. A run of C made beside prints where it is made: its printing is kept,
+    # and handed to the caller on its own thread when it asks for that run — before what the
+    # run came to, a refusal too — and nothing is printed by the thread beside.
+    from assay.collect.beside import Beside
+    from assay.collect.containers import ContainerBudget
+
+    per_state, _ = SCENARIOS[scenario]
+    runner = Reporting(answers(per_state))
+    lines: list[str] = []
+    threads: set[int] = set()
+    lock = threading.Lock()
+
+    def say(text: str) -> None:
+        with lock:
+            threads.add(threading.get_ident())
+            lines.append(text)
+
+    def ask(tree: Path) -> RunResult:
+        return beside.run(DIGEST, tree, CMD, TIMEOUT, report_path="/tmp/report.json", on_output=say)
+
+    beside = Beside(
+        runner,
+        ContainerBudget(4),
+        c_of=lambda _tree: TREES.with_fix,
+        stop=runner.stop,
+        unstop=runner.unstop,
+    )
+    # The calls a validation makes: A, three of B, then three of C — the first of which
+    # raises where one reports nothing, and the validation refuses there.
+    try:
+        for tree in [TREES.base, *([TREES.with_tests] * 3)]:
+            ask(tree)
+        if scenario == "validated":
+            for _ in (1, 2, 3):
+                ask(TREES.with_fix)
+        else:
+            with pytest.raises(ReportFileMissing):
+                ask(TREES.with_fix)
+    finally:
+        beside.stop()
+
+    of_c = 3 if scenario == "validated" else 1
+    assert lines == [
+        "printed by the run in a",
+        *(["printed by the run in b"] * 3),
+        *(["printed by the run in c"] * of_c),
+    ]
+    assert threads == {threading.get_ident()}
 
 
 class _LeaseLost(Exception):
@@ -602,13 +709,6 @@ def test_what_the_renewal_raises_ends_the_validation_with_no_run_left_going() ->
     # The lease is found gone before the second run of B would start, while the run of C set
     # beside the first is still going: the validation raises that, and the run of C has been
     # stopped — it was waiting for nothing the validation would ask — before it does.
-    runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))))
-
-    def wait_to_be_stopped(state: str, number: int) -> None:
-        if (state, number) == ("C", 1):
-            assert not runner.halt.wait(0.3)  # ended by the stop, not by its own time
-
-    runner.gate = wait_to_be_stopped
     hooks = []
 
     def before_run() -> None:
@@ -616,7 +716,16 @@ def test_what_the_renewal_raises_ends_the_validation_with_no_run_left_going() ->
         if len(hooks) == 3:
             raise _LeaseLost("the lease is gone")
 
-    error = validate_with(runner, at_once=4, renew_hook=before_run)
+    runner = ByState(
+        answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))), renew_hook=before_run
+    )
+
+    def wait_to_be_stopped(state: str, number: int) -> None:
+        if (state, number) == ("C", 1):
+            assert not runner.halt.wait(0.3)  # ended by the stop, not by its own time
+
+    runner.gate = wait_to_be_stopped
+    error = validate_with(runner, at_once=4)
 
     assert isinstance(error, _LeaseLost) and str(error) == "the lease is gone"
     # The third renewal was for the second run of B: it never began.

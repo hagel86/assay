@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `concurrency.containers`: how many of a run's test containers may be going at once, whatever
+  source and candidate asks for one. Left out, it is one container for every two of the
+  machine's processors, and one at least.
 - `assay web --config FILE [--port N]`: the sign-off queue and each item in a browser, at
   `http://127.0.0.1:8765`. The queue page filters by source and status; an item's page shows
   the statement and its history, the tests, the gates and leak flags, the verdicts, the brief
@@ -109,6 +112,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A candidate's validation runs its repeats of C beside its repeats of B, where the run's
+  budget of containers (`concurrency.containers`) has one to spare: the smoke run first and
+  alone, then each run of B with the run of C of its number on another thread, and the runs
+  of C asked for afterwards handed the answers of those. The verdicts and the records are
+  those of the one-at-a-time validation. Two things differ: a validation that ends among its
+  runs of B has had runs of C made for nothing — never more than its runs of B, and one still
+  going is stopped — and the lease is renewed before each start on the thread that validates,
+  which covers the run set beside that start. With `concurrency.containers: 1` a validation
+  runs its test containers one after the other, as before; a repository whose tests cannot run
+  in two trees at once — a test that listens on a fixed port, or writes outside its tree —
+  wants that.
+- `environment.test_parallelism` is refused, naming `concurrency.containers` in its place:
+  nothing ever read it. Every collector config's digest changes once more, as each source's
+  environment lost a field, so a run interrupted before this version cannot be resumed after
+  it.
 - An eval config that leaves out `max_parallel` no longer runs two trials at once: the run
   takes as many as the machine holds, one trial for every `sandbox.cpus` processors and for
   every `sandbox.memory_mb` of memory, whichever holds fewer, and one at least (four on eight

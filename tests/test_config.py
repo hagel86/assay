@@ -275,7 +275,7 @@ def test_how_many_test_containers_a_run_keeps_at_once_is_configured_and_shapes_n
     )
     with pytest.raises(ConfigError) as exc_info:
         parse_config({**document(), "concurrency": {"containers": 0}})
-    assert problems_of(exc_info) == ["concurrency.containers: expected an integer >= 1"]
+    assert problems_of(exc_info) == ["concurrency.containers: must be >= 1, got 0"]
 
 
 def test_test_parallelism_is_refused_and_says_what_to_write_instead() -> None:
@@ -955,9 +955,12 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # default, which take part.
 # Moved: retention gained rejection_log_bytes (default 64 MiB), which takes part.
 # Moved: review gained min_brief_chars (default 40), which takes part.
-GOLDEN_DOCUMENT_HASH = "sha256:10cfff72a797d05b38ea2b581b16dd9a810180aaca4ec29170b37b2423756f02"
-GOLDEN_NON_ASCII_HASH = "sha256:4cd61ae2221be4cd2c2b4c7694e675830c9be1f1750f2439bfa7ce9836e4ac31"
-GOLDEN_DOCS_SITE_HASH = "sha256:335c587f141b7b7d9012da5d943f200dc5744a755b6f8a511bb7bf9c3e654b92"
+# Moved: each source's environment lost test_parallelism, which took part and which nothing
+# ever read; how many test containers a run keeps at once is concurrency.containers, which
+# takes part in no source's digest.
+GOLDEN_DOCUMENT_HASH = "sha256:3a5d1a3ebac0f0dd9c69eab49d0d7d619e91c287dd4821be1b39c3241867e51d"
+GOLDEN_NON_ASCII_HASH = "sha256:07231240993d2583beb8fa6cbf19d648e602a550bd09277719a94b0010731f82"
+GOLDEN_DOCS_SITE_HASH = "sha256:422240bea6ded3afbde08beafc3c9847a6318343f06298deef351f7e875e4f84"
 
 
 def test_config_hash_of_the_reference_document_is_a_known_value() -> None:
