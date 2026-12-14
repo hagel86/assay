@@ -313,6 +313,26 @@ def test_the_candidates_ended_before_the_failure_are_the_run_s() -> None:
     assert settled(line) == ([1], DAEMON_GONE)
 
 
+def test_a_candidate_cut_off_by_a_failure_is_not_moved_over_and_the_failure_is_raised() -> None:
+    # The first listed is still going when the third fails. The run ends there, and the first
+    # is cut off: it finished nothing, so the line moves over nothing from it on — not over
+    # the second either, which had ended but stands behind the first in the listing. The
+    # failure behind is the line's all the same: it is what ends the run.
+    taking = Taking()
+    taking.hold(1)
+    taking.fail(3, OSError("the daemon is gone"))
+    line, *_ = a_line(taking, 3)
+    for number in (1, 2, 3):
+        line.take(a_pull(number))
+    line.serve(until=taking.has_ended(2, 3))
+
+    taking.waits[1].set()  # let go: its next call is refused, the run having begun ending
+    line.wait()
+
+    assert settled(line) == ([], DAEMON_GONE)
+    assert settled(line) == ([], DAEMON_GONE)  # asked again: the same failure, and nothing moved
+
+
 def test_nothing_is_taken_once_the_line_is_closed() -> None:
     taking = Taking()
     line, *_ = a_line(taking, 2)

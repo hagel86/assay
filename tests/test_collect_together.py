@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import signal
 import threading
+import time
 from dataclasses import fields
 from datetime import timedelta
 from pathlib import Path
@@ -420,6 +421,47 @@ def test_a_crash_in_one_candidate_ends_the_run_and_the_next_run_takes_what_is_le
         assert catalog.get_watermark(SOURCE_ID) == mark_of(history, 4)
 
     assert {pull for pull, *_ in again.timeline} == {2}
+
+
+def test_the_watermark_stays_before_a_candidate_cut_off_by_another_s_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # The first listed is still in its runs of B when the fourth crashes. The run ends there:
+    # the first is cut off — its runs are stopped once the run has begun ending — and it
+    # finished nothing, so the watermark has not moved at all, though the second and the
+    # third, behind it in the listing, ended with their records written. The next run takes
+    # the first and the fourth, and skips those two.
+    history = landed(git_repo)
+    written = records_written(monkeypatch)
+    runner: ByTree
+
+    def gate(pull: int, state: str, number: int) -> None:
+        if pull == 4 and state == "A":
+            once_written(written, (2, 3))
+            raise OSError("the daemon is gone")
+        if (pull, state, number) == (1, "B", 3):
+            deadline = time.monotonic() + 10
+            while not runner.stopped_now:  # held until a thread is told to stop: the run is ending
+                assert time.monotonic() < deadline, "the run never began ending"
+                time.sleep(0.01)
+
+    runner = ByTree(answers(), gate=gate)
+    again = ByTree(answers())
+    with FileCatalog(tmp_path / "catalog", clock=Clock()) as catalog:
+        first = mined(history, catalog, runner, tmp_path / "work-first", candidates=4, containers=8)
+
+        assert (type(first), str(first)) == (OSError, "the daemon is gone"), first
+        assert catalog.get_watermark(SOURCE_ID) is None  # not over the candidate cut off
+        assert catalog.known_task_ids(SOURCE_ID) == tuple(TASK.format(number) for number in (2, 3))
+        second = mined(
+            history, catalog, again, tmp_path / "work-second", candidates=4, containers=8
+        )
+
+        assert isinstance(second, CollectResult) and second.stopped == "done", second
+        assert (second.records, second.known) == ((TASK.format(1), TASK.format(4)), (2, 3))
+        assert catalog.get_watermark(SOURCE_ID) == mark_of(history, 4)
+
+    assert {pull for pull, *_ in again.timeline} == {1, 4}
 
 
 def test_the_bound_of_a_run_counts_candidates_as_it_does_one_at_a_time(
