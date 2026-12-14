@@ -74,7 +74,7 @@ def _seed_env(
     distinct: bool = False,
 ) -> tuple[EvalConfig, TreeCache]:
     """A catalog of ``n_tasks`` admitted tasks over one repository, and a config over it.
-    With ``distinct``, every task has a base commit of its own that carries a file naming
+    With ``distinct``, every task has a base commit of its own whose ``task.py`` names
     the task, so a trial's tree says which task it is."""
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
@@ -114,7 +114,7 @@ def _seed_env(
     bases = {i: base_sha for i in range(1, n_tasks + 1)}
     if distinct:
         for i in range(1, n_tasks + 1):
-            (repo / f"task_{i}.py").write_text(f"TASK = {i}\n", encoding="utf-8")
+            (repo / "task.py").write_text(f"TASK = {i}\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repo), "add", "."], env=env, check=True)
             subprocess.run(
                 ["git", "-C", str(repo), "commit", "-m", f"task {i}"],
@@ -564,10 +564,11 @@ def test_parallel_workers_cap_overlap_single_thread_store_and_record_worker_exce
 
 
 def _graded_log(f2p: str) -> str:
-    """A pytest-json report with its fail-to-pass test in the outcome ``f2p``."""
+    """A pytest-json report with its fail-to-pass test in the outcome ``f2p``, and the
+    exit code pytest answers for it."""
     return json.dumps(
         {
-            "exitcode": 0,
+            "exitcode": 0 if f2p == "passed" else 1,
             "tests": [
                 {"nodeid": "tests/test_app.py::test_f2p", "outcome": f2p},
                 {"nodeid": "tests/test_app.py::test_p2p", "outcome": "passed"},
@@ -588,9 +589,8 @@ class _ByTask:
         self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: Any
     ) -> tuple[int, str]:
         _ = image_digest, test_cmd, timeout
-        found = [int(path.stem.removeprefix("task_")) for path in tree.glob("task_*.py")]
-        assert len(found) == 1, found
-        return (0, _graded_log("passed")) if found[0] % 2 else (1, _graded_log("failed"))
+        number = int((tree / "task.py").read_text(encoding="utf-8").partition("=")[2])
+        return (0, _graded_log("passed")) if number % 2 else (1, _graded_log("failed"))
 
 
 class _AnsweringAdapter(FakeAdapter):
@@ -677,7 +677,10 @@ def test_a_config_silent_on_max_parallel_runs_what_the_machine_holds_as_one_at_a
             for row in rows
         }
 
-    serial = outcomes(tmp_path / "serial", FakeBackend(script=[]), 1)
+    one_at_a_time = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.0)) for _ in range(8)]
+    )
+    serial = outcomes(tmp_path / "serial", one_at_a_time, 1)
     together = _Together(at_once=4)
     # None is what the command passes for a config that says nothing.
     assert outcomes(tmp_path / "together", together, None) == serial
@@ -725,9 +728,7 @@ def test_on_the_openshell_backend_a_silent_config_runs_the_backend_s_limit(
     sandbox = on_gateway.sandbox
     capped = replace(
         on_gateway,
-        sandbox=replace(
-            sandbox, openshell=replace(sandbox.openshell, max_parallel=3)
-        ),
+        sandbox=replace(sandbox, openshell=replace(sandbox.openshell, max_parallel=3)),
     )
     assert run_module._workers_for(capped, None) == 3
     # Asked for more than the limit, a run is held to it and told so.

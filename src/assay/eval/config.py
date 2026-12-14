@@ -270,7 +270,11 @@ def parse_eval_config(data: object) -> EvalConfig:
     cc_raw = root.get("collector_config")
     collector_config = v.text(cc_raw, "collector_config") if cc_raw is not None else None
     epochs = v.int_min(root.get("epochs", 3), "epochs", 1, 3)
-    max_parallel = v.int_min(root.get("max_parallel", 2), "max_parallel", 1, 2)
+    # Left out, the run decides from the machine (assay.eval.run._workers_for): the config
+    # then holds no number of its own.
+    max_parallel = (
+        v.int_min(root["max_parallel"], "max_parallel", 1, 2) if "max_parallel" in root else None
+    )
 
     tasks = _parse_tasks(v, root.get("tasks"))
     prompt = _parse_prompt(v, root.get("prompt"))
@@ -452,7 +456,7 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
                 workspace=v.text(om.get("workspace", "default"), "sandbox.openshell.workspace")
                 or "default",
                 max_parallel=v.int_min(
-                    om.get("max_parallel", 2), "sandbox.openshell.max_parallel", 1, 2
+                    om.get("max_parallel", 8), "sandbox.openshell.max_parallel", 1, 8
                 ),
             )
     return SandboxConfig(

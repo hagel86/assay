@@ -82,6 +82,7 @@ from assay.eval.types import (
     BudgetSpec,
     EvalConfig,
     HarnessSpec,
+    SandboxConfig,
     arm_fingerprint,
     canonical_json,
     prompt_hash,
@@ -242,7 +243,7 @@ def run_eval(
     dry_run: bool = False,
     include_held_out: bool = False,
     keep_workdirs: bool = False,
-    workers: int = 1,
+    workers: int | None = 1,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
     store_factory: Callable[[FileCatalog], EvalStore] = EvalStore,
     adapter_factory: Callable[[HarnessSpec], HarnessAdapter] = adapter_for,
@@ -256,7 +257,11 @@ def run_eval(
     secrets: Sequence[str] = (),
     findings: Path = FINDINGS,
 ) -> RunOutcome:
-    """Plan and execute an eval run with bounded worker parallelism (EV10a + EV10b)."""
+    """Plan and execute an eval run with bounded worker parallelism (EV10a + EV10b).
+
+    ``workers`` is how many trials run at once; None is what the machine holds
+    (:func:`_workers_for`).
+    """
     effective_workers = _workers_for(config, workers)
     try:
         cat = catalog_factory(config.catalog_path())
@@ -748,12 +753,41 @@ def _openshell_refusal(sandbox: OpenShellBackend, findings: Path) -> str | None:
     return gate_refusal(findings)
 
 
-def _workers_for(config: EvalConfig, workers: int) -> int:
-    """How many trials at once: what was asked, and on the OpenShell backend no more than its
-    limit, with a note said when that is less."""
-    wanted = max(1, workers)
+def _machine_memory_mb() -> int | None:
+    """The memory the machine has, in MiB; None where the machine does not tell."""
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        return None
+    return pages // (1024 * 1024)
+
+
+def _held_by_the_machine(sandbox: SandboxConfig) -> int:
+    """How many trials at once the machine holds a sandbox like ``sandbox``: one for every
+    ``cpus`` of its processors and for every ``memory_mb`` of its memory, whichever holds
+    fewer — and one at least. Memory the machine does not tell of bounds nothing."""
+    by_cpus = int((os.cpu_count() or 1) // sandbox.cpus)
+    memory_mb = _machine_memory_mb()
+    by_memory = by_cpus if memory_mb is None else memory_mb // sandbox.memory_mb
+    return max(1, min(by_cpus, by_memory))
+
+
+def _workers_for(config: EvalConfig, workers: int | None) -> int:
+    """How many trials at once.
+
+    A number asked for is that number. None — a config that says nothing — is what the
+    backend holds: on the OpenShell backend its own limit, since its sandboxes run on the
+    gateway and not on this machine; on any other, what this machine holds
+    (:func:`_held_by_the_machine`). On the OpenShell backend no run goes over the limit,
+    with a note said when a run asked for more.
+    """
     limit = config.sandbox.openshell.max_parallel
-    if config.sandbox.backend == "openshell" and wanted > limit:
+    on_gateway = config.sandbox.backend == "openshell"
+    if workers is None:
+        wanted = limit if on_gateway else _held_by_the_machine(config.sandbox)
+    else:
+        wanted = max(1, workers)
+    if on_gateway and wanted > limit:
         print(
             f"assay: max_parallel {wanted} is above sandbox.openshell.max_parallel ({limit}):"
             f" running {limit} at once",
