@@ -270,11 +270,11 @@ def parse_eval_config(data: object) -> EvalConfig:
     cc_raw = root.get("collector_config")
     collector_config = v.text(cc_raw, "collector_config") if cc_raw is not None else None
     epochs = v.int_min(root.get("epochs", 3), "epochs", 1, 3)
-    # Left out, the run decides from the machine (assay.eval.run._workers_for): the config
-    # then holds no number of its own.
-    max_parallel = (
-        v.int_min(root["max_parallel"], "max_parallel", 1, 2) if "max_parallel" in root else None
-    )
+    # Left out (0), how many trials run at once is what the run's backend holds
+    # (assay.eval.run._workers_for).
+    max_parallel = 0
+    if "max_parallel" in root:
+        max_parallel = v.int_min(root["max_parallel"], "max_parallel", 1, max_parallel)
 
     tasks = _parse_tasks(v, root.get("tasks"))
     prompt = _parse_prompt(v, root.get("prompt"))
@@ -429,6 +429,9 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
     m = v.mapping(raw, "sandbox", keys)
     if m is None:
         return SandboxConfig()
+    backend = v.choice(
+        m.get("backend", "docker"), "sandbox.backend", ("docker", "openshell"), "docker"
+    )
     mem_raw = m.get("memory", "4g")
     mem_m = _MEMORY.fullmatch(mem_raw) if isinstance(mem_raw, str) else None
     if mem_m is None:
@@ -437,7 +440,10 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
     else:
         amt = int(mem_m.group(1))
         mem_str, mem_mb = str(mem_raw), amt * 1024 if mem_m.group(2).lower() == "g" else amt
-    os_spec = OpenShellSpec()
+    # Eight sandboxes were measured together on one gateway and nothing beyond: the OpenShell
+    # backend's limit where a config writes none. Another backend never reads the limit, and a
+    # config there keeps the one it had.
+    os_spec = OpenShellSpec(max_parallel=8) if backend == "openshell" else OpenShellSpec()
     if m.get("openshell") is not None:
         om = v.mapping(
             m["openshell"],
@@ -456,13 +462,14 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
                 workspace=v.text(om.get("workspace", "default"), "sandbox.openshell.workspace")
                 or "default",
                 max_parallel=v.int_min(
-                    om.get("max_parallel", 8), "sandbox.openshell.max_parallel", 1, 8
+                    om.get("max_parallel", os_spec.max_parallel),
+                    "sandbox.openshell.max_parallel",
+                    1,
+                    8,
                 ),
             )
     return SandboxConfig(
-        backend=v.choice(
-            m.get("backend", "docker"), "sandbox.backend", ("docker", "openshell"), "docker"
-        ),
+        backend=backend,
         cpus=v.pos_float(m.get("cpus", 2.0), "sandbox.cpus", 2.0),
         memory=mem_str,
         memory_mb=mem_mb,

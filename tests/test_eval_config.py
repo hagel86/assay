@@ -252,16 +252,21 @@ def test_a_config_silent_on_how_many_run_at_once_leaves_the_number_to_the_run() 
 def test_the_openshell_backend_s_own_limit_defaults_to_what_was_measured_on_a_gateway() -> None:
     # Eight sandboxes at once were measured on one gateway and nothing beyond: that is the
     # backend's default limit, with its block left out and with the block there and silent,
-    # and a config may raise it.
+    # and a config may lower it and raise it.
     for sandbox in ({"backend": "openshell"}, {"backend": "openshell", "openshell": {}}):
         loaded = parse_eval_config(_minimal_doc(sandbox=sandbox)).sandbox
 
         assert loaded.openshell.max_parallel == 8
 
-    raised = parse_eval_config(
-        _minimal_doc(sandbox={"backend": "openshell", "openshell": {"max_parallel": 12}})
-    )
-    assert raised.sandbox.openshell.max_parallel == 12
+    for written in (1, 12):
+        limit = {"max_parallel": written}
+        loaded = parse_eval_config(
+            _minimal_doc(sandbox={"backend": "openshell", "openshell": limit})
+        ).sandbox
+        assert loaded.openshell.max_parallel == written
+    # Another backend never reads the limit, and a config there keeps the one it had.
+    docker = parse_eval_config(_minimal_doc(sandbox={})).sandbox
+    assert docker.openshell.max_parallel == 2
 
 
 def test_gateway_backed_arm_requires_token_caps_and_nonempty_hosts() -> None:

@@ -72,10 +72,12 @@ def _seed_env(
     with_cred: bool = False,
     with_upstream: bool = False,
     distinct: bool = False,
+    sandbox: dict[str, Any] | None = None,
 ) -> tuple[EvalConfig, TreeCache]:
     """A catalog of ``n_tasks`` admitted tasks over one repository, and a config over it.
     With ``distinct``, every task has a base commit of its own whose ``task.py`` names
-    the task, so a trial's tree says which task it is."""
+    the task, so a trial's tree says which task it is. With ``sandbox``, the config's
+    sandbox block is that."""
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
     (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
@@ -207,6 +209,8 @@ def _seed_env(
         doc["arms"][0]["credential"] = "sub"
         # The gateway runs in a container, and only the config can say in which image.
         doc["sandbox"] = {"gateway_image": GATEWAY_IMAGE}
+    if sandbox is not None:
+        doc["sandbox"] = sandbox
     if with_upstream:
         doc["gateway"] = {
             "upstreams": [
@@ -738,9 +742,8 @@ def test_what_the_machine_holds_comes_from_its_processors_and_its_memory_togethe
 def test_on_the_openshell_backend_a_silent_config_runs_the_backend_s_limit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    cfg, _ = _seed_env(tmp_path, n_tasks=1)
-    assert cfg.max_parallel == 0
-    on_gateway = replace(cfg, sandbox=replace(cfg.sandbox, backend="openshell"))
+    on_gateway, _ = _seed_env(tmp_path, n_tasks=1, sandbox={"backend": "openshell"})
+    assert on_gateway.max_parallel == 0
     assert run_module._workers_for(on_gateway, 0) == 8
     assert run_module._workers_for(on_gateway, 1) == 1  # one asked for is one
     assert capsys.readouterr() == ("", "")  # nothing above the limit: nothing to say

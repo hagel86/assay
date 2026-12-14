@@ -64,9 +64,7 @@ class OpenShellSpec:
     binary: str = "openshell"
     boundary_policy: str = "policies/boundary.yaml"
     workspace: str = "default"
-    # How many sandboxes a run keeps at once on the gateway at most. Eight were measured
-    # together on one gateway and nothing beyond; a config may raise it.
-    max_parallel: int = 8
+    max_parallel: int = 2
 
 
 @dataclass(frozen=True)
@@ -182,10 +180,7 @@ class EvalConfig:
     tasks: TasksSpec = TasksSpec()
     prompt: PromptSpec = PromptSpec()
     epochs: int = 3
-    # How many trials run at once. None leaves it to the run, which gives a trial to every
-    # sandbox.cpus processors and sandbox.memory_mb of memory the machine has — so a config
-    # that says nothing here is the same config on every machine.
-    max_parallel: int | None = None
+    max_parallel: int = 2
     sandbox: SandboxConfig = SandboxConfig()
     trees: TreesSpec = TreesSpec()
     patch: PatchSpec = PatchSpec()
