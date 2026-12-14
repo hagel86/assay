@@ -218,7 +218,10 @@ class Beside(ReportFileRunner):
         self._c_of = c_of
         self._stop = stop
         self._unstop = unstop
-        self._held = False  # the validation going holds a container of the run's budget
+        # Set while the validation going holds a container of the run's budget. An event and
+        # not a flag: it is asked by its truth alone, and of a flag set to False the generator
+        # makes a mutant that no test could tell from it.
+        self._held = threading.Event()
         self._forget()
 
     def _forget(self) -> None:
@@ -255,7 +258,7 @@ class Beside(ReportFileRunner):
         if smoke:  # a validation begins with its smoke run
             self.stop()
             self._budget.take()  # the validation's own container, for as long as it goes
-            self._held = True
+            self._held.set()
             self._forget()
             self._lane = _SideLane(self._runner, self._budget, self._stop, self._unstop)
             self._base = tree
@@ -295,6 +298,6 @@ class Beside(ReportFileRunner):
         lane = self._lane
         if lane is not None and not lane.ended:
             lane.stop()
-        if self._held:
-            self._held = False
+        if self._held.is_set():
+            self._held.clear()
             self._budget.give_back()
