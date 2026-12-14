@@ -576,3 +576,21 @@ def test_nothing_is_kept_where_something_else_stands_in_the_way_of_the_directory
         assert in_the_way.is_symlink()
     else:
         assert in_the_way.read_text(encoding="utf-8") == "not a directory\n"
+
+
+@pytest.mark.parametrize(
+    ("url", "a_path"),
+    [
+        ("/srv/repos/r.git", True),
+        ("../repos/r.git", True),
+        ("https://github.com/o/r.git", False),
+        ("ssh://git@example.com/o/r.git", False),
+        ("git@example.com:o/r.git", False),  # scp-like: a host before the colon, no scheme
+        ("file:///srv/repos/r.git", False),  # a transport, though it names this machine
+    ],
+)
+def test_whether_a_clone_url_names_a_path_on_this_machine(url: str, a_path: bool) -> None:
+    # A clone by a path links the remote's objects, and a run keeps no clone of it. Every
+    # other name takes them over a transport, an scp-like address included: a colon before
+    # the first slash.
+    assert git.is_a_path(url) is a_path
