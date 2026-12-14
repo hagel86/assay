@@ -509,7 +509,7 @@ def test_what_a_served_call_raises_reaches_the_worker_that_asked() -> None:
 def test_only_the_thread_that_lists_is_served_once_the_run_began_ending() -> None:
     owner = Owner()
     handed = Handed(StandIn(), owner)
-    owner.ending = True
+    owner.ending.set()
     answered: list[object] = []
 
     def ask() -> None:

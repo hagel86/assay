@@ -32,8 +32,6 @@ from assay.sources.base import PullRequest
 # and the ``(task id, code)`` of every decision it wrote.
 Answer = tuple[str | None, list[tuple[str, str]]]
 Take = Callable[[PullRequest, Any, Any], Answer]
-# On the owner's queue, in a call's place: something it waits for has changed.
-_WAKE = object()
 
 
 class Ended(Exception):
@@ -58,7 +56,6 @@ class _Place:
     """A listed pull's place in the line, and how its candidate ended."""
 
     pull: PullRequest
-    at: int  # where in the line
     known: bool = False  # the catalog knows it already: nothing was taken
     answer: Answer | None = None
     error: BaseException | None = None
@@ -71,14 +68,14 @@ class Owner:
 
     def __init__(self) -> None:
         self.thread = threading.get_ident()
-        self._asks: queue.Queue[_Ask | object] = queue.Queue()
-        self.ending = False  # set once nothing more is done for a worker
+        self._asks: queue.Queue[_Ask | None] = queue.Queue()  # a call, or None: something changed
+        self.ending = threading.Event()  # set once nothing more is done for a worker
 
     def call(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """``function(*args, **kwargs)`` on this thread; a worker that asks waits for it."""
         if threading.get_ident() == self.thread:
             return function(*args, **kwargs)
-        if self.ending:
+        if self.ending.is_set():
             raise Ended() from None
         ask = _Ask(function, args, kwargs)
         self._asks.put(ask)
@@ -90,7 +87,7 @@ class Owner:
     def wake(self) -> None:
         """Tell the thread that lists, where it waits for something to change, that
         something has."""
-        self._asks.put(_WAKE)
+        self._asks.put(None)
 
     def serve(self, until: Callable[[], bool]) -> None:
         """Run what the workers hand over until ``until`` holds. It is asked whenever
@@ -100,7 +97,7 @@ class Owner:
             if not isinstance(item, _Ask):
                 continue
             try:
-                if self.ending:  # asked for before the run began ending: not run now
+                if self.ending.is_set():  # asked for before the run began ending: not run now
                     raise Ended() from None
                 item.answer = item.function(*item.args, **item.kwargs)
             except Exception as error:  # it reaches the worker that asked
@@ -167,32 +164,47 @@ class Together:
         self._threads: list[threading.Thread] = []
         self._free = at_once  # workers without a candidate
         self._running: set[int] = set()  # the threads with one
-        self._failed: _Place | None = None  # the first to fail of itself, in the line's order
-        self._ended = False
         self._lock = threading.Lock()
 
     def known(self, pull: PullRequest) -> None:
         """A pull the catalog knows already: it takes its place in the line, ended."""
-        self._places.append(_Place(pull, len(self._places), known=True))
+        self._places.append(_Place(pull, known=True))
 
     def take(self, pull: PullRequest) -> bool:
         """Hand ``pull`` to a worker, waiting for one to be free and serving the workers
-        meanwhile. False when nothing more is taken — a candidate has failed — and then
-        this pull is not taken either."""
-        place = _Place(pull, len(self._places))
+        meanwhile. False when nothing more is taken — a candidate has failed, or the line is
+        closed — and then this pull is not taken either."""
+        place = _Place(pull)
         self._places.append(place)
         if self._at_once == 1:
             self._go(place)
             return True
+        if self._owner.ending.is_set():  # closed: nothing more is taken
+            return False
         if not self._threads:
             self._start()
-        self._owner.serve(until=lambda: self._failed is not None or self._free > 0)
-        if self._failed is not None or self._ended:
+        self._owner.serve(until=lambda: self._failed() is not None or self._free > 0)
+        if self._failed() is not None:  # a candidate in flight has failed: none more is taken
             return False
         with self._lock:
             self._free -= 1
         self._waiting.put(place)
         return True
+
+    def _failed(self) -> _Place | None:
+        """The first candidate in the line that failed of itself and has ended. One ended
+        because the run began ending is no failure of its own; a failure ends the run
+        wherever in the line it stands."""
+        return next(
+            (
+                place
+                for place in self._places
+                if place.error is not None
+                and not isinstance(place.error, Ended)
+                and place.done.is_set()
+            ),
+            None,
+        )
 
     def serve(self, until: Callable[[], bool]) -> None:
         """Run what the workers hand over until ``until`` holds: for the thread that lists
@@ -212,10 +224,9 @@ class Together:
                 yield place
                 continue
             # Still going, or ended when the run began ending: from here nothing is the
-            # run's to move over. A candidate that failed of itself ends the run, wherever
-            # in the line it stands.
-            failed = self._failed
-            if failed is not None and failed.done.is_set():
+            # run's to move over.
+            failed = self._failed()
+            if failed is not None:
                 error = failed.error
                 assert error is not None
                 raise error
@@ -224,14 +235,13 @@ class Together:
     def wait(self) -> None:
         """Every candidate handed over has ended, when this returns. One that failed has
         ended the others, their runs stopped, since nothing more will be taken."""
-        self._owner.serve(until=lambda: self._failed is not None or self._free == self._at_once)
+        self._owner.serve(until=lambda: self._failed() is not None or self._free == self._at_once)
         self.close()
 
     def close(self) -> None:
         """Nothing more is taken, and nothing goes on: the runs going on are ended, and
         every worker has ended when this returns. Each thread is let start runs again."""
-        self._ended = True
-        self._owner.ending = True
+        self._owner.ending.set()
         with self._lock:
             going = list(self._running)
         if self._ends is not None:
@@ -258,12 +268,6 @@ class Together:
             place.answer = self._take(place.pull, self._catalog, self._journal)
         except BaseException as error:
             place.error = error
-            with self._lock:
-                # One ended because the run is ending is no failure of its own.
-                if not isinstance(error, Ended) and (
-                    self._failed is None or place.at < self._failed.at
-                ):
-                    self._failed = place
         finally:
             place.done.set()
             self._owner.wake()
