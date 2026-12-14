@@ -1129,3 +1129,79 @@ def test_a_validation_whose_smoke_run_raised_gives_its_container_back() -> None:
     assert not later.is_alive(), "the next validation waits for a container for ever"
     assert isinstance(verdicts["second"], Validated), verdicts["second"]
     assert budget.free == 1
+
+
+def test_a_validation_that_goes_on_after_a_run_that_raised_keeps_its_container() -> None:
+    # A run of B may raise and the validation go on: the other runs of its state decide over
+    # the one that left no report. The validation is going still, and it holds its container
+    # until it ends — with one container in all, nothing else goes beside in the meantime.
+    from assay.collect.beside import Beside
+    from assay.collect.containers import ContainerBudget
+
+    budget = ContainerBudget(1)
+    free_at: list[tuple[str, int]] = []  # a state, and what the budget had free as its run began
+
+    class BuildBreaks(TwoCandidates):
+        """The first candidate's runs after its smoke run raise: its tree of B builds in no
+        container. What the budget had free is noted as each of its runs begins."""
+
+        __test__ = False
+
+        def start(
+            self,
+            image_digest: str,
+            tree: Path,
+            test_cmd: Sequence[str],
+            timeout: timedelta,
+            *,
+            report_path: str | None = None,
+            on_output: Callable[[str], None] | None = None,
+        ) -> RunResult:
+            number, state = self._state(tree)
+            if number == 2:
+                return super().start(
+                    image_digest,
+                    tree,
+                    test_cmd,
+                    timeout,
+                    report_path=report_path,
+                    on_output=on_output,
+                )
+            with self._lock:
+                self.tick += 1
+                self.begun.append((number, state, self.tick))
+                self.tick += 1
+                self.ended.append((number, state, self.tick))
+                free_at.append((state, budget.free))
+            if state == "A":
+                return ran(ALL_PASS)
+            raise ReportFileMissing("/tmp/report.json", 1, "")
+
+    runner = BuildBreaks()
+    beside = Beside.around(runner, budget, runner)
+    try:
+        first = validate(
+            beside,
+            image_digest=DIGEST,
+            trees=runner.first,
+            test_cmd=CMD,
+            timeout=TIMEOUT,
+            flake_runs=2,
+        )
+        assert isinstance(first, Rejected)
+        assert budget.free == 0  # held until the next validation's smoke run lets it go
+        second = validate(
+            beside,
+            image_digest=DIGEST,
+            trees=runner.second,
+            test_cmd=CMD,
+            timeout=TIMEOUT,
+            flake_runs=2,
+        )
+    finally:
+        beside.stop()
+
+    assert isinstance(second, Validated), second
+    assert len(free_at) >= 3, free_at  # a smoke run, and runs that went on after one raised
+    assert [free for _, free in free_at] == [0] * len(free_at), free_at
+    assert budget.free == 1
