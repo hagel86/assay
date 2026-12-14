@@ -143,8 +143,10 @@ def run_collect(
         ):
             print("the catalog's lease is held by another run")
             return 0
-        forget_stale_clone_caches(_catalog_root(config), config.retention.clone_cache)
         try:
+            # Within the reach of the release: the lease is taken by now, and whatever ends
+            # the run from here lets it go.
+            forget_stale_clone_caches(_catalog_root(config), config.retention.clone_cache)
             workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
             try:
                 code = _run_sources(

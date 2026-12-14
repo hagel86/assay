@@ -76,12 +76,13 @@ def clone_cache_dir(catalog_root: Path, source_id: str) -> Path | None:
 def forget_stale_clone_caches(catalog_root: Path, retention: timedelta) -> None:
     """Remove every clone cache of the catalog at ``catalog_root`` that no run has reached for
     longer than ``retention``. A run dates the clone of each source it reaches, whether or
-    not it had a candidate, so what goes is what no run has wanted for that long."""
+    not it had a candidate, so what goes is what no run has wanted for that long. A directory
+    that cannot be looked into is left as it is: nothing in it is removed, and nothing fails."""
     root = clone_cache_root(catalog_root)
     if root is None:
         return
     cutoff = time.time() - retention.total_seconds()
-    with contextlib.suppress(FileNotFoundError):
+    with contextlib.suppress(OSError):
         for kept in root.iterdir():
             if kept.is_dir() and not kept.is_symlink() and kept.stat().st_mtime <= cutoff:
                 shutil.rmtree(kept, ignore_errors=True)
