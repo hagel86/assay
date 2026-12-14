@@ -95,8 +95,8 @@ class EnvironmentConfig:
     log_parser: str = ""
     resources: Resources = Resources()
     test_timeout: timedelta = timedelta(minutes=15)
-    test_parallelism: int = 1
     report_path: str | None = None
+    cache_volumes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -161,6 +161,9 @@ class SourceConfig:
 class Concurrency:
     sources: int = 4
     candidates_per_source: int = 8
+    # How many test containers a run keeps going at once; None — left out — is one for every
+    # two of the machine's processors.
+    containers: int | None = None
 
 
 # The least a requirements brief may be long, when a config names no other minimum: about
@@ -453,6 +456,48 @@ def _names_a_file_outside_the_tree(text: str) -> bool:
     )
 
 
+_CACHE_MESSAGE = (
+    "expected a list of absolute paths in the container, outside /work and not / itself, "
+    "with no '..', no ':' and no control character"
+)
+
+
+def _cache_paths(value: Any, path: str, r: _Collector) -> tuple[str, ...] | None:
+    """The paths in the container a source's containers keep between runs
+    (``environment.cache_volumes``): each a place a volume can be mounted where nothing else
+    would be hidden by it. The refusal of a place is one fixed line, quoting nothing from the
+    value; a path is quoted only to say it is listed twice."""
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        r.add(path, _CACHE_MESSAGE)
+        return None
+    if any(not _names_a_cache_path(item) for item in value):
+        r.add(path, _CACHE_MESSAGE)
+        return None
+    seen: set[str] = set()
+    for item in value:
+        if item in seen:
+            r.add(path, f"{item} is listed twice")
+        seen.add(item)
+    return tuple(value)
+
+
+def _names_a_cache_path(text: str) -> bool:
+    """Whether ``text`` names a directory a volume can be mounted at in a container: absolute,
+    spelled as one path (no doubled or trailing slash), with no control character in it,
+    climbing nowhere, with no colon, and neither the root nor under ``/work``. The root would
+    hide the image, the tree is mounted at ``/work`` and a volume there would hide a
+    candidate's files, and a colon is what separates a volume from its path in a mount."""
+    parts = text.split("/")
+    return (
+        text.startswith("/")
+        and all(parts[1:])
+        and ".." not in parts
+        and parts[1] != "work"
+        and ":" not in text
+        and not any(ord(char) < 32 or char == "\x7f" for char in text)
+    )
+
+
 _API_BASE_MESSAGE = (
     "expected an https:// URL with a host, and no userinfo, query, fragment or trailing slash"
 )
@@ -630,8 +675,8 @@ _ENVIRONMENT_SPEC = (
     _Field("log_parser", _string),
     _Field("resources", _block(Resources, _RESOURCES_SPEC), Resources()),
     _Field("test_timeout", _duration, timedelta(minutes=15)),
-    _Field("test_parallelism", _integer(1), 1),
     _Field("report_path", _report_path),
+    _Field("cache_volumes", _cache_paths, ()),
 )
 _SNAPSHOT_SPEC = (_Field("history", _one_of(SNAPSHOT_HISTORIES), "none"),)
 _TRACKER_SPEC = (
@@ -654,6 +699,14 @@ def _environment(value: Any, path: str, r: _Collector) -> EnvironmentConfig | No
     data = _mapping(value, path, r)
     if data is None:
         return None
+    if "test_parallelism" in data:
+        # Read from the first version on, and by nothing that runs a test.
+        r.add(
+            _at(path, "test_parallelism"),
+            "no longer a setting: nothing ever read it; how many test containers a run keeps"
+            " at once is concurrency.containers",
+        )
+        data = {key: item for key, item in data.items() if key != "test_parallelism"}
     values = _fields(data, path, r, _ENVIRONMENT_SPEC)
     if values["test_cmd"] == ():  # None means the list itself was malformed
         r.add(_at(path, "test_cmd"), "must contain at least one argument")
@@ -904,6 +957,7 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
 _CONCURRENCY_SPEC = (
     _Field("sources", _integer(1), 4),
     _Field("candidates_per_source", _integer(1), 8),
+    _Field("containers", _integer(1)),
 )
 _REVIEW_SPEC = (
     _Field("required", _boolean, True),

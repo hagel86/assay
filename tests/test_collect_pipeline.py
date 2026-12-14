@@ -106,9 +106,9 @@ class Landed:
 class History:
     """Pulls squash-merged one after the other into a repository on ``main``."""
 
-    def __init__(self, repo: GitRepo) -> None:
+    def __init__(self, repo: GitRepo, *, clone_url: str | None = None) -> None:
         self.repo = repo
-        self.source = FakeSource(clone_url=str(repo.path))
+        self.source = FakeSource(clone_url=clone_url or str(repo.path))
         repo.commit({"README.md": "base\n"}, "base")
         self.landed: dict[int, Landed] = {}
 
@@ -759,17 +759,19 @@ def test_a_failed_smoke_tree_copy_leaves_no_scratch_behind(
     assert all(not Path(name).exists() for name in scratches)
 
 
-def test_a_run_leaves_only_its_cache_in_the_work_directory(
+def test_a_run_leaves_nothing_in_the_work_directory(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
     three_kinds(history)
 
     run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
 
-    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == ["cache"]
+    # A clone kept between runs is kept outside the work directory; of a run that keeps
+    # nothing, the clone goes with the work directory, as the candidates' directories did.
+    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == []
 
 
-def test_a_cache_clone_left_by_an_earlier_run_is_dropped_before_the_pulls_are_listed(
+def test_nothing_of_the_work_directory_is_touched_before_a_candidate_needs_a_clone(
     history: History, catalog: FileCatalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     three_kinds(history)
@@ -785,13 +787,20 @@ def test_a_cache_clone_left_by_an_earlier_run_is_dropped_before_the_pulls_are_li
 
     monkeypatch.setattr(history.source, "list_merged_pulls", listing)
 
-    run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
+    result = run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
 
-    # A clone another run left lacks the newest merges: it is gone before a pull is
-    # listed, and the cache that remains afterwards is this run's own.
-    assert seen_when_listed == [False]
+    # A run with nothing to clone contacts nothing: what an earlier run left is still
+    # there when the pulls are listed. The first candidate that needs the clone finds no
+    # clone in it and makes one over it, and the pulls come out as they do with nothing
+    # left there.
+    assert seen_when_listed == [True]
     assert not stale.exists()
-    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == ["cache"]
+    assert result.stopped == "done" and result.records == ("github:acme/payments-core:1",)
+    assert [task for task, _code in result.decisions] == [
+        "github:acme/payments-core:2",
+        "github:acme/payments-core:3",
+    ]
+    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == []
 
 
 def test_a_run_with_nothing_to_validate_never_clones(
@@ -1288,7 +1297,7 @@ def test_a_candidate_loses_the_lease_mid_run_and_its_directory_is_removed(
     history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
 ) -> None:
     # The candidate's directory is removed when the pull is done, on a lease_lost as on
-    # any other end: the run's workdir holds nothing but the run's clone cache.
+    # any other end: the run's work directory is left empty.
     for number in (1, 2):
         history.land(number)
     with second_catalog(tmp_path, clock) as other:
@@ -1304,7 +1313,7 @@ def test_a_candidate_loses_the_lease_mid_run_and_its_directory_is_removed(
         result = run_once(history, catalog, runner, tmp_path)
 
         assert result.stopped == "lease_lost"
-        assert sorted(entry.name for entry in (tmp_path / "work").iterdir()) == ["cache"]
+        assert sorted(entry.name for entry in (tmp_path / "work").iterdir()) == []
 
 
 def test_a_run_that_cannot_take_the_lease_does_nothing(

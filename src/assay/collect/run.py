@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
+from assay.collect.clone_cache import clone_cache_dir, forget_stale_clone_caches
 from assay.collect.environment import DockerfileFinding, Recipe, build_recipe, linted_dockerfile
 from assay.collect.gate import require_linker
 from assay.collect.journal import (
@@ -143,6 +144,9 @@ def run_collect(
             print("the catalog's lease is held by another run")
             return 0
         try:
+            # Within the reach of the release: the lease is taken by now, and whatever ends
+            # the run from here lets it go.
+            forget_stale_clone_caches(_catalog_root(config), config.retention.clone_cache)
             workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
             try:
                 code = _run_sources(
@@ -545,6 +549,9 @@ def _run_sources(
                     since_override=pages.get(entry.source.id),
                     secrets=entry.secret_values,
                     log_budget=config.retention.rejection_log_bytes,
+                    containers=config.concurrency.containers,
+                    candidates=config.concurrency.candidates_per_source,
+                    clone_cache=clone_cache_dir(_catalog_root(config), entry.source.id),
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)

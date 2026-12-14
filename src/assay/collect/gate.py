@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, time
+from typing import TypeVar, cast
 
 from assay.collect.paths import glob_match, is_test_path
 from assay.config.errors import ConfigError
@@ -33,6 +34,32 @@ def require_linker(
     if tracker_type != "none" and linked_tickets is None and tracker is None:
         where = f"sources[{source.id}].issue_tracker.type"
         raise ConfigError([f"{where}: {tracker_type!r} needs a ticket linker, and none was given"])
+
+
+_R = TypeVar("_R")
+
+
+def with_caches(runner: _R, source: SourceConfig) -> _R:
+    """``runner`` with a volume mounted at each path the source's containers keep between
+    runs (``environment.cache_volumes``): a volume of the source's own at each, so that two
+    sources keep nothing of each other's. As it was, where the source names none. A source
+    that names a path needs a runner that can mount one: under any other the setting would
+    stand for nothing and no run would say so, so it is a config error, raised before the
+    lease is taken."""
+    paths = source.environment.cache_volumes
+    if not paths:
+        return runner
+    mounter = getattr(runner, "mounting", None)
+    if mounter is None:
+        raise ConfigError(
+            [
+                f"sources[{source.id}].environment.cache_volumes: "
+                "the test runner cannot mount a volume"
+            ]
+        )
+    from assay.docker import cache_volume  # here: the runner's module imports the validation
+
+    return cast(_R, mounter({path: cache_volume(source.id, path) for path in paths}))
 
 
 def metadata_code(

@@ -303,6 +303,13 @@ contract, the id each producer writes, the pinned-install rules the Dockerfile m
 obey, the five sample tasks and the current limitations are in
 [docs/LANGUAGES.md](docs/LANGUAGES.md).
 
+A language whose packages or builds are slow to make can keep a cache between a
+source's test containers: the source's `environment.cache_volumes` names the paths in
+the container, each mounted as a volume for that source alone. The one rule is that a
+cache must not hold test results, or a repeat is reported from it instead of run — Go
+caches them unless the command says `-count=1`
+([docs/COLLECTOR.md](docs/COLLECTOR.md), section 5.4).
+
 ## Security
 
 Vulnerabilities are reported privately — see [SECURITY.md](SECURITY.md). How this
@@ -379,17 +386,20 @@ With `--files` the run mutates the files named, whole, whatever the change, and 
 the gate judges a change. A file named that is not under `src/`, that is not there, or that has
 nothing to mutate fails the run and is named.
 
-On CI the gate is cut into shards that share the mutants out and run at once, one job each. One
-job counts the mutants of what the change is to judge, in units a shard is given whole (one
-function of a file; a file the change has mutated whole is shared out by its functions), and
-cuts them into shards of about 600 mutants each: on CI about nine minutes of a shard go before
-its first mutant runs, and 600 mutants take four to six minutes more. At most eight shards run,
-none is left empty, and a change with nothing to mutate runs none: the job that would run them
-is skipped, the run passes, and its summary says why, in the plan's words. The job named `Changed
-files (PR gate)` reads what the shards found, shows every survivor and every mutant that came to
-no verdict, and fails on a shard whose result is missing or not one, or that did not end with 0:
-it is the check to read. `--plan` says what the cut would be for a change, and `--shard I/N`
-runs one shard by hand.
+On CI the gate is cut into shards that share the mutants out and run at once, one job each, so
+the slowest shard is the run's time. One job counts the mutants of what the change is to judge
+by function (a file the change has mutated whole is shared out by its functions) and cuts them
+into shards of about 150 mutants each. A function with more mutants than a shard's share is cut
+across shards, as even as may be, and each shard is asked for its share by name: no mutant is in
+two shards and none is left out. On CI about nine minutes of a shard go before its mutants begin
+to run — the checkout, the statistics session over the whole test suite and the clean run of the
+tests of its functions — and its mutants then take one and a half to twelve minutes, by how slow
+the functions' tests are. At most eight shards run, none is left empty, and a change with nothing
+to mutate runs none: the job that would run them is skipped, the run passes, and its summary says
+why, in the plan's words. The job named `Changed files (PR gate)` reads what the shards found,
+shows every survivor and every mutant that came to no verdict, and fails on a shard whose result
+is missing or not one, or that did not end with 0: it is the check to read. `--plan` says what
+the cut would be for a change, and `--shard I/N` runs one shard by hand.
 
 A run names each surviving mutant with the lines it changes, and prints the line to add to
 `mutmut-allowlist.txt` for one that is *equivalent* (it behaves as the original does for every

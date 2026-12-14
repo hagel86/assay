@@ -77,8 +77,28 @@ _TOP_KEYS = frozenset(
 
 
 def load_eval_config(path: Path | str) -> EvalConfig:
+    """The config in the file at ``path``.
+
+    What the file leaves out for the run to decide, the config says so: ``max_parallel``
+    is 0 where the file says nothing of how many trials run at once, and on the OpenShell
+    backend its limit is 8 where the file says nothing of that — the most that was measured
+    at once on one gateway. A document handed to :func:`parse_eval_config` in code keeps
+    the defaults of the types.
+    """
     p = Path(path)
-    return parse_eval_config(parse_yaml(read_config_text(p), p.name))
+    doc = parse_yaml(read_config_text(p), p.name)
+    config = parse_eval_config(doc)
+    if not isinstance(doc, Mapping):
+        return config
+    if "max_parallel" not in doc:
+        config = replace(config, max_parallel=0)
+    sandbox = doc.get("sandbox")
+    block = sandbox.get("openshell") if isinstance(sandbox, Mapping) else None
+    unsaid = not isinstance(block, Mapping) or "max_parallel" not in block
+    if config.sandbox.backend == "openshell" and unsaid:
+        limit = replace(config.sandbox.openshell, max_parallel=8)
+        config = replace(config, sandbox=replace(config.sandbox, openshell=limit))
+    return config
 
 
 def eval_config_hash(config: EvalConfig) -> str:

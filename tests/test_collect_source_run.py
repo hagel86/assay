@@ -218,6 +218,13 @@ def test_journal_page_numbers_advance_across_more_than_two_pages(
     pages = [event for event in read_events(journal.path) if event["kind"] == "page"]
     assert [page["page"] for page in pages] == [0, 1, 2], pages
     assert [page["pulls"] for page in pages] == [JOURNAL_PAGE_SIZE, JOURNAL_PAGE_SIZE, 1], pages
+    # Each page line ends where its last pull was merged: a resume lists on from there.
+    size = JOURNAL_PAGE_SIZE
+    last_of_page = [T0 + timedelta(minutes=number) for number in (size, 2 * size, total_pulls)]
+    assert [page["cursor"] for page in pages] == [
+        [at.isoformat(), number]
+        for at, number in zip(last_of_page, (size, 2 * size, total_pulls), strict=True)
+    ], pages
 
 
 class _UnorderedSource(FakeSource):
@@ -286,18 +293,20 @@ def test_collect_source_cleans_leftover_workdir_directories_and_ignores_unremova
         assert result.stopped == "done", result
         assert not stale.exists(), f"stale directory {stale} was not cleaned up"
         assert locked.is_dir(), "locked directory should have triggered an ignored permission error"
-        # A run with candidates to take drops the stale cache first: a cache clone left
-        # by an earlier run lacks the newest merges, so it must not survive the run.
+        # A directory named as the run's clone cache is a leftover like the others: nothing
+        # looks for a clone there until a candidate needs one, and the source's end empties
+        # the work directory of everything in it.
         assert not cache.exists(), f"the stale cache clone {cache} survived the run"
     finally:
         locked.chmod(0o755)
 
 
-def test_a_run_drops_a_stale_cache_clone_before_its_first_candidate(
+def test_a_directory_that_is_no_clone_is_made_over_where_a_run_keeps_its_cache(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
-    # A cache clone left by an earlier run lacks the newest merges: the run removes it
-    # up front, so the first candidate's pull 2 is built from a clone that holds it.
+    # Something that is not a clone stands where the run keeps its cache clone. The first
+    # candidate that needs the clone finds it and makes a clone over it: both pulls are
+    # built from a whole clone, and nothing of what stood there is left.
     history.land(1)
     history.land(2)
     workdir = tmp_path / "work"
@@ -308,6 +317,7 @@ def test_a_run_drops_a_stale_cache_clone_before_its_first_candidate(
 
     result = run_once(history, catalog, FakeTestRunner([*good(1), *good(2)]), tmp_path)
 
+    assert result.stopped == "done", result
     assert result.records == (
         "github:acme/payments-core:1",
         "github:acme/payments-core:2",

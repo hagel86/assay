@@ -181,5 +181,5 @@ Still open:
   server, and the backend's tests on the real gateway give a shell command for an agent.
 - **`/assay/in` and `/opt/harness` are writable** on this backend (section 5), where the
   Docker backend mounts them read-only.
-- **Beyond 8 sandboxes at once** nothing was tried. The backend's default limit is 2
-  (`sandbox.openshell.max_parallel`).
+- **Beyond 8 sandboxes at once** nothing was tried. The backend's default limit is 8
+  (`sandbox.openshell.max_parallel`), the most that was measured; a config may raise it.
