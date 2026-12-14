@@ -256,6 +256,43 @@ def test_spec_example_loads_both_sources(tmp_path: Path) -> None:
     assert config.flake_policy == "instance"
 
 
+def test_how_many_test_containers_a_run_keeps_at_once_is_configured_and_shapes_no_record() -> None:
+    # `concurrency.containers` is one run-wide budget of test containers. Left out, the
+    # run decides from the machine and the config holds no number; a number is read as
+    # written. Like the rest of `concurrency`, it says how fast a run works and takes no
+    # part in the digest of a source's records.
+    silent = parse_config(document())
+    try:
+        written = parse_config({**document(), "concurrency": {"containers": 3}})
+    except ConfigError as error:
+        pytest.fail(f"concurrency.containers is not read: {error.problems}")
+
+    assert getattr(silent.concurrency, "containers", "unread") is None
+    assert written.concurrency.containers == 3
+    assert config_hash(written) != config_hash(silent)
+    assert config_hash(effective_source_config(written, "docs-site")) == config_hash(
+        effective_source_config(silent, "docs-site")
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        parse_config({**document(), "concurrency": {"containers": 0}})
+    assert problems_of(exc_info) == ["concurrency.containers: expected an integer >= 1"]
+
+
+def test_test_parallelism_is_refused_and_says_what_to_write_instead() -> None:
+    # The key was read into each environment, and nothing ever used it.
+    data = document()
+    data["sources"][0]["environment"]["test_parallelism"] = 4
+
+    with pytest.raises(ConfigError) as exc_info:
+        parse_config(data)
+
+    assert problems_of(exc_info) == [
+        "sources[0].environment.test_parallelism: no longer a setting: nothing ever read it;"
+        " how many test containers a run keeps at once is concurrency.containers"
+    ]
+    assert not hasattr(parse_config(document()).sources[0].environment, "test_parallelism")
+
+
 def test_defaults_are_applied_when_optional_keys_are_omitted(tmp_path: Path) -> None:
     source = load(tmp_path, document()).sources[0]
 

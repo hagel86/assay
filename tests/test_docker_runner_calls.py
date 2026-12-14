@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -441,6 +441,52 @@ def test_a_time_box_over_an_orphan_holding_the_pipes_names_the_original_box(
 
 
 # the streaming runner: text in and out, over both streams ------------------------------
+
+
+def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop_it() -> None:
+    # A run set beside another, on another thread, outlives the thread that ordered it
+    # only until that thread stops the validation: its container is killed, and the
+    # thread it runs on is let go. The run the calling thread makes itself is not touched.
+    going = threading.Event()
+    killed = threading.Event()
+    calls: list[list[str]] = []
+    lock = threading.Lock()
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        with lock:
+            calls.append(list(argv))
+        if argv[1] == "run":
+            going.set()
+            assert killed.wait(10)
+            return 137, "", ""  # what docker answers for a container that was killed
+        if argv[1] == "kill":
+            killed.set()
+        return 0, "", ""
+
+    runner = DockerTestRunner(process=process)
+    answers: list[object] = []
+    beside = threading.Thread(
+        target=lambda: answers.append(runner.run(IMAGE, TREE, ("sleep", "99"), TIMEOUT))
+    )
+    beside.start()
+    try:
+        assert going.wait(10)
+        try:
+            runner.stop_others()
+        except AttributeError as error:
+            pytest.fail(f"the runner cannot stop a run set beside another: {error!r}")
+    finally:
+        killed.set()
+    beside.join(10)
+
+    assert not beside.is_alive() and answers == [(137, "")]
+    names = {argv[argv.index("--name") + 1] for argv in calls if "--name" in argv}
+    assert len(names) == 1
+    (name,) = names
+    assert ["docker", "kill", name] in calls
+    assert ["docker", "rm", "-f", name] in calls
 
 
 def test_the_streaming_runner_returns_text_from_both_streams() -> None:
