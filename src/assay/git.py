@@ -379,18 +379,19 @@ def clone_up_to_date(url: str, dest: Path, *, credential_env: str | None = None)
     """``dest`` is a clone of ``url`` holding everything ``url`` has.
 
     A whole clone of ``url`` that is at ``dest`` already is fetched into. Anything else
-    there — no clone, one that is broken, one made of another repository, a file — is made
-    over: removed, and ``url`` cloned as :func:`clone` clones it. A clone is checked before
+    there — no clone, one that is broken, one made of another repository, a file, a link —
+    is made over: removed, a link without being followed, and ``url`` cloned as
+    :func:`clone` clones it. A clone is checked before
     it is fetched into, since a fetch reads only what is new: it would leave broken what is
     kept, and bring nothing of another repository. ``credential_env`` is lent to the one
     call made."""
-    if dest.is_dir():
+    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+        dest.unlink()  # a link is removed and never followed; a file is made over too
+    elif dest.is_dir():
         if remote_url(dest) == url and whole(dest):
             fetch(url, dest, credential_env=credential_env)
             return
         shutil.rmtree(dest, ignore_errors=True)
-    elif dest.exists():
-        dest.unlink()
     clone(url, dest, credential_env=credential_env)
 
 

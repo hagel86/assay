@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -53,42 +54,69 @@ from assay.transport.http import RateLimitAbandoned, TransportError
 
 LEASE_POLL_SECONDS = 1.0  # how often a waiting run asks the catalog for the lease
 LEASE_WAIT_MARGIN = timedelta(minutes=1)  # how long past one lease TTL the wait gives up
-_CLONE_CACHES = "assay-collect-cache"  # the clone caches, under the system's temporary directory
-_A_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_CLONE_CACHES = "assay-collect-cache"  # this account's directory of clone caches, by its number
+_A_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # an id that is a name a directory can have
 
 
-def clone_cache_root(catalog_root: Path) -> Path:
-    """Where the clone caches of the catalog at ``catalog_root`` live: a directory of that
-    catalog's own under the system's temporary directory. There, beside the run's scratch
-    directory, a candidate's clone of a cache links the cache's objects instead of copying
-    them. The directory is named by a digest of the catalog's location, so that two catalogs
-    keep nothing of each other's: a run holds its catalog's lease, and so is alone in its
-    caches."""
-    where = Path(catalog_root).resolve()
-    key = hashlib.sha256(str(where).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / _CLONE_CACHES / key
+def clone_cache_root(catalog_root: Path) -> Path | None:
+    """Where the clone caches of the catalog at ``catalog_root`` live, or ``None`` where no
+    directory of the run's own can be had.
+
+    Under the system's temporary directory, which other accounts may read in and write in:
+    a directory of this account's clone caches, named for the account, and one of the
+    catalog's own inside it. Each is made where it is not there, with no access for any
+    other account, as a run's scratch directory is, and is not used where what stands in
+    its place is not a directory of this account's: a link, a file, another account's. The
+    catalog's directory lies beside the run's scratch directory, so that a candidate's
+    clone of a cache links the cache's objects instead of copying them, and is named by a
+    digest of the catalog's location, so that two catalogs keep nothing of each other's: a
+    run holds its catalog's lease, and so is alone in its caches."""
+    key = hashlib.sha256(str(Path(catalog_root).resolve()).encode("utf-8")).hexdigest()[:16]
+    where = Path(tempfile.gettempdir())
+    for name in (f"{_CLONE_CACHES}-{os.getuid()}", key):
+        where = where / name
+        try:
+            os.mkdir(where, 0o700)
+            continue
+        except FileExistsError:
+            pass
+        except OSError:
+            return None
+        try:
+            found = where.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
+            return None  # a link, a file, or another account's
+    return where
 
 
 def forget_stale_clone_caches(config: CollectorConfig) -> None:
     """Remove every clone cache of the catalog that no run has reached for longer than
     ``retention.clone_cache``. A run dates the clone of each source it reaches, whether or
     not it had a candidate, so what goes is what no run has wanted for that long."""
+    root = clone_cache_root(_catalog_root(config))
+    if root is None:
+        return
     cutoff = time.time() - config.retention.clone_cache.total_seconds()
-    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
-        for kept in clone_cache_root(_catalog_root(config)).iterdir():
+    with contextlib.suppress(FileNotFoundError):
+        for kept in root.iterdir():
             if kept.is_dir() and not kept.is_symlink() and kept.stat().st_mtime <= cutoff:
                 shutil.rmtree(kept, ignore_errors=True)
 
 
-def clone_cache_dir(catalog_root: Path, source_id: str) -> Path:
-    """The clone cache of the source ``source_id`` under its catalog's directory of caches:
-    named for the source where its id is a name a directory can have, and by a digest of
-    the id where it is not."""
+def clone_cache_dir(catalog_root: Path, source_id: str) -> Path | None:
+    """The clone cache of the source ``source_id`` under its catalog's directory of caches
+    (``None`` where there is none to keep it in): named for the source where its id is a
+    name a directory can have, and by a digest of the id where it is not."""
+    root = clone_cache_root(catalog_root)
+    if root is None:
+        return None
     if _A_NAME.fullmatch(source_id):
         name = source_id
     else:
         name = hashlib.sha256(source_id.encode("utf-8")).hexdigest()
-    return clone_cache_root(catalog_root) / name
+    return root / name
 
 
 @dataclass(frozen=True)

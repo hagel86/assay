@@ -80,6 +80,14 @@ def remote_branch(repo: Path, name: str) -> str:
     return done.stdout.strip()
 
 
+def kept_clone(tmp_path: Path, source_id: str = "a") -> Path:
+    """The directory the run keeps the source's clone in: where the run is asked to keep
+    one, it does."""
+    where = collect_run.clone_cache_dir(tmp_path / "catalog", source_id)
+    assert where is not None, "no directory of clone caches for this catalog"
+    return where
+
+
 def whole(repo: Path) -> bool:
     """Whether git finds every object of the clone at ``repo`` there and whole."""
     done = subprocess.run(
@@ -195,7 +203,7 @@ def test_a_source_reached_by_a_path_is_cloned_afresh_and_keeps_nothing(
 
     monkeypatch.setattr(git, "clone", counted)
     monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([*good(1), *good(2)]))
-    kept = collect_run.clone_cache_dir(tmp_path / "catalog", "a")
+    kept = kept_clone(tmp_path)
 
     assert main(["collect", "--config", str(config)]) == 0
     history.land(2)
@@ -228,7 +236,7 @@ def test_a_private_source_fetches_into_its_kept_clone_through_the_helper(
     url = "https://github.com/acme/payments-core.git"
     monkeypatch.setattr(history.source, "clone_url", lambda: url)
     history.land(1)
-    kept = collect_run.clone_cache_dir(tmp_path / "catalog", "a")
+    kept = kept_clone(tmp_path)
     kept.parent.mkdir(parents=True)
     git_repo.commit({"a.txt": "one\n"}, "one")
     subprocess.run(
@@ -289,7 +297,7 @@ def test_a_remote_that_cannot_be_reached_leaves_the_kept_clone_for_the_next_run(
 
     monkeypatch.setattr(git, "clone", counted)
     monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([*good(1), *good(2)]))
-    kept = collect_run.clone_cache_dir(tmp_path / "catalog", "a")
+    kept = kept_clone(tmp_path)
 
     assert main(["collect", "--config", str(config)]) == 0
     made = kept.stat().st_ino
@@ -358,7 +366,7 @@ def a_run_over_one_source(
     fake_providers(monkeypatch, {"a": history.source})
     monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
     assert main(["collect", "--config", str(config)]) == 0
-    return config, collect_run.clone_cache_dir(tmp_path / "catalog", "a")
+    return config, kept_clone(tmp_path)
 
 
 def dated(kept: Path, seconds_ago: float) -> None:
@@ -410,6 +418,7 @@ def test_clone_caches_live_in_one_directory_of_the_catalog_under_the_temporary_d
     # each alone in its own) keep nothing of each other's.
     real = clone_cache_root_on_the_machine
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "system"))
+    (tmp_path / "system").mkdir()  # the system's temporary directory
     one = tmp_path / "catalogs" / "one"
     one.mkdir(parents=True)
     alias = tmp_path / "catalogs" / "alias"
@@ -417,6 +426,7 @@ def test_clone_caches_live_in_one_directory_of_the_catalog_under_the_temporary_d
 
     root = real(one)
 
+    assert root is not None
     assert root.parent == tmp_path / "system" / f"assay-collect-cache-{os.getuid()}"
     assert real(one) == root and real(alias) == root
     assert real(tmp_path / "catalogs" / "two") != root
@@ -426,10 +436,10 @@ def test_a_clone_cache_is_named_for_its_source_and_stays_inside_the_catalog_dire
     tmp_path: Path,
 ) -> None:
     under = tmp_path / "clone-caches"
-    assert collect_run.clone_cache_dir(tmp_path / "catalog", "payments") == under / "payments"
-    odd = collect_run.clone_cache_dir(tmp_path / "catalog", "../elsewhere")
+    assert kept_clone(tmp_path, "payments") == under / "payments"
+    odd = kept_clone(tmp_path, "../elsewhere")
     assert odd.parent == under and odd.name == hashlib.sha256(b"../elsewhere").hexdigest()
-    assert collect_run.clone_cache_dir(tmp_path / "catalog", "a/b") != odd
+    assert kept_clone(tmp_path, "a/b") != odd
 
 
 def test_a_kept_clone_is_brought_up_to_date_once_a_run(
@@ -516,9 +526,9 @@ def test_the_directory_of_kept_clones_is_for_the_run_s_account_alone(
 
     assert main(["collect", "--config", str(config)]) == 0
 
-    root = collect_run.clone_cache_dir(tmp_path / "catalog", "a")
-    assert root is not None and (root / ".git").is_dir()
-    for made in (root, root.parent):
+    kept = kept_clone(tmp_path)
+    assert (kept / ".git").is_dir()
+    for made in (kept.parent, kept.parent.parent):  # the catalog's directory, the account's
         mode = stat.S_IMODE(made.stat().st_mode)
         assert mode & 0o077 == 0, oct(mode)
 
