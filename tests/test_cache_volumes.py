@@ -32,7 +32,7 @@ from assay.collect.gate import with_caches as mounting_caches
 from assay.collect.pipeline import LEASE_TTL, CollectResult
 from assay.config.errors import ConfigError
 from assay.config.loader import EffectiveSourceConfig, load_config
-from assay.docker import DockerTestRunner, cache_volume
+from assay.docker import DockerLimits, DockerTestRunner, cache_volume
 from assay.testing.fake_testrunner import FakeTestRunner
 
 A_NAME = re.compile(r"assay-cache-[0-9a-f]{12}-[0-9a-f]{12}")  # a volume docker accepts
@@ -74,7 +74,7 @@ def test_a_source_that_names_no_path_keeps_none(tmp_path: Path) -> None:
     assert loaded(tmp_path, []) == ()
 
 
-# The ids are spelled out: two of the values hold a control character.
+# The ids are spelled out: three of the values hold a control character.
 @pytest.mark.parametrize(
     "value",
     [
@@ -93,6 +93,7 @@ def test_a_source_that_names_no_path_keeps_none(tmp_path: Path) -> None:
         "/go/pkg:mod",
         "/tmp/\x00go",
         "/tmp/go\nmod",
+        "/tmp/go\x7fmod",
     ],
     ids=[
         "relative",
@@ -110,6 +111,7 @@ def test_a_source_that_names_no_path_keeps_none(tmp_path: Path) -> None:
         "a-colon",
         "with-a-nul",
         "with-a-newline",
+        "with-a-delete",
     ],
 )
 def test_a_path_that_is_no_place_to_keep_a_cache_is_refused(tmp_path: Path, value: str) -> None:
@@ -130,8 +132,11 @@ def test_a_path_listed_twice_is_refused(tmp_path: Path) -> None:
     )
 
 
-def test_no_list_of_paths_is_refused(tmp_path: Path) -> None:
-    assert loaded(tmp_path, "go/pkg/mod") == (
+@pytest.mark.parametrize("value", ["go/pkg/mod", ["/go/pkg/mod", 1], [None]])
+def test_no_list_of_paths_is_refused(tmp_path: Path, value: object) -> None:
+    # Not a list, or a list with something in it that is no path: refused as one line, and
+    # nothing of it is read as a path.
+    assert loaded(tmp_path, value) == (
         "sources[0].environment.cache_volumes: expected a list of absolute paths in the "
         "container, outside /work and not / itself, with no '..', no ':' and no control "
         "character",
@@ -298,6 +303,21 @@ def test_the_runner_that_mounts_is_another_and_the_one_it_came_from_mounts_nothi
 
     assert mounts_of(fake.calls[0]) == ["assay-cache-aaa-bbb:/go/pkg/mod", f"{TREE}:/work"]
     assert mounts_of(fake.calls[1]) == [f"{TREE}:/work"]
+
+
+def test_the_runner_that_mounts_runs_as_the_one_it_came_from() -> None:
+    # Hardening, limits, the user and the process runner are the given runner's: a source's
+    # caches change what is mounted, and nothing else about the container.
+    fake = FakeProcess([(0, "", "")])
+    given = DockerTestRunner(process=fake, harden=True, limits=DockerLimits(pids=64), user="root")
+
+    given.mounting({"/go/pkg/mod": "assay-cache-aaa-bbb"}).run(A_DIGEST, TREE, ("true",), TIMEOUT)
+
+    argv = fake.calls[0].argv
+    assert argv[argv.index("--user") + 1] == "root", argv
+    assert argv[argv.index("--pids-limit") + 1] == "64", argv
+    assert "--cap-drop" in argv, argv
+    assert "assay-cache-aaa-bbb:/go/pkg/mod" in argv, argv
 
 
 def test_a_volume_is_named_for_its_source_and_its_path_and_keeps_its_name() -> None:
