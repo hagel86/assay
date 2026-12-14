@@ -24,6 +24,7 @@ import assay.collect.run as collect_run
 from assay import git
 from assay.catalog.store import FileCatalog
 from assay.cli import main
+from assay.config.loader import load_config
 from assay.git import GitError
 from assay.testing.fake_testrunner import FakeTestRunner
 
@@ -576,6 +577,91 @@ def test_nothing_is_kept_where_something_else_stands_in_the_way_of_the_directory
         assert in_the_way.is_symlink()
     else:
         assert in_the_way.read_text(encoding="utf-8") == "not a directory\n"
+
+
+def test_nothing_is_kept_in_the_directory_of_another_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The account's directory of clone caches is used only where it is this account's own.
+    # One that stands there already and belongs to another account — the system's temporary
+    # directory is one any account may write in — is never written in, and no clone is kept.
+    # The run's account is the one os.getuid() names: the directory here stands as another
+    # account's because its owner is not the one it names from here on.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "system"))
+    (tmp_path / "system").mkdir()
+    theirs = tmp_path / "system" / f"assay-collect-cache-{os.getuid() + 1}"
+    theirs.mkdir()
+    uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+
+    root = clone_cache_root_on_the_machine(tmp_path / "catalog")
+
+    assert root is None
+    assert list(theirs.iterdir()) == []  # nothing was made in it
+
+
+def test_a_kept_clone_that_cannot_be_made_over_ends_as_a_clone_that_cannot_be_made(
+    tmp_path: Path, git_repo: GitRepo
+) -> None:
+    # The kept clone is one of another repository, so it is to be removed and the source's
+    # cloned afresh in its place — and it cannot be removed. What could not be made over is
+    # not fetched into all the same: the clone that cannot be made ends the call, naming
+    # itself, as a clone of the remote that cannot be made does.
+    if os.geteuid() == 0:
+        pytest.skip("root removes anything, whatever the mode bits say")
+    git_repo.commit({"old.txt": "the old repository\n"}, "old")
+    other = another_repository(tmp_path / "other")
+    kept = tmp_path / "kept"
+    git.clone_up_to_date(git_repo.path.as_uri(), kept)
+    kept.chmod(0o500)  # nothing directly inside can be removed from now on
+    try:
+        with pytest.raises(GitError) as raised:
+            git.clone_up_to_date(other.path.as_uri(), kept)
+    finally:
+        with contextlib.suppress(OSError):
+            kept.chmod(0o700)
+
+    assert str(raised.value).startswith("git clone failed"), str(raised.value)
+    assert str(kept) in str(raised.value)
+
+
+def test_a_stale_clone_that_cannot_be_removed_stops_neither_the_run_nor_the_removal_of_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # Retention is housekeeping. A kept clone that no run can remove is left where it is, the
+    # run goes on, and the stale clones beside it go all the same.
+    if os.geteuid() == 0:
+        pytest.skip("root removes anything, whatever the mode bits say")
+    config, kept = a_run_over_one_source(tmp_path, monkeypatch, git_repo)
+    other = kept.with_name("another-source")
+    other.mkdir()
+    dated(kept, 2 * 3600)
+    dated(other, 2 * 3600)
+    kept.chmod(0o500)  # nothing directly inside can be removed from now on
+    try:
+        assert main(["collect", "--config", str(config)]) == 0
+    finally:
+        with contextlib.suppress(OSError):
+            kept.chmod(0o700)
+
+    assert not other.exists(), "the stale clone beside it was kept"
+    assert kept.is_dir(), "the clone that cannot be removed is gone"
+
+
+def test_a_kept_clone_last_reached_exactly_the_retention_ago_has_lived_its_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # A clone is kept for the retention, no longer: one that a run last reached exactly that
+    # long ago goes with the older ones. The clock is fixed, so that "exactly" is exact.
+    config, kept = a_run_over_one_source(tmp_path, monkeypatch, git_repo)
+    noon = 1_800_000_000.0
+    monkeypatch.setattr(time, "time", lambda: noon)
+    an_hour_ago = int((noon - 3600) * 1_000_000_000)
+    os.utime(kept, ns=(an_hour_ago, an_hour_ago))
+
+    collect_run.forget_stale_clone_caches(load_config(config))
+
+    assert not kept.exists()
 
 
 @pytest.mark.parametrize(
