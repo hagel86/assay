@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -496,3 +497,20 @@ def test_the_gateway_image_is_pinned_like_a_task_s_image() -> None:
         assert any("sandbox.gateway_image" in p for p in problems), (image, problems)
         if not image.startswith("-"):
             assert any("pinned by digest" in p for p in problems), (image, problems)
+
+
+def test_a_file_yaml_cannot_read_says_which_file_and_where(tmp_path: Path) -> None:
+    broken = tmp_path / "eval.yaml"
+    broken.write_text("sandbox: [\n", encoding="utf-8")
+    unreadable = tmp_path / "other.yaml"
+    unreadable.write_bytes(b"schema_version: 1\nx: \x07\n")
+
+    with pytest.raises(ConfigError) as syntax:
+        load_eval_config(broken)
+    with pytest.raises(ConfigError) as special:
+        load_eval_config(unreadable)
+
+    assert re.fullmatch(r"eval\.yaml:\d+: invalid YAML \(.*\)", syntax.value.problems[0])
+    assert list(special.value.problems) == [
+        "other.yaml: invalid YAML (special characters are not allowed)"
+    ]
