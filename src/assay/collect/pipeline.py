@@ -39,6 +39,8 @@ candidate's directory is removed.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import shutil
 import tempfile
 from collections.abc import Callable, Sequence
@@ -602,7 +604,8 @@ def collect_source(
     under a runner that cannot end a run going on another thread they are taken one after
     another, on this thread. ``clone_cache`` is where the source's clone is kept between
     runs: the first candidate that needs trees finds it there and brings it up to date,
-    and it stays when the run ends. A source reached by a path on this machine keeps
+    and it stays when the run ends, dated by every run that reaches the source, until no
+    run has for ``retention.clone_cache``. A source reached by a path on this machine keeps
     nothing, nor does a run given ``None``: the clone is made in ``workdir`` and goes with
     it.
     """
@@ -618,6 +621,9 @@ def collect_source(
     ttl = LEASE_TTL + source.environment.test_timeout
     if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
         return CollectResult("lease_unavailable", (), (), (), None)
+    if clone_cache is not None:  # this run reached the source: it dates the clone it keeps
+        with contextlib.suppress(FileNotFoundError):
+            os.utime(clone_cache, None)
     stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
     given = runner
     able = hasattr(given, "stop")  # a runner that can end a run going on another thread

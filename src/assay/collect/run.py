@@ -8,6 +8,7 @@ selected source before the catalog is touched, so nothing is ever half-written.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -66,6 +67,17 @@ def clone_cache_root(catalog_root: Path) -> Path:
     where = Path(catalog_root).resolve()
     key = hashlib.sha256(str(where).encode("utf-8")).hexdigest()[:16]
     return Path(tempfile.gettempdir()) / _CLONE_CACHES / key
+
+
+def forget_stale_clone_caches(config: CollectorConfig) -> None:
+    """Remove every clone cache of the catalog that no run has reached for longer than
+    ``retention.clone_cache``. A run dates the clone of each source it reaches, whether or
+    not it had a candidate, so what goes is what no run has wanted for that long."""
+    cutoff = time.time() - config.retention.clone_cache.total_seconds()
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        for kept in clone_cache_root(_catalog_root(config)).iterdir():
+            if kept.is_dir() and not kept.is_symlink() and kept.stat().st_mtime <= cutoff:
+                shutil.rmtree(kept, ignore_errors=True)
 
 
 def clone_cache_dir(catalog_root: Path, source_id: str) -> Path:
@@ -169,6 +181,7 @@ def run_collect(
         ):
             print("the catalog's lease is held by another run")
             return 0
+        forget_stale_clone_caches(config)
         try:
             workdir = Path(tempfile.mkdtemp(prefix="assay-collect-"))
             try:
