@@ -272,8 +272,9 @@ def test_each_cached_path_is_mounted_from_its_volume_in_every_container() -> Non
     # them: what one container left there, the next one reads.
     fake = FakeProcess([(0, "", ""), (0, "", "")])
     runner = DockerTestRunner(process=fake).mounting(
-        {"/go/pkg/mod": "assay-cache-aaa-bbb", "/root/.cache/go-build": "assay-cache-aaa-ccc"}
+        {"/root/.cache/go-build": "assay-cache-aaa-ccc"}
     )
+    runner = runner.mounting({"/go/pkg/mod": "assay-cache-aaa-bbb"})  # named out of order, later
 
     runner.run(A_DIGEST, TREE, ("go", "test", "./..."), TIMEOUT)
     runner.run(A_DIGEST, TREE, ("go", "test", "./..."), TIMEOUT)
