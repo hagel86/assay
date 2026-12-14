@@ -403,9 +403,9 @@ def test_a_crash_reaches_the_caller_the_same_from_either_path(scenario: str) -> 
 def test_c_s_runs_really_are_made_beside_b_s() -> None:
     # Every run of B waits until the run of C of its number is going too, so the validation
     # ends only if each pair really runs together — and never more than those two at once.
-    # The runs of C keep their order on one other thread: the third can begin only once the
-    # first two have ended, and it begins while the third run of B is still going, so the
-    # whole of C ran beside the runs of B.
+    # The runs of C keep their order, one at a time on a thread beside the validation's:
+    # the third can begin only once the first two have ended, and it begins while the third
+    # run of B is still going, so the whole of C ran beside the runs of B.
     waits = {number: threading.Barrier(2, timeout=20) for number in (1, 2, 3)}
     table = answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS)))
 
@@ -435,8 +435,7 @@ def test_c_s_runs_really_are_made_beside_b_s() -> None:
         assert before.ended is not None and after.ended is not None
         assert max(before.began, after.began) < min(before.ended, after.ended)
     on_the_side = {runs[("C", number)].thread for number in (1, 2, 3)}
-    assert len(on_the_side) == 1
-    assert on_the_side != {threading.get_ident()}
+    assert threading.get_ident() not in on_the_side  # never on the validation's own thread
 
 
 def test_the_order_the_gates_need_is_kept() -> None:
@@ -857,3 +856,75 @@ def test_c_goes_beside_b_from_the_first_run_after_a_smoke_run_that_raised() -> N
     assert all(
         tick > smoke_ended for number, state, tick in runner.begun if (number, state) == (2, "C")
     )
+
+
+def test_asked_for_a_run_it_was_never_asked_to_make_the_lane_hands_back_nothing() -> None:
+    # A validation asks for a run of C only after the run of B whose beside it is. Asked for
+    # one beyond those it was asked to make, the lane hands back nothing: the validation
+    # makes it. The one it was asked for is made beside, and handed back.
+    from assay.collect.beside import _Run, _SideLane
+    from assay.collect.containers import ContainerBudget
+
+    runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))))
+    lane = _SideLane(cast(Any, runner), ContainerBudget(4), runner.stop, runner.unstop)
+    assert lane.hand_back(1, None) is None  # nothing was asked for
+    lane.ask(_Run(DIGEST, TREES.with_fix, CMD, TIMEOUT, None))
+    assert lane.hand_back(3, None) is None  # one beyond what was asked for
+
+    lane.stop()
+
+
+def test_a_run_the_thread_beside_missed_leaves_every_later_run_to_the_validation() -> None:
+    # The budget has nothing to spare for the first run of C, so the validation makes that
+    # one itself. A state's runs keep their order in the one tree, so every run after it is
+    # the validation's own too, though a container is free again by then.
+    from assay.collect.beside import _Run, _SideLane
+    from assay.collect.containers import ContainerBudget
+
+    budget = ContainerBudget(2)
+    budget.take()  # the validation's own, for as long as it goes
+    assert budget.try_take()  # another validation's, for the moment
+    begun, go = threading.Event(), threading.Event()
+
+    def held(state: str, number: int) -> None:
+        assert (state, number) == ("C", 1)
+        begun.set()
+        assert go.wait(10)
+
+    runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))), gate=held)
+    lane = _SideLane(cast(Any, runner), budget, runner.stop, runner.unstop)
+    first = _Run(DIGEST, TREES.with_fix, CMD, TIMEOUT, None)
+    second = _Run(DIGEST, TREES.with_fix, CMD, TIMEOUT, None)
+    lane.ask(first)
+    assert lane.hand_back(1, None) is None  # no container was to spare: made by the validation
+    budget.give_back()
+
+    lane.ask(second)
+    assert begun.wait(10)
+    go.set()
+    assert lane.hand_back(2, None) == ran(C_PASS)  # the second, made beside
+
+    lane.stop()
+    assert len(runner.runs) == 1
+
+
+def test_a_lane_that_was_stopped_takes_nothing_more() -> None:
+    # A validation that raised ends what goes beside it. Asked for a run after that, the
+    # lane makes nothing: the validation makes the run itself.
+    from assay.collect.beside import _Run, _SideLane
+    from assay.collect.containers import ContainerBudget
+
+    begun = threading.Event()
+
+    def began_here(state: str, number: int) -> None:
+        begun.set()
+
+    runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))), gate=began_here)
+    lane = _SideLane(cast(Any, runner), ContainerBudget(4), runner.stop, runner.unstop)
+    lane.stop()
+
+    lane.ask(_Run(DIGEST, TREES.with_fix, CMD, TIMEOUT, None))
+    assert not begun.wait(0.3)
+
+    assert lane.hand_back(1, None) is None
+    assert made(runner) == []

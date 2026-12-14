@@ -25,7 +25,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol, runtime_checkable
 
 from assay.collect.containers import ContainerBudget
 from assay.collect.validation import ReportFileRunner
@@ -52,6 +52,7 @@ class _Runner(Protocol):
     ) -> tuple[int, str]: ...
 
 
+@runtime_checkable
 class _Stoppable(Protocol):
     """The runner that makes containers, which can end a run going on a thread."""
 
@@ -78,7 +79,8 @@ class _Run:
 
 
 class _SideLane:
-    """The runs of C one validation asks for, made in their order on one other thread."""
+    """The runs of C one validation asks for, made in their order on a thread beside the
+    validation's, one run at a time."""
 
     def __init__(
         self,
@@ -93,14 +95,14 @@ class _SideLane:
         self._unstop = unstop
         self._runs: list[_Run] = []
         self._thread: threading.Thread | None = None
-        self._stopped = False
+        self._ended = threading.Event()  # set by stop: nothing more is taken beside
         self._lock = threading.Lock()
 
     def ask(self, run: _Run) -> None:
         """Make ``run`` beside, after those asked for before it."""
         with self._lock:
             self._runs.append(run)
-            if not self._stopped and (self._thread is None or not self._thread.is_alive()):
+            if self._thread is None:  # no thread is at the lane: one comes for the runs asked
                 self._thread = threading.Thread(target=self._go)
                 self._thread.start()
 
@@ -124,19 +126,20 @@ class _SideLane:
                 on_output(line)
         if run.error is not None:
             raise run.error
-        return cast(tuple[int, str], run.answer)
+        assert run.answer is not None  # a run that ended with no error has its answer
+        return run.answer
 
     def _take(self) -> _Run | None:
         """The next run asked for and not taken, with a container to spare for it; None when
-        there is none, or the lane is stopped."""
+        there is none, or the lane was stopped. Then this thread is done with the lane: the
+        next run asked for brings another, so none is left behind a thread on its way out."""
         with self._lock:
-            if self._stopped:
-                return None
             run = next((one for one in self._runs if not one.taken and not one.for_the_asker), None)
-            if run is None or not self._budget.try_take():
-                return None
-            run.taken = True
-            return run
+            if not self._ended.is_set() and run is not None and self._budget.try_take():
+                run.taken = True
+                return run
+            self._thread = None
+            return None
 
     def _go(self) -> None:
         while True:
@@ -161,14 +164,15 @@ class _SideLane:
     def stop(self) -> None:
         """No more runs beside: the one going is stopped, and has ended when this returns."""
         with self._lock:
-            self._stopped = True
+            self._ended.set()
             thread = self._thread
             going = [one for one in self._runs if one.taken and not one.done.is_set()]
         if thread is None or not going:
             return
-        self._stop(cast(int, thread.ident))
+        assert thread.ident is not None  # a thread that has started a run has its number
+        self._stop(thread.ident)
         going[0].done.wait()
-        self._unstop(cast(int, thread.ident))
+        self._unstop(thread.ident)
 
 
 def _fix_beside(tree: Path) -> Path:
@@ -207,6 +211,11 @@ class Beside(ReportFileRunner):
         self._c_of = c_of
         self._stop = stop
         self._unstop = unstop
+        self._forget()
+
+    def _forget(self) -> None:
+        """No validation is going, and none of one's trees is known: the next run asked for,
+        whatever its tree, begins a validation."""
         self._lane: _SideLane | None = None
         self._base: Path | None = None
         self._tests: Path | None = None
@@ -218,8 +227,8 @@ class Beside(ReportFileRunner):
         """A :class:`Beside` before ``runner``, for the pipeline's trees. ``containers`` is
         the runner that makes the containers, and it can stop a run going on a thread
         (:class:`_Stoppable`)."""
-        able = cast(_Stoppable, containers)
-        return cls(runner, budget, c_of=_fix_beside, stop=able.stop, unstop=able.unstop)
+        assert isinstance(containers, _Stoppable)
+        return cls(runner, budget, c_of=_fix_beside, stop=containers.stop, unstop=containers.unstop)
 
     def run(
         self,
@@ -238,8 +247,9 @@ class Beside(ReportFileRunner):
         if smoke:  # a validation begins with its smoke run
             self.stop()
             self._budget.take()  # the validation's own container, for as long as it goes
+            self._forget()
             self._lane = _SideLane(self._runner, self._budget, self._stop, self._unstop)
-            self._base, self._tests, self._fix, self._of_c = tree, None, None, 0
+            self._base = tree
         lane = self._lane
         assert lane is not None
         of_c = tree == self._fix
@@ -260,7 +270,7 @@ class Beside(ReportFileRunner):
         except BaseException:
             lane.stop()  # nothing more is asked of a validation that raised
             if smoke:  # its smoke run raised: this validation is over, and nothing tells its trees
-                self._base = None
+                self._forget()
             raise
 
     def stop(self) -> None:
