@@ -398,11 +398,11 @@ def _take_pull(
     statement: PullStatement | None = None
     try:
         cache = workdir / "cache"
-        if not cache.is_dir():  # one clone per run serves every candidate, whichever needs it first
-            if make_cache is None:
+        if make_cache is None:  # one candidate at a time: the first that needs trees clones
+            if not cache.is_dir():
                 git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
-            else:  # candidates taken together: each waits for the one that makes it
-                make_cache()
+        else:  # taken together: each comes through the one that makes it, and waits for it
+            make_cache()
         # The gold side's binaries (E5) are read from the cache clone at the pull's head
         # — the merge commit the change produced, never a second fetch over the network
         # — before any tree is built, so a refusal decides the pull before its
@@ -665,7 +665,9 @@ def collect_source(
 
     def make_the_cache() -> None:
         """The source's cache clone, made by the first candidate that comes to need trees,
-        whichever worker has it; one clone serves every candidate, and no two make it."""
+        whichever worker has it; one clone serves every candidate, and no two make it.
+        Every candidate comes through here: git puts the clone's directory there before its
+        contents, so whether the directory is there says nothing of the clone."""
         with cache_lock:
             cache = workdir / "cache"
             if not cache.is_dir():
