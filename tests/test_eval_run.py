@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from conftest import copy_work_tree
 
 import assay.eval.run as run_module
@@ -30,7 +31,7 @@ from assay.catalog.records import (
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
 from assay.eval.adapters.base import AgentReport, HarnessAdapter, Invocation
-from assay.eval.config import eval_config_hash, parse_eval_config
+from assay.eval.config import eval_config_hash, load_eval_config, parse_eval_config
 from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, extract_patch
 from assay.eval.run import RunOutcome, plan, run_eval
@@ -60,6 +61,12 @@ def _pass_log() -> str:
             "summary": {"total": 2},
         }
     )
+
+
+def _written(path: Path, doc: Mapping[str, Any]) -> Path:
+    """The config document written as the file a run is given."""
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return path
 
 
 def _seed_env(
@@ -221,7 +228,7 @@ def _seed_env(
                 }
             ]
         }
-    cfg = parse_eval_config(doc)
+    cfg = load_eval_config(_written(tmp_path / "eval.yaml", doc))
     trees = TreeCache(tmp_path / "trees", provider_for=lambda _: SourceTarget(str(repo)))
     return cfg, trees
 
@@ -728,6 +735,8 @@ def test_what_the_machine_holds_comes_from_its_processors_and_its_memory_togethe
     _machine_of(monkeypatch, cpus=8, memory_mb=None)  # memory the machine does not tell of
     held = run_module._workers_for(cfg, 0)
     assert held == 4 and type(held) is int  # bounds nothing
+    _machine_of(monkeypatch, cpus=1, memory_mb=None)
+    assert run_module._workers_for(cfg, 0) == 1  # and gives no processor more than there are
     _machine_of(monkeypatch, cpus=1, memory_mb=64 * 1024)
     assert run_module._workers_for(cfg, 0) == 1  # one processor
     _machine_of(monkeypatch, cpus=8, memory_mb=512)  # less memory than one sandbox takes
