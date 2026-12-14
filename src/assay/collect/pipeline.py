@@ -674,21 +674,26 @@ def collect_source(
             ends[0](thread)
 
     cache_lock = threading.Lock()
+    brought: Path | None = None  # the run's cache clone, once it has been brought
 
     def make_the_cache() -> Path:
-        """The run's cache clone, brought by the first candidate that comes to need trees to
-        hold everything the source has, whichever worker has it; one clone serves every
-        candidate, and no two make it. Every candidate comes through here: git puts the
-        clone's directory there before its contents, so whether the directory is there says
-        nothing of the clone."""
+        """The run's cache clone, brought once a run by the first candidate that comes to
+        need trees, into a clone that holds everything the source has, and every later
+        candidate's: whichever worker brings it, no two do, and none is handed the clone
+        before it is brought (git puts the clone's directory there before its contents, so
+        whether the directory is there says nothing of the clone). A clone kept between
+        runs is fetched into where it is whole and the source's own, and made afresh where
+        it is not; of a source reached by a path on this machine nothing is kept."""
+        nonlocal brought
         with cache_lock:
-            url = provider.clone_url()
-            if clone_cache is not None and not git.is_a_path(url):
-                git.clone_up_to_date(url, clone_cache, credential_env=clone_credential_env)
-                return clone_cache
-            cache = workdir / "cache"  # reached by a path, or keeping nothing: cloned afresh
-            git.clone_up_to_date(url, cache, credential_env=clone_credential_env)
-            return cache
+            if brought is None:
+                url = provider.clone_url()
+                kept = clone_cache if clone_cache is not None and not git.is_a_path(url) else None
+                where = kept if kept is not None else workdir / "cache"
+                git.clone_up_to_date(url, where, credential_env=clone_credential_env)
+                brought = where
+            assert brought is not None
+            return brought
 
     line = Together(
         at_once,
