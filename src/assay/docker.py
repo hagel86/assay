@@ -511,9 +511,9 @@ class DockerTestRunner:
         return stream[_TAR_HEADER_BYTES:].rstrip("\x00")
 
     def _release(self) -> None:
-        """The calling thread's run has ended."""
+        """The calling thread's run has ended: its container is no longer one to stop."""
         with self._lock:
-            self._live.pop(threading.get_ident(), None)
+            self._live.pop(threading.get_ident())  # claimed before the run, by this thread
 
     def _remove(self, name: str, env: Mapping[str, str]) -> None:
         """``docker rm -f`` the named container, best effort: the cleanup is not allowed
