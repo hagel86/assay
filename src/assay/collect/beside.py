@@ -60,6 +60,13 @@ class _Stoppable(Protocol):
     def unstop(self, thread: int) -> None: ...
 
 
+def ends_of(containers: object) -> tuple[Callable[[int], None], Callable[[int], None]]:
+    """What ends a run going on a thread of the runner ``containers``, which makes them,
+    and what lets that thread start runs again once it has ended."""
+    able = cast(_Stoppable, containers)
+    return able.stop, able.unstop
+
+
 @dataclass
 class _Run:
     """One run of C set beside a run of B: what it takes, and how it answered."""
@@ -218,8 +225,8 @@ class Beside(ReportFileRunner):
         """A :class:`Beside` before ``runner``, for the pipeline's trees. ``containers`` is
         the runner that makes the containers, and it can stop a run going on a thread
         (:class:`_Stoppable`)."""
-        able = cast(_Stoppable, containers)
-        return cls(runner, budget, c_of=_fix_beside, stop=able.stop, unstop=able.unstop)
+        stop, unstop = ends_of(containers)
+        return cls(runner, budget, c_of=_fix_beside, stop=stop, unstop=unstop)
 
     def run(
         self,

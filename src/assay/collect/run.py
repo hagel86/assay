@@ -546,6 +546,7 @@ def _run_sources(
                     secrets=entry.secret_values,
                     log_budget=config.retention.rejection_log_bytes,
                     containers=config.concurrency.containers,
+                    candidates=config.concurrency.candidates_per_source,
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)

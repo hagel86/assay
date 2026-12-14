@@ -264,6 +264,7 @@ def _take_pull(
     journal: RunJournal | None = None,
     secrets: Sequence[str] = (),
     log_budget: int | None = None,
+    make_cache: Callable[[], None] | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
@@ -397,8 +398,11 @@ def _take_pull(
     statement: PullStatement | None = None
     try:
         cache = workdir / "cache"
-        if not cache.is_dir():  # one clone per run serves every candidate
-            git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
+        if not cache.is_dir():  # one clone per run serves every candidate, whichever needs it first
+            if make_cache is None:
+                git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
+            else:  # candidates taken together: each waits for the one that makes it
+                make_cache()
         # The gold side's binaries (E5) are read from the cache clone at the pull's head
         # — the merge commit the change produced, never a second fetch over the network
         # — before any tree is built, so a refusal decides the pull before its
@@ -572,6 +576,7 @@ def collect_source(
     secrets: Sequence[str] = (),
     log_budget: int | None = None,
     containers: int | None = None,
+    candidates: int = 1,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages.
 
@@ -590,7 +595,17 @@ def collect_source(
     run's test containers may be going at once, in whatever asks for them: with a runner
     that can stop a run it set beside another, a candidate's runs of C then go beside its
     runs of B. ``None`` — a config that says nothing — is one container for every two of
-    the machine's processors."""
+    the machine's processors. ``candidates`` is how many of the source's candidates are
+    taken at once, each on a thread of its own and never more than the run has containers;
+    under a runner that cannot end a run going on another thread they are taken one after
+    another, on this thread.
+    """
+    import threading
+
+    from assay.collect.beside import Beside, ends_of
+    from assay.collect.containers import ContainerBudget
+    from assay.collect.together import Together
+
     source = effective.source
     require_linker(source, linked_tickets, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
@@ -599,15 +614,70 @@ def collect_source(
         return CollectResult("lease_unavailable", (), (), (), None)
     stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
     given = runner
-    runner = _RenewingRunner(given, catalog, holder, ttl)
-    stops: list[Callable[[], None]] = []  # what must have ended before the lease is let go
-    if hasattr(given, "stop"):  # only a runner that can stop a run beside gets runs beside
-        from assay.collect.beside import Beside
-        from assay.collect.containers import ContainerBudget
+    able = hasattr(given, "stop")  # a runner that can end a run going on another thread
+    budget = ContainerBudget.for_the_run(containers) if able else None
+    ends = ends_of(given) if able else None
+    at_once = 1 if budget is None else min(candidates, budget.permits)
+    of_thread = threading.local()
+    besided: dict[int, Beside] = {}  # by a thread taking candidates: what ends its run beside
 
-        beside = Beside.around(runner, ContainerBudget.for_the_run(containers), given)
-        stops.append(beside.stop)
-        runner = beside
+    def take(
+        pull: PullRequest, handed: FileCatalog, handed_journal: RunJournal | None
+    ) -> tuple[str | None, list[tuple[str, str]]]:
+        """One candidate, on the thread that asks for it, through the catalog and the
+        journal it was handed."""
+        runner = getattr(of_thread, "runner", None)
+        if runner is None:  # each thread's runner is made there, on its first candidate
+            runner = _RenewingRunner(given, handed, holder, ttl)
+            if budget is not None:
+                beside = Beside.around(runner, budget, given)
+                besided[threading.get_ident()] = beside
+                runner = beside
+            of_thread.runner = runner
+        return _take_pull(
+            pull,
+            effective=effective,
+            provider=provider,
+            catalog=handed,
+            runner=runner,
+            stamp=stamp,
+            image_digest=image_digest,
+            workdir=workdir,
+            linked_tickets=linked_tickets,
+            tracker=tracker,
+            clone_credential_env=clone_credential_env,
+            dockerfile_ref=dockerfile_ref,
+            journal=handed_journal,
+            secrets=secrets,
+            log_budget=log_budget,
+            make_cache=make_the_cache,
+        )
+
+    def end(thread: int) -> None:
+        """No run goes on, on the thread ``thread`` or beside it, when this returns."""
+        beside = besided.get(thread)
+        if beside is not None:
+            beside.stop()
+        if ends is not None:
+            ends[0](thread)
+
+    cache_lock = threading.Lock()
+
+    def make_the_cache() -> None:
+        """The source's cache clone, made by the first candidate that comes to need trees,
+        whichever worker has it; one clone serves every candidate, and no two make it."""
+        with cache_lock:
+            cache = workdir / "cache"
+            if not cache.is_dir():
+                git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
+
+    line = Together(
+        at_once,
+        catalog=catalog,
+        journal=journal,
+        take=take,
+        ends=None if ends is None else (end, ends[1]),
+    )
     known_ids = set(catalog.known_task_ids(source.id))
     stored = catalog.get_watermark(source.id)
     since = since_override if since_override is not None else window_since(stored, source)
@@ -617,16 +687,43 @@ def collect_source(
     processed = 0
     stopped: Stopped = "done"
     page_number = 0
-    listed = 0
-    cursor: tuple[datetime | None, int] | None = None
+    page: list[PullRequest] = []  # the listing's pulls moved over since the last page line
 
     def finish_page() -> None:
-        """Journal the listing pulls accumulated since the last page line, if any."""
-        nonlocal listed, page_number
-        if journal is not None and listed:
-            journal.page(source.id, page_number, listed, cursor)
+        """Journal the listing's pulls moved over since the last page line, if any."""
+        nonlocal page_number
+        if journal is not None and page:
+            last = page[-1]
+            journal.page(source.id, page_number, len(page), (last.merged_at, last.number))
         page_number += 1
-        listed = 0
+        page.clear()
+
+    def settle() -> None:
+        """Move over the candidates that have ended, in the listing's order and up to the
+        first still going: the result, the watermark and the journal's pages."""
+        nonlocal stored
+        for place in line.settled():
+            pull = place.pull
+            if place.known:
+                known.append(pull.number)
+            else:
+                assert place.answer is not None  # a candidate the line moved over has answered
+                taken, taken_decisions = place.answer
+                if taken is not None:
+                    records.append(taken)
+                decisions.extend(taken_decisions)
+            mark = Watermark(pull.merged_at, pull.number)
+            if _newer(mark, stored):
+                catalog.set_watermark(
+                    source.id,
+                    mark,
+                    collector_version=stamp.collector_version,
+                    config_hash=stamp.config_hash,
+                )
+                stored = mark
+            page.append(pull)
+            if len(page) == JOURNAL_PAGE_SIZE:
+                finish_page()
 
     try:
         if tracker is not None:
@@ -640,7 +737,7 @@ def collect_source(
         for pull in provider.list_merged_pulls(since):
             task_id = f"{source.provider}:{source.repo}:{pull.number}"
             if task_id in known_ids:
-                known.append(pull.number)
+                line.known(pull)
             else:
                 if processed >= effective.max_pulls_per_run:
                     stopped = "max_pulls"
@@ -649,47 +746,16 @@ def collect_source(
                 if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
                     stopped = "lease_lost"
                     break
-                try:
-                    taken, taken_decisions = _take_pull(
-                        pull,
-                        effective=effective,
-                        provider=provider,
-                        catalog=catalog,
-                        runner=runner,
-                        stamp=stamp,
-                        image_digest=image_digest,
-                        workdir=workdir,
-                        linked_tickets=linked_tickets,
-                        tracker=tracker,
-                        clone_credential_env=clone_credential_env,
-                        dockerfile_ref=dockerfile_ref,
-                        journal=journal,
-                        secrets=secrets,
-                        log_budget=log_budget,
-                    )
-                except _LeaseLost:
-                    stopped = "lease_lost"
+                if not line.take(pull):  # a candidate in flight has failed: none more is taken
                     break
-                if taken is not None:
-                    records.append(taken)
-                decisions.extend(taken_decisions)
-            mark = Watermark(pull.merged_at, pull.number)
-            if _newer(mark, stored):
-                catalog.set_watermark(
-                    source.id,
-                    mark,
-                    collector_version=stamp.collector_version,
-                    config_hash=stamp.config_hash,
-                )
-                stored = mark
-            listed += 1
-            cursor = (pull.merged_at, pull.number)
-            if listed == JOURNAL_PAGE_SIZE:
-                finish_page()
+            settle()
+        line.wait()
+        settle()
         finish_page()
+    except _LeaseLost:
+        stopped = "lease_lost"
     finally:
-        for stop in stops:
-            stop()
+        line.close()  # nothing goes on once the lease is let go
         finish_page()  # a crash mid-chunk still leaves the pulls it got through journaled
         catalog.release_lease(holder)
         if workdir.is_dir():
