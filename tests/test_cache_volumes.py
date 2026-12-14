@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -23,6 +25,7 @@ from test_collect_pipeline import (
 )
 from test_docker import IMAGE as A_DIGEST
 from test_docker import TIMEOUT, TREE, FakeProcess
+from test_docker_integration import docker_ready, pinned_reference
 
 from assay.catalog.store import FileCatalog
 from assay.collect.gate import with_caches as mounting_caches
@@ -323,3 +326,37 @@ def test_a_source_s_caches_reach_its_containers_as_volumes_of_its_own() -> None:
         f"{cache_volume(SOURCE_ID, '/root/.cache/go-build')}:/root/.cache/go-build",
         f"{TREE}:/work",
     ]
+
+
+# --- real containers ----------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not docker_ready(), reason="docker is not available")
+def test_what_a_container_leaves_at_a_cached_path_the_next_one_finds(tmp_path: Path) -> None:
+    # Real containers of one image. A file written to a cached path in one is there in the
+    # next; it is in no container where no cache is mounted, and in none of another
+    # source's. The volumes are this test's own, by ids no source has, and go at the end.
+    reference = pinned_reference()
+    stamp = uuid.uuid4().hex[:8]
+    mine = cache_volume(f"cache-volume-test-{stamp}-a", "/cache-x")
+    theirs = cache_volume(f"cache-volume-test-{stamp}-b", "/cache-x")
+    mounted = DockerTestRunner().mounting({"/cache-x": mine})
+    try:
+        code, log = mounted.run(
+            reference, tmp_path, ["sh", "-c", "echo kept-by-one > /cache-x/note"], TIMEOUT
+        )
+        assert code == 0, log
+
+        code, log = mounted.run(reference, tmp_path, ["cat", "/cache-x/note"], TIMEOUT)
+
+        assert (code, log.strip()) == (0, "kept-by-one"), (code, log)
+        others = [DockerTestRunner().mounting({"/cache-x": theirs}), DockerTestRunner()]
+        for other in others:
+            code, log = other.run(reference, tmp_path, ["cat", "/cache-x/note"], TIMEOUT)
+            assert code != 0 and "kept-by-one" not in log, log
+    finally:
+        for volume in (mine, theirs):
+            subprocess.run(
+                ["docker", "volume", "rm", "--force", volume], capture_output=True, check=False
+            )
