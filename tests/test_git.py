@@ -133,6 +133,16 @@ def test_apply_check_is_false_with_gits_message_for_a_patch_that_does_not_apply(
     assert files_under(git_repo.path) == {"a.py": "one\n"}
 
 
+def test_apply_check_that_fails_with_no_word_from_git_says_nothing(
+    tmp_path: Path, fake_git: Callable[..., Path]
+) -> None:
+    # What is said of a patch git refuses is what git said. A git that refuses without a
+    # word has nothing said for it: no message is made up.
+    fake_git("exit 1")
+
+    assert git.apply_check(tmp_path / "repo", GOOD_PATCH) == (False, "")
+
+
 def test_apply_check_is_false_with_a_message_for_text_that_is_not_a_patch(
     git_repo: GitRepo,
 ) -> None:
@@ -314,6 +324,20 @@ def test_export_tree_refuses_a_destination_that_already_has_files(
 
     assert str(dest) in str(error)
     assert files_under(dest) == {"keep.txt": "mine\n"}
+
+
+def test_export_tree_exports_into_an_empty_directory_that_is_there_already(
+    git_repo: GitRepo, tmp_path: Path
+) -> None:
+    # What is refused is a destination that holds files. An empty one — made by a harness
+    # for this export — is where the tree goes.
+    git_repo.commit({"a.py": "one\n"})
+    dest = tmp_path / "snapshot"
+    dest.mkdir()
+
+    git.export_tree(git_repo.path, dest)
+
+    assert files_under(dest) == {"a.py": "one\n"}
 
 
 # export_history
