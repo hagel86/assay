@@ -355,15 +355,28 @@ def fetch(url: str, repo: Path, *, credential_env: str | None = None) -> None:
     )
 
 
+def whole(repo: Path) -> bool:
+    """Whether the repository at ``repo`` is whole: one git can read, in which every object
+    it names is there and reads as it was written (``git fsck``, every object verified)."""
+    return _run(["-C", str(repo), "fsck", "--no-dangling"]).returncode == 0
+
+
 def clone_up_to_date(url: str, dest: Path, *, credential_env: str | None = None) -> None:
     """``dest`` is a clone of ``url`` holding everything ``url`` has.
 
-    A clone that is at ``dest`` already is fetched into; where there is none, ``url`` is
-    cloned as :func:`clone` clones it. ``credential_env`` is lent to the one call made."""
+    A whole clone that is at ``dest`` already is fetched into. Anything else there — no
+    clone, one that is broken, a file — is made over: removed, and ``url`` cloned as
+    :func:`clone` clones it. A clone is checked whole before it is fetched into, since a
+    fetch reads only what is new and would leave broken what is kept. ``credential_env`` is
+    lent to the one call made."""
     if dest.is_dir():
-        fetch(url, dest, credential_env=credential_env)
-    else:
-        clone(url, dest, credential_env=credential_env)
+        if whole(dest):
+            fetch(url, dest, credential_env=credential_env)
+            return
+        shutil.rmtree(dest, ignore_errors=True)
+    elif dest.exists():
+        dest.unlink()
+    clone(url, dest, credential_env=credential_env)
 
 
 def checkout(repo: Path, sha: str) -> None:
