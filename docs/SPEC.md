@@ -664,7 +664,7 @@ Section 4 describes the Docker backend, which is the default. A second, **OpenSh
 | The agent's output | Streamed from the container, capped at `sandbox.max_log_mb` | **Written to two files in the sandbox and printed once the command has ended.** A child holding the output open would keep the CLI waiting half a minute |
 | A command that outlasts its wait | The container is killed | `--timeout` ends the wait, not the command. After the agent's command the backend kills every process outside the sandbox's own process groups |
 | Before a run | The probe of [DOCKER-EGRESS.md](DOCKER-EGRESS.md) 3.1, when an arm has a credential | The gateway has to answer, and [OPENSHELL.md](OPENSHELL.md) has to record a `pass` for each of the gate's items (1, 2, 3, 4, 5, 9). Otherwise exit 1 and no trial |
-| At once | `max_parallel` | Clamped to `sandbox.openshell.max_parallel` (2 by default), with a note on stderr |
+| At once | `max_parallel`; left out, one trial for every `sandbox.cpus` processors and every `sandbox.memory_mb` of memory the machine has, and one at least | Clamped to `sandbox.openshell.max_parallel` (8 by default, the most measured on one gateway), with a note on stderr; left out, that limit |
 | Where it has run | One real daemon, in a virtual machine (OrbStack) | One real gateway, on the same machine |
 
 ### 13.3 What is not known, or is a known weakness
@@ -674,7 +674,8 @@ Section 4 describes the Docker backend, which is the default. A second, **OpenSh
 - **One refused attempt is two denials** in a sandbox's log: the name refused (`policy_dns_ineligible`, port 0, no executable named) and then the connection (`transparent_tcp_policy_denied`, with the executable). A report's count is of lines.
 - **No token count**, so nothing bounds a trial's spend on this backend: a run is bounded by its trials, its wall time and `max_parallel`.
 - **No real harness, and no real provider, has gone through it.** The real value of a credential reached an echo server bound as its endpoint, over HTTP and over HTTPS. The agent of the test that compares the backends is a shell command.
-- **How many at once** was measured to 8 sandboxes on one gateway; nothing beyond was tried.
+- **How many at once** was measured to 8 sandboxes on one gateway; nothing beyond was tried. That
+  is the backend's default limit (`sandbox.openshell.max_parallel`), and a config may raise it.
 
 ## Appendix: Verification
 

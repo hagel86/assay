@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import yaml
 
 from assay.config.errors import ConfigError
 from assay.eval.config import eval_config_hash, load_eval_config, parse_eval_config
-from assay.eval.types import Fingerprint, arm_fingerprint
+from assay.eval.types import Fingerprint, OpenShellSpec, SandboxConfig, arm_fingerprint
 from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 
 
@@ -238,6 +239,137 @@ def test_validation_rules(mutator: Any, expected_path: str) -> None:
     assert any(expected_path in p for p in exc_info.value.problems), exc_info.value.problems
 
 
+def test_a_file_that_leaves_max_parallel_out_leaves_the_number_to_the_run(tmp_path: Path) -> None:
+    # How many trials run at once when the file says nothing depends on the machine the run
+    # is on, so the config holds no count of its own: 0 stands for the run's to find, and
+    # hashes the same as its twin, wherever each is read. A number written is that number.
+    silent = load_eval_config(_write_yaml(tmp_path, "silent.yaml", _minimal_doc()))
+    (tmp_path / "elsewhere").mkdir()
+    twin = load_eval_config(_write_yaml(tmp_path / "elsewhere", "silent.yaml", _minimal_doc()))
+
+    assert silent.max_parallel == 0
+    assert eval_config_hash(silent) == eval_config_hash(twin)
+    three = _write_yaml(tmp_path, "three.yaml", _minimal_doc(max_parallel=3))
+    assert load_eval_config(three).max_parallel == 3
+
+
+def test_a_document_parsed_in_code_keeps_the_defaults_of_the_types() -> None:
+    # Only a file can leave something out for the run to decide. A document handed to the
+    # parser in code gets the default of every setting, as it always did.
+    parsed = parse_eval_config(_minimal_doc())
+
+    assert parsed.max_parallel == 2
+    on_gateway = parse_eval_config(_minimal_doc(sandbox={"backend": "openshell"}))
+    assert on_gateway.sandbox.openshell.max_parallel == 2
+
+
+def test_the_openshell_backend_s_own_limit_defaults_to_what_was_measured_on_a_gateway(
+    tmp_path: Path,
+) -> None:
+    # Eight sandboxes at once were measured on one gateway and nothing beyond: that is the
+    # backend's limit where a file writes none — its block left out, or there and silent —
+    # and a file may lower it and raise it.
+    for sandbox in ({"backend": "openshell"}, {"backend": "openshell", "openshell": {}}):
+        loaded = load_eval_config(_write_yaml(tmp_path, "c.yaml", _minimal_doc(sandbox=sandbox)))
+
+        assert loaded.sandbox.openshell.max_parallel == 8
+        assert loaded.sandbox.backend == "openshell"
+
+    for written in (1, 12):
+        limit = {"max_parallel": written}
+        loaded = load_eval_config(
+            _write_yaml(
+                tmp_path,
+                "c.yaml",
+                _minimal_doc(sandbox={"backend": "openshell", "openshell": limit}),
+            )
+        )
+        assert loaded.sandbox.openshell.max_parallel == written
+    # Another backend never reads the limit, and a file there keeps the one it had.
+    docker = load_eval_config(_write_yaml(tmp_path, "c.yaml", _minimal_doc(sandbox={})))
+    assert docker.sandbox.openshell.max_parallel == 2
+
+
+def test_a_sandbox_left_to_its_settings_is_what_the_code_makes_of_one() -> None:
+    # Every setting a config leaves out of its sandbox block is the default of the sandbox
+    # itself, with the block there and without it, on the OpenShell backend as on Docker.
+    blocks: list[dict[str, Any] | None] = [None, {}]
+    for block in blocks:
+        doc = _minimal_doc()
+        if block is not None:
+            doc["sandbox"] = block
+        loaded = parse_eval_config(doc).sandbox
+
+        assert loaded == SandboxConfig()
+
+        on_gateway: dict[str, Any] = dict(block or {}, backend="openshell")
+        loaded = parse_eval_config(_minimal_doc(sandbox=on_gateway)).sandbox
+        assert loaded == SandboxConfig(backend="openshell")
+
+
+def test_the_smallest_a_sandbox_setting_takes_is_one() -> None:
+    # A run may be given the least of every limit that has a least.
+    sandbox = {
+        "pids": 1,
+        "tmp_size_mb": 1,
+        "max_log_mb": 1,
+        "max_tree_mb": 1,
+        "openshell": {"max_parallel": 1},
+    }
+    loaded = parse_eval_config(_minimal_doc(sandbox=sandbox)).sandbox
+
+    assert (loaded.pids, loaded.tmp_size_mb, loaded.max_log_mb, loaded.max_tree_mb) == (1, 1, 1, 1)
+    assert loaded.openshell.max_parallel == 1
+
+
+def test_a_memory_size_that_is_no_size_is_refused_in_so_many_words() -> None:
+    with pytest.raises(ConfigError) as exc_info:
+        parse_eval_config(_minimal_doc(sandbox={"memory": "four"}))
+
+    assert exc_info.value.problems == (
+        "sandbox.memory: invalid memory size (expected '<int>m' or '<int>g')",
+    )
+
+
+def test_epochs_left_out_is_three_and_one_may_be_written() -> None:
+    assert parse_eval_config(_minimal_doc()).epochs == 3
+    assert parse_eval_config(_minimal_doc(epochs=1)).epochs == 1
+
+
+def test_the_openshell_block_left_to_its_settings_is_what_the_code_makes_of_one() -> None:
+    # The backend's binary, policy and workspace left out are the spec's own; written, each
+    # is what was written.
+    for block in ({}, {"max_parallel": 2}):
+        loaded = parse_eval_config(
+            _minimal_doc(sandbox={"backend": "openshell", "openshell": block})
+        ).sandbox
+
+        assert loaded.openshell == OpenShellSpec()
+
+    written = {"binary": "/opt/openshell", "boundary_policy": "p.yaml", "workspace": "w"}
+    loaded = parse_eval_config(
+        _minimal_doc(sandbox={"backend": "openshell", "openshell": written})
+    ).sandbox
+    assert loaded.openshell == OpenShellSpec(
+        binary="/opt/openshell", boundary_policy="p.yaml", workspace="w"
+    )
+
+
+def test_the_openshell_block_s_other_settings_of_a_file_are_what_the_code_makes_of_one(
+    tmp_path: Path,
+) -> None:
+    written = {"binary": "/opt/openshell", "boundary_policy": "p.yaml", "workspace": "w"}
+    loaded = load_eval_config(
+        _write_yaml(
+            tmp_path, "c.yaml", _minimal_doc(sandbox={"backend": "openshell", "openshell": written})
+        )
+    ).sandbox
+
+    assert loaded.openshell == OpenShellSpec(
+        binary="/opt/openshell", boundary_policy="p.yaml", workspace="w", max_parallel=8
+    )
+
+
 def test_gateway_backed_arm_requires_token_caps_and_nonempty_hosts() -> None:
     doc = _minimal_doc(
         credentials={
@@ -365,3 +497,20 @@ def test_the_gateway_image_is_pinned_like_a_task_s_image() -> None:
         assert any("sandbox.gateway_image" in p for p in problems), (image, problems)
         if not image.startswith("-"):
             assert any("pinned by digest" in p for p in problems), (image, problems)
+
+
+def test_a_file_yaml_cannot_read_says_which_file_and_where(tmp_path: Path) -> None:
+    broken = tmp_path / "eval.yaml"
+    broken.write_text("sandbox: [\n", encoding="utf-8")
+    unreadable = tmp_path / "other.yaml"
+    unreadable.write_bytes(b"schema_version: 1\nx: \x07\n")
+
+    with pytest.raises(ConfigError) as syntax:
+        load_eval_config(broken)
+    with pytest.raises(ConfigError) as special:
+        load_eval_config(unreadable)
+
+    assert re.fullmatch(r"eval\.yaml:\d+: invalid YAML \(.*\)", syntax.value.problems[0])
+    assert list(special.value.problems) == [
+        "other.yaml: invalid YAML (special characters are not allowed)"
+    ]

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `concurrency.containers`: how many of a run's test containers may be going at once, whatever
+  source and candidate asks for one. Left out, it is one container for every two of the
+  machine's processors, and one at least.
 - `assay web --config FILE [--port N]`: the sign-off queue and each item in a browser, at
   `http://127.0.0.1:8765`. The queue page filters by source and status; an item's page shows
   the statement and its history, the tests, the gates and leak flags, the verdicts, the brief
@@ -109,6 +112,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A source's candidates are taken together. `concurrency.candidates_per_source` (default 8, at
+  least 1) says how many are in a worker's hands at once, each on a thread of its own and
+  never more than the run's `concurrency.containers`; before, the config read the setting and
+  nothing else did, and a source's candidates went one after another. Every write to the
+  catalog and to the journal is made by the thread that lists — a worker's calls on either are
+  run there — and that thread takes the candidates back in the listing's order, up to the
+  first that has not finished (one still going, or one cut short when another's failure
+  ended the run): the records, the decisions, the watermark and the journal's pages are
+  those of a run one candidate at a time, and a crash, an interrupt, a lost lease or the bound
+  of `max_pulls_per_run` leaves the rest to the next run, as before. The run's cache clone is
+  made by the first candidate that comes to need trees, under one lock. With
+  `candidates_per_source: 1`, with `containers: 1`, or under a runner that cannot end a run
+  going on another thread, candidates are taken one after another, as before.
+- A candidate's validation runs its repeats of C beside its repeats of B, where the run's
+  budget of containers (`concurrency.containers`) has one to spare: the smoke run first and
+  alone, then each run of B with the run of C of its number on another thread, and the runs
+  of C asked for afterwards handed the answers of those. The verdicts and the records are
+  those of the one-at-a-time validation. Two things differ: a validation that ends among its
+  runs of B has had runs of C made for nothing — never more than its runs of B, and one still
+  going is stopped — and the lease is renewed before each start on the thread that validates,
+  which covers the run set beside that start. With `concurrency.containers: 1` a validation
+  runs its test containers one after the other, as before; a repository whose tests cannot run
+  in two trees at once — a test that listens on a fixed port, or writes outside its tree —
+  wants that.
+- `environment.test_parallelism` is refused, naming `concurrency.containers` in its place:
+  nothing ever read it. Every collector config's digest changes once more, as each source's
+  environment lost a field, so a run interrupted before this version cannot be resumed after
+  it.
+- An eval config file that leaves out `max_parallel` no longer runs two trials at once: the
+  run takes as many as the machine holds, one trial for every `sandbox.cpus` processors and
+  for every `sandbox.memory_mb` of memory, whichever holds fewer, and one at least (four on
+  eight processors with the default sandbox of two). A number written in the config is that
+  number, as before. On the OpenShell backend a file that leaves it out runs the backend's
+  limit, and that limit's default goes from 2 to 8: the most that was measured at once on one
+  gateway. A document given to `parse_eval_config` in code keeps both defaults of 2. The
+  digest of a config that leaves `max_parallel` out changes with this — and, on the OpenShell
+  backend, so does the digest of one that leaves the limit out — so a run interrupted before
+  this version resumes only with `max_parallel: 2` written in its config, which is what it ran
+  with, and there with `sandbox.openshell.max_parallel: 2` as well.
 - Every collector config's digest changes twice: each environment gained `report_path` and each
   source gained `build_failure_as_fail`, and both take part in the digest as every field does. A
   run interrupted before this version cannot be resumed after it, because `assay collect resume`

@@ -95,7 +95,6 @@ class EnvironmentConfig:
     log_parser: str = ""
     resources: Resources = Resources()
     test_timeout: timedelta = timedelta(minutes=15)
-    test_parallelism: int = 1
     report_path: str | None = None
 
 
@@ -161,6 +160,9 @@ class SourceConfig:
 class Concurrency:
     sources: int = 4
     candidates_per_source: int = 8
+    # How many test containers a run keeps going at once; None — left out — is one for every
+    # two of the machine's processors.
+    containers: int | None = None
 
 
 # The least a requirements brief may be long, when a config names no other minimum: about
@@ -630,7 +632,6 @@ _ENVIRONMENT_SPEC = (
     _Field("log_parser", _string),
     _Field("resources", _block(Resources, _RESOURCES_SPEC), Resources()),
     _Field("test_timeout", _duration, timedelta(minutes=15)),
-    _Field("test_parallelism", _integer(1), 1),
     _Field("report_path", _report_path),
 )
 _SNAPSHOT_SPEC = (_Field("history", _one_of(SNAPSHOT_HISTORIES), "none"),)
@@ -654,6 +655,14 @@ def _environment(value: Any, path: str, r: _Collector) -> EnvironmentConfig | No
     data = _mapping(value, path, r)
     if data is None:
         return None
+    if "test_parallelism" in data:
+        # Read from the first version on, and by nothing that runs a test.
+        r.add(
+            _at(path, "test_parallelism"),
+            "no longer a setting: nothing ever read it; how many test containers a run keeps"
+            " at once is concurrency.containers",
+        )
+        data = {key: item for key, item in data.items() if key != "test_parallelism"}
     values = _fields(data, path, r, _ENVIRONMENT_SPEC)
     if values["test_cmd"] == ():  # None means the list itself was malformed
         r.add(_at(path, "test_cmd"), "must contain at least one argument")
@@ -904,6 +913,7 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
 _CONCURRENCY_SPEC = (
     _Field("sources", _integer(1), 4),
     _Field("candidates_per_source", _integer(1), 8),
+    _Field("containers", _integer(1)),
 )
 _REVIEW_SPEC = (
     _Field("required", _boolean, True),

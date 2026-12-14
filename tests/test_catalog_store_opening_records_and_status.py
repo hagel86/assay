@@ -6,6 +6,7 @@ import os
 import time
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from conftest import COLLECTED
@@ -51,6 +52,40 @@ def test_the_catalogs_connection_leaves_transaction_control_explicit(tmp_path: P
     # opens one behind the store's back.
     with FileCatalog(tmp_path) as catalog:
         assert catalog._conn.isolation_level is None, catalog._conn.isolation_level
+
+
+def test_an_interrupt_right_after_a_transaction_begins_leaves_the_catalog_usable(
+    tmp_path: Path,
+) -> None:
+    # An interrupt can land the instant a transaction has begun, before the code that would
+    # undo it is entered. The beginning is inside what undoes it: the transaction is rolled
+    # back, and the next write goes through — as the release of the lease must, at the end of
+    # a run that was interrupted.
+    record = make_record(PULL_7, "payments-core")
+    with FileCatalog(tmp_path) as catalog:
+        real = catalog._conn
+
+        class Interrupted:
+            """The catalog's connection, interrupted — as Ctrl-C interrupts — after BEGIN."""
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(real, name)
+
+            def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+                answer = real.execute(sql, *args)
+                if sql == "BEGIN IMMEDIATE":
+                    raise KeyboardInterrupt
+                return answer
+
+        catalog._conn = cast(Any, Interrupted())
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                catalog.upsert_record(record)
+        finally:
+            catalog._conn = real
+
+        assert real.in_transaction is False
+        assert catalog.upsert_record(record) == record
 
 
 def test_a_read_held_off_by_a_writer_gives_up_after_the_configured_busy_timeout(
