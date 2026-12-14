@@ -381,7 +381,7 @@ def test_a_lease_lost_with_a_run_of_c_still_going_stops_the_run_and_leaves_no_co
     assert beside.stopped_now == set()
     began = sorted(entry[:2] for entry in runs_of(beside, 1) if entry[2] == "began")
     assert began == sorted(entry[:2] for entry in runs_of(beside, 1) if entry[2] == "ended")
-    assert [entry.name for entry in work.iterdir()] == ["cache"]
+    assert [entry.name for entry in work.iterdir()] == []  # the clone went with the rest
 
 
 def test_a_run_set_beside_is_started_with_what_it_was_asked_for_and_no_renewal() -> None:

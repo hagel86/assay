@@ -15,8 +15,10 @@ runner calls of one. A taken pull passes, in order, the
 metadata gate, the diff gate, the merge base, the split — whose gold side's binary
 files (E5) are fetched from the cache clone at the pull's head commit and stored as
 blobs beside the diff, a pull that cannot be held that way deciding instead — the
-rebuilt trees (cloned lazily, once per run, into ``workdir/cache``; the fetched
-binaries are written into the with_fix tree so text patch plus blobs rebuild the head)
+rebuilt trees (cloned lazily, once per run, into ``workdir/cache`` — or, for a source
+cloned over a transport, into the clone the run keeps between runs and fetches into; the
+fetched binaries are written into the with_fix tree so text patch plus blobs rebuild the
+head)
 — the snapshot those trees start from is a bare export of the base commit's tree unless
 the source's ``snapshot.history`` is ``shallow``, in which case it is a git repository
 whose history stops at the base commit (E6) — for a statement the pull's own text
@@ -264,7 +266,7 @@ def _take_pull(
     journal: RunJournal | None = None,
     secrets: Sequence[str] = (),
     log_budget: int | None = None,
-    make_cache: Callable[[], None] | None = None,
+    make_cache: Callable[[], Path] | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
@@ -397,12 +399,11 @@ def _take_pull(
     candidate_dir = workdir / str(pull.number)
     statement: PullStatement | None = None
     try:
-        cache = workdir / "cache"
-        if make_cache is None:  # one candidate at a time: the first that needs trees clones
-            if not cache.is_dir():
-                git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
-        else:  # taken together: each comes through the one that makes it, and waits for it
-            make_cache()
+        if make_cache is None:  # keeping nothing: the first candidate that needs trees clones
+            cache = workdir / "cache"
+            git.clone_up_to_date(provider.clone_url(), cache, credential_env=clone_credential_env)
+        else:  # each comes through the one that makes the clone, and waits for it
+            cache = make_cache()
         # The gold side's binaries (E5) are read from the cache clone at the pull's head
         # — the merge commit the change produced, never a second fetch over the network
         # — before any tree is built, so a refusal decides the pull before its
@@ -577,6 +578,7 @@ def collect_source(
     log_budget: int | None = None,
     containers: int | None = None,
     candidates: int = 1,
+    clone_cache: Path | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages.
 
@@ -598,7 +600,10 @@ def collect_source(
     the machine's processors. ``candidates`` is how many of the source's candidates are
     taken at once, each on a thread of its own and never more than the run has containers;
     under a runner that cannot end a run going on another thread they are taken one after
-    another, on this thread.
+    another, on this thread. ``clone_cache`` is where the source's clone is kept between
+    runs, for a source cloned over a transport: the first candidate that needs trees finds
+    it there and brings it up to date, and it stays when the run ends. ``None`` keeps
+    nothing — the clone is made in ``workdir`` and goes with it.
     """
     import threading
 
@@ -663,15 +668,21 @@ def collect_source(
 
     cache_lock = threading.Lock()
 
-    def make_the_cache() -> None:
-        """The source's cache clone, made by the first candidate that comes to need trees,
-        whichever worker has it; one clone serves every candidate, and no two make it.
-        Every candidate comes through here: git puts the clone's directory there before its
-        contents, so whether the directory is there says nothing of the clone."""
+    def make_the_cache() -> Path:
+        """The run's cache clone, brought by the first candidate that comes to need trees to
+        hold everything the source has, whichever worker has it; one clone serves every
+        candidate, and no two make it. Every candidate comes through here: git puts the
+        clone's directory there before its contents, so whether the directory is there says
+        nothing of the clone."""
         with cache_lock:
+            if clone_cache is not None:  # kept between runs: fetched into, or made where none is
+                git.clone_up_to_date(
+                    provider.clone_url(), clone_cache, credential_env=clone_credential_env
+                )
+                return clone_cache
             cache = workdir / "cache"
-            if not cache.is_dir():
-                git.clone(provider.clone_url(), cache, credential_env=clone_credential_env)
+            git.clone_up_to_date(provider.clone_url(), cache, credential_env=clone_credential_env)
+            return cache
 
     line = Together(
         at_once,
@@ -733,9 +744,6 @@ def collect_source(
             # that is gone or unreadable is the source's error — nothing written,
             # retried next run — not a refusal to decide per candidate.
             tracker.probe()
-        # A cache clone left by an earlier run lacks the newest merges: drop it and let
-        # the first candidate that needs trees clone a fresh one.
-        shutil.rmtree(workdir / "cache", ignore_errors=True)
         for pull in provider.list_merged_pulls(since):
             task_id = f"{source.provider}:{source.repo}:{pull.number}"
             if task_id in known_ids:
@@ -762,9 +770,9 @@ def collect_source(
             beside.stop()  # for it: nothing goes on once the lease is let go
         finish_page()  # a crash mid-chunk still leaves the pulls it got through journaled
         catalog.release_lease(holder)
-        if workdir.is_dir():
-            for entry in workdir.iterdir():
-                if entry.is_dir() and entry.name != "cache":
+        if workdir.is_dir():  # a clone kept between runs is kept elsewhere: the source's
+            for entry in workdir.iterdir():  # work directory is emptied of everything in it
+                if entry.is_dir():
                     shutil.rmtree(entry, ignore_errors=True)
     return CollectResult(
         stopped,

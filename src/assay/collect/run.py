@@ -8,8 +8,10 @@ selected source before the catalog is touched, so nothing is ever half-written.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -50,6 +52,31 @@ from assay.transport.http import RateLimitAbandoned, TransportError
 
 LEASE_POLL_SECONDS = 1.0  # how often a waiting run asks the catalog for the lease
 LEASE_WAIT_MARGIN = timedelta(minutes=1)  # how long past one lease TTL the wait gives up
+_CLONE_CACHES = "assay-collect-cache"  # the clone caches, under the system's temporary directory
+_A_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def clone_cache_root(catalog_root: Path) -> Path:
+    """Where the clone caches of the catalog at ``catalog_root`` live: a directory of that
+    catalog's own under the system's temporary directory. There, beside the run's scratch
+    directory, a candidate's clone of a cache links the cache's objects instead of copying
+    them. The directory is named by a digest of the catalog's location, so that two catalogs
+    keep nothing of each other's: a run holds its catalog's lease, and so is alone in its
+    caches."""
+    where = Path(catalog_root).resolve()
+    key = hashlib.sha256(str(where).encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / _CLONE_CACHES / key
+
+
+def clone_cache_dir(catalog_root: Path, source_id: str) -> Path:
+    """The clone cache of the source ``source_id`` under its catalog's directory of caches:
+    named for the source where its id is a name a directory can have, and by a digest of
+    the id where it is not."""
+    if _A_NAME.fullmatch(source_id):
+        name = source_id
+    else:
+        name = hashlib.sha256(source_id.encode("utf-8")).hexdigest()
+    return clone_cache_root(catalog_root) / name
 
 
 @dataclass(frozen=True)
@@ -547,6 +574,7 @@ def _run_sources(
                     log_budget=config.retention.rejection_log_bytes,
                     containers=config.concurrency.containers,
                     candidates=config.concurrency.candidates_per_source,
+                    clone_cache=clone_cache_dir(_catalog_root(config), entry.source.id),
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)

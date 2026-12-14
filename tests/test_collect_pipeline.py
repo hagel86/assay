@@ -759,14 +759,16 @@ def test_a_failed_smoke_tree_copy_leaves_no_scratch_behind(
     assert all(not Path(name).exists() for name in scratches)
 
 
-def test_a_run_leaves_only_its_cache_in_the_work_directory(
+def test_a_run_leaves_nothing_in_the_work_directory(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
     three_kinds(history)
 
     run_once(history, catalog, FakeTestRunner(three_kinds_script()), tmp_path)
 
-    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == ["cache"]
+    # A clone kept between runs is kept outside the work directory; of a run that keeps
+    # nothing, the clone goes with the work directory, as the candidates' directories did.
+    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == []
 
 
 def test_a_cache_clone_left_by_an_earlier_run_is_dropped_before_the_pulls_are_listed(
@@ -1288,7 +1290,7 @@ def test_a_candidate_loses_the_lease_mid_run_and_its_directory_is_removed(
     history: History, catalog: FileCatalog, clock: Clock, tmp_path: Path
 ) -> None:
     # The candidate's directory is removed when the pull is done, on a lease_lost as on
-    # any other end: the run's workdir holds nothing but the run's clone cache.
+    # any other end: the run's work directory is left empty.
     for number in (1, 2):
         history.land(number)
     with second_catalog(tmp_path, clock) as other:
@@ -1304,7 +1306,7 @@ def test_a_candidate_loses_the_lease_mid_run_and_its_directory_is_removed(
         result = run_once(history, catalog, runner, tmp_path)
 
         assert result.stopped == "lease_lost"
-        assert sorted(entry.name for entry in (tmp_path / "work").iterdir()) == ["cache"]
+        assert sorted(entry.name for entry in (tmp_path / "work").iterdir()) == []
 
 
 def test_a_run_that_cannot_take_the_lease_does_nothing(

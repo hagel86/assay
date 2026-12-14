@@ -293,8 +293,9 @@ def test_collect_source_cleans_leftover_workdir_directories_and_ignores_unremova
         assert result.stopped == "done", result
         assert not stale.exists(), f"stale directory {stale} was not cleaned up"
         assert locked.is_dir(), "locked directory should have triggered an ignored permission error"
-        # A run with candidates to take drops the stale cache first: a cache clone left
-        # by an earlier run lacks the newest merges, so it must not survive the run.
+        # A directory named as the run's clone cache is a leftover like the others: nothing
+        # looks for a clone there until a candidate needs one, and the source's end empties
+        # the work directory of everything in it.
         assert not cache.exists(), f"the stale cache clone {cache} survived the run"
     finally:
         locked.chmod(0o755)

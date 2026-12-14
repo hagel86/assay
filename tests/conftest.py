@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
@@ -26,6 +27,7 @@ from assay.catalog.records import (
     TrackerInfo,
     Watermark,
 )
+from assay.collect import run as collect_run
 from assay.types import (
     AdapterCapabilities,
     Event,
@@ -472,6 +474,21 @@ def no_real_docker(
     after = calls.read_text(encoding="utf-8") if calls.exists() else ""
     if after != before:
         pytest.fail(f"this test called docker:\n{after[len(before) :].rstrip()}", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def clone_caches_under_the_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run keeps the clone of a source it clones over a transport between runs, under the
+    system's temporary directory. In the suite that directory is the test's own, so that
+    nothing a test clones is left in the machine's. The real one is still named by
+    ``clone_cache_root.__wrapped__``."""
+    real = collect_run.clone_cache_root
+
+    @functools.wraps(real)
+    def under_the_test(_catalog_root: Path) -> Path:
+        return tmp_path / "clone-caches"
+
+    monkeypatch.setattr(collect_run, "clone_cache_root", under_the_test)
 
 
 @dataclass(frozen=True)
