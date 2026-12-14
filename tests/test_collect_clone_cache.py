@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import os
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import GitRepo
+from conftest import GitRepo, clone_cache_root_on_the_machine
 from test_collect_cli import fake_providers, source_entry, write_config
 from test_collect_pipeline import History, good
 
@@ -396,3 +398,33 @@ def test_a_run_that_reaches_a_source_dates_its_kept_clone(
     assert main(["collect", "--config", str(config)]) == 0
 
     assert kept.stat().st_mtime >= since
+
+
+def test_clone_caches_live_in_one_directory_of_the_catalog_under_the_temporary_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Beside the run's scratch directory, so that a candidate's clone of a cache links its
+    # objects; in a directory named for the catalog alone, so that two catalogs (two runs,
+    # each alone in its own) keep nothing of each other's.
+    real = clone_cache_root_on_the_machine
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "system"))
+    one = tmp_path / "catalogs" / "one"
+    one.mkdir(parents=True)
+    alias = tmp_path / "catalogs" / "alias"
+    alias.symlink_to(one, target_is_directory=True)
+
+    root = real(one)
+
+    assert root.parent == tmp_path / "system" / "assay-collect-cache"
+    assert real(one) == root and real(alias) == root
+    assert real(tmp_path / "catalogs" / "two") != root
+
+
+def test_a_clone_cache_is_named_for_its_source_and_stays_inside_the_catalog_directory(
+    tmp_path: Path,
+) -> None:
+    under = tmp_path / "clone-caches"
+    assert collect_run.clone_cache_dir(tmp_path / "catalog", "payments") == under / "payments"
+    odd = collect_run.clone_cache_dir(tmp_path / "catalog", "../elsewhere")
+    assert odd.parent == under and odd.name == hashlib.sha256(b"../elsewhere").hexdigest()
+    assert collect_run.clone_cache_dir(tmp_path / "catalog", "a/b") != odd
