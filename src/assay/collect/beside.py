@@ -179,12 +179,17 @@ class Beside(ReportFileRunner):
     """What a validation is given as its runner, around the runner that renews the lease and
     makes containers. It has the call of a runner that reads a run's report from a file.
 
-    A validation is told by its runs. The first is the smoke run, on the base's tree. The
-    next are made on one other tree, B's: for each, a run is set beside in the tree that
-    ``c_of`` names for B's tree, C's. The runs then asked for on C's tree are handed the
-    answers of those. A run asked for on a tree that is none of the three begins the next
-    validation, as one on the base's tree does: no validation makes a run in a tree another
-    one made runs in, beside its own three.
+    A validation is told by its runs. The first is its smoke run, asked for in the tree
+    of the base, and its tree is kept: until a run of B names the validation's two trees,
+    a run in any other tree is the first of B. For every run then asked for in B's tree, a
+    run is set beside in the tree that ``c_of`` names for it, C's, and the runs asked for
+    in C's tree are handed the answers of those. A run in a tree that is none of the three
+    begins the next validation.
+
+    A run of B or of C may raise and the validation go on — a run that left no report file
+    is one the other runs of its state decide over — so the trees are kept through a raise.
+    A smoke run that raises ends its validation before any run of B: that one is forgotten,
+    and the next run asked for, whatever its tree, begins a validation.
     """
 
     def __init__(
@@ -253,6 +258,8 @@ class Beside(ReportFileRunner):
             )
         except BaseException:
             lane.stop()  # nothing more is asked of a validation that raised
+            if smoke:  # its smoke run raised: this validation is over, and nothing tells its trees
+                self._base = None
             raise
 
     def stop(self) -> None:

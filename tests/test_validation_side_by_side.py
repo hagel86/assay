@@ -787,7 +787,7 @@ class TwoCandidates:
             self.begun.append((number, state, self.tick))
         if number == 1:
             raise ReportFileMissing("/tmp/report.json", 1, "")  # the smoke run raises
-        run = 1 + sum(1 for other, _, _ in self.begun if (other, _) == (2, state))
+        run = sum(1 for other, at, _ in self.begun if (other, at) == (2, state))  # this one counted
         if self.gate is not None:
             self.gate(state, run)
         with self._lock:
