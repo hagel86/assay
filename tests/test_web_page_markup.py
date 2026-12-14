@@ -62,7 +62,9 @@ def test_a_page_sets_the_body_into_the_layout_under_its_escaped_title() -> None:
     assert response.content_type == "text/html; charset=utf-8"
     body = response.body.decode("utf-8")
     assert "<title>assay review – Ledger &amp; co</title>" in body
-    assert "<body>\n<p>hi</p>\n</body>" in body
+    assert '<body>\n<nav aria-label="Review app">\n<a href="/">Review queue</a>\n</nav>\n' in body
+    assert "<main>\n<p>hi</p>\n</main>\n</body>" in body
+    assert 'href="/eval/"' not in body  # no eval pages were given to link to
 
 
 def test_a_page_that_says_one_thing_says_it_as_a_heading_and_titles_the_page() -> None:

@@ -160,9 +160,18 @@ class WebApp:
         """The config's resolved credential values, read as the review commands read them."""
         return queue._secrets(self.config, os.environ)
 
+    def _eval_runs(self) -> str | None:
+        """The path of the eval pages, for the nav of every page; ``None`` without an eval
+        config, when there are none to go to."""
+        return None if self.eval_config is None else f"{EVAL}/"
+
+    def _pen(self, secrets: Sequence[str]) -> Pen:
+        """The pen every page of one request is written with."""
+        return Pen(secrets, eval_runs=self._eval_runs())
+
     def respond(self, request: Request) -> Response:
         """Answer one request. A refusal writes nothing and says nothing of the catalog."""
-        t = Pen(self._credentials())
+        t = self._pen(self._credentials())
         if request.headers.get("host") not in _names(request.port):
             return pages.said(t, 403, "Refused", "This address does not serve the app.")
         if _is_eval(request.path):
@@ -185,7 +194,7 @@ class WebApp:
         values = self._credentials()
         if self.eval_config is not None:
             values += known_secrets(self.eval_config)
-        t = Pen(values)
+        t = self._pen(values)
         if request.method != "GET":
             return pages.said(t, 405, "Read-only", _READ_ONLY, allow="GET")
         if self.eval_config is None:
@@ -249,7 +258,6 @@ class WebApp:
                 sources,
                 source=source,
                 status=status,
-                eval_runs=None if self.eval_config is None else f"{EVAL}/",
             ),
         )
 

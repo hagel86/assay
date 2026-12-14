@@ -294,7 +294,9 @@ def test_every_page_carries_the_same_way_back_and_writes_none_of_its_own(
 ) -> None:
     for asked_by, page in html_pages(*evals):
         assert nav_links(page) == WITH_EVALS, asked_by
-        # the nav is the one place a page says them: no page writes its own link beside it
+        # it opens the page, above the page's own body ...
+        assert "</nav>\n<main>\n" in page, asked_by
+        # ... and is the one place a page says them: no page writes its own link beside it
         assert page.count('href="/eval/"') == 1, asked_by
         assert page.count('href="/"') == 1, asked_by
 

@@ -112,6 +112,7 @@ def test_a_run_page_s_head_names_the_run_and_the_way_back(site: Site) -> None:
     assert (
         '<a href="/">Review queue</a>\n'
         '<a href="/eval/">Eval runs</a>\n'
+        "</nav>\n<main>\n"
         '<a href="/eval/compare">Compare arms</a>\n'
         f"<h1>Run {RUN}</h1>\n"
     ) in page.text
@@ -127,6 +128,7 @@ def test_a_trial_page_s_head_links_back_to_its_run(site: Site) -> None:
     assert (
         '<a href="/">Review queue</a>\n'
         '<a href="/eval/">Eval runs</a>\n'
+        "</nav>\n<main>\n"
         f'<a href="/eval/run/{RUN}">{RUN}</a>\n'
         f"<h1>Trial {ARM_A} of {TASK_ID} at epoch 0</h1>\n"
     ) in page.text
@@ -320,8 +322,9 @@ def test_a_transcript_that_was_cut_says_so_where_replay_says_it(site: Site, tmp_
 
 
 def test_a_head_joins_its_crumbs_one_a_line() -> None:
-    """A page's head holds the fixed links, then each crumb on a line of its own, then the
-    title: two crumbs stand one after the other, with nothing between them but the break."""
+    """A page's head holds each crumb on a line of its own, then the title: two crumbs stand
+    one after the other, with nothing between them but the break. The fixed links — the way
+    back — are the nav of every page, not the head's."""
     head = _head(
         Pen(()),
         "Trial arm-a of six-1 at epoch 0",
@@ -329,8 +332,6 @@ def test_a_head_joins_its_crumbs_one_a_line() -> None:
         ("Compare arms", "/eval/compare"),
     )
     assert head == (
-        '<a href="/">Review queue</a>\n'
-        '<a href="/eval/">Eval runs</a>\n'
         '<a href="/eval/run/night-2026-12-09">night-2026-12-09</a>\n'
         '<a href="/eval/compare">Compare arms</a>\n'
         "<h1>Trial arm-a of six-1 at epoch 0</h1>\n"

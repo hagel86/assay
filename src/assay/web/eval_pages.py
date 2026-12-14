@@ -44,8 +44,7 @@ from assay.web.pages import Pen, Response
 
 EDITED = "The task's statement was edited after this trial was planned."
 
-_RUNS = """<p><a href="/">Review queue</a></p>
-<h1>Eval runs</h1>
+_RUNS = """<h1>Eval runs</h1>
 <p>Read-only: these pages read the catalog the eval config names and write nothing.</p>
 <p><a href="/eval/compare">Compare arms</a></p>
 {runs}
@@ -179,11 +178,10 @@ def runs_page(store: EvalStore, t: Pen) -> Response:
 
 
 def _head(t: Pen, title: str, *crumbs: tuple[str, str]) -> str:
-    """The top of an eval page: the way back to the review pages and the pages beside it, and
-    the title."""
-    links = '<a href="/">Review queue</a>\n<a href="/eval/">Eval runs</a>\n'
-    links += "".join(f'<a href="{t(one)}">{t(name)}</a>\n' for name, one in crumbs)
-    return f"{links}<h1>{t(title)}</h1>\n"
+    """The top of an eval page: the pages beside it as crumbs — the way back to the review
+    pages stands in the nav of every page — and the title."""
+    crumbs_ = "".join(f'<a href="{t(one)}">{t(name)}</a>\n' for name, one in crumbs)
+    return f"{crumbs_}<h1>{t(title)}</h1>\n"
 
 
 def _run_page(

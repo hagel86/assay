@@ -29,7 +29,7 @@ from assay import cli
 from assay.config import load_config
 from assay.eval.config import load_eval_config
 from assay.web.app import run_web
-from assay.web.pages import Pen, queue_page, said
+from assay.web.pages import Pen, page, queue_page, said
 
 
 @pytest.fixture
@@ -86,14 +86,19 @@ def test_the_queue_page_holds_its_selects_its_rows_and_no_eval_link_without_the_
     assert row in body, body
 
 
-def test_the_queue_page_links_the_eval_runs_between_the_heading_and_the_form() -> None:
-    """With the eval pages served, the link stands right after the heading; an empty queue
-    is one row saying so, and an unchosen filter is no option marked as chosen."""
-    body = queue_page(Pen(()), [], (), source="", status="all", eval_runs="/eval/")
+def test_the_queue_page_links_the_eval_runs_above_the_heading_in_the_nav() -> None:
+    """With the eval pages served, their link stands in the nav above the heading and the
+    queue writes none of its own; an empty queue is one row saying so, and an unchosen filter
+    is no option marked as chosen."""
+    body = queue_page(Pen(()), [], (), source="", status="all")
+    whole = page(Pen((), eval_runs="/eval/"), 200, "Queue", body).body.decode()
 
-    assert body.startswith(
-        '<h1>Queue</h1>\n<p><a href="/eval/">Eval runs</a></p>\n<form method="get" action="/">'
-    ), body[:200]
+    assert body.startswith('<h1>Queue</h1>\n<form method="get" action="/">'), body[:200]
+    assert (
+        '<a href="/eval/">Eval runs</a>\n</nav>\n<main>\n<h1>Queue</h1>\n'
+        '<form method="get" action="/">'
+    ) in whole, whole[:400]
+    assert whole.count('<a href="/eval/">Eval runs</a>') == 1, whole[:400]
     assert '<option value="" selected>every source</option>' in body, body[:600]
     assert '<option value="all" selected>every status</option>' in body, body[:600]
     assert '<tr><td colspan="7">No items.</td></tr>' in body, body
@@ -111,8 +116,11 @@ def test_a_said_page_puts_its_title_in_the_frame_and_its_words_in_the_body() -> 
     text = reply.body.decode("utf-8")
     assert "<title>assay review – Not found</title>" in text, text[:200]
     assert text.endswith(
-        "<h1>Not found</h1>\n<p>No item is stored for github:acme/gone:1.</p>\n\n</body>\n</html>\n"
+        "<h1>Not found</h1>\n<p>No item is stored for github:acme/gone:1.</p>\n\n</main>\n</body>\n"
+        "</html>\n"
     ), text
+    # the way back stands above what the page says, as it does on every page
+    assert '<a href="/">Review queue</a>\n</nav>\n<main>\n<h1>Not found</h1>' in text, text
 
 
 # --- the answers on the wire ----------------------------------------------------------------------

@@ -1,11 +1,11 @@
 """The app's pages: plain HTML built from escaped text.
 
 Each function returns the body of one page, never the page around it: the app sets the body
-into :data:`LAYOUT` and escapes the title itself. Everything a body holds that came from a
-pull, a reviewer or a test run passes through :class:`Pen` once, on its way into a template.
-The templates are plain strings with ``str.format`` placeholders; the script and the style
-sheet are files under ``static/``, so no page needs an inline one and the content security
-policy allows none.
+into :data:`LAYOUT`, under the nav every page shares (:meth:`Pen.nav`), and escapes the title
+itself. Everything a body holds that came from a pull, a reviewer or a test run passes through
+:class:`Pen` once, on its way into a template. The templates are plain strings with
+``str.format`` placeholders; the script and the style sheet are files under ``static/``, so no
+page needs an inline one and the content security policy allows none.
 """
 
 from __future__ import annotations
@@ -32,12 +32,17 @@ LAYOUT = """<!doctype html>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
+{nav}<main>
 {body}
+</main>
 </body>
 </html>
 """
+_NAV = '<nav aria-label="Review app">\n{links}</nav>\n'
+_QUEUE_LINK = '<a href="/">Review queue</a>\n'
+_EVAL_LINK = '<a href="{href}">Eval runs</a>\n'
 _QUEUE = """<h1>Queue</h1>
-{eval}<form method="get" action="/">
+<form method="get" action="/">
 <p><label>Source <select name="source">
 {sources}
 </select></label>
@@ -62,7 +67,6 @@ _QUEUE_ROW = (
     "<td>{flags}</td><td>{f2p}</td><td>{p2p}</td><td>{merged}</td></tr>\n"
 )
 _QUEUE_NONE = '<tr><td colspan="7">No items.</td></tr>\n'
-_EVAL_RUNS = '<p><a href="{href}">Eval runs</a></p>\n'
 _OPTION = '<option value="{value}"{selected}>{text}</option>\n'
 _HEAD = """<h1>{task}</h1>
 <p>{status}, severity {severity}</p>
@@ -171,13 +175,24 @@ RETIRE_HINT = '<section id="closed"><p>To change it, retire it and review it aga
 
 
 class Pen:
-    """Writes a value into a page: scrubbed of the credential values, then HTML-escaped."""
+    """Writes a value into a page: scrubbed of the credential values, then HTML-escaped. A page's
+    pen also knows the way on from every page — the eval pages, when ``eval_runs`` is their
+    path — and writes the nav that holds it."""
 
-    def __init__(self, secrets: Sequence[str]) -> None:
+    def __init__(self, secrets: Sequence[str], *, eval_runs: str | None = None) -> None:
         self._secrets = tuple(secrets)
+        self._eval_runs = eval_runs
 
     def __call__(self, value: object) -> str:
         return html.escape(scrub(str(value), self._secrets), quote=True)
+
+    def nav(self) -> str:
+        """The nav every page opens with: the review queue, and the eval runs when there are
+        eval pages to go to."""
+        links = _QUEUE_LINK
+        if self._eval_runs is not None:
+            links += _EVAL_LINK.format(href=self(self._eval_runs))
+        return _NAV.format(links=links)
 
 
 class Form:
@@ -207,7 +222,11 @@ class Response:
 
 def page(t: Pen, status: int, title: str, body: str, *, allow: str | None = None) -> Response:
     """A page: ``body`` set into the layout under ``title``."""
-    return Response(status, LAYOUT.format(title=t(title), body=body).encode("utf-8"), allow=allow)
+    return Response(
+        status,
+        LAYOUT.format(title=t(title), nav=t.nav(), body=body).encode("utf-8"),
+        allow=allow,
+    )
 
 
 def said(t: Pen, status: int, title: str, text: str, *, allow: str | None = None) -> Response:
@@ -249,10 +268,8 @@ def queue_page(
     *,
     source: str,
     status: str,
-    eval_runs: str | None = None,
 ) -> str:
-    """The queue: one row per record, the filters as they stand, and a link to the eval pages
-    when ``eval_runs`` is their path."""
+    """The queue: one row per record and the filters as they stand."""
     rows = "".join(
         _QUEUE_ROW.format(
             href=t(item_href(record.task_id)),
@@ -274,7 +291,6 @@ def queue_page(
         sources="".join(options),
         statuses="".join(statuses),
         rows=rows or _QUEUE_NONE,
-        eval="" if eval_runs is None else _EVAL_RUNS.format(href=t(eval_runs)),
     )
 
 
