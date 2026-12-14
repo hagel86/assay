@@ -537,12 +537,13 @@ def test_a_second_container_comes_from_the_run_s_budget_and_goes_back_to_it() ->
     def second() -> None:
         verdicts["second"] = validate_over(second_runner, budget)
 
-    opening = threading.Thread(target=first)
+    # Daemon threads: one left going by a fault fails the test below, and never the session's end.
+    opening = threading.Thread(target=first, daemon=True)
     opening.start()
     try:
         assert both_going.wait(20)
         assert budget.free == 0
-        later = threading.Thread(target=second)
+        later = threading.Thread(target=second, daemon=True)
         later.start()
         # The second validation waits for a container: nothing of it has begun.
         time.sleep(0.2)
@@ -969,3 +970,118 @@ def test_a_lane_that_was_stopped_takes_nothing_more() -> None:
 
     assert lane.hand_back(1, None) is None
     assert made(runner) == []
+
+
+def test_a_run_asked_for_beside_and_not_yet_taken_keeps_no_one_waiting_when_the_lane_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The thread beside has come to the lane and not yet taken the run asked for when the
+    # lane is stopped — a validation's run of B raising the instant it asked. Nothing goes on
+    # there to end: the thread that stops is not kept waiting for a run never made.
+    from assay.collect.beside import _Run, _SideLane
+    from assay.collect.containers import ContainerBudget
+
+    at_the_lane, go = threading.Event(), threading.Event()
+    runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))))
+    lane = _SideLane(cast(Any, runner), ContainerBudget(4), runner.stop, runner.unstop)
+    come = lane._go
+
+    def slowly() -> None:
+        at_the_lane.set()
+        assert go.wait(10), "the thread beside was never let go"
+        come()
+
+    monkeypatch.setattr(lane, "_go", slowly)
+    lane.ask(_Run(DIGEST, TREES.with_fix, CMD, TIMEOUT, None))
+    assert at_the_lane.wait(10)
+
+    stopping = threading.Thread(target=lane.stop, daemon=True)
+    stopping.start()
+    go.set()  # the thread beside goes on, and takes nothing: the lane is stopped
+    stopping.join(10)
+
+    assert not stopping.is_alive()
+    assert made(runner) == []
+    assert runner.stops == []  # nothing went on to end
+
+
+def test_a_smoke_run_in_the_base_tree_of_the_validation_before_begins_its_own() -> None:
+    # Two candidates can be rebuilt from one base tree. The first is rejected by its smoke
+    # run, before any run of B; the second's smoke run is in that same base tree. It is still
+    # the smoke run of a validation of its own: the first run, and alone.
+    from assay.collect.beside import Beside
+    from assay.collect.containers import ContainerBudget
+
+    class OverOneBase(TwoCandidates):
+        """Two candidates rebuilt from one base tree: the first run there is the first
+        candidate's smoke run, which answers as docker's own failure does, so that
+        validation is rejected on it alone."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.second = Trees(self.first.base, self.second.with_tests, self.second.with_fix)
+            self.smoke_runs = 0
+
+        def _state(self, tree: Path) -> tuple[int, str]:
+            if tree == self.first.base:
+                with self._lock:
+                    self.smoke_runs += 1
+                    return (1 if self.smoke_runs == 1 else 2), "A"
+            return super()._state(tree)
+
+        def start(
+            self,
+            image_digest: str,
+            tree: Path,
+            test_cmd: Sequence[str],
+            timeout: timedelta,
+            *,
+            report_path: str | None = None,
+            on_output: Callable[[str], None] | None = None,
+        ) -> RunResult:
+            number, state = self._state(tree)
+            if (number, state) == (1, "A"):
+                with self._lock:
+                    self.tick += 1
+                    self.begun.append((1, "A", self.tick))
+                    self.tick += 1
+                    self.ended.append((1, "A", self.tick))
+                return 125, ""  # docker's own failure: the environment could not be installed
+            return super().start(
+                image_digest, tree, test_cmd, timeout, report_path=report_path, on_output=on_output
+            )
+
+    runner = OverOneBase()
+    beside = Beside.around(runner, ContainerBudget(4), runner)
+    try:
+        first = validate(
+            beside,
+            image_digest=DIGEST,
+            trees=runner.first,
+            test_cmd=CMD,
+            timeout=TIMEOUT,
+            flake_runs=3,
+        )
+        second = validate(
+            beside,
+            image_digest=DIGEST,
+            trees=runner.second,
+            test_cmd=CMD,
+            timeout=TIMEOUT,
+            flake_runs=3,
+        )
+    finally:
+        beside.stop()
+
+    assert isinstance(first, Rejected)
+    assert isinstance(second, Validated), second
+    assert Counter((number, state) for number, state, _ in runner.begun) == {
+        (1, "A"): 1,
+        (2, "A"): 1,
+        (2, "B"): 3,
+        (2, "C"): 3,
+    }
+    smoke_ended = next(tick for number, state, tick in runner.ended if (number, state) == (2, "A"))
+    assert all(
+        tick > smoke_ended for number, state, tick in runner.begun if (number, state) == (2, "C")
+    )
