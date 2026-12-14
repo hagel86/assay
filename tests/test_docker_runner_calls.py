@@ -497,6 +497,44 @@ def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop
     assert len([argv for argv in calls if argv[1] == "run"]) == 2
 
 
+def test_a_run_a_kill_does_not_end_is_killed_again_fifty_times_at_most() -> None:
+    # A container docker has not made yet cannot be killed, so the runner kills again until
+    # the run ends — and gives up after fifty kills rather than never return. The run's own
+    # time box ends it.
+    going = threading.Event()
+    let_go = threading.Event()
+    calls: list[list[str]] = []
+    lock = threading.Lock()
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        with lock:
+            calls.append(list(argv))
+        if argv[1] == "run":
+            going.set()
+            assert let_go.wait(10)
+            return 137, "", ""
+        return 0, "", ""  # a kill that ends nothing: the container is not there yet
+
+    runner = DockerTestRunner(process=process)
+    answers: list[tuple[int, str]] = []
+    thread = threading.Thread(
+        target=lambda: answers.append(runner.run(IMAGE, TREE, ("sleep", "99"), TIMEOUT))
+    )
+    thread.start()
+    try:
+        assert going.wait(10)
+        runner.stop(thread.ident)
+        assert thread.is_alive()  # given up: the run is still going
+    finally:
+        let_go.set()
+    thread.join(10)
+
+    assert [answer[0] for answer in answers] == [137]
+    assert len([argv for argv in calls if argv[1] == "kill"]) == 50
+
+
 def test_a_thread_told_to_stop_starts_no_container() -> None:
     # Told to stop before it asks for a run, a thread gets the answer of a killed container
     # and starts nothing: nothing is left for a later stop to hunt.
