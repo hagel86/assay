@@ -616,7 +616,12 @@ def test_before_each_container_starts_the_lease_is_renewed_on_the_calling_thread
 
 class Reporting(ByState):
     """A runner as the pipeline asks it to be when a source names a report file: each run
-    hands back what the command printed beside the report it reads from the file."""
+    hands back what the command printed beside the report it reads from the file, and
+    keeps which file each run was asked to read."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.report_files: list[str | None] = []
 
     def run(
         self,
@@ -628,7 +633,7 @@ class Reporting(ByState):
         report_path: str | None = None,
         on_output: Callable[[str], None] | None = None,
     ) -> RunResult:
-        _ = report_path
+        self.report_files.append(report_path)
         if on_output is not None:
             on_output(f"printed by the run in {tree.name}")
         return ByState.run(self, image_digest, tree, test_cmd, timeout)
@@ -701,6 +706,8 @@ def test_what_a_run_set_beside_prints_reaches_the_one_who_asked_on_its_own_threa
         *(["printed by the run in c"] * of_c),
     ]
     assert threads == {threading.get_ident()}
+    # Every run, those made beside included, was asked to read the report file.
+    assert len(runner.report_files) >= 5 and set(runner.report_files) == {"/tmp/report.json"}
 
 
 class _LeaseLost(Exception):

@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import fields
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 from conftest import GitRepo
@@ -33,6 +34,7 @@ from test_collect_pipeline import (
 from assay.catalog.records import Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect.pipeline import CollectResult, collect_source
+from assay.collect.validation import TestRunner
 from assay.testing.fake_testrunner import FakeTestRunner
 
 STATE_OF = {"base": "A", "with_tests": "B", "with_fix": "C"}
@@ -312,3 +314,51 @@ def test_a_lease_lost_with_a_run_of_c_still_going_stops_the_run_and_leaves_no_co
     began = sorted(entry[:2] for entry in runs_of(beside, 1) if entry[2] == "began")
     assert began == sorted(entry[:2] for entry in runs_of(beside, 1) if entry[2] == "ended")
     assert [entry.name for entry in work.iterdir()] == ["cache"]
+
+
+def test_a_run_set_beside_is_started_with_what_it_was_asked_for_and_no_renewal() -> None:
+    # The pipeline's runner renews the lease before each run it makes itself, on the thread
+    # that asks. A run set beside another is started by the thread beside: what the run was
+    # asked for — the report file to read, where its printing goes — is handed on there, and
+    # the lease is renewed nowhere, since the thread that asked for the run renewed it.
+    from assay.collect.pipeline import _RenewingRunner
+
+    asked: list[tuple[str | None, object]] = []
+    renewed: list[str] = []
+
+    class Given(FakeTestRunner):
+        def run(
+            self,
+            image_digest: str,
+            tree: Path,
+            test_cmd: Sequence[str],
+            timeout: timedelta,
+            *,
+            report_path: str | None = None,
+            on_output: Callable[[str], None] | None = None,
+        ) -> tuple[int, str]:
+            asked.append((report_path, on_output))
+            return 0, "the report file's text"
+
+    class Catalog:
+        def acquire_lease(self, holder: str, ttl: timedelta) -> LeaseStatus:
+            renewed.append(holder)
+            return LeaseStatus.ACQUIRED
+
+    def printed(text: str) -> None:
+        pass
+
+    runner = _RenewingRunner(
+        cast(TestRunner, Given([])),
+        cast(FileCatalog, Catalog()),
+        "holder-7",
+        timedelta(minutes=1),
+    )
+    run = (IMAGE, Path("/trees/c"), ("pytest",), timedelta(minutes=1))
+
+    started = runner.start(*run, report_path="/tmp/report.json", on_output=printed)
+    made = runner.run(*run, report_path="/tmp/report.json", on_output=printed)
+
+    assert (started, made) == ((0, "the report file's text"), (0, "the report file's text"))
+    assert asked == [("/tmp/report.json", printed), ("/tmp/report.json", printed)]
+    assert renewed == ["holder-7"]
