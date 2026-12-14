@@ -69,8 +69,8 @@ class _Run:
     test_cmd: Sequence[str]
     timeout: timedelta
     report_path: str | None
-    beside: bool = False  # taken by the thread beside
-    askers: bool = False  # the thread that asks for it makes it, and all asked for after it
+    taken: bool = False  # by the thread beside
+    for_the_asker: bool = False  # the thread that asks for it makes it, and all after it
     output: list[str] = field(default_factory=list)
     answer: tuple[int, str] | None = None
     error: BaseException | None = None
@@ -113,9 +113,9 @@ class _SideLane:
         it, so the runs of C keep their order in the one tree."""
         with self._lock:
             run = self._runs[number - 1] if number <= len(self._runs) else None
-            if run is None or not run.beside:
+            if run is None or not run.taken:
                 for later in self._runs[number - 1 :]:
-                    later.askers = True
+                    later.for_the_asker = True
                 return None
         run.done.wait()
         if on_output is not None:
@@ -131,10 +131,10 @@ class _SideLane:
         with self._lock:
             if self._stopped:
                 return None
-            run = next((one for one in self._runs if not one.beside and not one.askers), None)
+            run = next((one for one in self._runs if not one.taken and not one.for_the_asker), None)
             if run is None or not self._budget.try_take():
                 return None
-            run.beside = True
+            run.taken = True
             return run
 
     def _go(self) -> None:
@@ -162,7 +162,7 @@ class _SideLane:
         with self._lock:
             self._stopped = True
             thread = self._thread
-            going = [one for one in self._runs if one.beside and not one.done.is_set()]
+            going = [one for one in self._runs if one.taken and not one.done.is_set()]
         if thread is None or not going:
             return
         self._stop(cast(int, thread.ident))
