@@ -1,0 +1,353 @@
+"""Every page the app serves, asked of the real server one by one.
+
+What the app promises of its pages has to hold of each of them or of none: every answer
+carries the content security policy, no page holds a style attribute, a ``<style>`` element,
+an inline script or an event handler, and every page carries the same way back — the top nav
+of the layout — instead of writing its own. So every page is asked for here, good ones and
+refusals, with an eval config and without, and each promise is checked over the whole set.
+"""
+
+from __future__ import annotations
+
+import re
+import socket
+from collections.abc import Iterator
+from html.parser import HTMLParser
+from http.client import HTTPResponse
+from pathlib import Path
+
+import pytest
+from test_edit_statement import CLEAN, LEAKY, TASK_ID
+from test_web_app import (
+    ADMITTED,
+    OTHER,
+    REFUSED,
+    TOKEN,
+    TOKEN_ENV,
+    Reply,
+    Site,
+    build,
+    item,
+    served,
+    stored,
+)
+from test_web_eval_pages import (
+    ARM_A,
+    ARM_B,
+    DAY,
+    RUN,
+    eval_runs,
+    review_app,
+    trial_path,
+    write_eval_config,
+)
+
+from assay.eval.config import load_eval_config
+from assay.web.app import BODY_CAP, FORM, POLICY
+
+GONE = "github:acme/gone:1"  # no record, no decision
+NAV = [("Review queue", "/")]  # the links every page's nav holds, as (text, href)
+WITH_EVALS = [*NAV, ("Eval runs", "/eval/")]
+CATALOG = "catalog"
+
+
+class Read(HTMLParser):
+    """A page as a browser reads it: every tag with its attributes, and the links its nav
+    holds, each with its text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[tuple[str, dict[str, str | None]]] = []
+        self.links: list[tuple[str, str | None]] = []
+        self._in_nav = False
+        self._link: tuple[str, str | None] | None = None  # the link being read: text, href
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        self.tags.append((tag, attributes))
+        self._in_nav = self._in_nav or tag == "nav"
+        if tag == "a" and self._in_nav:
+            self._link = ("", attributes.get("href"))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "nav":
+            self._in_nav = False
+        if tag == "a" and self._link is not None:
+            self.links.append(self._link)
+            self._link = None
+
+    def handle_data(self, data: str) -> None:
+        if self._link is not None:
+            self._link = (self._link[0] + data.strip(), self._link[1])
+
+
+def read(text: str) -> Read:
+    """``text``, a page, read to its end."""
+    page = Read()
+    page.feed(text)
+    page.close()
+    return page
+
+
+def nav_links(text: str) -> list[tuple[str, str | None]]:
+    """The links the page's nav holds: the way back every page offers."""
+    return read(text).links
+
+
+def forbidden(text: str) -> list[str]:
+    """What the page holds that the policy forbids: a style attribute, a ``<style>`` element,
+    a script that is not the app's own file, an event handler. Text a page shows is not read
+    as markup, as a browser does not read it."""
+    found: list[str] = []
+    for tag, attributes in read(text).tags:
+        if tag == "style":
+            found.append("a <style> element")
+        if tag == "script" and attributes.get("src") != "/static/app.js":
+            found.append("a script that is not the app's own file")
+        for name in attributes:
+            if name == "style":
+                found.append(f"a style attribute on <{tag}>")
+            if name.startswith("on"):
+                found.append(f"a {name} handler on <{tag}>")
+    return found
+
+
+def raw(site: Site, request: bytes) -> Reply:
+    """The server's answer to ``request``, written to the socket as it stands."""
+    with socket.create_connection(site.address, timeout=10) as connection:
+        connection.sendall(request)
+        connection.shutdown(socket.SHUT_WR)
+        response = HTTPResponse(connection)
+        response.begin()
+        return Reply(
+            response.status,
+            {key.lower(): value for key, value in response.getheaders()},
+            response.read().decode("utf-8"),
+        )
+
+
+def pages(site: Site, catalog: Path) -> list[tuple[str, Reply]]:
+    """Every answer the app gives at ``site``, each with what it was asked by: the queue, an
+    item pending and admitted, a decision, the statement texts, every eval page, the refusals,
+    the static files and the JSON. Nothing is written: every post is one the app refuses."""
+    pending, admitted, refused = item(), item(ADMITTED), item(REFUSED)
+    head = f"Host: 127.0.0.1:{site.port}\r\nOrigin: {site.origin}\r\nContent-Type: {FORM}\r\n"
+    asked: list[tuple[str, Reply]] = []
+    for path in (
+        "/",
+        "/?status=all",
+        "/?status=no-such-status",
+        "/?source=payments-core",
+        pending,
+        f"{pending}?done=approved",
+        f"{pending}?done=no-such-word",
+        item(OTHER),
+        admitted,
+        f"{admitted}?done=rejected",
+        refused,
+        item(GONE),
+        f"{pending}/statement/not-a-ref",
+        f"{item(GONE)}/statement/not-a-ref",
+        "/no-such-page",
+        "/item",
+        "/static/app.css",
+        "/static/app.js",
+        "/static/other.js",
+        "/static/../app.py",
+        "/eval",
+        "/eval/",
+        f"/eval/run/{RUN}",
+        f"/eval/run/{DAY}",
+        "/eval/run/no-such-run",
+        trial_path(),
+        trial_path(RUN, ARM_B, OTHER),
+        trial_path(RUN, ARM_A, "github:acme/gone:1"),
+        f"/eval/run/no-such-run/trial/{ARM_A}/x/0",
+        trial_path() + "x",
+        "/eval/compare",
+        f"/eval/compare?arm={RUN}:{ARM_A}",
+        f"/eval/compare?arm={RUN}:{ARM_A}&arm={RUN}:{ARM_B}",
+        "/eval/compare?arm=garbage&arm=also-garbage",
+        "/eval/no-such-page",
+    ):
+        asked.append((path, site.get(path)))
+    asked.append(("a foreign Host", site.get("/", host="evil.example")))
+    asked.append(("a foreign Host on an eval page", site.get("/eval/", host="evil.example")))
+    for path, form in (
+        (f"{pending}/reject", {"reviewer": "hana", "reason": "  "}),
+        (f"{pending}/approve", {"reviewer": "hana"}),
+        (f"{pending}/statement", {"reviewer": "hana", "reason": "  ", "text": CLEAN}),
+        (f"{item(GONE)}/reject", {"reviewer": "hana", "reason": "no item"}),
+        (f"{pending}/no-such-action", {"reviewer": "hana"}),
+        ("/", {"reviewer": "hana"}),
+        ("/no-such-page", {"reviewer": "hana"}),
+        ("/eval/", {}),
+        (f"/eval/run/{RUN}", {}),
+        (f"{pending}/statement/preview", {"text": LEAKY}),
+        (f"{pending}/statement/preview", {"text": "  "}),
+        (f"{item(ADMITTED)}/statement/preview", {"text": CLEAN}),
+        ("/item/nope/statement/preview", {"text": CLEAN}),
+    ):
+        asked.append((f"post {path} {form}", site.post(path, form)))
+    for path in (f"{pending}/reject", f"{pending}/approve", "/", "/eval/"):
+        asked.append((f"post {path} from no origin", site.post(path, {"a": "b"}, origin="")))
+        asked.append((f"post {path} with a wrong token", site.post(path, {"csrf": "no", "a": "b"})))
+        asked.append(
+            (
+                f"post {path} as plain text",
+                site.send("POST", path, form={"a": "b"}, headers={"Content-Type": "text/plain"}),
+            )
+        )
+    for path in (f"{pending}/reject", f"{pending}/statement/preview", "/"):
+        first = f"POST {path} HTTP/1.1\r\n{head}"
+        asked.append((f"post {path} with no length", raw(site, (first + "\r\n").encode())))
+        asked.append(
+            (
+                f"post {path} over the cap",
+                raw(site, (first + f"Content-Length: {BODY_CAP + 1}\r\n\r\n").encode()),
+            )
+        )
+    # the statement texts, by the links the item's page holds and by the record's own ref
+    record = stored(catalog, TASK_ID)
+    texts = re.findall(r'href="(/item/[^"]+/statement/[^"]+)"', site.get(pending).text)
+    for path in [*texts, f"{pending}/statement/{record.problem_statement_ref}"]:
+        asked.append((path, site.get(path)))
+    return asked
+
+
+@pytest.fixture
+def evals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Site, Path]]:
+    """The app with an eval config, over the catalog of ``test_web_app`` and the eval runs of
+    ``test_web_eval_pages``: with it and its directory."""
+    root = tmp_path / "evals"
+    root.mkdir()
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    build(root / CATALOG)
+    config = load_eval_config(write_eval_config(root))
+    eval_runs(root / CATALOG, config)
+    with served(review_app(root, config)) as running:
+        yield running, root / CATALOG
+
+
+@pytest.fixture
+def plain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Site, Path]]:
+    """The app with no eval config, over the catalog of ``test_web_app``: with its directory."""
+    root = tmp_path / "plain"
+    root.mkdir()
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    build(root / CATALOG)
+    with served(review_app(root, None)) as running:
+        yield running, root / CATALOG
+
+
+def html_pages(site: Site, catalog: Path) -> list[tuple[str, str]]:
+    """Every HTML page among the answers, each with what it was asked by."""
+    return [
+        (asked_by, reply.text)
+        for asked_by, reply in pages(site, catalog)
+        if reply.headers.get("content-type", "").startswith("text/html")
+    ]
+
+
+def test_the_pages_asked_for_are_the_pages_the_app_serves(evals: tuple[Site, Path]) -> None:
+    """The set is the whole app: each kind of page answers, and answers as it should."""
+    site, catalog = evals
+    answered = {asked_by: reply.status for asked_by, reply in pages(site, catalog)}
+    for path, status in {
+        "/": 200,
+        item(): 200,
+        item(ADMITTED): 200,
+        item(REFUSED): 200,
+        "/eval/": 200,
+        f"/eval/run/{RUN}": 200,
+        trial_path(): 200,
+        "/eval/compare": 200,
+        "/static/app.css": 200,
+        "/static/app.js": 200,
+        item(GONE): 404,
+        f"{item()}/statement/not-a-ref": 404,
+        "/no-such-page": 404,
+        "/eval/run/no-such-run": 404,
+        "/static/other.js": 404,
+        "a foreign Host": 403,
+        "a foreign Host on an eval page": 403,
+        f"post {item()}/reject from no origin": 403,
+        f"post {item()}/reject with a wrong token": 403,
+        f"post {item()}/reject as plain text": 415,
+        f"post {item()}/reject with no length": 411,
+        f"post {item()}/reject over the cap": 413,
+        f"post {item()}/reject {{'reviewer': 'hana', 'reason': '  '}}": 400,
+        f"post {item()}/approve {{'reviewer': 'hana'}}": 400,
+        "post /eval/ {}": 405,
+        f"post {item()}/statement/preview {{'text': '  '}}": 400,
+    }.items():
+        assert answered[path] == status, path
+    texts = [path for path in answered if "/statement/" in path and answered[path] == 200]
+    assert len(texts) >= 3, texts  # the text before an edit, after it, and as it stands
+
+
+# --- the way back ---------------------------------------------------------------------------------
+
+
+def test_every_page_carries_the_same_way_back_and_writes_none_of_its_own(
+    evals: tuple[Site, Path],
+) -> None:
+    for asked_by, page in html_pages(*evals):
+        assert nav_links(page) == WITH_EVALS, asked_by
+        # the nav is the one place a page says them: no page writes its own link beside it
+        assert page.count('href="/eval/"') == 1, asked_by
+        assert page.count('href="/"') == 1, asked_by
+
+
+def test_without_an_eval_config_the_way_back_leads_to_the_queue_alone(
+    plain: tuple[Site, Path],
+) -> None:
+    for asked_by, page in html_pages(*plain):
+        assert nav_links(page) == NAV, asked_by
+        assert 'href="/eval/"' not in page, asked_by
+
+
+# --- nothing inline -------------------------------------------------------------------------------
+
+
+def test_no_page_holds_a_style_a_style_element_an_inline_script_or_a_handler(
+    evals: tuple[Site, Path], plain: tuple[Site, Path]
+) -> None:
+    for site, catalog in (evals, plain):
+        for asked_by, page in html_pages(site, catalog):
+            assert forbidden(page) == [], (asked_by, forbidden(page))
+
+
+def test_every_answer_carries_the_content_security_policy_as_it_is_written(
+    evals: tuple[Site, Path], plain: tuple[Site, Path]
+) -> None:
+    for site, catalog in (evals, plain):
+        for asked_by, reply in pages(site, catalog):
+            assert reply.headers.get("content-security-policy") == POLICY, asked_by
+    assert POLICY == (
+        "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; "
+        "form-action 'self'; frame-ancestors 'none'"
+    )
+    # a method the server itself refuses carries it too: it is not the app's page to answer
+    site = evals[0]
+    refused = raw(site, f"FROB / HTTP/1.1\r\nHost: 127.0.0.1:{site.port}\r\n\r\n".encode())
+    assert refused.status == 501
+    assert refused.headers.get("content-security-policy") == POLICY
+
+
+def test_the_scan_sees_what_a_browser_would_run_and_nothing_else() -> None:
+    """The scan itself: each thing it forbids, and the two things that look like one and are
+    not — the app's own script, and a value a page shows escaped."""
+    assert forbidden('<p style="color: red">') == ["a style attribute on <p>"]
+    assert forbidden("<style>p {}</style>") == ["a <style> element"]
+    for script in ("<script>alert(1)</script>", '<script src="/elsewhere.js"></script>'):
+        assert forbidden(script) == ["a script that is not the app's own file"]
+    assert forbidden("<img src=x onerror=alert(1)>") == ["a onerror handler on <img>"]
+    assert forbidden('<body onload="go()">') == ["a onload handler on <body>"]
+    assert forbidden("<SCRIPT SRC=/x.js></SCRIPT>") == ["a script that is not the app's own file"]
+    own = '<script src="/static/app.js" defer></script>'
+    assert forbidden(own) == []
+    assert (
+        forbidden("<p>&lt;script&gt;x&lt;/script&gt; &lt;p onclick=&quot;x()&quot;&gt;</p>") == []
+    )
+    assert nav_links("<p>no nav here</p>") == []
