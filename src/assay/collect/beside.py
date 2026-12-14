@@ -168,6 +168,12 @@ class _SideLane:
                 run.done.set()
                 self._budget.give_back()
 
+    @property
+    def ended(self) -> bool:
+        """Whether the lane was stopped: nothing more is taken beside it, and a run it was
+        making has ended — or is being ended — when :meth:`stop` returns."""
+        return self._ended.is_set()
+
     def stop(self) -> None:
         """No more runs beside: the one going is stopped, and has ended when this returns."""
         with self._lock:
@@ -275,16 +281,21 @@ class Beside(ReportFileRunner):
                 image_digest, tree, test_cmd, timeout, report_path=report_path, on_output=on_output
             )
         except BaseException:
-            lane.stop()  # nothing more is asked of a validation that raised
-            if smoke:  # its smoke run raised: this validation is over, and nothing tells its trees
+            self.stop()  # a validation that raised is over: nothing more goes beside, and its
+            # container is let go
+            if smoke:  # its smoke run raised: nothing tells its trees
                 self._forget()
             raise
 
     def stop(self) -> None:
-        """Nothing of the last validation goes on beside, and its own container is let go.
+        """The validation's container is let go, and nothing of it goes on beside: the run
+        going beside is stopped, and has ended when this returns. A validation already
+        stopped has let its container go; nothing is let go twice.
+
         The lane stays where it is, stopped: a validation that asks for more after this —
         one ended from another thread, still in its runs — is handed back nothing by it and
         sets nothing beside, until the renewal before its next container ends it."""
-        if self._lane is not None:
-            self._lane.stop()
+        lane = self._lane
+        if lane is not None and not lane.ended:
+            lane.stop()
             self._budget.give_back()

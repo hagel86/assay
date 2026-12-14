@@ -1085,3 +1085,47 @@ def test_a_smoke_run_in_the_base_tree_of_the_validation_before_begins_its_own() 
     assert all(
         tick > smoke_ended for number, state, tick in runner.begun if (number, state) == (2, "C")
     )
+
+
+def test_a_validation_whose_smoke_run_raised_gives_its_container_back() -> None:
+    # A validation holds a container from its smoke run on. When that run raises, the
+    # validation is over: its container goes back to the run's budget, and the next
+    # validation on the same runner takes one and goes on — with one container in all.
+    from assay.collect.beside import Beside
+    from assay.collect.containers import ContainerBudget
+
+    runner = TwoCandidates()
+    budget = ContainerBudget(1)
+    beside = Beside.around(runner, budget, runner)
+    verdicts: dict[str, object] = {}
+
+    def second() -> None:
+        verdicts["second"] = validate(
+            beside,
+            image_digest=DIGEST,
+            trees=runner.second,
+            test_cmd=CMD,
+            timeout=TIMEOUT,
+            flake_runs=3,
+        )
+
+    later = threading.Thread(target=second, daemon=True)
+    try:
+        first = validate(
+            beside,
+            image_digest=DIGEST,
+            trees=runner.first,
+            test_cmd=CMD,
+            timeout=TIMEOUT,
+            flake_runs=3,
+        )
+        assert isinstance(first, Rejected)
+        assert budget.free == 1  # the validation's own container, back in the budget
+        later.start()
+        later.join(10)
+    finally:
+        beside.stop()
+
+    assert not later.is_alive(), "the next validation waits for a container for ever"
+    assert isinstance(verdicts["second"], Validated), verdicts["second"]
+    assert budget.free == 1
