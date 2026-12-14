@@ -49,11 +49,13 @@ _RUNS = """<h1>Eval runs</h1>
 <p><a href="/eval/compare">Compare arms</a></p>
 {runs}
 """
-_RUNS_TABLE = """<table>
+_RUNS_TABLE = """<div class="table-wrap">
+<table class="runs">
 <thead><tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
 <tbody>
 {rows}</tbody>
 </table>
+</div>
 """
 _RUN_ROW = (
     '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{status}</td><td>{arms}</td>'
@@ -69,7 +71,8 @@ _RUN = """{head}<dl>
 <dt>Max excluded share</dt><dd>{share}</dd>
 </dl>
 {flags}<h2>Arms</h2>
-<table>
+<div class="table-wrap">
+<table class="arms">
 <thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
 <th>Planned / valid / finished / excluded</th><th>pass@1</th><th>Bootstrap CI</th>
 <th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th></tr></thead>
@@ -77,6 +80,7 @@ _RUN = """{head}<dl>
 {arms}
 </tbody>
 </table>
+</div>
 {trials}<h2>Report</h2>
 <p>What <code>assay eval report --json</code> prints:</p>
 <pre id="report-json">{json}</pre>
@@ -89,13 +93,15 @@ _ARM_ROW = (
 _INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
 _UNRELIABLE = '<p class="warning">The report is unreliable.</p>\n'
 _TRIALS = """<h2>Trials</h2>
-<table>
+<div class="table-wrap">
+<table class="trials">
 <thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
 <th>Statement</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
 </table>
+</div>
 """
 _NO_TRIALS = "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n"
 _TRIAL_ROW = (
@@ -121,13 +127,15 @@ _COMPARE = """{head}<form method="get" action="/eval/compare">
 {note}{result}"""
 _OPTION = '<option value="{arm}"{selected}>{run}: {arm_id} ({model})</option>\n'
 _PAIRS = """<h2>Pairs</h2>
-<table>
+<div class="table-wrap">
+<table class="pairs">
 <thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
 <th>CI</th><th>p (adjusted)</th><th>MDE</th><th>Status</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
 </table>
+</div>
 <h2>Comparison</h2>
 <p>What <code>assay eval compare --json</code> prints:</p>
 <pre id="compare-json">{json}</pre>

@@ -51,7 +51,8 @@ _QUEUE = """<h1>Queue</h1>
 </select></label>
 <button type="submit">Show</button></p>
 </form>
-<table>
+<div class="table-wrap">
+<table class="queue">
 <thead>
 <tr>
 <th>Task</th><th>Source</th><th>Severity</th><th>Leak flags</th><th>F2P</th><th>P2P</th>
@@ -61,6 +62,7 @@ _QUEUE = """<h1>Queue</h1>
 {rows}
 </tbody>
 </table>
+</div>
 """
 _QUEUE_ROW = (
     '<tr><td><a href="/item/{href}">{task}</a></td><td>{source}</td><td>{severity}</td>'
@@ -157,7 +159,7 @@ Approve as it is, past the brief's guardrail</label></p>
 <input type="hidden" name="csrf" value="{token}">
 <p><label>Reviewer <input name="reviewer" value="{reviewer}" required></label></p>
 <p><label>Reason<br><textarea name="reason" rows="3" cols="80">{reason}</textarea></label></p>
-<p><button type="submit">Reject</button></p>
+<p><button type="submit" class="danger">Reject</button></p>
 </form>
 <form method="post" action="/item/{href}/request-changes">
 <input type="hidden" name="csrf" value="{token}">
