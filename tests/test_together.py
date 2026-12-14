@@ -222,8 +222,10 @@ def test_every_call_a_worker_makes_on_what_it_was_handed_is_run_by_the_thread_th
     taking = Taking(between=threading.Barrier(2, timeout=10), together=(1, 2))
     line, catalog, journal, _ = a_line(taking, 2)
     before = threading.active_count()
+    going = set(threading.enumerate())
 
     line.take(a_pull(1))
+    started = [one for one in threading.enumerate() if one not in going]
     line.take(a_pull(2))
     line.take(a_pull(3))  # no worker is free for this one until one of the two has ended
     line.wait()
@@ -231,6 +233,7 @@ def test_every_call_a_worker_makes_on_what_it_was_handed_is_run_by_the_thread_th
     assert settled(line) == ([1, 2, 3], None)
     workers = set(taking.threads.values())
     assert len(workers) == 2 and LISTING not in workers
+    assert len(started) == 2 and all(one.daemon for one in started)  # none holds the process up
     assert catalog.threads == [LISTING] * 6  # a call and a read, for each of the three
     assert journal.threads == [LISTING] * 3
     assert all(handed[0] is not catalog for handed in taking.handed.values())
@@ -258,6 +261,59 @@ def test_what_is_made_as_it_is_asked_for_is_called_on_the_thread_that_lists_too(
 
     assert answered == ["anything answered"]
     assert on_ask.threads == [LISTING]  # and made on the thread that lists
+
+
+def test_a_call_made_where_the_thread_that_lists_is_runs_there_with_all_it_was_asked_with() -> None:
+    owner = Owner()
+
+    def asked(*args: Any, **kwargs: Any) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        return args, kwargs
+
+    assert owner.call(asked, 1, "two", three=3) == ((1, "two"), {"three": 3})
+
+
+def test_with_no_journal_a_worker_is_handed_the_catalog_and_no_journal() -> None:
+    # A run may keep no journal. A worker is then handed None in its place — not a stand-in
+    # for nothing, whose every call would fail.
+    handed_over: list[tuple[object, object]] = []
+
+    def take(
+        pull: PullRequest, catalog: Any, journal: Any
+    ) -> tuple[str | None, list[tuple[str, str]]]:
+        handed_over.append((catalog, journal))
+        return None, []
+
+    catalog = StandIn()
+    line = Together(2, catalog=catalog, journal=None, take=take, ends=None)
+    assert line.take(a_pull(1)) is True
+    line.wait()
+
+    assert len(handed_over) == 1
+    assert handed_over[0][1] is None
+    assert handed_over[0][0] is not catalog  # handed: its calls run where the thread that lists is
+
+
+def test_of_two_candidates_that_fail_the_one_first_in_the_line_is_the_run_s_failure() -> None:
+    # The first listed fails; the third, still going, fails of itself before the run has begun
+    # ending. A run one candidate at a time would have stopped on the first, and so does this
+    # one: its failure is the run's, whichever failed first in time.
+    taking = Taking()
+    taking.hold(1, 3, first=True)
+    taking.fail(1, OSError("the daemon is gone"))
+    taking.fail(3, RuntimeError("the report is not readable"))
+    line, *_ = a_line(taking, 3)
+    for number in (1, 2, 3):
+        assert line.take(a_pull(number)) is True
+
+    taking.first[1].set()
+    line.serve(until=taking.has_ended(1))
+    assert line.take(a_pull(4)) is False  # nothing more is taken
+
+    taking.first[3].set()
+    line.serve(until=taking.has_ended(3))
+    line.wait()
+
+    assert settled(line) == ([], DAEMON_GONE)
 
 
 def test_the_line_is_settled_in_the_listing_s_order_however_the_candidates_end() -> None:
