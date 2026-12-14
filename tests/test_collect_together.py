@@ -534,6 +534,40 @@ def test_a_lease_lost_under_one_candidate_ends_the_run_and_stops_the_others(
         assert acquired is LeaseStatus.ACQUIRED
 
 
+@pytest.mark.parametrize("candidates", [1, 4])
+def test_a_run_set_beside_for_a_validation_that_ended_early_is_stopped_before_the_source_ends(
+    tmp_path: Path, git_repo: GitRepo, candidates: int
+) -> None:
+    # The last candidate is rejected among its runs of B — its third run of B answers as
+    # docker's own failure does — with the first run of C set beside it still going. No run
+    # of C will be asked for: it was made for nothing, and the source's end stops it, before
+    # the lease is let go.
+    history = landed(git_repo)
+    table = answers()
+    table[4] = [table[4][0], table[4][1], table[4][2], (125, ""), *table[4][4:]]
+    runner: ByTree
+
+    def hold_c(pull: int, state: str, number: int) -> None:
+        if (pull, state, number) == (4, "C", 1):
+            deadline = time.monotonic() + 10
+            while not runner.stopped_now:  # going until a thread is told to stop
+                assert time.monotonic() < deadline, "the run set beside was never stopped"
+                time.sleep(0.01)
+
+    runner = ByTree(table, gate=hold_c)
+    with FileCatalog(tmp_path / "catalog", clock=Clock()) as catalog:
+        result = mined(
+            history, catalog, runner, tmp_path / "work", candidates=candidates, containers=8
+        )
+
+    assert isinstance(result, CollectResult) and result.stopped == "done", result
+    assert result.records == tuple(TASK.format(number) for number in (1, 2, 3))
+    assert [task for task, _code in result.decisions] == [TASK.format(4)]
+    assert runs_of(runner, "began") == runs_of(runner, "ended")  # the source being over
+    assert len(runner.stops) == 1  # the thread beside was told to stop, and let go again
+    assert runner.stopped_now == set()
+
+
 def test_an_interrupt_ends_the_run_with_no_run_left_going_and_the_lease_let_go(
     tmp_path: Path, git_repo: GitRepo
 ) -> None:
