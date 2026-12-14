@@ -24,9 +24,7 @@ def loaded(tmp_path: Path, cache_volumes: object) -> Any:
                 "collector_version": "0.1.0",
                 "catalog": f"file://{tmp_path / 'catalog'}",
                 "sources": [
-                    source_entry(
-                        "a", "acme/widget", environment={"cache_volumes": cache_volumes}
-                    )
+                    source_entry("a", "acme/widget", environment={"cache_volumes": cache_volumes})
                 ],
             }
         ),
@@ -40,11 +38,10 @@ def loaded(tmp_path: Path, cache_volumes: object) -> Any:
 
 def test_a_source_may_name_the_paths_its_containers_keep_between_runs(tmp_path: Path) -> None:
     # A language's build or package cache, where the source's image keeps it: each path is
-    # mounted as a volume of the source's own in every container the runner starts.
-    assert loaded(tmp_path, ["/go/pkg/mod", "/root/.cache/go-build"]) == (
-        "/go/pkg/mod",
-        "/root/.cache/go-build",
-    )
+    # mounted as a volume of the source's own in every container the runner starts. A
+    # directory at the root is a place like any other, and a space is no control character.
+    paths = ["/go/pkg/mod", "/root/.cache/go-build", "/cache", "/home/builder/my cache"]
+    assert loaded(tmp_path, paths) == tuple(paths)
 
 
 def test_a_source_that_names_no_path_keeps_none(tmp_path: Path) -> None:
@@ -90,9 +87,7 @@ def test_a_source_that_names_no_path_keeps_none(tmp_path: Path) -> None:
         "with-a-newline",
     ],
 )
-def test_a_path_that_is_no_place_to_keep_a_cache_is_refused(
-    tmp_path: Path, value: str
-) -> None:
+def test_a_path_that_is_no_place_to_keep_a_cache_is_refused(tmp_path: Path, value: str) -> None:
     # The tree is mounted at /work: a volume there would hide a candidate's files. The root
     # would hide the image's. A relative path, one that climbs, one with a colon (which
     # separates a volume from its path when it is mounted) or a control character names no
