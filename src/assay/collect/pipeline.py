@@ -699,8 +699,8 @@ def collect_source(
         page.clear()
 
     def settle() -> None:
-        """Move over the candidates that have ended, in the listing's order and up to the
-        first still going: the result, the watermark and the journal's pages."""
+        """Move over the candidates that have finished, in the listing's order and up to the
+        first that has not: the result, the watermark and the journal's pages."""
         nonlocal stored
         for place in line.settled():
             pull = place.pull
