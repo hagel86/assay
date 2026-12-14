@@ -962,9 +962,10 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # Moved: each source's environment lost test_parallelism, which took part and which nothing
 # ever read; how many test containers a run keeps at once is concurrency.containers, which
 # takes part in no source's digest.
-GOLDEN_DOCUMENT_HASH = "sha256:3a5d1a3ebac0f0dd9c69eab49d0d7d619e91c287dd4821be1b39c3241867e51d"
-GOLDEN_NON_ASCII_HASH = "sha256:07231240993d2583beb8fa6cbf19d648e602a550bd09277719a94b0010731f82"
-GOLDEN_DOCS_SITE_HASH = "sha256:422240bea6ded3afbde08beafc3c9847a6318343f06298deef351f7e875e4f84"
+# Moved: each source's environment gained cache_volumes, empty by default, which takes part.
+GOLDEN_DOCUMENT_HASH = "sha256:0c17ca4c29e7a70ea45a614c6e404949c1b36b059a757cf49b350347b2b54a81"
+GOLDEN_NON_ASCII_HASH = "sha256:8f5b372e27c620e8e61c07259427396a58f47640d7180bb02e0b75d2ee5689c5"
+GOLDEN_DOCS_SITE_HASH = "sha256:3ffdbec891ca76ef634120e9a2cd8218d5c7279c299eeb2bc57d17eba2f3b953"
 
 
 def test_config_hash_of_the_reference_document_is_a_known_value() -> None:

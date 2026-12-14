@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `environment.cache_volumes`: paths in the container that a source's test containers keep
   between them, each mounted as a named volume of the source's own — a language's build or
   package cache, for any language. Unset, no volume is mounted. A cache must not hold test
-  results: Go's is told not to with `go test -count=1`.
+  results: Go's is told not to with `go test -count=1`. Every collector config's digest
+  moves again: `environment` gained `cache_volumes`, which takes part as every field does.
 - `concurrency.containers`: how many of a run's test containers may be going at once, whatever
   source and candidate asks for one. Left out, it is one container for every two of the
   machine's processors, and one at least.
