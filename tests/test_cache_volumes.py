@@ -215,18 +215,25 @@ def test_two_sources_keep_nothing_of_each_other_s_caches(
 ) -> None:
     # The same path under two sources: two volumes. What the containers of one source keep
     # is not what the other's find.
+    three_kinds(history)
     names = []
     for source_id in ("payments-core", "billing"):
+        runner = MountingRunner(three_kinds_script())
         with FileCatalog(tmp_path / f"catalog-{source_id}", clock=clock) as catalog:
-            runner = mounted(
-                tmp_path, catalog, history, with_caches("/go/pkg/mod", source_id=source_id)
+            result = run_once(
+                history,
+                catalog,
+                runner,
+                tmp_path,
+                effective=with_caches("/go/pkg/mod", source_id=source_id),
             )
+        assert result.stopped == "done", result
         names.append(runner.mounted[0]["/go/pkg/mod"])
     assert names[0] != names[1]
 
 
 def test_a_source_that_names_caches_needs_a_runner_that_can_mount_them(
-    tmp_path: Path, catalog: FileCatalog, history: History
+    tmp_path: Path, clock: Clock, catalog: FileCatalog, history: History
 ) -> None:
     # A setting nothing could honour is refused as one, before the lease is taken and before
     # anything is cloned: the catalog is as a run never reached it.
@@ -234,13 +241,7 @@ def test_a_source_that_names_caches_needs_a_runner_that_can_mount_them(
     runner = FakeTestRunner([])
 
     with pytest.raises(ConfigError) as raised:
-        run_once(
-            history,
-            catalog,
-            runner,
-            tmp_path,
-            effective=with_caches("/go/pkg/mod"),  # type: ignore[arg-type]
-        )
+        run_once(history, catalog, runner, tmp_path, effective=with_caches("/go/pkg/mod"))
 
     assert raised.value.problems == (
         "sources[payments-core].environment.cache_volumes: the test runner cannot mount a volume",

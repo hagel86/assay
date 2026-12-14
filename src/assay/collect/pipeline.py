@@ -55,7 +55,13 @@ from assay.catalog.records import Decision, StatementRewriter, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.binary_gold import Fetched, Refused, fetch_gold_binaries, materialize
 from assay.collect.diffsplit import Rejected, Split, split_diff
-from assay.collect.gate import TicketLinker, diff_code, metadata_code, require_linker
+from assay.collect.gate import (
+    TicketLinker,
+    diff_code,
+    metadata_code,
+    require_linker,
+    with_caches,
+)
 from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
 from assay.collect.paths import check_globs, is_test_path
 from assay.collect.record import assemble, build_statement
@@ -613,6 +619,7 @@ def collect_source(
     source = effective.source
     require_linker(source, linked_tickets, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
+    given = with_caches(runner, source)  # refused, where the runner cannot mount, before the lease
     ttl = LEASE_TTL + source.environment.test_timeout
     if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
         return CollectResult("lease_unavailable", (), (), (), None)
@@ -620,7 +627,6 @@ def collect_source(
         with contextlib.suppress(FileNotFoundError):
             os.utime(clone_cache, None)
     stamp = Stamp(collector_version=assay.__version__, config_hash=config_hash(effective))
-    given = runner
     able = hasattr(given, "stop")  # a runner that can end a run going on another thread
     budget = ContainerBudget.for_the_run(containers) if able else None
     ends = ends_of(given) if able else None

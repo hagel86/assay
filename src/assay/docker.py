@@ -63,6 +63,7 @@ check.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -358,6 +359,18 @@ def _report_lines(log: str) -> str:
     return "\n".join(lines)
 
 
+def cache_volume(source_id: str, path: str) -> str:
+    """The name of the volume that keeps what the containers of the source ``source_id``
+    keep at ``path``, a path in the container. Named for the source and for the path, by a
+    digest of each: two sources, and two paths of one, keep nothing of each other's, and the
+    name is one the daemon takes whatever the id and the path are made of."""
+    return f"assay-cache-{_digest(source_id)}-{_digest(path)}"
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
 class DockerTestRunner:
     """The :class:`~assay.collect.validation.TestRunner` for a prebuilt image: one
     ``docker run`` per call, no network, the tree mounted at ``/work``, the time box
@@ -377,9 +390,21 @@ class DockerTestRunner:
         self._harden = harden
         self._limits = limits
         self._user = user
+        self._volumes: dict[str, str] = {}  # a path in the container: the volume mounted there
         self._live: dict[int, str] = {}  # the container each thread making a run has going
         self._stopped: set[int] = set()  # the threads told to stop, until they are unstopped
         self._lock = threading.Lock()
+
+    def mounting(self, volumes: Mapping[str, str]) -> DockerTestRunner:
+        """A runner of its own that mounts, at each of ``volumes``' keys, a path in the
+        container, the volume its value names: this one is as it was, and mounts what it
+        mounted. The paths are as the loader admits them for ``environment.cache_volumes``:
+        absolute, and neither the root nor under ``/work``, where the tree is mounted."""
+        made = DockerTestRunner(
+            process=self._process, harden=self._harden, limits=self._limits, user=self._user
+        )
+        made._volumes = {**self._volumes, **volumes}
+        return made
 
     def run(
         self,
