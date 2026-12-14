@@ -969,3 +969,36 @@ def test_a_lane_that_was_stopped_takes_nothing_more() -> None:
 
     assert lane.hand_back(1, None) is None
     assert made(runner) == []
+
+
+def test_a_run_asked_for_beside_and_not_yet_taken_keeps_no_one_waiting_when_the_lane_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The thread beside has come to the lane and not yet taken the run asked for when the
+    # lane is stopped — a validation's run of B raising the instant it asked. Nothing goes on
+    # there to end: the thread that stops is not kept waiting for a run never made.
+    from assay.collect.beside import _Run, _SideLane
+    from assay.collect.containers import ContainerBudget
+
+    at_the_lane, go = threading.Event(), threading.Event()
+    runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))))
+    lane = _SideLane(cast(Any, runner), ContainerBudget(4), runner.stop, runner.unstop)
+    come = lane._go
+
+    def slowly() -> None:
+        at_the_lane.set()
+        assert go.wait(10), "the thread beside was never let go"
+        come()
+
+    monkeypatch.setattr(lane, "_go", slowly)
+    lane.ask(_Run(DIGEST, TREES.with_fix, CMD, TIMEOUT, None))
+    assert at_the_lane.wait(10)
+
+    stopping = threading.Thread(target=lane.stop, daemon=True)
+    stopping.start()
+    go.set()  # the thread beside goes on, and takes nothing: the lane is stopped
+    stopping.join(10)
+
+    assert not stopping.is_alive()
+    assert made(runner) == []
+    assert runner.stops == []  # nothing went on to end
