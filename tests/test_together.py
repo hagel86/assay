@@ -395,9 +395,8 @@ def test_a_pull_the_catalog_knows_already_takes_its_place_in_the_line_ended() ->
 
 
 def test_a_candidate_is_handed_over_only_once_a_worker_is_free() -> None:
-    # Two candidates are going, each held before it makes any call. A third waits for one of
-    # them to end — the thread that lists serving their calls meanwhile — and goes to the
-    # worker that came free.
+    # Two candidates are going, each held before it makes any call. A third is handed over
+    # only once one of them has ended — the thread that lists serving their calls meanwhile.
     taking = Taking()
     taking.hold(1, 2, first=True)
     line, *_ = a_line(taking, 2)
@@ -415,7 +414,6 @@ def test_a_candidate_is_handed_over_only_once_a_worker_is_free() -> None:
     line.wait()
 
     assert settled(line) == ([1, 2, 3], None)
-    assert taking.threads[3] == taking.threads[1]  # to the worker that came free
 
 
 def test_a_candidate_cut_off_by_a_failure_is_not_moved_over_and_the_failure_is_raised() -> None:

@@ -381,34 +381,46 @@ def test_every_write_to_the_catalog_and_the_journal_is_made_on_the_thread_that_l
 
 
 def test_the_watermark_moves_over_a_candidate_only_once_every_candidate_before_it_has_ended(
-    tmp_path: Path, git_repo: GitRepo
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
 ) -> None:
-    # The second listed is held until the first, the third and the fourth have ended, and
-    # a fifth has begun: with every candidate before it in the listing ended but itself,
-    # the watermark has moved over the first only, and the records of the third and the
-    # fourth are in the catalog. The watermark never passes a candidate still going.
+    # The second listed is held until the first, the third and the fourth have ended and a
+    # fifth has got to its runs of B. The third and the fourth are held until the fifth is in
+    # its smoke run, so the first is the one whose ending frees a worker for the fifth: with
+    # every candidate before the second in the listing ended, the watermark has moved over
+    # the first only, and the catalog knows the first, the third and the fourth. The
+    # watermark never passes a candidate still going.
+    #
+    # What the catalog holds is read on the thread that lists, in the renewal before the
+    # fifth's first run of B — never through a second connection beside a run, whose reads
+    # can refuse the run's own writes.
     history = landed(git_repo, (1, 2, 3, 4, 5))
-    ended = {number: threading.Event() for number in (1, 3, 4)}
-    read = threading.Event()
+    written = records_written(monkeypatch)
+    fifth_smoking, begun = threading.Event(), threading.Event()
     seen: dict[str, Any] = {}
+    held: list[tuple[Watermark | None, tuple[str, ...]]] = []
+    renew = FileCatalog.acquire_lease
+
+    def renewing(self: FileCatalog, holder: str, **asks: Any) -> LeaseStatus:
+        held.append((self.get_watermark(SOURCE_ID), self.known_task_ids(SOURCE_ID)))
+        return renew(self, holder, **asks)
+
+    monkeypatch.setattr(FileCatalog, "acquire_lease", renewing)
 
     def gate(pull: int, state: str, number: int) -> None:
-        if pull in ended and state == "C" and number == 3:
-            ended[pull].set()
+        if pull in (3, 4) and state == "C" and number == 3:
+            assert fifth_smoking.wait(10), "the fifth never began"
         elif pull == 5 and state == "A":
-            with FileCatalog(
-                tmp_path / "watched"
-            ) as other:  # another connection: the listing thread is busy
-                seen["watermark"] = other.get_watermark(SOURCE_ID)
-                seen["known"] = other.known_task_ids(SOURCE_ID)
-            read.set()
+            fifth_smoking.set()
+            once_written(written, (1, 3, 4))
+        elif pull == 5 and state == "B" and number == 1:
+            seen["watermark"], seen["known"] = held[-1]  # as the renewal before this run found it
+            begun.set()
         elif pull == 2 and state == "A":
-            assert ended[1].wait(10) and ended[3].wait(10) and ended[4].wait(10)
-            assert read.wait(10)
+            assert begun.wait(10), "the fifth never got to its runs of B"
 
     runner = ByTree(answers((1, 2, 3, 4, 5)), gate=gate)
-    with FileCatalog(tmp_path / "watched", clock=Clock()) as watched:
-        result = mined(history, watched, runner, tmp_path / "work", candidates=4, containers=8)
+    with FileCatalog(tmp_path / "catalog", clock=Clock()) as catalog:
+        result = mined(history, catalog, runner, tmp_path / "work", candidates=4, containers=8)
 
     assert isinstance(result, CollectResult) and result.stopped == "done", result
     assert seen == {
