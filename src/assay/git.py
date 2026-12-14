@@ -311,6 +311,13 @@ def _url_host(url: str) -> str:
     return host
 
 
+def is_a_path(url: str) -> bool:
+    """Whether ``url`` names a directory on this machine rather than a remote: no scheme,
+    and no host before the first slash. Git clones from such a URL by linking the remote's
+    objects instead of taking them."""
+    return _SCHEME.match(url) is None and re.match(r"[^/]*:", url) is None
+
+
 def _lent(url: str, credential_env: str | None) -> dict[str, str]:
     """The environment entries that lend one call the credential for ``url``:
     :func:`credential_config`'s helper, and — when the variable ``credential_env`` names is

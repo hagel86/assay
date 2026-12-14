@@ -601,9 +601,10 @@ def collect_source(
     taken at once, each on a thread of its own and never more than the run has containers;
     under a runner that cannot end a run going on another thread they are taken one after
     another, on this thread. ``clone_cache`` is where the source's clone is kept between
-    runs, for a source cloned over a transport: the first candidate that needs trees finds
-    it there and brings it up to date, and it stays when the run ends. ``None`` keeps
-    nothing — the clone is made in ``workdir`` and goes with it.
+    runs: the first candidate that needs trees finds it there and brings it up to date,
+    and it stays when the run ends. A source reached by a path on this machine keeps
+    nothing, nor does a run given ``None``: the clone is made in ``workdir`` and goes with
+    it.
     """
     import threading
 
@@ -675,13 +676,12 @@ def collect_source(
         clone's directory there before its contents, so whether the directory is there says
         nothing of the clone."""
         with cache_lock:
-            if clone_cache is not None:  # kept between runs: fetched into, or made where none is
-                git.clone_up_to_date(
-                    provider.clone_url(), clone_cache, credential_env=clone_credential_env
-                )
+            url = provider.clone_url()
+            if clone_cache is not None and not git.is_a_path(url):
+                git.clone_up_to_date(url, clone_cache, credential_env=clone_credential_env)
                 return clone_cache
-            cache = workdir / "cache"
-            git.clone_up_to_date(provider.clone_url(), cache, credential_env=clone_credential_env)
+            cache = workdir / "cache"  # reached by a path, or keeping nothing: cloned afresh
+            git.clone_up_to_date(url, cache, credential_env=clone_credential_env)
             return cache
 
     line = Together(
