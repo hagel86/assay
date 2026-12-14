@@ -257,6 +257,43 @@ def test_the_cache_clone_is_made_once_by_whichever_candidate_needs_it_first(
     assert len(clones) == 1 + len(PULLS)
 
 
+def test_a_candidate_waits_for_the_cache_clone_another_candidate_is_making(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # Git makes the cache clone's directory the moment the clone begins, and fills it after.
+    # A candidate that comes to need trees while another is still making that clone waits
+    # for it: its trees are not rebuilt from a cache half made, nor is the pull decided on as
+    # though its own checkout had failed.
+    history = landed(git_repo)
+    url = history.source.clone_url()
+    making, let_go = threading.Event(), threading.Event()
+    real = git.clone
+
+    def slow(url_asked: str, where: Path, *args: Any, **kwargs: Any) -> None:
+        if url_asked == url:  # the run's cache clone
+            where.mkdir(parents=True)  # its directory is there before anything is in it
+            making.set()
+            assert let_go.wait(10), "the clone was never let go"
+        real(url_asked, where, *args, **kwargs)
+
+    monkeypatch.setattr(git, "clone", slow)
+    release = threading.Timer(2.0, let_go.set)
+    release.start()
+    try:
+        with FileCatalog(tmp_path / "catalog", clock=Clock()) as catalog:
+            result = mined(
+                history, catalog, ByTree(answers()), tmp_path / "work", candidates=4, containers=8
+            )
+    finally:
+        release.cancel()
+        let_go.set()
+
+    assert making.is_set()
+    assert isinstance(result, CollectResult) and result.stopped == "done", result
+    assert result.records == tuple(TASK.format(number) for number in PULLS), result.decisions
+    assert result.decisions == ()
+
+
 # --- one thread writes --------------------------------------------------------------------------
 
 
