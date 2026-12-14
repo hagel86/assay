@@ -764,6 +764,69 @@ def test_what_the_renewal_raises_ends_the_validation_with_no_run_left_going() ->
     assert runner.stopped_now == set()  # and its thread let go again
 
 
+def test_a_run_still_going_beside_is_stopped_when_the_validation_is_stopped() -> None:
+    # A validation is stopped while the run of C set beside its last run of B is still going:
+    # that run is stopped as the docker runner stops a container, and has ended when stop
+    # returns. Nothing of it goes on into the next validation. The runner is made as the
+    # pipeline makes it, over the pipeline's layout of trees.
+    from assay.collect.beside import Beside
+    from assay.collect.containers import ContainerBudget
+
+    laid = Trees(
+        Path("/trees/one/base"), Path("/trees/one/with_tests"), Path("/trees/one/with_fix")
+    )
+    as_tested = {
+        laid.base: TREES.base,
+        laid.with_tests: TREES.with_tests,
+        laid.with_fix: TREES.with_fix,
+    }
+
+    class AsLaidOut(ByState):
+        """``ByState`` over the pipeline's trees, each answered as the tree it stands for."""
+
+        __test__ = False
+
+        def run(
+            self,
+            image_digest: str,
+            tree: Path,
+            test_cmd: Sequence[str],
+            timeout: timedelta,
+            *,
+            report_path: str | None = None,
+            on_output: Callable[[str], None] | None = None,
+        ) -> RunResult:
+            return super().run(
+                image_digest,
+                as_tested[tree],
+                test_cmd,
+                timeout,
+                report_path=report_path,
+                on_output=on_output,
+            )
+
+    runner = AsLaidOut(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))))
+
+    def wait_to_be_stopped(state: str, number: int) -> None:
+        if (state, number) == ("C", 1):
+            assert not runner.halt.wait(5)  # ended by the stop, not by its own time
+
+    runner.gate = wait_to_be_stopped
+    beside = Beside.around(runner, ContainerBudget(4), runner)
+    beside.run(DIGEST, laid.base, CMD, TIMEOUT)  # a validation's smoke run
+    beside.run(DIGEST, laid.with_tests, CMD, TIMEOUT)  # a run of B: a run of C goes beside it
+    deadline = time.monotonic() + 10
+    while not any(run.state == "C" for run in runner.runs):
+        assert time.monotonic() < deadline, "the run beside never began"
+        time.sleep(0.01)
+    beside.stop()  # the source ends, the validation among its runs of B
+
+    (beside_run,) = [run for run in runner.runs if run.state == "C"]
+    assert runner.stops == [beside_run.thread]  # the run beside was told to stop, and only it
+    assert beside_run.ended is not None  # and it had ended when stop returned
+    assert runner.stopped_now == set()  # its thread let go again
+
+
 class TwoCandidates:
     """A runner for two validations, one after the other, each in trees of its own: the
     first is ended by its smoke run, which raises; the second is validated. ``gate``, when
