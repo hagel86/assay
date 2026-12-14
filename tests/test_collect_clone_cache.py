@@ -99,3 +99,38 @@ def test_a_file_where_a_clone_is_kept_is_made_over(tmp_path: Path, git_repo: Git
     git.clone_up_to_date(url, kept)
 
     assert whole(kept)
+
+
+def another_repository(where: Path) -> GitRepo:
+    """A second repository beside the fixture's, on ``main`` like it."""
+    where.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(where)], check=True)
+    return GitRepo(where)
+
+
+def test_a_clone_of_another_repository_is_made_over(tmp_path: Path, git_repo: GitRepo) -> None:
+    # The kept clone is looked for by the source's id, and a config may come to name
+    # another repository under the same id. What is kept there is of the old one: fetched
+    # into, it would never hold the new repository's commits, and every candidate would
+    # fail its checkout. It is made over with a clone of the repository now named.
+    old_tip = git_repo.commit({"old.txt": "the old repository\n"}, "old")
+    other = another_repository(tmp_path / "other")
+    new_tip = other.commit({"new.txt": "the new repository\n"}, "new")
+    kept = tmp_path / "kept"
+    git.clone_up_to_date(git_repo.path.as_uri(), kept)
+
+    git.clone_up_to_date(other.path.as_uri(), kept)
+
+    origin = subprocess.run(
+        ["git", "-C", str(kept), "remote", "get-url", "origin"], capture_output=True, text=True
+    )
+    assert origin.stdout.strip() == other.path.as_uri()
+    assert whole(kept)
+    held = subprocess.run(
+        ["git", "-C", str(kept), "cat-file", "-e", f"{new_tip}^{{commit}}"], capture_output=True
+    )
+    assert held.returncode == 0, "the clone holds nothing of the repository now named"
+    gone = subprocess.run(
+        ["git", "-C", str(kept), "cat-file", "-e", f"{old_tip}^{{commit}}"], capture_output=True
+    )
+    assert gone.returncode != 0, "the clone is still the old repository's"
