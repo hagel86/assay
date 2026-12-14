@@ -748,12 +748,33 @@ def _openshell_refusal(sandbox: OpenShellBackend, findings: Path) -> str | None:
     return gate_refusal(findings)
 
 
+def _held_by_the_machine(config: EvalConfig) -> int:
+    """How many trials at once the machine holds a trial's sandbox: one for every ``cpus`` of
+    its processors and for every ``memory_mb`` of its memory, whichever holds fewer — and one
+    at least. Memory the machine does not tell of bounds nothing."""
+    sandbox = config.sandbox
+    by_cpus = int(divmod(os.cpu_count() or 1, sandbox.cpus)[0])
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        return max(1, by_cpus)
+    memory_mb = pages // (1024 * 1024)
+    return max(1, min(by_cpus, memory_mb // sandbox.memory_mb))
+
+
 def _workers_for(config: EvalConfig, workers: int) -> int:
     """How many trials at once: what was asked, and on the OpenShell backend no more than its
-    limit, with a note said when that is less."""
-    wanted = max(1, workers)
-    limit = config.sandbox.openshell.max_parallel
-    if config.sandbox.backend == "openshell" and wanted > limit:
+    limit, with a note said when that is less. Asked for none (0) is what the backend holds:
+    there the limit, since its sandboxes run on the gateway and not on this machine, and
+    elsewhere what this machine holds."""
+    sandbox = config.sandbox
+    limit = sandbox.openshell.max_parallel
+    on_gateway = sandbox.backend == "openshell"
+    if workers == 0:
+        wanted = limit if on_gateway else _held_by_the_machine(config)
+    else:
+        wanted = max(1, workers)
+    if on_gateway and wanted > limit:
         print(
             f"assay: max_parallel {wanted} is above sandbox.openshell.max_parallel ({limit}):"
             f" running {limit} at once",

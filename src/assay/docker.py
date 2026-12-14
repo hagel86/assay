@@ -63,6 +63,7 @@ check.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -358,6 +359,18 @@ def _report_lines(log: str) -> str:
     return "\n".join(lines)
 
 
+def cache_volume(source_id: str, path: str) -> str:
+    """The name of the volume that keeps what the containers of the source ``source_id``
+    keep at ``path``, a path in the container. Named for the source and for the path, by a
+    digest of each: two sources, and two paths of one, keep nothing of each other's, and the
+    name is one the daemon takes whatever the id and the path are made of."""
+    return f"assay-cache-{_digest(source_id)}-{_digest(path)}"
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
 class DockerTestRunner:
     """The :class:`~assay.collect.validation.TestRunner` for a prebuilt image: one
     ``docker run`` per call, no network, the tree mounted at ``/work``, the time box
@@ -377,6 +390,21 @@ class DockerTestRunner:
         self._harden = harden
         self._limits = limits
         self._user = user
+        self._volumes: dict[str, str] = {}  # a path in the container: the volume mounted there
+        self._live: dict[int, str] = {}  # the container each thread making a run has going
+        self._stopped: set[int] = set()  # the threads told to stop, until they are unstopped
+        self._lock = threading.Lock()
+
+    def mounting(self, volumes: Mapping[str, str]) -> DockerTestRunner:
+        """A runner of its own that mounts, at each of ``volumes``' keys, a path in the
+        container, the volume its value names: this one is as it was, and mounts what it
+        mounted. The paths are as the loader admits them for ``environment.cache_volumes``:
+        absolute, and neither the root nor under ``/work``, where the tree is mounted."""
+        made = DockerTestRunner(
+            process=self._process, harden=self._harden, limits=self._limits, user=self._user
+        )
+        made._volumes = {**self._volumes, **volumes}
+        return made
 
     def run(
         self,
@@ -437,8 +465,12 @@ class DockerTestRunner:
                 argv.extend(["--memory", mem, "--memory-swap", mem])
             if self._limits.pids is not None and not self._harden:
                 argv.extend(["--pids-limit", str(self._limits.pids)])
+        for path, volume in sorted(self._volumes.items()):  # the source's caches, in place
+            argv.extend(["-v", f"{volume}:{path}"])
         argv.extend(["-v", f"{tree}:/work", "-w", "/work", ref, *test_cmd])
         env = _child_env()
+        if not self._claim(name):
+            return 137, ""  # stopped before it began: as a container that was killed answers
         try:
             code, stdout, stderr = self._process(argv, env, timeout.total_seconds())
         except subprocess.TimeoutExpired as error:
@@ -452,6 +484,8 @@ class DockerTestRunner:
         except BaseException:
             self._kill(name, env)
             raise
+        finally:
+            self._release()
         if report_path is None:
             return code, _report_lines(stdout + "\n" + stderr)
         if on_output is not None:
@@ -462,6 +496,15 @@ class DockerTestRunner:
             return code, self._copy_out(name, report_path, code, stdout, stderr, env)
         finally:
             self._remove(name, env)
+
+    def _claim(self, name: str) -> bool:
+        """Note that the calling thread makes its run in the container ``name``: False when
+        that thread was told to stop, so that it makes none."""
+        with self._lock:
+            if threading.get_ident() in self._stopped:
+                return False
+            self._live[threading.get_ident()] = name
+            return True
 
     def _copy_out(
         self,
@@ -494,6 +537,11 @@ class DockerTestRunner:
             raise ReportFileMissing(path, exit_code, _report_lines(stdout + "\n" + stderr))
         return stream[_TAR_HEADER_BYTES:].rstrip("\x00")
 
+    def _release(self) -> None:
+        """The calling thread's run has ended: its container is no longer one to stop."""
+        with self._lock:
+            self._live.pop(threading.get_ident())  # claimed before the run, by this thread
+
     def _remove(self, name: str, env: Mapping[str, str]) -> None:
         """``docker rm -f`` the named container, best effort: the cleanup is not allowed
         to lose the answer of the run it follows."""
@@ -502,6 +550,20 @@ class DockerTestRunner:
         except Exception:  # noqa: BLE001 - whatever the cleanup raised, the answer stands
             pass
 
+    def stop(self, thread: int) -> None:
+        """End the run ``thread`` is making, if it is making one, and let it start none until
+        :meth:`unstop`. The container is killed as often as it takes for the run to end —
+        fifty times at most: one the run had not started when it was stopped is caught by
+        the next."""
+        with self._lock:
+            self._stopped.add(thread)
+        for _ in range(50):
+            with self._lock:
+                name = self._live.get(thread)
+            if name is None:
+                return
+            self._kill(name, _child_env())
+
     def _kill(self, name: str, env: Mapping[str, str]) -> None:
         """``docker kill`` then ``docker rm -f`` the named container, best effort: no
         failure of the cleanup — a second Ctrl-C, any exception — is raised on top of
@@ -509,6 +571,11 @@ class DockerTestRunner:
         for argv in (["docker", "kill", name], ["docker", "rm", "-f", name]):
             with contextlib.suppress(BaseException):
                 self._process(argv, env, _KILL_TIMEOUT_SECONDS)
+
+    def unstop(self, thread: int) -> None:
+        """Let ``thread`` make runs again."""
+        with self._lock:
+            self._stopped.discard(thread)
 
 
 def _inspect_digests(stdout: str, ref: str) -> frozenset[str]:

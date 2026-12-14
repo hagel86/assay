@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `environment.cache_volumes`: paths in the container that a source's test containers keep
+  between them, each mounted as a named volume of the source's own — a language's build or
+  package cache, for any language. Unset, no volume is mounted. A cache must not hold test
+  results: Go's is told not to with `go test -count=1`. Every collector config's digest
+  moves again: `environment` gained `cache_volumes`, which takes part as every field does.
+- `concurrency.containers`: how many of a run's test containers may be going at once, whatever
+  source and candidate asks for one. Left out, it is one container for every two of the
+  machine's processors, and one at least.
 - `assay web --config FILE [--port N]`: the sign-off queue and each item in a browser, at
   `http://127.0.0.1:8765`. The queue page filters by source and status; an item's page shows
   the statement and its history, the tests, the gates and leak flags, the verdicts, the brief
@@ -109,6 +117,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The clone a run makes of a source reached over a transport (`https://`, `ssh://`,
+  `git@host:path`) is kept between runs, in a directory of the catalog's own inside one of
+  the account's under the system's temporary directory (both with no access for any other
+  account), and fetched into instead of being cloned again. The first
+  candidate that needs it checks it — every object whole by `git fsck`, and its origin the
+  source's clone URL — and fetches every branch of the remote. A clone that is missing,
+  broken or made of another repository is made afresh; a remote that cannot be reached is
+  the source's error, as before, and the clone stays. A private source's fetch is lent its
+  credential as its clone is. A source reached by a path on this machine keeps no clone:
+  git clones from a path by linking the objects, which costs less than the check does.
+  `retention.clone_cache` (default 14 days; the smallest value is `1s`) is how long a kept
+  clone lives: each run dates the clone of every source it reaches, and removes, as it
+  begins, every clone of the catalog that no run has dated for that long. Before, the
+  setting was read and nothing used it, and every run cloned afresh. A source's work
+  directory is emptied at the source's end, the run's clone with the rest.
+- A source's candidates are taken together. `concurrency.candidates_per_source` (default 8, at
+  least 1) says how many are in a worker's hands at once, each on a thread of its own and
+  never more than the run's `concurrency.containers`; before, the config read the setting and
+  nothing else did, and a source's candidates went one after another. Every write to the
+  catalog and to the journal is made by the thread that lists — a worker's calls on either are
+  run there — and that thread takes the candidates back in the listing's order, up to the
+  first that has not finished (one still going, or one cut short when another's failure
+  ended the run): the records, the decisions, the watermark and the journal's pages are
+  those of a run one candidate at a time, and a crash, an interrupt, a lost lease or the bound
+  of `max_pulls_per_run` leaves the rest to the next run, as before. The run's cache clone is
+  made by the first candidate that comes to need trees, under one lock. With
+  `candidates_per_source: 1`, with `containers: 1`, or under a runner that cannot end a run
+  going on another thread, candidates are taken one after another, as before.
+- A candidate's validation runs its repeats of C beside its repeats of B, where the run's
+  budget of containers (`concurrency.containers`) has one to spare: the smoke run first and
+  alone, then each run of B with the run of C of its number on another thread, and the runs
+  of C asked for afterwards handed the answers of those. The verdicts and the records are
+  those of the one-at-a-time validation. Two things differ: a validation that ends among its
+  runs of B has had runs of C made for nothing — never more than its runs of B, and one still
+  going is stopped — and the lease is renewed before each start on the thread that validates,
+  which covers the run set beside that start. With `concurrency.containers: 1` a validation
+  runs its test containers one after the other, as before; a repository whose tests cannot run
+  in two trees at once — a test that listens on a fixed port, or writes outside its tree —
+  wants that.
+- `environment.test_parallelism` is refused, naming `concurrency.containers` in its place:
+  nothing ever read it. Every collector config's digest changes once more, as each source's
+  environment lost a field, so a run interrupted before this version cannot be resumed after
+  it.
+- An eval config file that leaves out `max_parallel` no longer runs two trials at once: the
+  run takes as many as the machine holds, one trial for every `sandbox.cpus` processors and
+  for every `sandbox.memory_mb` of memory, whichever holds fewer, and one at least (four on
+  eight processors with the default sandbox of two). A number written in the config is that
+  number, as before. On the OpenShell backend a file that leaves it out runs the backend's
+  limit, and that limit's default goes from 2 to 8: the most that was measured at once on one
+  gateway. A document given to `parse_eval_config` in code keeps both defaults of 2. The
+  digest of a config that leaves `max_parallel` out changes with this — and, on the OpenShell
+  backend, so does the digest of one that leaves the limit out — so a run interrupted before
+  this version resumes only with `max_parallel: 2` written in its config, which is what it ran
+  with, and there with `sandbox.openshell.max_parallel: 2` as well.
 - Every collector config's digest changes twice: each environment gained `report_path` and each
   source gained `build_failure_as_fail`, and both take part in the digest as every field does. A
   run interrupted before this version cannot be resumed after it, because `assay collect resume`

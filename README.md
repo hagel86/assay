@@ -303,6 +303,13 @@ contract, the id each producer writes, the pinned-install rules the Dockerfile m
 obey, the five sample tasks and the current limitations are in
 [docs/LANGUAGES.md](docs/LANGUAGES.md).
 
+A language whose packages or builds are slow to make can keep a cache between a
+source's test containers: the source's `environment.cache_volumes` names the paths in
+the container, each mounted as a volume for that source alone. The one rule is that a
+cache must not hold test results, or a repeat is reported from it instead of run — Go
+caches them unless the command says `-count=1`
+([docs/COLLECTOR.md](docs/COLLECTOR.md), section 5.4).
+
 ## Security
 
 Vulnerabilities are reported privately — see [SECURITY.md](SECURITY.md). How this

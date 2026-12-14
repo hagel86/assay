@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 from collections.abc import Mapping, Sequence
@@ -12,8 +13,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from conftest import copy_work_tree
 
+import assay.eval.run as run_module
 from assay.catalog.errors import CatalogUnwritable
 from assay.catalog.records import (
     AdmissionStatus,
@@ -28,7 +31,7 @@ from assay.catalog.records import (
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
 from assay.eval.adapters.base import AgentReport, HarnessAdapter, Invocation
-from assay.eval.config import eval_config_hash, parse_eval_config
+from assay.eval.config import eval_config_hash, load_eval_config, parse_eval_config
 from assay.eval.grader import Grader
 from assay.eval.patch import Extracted, extract_patch
 from assay.eval.run import RunOutcome, plan, run_eval
@@ -60,6 +63,12 @@ def _pass_log() -> str:
     )
 
 
+def _written(path: Path, doc: Mapping[str, Any]) -> Path:
+    """The config document written as the file a run is given."""
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return path
+
+
 def _seed_env(
     tmp_path: Path,
     n_tasks: int = 4,
@@ -69,7 +78,13 @@ def _seed_env(
     seed: int = 11,
     with_cred: bool = False,
     with_upstream: bool = False,
+    distinct: bool = False,
+    sandbox: dict[str, Any] | None = None,
 ) -> tuple[EvalConfig, TreeCache]:
+    """A catalog of ``n_tasks`` admitted tasks over one repository, and a config over it.
+    With ``distinct``, every task has a base commit of its own whose ``task.py`` names
+    the task, so a trial's tree says which task it is. With ``sandbox``, the config's
+    sandbox block is that."""
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
     (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
@@ -95,6 +110,28 @@ def _seed_env(
         capture_output=True,
         text=True,
     ).stdout.strip()
+
+    def head() -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    bases = {i: base_sha for i in range(1, n_tasks + 1)}
+    if distinct:
+        for i in range(1, n_tasks + 1):
+            (repo / "task.py").write_text(f"TASK = {i}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], env=env, check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "commit", "-m", f"task {i}"],
+                env=env,
+                check=True,
+                capture_output=True,
+            )
+            bases[i] = head()
 
     with_tests = tmp_path / "with_tests"
     copy_work_tree(repo, with_tests)
@@ -122,7 +159,7 @@ def _seed_env(
                         owner="org",
                         repo="repo",
                         pull_id=i,
-                        base_commit=base_sha,
+                        base_commit=bases[i],
                         merge_commit="2" * 40,
                         created_at=now,
                         merged_at=now,
@@ -179,6 +216,8 @@ def _seed_env(
         doc["arms"][0]["credential"] = "sub"
         # The gateway runs in a container, and only the config can say in which image.
         doc["sandbox"] = {"gateway_image": GATEWAY_IMAGE}
+    if sandbox is not None:
+        doc["sandbox"] = sandbox
     if with_upstream:
         doc["gateway"] = {
             "upstreams": [
@@ -189,7 +228,7 @@ def _seed_env(
                 }
             ]
         }
-    cfg = parse_eval_config(doc)
+    cfg = load_eval_config(_written(tmp_path / "eval.yaml", doc))
     trees = TreeCache(tmp_path / "trees", provider_for=lambda _: SourceTarget(str(repo)))
     return cfg, trees
 
@@ -533,6 +572,217 @@ def test_parallel_workers_cap_overlap_single_thread_store_and_record_worker_exce
         assert all(r.status == "done" for r in rows)
         assert sum(1 for r in rows if r.outcome == "infra_error") == 1
         assert sum(1 for r in rows if r.outcome == "passed") == 5
+
+
+def _graded_log(f2p: str) -> str:
+    """A pytest-json report with its fail-to-pass test in the outcome ``f2p``, and the
+    exit code pytest answers for it."""
+    return json.dumps(
+        {
+            "exitcode": 0 if f2p == "passed" else 1,
+            "tests": [
+                {"nodeid": "tests/test_app.py::test_f2p", "outcome": f2p},
+                {"nodeid": "tests/test_app.py::test_p2p", "outcome": "passed"},
+            ],
+            "summary": {"total": 2},
+        }
+    )
+
+
+class _ByTask:
+    """A test runner that answers by the task whose tree it is given — an odd task's
+    fail-to-pass test passes and an even task's stays red — reading the tree alone, so two
+    trials graded at once get what the same two get one after the other."""
+
+    __test__ = False
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: Any
+    ) -> tuple[int, str]:
+        _ = image_digest, test_cmd, timeout
+        number = int((tree / "task.py").read_text(encoding="utf-8").partition("=")[2])
+        return (0, _graded_log("passed")) if number % 2 else (1, _graded_log("failed"))
+
+
+class _AnsweringAdapter(FakeAdapter):
+    """An adapter that keeps nothing of a trial, for worker threads that share it."""
+
+    def invocation(self, ctx: Any) -> Invocation:
+        _ = ctx
+        return Invocation(argv=("/bin/ok",), env={}, stdin=None, files={})
+
+    def report(self, ctx: Any, result: Any) -> AgentReport:
+        _ = ctx, result
+        return AgentReport(usage=None, events=(), crashed=False)
+
+
+class _Together(FakeBackend):
+    """A sandbox whose every command waits until ``at_once`` commands run together."""
+
+    def __init__(self, at_once: int) -> None:
+        super().__init__(script=[])
+        self._barrier = threading.Barrier(at_once)
+        self._lock = threading.Lock()
+        self.active = 0
+        self.most_at_once = 0
+
+    def exec(
+        self,
+        handle: Any,
+        argv: Sequence[str],
+        *,
+        stdin: str | None,
+        timeout: Any,
+        max_output_bytes: int,
+        env: Mapping[str, str] | None = None,
+    ) -> ExecResult:
+        _ = handle, argv, stdin, timeout, max_output_bytes, env
+        with self._lock:
+            self.active += 1
+            self.most_at_once = max(self.most_at_once, self.active)
+        try:
+            self._barrier.wait(timeout=20)
+            return ExecResult(0, False, "", "", False, 0.0)
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+def _machine_of(monkeypatch: pytest.MonkeyPatch, cpus: int | None, memory_mb: int | None) -> None:
+    """Make the machine tell of ``cpus`` processors and ``memory_mb`` MiB of memory, by the
+    page as ``os.sysconf`` tells it — or, for ``None`` in either place, not tell at all."""
+    monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+    pages = {"SC_PHYS_PAGES": memory_mb * 256, "SC_PAGE_SIZE": 4096} if memory_mb else {}
+
+    def sysconf(name: str) -> int:
+        if name not in pages:
+            raise ValueError(f"unrecognized configuration name: {name}")
+        return pages[name]
+
+    monkeypatch.setattr(os, "sysconf", sysconf, raising=False)
+
+
+def test_a_config_silent_on_max_parallel_runs_what_the_machine_holds_as_one_at_a_time_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A config that says nothing of how many trials run at once leaves it to the machine:
+    # one trial for every sandbox.cpus processors and every sandbox.memory_mb of memory.
+    # Eight processors and 16 GiB make four at once for a sandbox of two processors and
+    # 4 GiB. Four tasks and two arms are eight trials, and each waits in its sandbox until
+    # four run together, so nothing comes of it unless four really do. Every trial comes
+    # out as the same trial does when the eight run one after the other.
+    _machine_of(monkeypatch, cpus=8, memory_mb=16 * 1024)
+    silent, _ = _seed_env(tmp_path / "read", n_tasks=1, distinct=True)
+    assert silent.max_parallel == 0  # the config holds no number of its own
+
+    def outcomes(where: Path, backend: FakeBackend, workers: int) -> dict[Any, Any]:
+        cfg, trees = _seed_env(where, n_tasks=4, max_trials=20, distinct=True)
+        out = run_eval(
+            cfg,
+            epochs=1,
+            workers=workers,
+            adapter_factory=lambda _spec: _AnsweringAdapter(script=[]),
+            sandbox=backend,
+            trees=trees,
+            grader=Grader(_ByTask()),
+        )
+        assert out.exit_code == 0, out.message
+        assert out.run_id is not None
+        with FileCatalog(cfg.catalog_path()) as cat:
+            rows = EvalStore(cat).trials(out.run_id)
+        return {
+            (row.task_id, row.arm_id): (
+                row.status,
+                row.outcome,
+                row.score,
+                row.f2p_passed,
+                row.p2p_passed,
+            )
+            for row in rows
+        }
+
+    one_at_a_time = FakeBackend(
+        script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.0)) for _ in range(8)]
+    )
+    serial = outcomes(tmp_path / "serial", one_at_a_time, 1)
+    together = _Together(at_once=4)
+    # 0 is what the command passes for a config that says nothing.
+    assert outcomes(tmp_path / "together", together, 0) == serial
+    assert together.most_at_once == 4
+    assert serial == {
+        (f"github:org/repo:{number}", arm): (
+            "done",
+            "passed" if number % 2 else "failed_tests",
+            1 if number % 2 else 0,
+            number % 2,
+            1,
+        )
+        for number in range(1, 5)
+        for arm in ("arm-a", "arm-b")
+    }
+
+
+def test_what_the_machine_holds_comes_from_its_processors_and_its_memory_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, _ = _seed_env(tmp_path, n_tasks=1)
+    assert cfg.max_parallel == 0
+    _machine_of(monkeypatch, cpus=8, memory_mb=64 * 1024)
+    assert run_module._workers_for(cfg, 0) == 4  # eight processors, two a sandbox
+    _machine_of(monkeypatch, cpus=8, memory_mb=10 * 1024)
+    held = run_module._workers_for(cfg, 0)
+    assert held == 2 and type(held) is int  # ten GiB, four a sandbox
+    _machine_of(monkeypatch, cpus=8, memory_mb=None)  # memory the machine does not tell of
+    held = run_module._workers_for(cfg, 0)
+    assert held == 4 and type(held) is int  # bounds nothing
+    _machine_of(monkeypatch, cpus=1, memory_mb=None)
+    assert run_module._workers_for(cfg, 0) == 1  # and gives no processor more than there are
+    _machine_of(monkeypatch, cpus=1, memory_mb=64 * 1024)
+    assert run_module._workers_for(cfg, 0) == 1  # one processor
+    _machine_of(monkeypatch, cpus=8, memory_mb=512)  # less memory than one sandbox takes
+    assert run_module._workers_for(cfg, 0) == 1  # never fewer than one
+    _machine_of(monkeypatch, cpus=None, memory_mb=None)  # nothing told: one processor
+    half = replace(cfg, sandbox=replace(cfg.sandbox, cpus=0.5))
+    assert run_module._workers_for(half, 0) == 2
+    assert run_module._workers_for(cfg, 3) == 3  # a number asked for is that number
+    assert run_module._workers_for(cfg, 1) == 1
+
+
+def test_on_the_openshell_backend_a_silent_config_runs_the_backend_s_limit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    on_gateway, _ = _seed_env(tmp_path, n_tasks=1, sandbox={"backend": "openshell"})
+    assert on_gateway.max_parallel == 0
+    assert run_module._workers_for(on_gateway, 0) == 8
+    assert run_module._workers_for(on_gateway, 1) == 1  # one asked for is one
+    assert capsys.readouterr() == ("", "")  # nothing above the limit: nothing to say
+    sandbox = on_gateway.sandbox
+    capped = replace(
+        on_gateway,
+        sandbox=replace(sandbox, openshell=replace(sandbox.openshell, max_parallel=3)),
+    )
+    assert run_module._workers_for(capped, 0) == 3
+    assert run_module._workers_for(capped, 3) == 3  # at the limit: still nothing to say
+    assert capsys.readouterr() == ("", "")
+    # Asked for more than the limit, a run is held to it and told so, on stderr.
+    assert run_module._workers_for(capped, 6) == 3
+    said = capsys.readouterr()
+    assert (
+        "max_parallel 6 is above sandbox.openshell.max_parallel (3): running 3 at once" in said.err
+    )
+    assert "max_parallel" not in said.out
+
+
+def test_off_the_gateway_the_backend_s_limit_holds_nothing_and_nothing_is_said(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The limit is the gateway's own: a run on another backend may go past it.
+    cfg, _ = _seed_env(tmp_path, n_tasks=1)
+    sandbox = replace(cfg.sandbox, openshell=replace(cfg.sandbox.openshell, max_parallel=3))
+    off_gateway = replace(cfg, sandbox=sandbox)
+
+    assert run_module._workers_for(off_gateway, 12) == 12
+    assert capsys.readouterr() == ("", "")
 
 
 def test_resume_dry_run_plans_without_executing_or_mutating_state(tmp_path: Path) -> None:

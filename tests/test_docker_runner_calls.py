@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -39,6 +39,7 @@ from assay.docker import (
     DockerLimits,
     DockerTestRunner,
     build_image,
+    docker_child_env,
     pinned_ref,
     resolve_image_digest,
     streaming_runner,
@@ -441,6 +442,189 @@ def test_a_time_box_over_an_orphan_holding_the_pipes_names_the_original_box(
 
 
 # the streaming runner: text in and out, over both streams ------------------------------
+
+
+def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop_it() -> None:
+    # A run set beside another, on another thread, outlives the thread that ordered it only
+    # until that thread stops the validation: its container is killed and removed, and
+    # `stop` returns once the run has ended. The thread is then let go.
+    going = threading.Event()
+    killed = threading.Event()
+    calls: list[list[str]] = []
+    lock = threading.Lock()
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        with lock:
+            calls.append(list(argv))
+        if argv[1] == "run" and not going.is_set():  # the run set beside, the first
+            going.set()
+            assert killed.wait(10)
+            return 137, "", ""  # what docker answers for a container that was killed
+        if argv[1] == "kill":
+            killed.set()
+        return 0, "", ""
+
+    runner = DockerTestRunner(process=process)
+    answers: list[tuple[int, str]] = []
+    beside = threading.Thread(
+        target=lambda: answers.append(runner.run(IMAGE, TREE, ("sleep", "99"), TIMEOUT))
+    )
+    beside.start()
+    try:
+        assert going.wait(10)
+        stop = getattr(runner, "stop", None)
+        if stop is None:
+            pytest.fail("the runner cannot stop a run going on another thread")
+        stop(beside.ident)
+    finally:
+        killed.set()
+    beside.join(10)
+
+    assert not beside.is_alive()
+    assert [answer[0] for answer in answers] == [137]  # the exit code of a killed container
+    names = {argv[argv.index("--name") + 1] for argv in calls if "--name" in argv}
+    assert len(names) == 1
+    (name,) = names
+    assert ["docker", "kill", name] in calls
+    assert ["docker", "rm", "-f", name] in calls
+    # Let go, the thread runs again as before.
+    unstop = getattr(runner, "unstop", None)
+    if unstop is None:
+        pytest.fail("the runner cannot let a stopped thread go again")
+    unstop(beside.ident)
+    assert runner.run(IMAGE, TREE, ("true",), TIMEOUT)[0] == 0
+    assert len([argv for argv in calls if argv[1] == "run"]) == 2
+
+
+def test_the_kill_of_a_stopped_run_reaches_the_docker_cli_with_the_child_environment_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A stop kills and removes the container through the docker CLI, as a run does: with the
+    # child environment — PATH, HOME and the docker variables — and nothing else of the
+    # caller's, so no token or secret reaches the CLI that way either.
+    monkeypatch.setenv("ASSAY_TOKEN", "a-token-the-cli-must-not-see")
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    going, killed = threading.Event(), threading.Event()
+    envs: list[Mapping[str, str] | None] = []
+    lock = threading.Lock()
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        if argv[1] == "kill":
+            with lock:
+                envs.append(env)
+            killed.set()
+        elif argv[1] == "run" and not going.is_set():
+            going.set()
+            assert killed.wait(10)
+            return 137, "", ""  # what docker answers for a container that was killed
+        return 0, "", ""
+
+    runner = DockerTestRunner(process=process)
+    beside = threading.Thread(target=runner.run, args=(IMAGE, TREE, ("sleep", "99"), TIMEOUT))
+    beside.start()
+    try:
+        assert going.wait(10)
+        assert beside.ident is not None
+        runner.stop(beside.ident)
+    finally:
+        killed.set()
+    beside.join(10)
+
+    # Killed as often as it takes for the run to end: each kill with the child environment.
+    assert envs and all(env == docker_child_env() for env in envs)
+    first = envs[0]
+    assert first is not None and "ASSAY_TOKEN" not in first
+    assert first["DOCKER_HOST"] == "unix:///var/run/docker.sock"
+
+
+def test_a_thread_whose_run_has_ended_is_stopped_without_killing_anything() -> None:
+    # A run's end forgets its container. Told to stop a thread whose run is over, the runner
+    # finds nothing going there and kills nothing.
+    calls: list[list[str]] = []
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        calls.append(list(argv))
+        return 0, "", ""
+
+    runner = DockerTestRunner(process=process)
+    thread = threading.Thread(target=runner.run, args=(IMAGE, TREE, ("true",), TIMEOUT))
+    thread.start()
+    thread.join(10)
+
+    assert thread.ident is not None
+    runner.stop(thread.ident)
+    runner.unstop(thread.ident)
+
+    assert [argv[1] for argv in calls] == ["run"]  # the container removes itself: no report file
+
+
+def test_a_run_a_kill_does_not_end_is_killed_again_fifty_times_at_most() -> None:
+    # A container docker has not made yet cannot be killed, so the runner kills again until
+    # the run ends — and gives up after fifty kills rather than never return. The run's own
+    # time box ends it.
+    going = threading.Event()
+    let_go = threading.Event()
+    calls: list[list[str]] = []
+    lock = threading.Lock()
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        with lock:
+            calls.append(list(argv))
+        if argv[1] == "run":
+            going.set()
+            assert let_go.wait(10)
+            return 137, "", ""
+        return 0, "", ""  # a kill that ends nothing: the container is not there yet
+
+    runner = DockerTestRunner(process=process)
+    answers: list[tuple[int, str]] = []
+    thread = threading.Thread(
+        target=lambda: answers.append(runner.run(IMAGE, TREE, ("sleep", "99"), TIMEOUT))
+    )
+    thread.start()
+    try:
+        assert going.wait(10)
+        assert thread.ident is not None
+        runner.stop(thread.ident)
+        assert thread.is_alive()  # given up: the run is still going
+    finally:
+        let_go.set()
+    thread.join(10)
+
+    assert [answer[0] for answer in answers] == [137]
+    assert len([argv for argv in calls if argv[1] == "kill"]) == 50
+
+
+def test_a_thread_told_to_stop_starts_no_container() -> None:
+    # Told to stop before it asks for a run, a thread gets the answer of a killed container
+    # and starts nothing: nothing is left for a later stop to hunt.
+    calls: list[list[str]] = []
+
+    def process(
+        argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        calls.append(list(argv))
+        return 0, "", ""
+
+    runner = DockerTestRunner(process=process)
+
+    runner.stop(threading.get_ident())
+    try:
+        assert runner.run(IMAGE, TREE, ("true",), TIMEOUT) == (137, "")
+    finally:
+        runner.unstop(threading.get_ident())
+
+    assert calls == []
+    assert runner.run(IMAGE, TREE, ("true",), TIMEOUT)[0] == 0
+    assert len([argv for argv in calls if argv[1] == "run"]) == 1
 
 
 def test_the_streaming_runner_returns_text_from_both_streams() -> None:

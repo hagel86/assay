@@ -199,8 +199,8 @@ class FileCatalog:
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         """Run a write inside one ``BEGIN IMMEDIATE`` transaction, so writers take turns."""
         with self._translated():
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
+            try:  # the beginning is inside what undoes it: an interrupt right after it finds it
+                self._conn.execute("BEGIN IMMEDIATE")
                 yield self._conn
                 self._conn.commit()
             except BaseException:
