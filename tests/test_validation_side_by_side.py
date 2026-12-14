@@ -1,11 +1,14 @@
 """A candidate's runs of C beside its runs of B (``concurrency.containers``).
 
 The validation decides with the same code whether its test containers run one after another
-or two at a time. Here every path a validation can take is run both ways over one runner
-that answers each run by its state and number, and the two must come out the same: the
-verdict, and every run a rejection keeps with what that run answered. What may differ is
-only which containers were started — a run of C that the one-at-a-time validation never
-makes may have been made for nothing, and no more than one such run in a validation.
+or two at a time: what runs beside is a wrapper around the runner it is given. For every
+run of B the validation asks for, a run of C of the same number is set going on another
+thread, in the tree of C; asked for a run of C, the wrapper hands back that run's answer.
+Here every path a validation can take is run both ways over one runner that answers each
+run by its state and number, and the two must come out the same: the verdict, and every
+run a rejection keeps with what that run answered. What may differ is only which
+containers were started — a run of C that the one-at-a-time validation never asks for may
+have been made for nothing, and no run of C before the run of B of its number was asked.
 """
 
 from __future__ import annotations
@@ -162,6 +165,7 @@ class Run:
     number: int
     began: float
     ended: float | None = None
+    thread: int = 0
 
 
 @dataclass
@@ -169,10 +173,16 @@ class _Clock:
     tick: int = 0
 
 
+KILLED = (137, "")  # what docker answers for a container that was killed
+
+
 class ByState:
     """A test runner that answers each run by its state and number, never by the order the
     calls come in, and keeps when each began and ended. ``gate``, when given, is called
-    inside each run before it answers."""
+    inside each run before it answers; ``renew_hook`` where the pipeline's runner renews
+    its lease, before each container the caller asks for starts. It has the calls the
+    pipeline's runner has beside ``run``: ``renew`` and ``start`` to renew and to start a
+    run where the caller is, ``stop`` and ``unstop`` for a run going on another thread."""
 
     __test__ = False
 
@@ -180,13 +190,19 @@ class ByState:
         self,
         answers: Mapping[tuple[str, int], Answer],
         gate: Callable[[str, int], None] | None = None,
+        renew_hook: Callable[[], None] | None = None,
     ) -> None:
         self.answers = answers
         self.gate = gate
+        self.renew_hook = renew_hook
         self.runs: list[Run] = []
         self.threads: set[int] = set()
         self.active = 0
         self.most_at_once = 0
+        self.stops: list[int] = []  # the threads it was told to stop, in order
+        self.halt = threading.Event()  # set by a stop: what waits for it goes on
+        self._stopped: set[int] = set()
+        self._going: set[int] = set()
         self._clock = _Clock()
         self._lock = threading.Lock()
 
@@ -196,6 +212,8 @@ class ByState:
         _ = image_digest, test_cmd, timeout
         state = {TREES.base: "A", TREES.with_tests: "B", TREES.with_fix: "C"}[tree]
         run = self._begin(state)
+        if run is None:  # told to stop before it began: as a killed container answers
+            return KILLED
         try:
             if self.gate is not None:
                 self.gate(state, run.number)
@@ -208,45 +226,100 @@ class ByState:
                 self._clock.tick += 1
                 run.ended = self._clock.tick
                 self.active -= 1
+                self._going.discard(threading.get_ident())
 
-    def _begin(self, state: str) -> Run:
+    def _begin(self, state: str) -> Run | None:
         with self._lock:
+            thread = threading.get_ident()
+            if thread in self._stopped:
+                return None
             self._clock.tick += 1
             number = 1 + sum(1 for other in self.runs if other.state == state)
-            run = Run(state, number, self._clock.tick)
+            run = Run(state, number, self._clock.tick, thread=thread)
             self.runs.append(run)
-            self.threads.add(threading.get_ident())
+            self.threads.add(thread)
+            self._going.add(thread)
             self.active += 1
             self.most_at_once = max(self.most_at_once, self.active)
             return run
 
+    def renew(self) -> None:
+        if self.renew_hook is not None:
+            self.renew_hook()
 
-def validate_with(runner: ByState, at_once: int | None = None, **more: object) -> object:
-    """The validation's verdict over ``runner``; with ``at_once``, in a run of that many
+    def start(
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
+    ) -> RunResult:
+        _ = report_path, on_output
+        return self.run(image_digest, tree, test_cmd, timeout)
+
+    def stop(self, thread: int) -> None:
+        """As the docker runner's: the run going on ``thread`` has ended when this returns,
+        and none starts there until the thread is unstopped."""
+        with self._lock:
+            self.stops.append(thread)
+            self._stopped.add(thread)
+        self.halt.set()
+        deadline = time.monotonic() + 20
+        while True:
+            with self._lock:
+                if thread not in self._going:
+                    return
+            assert time.monotonic() < deadline, f"the run on thread {thread} did not end"
+            time.sleep(0.01)
+
+    def unstop(self, thread: int) -> None:
+        with self._lock:
+            self._stopped.discard(thread)
+
+    @property
+    def stopped_now(self) -> set[int]:
+        with self._lock:
+            return set(self._stopped)
+
+
+def validate_with(
+    runner: ByState, at_once: int | None = None, budget: object | None = None, **more: object
+) -> object:
+    """The validation's verdict over ``runner``. With neither ``at_once`` nor a ``budget``
+    shared with other validations, it is the validation as it was, one container at a time;
+    with one of them, the runs of C go beside the runs of B in a run of that many
     containers. What it raised comes back in the verdict's place."""
     try:
-        if at_once is None:
+        flake_runs = cast(int, more.pop("flake_runs", 3))
+        if at_once is None and budget is None:
             return validate(
                 runner,  # type: ignore[arg-type]
                 image_digest=DIGEST,
                 trees=TREES,
                 test_cmd=CMD,
                 timeout=TIMEOUT,
-                flake_runs=cast(int, more.pop("flake_runs", 3)),
+                flake_runs=flake_runs,
                 **more,  # type: ignore[arg-type]
             )
+        from assay.collect.beside import Beside
         from assay.collect.containers import ContainerBudget
 
-        return validate(
-            runner,  # type: ignore[arg-type]
-            image_digest=DIGEST,
-            trees=TREES,
-            test_cmd=CMD,
-            timeout=TIMEOUT,
-            flake_runs=cast(int, more.pop("flake_runs", 3)),
-            budget=ContainerBudget(at_once),
-            **more,  # type: ignore[arg-type]
-        )
+        with Beside(
+            runner,
+            budget if budget is not None else ContainerBudget(at_once),  # type: ignore[arg-type]
+        ) as beside:
+            return validate(
+                beside,  # type: ignore[arg-type]
+                image_digest=DIGEST,
+                trees=TREES,
+                test_cmd=CMD,
+                timeout=TIMEOUT,
+                flake_runs=flake_runs,
+                **more,  # type: ignore[arg-type]
+            )
     except Exception as error:
         return error
 
@@ -256,24 +329,30 @@ def both_ways(
 ) -> tuple[object, ByState, object, ByState]:
     one, beside = ByState(table), ByState(table)
     first = validate_with(one, **kwargs)
-    second = validate_with(beside, at_once=4, **kwargs)  # type: ignore[arg-type]
+    second = validate_with(beside, at_once=4, **kwargs)
     return first, one, second, beside
 
 
 def validate_over(runner: ByState, budget: object) -> object:
-    """The validation's verdict over ``runner`` in the run-wide ``budget``; or what it raised."""
+    """The validation's verdict over ``runner`` beside the runs of other validations in the
+    same ``budget``; or what it raised."""
     try:
-        return validate(
-            runner,  # type: ignore[arg-type]
-            image_digest=DIGEST,
-            trees=TREES,
-            test_cmd=CMD,
-            timeout=TIMEOUT,
-            flake_runs=3,
-            budget=budget,  # type: ignore[arg-type]
-        )
+        return validate_with(runner, budget=budget)
     except Exception as error:
         return error
+
+
+def only_the_same(second: ByState, first: ByState) -> None:
+    """The runs made beside were the runs made one at a time, each once, and runs of C no
+    further than the runs of B asked for."""
+    expected = made(first)
+    found = made(second)
+    assert len(found) == len(set(found)), found
+    assert sorted(expected) == sorted(entry for entry in found if entry in set(expected))
+    spare = [entry for entry in found if entry not in set(expected)]
+    asked = {number for state, number in expected if state == "B"}
+    assert all(state == "C" and number in asked for state, number in spare), spare
+    assert all(run.ended is not None for run in (*first.runs, *second.runs))
 
 
 def same(second: object, first: object) -> bool:
@@ -298,30 +377,26 @@ def test_every_path_comes_out_the_same_with_c_beside_b_as_one_after_another(
     first, one, second, beside = both_ways(table, **kwargs)
 
     assert same(second, first), (first, second)
-    # The runs one at a time makes, it makes in its order; beside, the same ones, and at
-    # most one run of C more, which the verdict never asked for.
-    expected = made(one)
-    assert sorted(expected) == sorted(entry for entry in made(beside) if entry in set(expected))
-    spare = [entry for entry in made(beside) if entry not in set(expected)]
-    assert len(spare) <= 1, spare
-    assert all(state == "C" for state, _ in spare), spare
-    assert all(run.ended is not None for run in (*one.runs, *beside.runs))
+    only_the_same(beside, one)
 
 
 @pytest.mark.parametrize("scenario", sorted(CRASHES))
 def test_a_crash_reaches_the_caller_the_same_from_either_path(scenario: str) -> None:
+    # A run that raises raises on the thread that asked for it, wherever its container ran.
     table = answers(CRASHES[scenario])
 
     first, one, second, beside = both_ways(table)
 
     assert same(second, first), (first, second)
-    assert made(beside)[: len(made(one))] == made(one)
-    assert all(run.ended is not None for run in (*one.runs, *beside.runs))
+    only_the_same(beside, one)
 
 
 def test_c_s_runs_really_are_made_beside_b_s() -> None:
-    # Every run of B waits until the run of C of its number is going too: the validation
-    # ends only if the two really run together, and never more than those two at once.
+    # Every run of B waits until the run of C of its number is going too, so the validation
+    # ends only if each pair really runs together — and never more than those two at once.
+    # The runs of C keep their order on one other thread: the third can begin only once the
+    # first two have ended, and it begins while the third run of B is still going, so the
+    # whole of C ran beside the runs of B.
     waits = {number: threading.Barrier(2, timeout=20) for number in (1, 2, 3)}
     table = answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS)))
 
@@ -350,6 +425,9 @@ def test_c_s_runs_really_are_made_beside_b_s() -> None:
         before, after = runs[("B", number)], runs[("C", number)]
         assert before.ended is not None and after.ended is not None
         assert max(before.began, after.began) < min(before.ended, after.ended)
+    on_the_side = {runs[("C", number)].thread for number in (1, 2, 3)}
+    assert len(on_the_side) == 1
+    assert on_the_side != {threading.get_ident()}
 
 
 def test_the_order_the_gates_need_is_kept() -> None:
@@ -399,8 +477,9 @@ def test_one_container_at_a_time_is_the_validation_of_before() -> None:
 
 def test_a_second_container_comes_from_the_run_s_budget_and_goes_back_to_it() -> None:
     # Two validations share a budget of two. While the first keeps a run of C beside its
-    # run of B it holds both containers, and the second cannot start its smoke run; once
-    # the run of C ends the second goes on, and neither then has a container to spare.
+    # runs of B it holds both containers, and the second cannot so much as start its smoke
+    # run; once the run of C ends a container is free, the second goes on, one at a time
+    # for as long as the first holds one, and at the end both containers are free again.
     try:
         from assay.collect.containers import ContainerBudget
 
@@ -447,7 +526,9 @@ def test_a_second_container_comes_from_the_run_s_budget_and_goes_back_to_it() ->
     assert isinstance(verdicts["first"], Validated)
     assert isinstance(verdicts["second"], Validated)
     assert budget.free == 2
-    assert second_runner.most_at_once == 1
+    assert second_runner.most_at_once == 1  # nothing of it went beside anything
+    assert second_runner.threads == {later.ident}
+    assert all(run.ended is not None for run in (*first_runner.runs, *second_runner.runs))
 
 
 def test_the_budget_defaults_from_the_machine_s_processors(
@@ -458,20 +539,24 @@ def test_the_budget_defaults_from_the_machine_s_processors(
 
         monkeypatch.setattr(containers.os, "cpu_count", lambda: 18)
         # One container for every two of the machine's processors, and one at least; a
-        # number written in the config is that number.
+        # number written in the config is that number; none is no budget.
         asked = containers.ContainerBudget.for_the_run
         found: tuple[object, ...] = (asked(None).permits, asked(3).permits)
         monkeypatch.setattr(containers.os, "cpu_count", lambda: 3)
         found = (*found, asked(None).permits)
+        with pytest.raises(ValueError, match="containers"):
+            containers.ContainerBudget(0)
     except Exception as error:  # no budget of containers yet
         pytest.fail(f"the budget of a run by the machine's processors: {error!r}")
 
     assert found == (9, 3, 1)
 
 
-def test_before_every_run_a_hook_runs_on_the_calling_thread() -> None:
-    # The hook is what renews the lease: it runs once before each container starts, never
-    # on the thread of a run set beside another, and no run begins without one.
+def test_before_each_container_starts_the_lease_is_renewed_on_the_calling_thread() -> None:
+    # The hook is what renews the lease. It runs on the thread that asks for a run, never on
+    # the thread of a run set beside another, and no run begins without one: a renewal is
+    # made before each start on the asking thread, and covers the run set beside that
+    # start. A run whose answer is only handed back starts nothing, and renews nothing.
     runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))))
     events: list[tuple[str, int]] = []
     lock = threading.Lock()
@@ -488,37 +573,42 @@ def test_before_every_run_a_hook_runs_on_the_calling_thread() -> None:
 
     runner.gate = began
 
-    outcome = validate_with(runner, at_once=4, before_run=before_run)
+    outcome = validate_with(runner, at_once=4, renew_hook=before_run)
 
     assert isinstance(outcome, Validated)
-    assert [thread for kind, thread in events if kind == "hook"] == [caller] * 7
-    assert {thread for kind, thread in events if kind == "began"} == {
-        caller,
-        *runner.threads,
-    }
-    # No run begins without a hook of its own since the run before it began, and no hook
-    # is left over: seven hooks, seven runs.
-    spare_hooks = 0
+    hooks = [thread for kind, thread in events if kind == "hook"]
+    assert hooks == [caller] * 4  # the smoke run, and one before each of the three runs of B
+    begins = [thread for kind, thread in events if kind == "began"]
+    assert len(begins) == 7
+    assert set(begins) == {caller, *runner.threads}
+    assert set(begins) != {caller}  # some ran on the thread beside
+    # Nothing begins before the first renewal, and after every renewal a container starts
+    # before the next renewal: none is made for nothing.
+    assert events[0][0] == "hook"
+    started_after = [0]
     for kind, _ in events:
         if kind == "hook":
-            spare_hooks += 1
+            started_after.append(0)
         else:
-            assert spare_hooks >= 1
-            spare_hooks = 0
-    assert spare_hooks == 0
+            started_after[-1] += 1
+    assert len(started_after) == 5 and all(count >= 1 for count in started_after[1:])
 
 
 class _LeaseLost(Exception):
     pass
 
 
-def test_what_the_hook_raises_ends_the_validation_with_no_run_left_going() -> None:
-    # The lease is found gone before the third container would start: the validation
-    # raises that, and the run of C set beside the run of B has ended before it does.
-    runner = ByState(
-        answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))),
-        gate=lambda state, number: time.sleep(0.3) if (state, number) == ("C", 1) else None,
-    )
+def test_what_the_renewal_raises_ends_the_validation_with_no_run_left_going() -> None:
+    # The lease is found gone before the second run of B would start, while the run of C set
+    # beside the first is still going: the validation raises that, and the run of C has been
+    # stopped — it was waiting for nothing the validation would ask — before it does.
+    runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))))
+
+    def wait_to_be_stopped(state: str, number: int) -> None:
+        if (state, number) == ("C", 1):
+            assert not runner.halt.wait(0.3)  # ended by the stop, not by its own time
+
+    runner.gate = wait_to_be_stopped
     hooks = []
 
     def before_run() -> None:
@@ -526,9 +616,12 @@ def test_what_the_hook_raises_ends_the_validation_with_no_run_left_going() -> No
         if len(hooks) == 3:
             raise _LeaseLost("the lease is gone")
 
-    error = validate_with(runner, at_once=4, before_run=before_run)
+    error = validate_with(runner, at_once=4, renew_hook=before_run)
 
     assert isinstance(error, _LeaseLost) and str(error) == "the lease is gone"
-    # The third hook was for the run of B itself: it never began.
-    assert sorted(made(runner)) == [("A", 1), ("C", 1)]
+    # The third renewal was for the second run of B: it never began.
+    assert sorted(made(runner)) == [("A", 1), ("B", 1), ("C", 1)]
     assert all(run.ended is not None for run in runner.runs)
+    on_the_side = [run.thread for run in runner.runs if run.state == "C"]
+    assert runner.stops == on_the_side  # the run beside was told to stop, and only it
+    assert runner.stopped_now == set()  # and its thread let go again

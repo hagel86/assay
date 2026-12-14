@@ -109,18 +109,6 @@ def collect(
 ) -> CollectResult:
     where.mkdir(parents=True)
     try:
-        if containers is None:
-            return collect_source(
-                make_effective(),
-                history.source,
-                catalog,
-                runner,  # type: ignore[arg-type]
-                image_digest=IMAGE,
-                workdir=where,
-                holder="run-1",
-            )
-        from assay.collect.containers import ContainerBudget
-
         return collect_source(
             make_effective(),
             history.source,
@@ -129,7 +117,7 @@ def collect(
             image_digest=IMAGE,
             workdir=where,
             holder="run-1",
-            budget=ContainerBudget(containers),
+            containers=containers,
         )
     except Exception as error:  # what the run raised, in the result's place
         return error  # type: ignore[return-value]
@@ -205,8 +193,10 @@ def test_the_lease_is_renewed_before_every_container_on_the_thread_that_owns_the
 
     assert result.stopped == "done", result
     # Taken once for the source, renewed before each of its three candidates, and again
-    # before each of the fourteen containers its two validations start.
-    assert threads == [threading.get_ident()] * (1 + 3 + 14)
+    # before each container start on the thread that validates: the smoke run and the three
+    # runs of B of each of its two validations. A run of C set beside one of those starts
+    # under the same renewal, and one whose answer is only handed back starts nothing.
+    assert threads == [threading.get_ident()] * (1 + 3 + 2 * 4)
 
 
 def test_a_lease_lost_with_a_run_of_c_still_going_stops_the_run_and_leaves_no_container(

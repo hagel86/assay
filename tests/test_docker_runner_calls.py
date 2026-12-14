@@ -444,9 +444,9 @@ def test_a_time_box_over_an_orphan_holding_the_pipes_names_the_original_box(
 
 
 def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop_it() -> None:
-    # A run set beside another, on another thread, outlives the thread that ordered it
-    # only until that thread stops the validation: its container is killed, and the
-    # thread it runs on is let go. The run the calling thread makes itself is not touched.
+    # A run set beside another, on another thread, outlives the thread that ordered it only
+    # until that thread stops the validation: its container is killed and removed, and
+    # `stop` returns once the run has ended. The thread is then let go.
     going = threading.Event()
     killed = threading.Event()
     calls: list[list[str]] = []
@@ -457,7 +457,7 @@ def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop
     ) -> tuple[int, str, str]:
         with lock:
             calls.append(list(argv))
-        if argv[1] == "run":
+        if argv[1] == "run" and not going.is_set():  # the run set beside, the first
             going.set()
             assert killed.wait(10)
             return 137, "", ""  # what docker answers for a container that was killed
@@ -473,10 +473,10 @@ def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop
     beside.start()
     try:
         assert going.wait(10)
-        try:
-            runner.stop_others()
-        except AttributeError as error:
-            pytest.fail(f"the runner cannot stop a run set beside another: {error!r}")
+        stop = getattr(runner, "stop", None)
+        if stop is None:
+            pytest.fail("the runner cannot stop a run going on another thread")
+        stop(beside.ident)  # type: ignore[union-attr]
     finally:
         killed.set()
     beside.join(10)
@@ -487,6 +487,32 @@ def test_a_run_going_on_another_thread_is_killed_when_the_runner_is_told_to_stop
     (name,) = names
     assert ["docker", "kill", name] in calls
     assert ["docker", "rm", "-f", name] in calls
+    # Let go, the thread runs again as before.
+    unstop = getattr(runner, "unstop", None)
+    if unstop is None:
+        pytest.fail("the runner cannot let a stopped thread go again")
+    unstop(beside.ident)  # type: ignore[union-attr]
+    assert runner.run(IMAGE, TREE, ("true",), TIMEOUT) == (0, "")
+    assert len([argv for argv in calls if argv[1] == "run"]) == 2
+
+
+def test_a_thread_told_to_stop_starts_no_container() -> None:
+    # Told to stop before it asks for a run, a thread gets the answer of a killed container
+    # and starts nothing: nothing is left for a later stop to hunt.
+    calls: list[list[str]] = []
+    runner = DockerTestRunner(
+        process=lambda argv, env, timeout: (calls.append(list(argv)), (0, "", ""))[1]
+    )
+
+    runner.stop(threading.get_ident())
+    try:
+        assert runner.run(IMAGE, TREE, ("true",), TIMEOUT) == (137, "")
+    finally:
+        runner.unstop(threading.get_ident())
+
+    assert calls == []
+    assert runner.run(IMAGE, TREE, ("true",), TIMEOUT) == (0, "")
+    assert len([argv for argv in calls if argv[1] == "run"]) == 1
 
 
 def test_the_streaming_runner_returns_text_from_both_streams() -> None:
