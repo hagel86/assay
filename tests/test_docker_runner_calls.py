@@ -525,6 +525,7 @@ def test_a_run_a_kill_does_not_end_is_killed_again_fifty_times_at_most() -> None
     thread.start()
     try:
         assert going.wait(10)
+        assert thread.ident is not None
         runner.stop(thread.ident)
         assert thread.is_alive()  # given up: the run is still going
     finally:
