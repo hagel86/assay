@@ -9,16 +9,18 @@ the lease is lost with a run of C still going, the run stops and no container is
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import fields
 from datetime import timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from conftest import GitRepo
+from test_collect_cli import fake_providers, source_entry, write_config
 from test_collect_pipeline import (
     IMAGE,
     Clock,
@@ -31,8 +33,10 @@ from test_collect_pipeline import (
     three_kinds,
 )
 
+import assay.collect.registry as registry
 from assay.catalog.records import Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
+from assay.cli import main
 from assay.collect.pipeline import CollectResult, collect_source
 from assay.collect.validation import TestRunner
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -225,6 +229,70 @@ def test_a_pull_s_runs_of_c_go_beside_its_runs_of_b_and_it_comes_out_the_same(
     assert sorted(entry[:2] for entry in runs_of(beside, 1)) == sorted(
         entry[:2] for entry in runs_of(one, 1)
     )
+
+
+class Noted(ByTree):
+    """A runner that also keeps the threads its runs were made on."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.threads: set[int] = set()
+
+    def run(
+        self, image_digest: str, tree: Path, test_cmd: Any, timeout: timedelta
+    ) -> tuple[int, str]:
+        self.threads.add(threading.get_ident())
+        return super().run(image_digest, tree, test_cmd, timeout)
+
+
+def unhurried(pull: int, state: str, number: int) -> None:
+    """Each run of B takes a moment: long enough for a run of C set beside it to be begun
+    by another thread, where the budget has a container to spare."""
+    if state == "B":
+        time.sleep(0.05)
+
+
+ONE_AT_A_TIME = [("A", 1), ("B", 1), ("B", 2), ("B", 3), ("C", 1), ("C", 2), ("C", 3)]
+
+
+def test_a_run_asked_for_one_test_container_keeps_one_whatever_the_machine_would_give(
+    tmp_path: Path, history: History, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Left to the machine, the budget of this run would be eight containers; asked for one,
+    # it is one: nothing goes beside, and the validation of before is back — every run made
+    # on the thread that validates, in the order it asks for them.
+    monkeypatch.setattr(os, "cpu_count", lambda: 16)
+    three_kinds(history)
+    runner = Noted(answers_of_history(), gate=unhurried)
+    with FileCatalog(tmp_path / "catalog", clock=clock) as catalog:
+        result = collect(history, catalog, runner, tmp_path / "work", containers=1)
+
+    assert isinstance(result, CollectResult), result
+    assert result.stopped == "done", result
+    assert runner.threads == {threading.get_ident()}
+    assert [entry[:2] for entry in runs_of(runner, 1) if entry[2] == "began"] == ONE_AT_A_TIME
+
+
+def test_the_command_keeps_the_containers_its_config_writes_whatever_the_machine_would_give(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: 16)  # the default would be eight
+    history = History(git_repo)
+    three_kinds(history)
+    runner = Noted(answers_of_history(), gate=unhurried)
+    config = write_config(
+        tmp_path, [source_entry("a", "acme/payments-core")], concurrency={"containers": 1}
+    )
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: runner)
+
+    assert main(["collect", "--config", str(config)]) == 0
+
+    assert runner.threads == {threading.get_ident()}
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.known_task_ids("a") == tuple(
+            f"github:acme/payments-core:{number}" for number in (1, 2, 3)
+        )
 
 
 def test_the_lease_is_renewed_before_every_container_on_the_thread_that_owns_the_catalog(
