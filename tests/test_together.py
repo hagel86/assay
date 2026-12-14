@@ -9,8 +9,8 @@ waits where the test says, so each order of events is made to happen and no othe
 
 from __future__ import annotations
 
-import signal
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -66,16 +66,16 @@ class StandIn:
 
 
 class OnAsk:
-    """A double that makes its attributes as they are asked for, each noting the thread
-    it is called on."""
+    """A double that makes its attributes as they are asked for, each answering with what it
+    was called with and noting the thread it was called on."""
 
     def __init__(self) -> None:
         self.threads: list[int] = []
 
-    def __getattr__(self, name: str) -> Callable[..., str]:
-        def called(*args: Any, **kwargs: Any) -> str:
+    def __getattr__(self, name: str) -> Callable[..., tuple[str, tuple[Any, ...], dict[str, Any]]]:
+        def called(*args: Any, **kwargs: Any) -> tuple[str, tuple[Any, ...], dict[str, Any]]:
             self.threads.append(threading.get_ident())
-            return f"{name} answered"
+            return name, args, kwargs
 
         return called
 
@@ -246,20 +246,24 @@ def test_what_is_made_as_it_is_asked_for_is_called_on_the_thread_that_lists_too(
     owner = Owner()
     on_ask = OnAsk()
     handed = Handed(on_ask, owner)
-    answered: list[str] = []
+    answered: list[object] = []
     done = threading.Event()
 
     def ask() -> None:
-        answered.append(handed.anything())  # asked for on the worker's thread
-        done.set()
-        owner.wake()
+        try:
+            answered.append(handed.anything(1, "two", three=3))  # asked for on the worker's thread
+        except BaseException as error:  # said below, in place of a wait that would never end
+            answered.append(error)
+        finally:
+            done.set()
+            owner.wake()
 
     worker = threading.Thread(target=ask)
     worker.start()
     owner.serve(until=done.is_set)  # the thread that lists serves the call while it waits
     worker.join(10)
 
-    assert answered == ["anything answered"]
+    assert answered == [("anything", (1, "two"), {"three": 3})]  # with all it was asked with
     assert on_ask.threads == [LISTING]  # and made on the thread that lists
 
 
@@ -369,6 +373,51 @@ def test_the_candidates_ended_before_the_failure_are_the_run_s() -> None:
     assert settled(line) == ([1], DAEMON_GONE)
 
 
+def test_a_pull_the_catalog_knows_already_takes_its_place_in_the_line_ended() -> None:
+    # Nothing is taken for it, on any thread. It moves over with the line, in its place:
+    # behind the candidates still going, before those that end after it.
+    taking = Taking()
+    taking.hold(2)
+    line, *_ = a_line(taking, 3)
+    line.known(a_pull(1))
+    assert line.take(a_pull(2)) is True
+    line.known(a_pull(3))
+    line.serve(until=lambda: 2 in taking.threads)  # the second is going, and held
+
+    assert settled(line) == ([1], None)  # the known one before it moves over; it does not yet
+    assert set(taking.threads) == {2}
+
+    taking.waits[2].set()
+    line.wait()
+
+    assert settled(line) == ([2, 3], None)  # the rest, once the one going has ended
+    assert set(taking.threads) == {2}
+
+
+def test_a_candidate_is_handed_over_only_once_a_worker_is_free() -> None:
+    # Two candidates are going, each held before it makes any call. A third waits for one of
+    # them to end — the thread that lists serving their calls meanwhile — and goes to the
+    # worker that came free.
+    taking = Taking()
+    taking.hold(1, 2, first=True)
+    line, *_ = a_line(taking, 2)
+    assert line.take(a_pull(1)) is True
+    assert line.take(a_pull(2)) is True
+    let_go = threading.Timer(0.2, taking.first[1].set)
+    let_go.start()
+    try:
+        assert line.take(a_pull(3)) is True
+    finally:
+        let_go.cancel()
+        for event in taking.first.values():
+            event.set()
+    assert taking.over == {1}  # the first had ended, and the second had not, when it was handed
+    line.wait()
+
+    assert settled(line) == ([1, 2, 3], None)
+    assert taking.threads[3] == taking.threads[1]  # to the worker that came free
+
+
 def test_a_candidate_cut_off_by_a_failure_is_not_moved_over_and_the_failure_is_raised() -> None:
     # The first listed is still going when the third fails. The run ends there, and the first
     # is cut off: it finished nothing, so the line moves over nothing from it on — not over
@@ -403,30 +452,58 @@ def test_an_interrupt_inside_a_served_call_ends_the_serving_and_reaches_the_work
     # A worker's call is being run by the thread that lists when the interrupt lands there.
     # It goes on up that thread — the run is ending — and it is what the worker's call comes
     # back with, so that the worker does not wait for a thread that serves no more.
-    served = threading.Event()
-
     class Interrupted:
         def put_blob(self, *args: Any, **kwargs: Any) -> str:
-            served.set()
             raise KeyboardInterrupt
 
     owner = Owner()
     handed = Handed(Interrupted(), owner)
     answered: list[object] = []
+    done = threading.Event()
 
     def ask() -> None:
         try:
             handed.put_blob()
         except BaseException as error:
             answered.append(error)
+        finally:
+            done.set()  # the worker's end, however it came: the serving is not to wait on
+            owner.wake()
 
     worker = threading.Thread(target=ask)
     worker.start()
     with pytest.raises(KeyboardInterrupt):
-        owner.serve(until=served.is_set)
+        owner.serve(until=done.is_set)
     worker.join(10)
 
     assert [type(error) for error in answered] == [KeyboardInterrupt]
+
+
+def test_what_a_served_call_raises_reaches_the_worker_that_asked() -> None:
+    class Refusing:
+        def put_blob(self, *args: Any, **kwargs: Any) -> str:
+            raise ValueError("the catalog would not take it")
+
+    owner = Owner()
+    handed = Handed(Refusing(), owner)
+    answered: list[object] = []
+    done = threading.Event()
+
+    def ask() -> None:
+        try:
+            answered.append(handed.put_blob(b"the statement"))
+        except BaseException as error:
+            answered.append(error)
+        finally:
+            done.set()
+            owner.wake()
+
+    worker = threading.Thread(target=ask)
+    worker.start()
+    owner.serve(until=done.is_set)
+    worker.join(10)
+
+    assert [type(one) for one in answered] == [ValueError]
 
 
 def test_only_the_thread_that_lists_is_served_once_the_run_began_ending() -> None:
@@ -451,24 +528,29 @@ def test_only_the_thread_that_lists_is_served_once_the_run_began_ending() -> Non
 
 
 def test_an_interrupt_where_the_thread_that_lists_waits_reaches_it_and_ends_every_run() -> None:
-    # Two candidates are going, each held before it makes any call, and the third waits
-    # for a worker: the thread that lists waits with nothing of theirs in its hands. The
-    # signal Ctrl-C sends is sent to that thread alone. It reaches the thread it was sent
-    # to; the two going are ended, and no worker is left.
+    # Two candidates are going, each held before it makes any call: the thread that lists
+    # waits for something of theirs to change, with nothing of theirs in its hands. An
+    # interrupt lands there, as the one Ctrl-C sends does — on that thread alone. It reaches
+    # the caller, and the run's last step ends the two going; no worker is left.
     taking = Taking()
     taking.hold(1, 2, first=True)
     line, _, _, ends = a_line(taking, 2)
     before = threading.active_count()
-    ctrl_c = threading.Timer(0.2, signal.pthread_kill, args=(LISTING, signal.SIGINT))
-    ctrl_c.start()
+    assert line.take(a_pull(1)) is True
+    assert line.take(a_pull(2)) is True
+    deadline = time.monotonic() + 10
+    while len(taking.threads) < 2:  # both workers have begun their candidate, where they are held
+        assert time.monotonic() < deadline, "a worker never began"
+        time.sleep(0.01)
+
+    def interrupt() -> bool:
+        raise KeyboardInterrupt
+
     try:
         with pytest.raises(KeyboardInterrupt):
-            line.take(a_pull(1))
-            line.take(a_pull(2))
-            line.take(a_pull(3))  # waits for a worker, with nothing of theirs in its hands
+            line.serve(until=interrupt)
     finally:
-        ctrl_c.join()
-        line.close()
+        line.close()  # the run's last step, however the run ended
 
     assert sorted(ends.stopped) == sorted([taking.threads[1], taking.threads[2]])
     assert sorted(ends.let) == sorted(ends.stopped)
