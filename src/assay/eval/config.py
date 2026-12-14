@@ -269,12 +269,14 @@ def parse_eval_config(data: object) -> EvalConfig:
     workdir = v.text(root.get("workdir"), "workdir") or ""
     cc_raw = root.get("collector_config")
     collector_config = v.text(cc_raw, "collector_config") if cc_raw is not None else None
-    epochs = v.int_min(root.get("epochs", 3), "epochs", 1, 3)
-    # Left out, the run decides from the machine (assay.eval.run._workers_for): the config
-    # then holds no number of its own.
-    max_parallel = (
-        v.int_min(root["max_parallel"], "max_parallel", 1, 2) if "max_parallel" in root else None
-    )
+    epochs = 3
+    if "epochs" in root:
+        epochs = v.int_min(root["epochs"], "epochs", 1, epochs)
+    # Left out (0), how many trials run at once is what the run's backend holds
+    # (assay.eval.run._workers_for).
+    max_parallel = 0
+    if "max_parallel" in root:
+        max_parallel = v.int_min(root["max_parallel"], "max_parallel", 1, max_parallel)
 
     tasks = _parse_tasks(v, root.get("tasks"))
     prompt = _parse_prompt(v, root.get("prompt"))
@@ -409,8 +411,11 @@ def _parse_budget(v: _V, raw: object, needs_tokens: bool) -> BudgetSpec:
 
 
 def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
+    # Each setting a config leaves out, or whose value is refused, takes the default of the
+    # sandbox itself: it is written there, once.
+    defaults = SandboxConfig()
     if raw is None:
-        return SandboxConfig()
+        return defaults
     keys = frozenset(
         {
             "backend",
@@ -428,16 +433,29 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
     )
     m = v.mapping(raw, "sandbox", keys)
     if m is None:
-        return SandboxConfig()
-    mem_raw = m.get("memory", "4g")
+        return defaults
+    backend = v.choice(
+        m.get("backend", defaults.backend),
+        "sandbox.backend",
+        ("docker", "openshell"),
+        defaults.backend,
+    )
+    mem_raw = m.get("memory", defaults.memory)
     mem_m = _MEMORY.fullmatch(mem_raw) if isinstance(mem_raw, str) else None
     if mem_m is None:
         v.err("sandbox.memory", "invalid memory size (expected '<int>m' or '<int>g')")
-        mem_str, mem_mb = "4g", 4096
+        mem_str, mem_mb = defaults.memory, defaults.memory_mb
     else:
         amt = int(mem_m.group(1))
         mem_str, mem_mb = str(mem_raw), amt * 1024 if mem_m.group(2).lower() == "g" else amt
-    os_spec = OpenShellSpec()
+    # Eight sandboxes were measured together on one gateway and nothing beyond: the OpenShell
+    # backend's limit where a config writes none. Another backend never reads the limit, and a
+    # config there keeps the one it had.
+    os_spec = (
+        replace(defaults.openshell, max_parallel=8)
+        if backend == "openshell"
+        else defaults.openshell
+    )
     if m.get("openshell") is not None:
         om = v.mapping(
             m["openshell"],
@@ -446,34 +464,49 @@ def _parse_sandbox(v: _V, raw: object) -> SandboxConfig:
         )
         if om is not None:
             os_spec = OpenShellSpec(
-                binary=v.text(om.get("binary", "openshell"), "sandbox.openshell.binary")
-                or "openshell",
+                binary=v.text(om.get("binary", os_spec.binary), "sandbox.openshell.binary")
+                or os_spec.binary,
                 boundary_policy=v.text(
-                    om.get("boundary_policy", "policies/boundary.yaml"),
+                    om.get("boundary_policy", os_spec.boundary_policy),
                     "sandbox.openshell.boundary_policy",
                 )
-                or "policies/boundary.yaml",
-                workspace=v.text(om.get("workspace", "default"), "sandbox.openshell.workspace")
-                or "default",
+                or os_spec.boundary_policy,
+                workspace=v.text(
+                    om.get("workspace", os_spec.workspace), "sandbox.openshell.workspace"
+                )
+                or os_spec.workspace,
                 max_parallel=v.int_min(
-                    om.get("max_parallel", 8), "sandbox.openshell.max_parallel", 1, 8
+                    om.get("max_parallel", os_spec.max_parallel),
+                    "sandbox.openshell.max_parallel",
+                    1,
+                    os_spec.max_parallel,
                 ),
             )
     return SandboxConfig(
-        backend=v.choice(
-            m.get("backend", "docker"), "sandbox.backend", ("docker", "openshell"), "docker"
-        ),
-        cpus=v.pos_float(m.get("cpus", 2.0), "sandbox.cpus", 2.0),
+        backend=backend,
+        cpus=v.pos_float(m.get("cpus", defaults.cpus), "sandbox.cpus", defaults.cpus),
         memory=mem_str,
         memory_mb=mem_mb,
-        pids=v.int_min(m.get("pids", 512), "sandbox.pids", 1, 512),
-        tmp_size_mb=v.int_min(m.get("tmp_size_mb", 512), "sandbox.tmp_size_mb", 1, 512),
-        user=v.text(m.get("user", "host"), "sandbox.user") or "host",
-        default_timeout=v.dur(
-            m.get("default_timeout", "30m"), "sandbox.default_timeout", timedelta(minutes=30)
+        pids=v.int_min(m.get("pids", defaults.pids), "sandbox.pids", 1, defaults.pids),
+        tmp_size_mb=v.int_min(
+            m.get("tmp_size_mb", defaults.tmp_size_mb),
+            "sandbox.tmp_size_mb",
+            1,
+            defaults.tmp_size_mb,
         ),
-        max_log_mb=v.int_min(m.get("max_log_mb", 20), "sandbox.max_log_mb", 1, 20),
-        max_tree_mb=v.int_min(m.get("max_tree_mb", 500), "sandbox.max_tree_mb", 1, 500),
+        user=v.text(m.get("user", defaults.user), "sandbox.user") or defaults.user,
+        default_timeout=v.dur(
+            m.get("default_timeout", "30m"), "sandbox.default_timeout", defaults.default_timeout
+        ),
+        max_log_mb=v.int_min(
+            m.get("max_log_mb", defaults.max_log_mb), "sandbox.max_log_mb", 1, defaults.max_log_mb
+        ),
+        max_tree_mb=v.int_min(
+            m.get("max_tree_mb", defaults.max_tree_mb),
+            "sandbox.max_tree_mb",
+            1,
+            defaults.max_tree_mb,
+        ),
         gateway_image=_gateway_image(v, m.get("gateway_image", "")),
         openshell=os_spec,
     )
