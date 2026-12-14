@@ -199,17 +199,24 @@ class Together:
 
     def settled(self) -> Iterator[_Place]:
         """The line's ended front, in the listing's order, up to the first candidate still
-        going. What the first failed candidate raised is raised here, when the line comes
-        to it."""
-        while self._places and (self._places[0].known or self._places[0].done.is_set()):
-            place = self._places.popleft()
-            if place is self._failed:
-                error = place.error
+        going — or ended when the run began ending, which is not the run's to move over.
+        What the first failed candidate raised is raised here: when the line comes to it,
+        or when it can move no further."""
+        while self._places:
+            place = self._places[0]
+            if place.known or (place.done.is_set() and place.error is None):
+                self._places.popleft()
+                yield place
+                continue
+            # Still going, or ended when the run began ending: from here nothing is the
+            # run's to move over. A candidate that failed of itself ends the run, wherever
+            # in the line it stands.
+            failed = self._failed
+            if failed is not None and failed.done.is_set():
+                error = failed.error
                 assert error is not None
                 raise error
-            if place.error is not None:
-                continue  # ended when the run began ending: not the run's to move over
-            yield place
+            return
 
     def wait(self) -> None:
         """Every candidate handed over has ended, when this returns. One that failed has

@@ -281,8 +281,10 @@ class Beside(ReportFileRunner):
             raise
 
     def stop(self) -> None:
-        """Nothing of the last validation goes on beside, and its own container is let go."""
-        lane, self._lane = self._lane, None
-        if lane is not None:
-            lane.stop()
+        """Nothing of the last validation goes on beside, and its own container is let go.
+        The lane stays where it is, stopped: a validation that asks for more after this —
+        one ended from another thread, still in its runs — is handed back nothing by it and
+        sets nothing beside, until the renewal before its next container ends it."""
+        if self._lane is not None:
+            self._lane.stop()
             self._budget.give_back()
