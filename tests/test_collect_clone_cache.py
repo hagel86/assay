@@ -9,8 +9,11 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
+from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +21,24 @@ import pytest
 from conftest import GitRepo, clone_cache_root_on_the_machine
 from test_collect_cli import fake_providers, source_entry, write_config
 from test_collect_pipeline import History, good
+from test_git import (
+    FULL_40,
+    HELPER_TOKEN,
+    HELPER_VAR,
+    raised,
+)
+from test_git import (
+    fake_git as fake_git,
+)
+from test_git import (
+    git_calls as git_calls,
+)
 
+import assay.collect.clone_cache as clone_cache
 import assay.collect.registry as registry
-import assay.collect.run as collect_run
 from assay import git
 from assay.catalog.store import FileCatalog
 from assay.cli import main
-from assay.config.loader import load_config
 from assay.git import GitError
 from assay.testing.fake_testrunner import FakeTestRunner
 
@@ -84,7 +98,7 @@ def remote_branch(repo: Path, name: str) -> str:
 def kept_clone(tmp_path: Path, source_id: str = "a") -> Path:
     """The directory the run keeps the source's clone in: where the run is asked to keep
     one, it does."""
-    where = collect_run.clone_cache_dir(tmp_path / "catalog", source_id)
+    where = clone_cache.clone_cache_dir(tmp_path / "catalog", source_id)
     assert where is not None, "no directory of clone caches for this catalog"
     return where
 
@@ -106,7 +120,7 @@ def test_a_clone_that_is_broken_is_made_afresh(tmp_path: Path, git_repo: GitRepo
     git_repo.commit({"b.txt": "two\n"}, "two")
     url = git_repo.path.as_uri()
     kept = tmp_path / "kept"
-    git.clone_up_to_date(url, kept)
+    clone_cache.clone_up_to_date(url, kept)
     pack = next((kept / ".git" / "objects" / "pack").glob("*.pack"))
     pack.chmod(0o644)  # git writes a pack read-only
     with pack.open("r+b") as handle:
@@ -114,7 +128,7 @@ def test_a_clone_that_is_broken_is_made_afresh(tmp_path: Path, git_repo: GitRepo
         handle.write(b"\0" * 4096)
     assert not whole(kept), "the clone was not broken"
 
-    git.clone_up_to_date(url, kept)
+    clone_cache.clone_up_to_date(url, kept)
 
     assert whole(kept), "the clone that was broken is kept"
     assert b"\0" * 4096 not in pack.read_bytes(), "the pack that was broken is kept"
@@ -126,7 +140,7 @@ def test_a_file_where_a_clone_is_kept_is_made_over(tmp_path: Path, git_repo: Git
     kept.write_text("not a clone\n", encoding="utf-8")
     url = git_repo.path.as_uri()
 
-    git.clone_up_to_date(url, kept)
+    clone_cache.clone_up_to_date(url, kept)
 
     assert whole(kept)
 
@@ -147,9 +161,9 @@ def test_a_clone_of_another_repository_is_made_over(tmp_path: Path, git_repo: Gi
     other = another_repository(tmp_path / "other")
     new_tip = other.commit({"new.txt": "the new repository\n"}, "new")
     kept = tmp_path / "kept"
-    git.clone_up_to_date(git_repo.path.as_uri(), kept)
+    clone_cache.clone_up_to_date(git_repo.path.as_uri(), kept)
 
-    git.clone_up_to_date(other.path.as_uri(), kept)
+    clone_cache.clone_up_to_date(other.path.as_uri(), kept)
 
     origin = subprocess.run(
         ["git", "-C", str(kept), "remote", "get-url", "origin"], capture_output=True, text=True
@@ -172,15 +186,15 @@ def test_a_clone_that_names_no_remote_is_made_over(tmp_path: Path, git_repo: Git
     git_repo.commit({"a.txt": "one\n"}, "one")
     kept = tmp_path / "kept"
     url = git_repo.path.as_uri()
-    git.clone_up_to_date(url, kept)
+    clone_cache.clone_up_to_date(url, kept)
     (kept / ".git" / "config").unlink()
 
-    git.clone_up_to_date(url, kept)
+    clone_cache.clone_up_to_date(url, kept)
 
     assert whole(kept)
     made_over = kept.stat().st_ino
     third = git_repo.commit({"b.txt": "two\n"}, "two")
-    git.clone_up_to_date(url, kept)  # fetched into again, as a kept clone is
+    clone_cache.clone_up_to_date(url, kept)  # fetched into again, as a kept clone is
     assert kept.stat().st_ino == made_over
     assert remote_branch(kept, "main") == third
 
@@ -256,7 +270,9 @@ def test_a_private_source_fetches_into_its_kept_clone_through_the_helper(
     fake_providers(monkeypatch, {"a": history.source})
     fetches: list[tuple[str, Path, dict[str, Any]]] = []
     clones: list[tuple[str, Path, dict[str, Any]]] = []
-    monkeypatch.setattr(git, "fetch", lambda *a, **kw: fetches.append((a[0], a[1], dict(kw))))
+    monkeypatch.setattr(
+        clone_cache, "fetch", lambda *a, **kw: fetches.append((a[0], a[1], dict(kw)))
+    )
     monkeypatch.setattr(git, "clone", lambda *a, **kw: clones.append((a[0], a[1], dict(kw))))
     monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([]))
 
@@ -339,12 +355,12 @@ def test_a_fetch_that_fails_is_raised_and_the_clone_stays(
     git_repo.commit({"a.txt": "one\n"}, "one")
     kept = tmp_path / "kept"
     url = git_repo.path.as_uri()
-    git.clone_up_to_date(url, kept)
+    clone_cache.clone_up_to_date(url, kept)
     away = git_repo.path.with_name("repo-away")
     git_repo.path.rename(away)
     try:
         with pytest.raises(GitError) as raised:
-            git.clone_up_to_date(url, kept)
+            clone_cache.clone_up_to_date(url, kept)
     finally:
         away.rename(git_repo.path)
 
@@ -460,13 +476,13 @@ def test_a_kept_clone_is_brought_up_to_date_once_a_run(
     )
     fake_providers(monkeypatch, {"a": history.source})
     fetches: list[str] = []
-    real = git.fetch
+    real = clone_cache.fetch
 
     def counted(url: str, *args: Any, **kwargs: Any) -> None:
         fetches.append(url)
         real(url, *args, **kwargs)
 
-    monkeypatch.setattr(git, "fetch", counted)
+    monkeypatch.setattr(clone_cache, "fetch", counted)
     monkeypatch.setattr(
         registry, "_RUNNER", lambda: FakeTestRunner([*good(1), *good(2), *good(3), *good(4)])
     )
@@ -488,7 +504,7 @@ def the_real_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Stand the real directory of clone caches back in, under the test's own temporary
     directory in the place of the system's."""
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "system"))
-    monkeypatch.setattr(collect_run, "clone_cache_root", clone_cache_root_on_the_machine)
+    monkeypatch.setattr(clone_cache, "clone_cache_root", clone_cache_root_on_the_machine)
 
 
 def test_a_link_where_a_clone_is_kept_is_not_followed(tmp_path: Path, git_repo: GitRepo) -> None:
@@ -498,12 +514,12 @@ def test_a_link_where_a_clone_is_kept_is_not_followed(tmp_path: Path, git_repo: 
     git_repo.commit({"a.txt": "one\n"}, "one")
     url = git_repo.path.as_uri()
     elsewhere = tmp_path / "elsewhere"
-    git.clone_up_to_date(url, elsewhere)
+    clone_cache.clone_up_to_date(url, elsewhere)
     kept = tmp_path / "kept"
     kept.symlink_to(elsewhere, target_is_directory=True)
     newest = git_repo.commit({"b.txt": "two\n"}, "two")
 
-    git.clone_up_to_date(url, kept)
+    clone_cache.clone_up_to_date(url, kept)
 
     assert not kept.is_symlink() and whole(kept)
     assert kept.resolve() != elsewhere.resolve()
@@ -612,11 +628,11 @@ def test_a_kept_clone_that_cannot_be_made_over_ends_as_a_clone_that_cannot_be_ma
     git_repo.commit({"old.txt": "the old repository\n"}, "old")
     other = another_repository(tmp_path / "other")
     kept = tmp_path / "kept"
-    git.clone_up_to_date(git_repo.path.as_uri(), kept)
+    clone_cache.clone_up_to_date(git_repo.path.as_uri(), kept)
     kept.chmod(0o500)  # nothing directly inside can be removed from now on
     try:
         with pytest.raises(GitError) as raised:
-            git.clone_up_to_date(other.path.as_uri(), kept)
+            clone_cache.clone_up_to_date(other.path.as_uri(), kept)
     finally:
         with contextlib.suppress(OSError):
             kept.chmod(0o700)
@@ -659,7 +675,7 @@ def test_a_kept_clone_last_reached_exactly_the_retention_ago_has_lived_its_time(
     an_hour_ago = int((noon - 3600) * 1_000_000_000)
     os.utime(kept, ns=(an_hour_ago, an_hour_ago))
 
-    collect_run.forget_stale_clone_caches(load_config(config))
+    clone_cache.forget_stale_clone_caches(tmp_path / "catalog", timedelta(hours=1))
 
     assert not kept.exists()
 
@@ -679,4 +695,153 @@ def test_whether_a_clone_url_names_a_path_on_this_machine(url: str, a_path: bool
     # A clone by a path links the remote's objects, and a run keeps no clone of it. Every
     # other name takes them over a transport, an scp-like address included: a colon before
     # the first slash.
-    assert git.is_a_path(url) is a_path
+    assert clone_cache.is_a_path(url) is a_path
+
+
+# --- the calls a kept clone makes ---------------------------------------------------------------
+
+A_CALL = list[tuple[list[str], dict[str, Any]]]
+
+
+def test_a_fetch_into_a_kept_clone_is_lent_the_credential_for_that_call_alone(
+    git_calls: A_CALL,
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A kept clone is brought up to date by a fetch, and a private one needs the credential
+    # for it as its clone did: the helper configured for the URL's host, and the token's
+    # variable, for that one call and no call after it. The test begins with no name
+    # remembered, as a run that lent nothing yet: the fetch remembers it itself.
+    fake_git()
+    monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
+    monkeypatch.setattr(git, "_CREDENTIAL_ENVS", set())
+    mark = len(git_calls)
+
+    clone_cache.fetch(
+        "https://github.com/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR
+    )
+    git.checkout(tmp_path / "clone", FULL_40)
+
+    ours = git_calls[mark:]
+    assert len(ours) == 2
+    fetch_argv, fetch_kwargs = ours[0]
+    assert fetch_argv == [
+        "git",
+        "-C",
+        str(tmp_path / "clone"),
+        "fetch",
+        "--quiet",
+        "--prune",
+        "origin",
+    ]
+    fetch_env = fetch_kwargs["env"]
+    assert fetch_env.get("GIT_CONFIG_COUNT") == "2"
+    assert fetch_env.get("GIT_CONFIG_KEY_0") == "credential.helper"
+    assert fetch_env.get("GIT_CONFIG_VALUE_0") == (
+        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host github.com"
+    )
+    assert fetch_env.get(HELPER_VAR) == HELPER_TOKEN  # the fetch's helper answers from it
+    assert fetch_env["GIT_TERMINAL_PROMPT"] == "0"
+    assert HELPER_TOKEN not in " ".join(fetch_argv)  # the token rides the environment, not argv
+    checkout_env = ours[1][1]["env"]
+    assert "GIT_CONFIG_COUNT" not in checkout_env
+    assert HELPER_VAR not in checkout_env
+
+
+def test_a_fetch_into_a_kept_clone_keeps_its_maintenance_out_of_the_background(
+    git_calls: A_CALL, fake_git: Callable[..., Path], tmp_path: Path
+) -> None:
+    # Git would leave a fetch's maintenance to run on in the background, while candidates
+    # clone from the kept clone. The call turns it off, through git's environment.
+    fake_git()
+    mark = len(git_calls)
+
+    clone_cache.fetch("https://github.com/acme/repo.git", tmp_path / "clone")
+
+    argv, kwargs = git_calls[mark]
+    assert argv == ["git", "-C", str(tmp_path / "clone"), "fetch", "--quiet", "--prune", "origin"]
+    assert (kwargs["env"].get("GIT_CONFIG_COUNT")) == "1"
+    assert (kwargs["env"].get("GIT_CONFIG_KEY_0")) == "gc.autoDetach"
+    assert (kwargs["env"].get("GIT_CONFIG_VALUE_0")) == "false"
+
+
+def test_a_fetch_url_without_a_host_refuses_a_credential_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[object] = []
+
+    def no_git(*args: object, **kwargs: object) -> None:
+        calls.append((args, kwargs))
+        raise AssertionError("git ran")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    monkeypatch.setattr(subprocess, "Popen", no_git)
+
+    for url in ("/srv/repos/r.git", "git@example.com:o/r.git", "file:///srv/repos/r.git"):
+
+        def attempt(url: str = url) -> None:
+            clone_cache.clone_up_to_date(url, tmp_path / "clone", credential_env=HELPER_VAR)
+
+        error = raised(attempt, ValueError)
+        assert calls == []
+        assert "host" in str(error)
+        assert url not in str(error)
+        assert not (tmp_path / "clone").exists()
+
+
+def test_a_clone_made_over_a_kept_clone_is_lent_the_credential_as_any_clone(
+    tmp_path: Path,
+    git_calls: A_CALL,
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A kept clone that is made over is cloned as its first clone was, and a private one
+    # needs the credential for that clone: the helper configured for the URL's host, and the
+    # token's variable, for that one call and no call after it. Here the kept clone is one
+    # of another repository, as git tells of its origin.
+    kept = tmp_path / "clone"
+    kept.mkdir()
+    fake_git('case "$*" in *"remote get-url"*) echo "https://example.com/o/r.git";; esac')
+    monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
+    mark = len(git_calls)
+
+    clone_cache.clone_up_to_date(
+        "https://github.com/acme/repo.git", kept, credential_env=HELPER_VAR
+    )
+    git.checkout(kept, FULL_40)
+
+    ours = git_calls[mark:]
+    assert len(ours) == 3
+    assert "remote" in ours[0][0]
+    clone_argv, clone_kwargs = ours[1]
+    assert "clone" in clone_argv
+    assert HELPER_TOKEN not in " ".join(clone_argv)  # the token rides the environment, not argv
+    clone_env = clone_kwargs["env"]
+    assert clone_env.get("GIT_CONFIG_COUNT") == "1"
+    assert clone_env.get("GIT_CONFIG_KEY_0") == "credential.helper"
+    assert clone_env.get("GIT_CONFIG_VALUE_0") == (
+        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host github.com"
+    )
+    assert clone_env.get(HELPER_VAR) == HELPER_TOKEN  # the clone's helper answers from it
+    checkout_env = ours[2][1]["env"]
+    assert "GIT_CONFIG_COUNT" not in checkout_env
+    assert HELPER_VAR not in checkout_env
+
+
+def test_a_clone_whose_origin_git_cannot_read_is_made_over_and_not_fetched_into(
+    tmp_path: Path, fake_git: Callable[..., Path]
+) -> None:
+    # `git remote get-url origin` ends with anything but 0, and what it printed is not taken
+    # for the clone's origin, however it spells the URL: the clone is made over.
+    url = "https://github.com/acme/repo.git"
+    log = fake_git(f'case "$*" in *"remote get-url"*) echo "{url}"; exit 2;; esac')
+    kept = tmp_path / "clone"
+    kept.mkdir()
+
+    clone_cache.clone_up_to_date(url, kept)
+
+    assert log.read_text().splitlines() == [
+        f"-C {kept} remote get-url origin",
+        f"clone --quiet -- {url} {kept}",
+    ]

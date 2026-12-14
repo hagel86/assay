@@ -1755,6 +1755,7 @@ def test_the_credential_variable_reaches_the_clone_call_and_no_later_call(
     # credential it has no use for.
     fake_git()  # after the commits: the fake answers nothing a checkout could read back
     monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
+    monkeypatch.setattr(git, "_CREDENTIAL_ENVS", set())  # as a run that lent nothing yet
     mark = len(git_calls)
 
     git.clone("https://github.com/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR)
@@ -1828,120 +1829,6 @@ def test_a_clone_url_without_a_host_refuses_a_credential_helper(
         assert "host" in str(error)
         assert url not in str(error)
         assert not (tmp_path / "clone").exists()
-
-
-def test_a_fetch_into_a_kept_clone_is_lent_the_credential_for_that_call_alone(
-    git_calls: list[tuple[list[str], dict[str, Any]]],
-    fake_git: Callable[..., Path],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    # A kept clone is brought up to date by a fetch, and a private one needs the credential
-    # for it as its clone did: the helper configured for the URL's host, and the token's
-    # variable, for that one call and no call after it.
-    fake_git()
-    monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
-    mark = len(git_calls)
-
-    git.fetch("https://github.com/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR)
-    git.checkout(tmp_path / "clone", FULL_40)
-
-    ours = git_calls[mark:]
-    assert len(ours) == 2
-    fetch_argv, fetch_kwargs = ours[0]
-    assert "fetch" in fetch_argv
-    assert HELPER_TOKEN not in " ".join(fetch_argv)  # the token rides the environment, not argv
-    assert HELPER_TOKEN not in str(fetch_argv)
-    fetch_env = fetch_kwargs["env"]
-    assert fetch_env.get("GIT_CONFIG_COUNT") == "1"
-    assert fetch_env.get("GIT_CONFIG_KEY_0") == "credential.helper"
-    assert fetch_env.get("GIT_CONFIG_VALUE_0") == (
-        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host github.com"
-    )
-    assert fetch_env.get(HELPER_VAR) == HELPER_TOKEN  # the fetch's helper answers from it
-    assert fetch_env["GIT_TERMINAL_PROMPT"] == "0"
-    checkout_env = ours[1][1]["env"]
-    assert "GIT_CONFIG_COUNT" not in checkout_env
-    assert HELPER_VAR not in checkout_env
-
-
-def test_a_fetch_url_without_a_host_refuses_a_credential_helper(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[object] = []
-
-    def no_git(*args: object, **kwargs: object) -> None:
-        calls.append((args, kwargs))
-        raise AssertionError("git ran")
-
-    monkeypatch.setattr(subprocess, "run", no_git)
-    monkeypatch.setattr(subprocess, "Popen", no_git)
-
-    for url in ("/srv/repos/r.git", "git@example.com:o/r.git", "file:///srv/repos/r.git"):
-
-        def attempt(url: str = url) -> None:
-            git.clone_up_to_date(url, tmp_path / "clone", credential_env=HELPER_VAR)
-
-        error = raised(attempt, ValueError)
-        assert calls == []
-        assert "host" in str(error)
-        assert url not in str(error)
-        assert not (tmp_path / "clone").exists()
-
-
-def test_a_clone_made_over_a_kept_clone_is_lent_the_credential_as_any_clone(
-    tmp_path: Path,
-    git_calls: list[tuple[list[str], dict[str, Any]]],
-    fake_git: Callable[..., Path],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A kept clone that is made over is cloned as its first clone was, and a private one
-    # needs the credential for that clone: the helper configured for the URL's host, and the
-    # token's variable, for that one call and no call after it. Here the kept clone is one
-    # of another repository, as git tells of its origin.
-    kept = tmp_path / "clone"
-    kept.mkdir()
-    fake_git('case "$*" in *"remote get-url"*) echo "https://example.com/o/r.git";; esac')
-    monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
-    mark = len(git_calls)
-
-    git.clone_up_to_date("https://github.com/acme/repo.git", kept, credential_env=HELPER_VAR)
-    git.checkout(kept, FULL_40)
-
-    ours = git_calls[mark:]
-    assert len(ours) == 3
-    assert "remote" in ours[0][0]
-    clone_argv, clone_kwargs = ours[1]
-    assert "clone" in clone_argv
-    assert HELPER_TOKEN not in " ".join(clone_argv)  # the token rides the environment, not argv
-    clone_env = clone_kwargs["env"]
-    assert clone_env.get("GIT_CONFIG_COUNT") == "1"
-    assert clone_env.get("GIT_CONFIG_KEY_0") == "credential.helper"
-    assert clone_env.get("GIT_CONFIG_VALUE_0") == (
-        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host github.com"
-    )
-    assert clone_env.get(HELPER_VAR) == HELPER_TOKEN  # the clone's helper answers from it
-    checkout_env = ours[2][1]["env"]
-    assert "GIT_CONFIG_COUNT" not in checkout_env
-    assert HELPER_VAR not in checkout_env
-
-
-def test_a_clone_whose_origin_git_cannot_read_is_made_over_and_not_fetched_into(
-    tmp_path: Path, fake_git: Callable[..., Path]
-) -> None:
-    # `git remote get-url origin` ends with anything but 0, and what it printed is not taken
-    # for the clone's origin, however it spells the URL: the clone is made over.
-    url = "https://github.com/acme/repo.git"
-    log = fake_git(f'case "$*" in *"remote get-url"*) echo "{url}"; exit 2;; esac')
-    kept = tmp_path / "clone"
-    kept.mkdir()
-
-    git.clone_up_to_date(url, kept)
-
-    assert log.read_text().splitlines() == [
-        f"-C {kept} remote get-url origin",
-        f"clone --quiet -- {url} {kept}",
-    ]
 
 
 def fill_with_the_configured_helper(
