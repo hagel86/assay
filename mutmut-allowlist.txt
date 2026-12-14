@@ -550,6 +550,3 @@ assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec loo
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁstream__mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b: running is read by its truthiness alone, so None and False are one
-
-assay.collect.beside.xǁBesideǁstop__mutmut_5@d9be1f67: _held is read by its truthiness alone, so None and False are one
-assay.collect.beside.xǁBesideǁ__init____mutmut_6@a0920b7a: _held is read by its truthiness alone, so None and False are one
