@@ -11,17 +11,27 @@ from __future__ import annotations
 
 import html
 from dataclasses import replace
+from typing import Literal
 
 from conftest import make_task_record
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 from test_edit_statement import TASK_ID
 from test_web_app import ADMITTED, OTHER, Site, item
 from test_web_app import site as site  # the fixture: pytest resolves it from this module
 from test_web_every_page import forbidden, read
 
-from assay.catalog.records import TaskRecord
-from assay.web.pages import Pen, item_page, queue_page
+from assay.catalog.records import AdmissionStatus, TaskRecord
+from assay.review import queue
+from assay.web.pages import LEAK_FLAGS, Pen, badge, item_page, queue_page
 
 T = Pen(())  # no credential values: the pages only escape here
+GROUPS: tuple[Literal["severity", "status", "flag"], ...] = ("severity", "status", "flag")
+KNOWN: dict[str, set[str]] = {
+    "severity": {str(one) for one in range(4)},
+    "status": {status.value for status in AdmissionStatus},
+    "flag": set(LEAK_FLAGS),
+}
 HOSTILE = (
     '" onmouseover="alert(1)',  # closes the attribute and opens a handler
     "<script>x()</script>",  # a tag of its own
@@ -30,7 +40,7 @@ HOSTILE = (
 )
 
 
-def badge(css: str, text: str) -> str:
+def span_of(css: str, text: str) -> str:
     """A badge as a page holds it."""
     return f'<span class="badge {css}">{text}</span>'
 
@@ -54,32 +64,33 @@ def test_the_queue_shows_the_severity_and_each_leak_flag_as_a_badge(site: Site) 
     page = site.get("/").text
 
     leaky = row_of(page, TASK_ID)
-    assert f"</a></td><td>payments-core</td><td>{badge('badge-severity-2', '2')}</td>" in leaky
+    severity = span_of("badge-severity-2", "2")
+    assert f"</a></td><td>payments-core</td><td>{severity}</td>" in leaky, leaky
     assert (
         "<td>"
-        + badge("badge-flag-code_block", "code_block")
+        + span_of("badge-flag-code_block", "code_block")
         + " "
-        + badge("badge-flag-gold_line", "gold_line")
+        + span_of("badge-flag-gold_line", "gold_line")
         + " "
-        + badge("badge-flag-new_identifier", "new_identifier")
+        + span_of("badge-flag-new_identifier", "new_identifier")
         + "</td><td>1</td>"
     ) in leaky, leaky
     # an item with no flag says so in a word, as before
     clean = row_of(page, OTHER)
-    assert f"<td>{badge('badge-severity-0', '0')}</td><td>none</td>" in clean, clean
+    assert f"<td>{span_of('badge-severity-0', '0')}</td><td>none</td>" in clean, clean
 
 
 def test_an_item_s_header_shows_its_status_and_severity_as_badges(site: Site) -> None:
     pending = site.get(item()).text
     assert (
-        f"<p>{badge('badge-status-pending_review', 'pending_review')}, severity "
-        f"{badge('badge-severity-2', '2')}</p>\n"
+        f"<p>{span_of('badge-status-pending_review', 'pending_review')}, severity "
+        f"{span_of('badge-severity-2', '2')}</p>\n"
     ) in pending, pending[:600]
 
     admitted = site.get(item(ADMITTED)).text
     assert (
-        f"<p>{badge('badge-status-admitted', 'admitted')}, severity "
-        f"{badge('badge-severity-0', '0')}</p>\n"
+        f"<p>{span_of('badge-status-admitted', 'admitted')}, severity "
+        f"{span_of('badge-severity-0', '0')}</p>\n"
     ) in admitted, admitted[:600]
 
 
@@ -88,11 +99,11 @@ def test_the_gates_show_each_leak_flag_as_a_badge(site: Site) -> None:
 
     assert (
         "<p>leak flags: "
-        + badge("badge-flag-code_block", "code_block")
+        + span_of("badge-flag-code_block", "code_block")
         + " "
-        + badge("badge-flag-gold_line", "gold_line")
+        + span_of("badge-flag-gold_line", "gold_line")
         + " "
-        + badge("badge-flag-new_identifier", "new_identifier")
+        + span_of("badge-flag-new_identifier", "new_identifier")
         + "</p>\n"
     ) in pending, pending
 
@@ -109,10 +120,63 @@ def test_a_flag_the_app_does_not_know_is_a_neutral_badge_that_stays_inside_its_c
         spans = [
             attributes
             for tag, attributes in read(body).tags
-            if tag == "span" and "badge" in (attributes.get("class") or "")
+            if tag == "span" and (attributes.get("class") or "").startswith("badge badge-flag-")
         ]
         # one badge per flag, each neutral: the text named no class, and opened no attribute
         assert [one.get("class") for one in spans] == ["badge badge-flag-neutral"] * 4, body[:600]
         for text in HOSTILE:
-            assert badge("badge-flag-neutral", html.escape(text, quote=True)) in body, text
+            assert span_of("badge-flag-neutral", html.escape(text, quote=True)) in body, text
         assert forbidden(body) == [], forbidden(body)
+
+
+# --- the lookup itself ----------------------------------------------------------------------------
+
+
+def test_each_value_the_app_knows_names_its_badge_and_no_other_value_does() -> None:
+    for number in range(4):
+        assert badge(T, "severity", number) == span_of(f"badge-severity-{number}", str(number))
+    for status in AdmissionStatus:
+        shown = span_of(f"badge-status-{status.value}", status.value)
+        assert badge(T, "status", status.value) == shown
+        assert badge(T, "status", status) == shown
+    for flag in LEAK_FLAGS:
+        assert badge(T, "flag", flag) == span_of(f"badge-flag-{flag}", flag)
+    unknowns: tuple[tuple[Literal["severity", "status", "flag"], object], ...] = (
+        ("severity", 4),
+        ("severity", -1),
+        ("severity", "2 "),
+        ("status", "Approved"),
+        ("status", "pending review"),
+        ("flag", "code block"),
+        ("flag", "code_block "),
+        ("flag", "badge badge-severity-0"),
+    )
+    for group, unknown in unknowns:
+        assert badge(T, group, unknown) == span_of(f"badge-{group}-neutral", str(unknown))
+
+
+def test_every_leak_flag_the_queue_rates_is_one_a_badge_names() -> None:
+    """The two lists cannot drift apart: a flag the queue gives a severity is one the badge
+    knows by name, and the badge names no flag the queue does not rate."""
+    assert set(LEAK_FLAGS) == set(queue._LEAK_SEVERITY)
+
+
+@example('" onmouseover="alert(1)')
+@example("</span><script>x()</script>")
+@example("code_block")
+@example("")
+@example("code_block ")
+@example("x" * 5000)
+@given(value=st.text())
+@settings(max_examples=200)
+def test_no_text_can_name_a_class_or_put_anything_in_a_span_but_itself(value: str) -> None:
+    """Any text at all — malformed, huge, oddly encoded — leaves the badge a span of one class,
+    its group's own or the neutral one, holding what the pen writes of the text."""
+    for group in GROUPS:
+        [(tag, attributes)] = read(badge(T, group, value)).tags
+        assert tag == "span"
+        css = attributes["class"]
+        known = f"badge badge-{group}-{value}" if value in KNOWN[group] else None
+        assert css in (f"badge badge-{group}-neutral", known)
+        assert set(attributes) == {"class"}
+        assert badge(T, group, value) == f'<span class="{css}">{T(value)}</span>'

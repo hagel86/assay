@@ -12,15 +12,33 @@ from __future__ import annotations
 
 import html
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import quote
 
-from assay.catalog.records import AdmissionStatus, ReviewVerdict, StatementEdit, TaskRecord
+from assay.catalog.records import (
+    LEAK_KINDS,
+    AdmissionStatus,
+    ReviewVerdict,
+    StatementEdit,
+    TaskRecord,
+)
 from assay.config.redact import scrub
 from assay.review.queue import HUMAN_BUCKETS, item_severity
 
 STATUSES: tuple[str, ...] = tuple(status.value for status in AdmissionStatus)
+# What a badge may name after its group: a severity of COLLECTOR's 0-3 scale, an admission
+# status, a leak flag. A value outside its group's list is a neutral badge, and a value's text
+# is never part of a class.
+SEVERITIES: tuple[str, ...] = tuple(str(one) for one in range(4))
+LEAK_FLAGS: tuple[str, ...] = (*LEAK_KINDS, "html_comment", "unclosed_html_comment")
+_KNOWN: Mapping[str, tuple[str, ...]] = {
+    "severity": SEVERITIES,
+    "status": STATUSES,
+    "flag": LEAK_FLAGS,
+}
+_BADGE = '<span class="badge badge-{group}-{suffix}">{text}</span>'
 
 LAYOUT = """<!doctype html>
 <html lang="en">
@@ -257,6 +275,21 @@ def _listed(t: Pen, items: Sequence[object]) -> str:
     return _LIST.format(items="".join(_ITEM.format(item=t(one)) for one in items))
 
 
+def badge(t: Pen, group: Literal["severity", "status", "flag"], value: object) -> str:
+    """``value`` of a ``group`` — an item's severity, its admission status, one of its leak
+    flags — as a badge: a span whose class names the group and, when the value is one the app
+    knows, the value; any other value is ``neutral``. The class is looked up in the group's
+    list and never built from the value; the value itself is shown as text, escaped."""
+    text = str(value)
+    suffix = text if text in _KNOWN[group] else "neutral"
+    return _BADGE.format(group=group, suffix=suffix, text=t(value))
+
+
+def _badges(t: Pen, flags: Sequence[str]) -> str:
+    """Each leak flag as a badge, a space between; ``none`` where there is none."""
+    return " ".join(badge(t, "flag", one) for one in flags) or "none"
+
+
 def _option(t: Pen, value: str, text: str, chosen: str) -> str:
     return _OPTION.format(
         value=t(value), selected=" selected" if value == chosen else "", text=t(text)
@@ -277,8 +310,8 @@ def queue_page(
             href=t(item_href(record.task_id)),
             task=t(record.task_id),
             source=t(record.source.source_id),
-            severity=t(item_severity(record)),
-            flags=t(", ".join(record.gates.leak_flags) or "none"),
+            severity=badge(t, "severity", item_severity(record)),
+            flags=_badges(t, record.gates.leak_flags),
             f2p=t(len(record.fail_to_pass)),
             p2p=t(len(record.pass_to_pass)),
             merged=t(record.source.merged_at.date().isoformat()),
@@ -337,8 +370,8 @@ def item_page(
     excused = [f"{one.test_id} ({one.package})" for one in record.excused_tests]
     body = _HEAD.format(
         task=t(record.task_id),
-        status=t(record.admission_status.value),
-        severity=t(item_severity(record)),
+        status=badge(t, "status", record.admission_status.value),
+        severity=badge(t, "severity", item_severity(record)),
         source=t(record.source.source_id),
         pull=t(record.source.pull_id),
         merged=t(record.source.merged_at.date().isoformat()),
@@ -361,7 +394,7 @@ def item_page(
         g3=t(gates.g3_flake_runs),
         g4=t(gates.g4_exploit),
         redactions=t(gates.redactions),
-        flags=t(", ".join(gates.leak_flags) or "none"),
+        flags=_badges(t, gates.leak_flags),
         leaks=t(leaks or "none"),
         statement=t(record.tracker.statement_source),
     )

@@ -233,6 +233,64 @@ code {
   background: var(--warning-bg);
 }
 
+/* --- badges ------------------------------------------------------------------------------------- */
+
+/* a severity, an admission status or a leak flag: each kind keeps one colour whatever it
+   says, and a value the pages do not know is grey */
+.badge {
+  display: inline-block;
+  padding: 0 0.5em 0.05em;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.badge-neutral,
+.badge-status-candidate,
+.badge-status-retired,
+.badge-status-orphaned {
+  color: var(--muted);
+  background: var(--panel);
+  border-color: var(--line-strong);
+}
+
+.badge-severity-0,
+.badge-status-admitted {
+  color: var(--notice-ink);
+  background: var(--notice-bg);
+  border-color: var(--notice-line);
+}
+
+.badge-severity-1,
+.badge-severity-2,
+.badge-flag-code_block,
+.badge-flag-diff_hunk,
+.badge-flag-gold_line,
+.badge-flag-new_identifier,
+.badge-flag-gold_path,
+.badge-flag-html_comment,
+.badge-flag-unclosed_html_comment {
+  color: var(--warning-ink);
+  background: var(--warning-bg);
+  border-color: var(--warning-line);
+}
+
+.badge-severity-3,
+.badge-status-rejected {
+  color: var(--error-ink);
+  background: var(--error-bg);
+  border-color: var(--error-line);
+}
+
+.badge-status-pending_review {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: transparent;
+}
+
 /* --- tables ------------------------------------------------------------------------------------- */
 
 /* Each table keeps its own scroll: one taller than most of a screen scrolls under its

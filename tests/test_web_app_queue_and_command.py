@@ -22,7 +22,7 @@ from test_cli_main_dispatch import _CONFIG, _FakeConfig, _Handled, _recorder
 from test_collect_cli import source_entry
 from test_edit_statement import TASK_ID
 from test_review import write_config
-from test_web_app import TOKEN, TOKEN_ENV, Site, build, href, served
+from test_web_app import TOKEN, TOKEN_ENV, Site, badges, build, href, served
 from test_web_eval_pages import eval_runs, review_app, write_eval_config
 
 from assay import cli
@@ -80,7 +80,8 @@ def test_the_queue_page_holds_its_selects_its_rows_and_no_eval_link_without_the_
     ) in body, body[:600]
     row = (
         '<tr><td><a href="/item/github%3Aacme%2Fpayments-core%3A4821">'
-        "github:acme/payments-core:4821</a></td><td>payments-core</td><td>0</td>"
+        "github:acme/payments-core:4821</a></td><td>payments-core</td>"
+        f"<td>{badges('severity', '0')}</td>"
         "<td>none</td><td>1</td><td>1</td><td>2026-11-16</td></tr>"
     )
     assert row in body, body
