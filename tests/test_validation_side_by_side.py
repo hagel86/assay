@@ -169,6 +169,11 @@ class Run:
     began: float
     ended: float | None = None
     thread: int = 0
+    image: str = ""  # what the run was asked with: the image, the command, the time box
+    command: tuple[str, ...] = ()
+    box: timedelta = timedelta(0)
+    report: str | None = None  # and the report file to read, where one was named
+    raised: bool = False  # the run raised instead of answering
 
 
 @dataclass
@@ -181,11 +186,12 @@ KILLED = (137, "")  # what docker answers for a container that was killed
 
 class ByState:
     """A test runner that answers each run by its state and number, never by the order the
-    calls come in, and keeps when each began and ended. ``gate``, when given, is called
-    inside each run before it answers; ``renew_hook`` where the pipeline's runner renews
-    its lease, before each container the caller asks for starts. It has the calls the
-    pipeline's runner has beside ``run``: ``renew`` and ``start`` to renew and to start a
-    run where the caller is, ``stop`` and ``unstop`` for a run going on another thread."""
+    calls come in, and keeps when each began and ended, on which thread, and what each was
+    asked with. ``gate``, when given, is called inside each run before it answers;
+    ``renew_hook`` where the pipeline's runner renews its lease, before each container the
+    caller asks for starts. It has the calls the pipeline's runner has beside ``run``:
+    ``renew`` and ``start`` to renew and to start a run where the caller is, ``stop`` and
+    ``unstop`` for a run going on another thread."""
 
     __test__ = False
 
@@ -210,11 +216,18 @@ class ByState:
         self._lock = threading.Lock()
 
     def run(
-        self, image_digest: str, tree: Path, test_cmd: Sequence[str], timeout: timedelta
+        self,
+        image_digest: str,
+        tree: Path,
+        test_cmd: Sequence[str],
+        timeout: timedelta,
+        *,
+        report_path: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> RunResult:
-        _ = image_digest, test_cmd, timeout
+        _ = on_output
         state = {TREES.base: "A", TREES.with_tests: "B", TREES.with_fix: "C"}[tree]
-        run = self._begin(state)
+        run = self._begin(state, (image_digest, tuple(test_cmd), timeout, report_path))
         if run is None:  # told to stop before it began: as a killed container answers
             return KILLED
         try:
@@ -222,6 +235,7 @@ class ByState:
                 self.gate(state, run.number)
             answer = self.answers[(state, run.number)]
             if isinstance(answer, Exception):
+                run.raised = True
                 raise answer
             return answer
         finally:
@@ -231,7 +245,9 @@ class ByState:
                 self.active -= 1
                 self._going.discard(threading.get_ident())
 
-    def _begin(self, state: str) -> Run | None:
+    def _begin(
+        self, state: str, asked: tuple[str, tuple[str, ...], timedelta, str | None]
+    ) -> Run | None:
         with self._lock:
             thread = threading.get_ident()
             if thread in self._stopped:
@@ -239,6 +255,7 @@ class ByState:
             self._clock.tick += 1
             number = 1 + sum(1 for other in self.runs if other.state == state)
             run = Run(state, number, self._clock.tick, thread=thread)
+            run.image, run.command, run.box, run.report = asked
             self.runs.append(run)
             self.threads.add(thread)
             self._going.add(thread)
@@ -260,8 +277,9 @@ class ByState:
         report_path: str | None = None,
         on_output: Callable[[str], None] | None = None,
     ) -> RunResult:
-        _ = report_path, on_output
-        return self.run(image_digest, tree, test_cmd, timeout)
+        return self.run(
+            image_digest, tree, test_cmd, timeout, report_path=report_path, on_output=on_output
+        )
 
     def stop(self, thread: int) -> None:
         """As the docker runner's: the run going on ``thread`` has ended when this returns,
@@ -635,7 +653,7 @@ class Reporting(ByState):
         self.report_files.append(report_path)
         if on_output is not None:
             on_output(f"printed by the run in {tree.name}")
-        return ByState.run(self, image_digest, tree, test_cmd, timeout)
+        return ByState.run(self, image_digest, tree, test_cmd, timeout, report_path=report_path)
 
     def start(
         self,
@@ -705,8 +723,9 @@ def test_what_a_run_set_beside_prints_reaches_the_one_who_asked_on_its_own_threa
         *(["printed by the run in c"] * of_c),
     ]
     assert threads == {threading.get_ident()}
-    # Every run, those made beside included, was asked to read the report file.
+    # Every run, those made beside included, was asked for the report file with the rest.
     assert len(runner.report_files) >= 5 and set(runner.report_files) == {"/tmp/report.json"}
+    assert {run.report for run in runner.runs} == {"/tmp/report.json"}
 
 
 class _LeaseLost(Exception):
@@ -856,6 +875,28 @@ def test_c_goes_beside_b_from_the_first_run_after_a_smoke_run_that_raised() -> N
     assert all(
         tick > smoke_ended for number, state, tick in runner.begun if (number, state) == (2, "C")
     )
+
+
+def test_every_run_is_made_with_what_the_validation_asked_for() -> None:
+    # The image, the command and the time box the validation names reach the runner as they
+    # were given: for the smoke run and each run of B, and for a run of C whether the
+    # validation makes it or the thread beside does. Each pair waits for each other, so
+    # every run of C here was made beside.
+    waits = {number: threading.Barrier(2, timeout=20) for number in (1, 2, 3)}
+
+    def together(state: str, number: int) -> None:
+        if state in "BC":
+            waits[number].wait()
+
+    runner = ByState(answers(whole(ran(ALL_PASS), ran(TWO_FAIL), ran(C_PASS))), gate=together)
+
+    outcome = validate_with(runner, at_once=4)
+
+    assert isinstance(outcome, Validated), outcome
+    assert len(runner.runs) == 7
+    assert {(run.image, run.command, run.box, run.report) for run in runner.runs} == {
+        (DIGEST, CMD, TIMEOUT, None)
+    }
 
 
 def test_asked_for_a_run_it_was_never_asked_to_make_the_lane_hands_back_nothing() -> None:
