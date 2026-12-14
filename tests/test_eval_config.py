@@ -238,23 +238,26 @@ def test_validation_rules(mutator: Any, expected_path: str) -> None:
     assert any(expected_path in p for p in exc_info.value.problems), exc_info.value.problems
 
 
-def test_a_config_silent_on_how_many_run_at_once_holds_no_number_of_its_own() -> None:
+def test_a_config_silent_on_how_many_run_at_once_leaves_the_number_to_the_run() -> None:
     # How many trials run at once when the config says nothing depends on the machine the
-    # run is on, so the config holds no number for it: the run decides. It hashes the same
-    # as its twin, wherever each is read.
+    # run is on, so the config holds no count of its own: 0 stands for the run's to find,
+    # and hashes the same as its twin, wherever each is read.
     silent = parse_eval_config(_minimal_doc())
 
-    assert silent.max_parallel is None
+    assert silent.max_parallel == 0
     assert eval_config_hash(silent) == eval_config_hash(parse_eval_config(_minimal_doc()))
     assert parse_eval_config(_minimal_doc(max_parallel=3)).max_parallel == 3
 
 
 def test_the_openshell_backend_s_own_limit_defaults_to_what_was_measured_on_a_gateway() -> None:
     # Eight sandboxes at once were measured on one gateway and nothing beyond: that is the
-    # backend's default limit, and a config may raise it.
-    backend = parse_eval_config(_minimal_doc(sandbox={"backend": "openshell"})).sandbox
+    # backend's default limit, with its block left out and with the block there and silent,
+    # and a config may raise it.
+    for sandbox in ({"backend": "openshell"}, {"backend": "openshell", "openshell": {}}):
+        loaded = parse_eval_config(_minimal_doc(sandbox=sandbox)).sandbox
 
-    assert backend.openshell.max_parallel == 8
+        assert loaded.openshell.max_parallel == 8
+
     raised = parse_eval_config(
         _minimal_doc(sandbox={"backend": "openshell", "openshell": {"max_parallel": 12}})
     )

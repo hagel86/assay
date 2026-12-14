@@ -637,6 +637,20 @@ class _Together(FakeBackend):
                 self.active -= 1
 
 
+def _machine_of(monkeypatch: pytest.MonkeyPatch, cpus: int | None, memory_mb: int | None) -> None:
+    """Make the machine tell of ``cpus`` processors and ``memory_mb`` MiB of memory, by the
+    page as ``os.sysconf`` tells it — or, for ``None`` in either place, not tell at all."""
+    monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+    pages = {"SC_PHYS_PAGES": memory_mb * 256, "SC_PAGE_SIZE": 4096} if memory_mb else {}
+
+    def sysconf(name: str) -> int:
+        if name not in pages:
+            raise ValueError(f"unrecognized configuration name: {name}")
+        return pages[name]
+
+    monkeypatch.setattr(os, "sysconf", sysconf, raising=False)
+
+
 def test_a_config_silent_on_max_parallel_runs_what_the_machine_holds_as_one_at_a_time_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -646,12 +660,11 @@ def test_a_config_silent_on_max_parallel_runs_what_the_machine_holds_as_one_at_a
     # 4 GiB. Four tasks and two arms are eight trials, and each waits in its sandbox until
     # four run together, so nothing comes of it unless four really do. Every trial comes
     # out as the same trial does when the eight run one after the other.
-    monkeypatch.setattr(os, "cpu_count", lambda: 8)
-    monkeypatch.setattr(run_module, "_machine_memory_mb", lambda: 16 * 1024, raising=False)
+    _machine_of(monkeypatch, cpus=8, memory_mb=16 * 1024)
     silent, _ = _seed_env(tmp_path / "read", n_tasks=1, distinct=True)
-    assert silent.max_parallel is None  # the config holds no number of its own
+    assert silent.max_parallel == 0  # the config holds no number of its own
 
-    def outcomes(where: Path, backend: FakeBackend, workers: int | None) -> dict[Any, Any]:
+    def outcomes(where: Path, backend: FakeBackend, workers: int) -> dict[Any, Any]:
         cfg, trees = _seed_env(where, n_tasks=4, max_trials=20, distinct=True)
         out = run_eval(
             cfg,
@@ -682,8 +695,8 @@ def test_a_config_silent_on_max_parallel_runs_what_the_machine_holds_as_one_at_a
     )
     serial = outcomes(tmp_path / "serial", one_at_a_time, 1)
     together = _Together(at_once=4)
-    # None is what the command passes for a config that says nothing.
-    assert outcomes(tmp_path / "together", together, None) == serial
+    # 0 is what the command passes for a config that says nothing.
+    assert outcomes(tmp_path / "together", together, 0) == serial
     assert together.most_at_once == 4
     assert serial == {
         (f"github:org/repo:{number}", arm): (
@@ -702,38 +715,62 @@ def test_what_the_machine_holds_comes_from_its_processors_and_its_memory_togethe
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg, _ = _seed_env(tmp_path, n_tasks=1)
-    assert cfg.max_parallel is None
-    monkeypatch.setattr(run_module, "_machine_memory_mb", lambda: 64 * 1024, raising=False)
-    monkeypatch.setattr(os, "cpu_count", lambda: 8)
-    assert run_module._workers_for(cfg, None) == 4  # eight processors, two a sandbox
-    monkeypatch.setattr(run_module, "_machine_memory_mb", lambda: 10 * 1024)
-    assert run_module._workers_for(cfg, None) == 2  # ten GiB, four a sandbox
-    monkeypatch.setattr(run_module, "_machine_memory_mb", lambda: None)  # not to be read
-    monkeypatch.setattr(os, "cpu_count", lambda: 5)
-    assert run_module._workers_for(cfg, None) == 2
-    monkeypatch.setattr(os, "cpu_count", lambda: 1)
-    assert run_module._workers_for(cfg, None) == 1  # never fewer than one
+    assert cfg.max_parallel == 0
+    _machine_of(monkeypatch, cpus=8, memory_mb=64 * 1024)
+    assert run_module._workers_for(cfg, 0) == 4  # eight processors, two a sandbox
+    _machine_of(monkeypatch, cpus=8, memory_mb=10 * 1024)
+    held = run_module._workers_for(cfg, 0)
+    assert held == 2 and type(held) is int  # ten GiB, four a sandbox
+    _machine_of(monkeypatch, cpus=8, memory_mb=None)  # memory the machine does not tell of
+    held = run_module._workers_for(cfg, 0)
+    assert held == 4 and type(held) is int  # bounds nothing
+    _machine_of(monkeypatch, cpus=1, memory_mb=64 * 1024)
+    assert run_module._workers_for(cfg, 0) == 1  # one processor
+    _machine_of(monkeypatch, cpus=8, memory_mb=512)  # less memory than one sandbox takes
+    assert run_module._workers_for(cfg, 0) == 1  # never fewer than one
+    _machine_of(monkeypatch, cpus=None, memory_mb=None)  # nothing told: one processor
     half = replace(cfg, sandbox=replace(cfg.sandbox, cpus=0.5))
-    assert run_module._workers_for(half, None) == 2
+    assert run_module._workers_for(half, 0) == 2
     assert run_module._workers_for(cfg, 3) == 3  # a number asked for is that number
+    assert run_module._workers_for(cfg, 1) == 1
 
 
 def test_on_the_openshell_backend_a_silent_config_runs_the_backend_s_limit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     cfg, _ = _seed_env(tmp_path, n_tasks=1)
-    assert cfg.max_parallel is None
+    assert cfg.max_parallel == 0
     on_gateway = replace(cfg, sandbox=replace(cfg.sandbox, backend="openshell"))
-    assert run_module._workers_for(on_gateway, None) == 8
+    assert run_module._workers_for(on_gateway, 0) == 8
+    assert run_module._workers_for(on_gateway, 1) == 1  # one asked for is one
+    assert capsys.readouterr() == ("", "")  # nothing above the limit: nothing to say
     sandbox = on_gateway.sandbox
     capped = replace(
         on_gateway,
         sandbox=replace(sandbox, openshell=replace(sandbox.openshell, max_parallel=3)),
     )
-    assert run_module._workers_for(capped, None) == 3
-    # Asked for more than the limit, a run is held to it and told so.
+    assert run_module._workers_for(capped, 0) == 3
+    assert run_module._workers_for(capped, 3) == 3  # at the limit: still nothing to say
+    assert capsys.readouterr() == ("", "")
+    # Asked for more than the limit, a run is held to it and told so, on stderr.
     assert run_module._workers_for(capped, 6) == 3
-    assert "max_parallel 6 is above sandbox.openshell.max_parallel (3)" in capsys.readouterr().err
+    said = capsys.readouterr()
+    assert (
+        "max_parallel 6 is above sandbox.openshell.max_parallel (3): running 3 at once" in said.err
+    )
+    assert "max_parallel" not in said.out
+
+
+def test_off_the_gateway_the_backend_s_limit_holds_nothing_and_nothing_is_said(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The limit is the gateway's own: a run on another backend may go past it.
+    cfg, _ = _seed_env(tmp_path, n_tasks=1)
+    sandbox = replace(cfg.sandbox, openshell=replace(cfg.sandbox.openshell, max_parallel=3))
+    off_gateway = replace(cfg, sandbox=sandbox)
+
+    assert run_module._workers_for(off_gateway, 12) == 12
+    assert capsys.readouterr() == ("", "")
 
 
 def test_resume_dry_run_plans_without_executing_or_mutating_state(tmp_path: Path) -> None:
