@@ -2,15 +2,33 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from conftest import GitRepo
 from test_collect_cli import source_entry
+from test_collect_pipeline import (
+    SOURCE_ID,
+    Clock,
+    History,
+    make_effective,
+    run_once,
+    three_kinds,
+    three_kinds_script,
+)
 
+from assay.catalog.store import FileCatalog
+from assay.collect.pipeline import LEASE_TTL, CollectResult
 from assay.config.errors import ConfigError
-from assay.config.loader import load_config
+from assay.config.loader import EffectiveSourceConfig, load_config
+from assay.testing.fake_testrunner import FakeTestRunner
+
+A_NAME = re.compile(r"assay-cache-[0-9a-f]{12}-[0-9a-f]{12}")  # a volume docker accepts
 
 
 def loaded(tmp_path: Path, cache_volumes: object) -> Any:
@@ -111,3 +129,123 @@ def test_no_list_of_paths_is_refused(tmp_path: Path) -> None:
         "container, outside /work and not / itself, with no '..', no ':' and no control "
         "character",
     )
+
+
+# --- the source's runner -----------------------------------------------------------------------
+
+
+class MountingRunner(FakeTestRunner):
+    """A runner that can mount volumes, as the Docker one can: it notes what it is asked to
+    mount, and answers its script either way."""
+
+    def __init__(self, script: Sequence[tuple[int, str] | Exception]) -> None:
+        super().__init__(script)
+        self.mounted: list[dict[str, str]] = []
+
+    def mounting(self, volumes: Mapping[str, str]) -> MountingRunner:
+        self.mounted.append(dict(volumes))
+        return self
+
+
+def with_caches(*paths: str, source_id: str = SOURCE_ID) -> EffectiveSourceConfig:
+    """A source naming the paths ``paths`` as the ones its containers keep between runs."""
+    effective = make_effective(id=source_id)
+    environment = replace(effective.source.environment, cache_volumes=paths)
+    return replace(effective, source=replace(effective.source, environment=environment))
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def catalog(tmp_path: Path, clock: Clock) -> Iterator[FileCatalog]:
+    with FileCatalog(tmp_path / "catalog", clock=clock) as opened:
+        yield opened
+
+
+@pytest.fixture
+def history(git_repo: GitRepo) -> History:
+    return History(git_repo)
+
+
+def mounted(
+    tmp_path: Path, catalog: FileCatalog, history: History, effective: EffectiveSourceConfig
+) -> MountingRunner:
+    """One run over ``effective``'s source whose runner notes what it is asked to mount."""
+    three_kinds(history)
+    runner = MountingRunner(three_kinds_script())
+    result: CollectResult = run_once(history, catalog, runner, tmp_path, effective=effective)
+    assert result.stopped == "done", result
+    return runner
+
+
+def test_the_source_s_caches_are_mounted_on_the_runner_that_runs_its_tests(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    # A source names two paths: the runner that validates its candidates is asked once to
+    # mount a volume at each, and it is that runner, with them, that makes every run.
+    runner = mounted(
+        tmp_path,
+        catalog,
+        history,
+        with_caches("/go/pkg/mod", "/root/.cache/go-build"),
+    )
+
+    assert len(runner.mounted) == 1
+    assert sorted(runner.mounted[0]) == ["/go/pkg/mod", "/root/.cache/go-build"]
+    for _path, name in runner.mounted[0].items():
+        assert A_NAME.fullmatch(name), name
+    assert len(set(runner.mounted[0].values())) == 2  # a volume of its own for each path
+    assert runner.calls, "no test was run"
+
+
+def test_a_source_that_names_no_path_mounts_nothing(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    runner = mounted(tmp_path, catalog, history, with_caches())
+
+    assert runner.mounted == []
+    assert runner.calls
+
+
+def test_two_sources_keep_nothing_of_each_other_s_caches(
+    tmp_path: Path, clock: Clock, history: History
+) -> None:
+    # The same path under two sources: two volumes. What the containers of one source keep
+    # is not what the other's find.
+    names = []
+    for source_id in ("payments-core", "billing"):
+        with FileCatalog(tmp_path / f"catalog-{source_id}", clock=clock) as catalog:
+            runner = mounted(
+                tmp_path, catalog, history, with_caches("/go/pkg/mod", source_id=source_id)
+            )
+        names.append(runner.mounted[0]["/go/pkg/mod"])
+    assert names[0] != names[1]
+
+
+def test_a_source_that_names_caches_needs_a_runner_that_can_mount_them(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    # A setting nothing could honour is refused as one, before the lease is taken and before
+    # anything is cloned: the catalog is as a run never reached it.
+    three_kinds(history)
+    runner = FakeTestRunner([])
+
+    with pytest.raises(ConfigError) as raised:
+        run_once(
+            history,
+            catalog,
+            runner,
+            tmp_path,
+            effective=with_caches("/go/pkg/mod"),  # type: ignore[arg-type]
+        )
+
+    assert raised.value.problems == (
+        "sources[payments-core].environment.cache_volumes: the test runner cannot mount a volume",
+    )
+    assert runner.calls == []
+    assert not (tmp_path / "work" / "cache").exists()
+    with FileCatalog(tmp_path / "catalog", clock=clock) as other:
+        assert other.acquire_lease("later", ttl=LEASE_TTL).name == "ACQUIRED"
