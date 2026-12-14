@@ -59,6 +59,17 @@ def test_the_clone_a_run_keeps_is_fetched_into_rather_than_made_again(
     assert clones.count(remote) == 1, "the second run cloned the remote again"
 
 
+def remote_branch(repo: Path, name: str) -> str:
+    """The commit the clone at ``repo`` last saw on the remote's branch ``name``."""
+    done = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", f"refs/remotes/origin/{name}"],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
 def whole(repo: Path) -> bool:
     """Whether git finds every object of the clone at ``repo`` there and whole."""
     done = subprocess.run(
@@ -134,3 +145,22 @@ def test_a_clone_of_another_repository_is_made_over(tmp_path: Path, git_repo: Gi
         ["git", "-C", str(kept), "cat-file", "-e", f"{old_tip}^{{commit}}"], capture_output=True
     )
     assert gone.returncode != 0, "the clone is still the old repository's"
+
+
+def test_a_clone_that_names_no_remote_is_made_over(tmp_path: Path, git_repo: GitRepo) -> None:
+    # Every object of the clone is whole and its configuration is gone, so that it names
+    # no remote to fetch from. It is no clone of the remote any more, and is made over.
+    git_repo.commit({"a.txt": "one\n"}, "one")
+    kept = tmp_path / "kept"
+    url = git_repo.path.as_uri()
+    git.clone_up_to_date(url, kept)
+    (kept / ".git" / "config").unlink()
+
+    git.clone_up_to_date(url, kept)
+
+    assert whole(kept)
+    made_over = kept.stat().st_ino
+    third = git_repo.commit({"b.txt": "two\n"}, "two")
+    git.clone_up_to_date(url, kept)  # fetched into again, as a kept clone is
+    assert kept.stat().st_ino == made_over
+    assert remote_branch(kept, "main") == third
