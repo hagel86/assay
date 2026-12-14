@@ -6,6 +6,8 @@ import contextlib
 import hashlib
 import io
 import os
+import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -415,7 +417,7 @@ def test_clone_caches_live_in_one_directory_of_the_catalog_under_the_temporary_d
 
     root = real(one)
 
-    assert root.parent == tmp_path / "system" / "assay-collect-cache"
+    assert root.parent == tmp_path / "system" / f"assay-collect-cache-{os.getuid()}"
     assert real(one) == root and real(alias) == root
     assert real(tmp_path / "catalogs" / "two") != root
 
@@ -469,3 +471,98 @@ def test_a_kept_clone_is_brought_up_to_date_once_a_run(
     assert len(fetches) == 1, fetches
     with FileCatalog(tmp_path / "catalog") as catalog:
         assert catalog.known_task_ids("a") == tuple(TASK.format(number) for number in range(1, 7))
+
+
+def the_real_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Stand the real directory of clone caches back in, under the test's own temporary
+    directory in the place of the system's."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "system"))
+    monkeypatch.setattr(collect_run, "clone_cache_root", clone_cache_root_on_the_machine)
+
+
+def test_a_link_where_a_clone_is_kept_is_not_followed(tmp_path: Path, git_repo: GitRepo) -> None:
+    # Where a run keeps its clone of a source stands a link to another clone of the same
+    # remote, whole. The run removes the link and makes a clone of its own in its place:
+    # the clone the link named is not fetched into.
+    git_repo.commit({"a.txt": "one\n"}, "one")
+    url = git_repo.path.as_uri()
+    elsewhere = tmp_path / "elsewhere"
+    git.clone_up_to_date(url, elsewhere)
+    kept = tmp_path / "kept"
+    kept.symlink_to(elsewhere, target_is_directory=True)
+    newest = git_repo.commit({"b.txt": "two\n"}, "two")
+
+    git.clone_up_to_date(url, kept)
+
+    assert not kept.is_symlink() and whole(kept)
+    assert kept.resolve() != elsewhere.resolve()
+    assert remote_branch(elsewhere, "main") != newest, "the clone the link named was fetched"
+    assert remote_branch(kept, "main") == newest
+
+
+def test_the_directory_of_kept_clones_is_for_the_run_s_account_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # A kept clone holds a repository that may be private. The directories it is kept in —
+    # this account's under the system's temporary directory, and the catalog's inside it —
+    # are made with no access for any other account, as a run's scratch directory is.
+    the_real_directory(monkeypatch, tmp_path)
+    (tmp_path / "system").mkdir()
+    history = served_over_a_transport(git_repo)
+    history.land(1)
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
+
+    assert main(["collect", "--config", str(config)]) == 0
+
+    root = collect_run.clone_cache_dir(tmp_path / "catalog", "a")
+    assert root is not None and (root / ".git").is_dir()
+    for made in (root, root.parent):
+        mode = stat.S_IMODE(made.stat().st_mode)
+        assert mode & 0o077 == 0, oct(mode)
+
+
+@pytest.mark.parametrize("standing", ["a link", "a file"])
+def test_nothing_is_kept_where_something_else_stands_in_the_way_of_the_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo, standing: str
+) -> None:
+    # The directory of kept clones goes under the system's temporary directory, which other
+    # accounts may write in. Where what stands in the place of this account's directory is
+    # not a directory of this account's — a link, a file — no clone is kept: each run clones
+    # the remote as before, and nothing is written wherever a link points.
+    the_real_directory(monkeypatch, tmp_path)
+    (tmp_path / "system").mkdir()
+    made = clone_cache_root_on_the_machine(tmp_path / "catalog")
+    assert made is not None
+    in_the_way = made.parent  # this account's directory, made a moment ago
+    shutil.rmtree(in_the_way)
+    if standing == "a link":
+        in_the_way.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    else:
+        in_the_way.write_text("not a directory\n", encoding="utf-8")
+    history = served_over_a_transport(git_repo)
+    history.land(1)
+    remote = history.source._clone_url
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    clones: list[str] = []
+    real = git.clone
+
+    def counted(url: str, *args: Any, **kwargs: Any) -> None:
+        clones.append(url)
+        real(url, *args, **kwargs)
+
+    monkeypatch.setattr(git, "clone", counted)
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([*good(1), *good(2)]))
+
+    assert main(["collect", "--config", str(config)]) == 0
+    history.land(2)
+    assert main(["collect", "--config", str(config)]) == 0
+
+    assert clones.count(remote) == 2  # each run took the whole repository again
+    assert not (tmp_path / "elsewhere").exists()
+    if standing == "a link":
+        assert in_the_way.is_symlink()
+    else:
+        assert in_the_way.read_text(encoding="utf-8") == "not a directory\n"
