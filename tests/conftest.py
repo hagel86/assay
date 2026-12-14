@@ -476,15 +476,18 @@ def no_real_docker(
         pytest.fail(f"this test called docker:\n{after[len(before) :].rstrip()}", pytrace=False)
 
 
+clone_cache_root_on_the_machine = collect_run.clone_cache_root
+"""The function naming the directory a run keeps its clone caches in, as it is on a
+machine: taken here, before the fixture below stands in for it in every test."""
+
+
 @pytest.fixture(autouse=True)
 def clone_caches_under_the_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A run keeps the clone of a source it clones over a transport between runs, under the
     system's temporary directory. In the suite that directory is the test's own, so that
-    nothing a test clones is left in the machine's. The real one is still named by
-    ``clone_cache_root.__wrapped__``."""
-    real = collect_run.clone_cache_root
+    nothing a test clones is left in the machine's."""
 
-    @functools.wraps(real)
+    @functools.wraps(clone_cache_root_on_the_machine)
     def under_the_test(_catalog_root: Path) -> Path:
         return tmp_path / "clone-caches"
 
