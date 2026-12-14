@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -335,3 +337,62 @@ def test_a_fetch_that_fails_is_raised_and_the_clone_stays(
 
     assert str(raised.value).startswith("git fetch failed"), str(raised.value)
     assert whole(kept)
+
+
+def a_run_over_one_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> tuple[Path, Path]:
+    """A config for one source reached over a transport with one pull landed, whose first
+    run is over: the config, and the directory the source's clone is kept in."""
+    history = served_over_a_transport(git_repo)
+    history.land(1)
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/payments-core")],
+        retention={"clone_cache": "1h"},
+    )
+    fake_providers(monkeypatch, {"a": history.source})
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner(good(1)))
+    assert main(["collect", "--config", str(config)]) == 0
+    return config, collect_run.clone_cache_dir(tmp_path / "catalog", "a")
+
+
+def dated(kept: Path, seconds_ago: float) -> None:
+    was = time.time() - seconds_ago
+    os.utime(kept, (was, was))
+
+
+@pytest.mark.parametrize(
+    ("hours_untouched", "kept_after"),
+    [
+        (0.5, True),  # reached by a run within the retention: kept
+        (2, False),  # no run has reached the source for longer than the retention
+    ],
+)
+def test_a_kept_clone_untouched_for_longer_than_the_retention_is_removed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    hours_untouched: float,
+    kept_after: bool,
+) -> None:
+    config, kept = a_run_over_one_source(tmp_path, monkeypatch, git_repo)
+    dated(kept, hours_untouched * 3600)
+
+    assert main(["collect", "--config", str(config)]) == 0  # nothing new to take
+
+    assert kept.is_dir() == kept_after
+
+
+def test_a_run_that_reaches_a_source_dates_its_kept_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # The date of a kept clone is when a run last reached its source, whether or not that
+    # run had a candidate: a collector that runs hourly keeps the clone of a quiet source.
+    config, kept = a_run_over_one_source(tmp_path, monkeypatch, git_repo)
+    dated(kept, 30 * 60)
+    since = time.time()
+
+    assert main(["collect", "--config", str(config)]) == 0
+
+    assert kept.stat().st_mtime >= since
