@@ -1806,6 +1806,65 @@ def test_a_clone_url_without_a_host_refuses_a_credential_helper(
         assert not (tmp_path / "clone").exists()
 
 
+def test_a_fetch_into_a_kept_clone_is_lent_the_credential_for_that_call_alone(
+    git_calls: list[tuple[list[str], dict[str, Any]]],
+    fake_git: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # A kept clone is brought up to date by a fetch, and a private one needs the credential
+    # for it as its clone did: the helper configured for the URL's host, and the token's
+    # variable, for that one call and no call after it.
+    fake_git()
+    monkeypatch.setenv(HELPER_VAR, HELPER_TOKEN)
+    mark = len(git_calls)
+
+    git.fetch("https://github.com/acme/repo.git", tmp_path / "clone", credential_env=HELPER_VAR)
+    git.checkout(tmp_path / "clone", FULL_40)
+
+    ours = git_calls[mark:]
+    assert len(ours) == 2
+    fetch_argv, fetch_kwargs = ours[0]
+    assert "fetch" in fetch_argv
+    assert HELPER_TOKEN not in " ".join(fetch_argv)  # the token rides the environment, not argv
+    assert HELPER_TOKEN not in str(fetch_argv)
+    fetch_env = fetch_kwargs["env"]
+    assert fetch_env.get("GIT_CONFIG_COUNT") == "1"
+    assert fetch_env.get("GIT_CONFIG_KEY_0") == "credential.helper"
+    assert fetch_env.get("GIT_CONFIG_VALUE_0") == (
+        f"!{sys.executable} -m assay.credential_helper {HELPER_VAR} --host github.com"
+    )
+    assert fetch_env.get(HELPER_VAR) == HELPER_TOKEN  # the fetch's helper answers from it
+    assert fetch_env["GIT_TERMINAL_PROMPT"] == "0"
+    checkout_env = ours[1][1]["env"]
+    assert "GIT_CONFIG_COUNT" not in checkout_env
+    assert HELPER_VAR not in checkout_env
+
+
+def test_a_fetch_url_without_a_host_refuses_a_credential_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[object] = []
+
+    def no_git(*args: object, **kwargs: object) -> None:
+        calls.append((args, kwargs))
+        raise AssertionError("git ran")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    monkeypatch.setattr(subprocess, "Popen", no_git)
+
+    for url in ("/srv/repos/r.git", "git@example.com:o/r.git", "file:///srv/repos/r.git"):
+
+        def attempt(url: str = url) -> None:
+            git.clone_up_to_date(url, tmp_path / "clone", credential_env=HELPER_VAR)
+
+        error = raised(attempt, ValueError)
+        assert calls == []
+        assert "host" in str(error)
+        assert url not in str(error)
+        assert not (tmp_path / "clone").exists()
+
+
 def fill_with_the_configured_helper(
     host: str, *, set_var: bool = True
 ) -> subprocess.CompletedProcess[str]:

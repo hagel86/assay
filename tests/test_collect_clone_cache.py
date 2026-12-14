@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ import assay.collect.run as collect_run
 from assay import git
 from assay.catalog.store import FileCatalog
 from assay.cli import main
+from assay.git import GitError
 from assay.testing.fake_testrunner import FakeTestRunner
 
 TASK = "github:acme/payments-core:{}"
@@ -199,3 +202,136 @@ def test_a_source_reached_by_a_path_is_cloned_afresh_and_keeps_nothing(
         ]
     assert clones.count(str(git_repo.path)) == 2  # each run cloned afresh
     assert not kept.exists(), "a clone reached by a path was kept between runs"
+
+
+PIPE_TOKEN_VAR = "ASSAY_E3_RUN_TOKEN"
+PIPE_TOKEN = "tok-E3run6Yw3nBv5"  # made up: no real credential has this shape
+
+
+def test_a_private_source_fetches_into_its_kept_clone_through_the_helper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The clone a private source keeps is fetched into with the credential its clone was
+    # made with: the name of the token's variable is lent to the fetch and to nothing else.
+    # The candidate's clone, from the kept clone over a local path, carries none. The
+    # token is in no file the run leaves and in nothing it prints.
+    history = History(git_repo)
+    url = "https://github.com/acme/payments-core.git"
+    monkeypatch.setattr(history.source, "clone_url", lambda: url)
+    history.land(1)
+    kept = collect_run.clone_cache_dir(tmp_path / "catalog", "a")
+    kept.parent.mkdir(parents=True)
+    git_repo.commit({"a.txt": "one\n"}, "one")
+    subprocess.run(
+        ["git", "clone", "-q", "--no-hardlinks", str(git_repo.path), str(kept)], check=True
+    )
+    subprocess.run(["git", "-C", str(kept), "remote", "set-url", "origin", url], check=True)
+    monkeypatch.setenv(PIPE_TOKEN_VAR, PIPE_TOKEN)
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a", "acme/payments-core", auth={"method": "token", "token_env": PIPE_TOKEN_VAR}
+            )
+        ],
+    )
+    fake_providers(monkeypatch, {"a": history.source})
+    fetches: list[tuple[str, Path, dict[str, Any]]] = []
+    clones: list[tuple[str, Path, dict[str, Any]]] = []
+    monkeypatch.setattr(git, "fetch", lambda *a, **kw: fetches.append((a[0], a[1], dict(kw))))
+    monkeypatch.setattr(git, "clone", lambda *a, **kw: clones.append((a[0], a[1], dict(kw))))
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([]))
+
+    assert main(["collect", "--config", str(config)]) == 0
+
+    # the recorded fetch never runs, so the candidate is rejected at its checkout: it did
+    # reach the clone
+    assert fetches == [(url, kept, {"credential_env": PIPE_TOKEN_VAR})]
+    assert [call[0] for call in clones] == [
+        str(kept)
+    ]  # the candidate's, and it needs no credential
+    assert clones[0][2] == {}
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert PIPE_TOKEN.encode() not in path.read_bytes(), path
+    out = capsys.readouterr()
+    assert PIPE_TOKEN not in out.out + out.err
+
+
+def test_a_remote_that_cannot_be_reached_leaves_the_kept_clone_for_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: GitRepo
+) -> None:
+    # A run clones the remote once and keeps the clone. The remote is then gone when the
+    # next run comes: the run ends as the source's error, nothing is written for the pull
+    # that landed, and the clone it kept is neither replaced nor removed. With the remote
+    # back, the run after that fetches into it and records the pull.
+    history = served_over_a_transport(git_repo)
+    history.land(1)
+    remote = history.source._clone_url
+    config = write_config(tmp_path, [source_entry("a", "acme/payments-core")])
+    fake_providers(monkeypatch, {"a": history.source})
+    clones: list[str] = []
+    real = git.clone
+    real = git.clone
+
+    def counted(url: str, *args: Any, **kwargs: Any) -> None:
+        clones.append(url)
+        real(url, *args, **kwargs)
+
+    monkeypatch.setattr(git, "clone", counted)
+    monkeypatch.setattr(registry, "_RUNNER", lambda: FakeTestRunner([*good(1), *good(2)]))
+    kept = collect_run.clone_cache_dir(tmp_path / "catalog", "a")
+
+    assert main(["collect", "--config", str(config)]) == 0
+    made = kept.stat().st_ino
+    history.land(2)
+    away = git_repo.path.with_name("repo-away")
+    git_repo.path.rename(away)
+    try:
+        code, said = run_quietly(["collect", "--config", str(config)])
+    finally:
+        away.rename(git_repo.path)
+    assert kept.stat().st_ino == made
+    assert code == 2 and "git fetch failed" in said, (code, said)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_record(TASK.format(2)) is None
+        assert catalog.get_decision(TASK.format(2)) is None
+
+    assert main(["collect", "--config", str(config)]) == 0
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert [catalog.get_record(TASK.format(number)) is not None for number in (1, 2)] == [
+            True,
+            True,
+        ]
+    assert clones.count(remote) == 1
+
+
+def run_quietly(argv: list[str]) -> tuple[int, str]:
+    """``assay``'s exit code for ``argv``, with what it printed, kept from pytest's capture."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        code = main(argv)
+    return code, out.getvalue()
+
+
+def test_a_fetch_that_fails_is_raised_and_the_clone_stays(
+    tmp_path: Path, git_repo: GitRepo
+) -> None:
+    git_repo.commit({"a.txt": "one\n"}, "one")
+    kept = tmp_path / "kept"
+    url = git_repo.path.as_uri()
+    git.clone_up_to_date(url, kept)
+    away = git_repo.path.with_name("repo-away")
+    git_repo.path.rename(away)
+    try:
+        with pytest.raises(GitError) as raised:
+            git.clone_up_to_date(url, kept)
+    finally:
+        away.rename(git_repo.path)
+
+    assert str(raised.value).startswith("git fetch failed"), str(raised.value)
+    assert whole(kept)
