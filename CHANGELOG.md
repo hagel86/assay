@@ -115,9 +115,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   processors with the default sandbox of two). A number written in the config is that number,
   as before. On the OpenShell backend a config that leaves it out runs the backend's limit,
   and that limit's default goes from 2 to 8: the most that was measured at once on one
-  gateway. The digest of a config that leaves `max_parallel` out changes with this, so a run
+  gateway. The digest of a config that leaves `max_parallel` out changes with this — and, on
+  the OpenShell backend, so does the digest of one that leaves the limit out — so a run
   interrupted before this version resumes only with `max_parallel: 2` written in its config,
-  which is what it ran with.
+  which is what it ran with, and there with `sandbox.openshell.max_parallel: 2` as well.
 - Every collector config's digest changes twice: each environment gained `report_path` and each
   source gained `build_failure_as_fail`, and both take part in the digest as every field does. A
   run interrupted before this version cannot be resumed after it, because `assay collect resume`
