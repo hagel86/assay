@@ -567,3 +567,46 @@ def _json_pair(cmp: Comparison) -> dict[str, Any]:
         "p_adjusted": cmp.p_adjusted,
         "mde": cmp.mde,
     }
+
+
+# --- where two arms disagree, task by task --------------------------------------------------------
+
+# A stub until its first test asks for the groups: the shape of the answer and none of it.
+
+
+@dataclass(frozen=True)
+class Side:
+    """One arm's score on one task: the trials that passed over the valid ones."""
+
+    passed: int
+    valid: int
+
+
+@dataclass(frozen=True)
+class ScoredTask:
+    """A task with what each arm made of it; ``None`` on a side with no valid trial of it."""
+
+    task: str
+    a: Side | None
+    b: Side | None
+
+
+@dataclass(frozen=True)
+class TaskFlips:
+    """Where two arms disagree, task by task."""
+
+    a: ArmRef
+    b: ArmRef
+    unmatched_reason: str | None
+    a_higher: tuple[ScoredTask, ...]
+    b_higher: tuple[ScoredTask, ...]
+    both_perfect: tuple[ScoredTask, ...]
+    both_zero: tuple[ScoredTask, ...]
+    same_between: tuple[ScoredTask, ...]
+    dropped: tuple[ScoredTask, ...]
+
+
+def task_flips(store: EvalStore, a: ArmRef | str, b: ArmRef | str) -> TaskFlips:
+    """A stub: no groups yet."""
+    (a_ref, b_ref) = (one if isinstance(one, ArmRef) else ArmRef.parse(one) for one in (a, b))
+    return TaskFlips(a_ref, b_ref, None, (), (), (), (), (), ())

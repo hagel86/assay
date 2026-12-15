@@ -16,11 +16,16 @@ from assay.eval.compare import (
     ArmRef,
     Comparison,
     EmptyComparisonError,
+    ScoredTask,
+    Side,
+    TaskFlips,
     compare,
     decide_verdict,
+    task_flips,
 )
 from assay.eval.config import parse_eval_config
 from assay.eval.paired import mde, sign_flip_test
+from assay.eval.stats import task_scores
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
@@ -410,3 +415,120 @@ def test_no_task_valid_in_both_arms_is_refused(tmp_path: Path) -> None:
     with FileCatalog(cat_dir) as cat:
         with pytest.raises(EmptyComparisonError, match="no task valid in both"):
             compare(EvalStore(cat), "run-1:a", "run-1:b", catalog=cat)
+
+
+# --- where two arms disagree, task by task --------------------------------------------------------
+
+_FLIPPED = {  # scores at one epoch and at three; t6, t7 and t8 valid on one side alone
+    "a": [_P, _F, _P, _F, [_P, _P, _F], [_P, _F], _X, _F, _P],
+    "b": [_F, _P, _P, _F, [_P, _F, _F], [_F, _P], _P, None],
+}
+
+
+def _flips(cat_dir: Path, a: str, b: str) -> TaskFlips:
+    with FileCatalog(cat_dir) as cat:
+        return task_flips(EvalStore(cat), a, b)
+
+
+def _tasks(group: Sequence[ScoredTask]) -> tuple[str, ...]:
+    return tuple(one.task for one in group)
+
+
+def test_task_flips_puts_each_common_task_in_one_of_five_groups(tmp_path: Path) -> None:
+    # t4 is 2/3 against 1/3 and t5 is 1/2 against 1/2: a score is read as a fraction of the
+    # valid trials of a task, not as pass or fail.
+    cat_dir = _seed(tmp_path, {"run-1": _FLIPPED})
+    flips = _flips(cat_dir, "run-1:a", "run-1:b")
+    (cmp,) = _compare(cat_dir, "run-1:a", "run-1:b")
+
+    common = {f"t{number}" for number in range(6)}
+    assert _tasks(flips.a_higher) == ("t0", "t4")
+    assert _tasks(flips.b_higher) == ("t1",)
+    assert _tasks(flips.both_perfect) == ("t2",)
+    assert _tasks(flips.both_zero) == ("t3",)
+    assert _tasks(flips.same_between) == ("t5",)
+    five = (flips.a_higher, flips.b_higher, flips.both_perfect, flips.both_zero, flips.same_between)
+    assert sum(len(group) for group in five) == cmp.n_tasks == 5
+    assert {one.task for group in five for one in group} == common
+    # a task one side has no valid trial of is dropped from that side, and named on the other
+    assert [(one.task, one.a, one.b) for one in flips.dropped] == [
+        ("t6", None, Side(1, 1)),
+        ("t7", Side(0, 1), None),
+        ("t8", Side(1, 1), None),
+    ]
+    assert flips.a == cmp.a and flips.b == cmp.b
+    assert flips.unmatched_reason is None
+
+
+def test_task_flips_reports_scores_as_count_over_epochs(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, {"run-1": _FLIPPED})
+    flips = _flips(cat_dir, "run-1:a", "run-1:b")
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        scores = {arm: task_scores(store.trials("run-1", arm_id=arm)) for arm in ("a", "b")}
+
+    assert len(flips.a_higher) == 2
+    (fourth,) = flips.a_higher[1:]
+    assert (fourth.a, fourth.b) == (Side(2, 3), Side(1, 3))
+    assert (str(fourth.a), str(fourth.b)) == ("2/3", "1/3")
+    (half,) = flips.same_between
+    assert (str(half.a), str(half.b)) == ("1/2", "1/2")
+    # what a side says is the score task_scores takes of the same trials
+    for group in (
+        flips.a_higher,
+        flips.b_higher,
+        flips.both_perfect,
+        flips.both_zero,
+        flips.same_between,
+    ):
+        for one in group:
+            for side, arm in ((one.a, "a"), (one.b, "b")):
+                assert side is not None
+                assert side.passed / side.valid == scores[arm][one.task]
+
+
+def test_task_flips_with_one_epoch_are_the_pass_fail_flips(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, {"run-1": {arm: _SIXTY[arm] for arm in ("one", "seven")}})
+    flips = _flips(cat_dir, "run-1:one", "run-1:seven")
+    (cmp,) = _compare(cat_dir, "run-1:one", "run-1:seven")
+
+    assert len(flips.a_higher) == cmp.a_pass_b_fail == 1
+    assert len(flips.b_higher) == cmp.b_pass_a_fail == 7
+    assert len(flips.both_zero) == cmp.both_fail == 52
+    assert flips.both_perfect == flips.same_between == flips.dropped == ()
+
+
+def test_task_flips_keeps_the_join_rule(tmp_path: Path) -> None:
+    cat_dir = _seed(
+        tmp_path,
+        {
+            "run-1": ({"a": [_P, _F]}, {}),
+            "run-2": ({"b": [_P, _P]}, {"task_set_hash": _OTHER_HASH}),
+        },
+    )
+    flips = _flips(cat_dir, "run-1:a", "run-2:b")
+    (cmp,) = _compare(cat_dir, "run-1:a", "run-2:b")
+
+    assert flips.unmatched_reason == cmp.unmatched_reason
+    assert "task-set hashes differ" in flips.unmatched_reason
+    for group in (
+        flips.a_higher,
+        flips.b_higher,
+        flips.both_perfect,
+        flips.both_zero,
+        flips.same_between,
+        flips.dropped,
+    ):
+        assert group == ()
+
+
+def test_task_flips_names_an_arm_that_is_none_as_compare_does(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, {"run-1": {"a": [_P], "b": [_F]}})
+    with pytest.raises(EvalStoreError, match="unknown run"):
+        _flips(cat_dir, "nope:a", "run-1:b")
+    with pytest.raises(EvalStoreError, match="no arm 'nobody'"):
+        _flips(cat_dir, "run-1:nobody", "run-1:b")
+    with pytest.raises(ValueError, match="RUN:ARM"):
+        _flips(cat_dir, "a", "run-1:b")
+    with pytest.raises(ValueError, match="two arms"):
+        _flips(cat_dir, "run-1:a", "run-1:a")
