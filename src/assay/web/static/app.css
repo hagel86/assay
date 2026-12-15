@@ -583,6 +583,12 @@ section > h2:first-child {
   display: none;
 }
 
+/* the line that says what became of the preview is left in the page, so that it is spoken
+   when it changes, and takes no room while it has nothing to say */
+#preview-status:empty {
+  margin: 0;
+}
+
 /* the preview's diff, a line at a time: each line is coloured by what it is */
 .diff-line {
   display: block;

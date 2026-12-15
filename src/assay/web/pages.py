@@ -513,6 +513,7 @@ _EDITOR = """<section id="editor"><h2>Edit the statement</h2>
 <p><button type="button" id="preview">Preview</button>
 <button type="submit">Save statement</button></p>
 </form>
+<p id="preview-status" role="status"></p>
 <p class="hint">{hint}</p>
 <ul id="hints"></ul>
 <pre id="diff"></pre>
