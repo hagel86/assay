@@ -222,7 +222,7 @@ class Pen:
     def __call__(self, value: object) -> str:
         return html.escape(scrub(str(value), self._secrets), quote=True)
 
-    def nav(self, *, mark: bool = True) -> str:
+    def nav(self, *, mark: bool) -> str:
         """The nav every page opens with: the review queue, and the eval runs when there are
         eval pages to go to. With ``mark``, a link that opens the page asked for says so with
         ``aria-current="page"``, which is how a reader is told where they are; without it — the
@@ -364,7 +364,7 @@ def queue_page(
     statuses = [_option(t, "all", "every status", status)]
     statuses += [_option(t, one, one, status) for one in STATUSES]
     return _QUEUE.format(
-        table=table_box("queue", f"{STATUS_WORDS.get(status, t(status))} items"),
+        table=table_box("queue", f"{STATUS_WORDS[status]} items"),
         sources="".join(options),
         statuses="".join(statuses),
         rows=rows or _QUEUE_NONE,
