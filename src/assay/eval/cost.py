@@ -33,6 +33,10 @@ def cost_in_log(text: str) -> float | None:
     wrote, so nothing in it raises."""
     found: float | None = None
     for candidate in [*text.splitlines(), text]:
+        # Only a line that spells the key can hold it, and reading for the spelling is the
+        # cheaper of the two readings: a log is many lines, and one of them is the result's.
+        if "total_cost_usd" not in candidate:
+            continue
         try:
             held = json.loads(candidate)
         except ValueError:
