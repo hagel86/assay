@@ -33,8 +33,13 @@ _TOP, _BOTTOM = 14.0, 192.0
 _NARROW_LEFT, _NARROW_RIGHT = 120.0, 344.0
 _ROW = 30.0  # the height of one arm's row
 _CAP = 6.0  # how far a whisker's cap reaches on either side of it, wide
-_ROOM = 48.0  # the width a value's label needs beside the end of its whisker
-_NAME_SLOT = 80.0  # the width of column under which a name is cut shorter
+# the wide drawing's edges: a value goes under its whisker once the whisker's top end is
+# this near the top of the plot, as over it there would be no room left for the value
+_NEAR_TOP = 0.95
+# the narrow drawing's edge: a value goes behind its whisker once the whisker's far end is
+# this far along the plot, as beside it there would be no room left for the value
+_NEAR_END = 0.75
+_CROWDED = 4  # the arms up to which a name keeps its sixteen characters, wide
 
 
 @dataclass(frozen=True)
@@ -88,9 +93,9 @@ def _wide(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> st
             f'<text class="tick" x="38" y="{_n(_y(tick) + 4)}" text-anchor="end">'
             f"{_tick(tick)}</text>\n"
         )
-    slot = (_WIDE_RIGHT - _WIDE_LEFT) / len(points)
+    slot = (_WIDE_RIGHT - _WIDE_LEFT) / len(points)  # the width one arm's column has
     # a name under its point is turned to fit; where the arms are crowded it is cut shorter
-    limit = 16 if slot >= _NAME_SLOT else 10
+    limit = 16 if len(points) <= _CROWDED else 10
     for index, point in enumerate(points):
         series = _series(index)
         center = _WIDE_LEFT + slot * (index + 0.5)
@@ -101,9 +106,12 @@ def _wide(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> st
         for y in (top, bottom):  # a cap across each end, so one of no length is seen
             out.append(f'<line class="cap {series}" x1="{near}" y1="{y}" x2="{far}" y2="{y}"/>\n')
         out.append(f'<circle class="{_mark(point)} {series}" cx="{x}" cy="{at}" r="4.5"/>\n')
-        # the value over the whisker; where that is the top of the plot, under the whisker
-        over = _y(point.high) - 8
-        beside = over if over >= _TOP else _y(point.low) + 16
+        # the value over the whisker; where the whisker reaches near the top of the plot,
+        # under the whisker
+        if point.high >= _NEAR_TOP:
+            beside = _y(point.low) + 16
+        else:
+            beside = _y(point.high) - 8
         out.append(
             f'<text class="chart-value" x="{x}" y="{_n(beside)}" text-anchor="middle">'
             f"{_pct(point.value)}</text>\n"
@@ -147,8 +155,9 @@ def _narrow(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> 
         for x in (left, right):  # a cap across each end, so one of no length is seen
             out.append(f'<line class="cap {series}" x1="{x}" y1="{up}" x2="{x}" y2="{down}"/>\n')
         out.append(f'<circle class="{_mark(point)} {series}" cx="{at}" cy="{y}" r="4.5"/>\n')
-        # the value beside the whisker's far end; where the plot ends there, behind its near end
-        if _x(point.high) > _NARROW_RIGHT - _ROOM:
+        # the value beside the whisker's far end; where that end is near the plot's own,
+        # behind its near end
+        if point.high >= _NEAR_END:
             label_x, anchor = _n(_x(point.low) - 8), ' text-anchor="end"'
         else:
             label_x, anchor = _n(_x(point.high) + 8), ""
