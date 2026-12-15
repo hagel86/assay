@@ -569,5 +569,9 @@ assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27fec
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁstream__mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b: running is read by its truthiness alone, so None and False are one
 
+# eval.adapters.claude_code: three values that nothing reads
+assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁreport__mutmut_1@9a525c22: ctx is bound to a name nothing reads, as the CLI adapter's report binds it; what it is bound to cannot be told
+assay.eval.adapters.claude_code.x__objects__mutmut_3@779d1eca: whole is read only by whether it is a dict, and "" is as little one as None
+assay.eval.adapters.claude_code.x__objects__mutmut_8@146385e2: held is read only by whether it is a dict once a line failed to parse, and "" is as little one as None
 # eval.run: a stream left out reaches print as file=None, which writes to sys.stdout as the default does
 assay.eval.run.x_run_compare__mutmut_4@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it

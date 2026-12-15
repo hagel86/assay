@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `claude_code` harness adapter, which runs the command with `--output-format stream-json
+  --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
+  with the tool's result, and how it ended. `assay eval replay` prints it and a trial's page
+  shows it. A tool's input or output is kept up to 2,000 characters, and the transcript says
+  when more was left out. The trial's token count is the line of result's, with what was
+  written to and read from the cache taken into the input. A command that names another
+  output format is refused. `adapter: cli` with `usage: anthropic_json` is as it was.
 - The cost a harness reports for a trial, shown per trial and per arm. Claude Code's line of
   result carries `total_cost_usd`, what it estimates the trial spent at the model's list
   price; `assay eval report` now reads it from the log the run kept for each trial. A trial
