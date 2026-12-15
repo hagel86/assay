@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The review app's nav marks the page it is on with `aria-current="page"`, once per page and
+  on no link of a page that refuses what was asked, so a screen reader says where you are.
+  Every table has a caption that names it and sits in a region a keyboard enters, named by
+  that caption. The statement editor's preview says what became of the asking in one status
+  line of its own — `Preview updated.`, or the error where the app refused the draft — and
+  the diff and the hints are no longer rewritten as an error's place. A notice a redirect
+  lands on is a status region and a form's error an alert. The style sheet defines the
+  colours a chart draws in, `--chart-1` to `--chart-4` and `--chart-grid`, for both themes.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
   with the tool's result, and how it ended. `assay eval replay` prints it and a trial's page
