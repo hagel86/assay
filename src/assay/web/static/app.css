@@ -355,6 +355,22 @@ tbody tr:last-child > td {
   white-space: nowrap;
 }
 
+/* --- a run's progress ---------------------------------------------------------------------------- */
+
+/* the bar beside the words that name it */
+.progress {
+  display: inline-flex;
+  gap: 0.6rem;
+  align-items: center;
+  font-weight: inherit;
+}
+
+progress {
+  width: 7rem;
+  height: 0.6rem;
+  accent-color: var(--accent);
+}
+
 /* --- forms -------------------------------------------------------------------------------------- */
 
 form {

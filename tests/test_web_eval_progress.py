@@ -9,24 +9,29 @@ report.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from test_edit_statement import TASK_ID
 from test_web_app import OTHER, Site
-from test_web_app import site as site  # the fixture: pytest resolves it from this module
 from test_web_eval_pages import ARM_A, CATALOG, RUN, make_run, make_trial
+from test_web_eval_pages import site as site  # the fixture: pytest resolves it from this module
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
-from assay.eval.store import EvalStore
+from assay.eval.store import EvalStore, RunStatus
 from assay.types import Outcome
+from assay.web.eval_pages import _how_far, _progress
 
 NIGHT = "5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; 1 pending"
 
 
 def bar(done: int, planned: int, words: str) -> str:
     """A run's progress as a page holds it: the bar, then the words that name it."""
-    return f'<label><progress value="{done}" max="{planned}"></progress> {words}</label>'
+    bar = f'<progress value="{done}" max="{planned}"></progress>'
+    return f'<label class="progress">{bar}{words}</label>'
 
 
 def test_the_runs_table_shows_how_far_each_run_got_beside_the_words_that_say_it(
@@ -81,3 +86,61 @@ def test_an_empty_run_a_partial_one_and_one_whose_trials_errored_are_each_shown_
             f"<td>arm-a (m1)</td><td>{bar(done, planned, words)}</td></tr>"
         )
         assert row in page, page[:900]
+
+
+# --- the numbers, from RunStatus ---------------------------------------------------------
+
+STATUSES = ("done", "pending", "running", "queued", "blocked")
+
+
+def test_the_bar_is_the_finished_trials_over_every_planned_one_whatever_they_ended_in(
+    site: Site,
+) -> None:
+    status = status_of(site)
+
+    assert dict(status.by_status) == {"done": 4, "pending": 1}
+    assert _progress(status) == bar(4, 5, NIGHT)
+    # nothing planned is 0 over 0; a status other than done is planned and not finished
+    assert _progress(replace(status, by_status={}, by_outcome={})) == bar(0, 0, "0 trials")
+    waiting = replace(status, by_status={"done": 2, "running": 1, "queued": 3})
+    assert _progress(waiting) == bar(
+        2,
+        6,
+        "6 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; 3 queued, 1 running",
+    )
+
+
+def status_of(site: Site) -> RunStatus:
+    """What the store says of the eval run ``RUN``, from the catalog the eval pages read."""
+    config = site.app.eval_config
+    assert config is not None, "the site has an eval config"
+    with FileCatalog(config.catalog_path()) as catalog:
+        return EvalStore(catalog).run_status(RUN)
+
+
+def test_whatever_the_counts_the_bar_is_the_done_over_the_sum_and_never_past_its_max(
+    site: Site,
+) -> None:
+    """Any counts at all: the bar's value is the trials whose status is done, its max the sum
+    over every status, and the value never passes the max. The words beside it are the ones
+    the run's trials were always read in."""
+    run = status_of(site)
+
+    @given(
+        by_status=st.dictionaries(
+            st.sampled_from(STATUSES), st.integers(min_value=0, max_value=1000), max_size=5
+        )
+    )
+    @settings(max_examples=200)
+    def law(by_status: dict[str, int]) -> None:
+        status = replace(run, by_status=by_status)
+
+        shown = _progress(status)
+
+        done, planned = by_status.get("done", 0), sum(by_status.values())
+        assert 0 <= done <= planned
+        assert shown.count("<progress") == 1
+        assert f'<progress value="{done}" max="{planned}"></progress>' in shown
+        assert shown.endswith(f"</progress>{_how_far(status)}</label>")
+
+    law()

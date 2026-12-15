@@ -62,8 +62,13 @@ _RUN_ROW = (
     "<td>{trials}</td></tr>\n"
 )
 _NO_RUNS = "<p>No eval run is stored in the catalog.</p>"
+# a run's progress beside the words that say how far it got; the words are the bar's label
+_PROGRESS = (
+    '<label class="progress"><progress value="{done}" max="{planned}"></progress>{words}</label>'
+)
 _RUN = """{head}<dl>
 <dt>Status</dt><dd>{status}</dd>
+<dt>Trials</dt><dd>{progress}</dd>
 <dt>Seed</dt><dd>{seed}</dd>
 <dt>Sandbox</dt><dd>{sandbox}</dd>
 <dt>Task set</dt><dd><code>{task_set}</code></dd>
@@ -220,6 +225,7 @@ def _run_page(
         _RUN.format(
             head=head,
             status=t(report.status),
+            progress=_progress(store.run_status(run_id)),
             seed=t(report.seed),
             sandbox=t(report.sandbox_backend),
             task_set=t(report.task_set_hash),
@@ -510,7 +516,18 @@ def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
         run=t(run.run_id),
         status=t(run.status),
         arms=t(arms),
-        trials=t(_how_far(store.run_status(run.run_id))),
+        trials=_progress(store.run_status(run.run_id)),
+    )
+
+
+def _progress(status: RunStatus) -> str:
+    """How far a run got, as a bar can show it: the trials that finished — their status is
+    ``done``, whatever they ended in — over all the trials planned, beside the words that say
+    how far it got, which are the bar's label."""
+    return _PROGRESS.format(
+        done=status.by_status.get("done", 0),
+        planned=sum(status.by_status.values()),
+        words=_how_far(status),
     )
 
 

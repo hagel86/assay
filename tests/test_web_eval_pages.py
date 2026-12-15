@@ -300,10 +300,13 @@ def test_the_queue_links_to_the_eval_pages_and_they_list_the_runs(site: Site) ->
     assert rows == (
         '<tr><td><a href="/eval/run/night-2026-12-09">night-2026-12-09</a></td>'
         "<td>running</td><td>arm-a (m1), arm-b (m2)</td>"
-        "<td>5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; "
-        "1 pending</td></tr>\n"
+        '<td><label class="progress"><progress value="4" max="5"></progress>'
+        "5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; "
+        "1 pending</label></td></tr>\n"
         '<tr><td><a href="/eval/run/day-2026-12-08">day-2026-12-08</a></td><td>finished</td>'
-        "<td>arm-a (m1)</td><td>1 trial: 1 passed</td></tr>"
+        "<td>arm-a (m1)</td>"
+        '<td><label class="progress"><progress value="1" max="1"></progress>1 trial: 1 passed'
+        "</label></td></tr>"
     )
 
 
@@ -431,6 +434,7 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
     terms = _terms(page.text)
     assert terms == [
         ["Status", "running"],
+        ["Trials", "5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; 1 pending"],
         ["Seed", "11"],
         ["Sandbox", "docker"],
         ["Task set", HASH],
