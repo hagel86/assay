@@ -117,6 +117,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- On the review app's pages a severity, an admission status and a leak flag is a badge: a small
+  span whose class names the group it belongs to and, for a value the app knows, the value
+  itself; any other value gets the neutral badge, and no value's text is ever made part of a
+  class. The queue badges each row's severity and leak flags, an item's header its admission
+  status and severity, and the gates' line of leak flags each flag.
 - The review app's pages have one design system: colour and spacing as tokens, light by
   default and dark under `prefers-color-scheme`; tables with zebra rows, a heading that stays
   while the table scrolls and numbers at the right edge of their column, each in a scroll box
