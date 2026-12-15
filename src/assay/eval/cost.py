@@ -20,10 +20,17 @@ from assay.eval.store import EvalTrial
 
 def _amount(value: object) -> float | None:
     """``value`` as a number of 0 or more that is finite, or None. True is an int in Python,
-    and is no amount."""
+    and is no amount; neither is an integer no float holds. A negative zero is zero, and is
+    read as one, so that it carries no minus onto a page."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) and value >= 0 else None
+    try:
+        amount = float(value)
+    except OverflowError:  # json reads an integer of any size; a float holds few of them
+        return None
+    if not math.isfinite(amount) or amount < 0:
+        return None
+    return amount or 0.0
 
 
 def cost_in_log(text: str) -> float | None:
@@ -39,7 +46,8 @@ def cost_in_log(text: str) -> float | None:
             continue
         try:
             held = json.loads(candidate)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # no JSON, or JSON nested deeper than a reader will recurse to read
             continue
         if isinstance(held, dict) and "total_cost_usd" in held:
             found = _amount(held["total_cost_usd"])

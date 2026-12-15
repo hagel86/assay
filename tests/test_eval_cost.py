@@ -240,11 +240,13 @@ def test_any_log_at_all_is_read_for_a_cost_or_for_none_and_never_raises(
     line is, it is None. Kills the mutants of ``cost_in_log`` that take the first line's cost
     for the last's, that read another key, that take text or a bool for an amount, and that
     raise on a line that is no JSON."""
-    try:
-        fits = math.isfinite(amount)
-    except OverflowError:  # an int no float holds
-        fits = False
-    usable = isinstance(amount, (int, float)) and not isinstance(amount, bool) and fits
+    fits = False
+    if isinstance(amount, (int, float)) and not isinstance(amount, bool):
+        try:
+            fits = math.isfinite(amount)
+        except OverflowError:  # an int no float holds
+            fits = False
+    usable = fits
     last = {"type": "result", "total_cost_usd": amount}
     lines = [noise if as_noise else json.dumps(_result(0.5)) for noise, as_noise in before]
     text = "\n".join([*lines, json.dumps(last), tail])
