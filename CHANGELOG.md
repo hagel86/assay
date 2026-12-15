@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `claude_code` harness adapter, which runs the command with `--output-format stream-json
+  --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
+  with the tool's result, and how it ended. `assay eval replay` prints it and a trial's page
+  shows it. A tool's input or output is kept up to 2,000 characters, and the transcript says
+  when more was left out. The trial's token count is the line of result's, with what was
+  written to and read from the cache taken into the input. A command that names another
+  output format is refused. `adapter: cli` with `usage: anthropic_json` is as it was.
+- The cost a harness reports for a trial, shown per trial and per arm. Claude Code's line of
+  result carries `total_cost_usd`, what it estimates the trial spent at the model's list
+  price; `assay eval report` now reads it from the log the run kept for each trial. A trial
+  without one is left out of the sums. The text report has a `cost` line per arm and the
+  JSON the fields `cost`, `total_cost_usd`, `mean_cost_usd`, `mean_cost_usd_passing` and
+  `measured_cost_trials`. The run's page in `assay web` has a Cost column in its trials
+  table, a cost cell per arm, and a note that the figure is the harness's estimate and not
+  a bill. Assay computes no price of its own.
+- `assay eval compare` and `/eval/compare` take arms of different runs. Two arms are ranked
+  when their runs hold the same task-set and prompt-template hashes; a pair whose runs differ
+  is unmatched, and the comparison names each field that differs with what each run holds. A
+  mistyped id is refused with the runs and the arms there are, and with the run that holds an
+  arm asked of the wrong one; one written some other way than `RUN:ARM`, with every arm there
+  is. With one arm chosen, the compare page offers the arms of other
+  runs that pair with it, each marked with how its run differs or that it does not.
+- The eval pages of the review app show a trial's flags, which were stored and shown nowhere: a Flags column in a run's trials table, and on a trial's page each flag as a badge over a line that says what it means. The badges are named from an allowlist, `assay.eval.flags.MEANINGS`, and a flag outside it gets the neutral badge and is said to be one the app knows no meaning for. `token_budget_exceeded` says the outcome may reflect the cap and not the model, and `tests_modified` says the grader left the agent's changes under the test paths out and applied the task's own tests, so that it is a note on the patch and stands on a trial that passed as on one that failed.
+
 - `environment.cache_volumes`: paths in the container that a source's test containers keep
   between them, each mounted as a named volume of the source's own — a language's build or
   package cache, for any language. Unset, no volume is mounted. A cache must not hold test
@@ -117,6 +141,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An unmatched pair's reason in `assay eval compare` names what each run holds, where it named
+  the field alone: `unmatched (task-set hashes differ: sha256:… in run-1, sha256:… in rerun)`,
+  where it said `unmatched (task-set hashes differ)`. The JSON's `unmatched_reason` carries
+  the same text, and still begins with the field's name.
 - The review app's eval pages show how far each run got as a progress bar beside the words
   that say it, in the table of runs and on a run's page: the trials that finished over all the
   trials planned, a trial counting as finished whatever it ended in.
@@ -226,6 +254,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preview's fetch under `default-src 'none'` and the page said the preview could not be asked
   for. A prose block — the problem statement, and a text of its history — wraps a long line
   and keeps the line breaks. A patch and the preview's diff still scroll sideways.
+- The cap on a trial's tokens (`budget.max_tokens_per_trial`) counts a token read from the provider's
+  cache as a tenth of one. The gateway held every token as one, and a cache read is charged at about
+  a tenth of an input token, so one trial was cut off at 606,728 tokens, 576,327 of them read from
+  the cache, against a cap of 600,000. The gateway's refusal says how the cap counts, and a run's
+  page in the review app names the cap with the same words. What a trial stores as its tokens does
+  not change, and neither does grading. A run recorded before this was held to the old count, and
+  nothing it stored says which rule it ran under.
 
 - A collector config's `catalog` written as a path is read against the config file's
   directory: a relative path names a directory beside the config and an absolute one is that

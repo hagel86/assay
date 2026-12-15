@@ -126,18 +126,22 @@ def make_run(
     *,
     status: str = "running",
     task_set: str = HASH,
+    prompt: str = HASH,
+    budget_json: str = "{}",
+    backend: str = "docker",
 ) -> None:
     """A run with an arm for each of ``arms``, storing ``config`` as a run stores its own,
-    over the tasks ``task_set`` hashed."""
+    over the tasks ``task_set`` hashed, with the prompt template ``prompt`` hashed, the
+    budget block ``budget_json`` and on the sandbox backend ``backend``."""
     store.create_run(
         run_id=run_id,
         config_hash=HASH,
         config_blob=catalog.put_blob(canonical_json(config).encode("utf-8")),
         task_set_hash=task_set,
-        prompt_hash=HASH,
+        prompt_hash=prompt,
         seed=11,
-        sandbox_backend="docker",
-        budget_json="{}",
+        sandbox_backend=backend,
+        budget_json=budget_json,
         assay_version="0.1.0",
     )
     for number, arm_id in enumerate(arms, start=1):
@@ -147,10 +151,17 @@ def make_run(
 
 
 def make_trial(
-    store: EvalStore, run_id: str, arm: str, task: str, outcome: Outcome | None, **kept: Any
+    store: EvalStore,
+    run_id: str,
+    arm: str,
+    task: str,
+    outcome: Outcome | None,
+    *,
+    epoch: int = 0,
+    **kept: Any,
 ) -> EvalTrial:
-    """The trial of ``task`` at epoch 0 on ``arm``, finished as ``outcome`` says."""
-    planned = store.plan_trials(run_id, [(arm, task, 0)])[0]
+    """The trial of ``task`` at epoch ``epoch`` on ``arm``, finished as ``outcome`` says."""
+    planned = store.plan_trials(run_id, [(arm, task, epoch)])[0]
     if outcome is not None:
         store.finish_trial(planned.trial_id, outcome, **kept)
     return planned
@@ -397,6 +408,18 @@ def _count(value: int | None) -> str:
     return "none" if value is None else str(value)
 
 
+def _cost(arm: dict[str, Any]) -> str:
+    """An arm's cost as its cell says it, from what the report prints of it."""
+    if arm["cost"] == "unmeasured":
+        return "n/a"
+    passing = arm["mean_cost_usd_passing"]
+    return (
+        f"{arm['total_cost_usd']:.4f} USD total, {arm['mean_cost_usd']:.4f} per trial, "
+        f"{'n/a' if passing is None else f'{passing:.4f}'} per passing trial; "
+        f"{arm['measured_cost_trials']} of {arm['finished_trials']} trials had a cost"
+    )
+
+
 def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
     site: Site, tmp_path: Path
 ) -> None:
@@ -430,6 +453,7 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
             _seconds(arm["mean_wall_seconds"]),
             _count(arm["total_tokens"]),
             str(arm["egress_denied"]),
+            _cost(arm),
         ]
     terms = _terms(page.text)
     assert terms == [
@@ -439,6 +463,7 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
         ["Sandbox", "docker"],
         ["Task set", HASH],
         ["Prompt", HASH],
+        ["Token cap per trial", "none"],  # the run set none; tests/test_eval_token_cap.py
         ["Max excluded share", _pct(report["max_excluded_share"])],
     ]
     assert ('<p class="flag">The run is incomplete.</p>' in page.text) is report["incomplete"]
@@ -956,7 +981,8 @@ def test_arms_of_runs_that_measured_another_task_set_are_unmatched_and_laid_out_
         [
             pair["a"],
             pair["b"],
-            "unmatched",
+            # the verdict, with why the pair is not ranked: the command's own words
+            f"unmatched ({pair['unmatched_reason']})",
             "none",
             "0",
             "none",

@@ -296,7 +296,8 @@ def test_arms_of_different_task_sets_or_prompts_are_unmatched_and_not_ranked(
     for other, reason in cases:
         (unmatched,) = _compare(cat_dir, "run-1:a", f"{other}:a")
         assert unmatched.verdict == UNMATCHED
-        assert unmatched.unmatched_reason == reason
+        # the reason names the field that differs and what each run holds of it
+        assert unmatched.unmatched_reason == f"{reason}: {_HASH} in run-1, {_OTHER_HASH} in {other}"
         assert unmatched.better is None
         assert unmatched.n_tasks == 0
         assert unmatched.delta is None

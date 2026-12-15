@@ -22,15 +22,22 @@ from test_web_app import site as site  # the fixture: pytest resolves it from th
 from test_web_every_page import forbidden, read
 
 from assay.catalog.records import AdmissionStatus, TaskRecord
+from assay.eval.flags import MEANINGS
 from assay.review import queue
 from assay.web.pages import LEAK_FLAGS, Pen, badge, item_page, queue_page
 
 T = Pen(())  # no credential values: the pages only escape here
-GROUPS: tuple[Literal["severity", "status", "flag"], ...] = ("severity", "status", "flag")
+GROUPS: tuple[Literal["severity", "status", "flag", "trial_flag"], ...] = (
+    "severity",
+    "status",
+    "flag",
+    "trial_flag",
+)
 KNOWN: dict[str, set[str]] = {
     "severity": {str(one) for one in range(4)},
     "status": {status.value for status in AdmissionStatus},
     "flag": set(LEAK_FLAGS),
+    "trial_flag": set(MEANINGS),
 }
 HOSTILE = (
     '" onmouseover="alert(1)',  # closes the attribute and opens a handler
@@ -141,7 +148,9 @@ def test_each_value_the_app_knows_names_its_badge_and_no_other_value_does() -> N
         assert badge(T, "status", status) == shown
     for flag in LEAK_FLAGS:
         assert badge(T, "flag", flag) == span_of(f"badge-flag-{flag}", flag)
-    unknowns: tuple[tuple[Literal["severity", "status", "flag"], object], ...] = (
+    for flag in MEANINGS:
+        assert badge(T, "trial_flag", flag) == span_of(f"badge-trial_flag-{flag}", flag)
+    unknowns: tuple[tuple[Literal["severity", "status", "flag", "trial_flag"], object], ...] = (
         ("severity", 4),
         ("severity", -1),
         ("severity", "2 "),
@@ -150,6 +159,9 @@ def test_each_value_the_app_knows_names_its_badge_and_no_other_value_does() -> N
         ("flag", "code block"),
         ("flag", "code_block "),
         ("flag", "badge badge-severity-0"),
+        ("trial_flag", "tests modified"),
+        ("trial_flag", "code_block"),  # a leak flag is no flag of a trial
+        ("trial_flag", "badge-trial_flag-tests_modified"),
     )
     for group, unknown in unknowns:
         assert badge(T, group, unknown) == span_of(f"badge-{group}-neutral", str(unknown))
