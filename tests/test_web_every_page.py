@@ -497,7 +497,7 @@ def test_chart_tokens_meet_aa(evals: tuple[Site, Path]) -> None:
             assert _contrast(tokens["--accent"], tokens[surface]) >= 4.5, (theme, surface)
 
 
-# --- where the nav says you are --------------------------------------------------------------------
+# --- where the nav says you are ------------------------------------------------------------------
 
 
 def test_nav_marks_the_current_page_with_aria_current(
@@ -505,7 +505,8 @@ def test_nav_marks_the_current_page_with_aria_current(
 ) -> None:
     """The link of the nav that opens the page it stands on says so with ``aria-current`` and is
     the only one on the page that says anything: a reader is told where they are, and is not
-    told twice."""
+    told twice. A page that refuses what was asked — a 403, a 404, a 405 — is no page of the
+    nav's and marks none, even where it was asked at a page's own path."""
     evals_at = {"/": "/", "/eval": "/eval/", "/eval/": "/eval/"}
     for site, catalog, destinations in (
         (evals[0], evals[1], evals_at),
@@ -518,6 +519,6 @@ def test_nav_marks_the_current_page_with_aria_current(
             marked = [
                 (href, mark) for (_, href), mark in zip(page.links, page.marks, strict=True) if mark
             ]
-            assert marked == (
-                [(destinations[asked_by], "page")] if asked_by in destinations else []
-            ), asked_by
+            path = asked_by.partition("?")[0]  # a page's filters leave it that page
+            given = reply.status == 200 and path in destinations
+            assert marked == ([(destinations[path], "page")] if given else []), asked_by

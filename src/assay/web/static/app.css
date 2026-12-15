@@ -113,6 +113,12 @@ nav a:hover {
   text-decoration: underline;
 }
 
+/* the link of the page the reader is on */
+nav a[aria-current="page"] {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+}
+
 a {
   color: var(--accent);
   text-underline-offset: 0.15em;

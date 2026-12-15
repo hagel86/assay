@@ -66,8 +66,8 @@ _TABLE = (
     '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="{name}-caption">\n'
     '<table class="{name}">\n<caption id="{name}-caption">{caption}</caption>\n'
 )
-_QUEUE_LINK = '<a href="/">Review queue</a>\n'
-_EVAL_LINK = '<a href="{href}">Eval runs</a>\n'
+_QUEUE_LINK = '<a href="/"{here}>Review queue</a>\n'
+_EVAL_LINK = '<a href="{href}"{here}>Eval runs</a>\n'
 _QUEUE = """<h1>Queue</h1>
 <form method="get" action="/">
 <p><label>Source <select name="source">
@@ -204,22 +204,38 @@ RETIRE_HINT = '<section id="closed"><p>To change it, retire it and review it aga
 class Pen:
     """Writes a value into a page: scrubbed of the credential values, then HTML-escaped. A page's
     pen also knows the way on from every page — the eval pages, when ``eval_runs`` is their
-    path — and writes the nav that holds it."""
+    path — and the path asked for, ``current``, and writes the nav that holds the first and
+    marks the second."""
 
-    def __init__(self, secrets: Sequence[str], *, eval_runs: str | None = None) -> None:
+    def __init__(
+        self, secrets: Sequence[str], *, eval_runs: str | None = None, current: str = ""
+    ) -> None:
         self._secrets = tuple(secrets)
         self._eval_runs = eval_runs
+        self._current = current
 
     def __call__(self, value: object) -> str:
         return html.escape(scrub(str(value), self._secrets), quote=True)
 
-    def nav(self) -> str:
+    def nav(self, *, here: bool = True) -> str:
         """The nav every page opens with: the review queue, and the eval runs when there are
-        eval pages to go to."""
-        links = _QUEUE_LINK
+        eval pages to go to. A link that opens the page asked for says so with
+        ``aria-current="page"``, which is how a reader is told where they are. With ``here``
+        false — the nav of a page that refuses what was asked — no link says so: no page was
+        given to be on."""
+        links = _QUEUE_LINK.format(here=self._here("/") if here else "")
         if self._eval_runs is not None:
-            links += _EVAL_LINK.format(href=self(self._eval_runs))
+            links += _EVAL_LINK.format(
+                href=self(self._eval_runs), here=self._here(self._eval_runs) if here else ""
+            )
         return _NAV.format(links=links)
+
+    def _here(self, href: str) -> str:
+        """What a link to ``href`` says when the page asked for is that page: the page is the
+        same with or without the slash it may end in."""
+        if not self._current or self._current.rstrip("/") != href.rstrip("/"):
+            return ""
+        return ' aria-current="page"'
 
 
 class Form:
@@ -257,8 +273,14 @@ def page(t: Pen, status: int, title: str, body: str, *, allow: str | None = None
 
 
 def said(t: Pen, status: int, title: str, text: str, *, allow: str | None = None) -> Response:
-    """A page that says one thing and nothing of the catalog."""
-    return page(t, status, title, _SAID.format(title=t(title), text=t(text)), allow=allow)
+    """A page that says one thing and nothing of the catalog: a refusal. Its nav marks no page
+    as the one the reader is on."""
+    body = _SAID.format(title=t(title), text=t(text))
+    return Response(
+        status,
+        LAYOUT.format(title=t(title), nav=t.nav(here=False), body=body).encode("utf-8"),
+        allow=allow,
+    )
 
 
 def json_answer(status: int, view: dict[str, object]) -> Response:

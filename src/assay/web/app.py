@@ -165,13 +165,14 @@ class WebApp:
         config, when there are none to go to."""
         return None if self.eval_config is None else f"{EVAL}/"
 
-    def _pen(self, secrets: Sequence[str]) -> Pen:
-        """The pen every page of one request is written with."""
-        return Pen(secrets, eval_runs=self._eval_runs())
+    def _pen(self, secrets: Sequence[str], path: str) -> Pen:
+        """The pen every page of one request is written with, which knows the path asked for:
+        the nav it writes marks the link to it."""
+        return Pen(secrets, eval_runs=self._eval_runs(), current=path)
 
     def respond(self, request: Request) -> Response:
         """Answer one request. A refusal writes nothing and says nothing of the catalog."""
-        t = self._pen(self._credentials())
+        t = self._pen(self._credentials(), request.path)
         if request.headers.get("host") not in _names(request.port):
             return pages.said(t, 403, "Refused", "This address does not serve the app.")
         if _is_eval(request.path):
@@ -194,7 +195,7 @@ class WebApp:
         values = self._credentials()
         if self.eval_config is not None:
             values += known_secrets(self.eval_config)
-        t = self._pen(values)
+        t = self._pen(values, request.path)
         if request.method != "GET":
             return pages.said(t, 405, "Read-only", _READ_ONLY, allow="GET")
         if self.eval_config is None:
