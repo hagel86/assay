@@ -52,15 +52,22 @@ CATALOG = "catalog"
 
 
 class Read(HTMLParser):
-    """A page as a browser reads it: every tag with its attributes, and the links its nav
-    holds, each with its text."""
+    """A page as a browser reads it: every tag with its attributes; the links its nav holds,
+    each with its text and with what it says is current; the ``href`` of every link outside
+    the nav; and the words of each table's caption."""
 
     def __init__(self) -> None:
         super().__init__()
         self.tags: list[tuple[str, dict[str, str | None]]] = []
         self.links: list[tuple[str, str | None]] = []
+        # beside ``links``: what each nav link says is current, ``None`` where it says nothing
+        self.marks: list[str | None] = []
+        self.outside: list[str | None] = []  # the href of every link that is not in the nav
+        self.captions: list[str] = []  # the words of each caption, in the order they come
         self._in_nav = False
         self._link: tuple[str, str | None] | None = None  # the link being read: text, href
+        self._mark: str | None = None  # what the link being read says is current
+        self._caption: str | None = None  # the words of the caption being read
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
@@ -68,17 +75,28 @@ class Read(HTMLParser):
         self._in_nav = self._in_nav or tag == "nav"
         if tag == "a" and self._in_nav:
             self._link = ("", attributes.get("href"))
+            self._mark = attributes.get("aria-current")
+        elif tag == "a":
+            self.outside.append(attributes.get("href"))
+        elif tag == "caption":
+            self._caption = ""
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "nav":
             self._in_nav = False
         if tag == "a" and self._link is not None:
             self.links.append(self._link)
+            self.marks.append(self._mark)
             self._link = None
+        if tag == "caption" and self._caption is not None:
+            self.captions.append(self._caption.strip())
+            self._caption = None
 
     def handle_data(self, data: str) -> None:
         if self._link is not None:
             self._link = (self._link[0] + data.strip(), self._link[1])
+        if self._caption is not None:
+            self._caption += data
 
 
 def read(text: str) -> Read:
@@ -87,6 +105,23 @@ def read(text: str) -> Read:
     page.feed(text)
     page.close()
     return page
+
+
+def tables(text: str) -> list[tuple[dict[str, str | None], dict[str, str | None], str]]:
+    """Each table of the page as its reader meets it: the attributes of the box it scrolls in,
+    of its caption, and the caption's words. The box is the element just before the table and
+    the caption the element just inside it; a page that puts anything else there is said so."""
+    page = read(text)
+    found = []
+    for before, (tag, _), after in zip(page.tags, page.tags[1:], page.tags[2:], strict=False):
+        if tag != "table":
+            continue
+        classes = (before[1].get("class") or "").split()
+        assert before[0] == "div" and "table-wrap" in classes, ("not in a scroll box", before)
+        assert after[0] == "caption", ("the table opens with", after)
+        found.append((before[1], after[1]))
+    assert len(page.captions) == len(found), (page.captions, len(found))
+    return [(box, caption, words) for (box, caption), words in zip(found, page.captions)]
 
 
 def nav_links(text: str) -> list[tuple[str, str | None]]:
@@ -353,3 +388,29 @@ def test_the_scan_sees_what_a_browser_would_run_and_nothing_else() -> None:
         forbidden("<p>&lt;script&gt;x&lt;/script&gt; &lt;p onclick=&quot;x()&quot;&gt;</p>") == []
     )
     assert nav_links("<p>no nav here</p>") == []
+
+
+# --- what a page holds of a table ----------------------------------------------------------------
+
+
+def test_every_scrollable_table_is_a_labelled_focusable_region(
+    evals: tuple[Site, Path], plain: tuple[Site, Path]
+) -> None:
+    """Every table sits in a box a keyboard can enter, and the box is named by the table's
+    caption: who hears the page is told which table was reached before its cells."""
+    captions: set[str] = set()
+    for site, catalog in (evals, plain):
+        for asked_by, page in html_pages(site, catalog):
+            for box, caption, words in tables(page):
+                where = (asked_by, words or "a caption of no words")
+                assert words, where
+                assert box.get("tabindex") == "0", where
+                assert box.get("role") == "region", where
+                assert caption.get("id"), where
+                assert box.get("aria-labelledby") == caption["id"], where
+                assert sum(one[1].get("id") == caption["id"] for one in read(page).tags) == 1, where
+                captions.add(words)
+    # the set holds the queue under two filters, the runs, a run's arms and trials, the pairs
+    assert {"Pending review items", "All items", "Runs", "Arms", "Trials", "Pairs"} <= captions, (
+        captions
+    )
