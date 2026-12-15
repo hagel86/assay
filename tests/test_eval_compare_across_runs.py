@@ -50,6 +50,7 @@ NIGHT = "night"  # the original run, two arms
 RERUN = "rerun"  # a rerun of one arm
 OTHER_TASKS = "other-tasks-2026-12-08"
 TASKS = "task-set hashes differ"
+ARMS = f"{NIGHT}:opus, {NIGHT}:sonnet, {RERUN}:haiku"  # every arm there is, sorted
 PROMPT = "prompt-template hashes differ"
 _RUNS: dict[str, Any] = {
     NIGHT: {"sonnet": [_P, _F, _P], "opus": [_F, _F, _P]},
@@ -368,3 +369,51 @@ def test_the_interval_is_taken_with_the_seed_of_the_first_arm_s_run(tmp_path: Pa
     assert numbers[(f"{NIGHT}:a", f"{RERUN}:b")] == numbers[(f"{NIGHT}:a", f"{NIGHT}:b")]
     assert numbers[(f"{RERUN}:a", f"{NIGHT}:b")] == numbers[(f"{RERUN}:a", f"{RERUN}:b")]
     assert numbers[(f"{NIGHT}:a", f"{NIGHT}:b")] != numbers[(f"{RERUN}:a", f"{RERUN}:b")]
+
+
+# --- an arm written some other way than RUN:ARM ---
+
+
+def test_an_arm_written_without_its_run_is_named_and_the_arms_there_are_listed(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError) as refused:
+        _compare(_seed(tmp_path, _RUNS), f"{NIGHT}:sonnet", "sonnet")
+
+    assert str(refused.value) == f"expected an arm as RUN:ARM, got 'sonnet'. Arms stored: {ARMS}"
+
+
+def test_an_arm_written_some_other_way_over_an_empty_catalog_is_told_no_arm_is_stored(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path / "cat") as cat, pytest.raises(ValueError) as refused:
+        compare(EvalStore(cat), "sonnet", f"{NIGHT}:opus")
+
+    assert str(refused.value) == "expected an arm as RUN:ARM, got 'sonnet'. No arm is stored"
+
+
+def test_the_command_names_an_arm_written_without_its_run_and_lists_the_arms(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config_of(tmp_path)
+
+    code = cli.main(
+        ["eval", "compare", "--config", str(config), "--a", "sonnet", "--b", f"{NIGHT}:opus"]
+    )
+
+    assert code == 1
+    said = f"expected an arm as RUN:ARM, got 'sonnet'. Arms stored: {ARMS}"
+    assert capsys.readouterr().err == f"assay: {said}\n"
+
+
+def test_the_page_names_an_arm_written_without_its_run_and_lists_the_arms(
+    other_tasks: Site,
+) -> None:
+    reply = other_tasks.get(_compare_path(f"{PAIR}:{ARM_A}", ARM_A))
+
+    assert reply.status == 404
+    arms = (
+        f"{DAY}:{ARM_A}, {RUN}:{ARM_A}, {RUN}:{ARM_B}, {OTHER_TASKS}:{ARM_A}, "
+        f"{PAIR}:{ARM_A}, {PAIR}:{ARM_B}"
+    )
+    assert shown(f"expected an arm as RUN:ARM, got '{ARM_A}'. Arms stored: {arms}") in reply.text
