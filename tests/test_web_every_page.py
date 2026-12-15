@@ -328,7 +328,7 @@ def test_every_answer_carries_the_content_security_policy_as_it_is_written(
             assert reply.headers.get("content-security-policy") == POLICY, asked_by
     assert POLICY == (
         "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; "
-        "form-action 'self'; frame-ancestors 'none'"
+        "form-action 'self'; frame-ancestors 'none'; connect-src 'self'"
     )
     # a method the server itself refuses carries it too: it is not the app's page to answer
     site = evals[0]

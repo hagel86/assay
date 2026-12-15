@@ -439,7 +439,7 @@ def test_every_answer_carries_the_content_security_policy(site: Site) -> None:
 
     assert POLICY == (
         "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; "
-        "form-action 'self'; frame-ancestors 'none'"
+        "form-action 'self'; frame-ancestors 'none'; connect-src 'self'"
     )
 
 

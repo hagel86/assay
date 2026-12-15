@@ -9,8 +9,8 @@ container. Three checks stand before any page is built:
 - a post carries the origin of these pages and the app's own token, made for each process and
   embedded in every form, so another page cannot post in the reviewer's place;
 - every answer carries a content security policy that allows the app's own script and style
-  sheet and nothing inline; all that a page shows of a pull is escaped, and scrubbed of the
-  config's credential values, in :mod:`assay.web.pages`.
+  sheet, a connection to its own origin, and nothing inline; all that a page shows of a pull
+  is escaped, and scrubbed of the config's credential values, in :mod:`assay.web.pages`.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ _LINGER = 1.0  # seconds of silence that end the wait for a body the app never r
 FORM = "application/x-www-form-urlencoded"
 POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; "
-    "form-action 'self'; frame-ancestors 'none'"
+    "form-action 'self'; frame-ancestors 'none'; connect-src 'self'"
 )
 _HEADERS = (
     ("Content-Security-Policy", POLICY),
