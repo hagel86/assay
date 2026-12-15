@@ -150,10 +150,17 @@ def make_run(
 
 
 def make_trial(
-    store: EvalStore, run_id: str, arm: str, task: str, outcome: Outcome | None, **kept: Any
+    store: EvalStore,
+    run_id: str,
+    arm: str,
+    task: str,
+    outcome: Outcome | None,
+    *,
+    epoch: int = 0,
+    **kept: Any,
 ) -> EvalTrial:
-    """The trial of ``task`` at epoch 0 on ``arm``, finished as ``outcome`` says."""
-    planned = store.plan_trials(run_id, [(arm, task, 0)])[0]
+    """The trial of ``task`` at epoch ``epoch`` on ``arm``, finished as ``outcome`` says."""
+    planned = store.plan_trials(run_id, [(arm, task, epoch)])[0]
     if outcome is not None:
         store.finish_trial(planned.trial_id, outcome, **kept)
     return planned

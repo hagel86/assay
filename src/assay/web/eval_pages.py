@@ -19,6 +19,7 @@ from assay.eval.compare import (
     compare,
 )
 from assay.eval.compare import render_json as render_compare_json
+from assay.eval.flags import MEANINGS
 from assay.eval.replay import (
     STDERR,
     STDOUT,
@@ -108,7 +109,7 @@ _TRIALS = """<h2>Trials</h2>
 <div class="table-wrap">
 <table class="trials">
 <thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
-<th>Statement</th></tr></thead>
+<th>Statement</th><th>Flags</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
@@ -118,7 +119,7 @@ _TRIALS = """<h2>Trials</h2>
 _NO_TRIALS = "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n"
 _TRIAL_ROW = (
     '<tr><td>{arm}</td><td><a href="{href}">{task}</a></td><td>{epoch}</td>'
-    "<td>{status}</td><td>{outcome}</td><td>{statement}</td></tr>\n"
+    "<td>{status}</td><td>{outcome}</td><td>{statement}</td><td>{flags}</td></tr>\n"
 )
 _TRIAL = """{head}<dl>
 <dt>Run</dt><dd><a href="/eval/run/{run_href}">{run}</a></dd>
@@ -128,7 +129,7 @@ _TRIAL = """{head}<dl>
 <dt>Status</dt><dd>{status}</dd>
 <dt>Outcome</dt><dd>{outcome}</dd>
 {facts}</dl>
-<h2>Statement</h2>
+{flags}<h2>Statement</h2>
 <p>This trial was planned against {statement}.</p>
 {kept}"""
 _COMPARE = """{head}<form method="get" action="/eval/compare">
@@ -157,6 +158,10 @@ _PAIR_ROW = (
     "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td></tr>\n"
 )
 _FACT = "<dt>{name}</dt><dd>{value}</dd>\n"
+_NO_FLAGS = "<h2>Flags</h2>\n<p>No flag is set on this trial.</p>\n"
+_FLAGS = '<h2>Flags</h2>\n<p>{badges}</p>\n<ul class="meanings">\n{notes}</ul>\n'
+_FLAG_NOTE = "<li><code>{name}</code> {meaning}</li>\n"
+_NO_MEANING = "is not a flag this app knows the meaning of."
 _KEPT = '<h2>{title}</h2>\n<pre id="{name}">{text}</pre>\n'
 _KEPT_NONE = "<h2>{title}</h2>\n<p>No {what} is stored for this trial.</p>\n"
 _KEPT_UNREADABLE = "<h2>{title}</h2>\n<p>The {what} stored for this trial cannot be read.</p>\n"
@@ -298,6 +303,7 @@ def _trial_page(
             status=t(trial.status),
             outcome=t(trial.outcome or trial.status),
             facts=_facts(trial, t),
+            flags=_flag_notes(t, trial),
             statement=_statement(t, catalog, trial),
             kept="".join(kept),
         ),
@@ -401,6 +407,24 @@ def _facts(trial: EvalTrial, t: Pen) -> str:
     return facts + _FACT.format(name="Egress denied", value=t(trial.egress_denied))
 
 
+def _flag_badges(t: Pen, trial: EvalTrial) -> str:
+    """The trial's flags as badges from the allowlist, a space between; ``none`` where it has
+    none."""
+    return " ".join(pages.badge(t, "trial_flag", one) for one in trial.flags) or "none"
+
+
+def _flag_notes(t: Pen, trial: EvalTrial) -> str:
+    """The trial's flags on its page: the badges, and under them a line for each that says
+    what it means, or that the app knows no meaning for it."""
+    if not trial.flags:
+        return _NO_FLAGS
+    notes = "".join(
+        _FLAG_NOTE.format(name=t(one), meaning=t(MEANINGS.get(one, _NO_MEANING)))
+        for one in trial.flags
+    )
+    return _FLAGS.format(badges=_flag_badges(t, trial), notes=notes)
+
+
 def _kept(t: Pen, catalog: FileCatalog, ref: str | None, title: str, name: str, what: str) -> str:
     """What the run kept under ``ref``: its text, or why there is none to read."""
     if ref is None:
@@ -484,6 +508,7 @@ def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
         status=t(trial.status),
         outcome=t(ended),
         statement=_statement(t, catalog, trial),
+        flags=_flag_badges(t, trial),
     )
 
 

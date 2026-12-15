@@ -25,18 +25,20 @@ from assay.catalog.records import (
     TaskRecord,
 )
 from assay.config.redact import scrub
+from assay.eval.flags import MEANINGS as TRIAL_FLAGS
 from assay.review.queue import HUMAN_BUCKETS, item_severity
 
 STATUSES: tuple[str, ...] = tuple(status.value for status in AdmissionStatus)
 # What a badge may name after its group: a severity of COLLECTOR's 0-3 scale, an admission
-# status, a leak flag. A value outside its group's list is a neutral badge, and a value's text
-# is never part of a class.
+# status, a leak flag, a flag of an eval trial. A value outside its group's list is a neutral
+# badge, and a value's text is never part of a class.
 SEVERITIES: tuple[str, ...] = tuple(str(one) for one in range(4))
 LEAK_FLAGS: tuple[str, ...] = (*LEAK_KINDS, "html_comment", "unclosed_html_comment")
 _KNOWN: Mapping[str, tuple[str, ...]] = {
     "severity": SEVERITIES,
     "status": STATUSES,
     "flag": LEAK_FLAGS,
+    "trial_flag": tuple(TRIAL_FLAGS),
 }
 _BADGE = '<span class="badge badge-{group}-{suffix}">{text}</span>'
 
@@ -275,11 +277,12 @@ def _listed(t: Pen, items: Sequence[object]) -> str:
     return _LIST.format(items="".join(_ITEM.format(item=t(one)) for one in items))
 
 
-def badge(t: Pen, group: Literal["severity", "status", "flag"], value: object) -> str:
+def badge(t: Pen, group: Literal["severity", "status", "flag", "trial_flag"], value: object) -> str:
     """``value`` of a ``group`` — an item's severity, its admission status, one of its leak
-    flags — as a badge: a span whose class names the group and, when the value is one the app
-    knows, the value; any other value is ``neutral``. The class is looked up in the group's
-    list and never built from the value; the value itself is shown as text, escaped."""
+    flags, a flag of an eval trial — as a badge: a span whose class names the group and, when
+    the value is one the app knows, the value; any other value is ``neutral``. The class is
+    looked up in the group's list and never built from the value; the value itself is shown
+    as text, escaped."""
     text = str(value)
     suffix = text if text in _KNOWN[group] else "neutral"
     return _BADGE.format(group=group, suffix=suffix, text=t(value))
