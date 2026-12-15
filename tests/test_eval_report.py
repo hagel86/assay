@@ -662,8 +662,30 @@ def test_a_run_interrupted_with_every_trial_terminal_is_still_incomplete(tmp_pat
 
 
 # --- Wall time and tokens (EV16, 3 of 3). ---------------------------------------------------
-# What would say money, in either spelling, in the text or in the JSON.
-_MONEY = ("$", "usd", "dollar", "cost", "price", "\u20ac", "\u00a3")
+# The report prices nothing of its own. The one figure of money in it is the harness's, what it
+# said each trial spent at the model's list price, and it is named as that wherever it stands:
+# on every line of the text that says cost or USD, and in the JSON under these keys alone.
+_COST_KEYS = frozenset(
+    {"cost", "total_cost_usd", "mean_cost_usd", "mean_cost_usd_passing", "measured_cost_trials"}
+)
+_Signs = ("$", "dollar", "\u20ac", "\u00a3")
+
+
+def assert_prices_nothing_of_its_own(text: str, shown_json: str) -> None:
+    """``text`` and ``shown_json`` are a report's two renderings."""
+    for line in text.splitlines():
+        lowered = line.lower()
+        if "cost" in lowered or "usd" in lowered:
+            assert "harness-reported" in lowered, line
+        for sign in _Signs:
+            assert sign not in lowered, (sign, line)
+        assert "price" not in lowered.replace("list price", ""), line
+    for word in ("price", *_Signs):
+        assert word not in shown_json.lower(), word
+    keys = {key for arm in json.loads(shown_json)["arms"] for key in arm}
+    assert {key for key in keys if "cost" in key or "usd" in key} == _COST_KEYS
+
+
 _TOKEN_BUDGET = canonical_json(
     BudgetSpec(
         max_trials=50, max_wall_hours=1.0, max_tokens=1_000_000, max_tokens_per_trial=100_000
@@ -769,10 +791,7 @@ def test_the_report_shows_wall_time_and_tokens_per_arm_per_trial_and_per_passing
     assert arms["unmeasured"]["total_tokens"] is None
     assert arms["unmeasured"]["token_cap"] == "not fully enforced"
 
-    # Never an amount of money, in the text or in the JSON.
-    for rendered in (text, render_json(rep)):
-        for word in _MONEY:
-            assert word not in rendered.lower(), word
+    assert_prices_nothing_of_its_own(text, render_json(rep))
 
 
 def test_a_run_that_set_no_token_cap_says_so(tmp_path: Path) -> None:

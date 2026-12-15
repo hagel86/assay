@@ -11,6 +11,7 @@ from typing import Any
 from assay.catalog.errors import CatalogError
 from assay.catalog.records import RecordFilter
 from assay.catalog.store import FileCatalog
+from assay.eval.cost import trial_costs
 from assay.eval.sandbox.base import EgressDenial
 from assay.eval.stats import (
     cluster_bootstrap_ci,
@@ -130,12 +131,14 @@ class ArmReport:
     # enforced" where tokens went uncounted, or "none" where the run set no cap.
     max_tokens: int | None
     token_cap: str
-    # Stubs: what the harness reported as each trial's cost, once the report reads it.
-    cost: str = "unmeasured"
-    total_cost_usd: float | None = None
-    mean_cost_usd: float | None = None
-    mean_cost_usd_passing: float | None = None
-    measured_cost_trials: int = 0
+    # What the harness reported as each trial's cost, at the model's list price: "measured",
+    # "partial" where a trial's log held none, or "unmeasured". A trial whose harness said
+    # none is missing from the sums, and is never a zero in them.
+    cost: str
+    total_cost_usd: float | None
+    mean_cost_usd: float | None
+    mean_cost_usd_passing: float | None
+    measured_cost_trials: int
 
 
 @dataclass(frozen=True)
@@ -292,6 +295,7 @@ def _arm_report(
     seed: int,
     max_tokens: int | None,
     denials: tuple[EgressDenial, ...] = (),
+    costs: Mapping[str, float | None],
 ) -> ArmReport:
     planned = len(trials)
     finished = [t for t in trials if t.status == "done" and t.outcome is not None]
@@ -348,6 +352,18 @@ def _arm_report(
     )
     egress_denied = sum(t.egress_denied for t in trials)
 
+    # The cost the harness reported, over the finished trials and over those that passed. A
+    # trial whose harness said none is left out of the sums, and is never a zero in them.
+    costed = [(t, costs.get(t.trial_id)) for t in finished]
+    said = [cost for _, cost in costed if cost is not None]
+    passing_said = [
+        cost for t, cost in costed if t.outcome == Outcome.PASSED.value and cost is not None
+    ]
+    total_cost = math.fsum(said)
+    cost_state = (
+        "unmeasured" if not said else "partial" if len(said) < len(finished) else "measured"
+    )
+
     by_tier: dict[str, list[float]] = {}
     for tid, sc in sorted(scores.items()):
         tier = tier_by_task.get(tid, "unlabelled")
@@ -396,6 +412,13 @@ def _arm_report(
         usage_unknown_trials=unknown,
         max_tokens=max_tokens,
         token_cap=token_cap,
+        cost=cost_state,
+        total_cost_usd=total_cost if said else None,
+        mean_cost_usd=total_cost / len(said) if said else None,
+        mean_cost_usd_passing=(
+            math.fsum(passing_said) / len(passing_said) if passing_said else None
+        ),
+        measured_cost_trials=len(said),
     )
 
 
@@ -407,8 +430,14 @@ def build_report(
     config: EvalConfig | None = None,
     max_excluded_share: float | None = None,
     bootstrap_resamples: int | None = None,
+    costs: Mapping[str, float | None] | None = None,
 ) -> Report:
-    """Build a structured per-arm report for ``run_id`` from ``store``."""
+    """Build a structured per-arm report for ``run_id`` from ``store``.
+
+    The cost of each trial is what its harness reported in the log the run kept, read from
+    ``catalog``; ``costs``, by trial id, stands in for logs already read, and an empty one for
+    a run whose trials' logs were not kept.
+    """
     run = store.get_run(run_id)
     if run is None:
         raise EvalStoreError(f"unknown eval run: {run_id!r}")
@@ -424,6 +453,7 @@ def build_report(
     tier_by_task = _tier_lookup(catalog)
     arms = store.arms(run_id)
     all_denials = store.denials(run_id)
+    said = trial_costs(catalog, all_trials) if costs is None else costs
     arm_reports = tuple(
         _arm_report(
             arm,
@@ -436,6 +466,7 @@ def build_report(
             seed=run.seed,
             max_tokens=_stored_max_tokens(run.budget_json),
             denials=tuple(kept.denial for kept in all_denials if kept.arm_id == arm.arm_id),
+            costs=said,
         )
         for arm in arms
     )
@@ -497,6 +528,25 @@ def _tokens_line(arm: ArmReport) -> str:
     return f"  tokens: {arm.total_tokens} total  {views}  (measured)  {cap}"
 
 
+def _cost_line(arm: ArmReport) -> str:
+    """One arm's cost as a line says it. The figure is the harness's, and the line says so."""
+    if arm.cost == "unmeasured":
+        return "  cost: unmeasured  (no harness-reported cost in any trial's log)"
+    per_trial = f"{arm.mean_cost_usd:.4f}" if arm.mean_cost_usd is not None else "NA"
+    per_passing = (
+        f"{arm.mean_cost_usd_passing:.4f}" if arm.mean_cost_usd_passing is not None else "NA"
+    )
+    views = f"per trial {per_trial}  per passing trial {per_passing}"
+    tail = "  (harness-reported list price, not a bill)"
+    if arm.cost == "partial":
+        over = (
+            f"{arm.total_cost_usd:.4f} USD measured over {arm.measured_cost_trials}"
+            f" of {arm.finished_trials} trials"
+        )
+        return f"  cost: partial  {over}  {views}{tail}"
+    return f"  cost: {arm.total_cost_usd:.4f} USD total  {views}{tail}"
+
+
 def render_text(report: Report) -> str:
     """Render a human-readable CLI report."""
     lines: list[str] = []
@@ -555,6 +605,7 @@ def render_text(report: Report) -> str:
         )
         lines.append(_wall_line(arm))
         lines.append(_tokens_line(arm))
+        lines.append(_cost_line(arm))
         counts_str = ", ".join(f"{k}={v}" for k, v in sorted(arm.outcome_counts.items()))
         lines.append(f"  outcomes: {counts_str}")
         if arm.tiers:
@@ -613,6 +664,11 @@ def render_json(report: Report) -> str:
                 "unknown_token_trials": a.usage_unknown_trials,
                 "max_tokens": a.max_tokens,
                 "token_cap": a.token_cap,
+                "cost": a.cost,
+                "total_cost_usd": a.total_cost_usd,
+                "mean_cost_usd": a.mean_cost_usd,
+                "mean_cost_usd_passing": a.mean_cost_usd_passing,
+                "measured_cost_trials": a.measured_cost_trials,
                 "egress_denied": a.egress_denied,
                 "egress_denials": [denial_json(d) for d in a.egress_denials],
                 "dropped_tasks": list(a.dropped_tasks),

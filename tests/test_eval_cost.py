@@ -17,7 +17,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from test_edit_statement import TASK_ID
-from test_eval_report import _HASH
+from test_eval_report import _HASH, assert_prices_nothing_of_its_own
 from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, flat, served, shown
 from test_web_eval_pages import (
     ARM_A,
@@ -41,14 +41,7 @@ from assay.eval.store import EvalArm, EvalStore
 from assay.types import Outcome
 from assay.web.app import WebApp
 
-RUN = "cost-2026-12-10"
-_MONEY_KEYS = {
-    "cost",
-    "total_cost_usd",
-    "mean_cost_usd",
-    "mean_cost_usd_passing",
-    "measured_cost_trials",
-}
+RUN = "measured-2026-12-10"
 
 
 def _result(cost: Any = 0.4213, **more: Any) -> dict[str, Any]:
@@ -325,22 +318,8 @@ def test_the_report_prices_nothing_of_its_own(tmp_path: Path) -> None:
     # text that says "cost" or "USD", and in the JSON under the five keys that hold it. No
     # other money word is anywhere, and "price" stands in no other phrase than "list price".
     _, text, shown_json = _report(tmp_path)
-    for line in text.splitlines():
-        if "cost" in line.lower() or "usd" in line.lower():
-            assert "harness-reported" in line.lower(), line
-        for word in ("$", "dollar", "€", "£"):
-            assert word not in line.lower(), (word, line)
-        lowered = line.lower().replace("list price", "")
-        assert "price" not in lowered, line
-    for word in ("$", "dollar", "€", "£", "price"):
-        assert word not in shown_json.lower(), word
-    money_keys = {
-        key
-        for arm in json.loads(shown_json)["arms"]
-        for key in arm
-        if "cost" in key or "usd" in key
-    }
-    assert money_keys == _MONEY_KEYS
+
+    assert_prices_nothing_of_its_own(text, shown_json)
 
 
 # --- the run's page ----------------------------------------------------------------
@@ -368,7 +347,7 @@ def _cost_app(root: Path, monkeypatch: pytest.MonkeyPatch) -> WebApp:
             ARM_A,
             OTHER,
             Outcome.FAILED_TESTS,
-            agent_log_ref=catalog.put_blob(_stream(_result(0.0786))),
+            agent_log_ref=catalog.put_blob(_stream(_result(0.0787))),
         )
         make_trial(
             store,
@@ -399,7 +378,7 @@ def test_the_run_page_shows_each_trial_s_cost_and_leaves_one_that_has_none_out(
     rows = {(row[0], row[1]): row[-1] for row in _cells(page.text, "<h2>Trials</h2>")}
     assert rows == {
         (ARM_A, TASK_ID): "0.4213 USD",
-        (ARM_A, OTHER): "0.0786 USD",
+        (ARM_A, OTHER): "0.0787 USD",
         (ARM_B, TASK_ID): "1.2500 USD",
         (ARM_B, OTHER): "n/a",
     }

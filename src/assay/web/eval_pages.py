@@ -19,6 +19,7 @@ from assay.eval.compare import (
     compare,
 )
 from assay.eval.compare import render_json as render_compare_json
+from assay.eval.cost import trial_costs
 from assay.eval.replay import (
     STDERR,
     STDOUT,
@@ -80,12 +81,13 @@ _RUN = """{head}<dl>
 <table class="arms">
 <thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
 <th>Planned / valid / finished / excluded</th><th>pass@1</th><th>Bootstrap CI</th>
-<th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th></tr></thead>
+<th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th><th>Cost</th></tr></thead>
 <tbody>
 {arms}
 </tbody>
 </table>
 </div>
+<p class="note">{cost_note}</p>
 {trials}<h2>Report</h2>
 <p>What <code>assay eval report --json</code> prints:</p>
 <pre id="report-json">{json}</pre>
@@ -93,7 +95,12 @@ _RUN = """{head}<dl>
 _ARM_ROW = (
     "<tr><td>{arm}</td><td>{harness}</td><td>{model}</td><td>{tasks}</td><td>{epochs}</td>"
     "<td>{trials}</td><td>{passed}</td><td>{ci}</td><td>{outcomes}</td><td>{wall}</td>"
-    "<td>{tokens}</td><td>{denied}</td></tr>\n"
+    "<td>{tokens}</td><td>{denied}</td><td>{cost}</td></tr>\n"
+)
+# the figure is the harness's, and the page says so wherever it stands
+_COST_NOTE = (
+    "Cost is what the harness reported for each trial at the model's list price: "
+    "the harness's own estimate, and not a bill."
 )
 _INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
 _UNRELIABLE = '<p class="warning">The report is unreliable.</p>\n'
@@ -101,7 +108,7 @@ _TRIALS = """<h2>Trials</h2>
 <div class="table-wrap">
 <table class="trials">
 <thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
-<th>Statement</th></tr></thead>
+<th>Statement</th><th>Cost</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
@@ -111,7 +118,7 @@ _TRIALS = """<h2>Trials</h2>
 _NO_TRIALS = "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n"
 _TRIAL_ROW = (
     '<tr><td>{arm}</td><td><a href="{href}">{task}</a></td><td>{epoch}</td>'
-    "<td>{status}</td><td>{outcome}</td><td>{statement}</td></tr>\n"
+    "<td>{status}</td><td>{outcome}</td><td>{statement}</td><td>{cost}</td></tr>\n"
 )
 _TRIAL = """{head}<dl>
 <dt>Run</dt><dd><a href="/eval/run/{run_href}">{run}</a></dd>
@@ -206,10 +213,13 @@ def _run_page(
         return pages.said(t, 404, "Not found", f"No eval run is stored for {run_id}.")
     title = f"Run {run_id}"
     head = _head(t, title, ("Compare arms", "/eval/compare"))
-    trials = "".join(_trial_row(t, catalog, one) for one in store.trials(run_id))
+    stored = store.trials(run_id)
+    # each trial's log is read once: for its row, and for the report's sums
+    costs = trial_costs(catalog, stored)
+    trials = "".join(_trial_row(t, catalog, one, costs.get(one.trial_id)) for one in stored)
     listed = _TRIALS.format(rows=trials) if trials else _NO_TRIALS
     try:
-        report = build_report(store, run_id, catalog=catalog, config=config)
+        report = build_report(store, run_id, catalog=catalog, config=config, costs=costs)
     except EmptyReportError as error:
         note = f'<p class="note">No report: {t(str(error))}.</p>\n'
         return pages.page(t, 200, title, head + note + listed)
@@ -234,6 +244,7 @@ def _run_page(
             flags=flags,
             arms="".join(_arm_row(t, one) for one in report.arms),
             trials=listed,
+            cost_note=t(_COST_NOTE),
             json=t(_as_printed(render_json(report))),
         ),
     )
@@ -457,11 +468,25 @@ def _arm_row(t: Pen, arm: ArmReport) -> str:
         wall=t(_seconds(arm.mean_wall_seconds)),
         tokens=t(_count(arm.total_tokens)),
         denied=t(arm.egress_denied),
+        cost=t(_arm_cost(arm)),
     )
 
 
-def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
-    """One trial of the table: where it was, how it ended, and the statement it ran against."""
+def _arm_cost(arm: ArmReport) -> str:
+    """An arm's cost as one cell says it: the sum, the two means, and over how many trials."""
+    if arm.cost == "unmeasured":
+        return "n/a"
+    passing = f"{arm.mean_cost_usd_passing:.4f}" if arm.mean_cost_usd_passing is not None else "n/a"
+    return (
+        f"{arm.total_cost_usd:.4f} USD total, {arm.mean_cost_usd:.4f} per trial, "
+        f"{passing} per passing trial; {arm.measured_cost_trials} of {arm.finished_trials} "
+        "trials had a cost"
+    )
+
+
+def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial, cost: float | None) -> str:
+    """One trial of the table: where it was, how it ended, the statement it ran against, and
+    what its harness reported as its cost."""
     ended = trial.outcome or trial.status
     if trial.error_code:
         ended = f"{ended} ({trial.error_code})"
@@ -475,6 +500,7 @@ def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
         status=t(trial.status),
         outcome=t(ended),
         statement=_statement(t, catalog, trial),
+        cost=t("n/a" if cost is None else f"{cost:.4f} USD"),
     )
 
 
