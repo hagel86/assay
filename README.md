@@ -223,8 +223,10 @@ With `--eval-config FILE` the app also serves the eval runs of that config's cat
 `/eval/`, read-only. Each run is a page holding what `assay eval report --json` prints, with
 the same numbers laid out and its trials — each shown with the statement it ran against and
 flagged when the statement was edited since. Each trial is a page with its patch, its logs
-and its transcript. `/eval/compare` compares any arms and holds what `assay eval compare
---json` prints. These pages answer a GET and nothing else.
+and its transcript. `/eval/compare` compares any arms, of one run or of two, and holds what
+`assay eval compare --json` prints; with one arm chosen it offers the arms of other runs that
+ran the same tasks under the same prompt template, marking each with how its run differs or
+that it does not. These pages answer a GET and nothing else.
 
 ## Evaluating agents
 
@@ -277,6 +279,13 @@ assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals,
 assay eval compare --config assay-eval.yaml --a RUN_ID:cc-sonnet --b RUN_ID:cc-opus
 assay eval replay  --config assay-eval.yaml RUN_ID TASK_ID --arm cc-sonnet
 ```
+
+Each arm of a comparison is named `RUN_ID:ARM_ID`, and the two need not be of one run: a
+rerun of one arm stands against an arm of the run it was repeated from, and is ranked with it
+when the two runs selected the same tasks and used the same prompt template. A pair whose
+runs differ is reported as unmatched, naming each field that differs with what each run
+holds, and no statistic is taken of it. An id that names no run or no arm, or is written some
+other way than `RUN:ARM`, is refused with the runs and the arms there are.
 
 Each trial runs in a container of its own. An arm with no credential gets no network at
 all. An arm with one reaches its model API through a gateway that holds the real token and

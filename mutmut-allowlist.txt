@@ -559,3 +559,6 @@ assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec loo
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁstream__mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b: running is read by its truthiness alone, so None and False are one
+
+# eval.run: a stream left out reaches print as file=None, which writes to sys.stdout as the default does
+assay.eval.run.x_run_compare__mutmut_4@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it

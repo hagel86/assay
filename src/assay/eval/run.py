@@ -1015,6 +1015,20 @@ def run_report(
     return 2 if rep.unreliable else 0
 
 
+def _arms_stored(config: EvalConfig, catalog_factory: Callable[[Path], FileCatalog]) -> str:
+    """The arms the catalog holds, for an arm written some other way than ``RUN:ARM``. A
+    catalog that was never written holds none, and is not made to learn that."""
+    root = config.catalog_path()
+    # the file a file catalog is kept in, as ``FileCatalog`` names it
+    if not (root / "catalog.sqlite").exists():
+        return "No arm is stored"
+    try:
+        with catalog_factory(root) as cat:
+            return ArmRef.stored(EvalStore(cat))
+    except CatalogError as error:
+        return f"The catalog cannot be read: {error}"
+
+
 def run_compare(
     config: EvalConfig,
     arms: Sequence[str],
@@ -1036,7 +1050,9 @@ def run_compare(
     try:
         refs = [ArmRef.parse(text) for text in arms]
     except ValueError as exc:
-        print(f"assay: {exc}", file=sys.stderr)
+        # written some other way than RUN:ARM: said with what there is to choose from, and
+        # before the catalog is opened, so that nothing is made for a typo
+        print(f"assay: {exc}. {_arms_stored(config, catalog_factory)}", file=sys.stderr)
         return 1
     with catalog_factory(config.catalog_path()) as cat:
         try:

@@ -126,18 +126,19 @@ def make_run(
     *,
     status: str = "running",
     task_set: str = HASH,
+    prompt: str = HASH,
     budget_json: str = "{}",
     backend: str = "docker",
 ) -> None:
     """A run with an arm for each of ``arms``, storing ``config`` as a run stores its own,
-    over the tasks ``task_set`` hashed, with the budget block ``budget_json`` and on the
-    sandbox backend ``backend``."""
+    over the tasks ``task_set`` hashed, with the prompt template ``prompt`` hashed, the
+    budget block ``budget_json`` and on the sandbox backend ``backend``."""
     store.create_run(
         run_id=run_id,
         config_hash=HASH,
         config_blob=catalog.put_blob(canonical_json(config).encode("utf-8")),
         task_set_hash=task_set,
-        prompt_hash=HASH,
+        prompt_hash=prompt,
         seed=11,
         sandbox_backend=backend,
         budget_json=budget_json,
@@ -967,7 +968,8 @@ def test_arms_of_runs_that_measured_another_task_set_are_unmatched_and_laid_out_
         [
             pair["a"],
             pair["b"],
-            "unmatched",
+            # the verdict, with why the pair is not ranked: the command's own words
+            f"unmatched ({pair['unmatched_reason']})",
             "none",
             "0",
             "none",

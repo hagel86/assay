@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `assay eval compare` and `/eval/compare` take arms of different runs. Two arms are ranked
+  when their runs hold the same task-set and prompt-template hashes; a pair whose runs differ
+  is unmatched, and the comparison names each field that differs with what each run holds. A
+  mistyped id is refused with the runs and the arms there are, and with the run that holds an
+  arm asked of the wrong one; one written some other way than `RUN:ARM`, with every arm there
+  is. With one arm chosen, the compare page offers the arms of other
+  runs that pair with it, each marked with how its run differs or that it does not.
 - The eval pages of the review app show a trial's flags, which were stored and shown nowhere: a Flags column in a run's trials table, and on a trial's page each flag as a badge over a line that says what it means. The badges are named from an allowlist, `assay.eval.flags.MEANINGS`, and a flag outside it gets the neutral badge and is said to be one the app knows no meaning for. `token_budget_exceeded` says the outcome may reflect the cap and not the model, and `tests_modified` says the grader left the agent's changes under the test paths out and applied the task's own tests, so that it is a note on the patch and stands on a trial that passed as on one that failed.
 
 - `environment.cache_volumes`: paths in the container that a source's test containers keep
@@ -119,6 +126,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An unmatched pair's reason in `assay eval compare` names what each run holds, where it named
+  the field alone: `unmatched (task-set hashes differ: sha256:… in run-1, sha256:… in rerun)`,
+  where it said `unmatched (task-set hashes differ)`. The JSON's `unmatched_reason` carries
+  the same text, and still begins with the field's name.
 - The review app's eval pages show how far each run got as a progress bar beside the words
   that say it, in the table of runs and on a run's page: the trials that finished over all the
   trials planned, a trial counting as finished whatever it ended in.

@@ -539,7 +539,7 @@ A 10-task smoke run is still useful before the full 60-task, 3-trial pass, to ca
 
 **8.4 Decision rules.**
 
-1. **Configuration first.** Arms that differ in resources, model version, search setting or HUT version are *unmatched*, and no ranking is published from them [IN-11], [BM-06].
+1. **Configuration first.** Arms that differ in resources, model version, search setting or HUT version are *unmatched*, and no ranking is published from them [IN-11], [BM-06]. An arm may be compared with one of another run: the two are ranked when their runs hold the same task-set hash and the same prompt-template hash, and otherwise are unmatched, the comparison naming each field that differs with what each run holds. Those two hashes are all the tool reads: it does not check that resources, model version, search setting or HUT version match, which the first sentence asks of a ranking that is to be published, and leaves to the reader.
 2. **Tie.** Call a tie when the 95% CI of the paired difference includes 0 [ST-01], [ST-04], or when the absolute difference is below 3 percentage points, which deserves skepticism until the eval configuration is documented and matched [IN-11]. Default pre-registered minimum practical difference: 3 pp [ST-20].
 3. **Difference.** "Better on correctness" requires a CI excluding 0, |Δ| ≥ 3 pp, and a report MDE below |Δ|.
 4. **"No favourite on output" is a result.** The decision moves to secondary axes in order: regressions, working time and cost, Overthinking Index, then the UX rubric. If those tie too, choose on integration or cost grounds and say so.
