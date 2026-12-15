@@ -51,10 +51,10 @@ from assay.types import Outcome
 _FIXTURES = Path(__file__).parent / "fixtures" / "harness"
 _CLAUDE = _FIXTURES / "claude_code"
 _COMMAND = ("/opt/harness/bin/claude", "-p", "--model", "{model}")
-# The spans of the recorded stream.
-READ = "toolu_01READ0000000000000000000"
-BASH = "toolu_01BASH0000000000000000000"
-EDIT = "toolu_01EDIT0000000000000000000"
+# The spans of the recorded stream: a tool call's id as Claude Code gives one.
+READ = "toolu_01READ" + "0" * 22
+BASH = "toolu_01BASH" + "0" * 22
+EDIT = "toolu_01EDIT" + "0" * 22
 
 
 def _spec(command: tuple[str, ...] = _COMMAND, usage: str = "anthropic_json") -> HarnessSpec:
@@ -69,7 +69,9 @@ def _printed(stdout: str, *, exit_code: int | None = 0) -> AgentProcessResult:
 
 def _stream(*lines: dict[str, Any] | str) -> str:
     """A stream-json log: a JSON object to a line, or a line as it is."""
-    return "".join(line if isinstance(line, str) else json.dumps(line) + "\n" for line in lines)
+    return "".join(
+        (line if isinstance(line, str) else json.dumps(line)).rstrip("\n") + "\n" for line in lines
+    )
 
 
 def _text(text: str) -> dict[str, Any]:
@@ -138,7 +140,7 @@ def _said(stdout: str, spec: HarnessSpec | None = None) -> list[tuple[str, str]]
 # How a line of result is said: the line above, and what the agent answered below it.
 _ENDING = (
     "success; 1 turn; 20 ms; cost 0.0000 USD, as the harness reports it at the list price; "
-    "tokens 10 in (7 input, 0 written to the cache, 0 read from it), 3 out\n"
+    "tokens 7 in (7 input, 0 written to the cache, 0 read from it), 3 out\n"
     "done"
 )
 _KEPT = 2_000  # the characters of one tool's input or output that a transcript keeps
@@ -185,7 +187,7 @@ def test_a_command_that_carries_the_flags_already_is_left_as_it_is(
 
     argv = ClaudeCodeAdapter(_spec(command)).invocation(_ctx()).argv
 
-    assert argv == command
+    assert argv == ("/opt/harness/bin/claude", "-p", "--model", "sonnet-4") + carried
 
 
 @pytest.mark.parametrize(
@@ -373,6 +375,29 @@ def test_a_result_in_error_says_what_went_wrong() -> None:
     assert event[1].endswith("\nerror: Command failed with exit 1")
 
 
+def test_a_line_of_result_that_says_no_cost_no_count_and_no_answer_says_so() -> None:
+    stream = _result(total_cost_usd=None, usage=None, result=None)
+
+    assert _said(_stream(stream)) == [
+        ("run_ended", "success; 1 turn; 20 ms; no cost reported; tokens none reported")
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {"type": "assistant"},
+        {"type": "assistant", "message": "a text, not blocks"},
+        {"type": "user"},
+        {"type": "user", "message": "the prompt, echoed"},
+        {"type": "user", "message": {"content": ["not a block", 3]}},
+    ],
+    ids=["no message", "text for blocks", "user with no message", "echoed prompt", "no block"],
+)
+def test_a_message_that_carries_nothing_the_adapter_reads_is_no_event(line: dict[str, Any]) -> None:
+    assert _said(_stream(line, _result())) == [("run_ended", _ENDING)]
+
+
 def test_a_denied_tool_call_is_an_event_of_its_own() -> None:
     stream = _result(
         permission_denials=[
@@ -476,13 +501,15 @@ def test_a_long_tool_input_is_cut_with_a_note_of_its_own() -> None:
 # --- the json format, and a trial -----------------------------------------------------------------
 
 
-def test_the_json_format_s_one_object_is_read_for_its_count_and_makes_no_transcript() -> None:
-    # What `claude --output-format json` prints: one object and no stream.
+def test_the_json_format_s_one_object_is_read_as_one_line_of_result() -> None:
+    # What `claude --output-format json` prints: the line of result alone, over many lines.
     one = (_FIXTURES / "cli" / "stream.json").read_text(encoding="utf-8")
+    expected = json.loads((_CLAUDE / "expected_events.json").read_text(encoding="utf-8"))
 
     report = ClaudeCodeAdapter(_spec()).report(_ctx(), _printed(one))
 
-    assert report.events == ()
+    # the one line, so the first event
+    assert report.events == (ReplayEvent(1, "run_ended", expected["events"][-1]["text"]),)
     assert report.usage == Usage(input_tokens=606_728, output_tokens=150)
     assert report.crashed is False
 

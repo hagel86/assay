@@ -13,12 +13,12 @@
     {
       "seq": 3,
       "kind": "tool_call",
-      "text": "[toolu_01READ0000000000000000000] Read {\"file_path\": \"/work/app/retry.py\"}"
+      "text": "[toolu_01READ0000000000000000000000] Read {\"file_path\": \"/work/app/retry.py\"}"
     },
     {
       "seq": 4,
       "kind": "tool_result",
-      "text": "[toolu_01READ0000000000000000000] def retry(fn, times=3):\n    for attempt in range(times):\n        try:\n            return fn()\n        except TransientError:\n            continue\n    raise TransientError(\"gave up\")"
+      "text": "[toolu_01READ0000000000000000000000] def retry(fn, times=3):\n    for attempt in range(times):\n        try:\n            return fn()\n        except TransientError:\n            continue\n    raise TransientError(\"gave up\")"
     },
     {
       "seq": 5,
