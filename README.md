@@ -250,7 +250,6 @@ harnesses:
     stdin: prompt
     env: {ANTHROPIC_BASE_URL: "{base_url}", CLAUDE_CODE_OAUTH_TOKEN: "{credential}",
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1"}
-    usage: anthropic_json
 arms:
   - {id: cc-sonnet, harness: claude_code, model: sonnet-x, credential: claude-subscription}
   - {id: cc-opus,   harness: claude_code, model: opus-y,   credential: claude-subscription}
@@ -282,8 +281,10 @@ assay eval replay  --config assay-eval.yaml RUN_ID TASK_ID --arm cc-sonnet
 what Claude Code printed as a transcript: what it said, each tool call with the tool's result,
 and how it ended. `assay eval replay` prints it and a trial's page shows it, for the trials the
 `replay` block says to keep (`store: all` by default). A tool's input or output is kept up to
-2,000 characters, and the transcript says when more was left out. `adapter: cli` with `usage:
-anthropic_json` reads the one object that `--output-format json` prints, and keeps no transcript.
+2,000 characters, and the transcript says when more was left out. The trial's token count is the
+line of result's whatever `usage` says: the adapter reads the mode for one thing, whether a stream
+that reports no count is a crash. `adapter: cli` with `usage: anthropic_json` reads the one object
+that `--output-format json` prints, and keeps no transcript.
 
 Each trial runs in a container of its own. An arm with no credential gets no network at
 all. An arm with one reaches its model API through a gateway that holds the real token and

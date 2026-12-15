@@ -27,6 +27,7 @@ from assay.eval.adapters.base import (
     Usage,
 )
 from assay.eval.adapters.cli_adapter import CliAdapter
+from assay.types import EventKind
 
 # The characters of one tool's input or output that a transcript keeps. The rest is left out and
 # the event says how much: a whole one could take the transcript past its cap, and an event too
@@ -39,6 +40,9 @@ _VERBOSE = "--verbose"
 # and read from the provider's cache, which a stream may leave out when there was none.
 _KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 _REQUIRED = frozenset({"input_tokens", "output_tokens"})
+
+# A line that is no JSON object makes an event of a kind the transcript's own.
+_UNPARSED = "unparsed"
 
 _Said = tuple[str, str]  # an event before it is numbered: its kind and its text
 
@@ -93,9 +97,9 @@ def _read(stdout: str) -> tuple[tuple[ReplayEvent, ...], Usage | None]:
     usage: Usage | None = None
     for held in _objects(stdout):
         if isinstance(held, str):
-            said.append(("unparsed", _kept(held, "line")))
+            said.append((_UNPARSED, _kept(held, "line")))
         elif held.get("type") == "system" and held.get("subtype") == "init":
-            said.append(("run_started", _started(held)))
+            said.append((EventKind.RUN_STARTED.value, _started(held)))
         elif held.get("type") == "assistant":
             said.extend(_assistant_said(held))
         elif held.get("type") == "user":
@@ -103,7 +107,7 @@ def _read(stdout: str) -> tuple[tuple[ReplayEvent, ...], Usage | None]:
         elif held.get("type") == "result":
             said.extend(
                 (
-                    "permission_denied",
+                    EventKind.PERMISSION_DENIED.value,
                     _kept(
                         _call_text(
                             one.get("tool_use_id"), one.get("tool_name"), one.get("tool_input")
@@ -113,10 +117,10 @@ def _read(stdout: str) -> tuple[tuple[ReplayEvent, ...], Usage | None]:
                 )
                 for one in _each(held.get("permission_denials"))
             )
-            said.append(("run_ended", _ended(held)))
+            said.append((EventKind.RUN_ENDED.value, _ended(held)))
             usage = _usage(held.get("usage"))
     events = tuple(
-        ReplayEvent(seq=number, kind=kind, text=text)
+        ReplayEvent(seq=number, kind=kind, text=_writable(text))
         for number, (kind, text) in enumerate(said, start=1)
     )
     return events, usage
@@ -127,7 +131,7 @@ def _objects(stdout: str) -> Iterator[dict[str, Any] | str]:
     What ``--output-format json`` prints is one object over many lines, and comes as one."""
     try:
         whole = json.loads(stdout)
-    except ValueError:
+    except (ValueError, RecursionError):  # no JSON, or nested past what a reader will recurse
         whole = None
     if isinstance(whole, dict):
         yield whole
@@ -137,7 +141,7 @@ def _objects(stdout: str) -> Iterator[dict[str, Any] | str]:
             continue
         try:
             held = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # as above, for the one line
             held = None
         yield held if isinstance(held, dict) else line
 
@@ -151,15 +155,16 @@ def _started(held: dict[str, Any]) -> str:
 def _assistant_said(held: dict[str, Any]) -> list[_Said]:
     """What one assistant message holds, block by block: its text, and the tool calls it makes."""
     blocks = _blocks(held)
-    if isinstance(blocks, str):
-        return [("message", _under(held, blocks))]
     said: list[_Said] = []
+    if isinstance(blocks, str):
+        said.append((EventKind.ASSISTANT_MESSAGE.value, _under(held, blocks)))
+        return said
     for block in _each(blocks):
         if block.get("type") == "text" and isinstance(block.get("text"), str):
-            said.append(("message", _under(held, block["text"])))
+            said.append((EventKind.ASSISTANT_MESSAGE.value, _under(held, block["text"])))
         elif block.get("type") == "tool_use":
             text = _call_text(block.get("id"), block.get("name"), block.get("input"))
-            said.append(("tool_call", _kept(_under(held, text), "tool input")))
+            said.append((EventKind.TOOL_CALL.value, _kept(_under(held, text), "tool input")))
     return said
 
 
@@ -173,7 +178,7 @@ def _results(held: dict[str, Any]) -> list[_Said]:
         if block.get("is_error"):
             text += "error: "
         text += _content(block.get("content"))
-        said.append(("tool_result", _kept(_under(held, text), "tool output")))
+        said.append((EventKind.TOOL_RESULT.value, _kept(_under(held, text), "tool output")))
     return said
 
 
@@ -214,6 +219,13 @@ def _under(held: dict[str, Any], text: str) -> str:
         return text
     agent = held.get("agent_id")
     return f"subagent {agent if agent else 'unnamed'}, started by the call {parent}: {text}"
+
+
+def _writable(text: str) -> str:
+    """``text`` as a text that can be written out. JSON may carry one half of a surrogate pair,
+    which is no character: kept as written it would be stored, and would fail every printing
+    of the transcript. Each is kept as the character that stands for what cannot be read."""
+    return "".join("\ufffd" if 0xD800 <= ord(one) <= 0xDFFF else one for one in text)
 
 
 def _kept(text: str, what: str) -> str:
