@@ -243,10 +243,10 @@ budget:
   max_tokens_per_trial: 1500000
 harnesses:
   claude_code:
-    adapter: cli
+    adapter: claude_code                             # Claude Code's stream, kept as a transcript
     bundle: /srv/assay/bundles/claude-code-2.1.3     # mounted read-only at /opt/harness
     command: ["/opt/harness/bin/claude", "-p", "--model", "{model}",
-              "--dangerously-skip-permissions", "--output-format", "json"]
+              "--dangerously-skip-permissions"]
     stdin: prompt
     env: {ANTHROPIC_BASE_URL: "{base_url}", CLAUDE_CODE_OAUTH_TOKEN: "{credential}",
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1"}
@@ -277,6 +277,13 @@ assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals,
 assay eval compare --config assay-eval.yaml --a RUN_ID:cc-sonnet --b RUN_ID:cc-opus
 assay eval replay  --config assay-eval.yaml RUN_ID TASK_ID --arm cc-sonnet
 ```
+
+`adapter: claude_code` runs the command with `--output-format stream-json --verbose` and keeps
+what Claude Code printed as a transcript: what it said, each tool call with the tool's result,
+and how it ended. `assay eval replay` prints it and a trial's page shows it, for the trials the
+`replay` block says to keep (`store: all` by default). A tool's input or output is kept up to
+2,000 characters, and the transcript says when more was left out. `adapter: cli` with `usage:
+anthropic_json` reads the one object that `--output-format json` prints, and keeps no transcript.
 
 Each trial runs in a container of its own. An arm with no credential gets no network at
 all. An arm with one reaches its model API through a gateway that holds the real token and

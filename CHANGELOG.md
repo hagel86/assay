@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `claude_code` harness adapter, which runs the command with `--output-format stream-json
+  --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
+  with the tool's result, and how it ended. `assay eval replay` prints it and a trial's page
+  shows it. A tool's input or output is kept up to 2,000 characters, and the transcript says
+  when more was left out. The trial's token count is the line of result's, with what was
+  written to and read from the cache taken into the input. A command that names another
+  output format is refused. `adapter: cli` with `usage: anthropic_json` is as it was.
+
 - `environment.cache_volumes`: paths in the container that a source's test containers keep
   between them, each mounted as a named volume of the source's own — a language's build or
   package cache, for any language. Unset, no volume is mounted. A cache must not hold test
