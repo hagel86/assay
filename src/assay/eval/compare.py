@@ -16,6 +16,7 @@ from assay.eval.report import StatsSettings, load_blob_config, stats_settings
 from assay.eval.stats import dropped_tasks, task_scores, valid_trial_count
 from assay.eval.store import EvalRun, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.types import EvalConfig
+from assay.types import Outcome
 
 UNMATCHED = "unmatched"
 TIE = "tie"
@@ -166,19 +167,12 @@ def compare(
     if len(refs) < 2:
         raise ValueError(f"compare needs at least two arms, got {len(refs)}")
 
-    runs: dict[str, EvalRun] = {}
-    for ref in refs:
-        if ref.run_id not in runs:
-            run = store.get_run(ref.run_id)
-            if run is None:
-                raise EvalStoreError(f"unknown run: {ref.run_id!r}. {_runs_stored(store)}")
-            runs[ref.run_id] = run
-    loaded = {ref: _load_arm(store, ref, runs[ref.run_id]) for ref in refs}
+    loaded = _load_arms(store, refs)
 
     comparisons = []
     for a_ref, b_ref in itertools.combinations(refs, 2):
         a, b = loaded[a_ref], loaded[b_ref]
-        run = runs[a_ref.run_id]
+        run = a.run
         comparisons.append(
             _pair(
                 a,
@@ -196,6 +190,19 @@ class _Arm:
     run: EvalRun
     trials: tuple[EvalTrial, ...]
     scores: dict[str, float]
+
+
+def _load_arms(store: EvalStore, refs: Sequence[ArmRef]) -> dict[ArmRef, _Arm]:
+    """Each arm of ``refs`` with its run and its trials; an arm that is no run's, or that its
+    run does not have, is refused with what it is and what there is to choose from."""
+    runs: dict[str, EvalRun] = {}
+    for ref in refs:
+        if ref.run_id not in runs:
+            run = store.get_run(ref.run_id)
+            if run is None:
+                raise EvalStoreError(f"unknown run: {ref.run_id!r}. {_runs_stored(store)}")
+            runs[ref.run_id] = run
+    return {ref: _load_arm(store, ref, runs[ref.run_id]) for ref in refs}
 
 
 def _runs_stored(store: EvalStore) -> str:
@@ -571,7 +578,7 @@ def _json_pair(cmp: Comparison) -> dict[str, Any]:
 
 # --- where two arms disagree, task by task --------------------------------------------------------
 
-# A stub until its first test asks for the groups: the shape of the answer and none of it.
+_EXCLUDED = frozenset({Outcome.INFRA_ERROR.value, Outcome.GRADER_ERROR.value})
 
 
 @dataclass(frozen=True)
@@ -580,6 +587,13 @@ class Side:
 
     passed: int
     valid: int
+
+    def __str__(self) -> str:
+        return f"{self.passed}/{self.valid}"
+
+    @property
+    def score(self) -> float:
+        return self.passed / self.valid
 
 
 @dataclass(frozen=True)
@@ -593,7 +607,13 @@ class ScoredTask:
 
 @dataclass(frozen=True)
 class TaskFlips:
-    """Where two arms disagree, task by task."""
+    """Where arm ``a`` and arm ``b`` disagree, task by task.
+
+    The five lists over the tasks valid in both partition them: where one arm scores higher
+    than the other, where both score 1.0, where both score 0.0, and where they score alike
+    between. ``dropped`` holds the tasks one side has no valid trial of, with what the other
+    made of it. A pair whose runs do not join carries its reason and no tasks.
+    """
 
     a: ArmRef
     b: ArmRef
@@ -605,8 +625,77 @@ class TaskFlips:
     same_between: tuple[ScoredTask, ...]
     dropped: tuple[ScoredTask, ...]
 
+    @property
+    def groups(self) -> tuple[tuple[str, tuple[ScoredTask, ...]], ...]:
+        """The six lists, each with the words a page names it by, in the order a page lays
+        them out."""
+        return (
+            (f"{self.b} scores higher", self.b_higher),
+            (f"{self.a} scores higher", self.a_higher),
+            ("both 1.0", self.both_perfect),
+            ("both 0.0", self.both_zero),
+            ("same score, between 0 and 1", self.same_between),
+            ("dropped on one side", self.dropped),
+        )
+
 
 def task_flips(store: EvalStore, a: ArmRef | str, b: ArmRef | str) -> TaskFlips:
-    """A stub: no groups yet."""
-    (a_ref, b_ref) = (one if isinstance(one, ArmRef) else ArmRef.parse(one) for one in (a, b))
-    return TaskFlips(a_ref, b_ref, None, (), (), (), (), (), ())
+    """Where arm ``a`` and arm ``b`` disagree, task by task, on the rule of :func:`compare`:
+    the same join, the same valid trials, and the same refusals for an arm that is none. A
+    pair is two arms, so one arm named twice is refused."""
+    try:
+        a_ref, b_ref = (one if isinstance(one, ArmRef) else ArmRef.parse(one) for one in (a, b))
+    except ValueError as error:
+        raise ValueError(f"{error}. {ArmRef.stored(store)}") from None
+    if a_ref == b_ref:
+        raise ValueError(f"a pair is two arms, got {a_ref} twice")
+    loaded = _load_arms(store, (a_ref, b_ref))
+    first, second = loaded[a_ref], loaded[b_ref]
+    reason = _unmatched_reason(first.run, second.run)
+    if reason is not None:
+        return TaskFlips(a_ref, b_ref, reason, (), (), (), (), (), ())
+    a_counts, b_counts = _task_counts(first.trials), _task_counts(second.trials)
+    seen = sorted({t.task_id for t in first.trials} | {t.task_id for t in second.trials})
+    scored = [ScoredTask(task, a_counts.get(task), b_counts.get(task)) for task in seen]
+    higher: list[list[ScoredTask]] = [[], []]
+    alike: list[list[ScoredTask]] = [[], [], []]
+    for one in scored:
+        if one.a is None or one.b is None:
+            continue
+        x, y = one.a.score, one.b.score
+        if y > x:
+            higher[0].append(one)
+        elif x > y:
+            higher[1].append(one)
+        elif x == 1.0:
+            alike[0].append(one)
+        elif x == 0.0:
+            alike[1].append(one)
+        else:
+            alike[2].append(one)
+    return TaskFlips(
+        a_ref,
+        b_ref,
+        None,
+        tuple(higher[1]),
+        tuple(higher[0]),
+        tuple(alike[0]),
+        tuple(alike[1]),
+        tuple(alike[2]),
+        tuple(one for one in scored if one.a is None or one.b is None),
+    )
+
+
+def _task_counts(trials: Sequence[EvalTrial]) -> dict[str, Side]:
+    """Each task's passes over its valid trials, as ``task_scores`` reads them: a finished
+    trial whose outcome is not excluded."""
+    passed: dict[str, int] = {}
+    valid: dict[str, int] = {}
+    for trial in trials:
+        if not _finished(trial) or trial.outcome in _EXCLUDED:
+            continue
+        assert trial.outcome is not None
+        valid[trial.task_id] = valid.get(trial.task_id, 0) + 1
+        if trial.outcome == Outcome.PASSED.value:
+            passed[trial.task_id] = passed.get(trial.task_id, 0) + 1
+    return {task: Side(passed.get(task, 0), count) for task, count in valid.items()}

@@ -419,7 +419,7 @@ def test_no_task_valid_in_both_arms_is_refused(tmp_path: Path) -> None:
 
 # --- where two arms disagree, task by task --------------------------------------------------------
 
-_FLIPPED = {  # scores at one epoch and at three; t6, t7 and t8 valid on one side alone
+_FLIPPED: dict[str, list[Any]] = {  # one epoch and three; t6, t7, t8 valid on one side alone
     "a": [_P, _F, _P, _F, [_P, _P, _F], [_P, _F], _X, _F, _P],
     "b": [_F, _P, _P, _F, [_P, _F, _F], [_F, _P], _P, None],
 }
@@ -448,7 +448,7 @@ def test_task_flips_puts_each_common_task_in_one_of_five_groups(tmp_path: Path) 
     assert _tasks(flips.both_zero) == ("t3",)
     assert _tasks(flips.same_between) == ("t5",)
     five = (flips.a_higher, flips.b_higher, flips.both_perfect, flips.both_zero, flips.same_between)
-    assert sum(len(group) for group in five) == cmp.n_tasks == 5
+    assert sum(len(group) for group in five) == cmp.n_tasks == 6
     assert {one.task for group in five for one in group} == common
     # a task one side has no valid trial of is dropped from that side, and named on the other
     assert [(one.task, one.a, one.b) for one in flips.dropped] == [
@@ -510,6 +510,7 @@ def test_task_flips_keeps_the_join_rule(tmp_path: Path) -> None:
     (cmp,) = _compare(cat_dir, "run-1:a", "run-2:b")
 
     assert flips.unmatched_reason == cmp.unmatched_reason
+    assert flips.unmatched_reason is not None
     assert "task-set hashes differ" in flips.unmatched_reason
     for group in (
         flips.a_higher,
