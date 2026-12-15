@@ -284,8 +284,8 @@ Each arm of a comparison is named `RUN_ID:ARM_ID`, and the two need not be of on
 rerun of one arm stands against an arm of the run it was repeated from, and is ranked with it
 when the two runs selected the same tasks and used the same prompt template. A pair whose
 runs differ is reported as unmatched, naming each field that differs with what each run
-holds, and no statistic is taken of it. An id that names no run or no arm is refused with the
-runs and the arms there are.
+holds, and no statistic is taken of it. An id that names no run or no arm, or is written some
+other way than `RUN:ARM`, is refused with the runs and the arms there are.
 
 Each trial runs in a container of its own. An arm with no credential gets no network at
 all. An arm with one reaches its model API through a gateway that holds the real token and

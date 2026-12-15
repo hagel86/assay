@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when their runs hold the same task-set and prompt-template hashes; a pair whose runs differ
   is unmatched, and the comparison names each field that differs with what each run holds. A
   mistyped id is refused with the runs and the arms there are, and with the run that holds an
-  arm asked of the wrong one. With one arm chosen, the compare page offers the arms of other
+  arm asked of the wrong one; one written some other way than `RUN:ARM`, with every arm there
+  is. With one arm chosen, the compare page offers the arms of other
   runs that pair with it and marks each other one with how its run differs.
 
 - `environment.cache_volumes`: paths in the container that a source's test containers keep
