@@ -191,7 +191,7 @@ def test_whatever_the_two_texts_each_line_is_named_by_its_marker_and_together_ar
     diff = _diff(current, draft)
 
     assert [one["text"] for one in lines[:2]] == ["--- statement", "+++ draft"][: len(lines)]
-    assert "header" not in kinds[2:]
+    assert kinds[:2] == ["header", "header"][: len(lines)] and "header" not in kinds[2:]
     assert bool(lines) == bool(diff)
     markers = {"hunk": "@@", "add": "+", "del": "-", "context": " "}
     for one in lines[2:]:
