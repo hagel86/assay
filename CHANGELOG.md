@@ -117,6 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The review app's eval pages show how far each run got as a progress bar beside the words
+  that say it, in the table of runs and on a run's page: the trials that finished over all the
+  trials planned, a trial counting as finished whatever it ended in.
 - The review app's statement editor shows the statement as it stands beside the box the draft
   is typed into — read-only, side by side where the window is wide and one under the other
   where it is not — and the preview's JSON answer carries `diff_lines`: each line of the
