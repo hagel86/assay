@@ -49,6 +49,8 @@ _FIXTURES = (paired,)
 NIGHT = "night"  # the original run, two arms
 RERUN = "rerun"  # a rerun of one arm
 OTHER_TASKS = "other-tasks-2026-12-08"
+OTHER_PROMPT = "other-prompt-2026-12-08"  # the same tasks, another prompt template
+OTHER_BOTH = "other-both-2026-12-08"  # another task set and another prompt template
 TASKS = "task-set hashes differ"
 ARMS = f"{NIGHT}:opus, {NIGHT}:sonnet, {RERUN}:haiku"  # every arm there is, sorted
 PROMPT = "prompt-template hashes differ"
@@ -226,6 +228,47 @@ def other_tasks(paired: Site, tmp_path: Path) -> Site:
         )
         make_trial(store, OTHER_TASKS, ARM_A, TASK_ID, Outcome.PASSED)
     return paired
+
+
+@pytest.fixture
+def other_prompts(other_tasks: Site, tmp_path: Path) -> Site:
+    """``other_tasks``, with a run over the same tasks under another prompt template, and one
+    under another task set and another prompt template."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    for days, run_id, task_set, prompt in (
+        (2, OTHER_PROMPT, _HASH, _OTHER_HASH),
+        (3, OTHER_BOTH, _OTHER_HASH, _OTHER_HASH),
+    ):
+        with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=days))) as cat:
+            store = EvalStore(cat)
+            make_run(
+                store,
+                cat,
+                config,
+                run_id,
+                (ARM_A,),
+                status="finished",
+                task_set=task_set,
+                prompt=prompt,
+            )
+            make_trial(store, run_id, ARM_A, TASK_ID, Outcome.PASSED)
+    return other_tasks
+
+
+def test_an_arm_of_another_run_says_which_of_the_two_it_lacks_and_holds_it_back(
+    other_prompts: Site,
+) -> None:
+    page = other_prompts.get(_compare_path(f"{PAIR}:{ARM_A}")).text
+
+    for run_id, lacks in (
+        (OTHER_TASKS, "another task set"),
+        (OTHER_PROMPT, "another prompt template"),
+        (OTHER_BOTH, "another task set and prompt template"),
+    ):
+        assert (
+            f'<option value="{run_id}:{ARM_A}" disabled>{run_id}: {ARM_A} (m1) — {lacks}</option>\n'
+            in page
+        )
 
 
 def test_the_form_groups_the_arms_under_their_runs(other_tasks: Site) -> None:

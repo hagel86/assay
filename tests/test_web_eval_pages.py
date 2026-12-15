@@ -126,15 +126,16 @@ def make_run(
     *,
     status: str = "running",
     task_set: str = HASH,
+    prompt: str = HASH,
 ) -> None:
     """A run with an arm for each of ``arms``, storing ``config`` as a run stores its own,
-    over the tasks ``task_set`` hashed."""
+    over the tasks ``task_set`` hashed and the prompt template ``prompt`` hashed."""
     store.create_run(
         run_id=run_id,
         config_hash=HASH,
         config_blob=catalog.put_blob(canonical_json(config).encode("utf-8")),
         task_set_hash=task_set,
-        prompt_hash=HASH,
+        prompt_hash=prompt,
         seed=11,
         sandbox_backend="docker",
         budget_json="{}",
