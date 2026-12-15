@@ -253,11 +253,9 @@ def _run_page(
         note = f'<p class="note">No report: {t(str(error))}.</p>\n'
         unreported = _unreported_pass_rate(t, store, run_id)
         return pages.page(t, 200, title, head + note + unreported + listed)
-    flags = ""
-    if report.incomplete:
-        flags += _INCOMPLETE
-    if report.unreliable:
-        flags += _UNRELIABLE
+    # what the report says of itself, in the order a reader needs it: not all of it is there
+    # yet, and then that what is there cannot be trusted
+    flags = (_INCOMPLETE if report.incomplete else "") + (_UNRELIABLE if report.unreliable else "")
     return pages.page(
         t,
         200,
