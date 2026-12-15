@@ -84,7 +84,7 @@ def test_the_trials_table_shows_each_flag_as_a_badge_from_the_allowlist(flagged:
     page = flagged.get(f"/eval/run/{FLAGGED}")
     body = flat(page.text)
 
-    assert "<th>Statement</th><th>Flags</th></tr></thead>" in body
+    assert "<th>Statement</th><th>Cost</th><th>Flags</th></tr></thead>" in body
     rows = _cells(page.text, "<h2>Trials</h2>")
     # each row's last cell says its flags, as text; by epoch, since the order is the store's
     assert {row[2]: row[-1] for row in rows} == {str(epoch): flags for flags, epoch in AT.items()}

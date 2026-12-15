@@ -457,7 +457,8 @@ def test_the_run_page_shows_each_trial_s_cost_and_leaves_one_that_has_none_out(
         page = running.get(f"/eval/run/{RUN}")
 
     body = flat(page.text)
-    rows = {(row[0], row[1]): row[-1] for row in _cells(page.text, "<h2>Trials</h2>")}
+    # the cost cell is the one before the flags cell #272 added at the row's end
+    rows = {(row[0], row[1]): row[-2] for row in _cells(page.text, "<h2>Trials</h2>")}
     assert rows == {
         (ARM_A, TASK_ID): "0.4213 USD",
         (ARM_A, OTHER): "0.0787 USD",
@@ -466,7 +467,7 @@ def test_the_run_page_shows_each_trial_s_cost_and_leaves_one_that_has_none_out(
         (NO_PASS, TASK_ID): "0.2500 USD",
         (NO_PASS, OTHER): "0.7500 USD",
     }
-    assert "<th>Statement</th><th>Cost</th></tr></thead>" in body
+    assert "<th>Statement</th><th>Cost</th><th>Flags</th></tr></thead>" in body
 
 
 def test_the_arms_table_shows_the_sum_the_means_and_how_many_trials_had_a_cost(
@@ -505,8 +506,8 @@ def test_a_run_whose_harnesses_said_no_cost_shows_na_and_none_and_never_a_zero(
     rows = {cells[0]: cells for cells in _cells(page.text, "<h2>Arms</h2>")}
     assert rows[ARM_A][-1] == "n/a" and rows[ARM_B][-1] == "n/a"
     trials = _cells(page.text, "<h2>Trials</h2>")
-    assert {row[-1] for row in trials} == {"n/a"}
-    assert "<th>Statement</th><th>Cost</th></tr></thead>" in body
+    assert {row[-2] for row in trials} == {"n/a"}
+    assert "<th>Statement</th><th>Cost</th><th>Flags</th></tr></thead>" in body
 
 
 def test_an_arm_whose_trials_with_a_cost_none_passed_says_no_cost_per_passing_trial(
