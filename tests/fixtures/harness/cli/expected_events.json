@@ -1,0 +1,8 @@
+{
+  "events": [],
+  "usage": {
+    "input_tokens": 30,
+    "output_tokens": 150
+  },
+  "crashed": false
+}
