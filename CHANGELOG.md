@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The review app's statement editor shows the statement as it stands beside the box the draft
+  is typed into — read-only, side by side where the window is wide and one under the other
+  where it is not — and the preview's JSON answer carries `diff_lines`: each line of the
+  unified diff with its kind (the file headers, a hunk's header, a line added, a line removed,
+  a line both share) and its text, so that an addition and a removal are each drawn in their
+  own colour. `diff` is as it was.
 - On the review app's pages a severity, an admission status and a leak flag is a badge: a small
   span whose class names the group it belongs to and, for a value the app knows, the value
   itself; any other value gets the neutral badge, and no value's text is ever made part of a
