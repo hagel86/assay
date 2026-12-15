@@ -33,9 +33,12 @@ _TOP, _BOTTOM = 14.0, 192.0
 _NARROW_LEFT, _NARROW_RIGHT = 120.0, 344.0
 _ROW = 30.0  # the height of one arm's row
 _CAP = 6.0  # how far a whisker's cap reaches on either side of it, wide
-# the wide drawing's edges: a value goes under its whisker once the whisker's top end is
-# this near the top of the plot, as over it there would be no room left for the value
+# the wide drawing's edges. A value goes over its whisker until the whisker's top end is
+# this near the top of the plot, and under it from there, so long as its bottom end is this
+# far from the bottom: between the two the whisker runs the whole plot, and the value goes
+# beside the point, where no name of an arm stands
 _NEAR_TOP = 0.95
+_NEAR_BOTTOM = 0.1
 # the narrow drawing's edge: a value goes behind its whisker once the whisker's far end is
 # this far along the plot, as beside it there would be no room left for the value
 _NEAR_END = 0.75
@@ -106,16 +109,13 @@ def _wide(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> st
         for y in (top, bottom):  # a cap across each end, so one of no length is seen
             out.append(f'<line class="cap {series}" x1="{near}" y1="{y}" x2="{far}" y2="{y}"/>\n')
         out.append(f'<circle class="{_mark(point)} {series}" cx="{x}" cy="{at}" r="4.5"/>\n')
-        # the value over the whisker; where the whisker reaches near the top of the plot,
-        # under the whisker
-        if point.high >= _NEAR_TOP:
-            beside = _y(point.low) + 16
+        if point.high < _NEAR_TOP:
+            place = f'x="{x}" y="{_n(_y(point.high) - 8)}" text-anchor="middle"'
+        elif point.low >= _NEAR_BOTTOM:
+            place = f'x="{x}" y="{_n(_y(point.low) + 16)}" text-anchor="middle"'
         else:
-            beside = _y(point.high) - 8
-        out.append(
-            f'<text class="chart-value" x="{x}" y="{_n(beside)}" text-anchor="middle">'
-            f"{_pct(point.value)}</text>\n"
-        )
+            place = f'x="{_n(center + 8)}" y="{_n(_y(point.value) + 4)}"'
+        out.append(f'<text class="chart-value" {place}>{_pct(point.value)}</text>\n')
         out.append(
             f'<text class="chart-label" x="{x}" y="204" text-anchor="end" '
             f'transform="rotate(-45 {x} 204)">{t(_cut(point.label, limit))}</text>\n'
