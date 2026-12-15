@@ -357,10 +357,12 @@ tbody tr:last-child > td {
 
 /* --- a run's progress ---------------------------------------------------------------------------- */
 
-/* the bar beside the words that name it */
+/* the bar beside the words that name it; where the two do not fit beside each other, in a
+   narrow window, the words drop under the bar whole rather than squeeze into a sliver */
 .progress {
   display: inline-flex;
-  gap: 0.6rem;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.6rem;
   align-items: center;
   font-weight: inherit;
 }
