@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mistyped id is refused with the runs and the arms there are, and with the run that holds an
   arm asked of the wrong one; one written some other way than `RUN:ARM`, with every arm there
   is. With one arm chosen, the compare page offers the arms of other
-  runs that pair with it and marks each other one with how its run differs.
+  runs that pair with it, each marked with how its run differs or that it does not.
 
 - `environment.cache_volumes`: paths in the container that a source's test containers keep
   between them, each mounted as a named volume of the source's own — a language's build or
@@ -125,6 +125,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An unmatched pair's reason in `assay eval compare` names what each run holds, where it named
+  the field alone: `unmatched (task-set hashes differ: sha256:… in run-1, sha256:… in rerun)`,
+  where it said `unmatched (task-set hashes differ)`. The JSON's `unmatched_reason` carries
+  the same text, and still begins with the field's name.
 - The review app's eval pages show how far each run got as a progress bar beside the words
   that say it, in the table of runs and on a run's page: the trials that finished over all the
   trials planned, a trial counting as finished whatever it ended in.

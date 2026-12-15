@@ -225,8 +225,8 @@ the same numbers laid out and its trials — each shown with the statement it ra
 flagged when the statement was edited since. Each trial is a page with its patch, its logs
 and its transcript. `/eval/compare` compares any arms, of one run or of two, and holds what
 `assay eval compare --json` prints; with one arm chosen it offers the arms of other runs that
-ran the same tasks under the same prompt template, and marks each other one with how its run
-differs. These pages answer a GET and nothing else.
+ran the same tasks under the same prompt template, marking each with how its run differs or
+that it does not. These pages answer a GET and nothing else.
 
 ## Evaluating agents
 
