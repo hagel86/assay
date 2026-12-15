@@ -49,9 +49,8 @@ _RUNS = """<h1>Eval runs</h1>
 <p><a href="/eval/compare">Compare arms</a></p>
 {runs}
 """
-_RUNS_TABLE = """<div class="table-wrap">
-<table class="runs">
-<thead><tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
+_RUNS_TABLE = """{table}<thead>
+<tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
 <tbody>
 {rows}</tbody>
 </table>
@@ -76,9 +75,7 @@ _RUN = """{head}<dl>
 <dt>Max excluded share</dt><dd>{share}</dd>
 </dl>
 {flags}<h2>Arms</h2>
-<div class="table-wrap">
-<table class="arms">
-<thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
+{arms_table}<thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
 <th>Planned / valid / finished / excluded</th><th>pass@1</th><th>Bootstrap CI</th>
 <th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th></tr></thead>
 <tbody>
@@ -98,9 +95,7 @@ _ARM_ROW = (
 _INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
 _UNRELIABLE = '<p class="warning">The report is unreliable.</p>\n'
 _TRIALS = """<h2>Trials</h2>
-<div class="table-wrap">
-<table class="trials">
-<thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
+{table}<thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
 <th>Statement</th></tr></thead>
 <tbody>
 {rows}
@@ -132,9 +127,7 @@ _COMPARE = """{head}<form method="get" action="/eval/compare">
 {note}{result}"""
 _OPTION = '<option value="{arm}"{selected}>{run}: {arm_id} ({model})</option>\n'
 _PAIRS = """<h2>Pairs</h2>
-<div class="table-wrap">
-<table class="pairs">
-<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
+{table}<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
 <th>CI</th><th>p (adjusted)</th><th>MDE</th><th>Status</th></tr></thead>
 <tbody>
 {rows}
@@ -186,7 +179,9 @@ def answer(
 def runs_page(store: EvalStore, t: Pen) -> Response:
     """Every run of the catalog with its arms and how far its trials got, the newest first."""
     rows = "".join(_run_row(t, store, run) for run in store.list_runs())
-    shown = _RUNS_TABLE.format(rows=rows) if rows else _NO_RUNS
+    shown = (
+        _RUNS_TABLE.format(table=pages.table_box("runs", "Runs"), rows=rows) if rows else _NO_RUNS
+    )
     return pages.page(t, 200, "Eval runs", _RUNS.format(runs=shown))
 
 
@@ -207,7 +202,8 @@ def _run_page(
     title = f"Run {run_id}"
     head = _head(t, title, ("Compare arms", "/eval/compare"))
     trials = "".join(_trial_row(t, catalog, one) for one in store.trials(run_id))
-    listed = _TRIALS.format(rows=trials) if trials else _NO_TRIALS
+    listed = _TRIALS.format(table=pages.table_box("trials", "Trials"), rows=trials)
+    listed = listed if trials else _NO_TRIALS
     try:
         report = build_report(store, run_id, catalog=catalog, config=config)
     except EmptyReportError as error:
@@ -232,6 +228,7 @@ def _run_page(
             prompt=t(report.prompt_hash),
             share=t(_pct(report.max_excluded_share)),
             flags=flags,
+            arms_table=pages.table_box("arms", "Arms"),
             arms="".join(_arm_row(t, one) for one in report.arms),
             trials=listed,
             json=t(_as_printed(render_json(report))),
@@ -330,7 +327,11 @@ def _compare_page(
             return pages.said(t, 404, "Not found", str(error))
         else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
-            result = _PAIRS.format(rows=rows, json=t(_as_printed(render_compare_json(compared))))
+            result = _PAIRS.format(
+                table=pages.table_box("pairs", "Pairs"),
+                rows=rows,
+                json=t(_as_printed(render_compare_json(compared))),
+            )
     return pages.page(
         t,
         200,

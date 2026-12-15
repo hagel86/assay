@@ -28,6 +28,11 @@ from assay.config.redact import scrub
 from assay.review.queue import HUMAN_BUCKETS, item_severity
 
 STATUSES: tuple[str, ...] = tuple(status.value for status in AdmissionStatus)
+# Each status, and every status at once, as the queue's words name them
+SAID: Mapping[str, str] = {
+    "all": "All",
+    **{one: one.replace("_", " ").capitalize() for one in STATUSES},
+}
 # What a badge may name after its group: a severity of COLLECTOR's 0-3 scale, an admission
 # status, a leak flag. A value outside its group's list is a neutral badge, and a value's text
 # is never part of a class.
@@ -57,6 +62,10 @@ LAYOUT = """<!doctype html>
 </html>
 """
 _NAV = '<nav aria-label="Review app">\n{links}</nav>\n'
+_TABLE = (
+    '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="{name}-caption">\n'
+    '<table class="{name}">\n<caption id="{name}-caption">{caption}</caption>\n'
+)
 _QUEUE_LINK = '<a href="/">Review queue</a>\n'
 _EVAL_LINK = '<a href="{href}">Eval runs</a>\n'
 _QUEUE = """<h1>Queue</h1>
@@ -69,9 +78,7 @@ _QUEUE = """<h1>Queue</h1>
 </select></label>
 <button type="submit">Show</button></p>
 </form>
-<div class="table-wrap">
-<table class="queue">
-<thead>
+{table}<thead>
 <tr>
 <th>Task</th><th>Source</th><th>Severity</th><th>Leak flags</th><th>F2P</th><th>P2P</th>
 <th>Merged</th></tr>
@@ -268,6 +275,14 @@ def item_href(task_id: str) -> str:
     return quote(task_id, safe="")
 
 
+def table_box(name: str, caption: str) -> str:
+    """What a table opens with: its caption, and the box it scrolls in — a region a keyboard
+    enters, named by the caption's ``id``. ``name`` is the table's own and tells the tables of a
+    page apart; it is a word of the page's, as is ``caption``, which comes escaped when it was
+    given."""
+    return _TABLE.format(name=name, caption=caption)
+
+
 def _listed(t: Pen, items: Sequence[object]) -> str:
     """The items as one list, or ``none``."""
     if not items:
@@ -323,6 +338,7 @@ def queue_page(
     statuses = [_option(t, "all", "every status", status)]
     statuses += [_option(t, one, one, status) for one in STATUSES]
     return _QUEUE.format(
+        table=table_box("queue", f"{SAID.get(status, t(status))} items"),
         sources="".join(options),
         statuses="".join(statuses),
         rows=rows or _QUEUE_NONE,

@@ -121,7 +121,9 @@ def tables(text: str) -> list[tuple[dict[str, str | None], dict[str, str | None]
         assert after[0] == "caption", ("the table opens with", after)
         found.append((before[1], after[1]))
     assert len(page.captions) == len(found), (page.captions, len(found))
-    return [(box, caption, words) for (box, caption), words in zip(found, page.captions)]
+    return [
+        (box, caption, words) for (box, caption), words in zip(found, page.captions, strict=True)
+    ]
 
 
 def nav_links(text: str) -> list[tuple[str, str | None]]:
@@ -398,18 +400,25 @@ def test_every_scrollable_table_is_a_labelled_focusable_region(
 ) -> None:
     """Every table sits in a box a keyboard can enter, and the box is named by the table's
     caption: who hears the page is told which table was reached before its cells."""
+    site, catalog = evals
+    compared = site.get(f"/eval/compare?arm={DAY}:{ARM_A}&arm={RUN}:{ARM_A}")
+    assert compared.status == 200, compared.text[:200]
+    asked = [
+        *html_pages(site, catalog),
+        *html_pages(*plain),
+        (f"{DAY} against {RUN}, compared", compared.text),
+    ]
     captions: set[str] = set()
-    for site, catalog in (evals, plain):
-        for asked_by, page in html_pages(site, catalog):
-            for box, caption, words in tables(page):
-                where = (asked_by, words or "a caption of no words")
-                assert words, where
-                assert box.get("tabindex") == "0", where
-                assert box.get("role") == "region", where
-                assert caption.get("id"), where
-                assert box.get("aria-labelledby") == caption["id"], where
-                assert sum(one[1].get("id") == caption["id"] for one in read(page).tags) == 1, where
-                captions.add(words)
+    for asked_by, page in asked:
+        for box, caption, words in tables(page):
+            where = (asked_by, words or "a caption of no words")
+            assert words, where
+            assert box.get("tabindex") == "0", where
+            assert box.get("role") == "region", where
+            assert caption.get("id"), where
+            assert box.get("aria-labelledby") == caption["id"], where
+            assert sum(one[1].get("id") == caption["id"] for one in read(page).tags) == 1, where
+            captions.add(words)
     # the set holds the queue under two filters, the runs, a run's arms and trials, the pairs
     assert {"Pending review items", "All items", "Runs", "Arms", "Trials", "Pairs"} <= captions, (
         captions
