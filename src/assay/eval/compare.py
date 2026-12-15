@@ -56,6 +56,16 @@ class ArmRef:
             raise ValueError(f"expected an arm as RUN:ARM, got {text!r}")
         return cls(run_id, arm_id)
 
+    @classmethod
+    def stored(cls, store: EvalStore) -> str:
+        """Every arm there is, as ``RUN:ARM`` and sorted, for an arm written some other way."""
+        said = sorted(
+            f"{run.run_id}:{arm.arm_id}"
+            for run in store.list_runs()
+            for arm in store.arms(run.run_id)
+        )
+        return f"Arms stored: {', '.join(said)}" if said else "No arm is stored"
+
 
 @dataclass(frozen=True)
 class Comparison:
@@ -145,8 +155,14 @@ def compare(
 
     The resample counts come from the config the first arm's run stored, and after that
     from ``config``, as the report reads them. The random seed is that run's.
+
+    An arm that is no run's, that a run does not have, or that is written some other way
+    than ``RUN:ARM``, is refused with what it is and what there is to choose from.
     """
-    refs = tuple(a if isinstance(a, ArmRef) else ArmRef.parse(a) for a in arms)
+    try:
+        refs = tuple(a if isinstance(a, ArmRef) else ArmRef.parse(a) for a in arms)
+    except ValueError as error:
+        raise ValueError(f"{error}. {ArmRef.stored(store)}") from None
     if len(refs) < 2:
         raise ValueError(f"compare needs at least two arms, got {len(refs)}")
 
@@ -155,7 +171,7 @@ def compare(
         if ref.run_id not in runs:
             run = store.get_run(ref.run_id)
             if run is None:
-                raise EvalStoreError(f"unknown run: {ref.run_id!r}")
+                raise EvalStoreError(f"unknown run: {ref.run_id!r}. {_runs_stored(store)}")
             runs[ref.run_id] = run
     loaded = {ref: _load_arm(store, ref, runs[ref.run_id]) for ref in refs}
 
@@ -182,9 +198,27 @@ class _Arm:
     scores: dict[str, float]
 
 
+def _runs_stored(store: EvalStore) -> str:
+    """The runs there are, for a run id that is none of them."""
+    ids = sorted(run.run_id for run in store.list_runs())
+    return f"Runs stored: {', '.join(ids)}" if ids else "No run is stored"
+
+
 def _load_arm(store: EvalStore, ref: ArmRef, run: EvalRun) -> _Arm:
-    if all(arm.arm_id != ref.arm_id for arm in store.arms(ref.run_id)):
-        raise EvalStoreError(f"run {ref.run_id!r} has no arm {ref.arm_id!r}")
+    arms = store.arms(ref.run_id)
+    if all(arm.arm_id != ref.arm_id for arm in arms):
+        said = f"run {ref.run_id!r} has no arm {ref.arm_id!r}. Its arms: "
+        said += ", ".join(sorted(arm.arm_id for arm in arms)) if arms else "none"
+        elsewhere = sorted(
+            other.run_id
+            for other in store.list_runs()
+            if other.run_id != ref.run_id
+            and any(arm.arm_id == ref.arm_id for arm in store.arms(other.run_id))
+        )
+        if elsewhere:
+            held = ", ".join(f"run {held_by!r}" for held_by in elsewhere)
+            said += f". Arm {ref.arm_id!r} is in {held}"
+        raise EvalStoreError(said)
     trials = store.trials(ref.run_id, arm_id=ref.arm_id)
     return _Arm(ref, run, trials, task_scores(trials))
 
@@ -317,12 +351,18 @@ def _pair(a: _Arm, b: _Arm, *, settings: StatsSettings, seed: int) -> Comparison
 
 
 def _unmatched_reason(a: EvalRun, b: EvalRun) -> str | None:
-    """Why two runs' arms cannot be ranked against each other, if they cannot."""
-    if a.task_set_hash != b.task_set_hash:
-        return "task-set hashes differ"
-    if a.prompt_hash != b.prompt_hash:
-        return "prompt-template hashes differ"
-    return None
+    """Why two runs' arms cannot be ranked against each other, if they cannot: each field the
+    rule needs equal and is not, with what each run holds, the first arm's run first."""
+    said = []
+    for field, named in (
+        ("task_set_hash", "task-set hashes differ"),
+        ("prompt_hash", "prompt-template hashes differ"),
+    ):
+        if getattr(a, field) != getattr(b, field):
+            said.append(
+                f"{named}: {getattr(a, field)} in {a.run_id}, {getattr(b, field)} in {b.run_id}"
+            )
+    return "; ".join(said) or None
 
 
 def _unfinished(arm: _Arm) -> int:

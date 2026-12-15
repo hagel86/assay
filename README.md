@@ -223,8 +223,10 @@ With `--eval-config FILE` the app also serves the eval runs of that config's cat
 `/eval/`, read-only. Each run is a page holding what `assay eval report --json` prints, with
 the same numbers laid out and its trials — each shown with the statement it ran against and
 flagged when the statement was edited since. Each trial is a page with its patch, its logs
-and its transcript. `/eval/compare` compares any arms and holds what `assay eval compare
---json` prints. These pages answer a GET and nothing else.
+and its transcript. `/eval/compare` compares any arms, of one run or of two, and holds what
+`assay eval compare --json` prints; with one arm chosen it offers the arms of other runs that
+ran the same tasks under the same prompt template, marking each with how its run differs or
+that it does not. These pages answer a GET and nothing else.
 
 ## Evaluating agents
 
@@ -240,17 +242,16 @@ budget:
   max_trials: 200                  # a run with more trials than this refuses to start
   max_wall_hours: 4
   max_tokens: 20000000             # required when an arm has a credential
-  max_tokens_per_trial: 1500000
+  max_tokens_per_trial: 1500000   # a token read from the provider's cache counts as a tenth of one
 harnesses:
   claude_code:
-    adapter: cli
+    adapter: claude_code                             # Claude Code's stream, kept as a transcript
     bundle: /srv/assay/bundles/claude-code-2.1.3     # mounted read-only at /opt/harness
     command: ["/opt/harness/bin/claude", "-p", "--model", "{model}",
-              "--dangerously-skip-permissions", "--output-format", "json"]
+              "--dangerously-skip-permissions"]
     stdin: prompt
     env: {ANTHROPIC_BASE_URL: "{base_url}", CLAUDE_CODE_OAUTH_TOKEN: "{credential}",
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1"}
-    usage: anthropic_json
 arms:
   - {id: cc-sonnet, harness: claude_code, model: sonnet-x, credential: claude-subscription}
   - {id: cc-opus,   harness: claude_code, model: opus-y,   credential: claude-subscription}
@@ -273,16 +274,41 @@ sandbox:
 assay eval tasks   --config assay-eval.yaml             # what a run would select, and what it leaves out
 assay eval run     --config assay-eval.yaml             # every arm on every task; prints the run id
 assay eval status  --config assay-eval.yaml RUN_ID
-assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals, wall time, tokens
+assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals, wall time, tokens, cost
 assay eval compare --config assay-eval.yaml --a RUN_ID:cc-sonnet --b RUN_ID:cc-opus
 assay eval replay  --config assay-eval.yaml RUN_ID TASK_ID --arm cc-sonnet
 ```
+
+`adapter: claude_code` runs the command with `--output-format stream-json --verbose` and keeps
+what Claude Code printed as a transcript: what it said, each tool call with the tool's result,
+and how it ended. `assay eval replay` prints it and a trial's page shows it, for the trials the
+`replay` block says to keep (`store: all` by default). A tool's input or output is kept up to
+2,000 characters, and the transcript says when more was left out. The trial's token count is the
+line of result's whatever `usage` says: the adapter reads the mode for one thing, whether a stream
+that reports no count is a crash. `adapter: cli` with `usage: anthropic_json` reads the one object
+that `--output-format json` prints, and keeps no transcript.
+Each arm of a comparison is named `RUN_ID:ARM_ID`, and the two need not be of one run: a
+rerun of one arm stands against an arm of the run it was repeated from, and is ranked with it
+when the two runs selected the same tasks and used the same prompt template. A pair whose
+runs differ is reported as unmatched, naming each field that differs with what each run
+holds, and no statistic is taken of it. An id that names no run or no arm, or is written some
+other way than `RUN:ARM`, is refused with the runs and the arms there are.
 
 Each trial runs in a container of its own. An arm with no credential gets no network at
 all. An arm with one reaches its model API through a gateway that holds the real token and
 lets nothing else through; the agent itself only ever sees a placeholder
 ([docs/DOCKER-EGRESS.md](docs/DOCKER-EGRESS.md)). Everything a run stores is scrubbed of the
-token. Work is counted in trials, wall time and tokens, never in money.
+token. Work is counted in trials, wall time and tokens, never in money. The one figure of
+money is the harness's own: a harness that reports what a trial spent at the model's list
+price (Claude Code does, in its line of result) has it shown per trial and summed per arm,
+in the report and on the run's page, as the harness's estimate and not as a bill. A trial
+whose harness said none is left out of those sums.
+
+Trials run `max_parallel` at once. A number written in the config is that number, any integer
+of 1 or more, and the parser clamps nothing. Left out, a run takes one trial for every
+`sandbox.cpus` processors and every `sandbox.memory_mb` of memory the machine has, and one at
+least. A resume with another number than the run started with is refused, as with every setting
+but the budget ([docs/SPEC.md](docs/SPEC.md), section 4.9).
 
 **What a comparison can tell you.** Tasks come from one to three repositories, and a tie is
 not evidence that two agents are equal. With 60 tasks a run can tell correctness gaps of

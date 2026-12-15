@@ -906,6 +906,79 @@ def test_the_session_records_each_refusal_the_gateway_made_on_its_own(
     assert session.placeholder not in repr(denials)
 
 
+def test_each_refusal_the_gateway_makes_itself_says_what_it_is(upstream: _Upstream) -> None:
+    # The words of each, as a client reads them: a harness told why it was refused can stop
+    # or wait, and a log read later can say which refusal it was.
+    upstream.reply(**{"status": 200, "headers": _JSON, "body": _ANTHROPIC_JSON})  # 185 tokens
+    with _running(upstream, budget=100) as (gateway, session):
+        _, _, body = _call(gateway, placeholder=None)
+        assert json.loads(body)["error"] == {
+            "type": "authentication_error",
+            "message": "invalid credential",
+        }
+        _, _, body = _call(gateway, placeholder=session.placeholder, target="/admin")
+        assert json.loads(body)["error"] == {
+            "type": "not_found_error",
+            "message": "no such path on this gateway",
+        }
+        refused = _call(gateway, placeholder=session.placeholder, body=b'{"model":"other-model"}')
+        assert refused[0] == 403
+        assert json.loads(refused[2])["error"] == {
+            "type": "permission_error",
+            "message": "model not allowed on this trial",
+        }
+        # The one reply takes the session over its budget, and the next call is refused.
+        assert _call(gateway, placeholder=session.placeholder)[0] == 200
+        _, _, body = _call(gateway, placeholder=session.placeholder)
+        error = json.loads(body)["error"]
+        assert error["type"] == "rate_limit_error"
+        assert error["message"] == (
+            "this trial's token budget is spent: a token read from the provider's cache "
+            "counts as a tenth of one"
+        )
+    assert len(upstream.requests) == 1
+
+
+def test_a_gateway_with_no_session_open_refuses_every_request_as_a_bad_credential(
+    upstream: _Upstream,
+) -> None:
+    # Before a session is opened, and after one is closed, there is no placeholder anything
+    # could present; the gateway is not a proxy for whatever asks.
+    gateway = Gateway(_config(), connection_factory=upstream.connection)
+    try:
+        status, _, body = _call(gateway, placeholder=None)
+        _, _, with_header = _call(gateway, placeholder=None, headers={"Authorization": "Bearer x"})
+    finally:
+        gateway.close()
+
+    assert status == 401
+    for refused in (body, with_header):
+        assert json.loads(refused)["error"]["type"] == "authentication_error"
+    assert upstream.requests == []
+
+
+def test_a_target_that_names_a_scheme_or_an_authority_and_not_both_is_no_path(
+    upstream: _Upstream,
+) -> None:
+    # An absolute target is refused whether it is whole or not: what is not a path on this
+    # gateway is not forwarded, whatever else it says.
+    with _running(upstream) as (gateway, session):
+        for target in ("http:/v1/messages", ":8123/v1/messages"):
+            status, _, _ = _call(gateway, placeholder=session.placeholder, target=target)
+            assert status == 404, target
+    assert upstream.requests == []
+
+
+def test_a_model_that_is_no_text_is_no_model_stated(upstream: _Upstream) -> None:
+    # Only a model the arm allows goes on; a model that is not text is none to allow or
+    # refuse, and the request goes on as one that said no model.
+    with _running(upstream) as (gateway, session):
+        for body in (b'{"model":123}', b'{"model":null}', b'{"model":["m1"]}', b'{"model":true}'):
+            status, _, _ = _call(gateway, placeholder=session.placeholder, body=body)
+            assert status == 200, body
+    assert len(upstream.requests) == 4
+
+
 def test_what_is_not_an_attempt_to_go_somewhere_is_not_a_denial(upstream: _Upstream) -> None:
     big = {"status": 200, "headers": _JSON, "body": _ANTHROPIC_JSON}  # 185 tokens in it
     upstream.reply(**big)

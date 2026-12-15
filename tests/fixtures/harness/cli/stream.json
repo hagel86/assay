@@ -1,0 +1,30 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "uuid": "9a4b0c7e-5b1e-4a4b-9a57-52d4b9b3f4c1",
+  "session_id": "6f2b1f10-9f1f-4e6e-9a3f-2d1c2a7e8b9d",
+  "duration_ms": 110400,
+  "duration_api_ms": 99100,
+  "num_turns": 4,
+  "total_cost_usd": 0.4213,
+  "usage": {
+    "input_tokens": 30,
+    "cache_creation_input_tokens": 30371,
+    "cache_read_input_tokens": 576327,
+    "output_tokens": 150,
+    "service_tier": "standard"
+  },
+  "modelUsage": {
+    "claude-haiku-4-5": {
+      "inputTokens": 30,
+      "outputTokens": 150,
+      "cacheReadInputTokens": 576327,
+      "cacheCreationInputTokens": 30371,
+      "costUSD": 0.4213,
+      "contextWindow": 200000
+    }
+  },
+  "permission_denials": [],
+  "result": "Fixed the retry: it says after how many attempts it gave up."
+}
