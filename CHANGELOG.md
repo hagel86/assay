@@ -249,6 +249,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The review app's statement preview can reach its own origin. Its content security policy
+  names `connect-src 'self'` and no other directive moves; before, a browser blocked the
+  preview's fetch under `default-src 'none'` and the page said the preview could not be asked
+  for. A prose block — the problem statement, and a text of its history — wraps a long line
+  and keeps the line breaks. A patch and the preview's diff still scroll sideways.
 - The cap on a trial's tokens (`budget.max_tokens_per_trial`) counts a token read from the provider's
   cache as a tenth of one. The gateway held every token as one, and a cache read is charged at about
   a tenth of an input token, so one trial was cut off at 606,728 tokens, 576,327 of them read from

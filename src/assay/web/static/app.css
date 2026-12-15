@@ -180,6 +180,14 @@ pre {
   tab-size: 2;
 }
 
+/* prose keeps the line breaks it was written with and wraps a long line, so a statement
+   is read down the page. A patch and the preview's diff are not prose: they stay one
+   line each and scroll sideways. */
+.prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 code {
   padding: 0.1em 0.35em;
   border-radius: 4px;

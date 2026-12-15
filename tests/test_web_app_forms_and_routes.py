@@ -191,4 +191,4 @@ def test_a_statement_that_is_no_utf8_is_shown_with_the_replacement_character(
     assert reply.status == 200, reply.text
     assert "<p>the statement as it stands</p>" in reply.text, reply.text
     replaced = shown("\ufffd\ufffd<b\ufffd")
-    assert f'<pre class="statement">{replaced}</pre>' in flat(reply.text), reply.text
+    assert f'<pre class="statement prose">{replaced}</pre>' in flat(reply.text), reply.text

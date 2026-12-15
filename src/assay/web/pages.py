@@ -96,7 +96,7 @@ _HEAD = """<h1>{task}</h1>
 """
 _NOTE = '<p class="{kind}">{text}</p>\n'
 _STATEMENT = """<section id="statement"><h2>Problem statement</h2>
-<pre class="statement">{text}</pre>
+<pre class="statement prose">{text}</pre>
 {history}</section>
 """
 _HISTORY = """<h3>Statement history</h3>
@@ -485,7 +485,7 @@ _EDITOR = """<section id="editor"><h2>Edit the statement</h2>
 """
 _VERSION = """<h1>{task}</h1>
 <p>{said}</p>
-<pre class="statement">{text}</pre>
+<pre class="statement prose">{text}</pre>
 <p><a href="/item/{href}">Back to the item</a></p>
 """
 

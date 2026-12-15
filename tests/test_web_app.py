@@ -93,6 +93,38 @@ def flat(text: str) -> str:
     return re.sub(r">\s+<", "><", text)
 
 
+def _open_tags(page: str, tag: str) -> list[str]:
+    """The opening tags of ``tag`` on a page, attributes included."""
+    return re.findall(rf"<{tag}\b[^>]*>", page)
+
+
+def _classes(tag: str) -> list[str]:
+    """The classes an opening tag names."""
+    found = re.search(r'\bclass="([^"]*)"', tag)
+    return found.group(1).split() if found else []
+
+
+def _declarations(css: str, selector: str) -> str:
+    """The declarations of every rule whose selector list names ``selector`` exactly,
+    comments aside. A selector the sheet does not write has none."""
+    bare = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    bodies = []
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", bare):
+        names = [one.strip() for one in sel.split(",")]
+        if selector in names:
+            bodies.append(body)
+    return "\n".join(bodies)
+
+
+def _value(body: str, prop: str) -> str:
+    """The last value a declaration block gives ``prop``, or nothing when it sets none.
+    The last one wins, as it does in a style sheet."""
+    found = ""
+    for match in re.finditer(rf"(?:^|[;\n])\s*{re.escape(prop)}\s*:\s*([^;]+)", body):
+        found = match.group(1).strip()
+    return found
+
+
 def badges(group: str, *values: str, sep: str = "") -> str:
     """``values`` as the pages badge them: a span whose class names the group and the value.
     Two badges stand with nothing between on a page read through ``flat``, and with ``sep``
@@ -439,8 +471,30 @@ def test_every_answer_carries_the_content_security_policy(site: Site) -> None:
 
     assert POLICY == (
         "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; "
-        "form-action 'self'; frame-ancestors 'none'"
+        "form-action 'self'; frame-ancestors 'none'; connect-src 'self'"
     )
+
+
+def _sources(policy: str, name: str) -> tuple[str, ...]:
+    """The sources one directive of a content security policy names, in the order written.
+    A directive the policy does not set names nothing."""
+    for part in policy.split(";"):
+        words = part.split()
+        if words and words[0] == name:
+            return tuple(words[1:])
+    return ()
+
+
+def test_the_served_policy_lets_a_page_connect_to_itself_and_nothing_broader(site: Site) -> None:
+    """The preview posts to its own origin with fetch, and the page's policy is what allows
+    or blocks that. connect-src must name ``'self'`` and nothing broader: no star, no
+    ``http:`` or ``https:`` scheme, and no other host."""
+    header = site.get(item()).headers.get("content-security-policy", "")
+    sources = _sources(header, "connect-src")
+    assert sources == ("'self'",)
+    assert "*" not in sources
+    assert not any(source.startswith(("http:", "https:")) for source in sources)
+    assert not any("://" in source for source in sources)
 
 
 def test_no_page_holds_an_inline_script_or_a_style_attribute(site: Site) -> None:
@@ -532,7 +586,7 @@ def test_the_item_page_shows_the_statement_the_tests_and_the_gates(
         f"<p>{badges('status', 'pending_review')}, severity {badges('severity', '2')}</p>" in page
     )
     assert "source payments-core, pull 4821, merged 2026-11-16" in page
-    assert f'<pre class="statement">{shown(statement)}</pre>' in page
+    assert f'<pre class="statement prose">{shown(statement)}</pre>' in page
     assert f"leak flags: {badges('flag', 'code_block', 'gold_line', 'new_identifier')}" in page
     leaks = (
         f"leaked from the fix: code_block ({shown(DRAIN)}), gold_line ({shown(DRAIN)}), "
@@ -610,6 +664,53 @@ def test_the_patches_are_shown_as_diffs_with_the_gold_patch_folded(
         f'<details open><summary>Test patch</summary><pre class="patch">{patched}</pre></details>'
         in admitted
     )
+
+
+def test_the_statement_is_prose_and_a_patch_is_not(site: Site, tmp_path: Path) -> None:
+    """The problem statement and a text of its history are prose: the page marks them so, and
+    the style sheet wraps a long line of that class while keeping the breaks. A patch, the
+    preview's diff and a run's log are not, so they still scroll sideways. Every textarea
+    wraps: none turns wrapping off, and the sheet does not stop one."""
+    page = site.get(item()).text
+    pres = _open_tags(page, "pre")
+    statements = [one for one in pres if "statement" in _classes(one)]
+    patches = [one for one in pres if "patch" in _classes(one)]
+    diffs = [one for one in pres if 'id="diff"' in one]
+    assert statements
+    assert all("prose" in _classes(one) for one in statements), statements
+    assert patches
+    assert all("prose" not in _classes(one) for one in patches), patches
+    assert diffs
+    assert all("prose" not in _classes(one) for one in diffs), diffs
+
+    ref = stored(tmp_path / SERVED, TASK_ID).problem_statement_ref
+    history = [
+        one
+        for one in _open_tags(site.get(f"{item()}/statement/{ref}").text, "pre")
+        if "statement" in _classes(one)
+    ]
+    assert history
+    assert all("prose" in _classes(one) for one in history), history
+    logs = [
+        one for one in _open_tags(site.get(item(REFUSED)).text, "pre") if "log" in _classes(one)
+    ]
+    assert logs
+    assert all("prose" not in _classes(one) for one in logs), logs
+
+    areas = _open_tags(page, "textarea")
+    assert areas
+    assert all('wrap="off"' not in one for one in areas), areas
+    css = site.get("/static/app.css").text
+    prose = _declarations(css, ".prose")
+    assert _value(prose, "white-space") == "pre-wrap"
+    assert _value(prose, "overflow-wrap") == "anywhere"
+    assert "pre-wrap" not in _declarations(css, "pre")
+    assert "pre-wrap" not in _declarations(css, ".patch")
+    assert "pre-wrap" not in _declarations(css, "#diff")
+    textarea_css = _declarations(css, "textarea")
+    assert textarea_css
+    assert "nowrap" not in textarea_css
+    assert re.search(r"white-space\s*:\s*pre\s*(?:;|$)", textarea_css) is None
 
 
 def test_a_rejected_pull_is_shown_by_its_decision_with_what_its_runs_printed(site: Site) -> None:
@@ -1095,7 +1196,7 @@ def test_an_edit_through_the_web_writes_the_rows_the_command_writes(
         f"<p>{badges('status', 'pending_review')}, severity {badges('severity', '1')}</p>" in page
     )
     assert '<p class="notice">Statement saved.</p>' in page
-    assert f'<pre class="statement">{shown(statement_of(tmp_path / SERVED))}</pre>' in page
+    assert f'<pre class="statement prose">{shown(statement_of(tmp_path / SERVED))}</pre>' in page
     history = (
         '<h3>Statement history</h3><ol class="history">'
         f"<li>{LATER.isoformat()} by hana: it showed the fix"
@@ -1269,13 +1370,15 @@ def test_every_text_of_the_history_is_readable_and_no_other_blob_is(
 
     original = flat(site.get(f"{item()}/statement/{one.old_ref}").text)
     assert f"<main><h1>{TASK_ID}</h1><p>the text before edit 1</p>" in original
-    assert f'<pre class="statement">{shown(first)}</pre>' in original
+    assert f'<pre class="statement prose">{shown(first)}</pre>' in original
     middle = flat(site.get(f"{item()}/statement/{one.new_ref}").text)
     assert f"<main><h1>{TASK_ID}</h1><p>the text after edit 1, before edit 2</p>" in middle
-    assert f'<pre class="statement">{shown(build_statement(CLEAN, "", canary))}</pre>' in middle
+    cleaned = shown(build_statement(CLEAN, "", canary))
+    assert f'<pre class="statement prose">{cleaned}</pre>' in middle
     last = flat(site.get(f"{item()}/statement/{two.new_ref}").text)
     assert f"<main><h1>{TASK_ID}</h1><p>the statement as it stands, after edit 2</p>" in last
-    assert f'<pre class="statement">{shown(build_statement(LATER_TEXT, "", canary))}</pre>' in last
+    later = shown(build_statement(LATER_TEXT, "", canary))
+    assert f'<pre class="statement prose">{later}</pre>' in last
     assert f'<p><a href="{item()}">Back to the item</a></p>' in last
 
     other = stored(tmp_path / SERVED, OTHER).problem_statement_ref
