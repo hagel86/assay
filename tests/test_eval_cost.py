@@ -36,9 +36,9 @@ from test_web_eval_pages import (
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
-from assay.eval.cost import cost_in_log
+from assay.eval.cost import cost_in_log, trial_costs
 from assay.eval.report import build_report, render_json, render_text
-from assay.eval.store import EvalArm, EvalStore
+from assay.eval.store import EvalArm, EvalStore, EvalTrial
 from assay.types import Outcome
 from assay.web.app import WebApp
 
@@ -158,13 +158,69 @@ def test_what_the_harness_said_last_is_what_counts() -> None:
     assert cost_in_log(followed.decode("utf-8")) == 0.7
 
 
+def test_a_cost_too_large_for_a_float_is_no_cost_and_raises_nothing() -> None:
+    # json reads a number of any size; a float holds none of 10**400, and no sum could either.
+    assert cost_in_log('{"type":"result","total_cost_usd":' + "9" * 400 + "}") is None
+
+
+def test_a_log_nested_deeper_than_a_json_reader_reads_is_no_cost_and_raises_nothing() -> None:
+    # An agent may echo a structure of any depth; a line the reader cannot read is passed by.
+    deep = '{"a":' + "[" * 10_000 + "]" * 10_000 + ',"total_cost_usd":0.5}'
+
+    assert cost_in_log(deep) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"usage": {"total_cost_usd": 0.5}}',  # the key, held under another
+        '["total_cost_usd"]',
+        '"total_cost_usd"',
+        '{"type": "result", "total_cost_usd_seen": true}',
+    ],
+)
+def test_a_line_that_spells_the_key_and_does_not_hold_it_is_no_cost(line: str) -> None:
+    assert cost_in_log(line) is None
+    assert cost_in_log(f'{{"type": "assistant"}}\n{line}\n') is None
+
+
+def test_a_negative_zero_is_read_as_zero() -> None:
+    # -0.0 is 0 or more as Python reads it, and it would carry its minus onto the page.
+    found = cost_in_log('{"type":"result","total_cost_usd":-0.0}')
+
+    assert found == 0.0 and math.copysign(1.0, found) == 1.0
+
+
+def test_a_log_that_is_no_utf8_is_read_for_all_that_is_text_in_it(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path / "cat") as cat:
+        kept = cat.put_blob(b"\xff\xfe\x00 said\n" + b'{"total_cost_usd": 0.25}\n')
+        trial = EvalTrial("t1", "r", "a", "x", 0, "done", agent_log_ref=kept)
+
+        assert trial_costs(cat, [trial]) == {"t1": 0.25}
+
+
+def test_a_log_that_cannot_be_read_is_no_cost(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path / "cat") as cat:
+        gone = EvalTrial("t1", "r", "a", "x", 0, "done", agent_log_ref="sha256:" + "0" * 64)
+
+        assert trial_costs(cat, [gone]) == {"t1": None}
+
+
+_json_values = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.text(max_size=4),
+    lambda parts: (
+        st.lists(parts, max_size=2) | st.dictionaries(st.text(max_size=4), parts, max_size=2)
+    ),
+    max_leaves=6,
+)
+# an int of any size: json reads one no float holds, and the reader must not raise on it
 _amounts = st.one_of(
     st.none(),
     st.booleans(),
-    st.integers(-(10**9), 10**9),
+    st.integers(),
     st.floats(allow_nan=True, allow_infinity=False, width=64),
     st.text(max_size=12),
-    st.lists(st.integers(0, 5), max_size=2),
+    _json_values,
 )
 _noise = st.sampled_from(["", "{", "not json", '{"type":"assistant"}', "[1,2]", "x" * 300])
 
@@ -184,9 +240,11 @@ def test_any_log_at_all_is_read_for_a_cost_or_for_none_and_never_raises(
     line is, it is None. Kills the mutants of ``cost_in_log`` that take the first line's cost
     for the last's, that read another key, that take text or a bool for an amount, and that
     raise on a line that is no JSON."""
-    usable = (
-        isinstance(amount, (int, float)) and not isinstance(amount, bool) and math.isfinite(amount)
-    )
+    try:
+        fits = math.isfinite(amount)
+    except OverflowError:  # an int no float holds
+        fits = False
+    usable = isinstance(amount, (int, float)) and not isinstance(amount, bool) and fits
     last = {"type": "result", "total_cost_usd": amount}
     lines = [noise if as_noise else json.dumps(_result(0.5)) for noise, as_noise in before]
     text = "\n".join([*lines, json.dumps(last), tail])
@@ -194,6 +252,8 @@ def test_any_log_at_all_is_read_for_a_cost_or_for_none_and_never_raises(
     found = cost_in_log(text)
 
     assert found == (float(amount) if usable and amount >= 0 else None)
+    if found is not None:
+        assert math.copysign(1.0, found) == 1.0  # a negative zero is read as zero
 
 
 # --- a run to report on ------------------------------------------------------------------
@@ -273,7 +333,8 @@ def test_an_arm_with_no_passing_trial_has_no_cost_per_pass_and_never_a_division_
 
     assert (no_pass.total_cost_usd, no_pass.mean_cost_usd_passing) == (1.0, None)
     assert "per passing trial NA" in text
-    assert json.loads(shown_json)["arms"][2]["mean_cost_usd_passing"] is None
+    shown = {arm["arm_id"]: arm for arm in json.loads(shown_json)["arms"]}
+    assert shown["no_pass"]["mean_cost_usd_passing"] is None
 
 
 def test_an_arm_no_harness_said_a_cost_for_is_unmeasured_and_holds_nulls(tmp_path: Path) -> None:

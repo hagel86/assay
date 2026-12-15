@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -682,8 +682,24 @@ def assert_prices_nothing_of_its_own(text: str, shown_json: str) -> None:
         assert "price" not in lowered.replace("list price", ""), line
     for word in ("price", *_Signs):
         assert word not in shown_json.lower(), word
-    keys = {key for arm in json.loads(shown_json)["arms"] for key in arm}
+    held = json.loads(shown_json)
+    keys = {key for arm in held["arms"] for key in arm}
     assert {key for key in keys if "cost" in key or "usd" in key} == _COST_KEYS
+    for value in _strings(held):
+        assert "cost" not in value.lower() and "usd" not in value.lower(), value
+
+
+def _strings(held: Any) -> Iterator[str]:
+    """Every string the JSON holds as a value, under any key and at any depth; a key is
+    not one."""
+    if isinstance(held, dict):
+        for one in held.values():
+            yield from _strings(one)
+    elif isinstance(held, list):
+        for one in held:
+            yield from _strings(one)
+    elif isinstance(held, str):
+        yield held
 
 
 _TOKEN_BUDGET = canonical_json(
