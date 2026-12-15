@@ -691,11 +691,13 @@ def test_the_permutations_a_run_stored_are_read_and_the_configs_stand_in_where_i
 
 
 def test_the_refusals_are_counted_the_most_refused_first_and_by_who_was_refused() -> None:
+    # c.com was refused before a.com was, and its port is the lower: neither the order they
+    # came in nor their ports put a.com first; its name does.
     denials = [
         EgressDenial(_NOW, "b.com", 443, "denied"),
-        EgressDenial(_NOW, "a.com", 8443, "denied"),
-        EgressDenial(_NOW, "b.com", 443, "denied"),
         EgressDenial(_NOW, "c.com", 443, "denied"),
+        EgressDenial(_NOW, "b.com", 443, "denied"),
+        EgressDenial(_NOW, "a.com", 8443, "denied"),
     ]
 
     assert count_denials(denials) == (
