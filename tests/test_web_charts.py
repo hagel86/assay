@@ -34,12 +34,38 @@ def tagged(root: ET.Element, klass: str) -> list[ET.Element]:
     return [one for one in root.iter() if klass in (one.get("class") or "").split()]
 
 
+def attr(element: ET.Element, name: str) -> str:
+    """An attribute the chart wrote on ``element``; one it left out fails the test."""
+    value = element.get(name)
+    assert value is not None, (name, name in element.attrib, element.tag)
+    return value
+
+
+def text_of(element: ET.Element) -> str:
+    """The text the chart wrote in ``element``."""
+    assert element.text is not None, element.tag
+    return element.text
+
+
+def by_id(root: ET.Element, id: str) -> ET.Element:
+    """The element of ``root`` named by ``id``."""
+    found = root.find(f".//*[@id='{id}']")
+    assert found is not None, id
+    return found
+
+
+def read(markup: str, name: str) -> str:
+    """The value of attribute ``name`` on a chart's opening tag."""
+    found = re.search(rf'{name}="([^"]*)"', markup[: markup.index(">")])
+    assert found is not None, (name, markup[:80])
+    return found[1]
+
+
 def smallest_text_px(markup: str) -> float:
     """How tall a chart's text is in a 360px window: its ``font-size`` times 360 over the width
     of its ``viewBox``, read off its opening tag. A 400px window holds about that much."""
-    opening = markup[markup.index("<svg ") : markup.index(">", markup.index("<svg "))]
-    _, _, width, _ = (float(one) for one in re.search(r'viewBox="([^"]*)"', opening)[1].split())
-    return float(re.search(r'font-size="([^"]*)"', opening)[1]) * 360 / width
+    _, _, width, _ = (float(one) for one in read(markup, "viewBox").split())
+    return float(read(markup, "font-size")) * 360 / width
 
 
 def test_dot_whisker_is_an_labelled_image() -> None:
@@ -47,13 +73,13 @@ def test_dot_whisker_is_an_labelled_image() -> None:
     wide drawing and the narrow one are each an image of their own, each named by its own."""
     out = charts.dot_whisker(TWO, T)
 
-    assert out.startswith('<svg role="img" aria-labelledby="p-title p-desc">')
+    assert out.startswith('<svg role="img" aria-labelledby="p-title p-desc" ')
     assert '<title id="p-title">Pass rate per arm</title>' in out
     assert '<desc id="p-desc">' in out
     narrow, _ = svg_of(out, "narrow")
     assert narrow.get("aria-labelledby") == "p-narrow-title p-narrow-desc"
-    assert narrow.find(".//*[@id='p-narrow-title']").text == "Pass rate per arm"
-    assert narrow.find(".//*[@id='p-narrow-desc']").text
+    assert text_of(by_id(narrow, "p-narrow-title")) == "Pass rate per arm"
+    assert text_of(by_id(narrow, "p-narrow-desc")) == text_of(by_id(svg_of(out)[0], "p-desc"))
 
 
 def test_chart_text_is_escaped() -> None:
@@ -73,9 +99,10 @@ def test_chart_truncates_before_it_escapes() -> None:
 
     for kind in ("wide", "narrow"):
         root, _ = svg_of(out, kind)
-        (label,) = [one.text for one in tagged(root, "chart-label")]
+        (label,) = [text_of(one) for one in tagged(root, "chart-label")]
         assert html.unescape(label) == "<b>" + "y" * 12 + "…", (kind, label)
-    assert "y" * 13 not in out
+    # the whole name is said where there is room for it: in the summary and in the table
+    assert "&lt;b&gt;" + "y" * 40 + " has the highest pass rate" in out
 
 
 def test_chart_has_no_style_attribute_or_style_element() -> None:
@@ -92,14 +119,14 @@ def test_dot_whisker_plots_each_point_at_its_value() -> None:
     wide, _ = svg_of(charts.dot_whisker(TWO, T))
     narrow, _ = svg_of(charts.dot_whisker(TWO, T), "narrow")
 
-    bottom, top = (float(one.get("cy")) for one in tagged(wide, "point"))
+    bottom, top = (float(attr(one, "cy")) for one in tagged(wide, "point"))
     assert bottom > top
     assert (bottom, top) == (192.0, 14.0)
-    left, right = (float(one.get("cx")) for one in tagged(narrow, "point"))
+    left, right = (float(attr(one, "cx")) for one in tagged(narrow, "point"))
     assert left < right
     assert (left, right) == (120.0, 344.0)
-    assert [one.text for one in tagged(wide, "chart-value")] == ["0.0%", "100.0%"]
-    assert [one.text for one in tagged(narrow, "chart-value")] == ["0.0%", "100.0%"]
+    assert [text_of(one) for one in tagged(wide, "chart-value")] == ["0.0%", "100.0%"]
+    assert [text_of(one) for one in tagged(narrow, "chart-value")] == ["0.0%", "100.0%"]
 
 
 def test_whisker_is_drawn_for_a_degenerate_interval() -> None:
@@ -108,10 +135,12 @@ def test_whisker_is_drawn_for_a_degenerate_interval() -> None:
     wide, _ = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.5, 0.5, 0.5, 1)], T))
 
     (line,) = tagged(wide, "whisker")
-    assert (line.get("y1"), line.get("y2")) == ("103", "103")
-    assert [(one.get("y1"), one.get("y2")) for one in tagged(wide, "cap")] == [("103", "103")] * 2
+    assert (attr(line, "y1"), attr(line, "y2")) == ("103", "103")
+    assert [(attr(one, "y1"), attr(one, "y2")) for one in tagged(wide, "cap")] == [
+        ("103", "103")
+    ] * 2
     (point,) = tagged(wide, "point")
-    assert point.get("cy") == "103"
+    assert attr(point, "cy") == "103"
 
 
 def test_dot_whisker_writes_one_chart_and_its_summary() -> None:
@@ -137,13 +166,13 @@ def test_dot_whisker_writes_one_chart_and_its_summary() -> None:
         '<line class="cap series-1" x1="129" y1="192" x2="141" y2="192"/>\n'
         '<circle class="point series-1" cx="135" cy="192" r="4.5"/>\n'
         '<text class="chart-value" x="135" y="166.2" text-anchor="middle">0.0%</text>\n'
+        '<text class="chart-label" x="135" y="204" text-anchor="end" '
+        'transform="rotate(-45 135 204)">arm-a</text>\n'
         '<line class="whisker series-2" x1="317" y1="14" x2="317" y2="31.8"/>\n'
         '<line class="cap series-2" x1="311" y1="14" x2="323" y2="14"/>\n'
         '<line class="cap series-2" x1="311" y1="31.8" x2="323" y2="31.8"/>\n'
         '<circle class="point series-2" cx="317" cy="14" r="4.5"/>\n'
         '<text class="chart-value" x="317" y="47.8" text-anchor="middle">100.0%</text>\n'
-        '<text class="chart-label" x="135" y="204" text-anchor="end" '
-        'transform="rotate(-45 135 204)">arm-a</text>\n'
         '<text class="chart-label" x="317" y="204" text-anchor="end" '
         'transform="rotate(-45 317 204)">arm-b</text>\n'
         "</svg>\n"
@@ -185,7 +214,7 @@ def test_a_hollow_point_is_drawn_hollow_and_named_in_a_legend() -> None:
     out = charts.dot_whisker([charts.Point("arm-a", 0.5, 0.4, 0.6, 12, hollow=True)], T)
 
     wide, _ = svg_of(out)
-    assert [one.get("class") for one in tagged(wide, "point-hollow")] == ["point-hollow series-1"]
+    assert [attr(one, "class") for one in tagged(wide, "point-hollow")] == ["point-hollow series-1"]
     assert not tagged(wide, "point")
     assert (
         out.count(
@@ -237,7 +266,7 @@ def test_a_series_takes_its_colour_from_the_first_four_in_order_and_round() -> N
 
     wide, _ = svg_of(charts.dot_whisker(six, T))
 
-    assert [one.get("class") for one in tagged(wide, "point")] == [
+    assert [attr(one, "class") for one in tagged(wide, "point")] == [
         f"point series-{n}" for n in (1, 2, 3, 4, 1, 2)
     ]
 
@@ -250,8 +279,11 @@ def test_a_name_is_cut_to_sixteen_characters_and_shorter_where_arms_are_crowded(
     wide, _ = svg_of(charts.dot_whisker(crowded, T))
     narrow, _ = svg_of(charts.dot_whisker(crowded, T), "narrow")
 
-    assert [one.text for one in tagged(wide, "chart-label")][:2] == ["arm-numbe…", "arm-numbe…"]
-    assert [one.text for one in tagged(narrow, "chart-label")][:2] == [
+    assert [text_of(one) for one in tagged(wide, "chart-label")][:2] == [
+        "arm-numbe…",
+        "arm-numbe…",
+    ]
+    assert [text_of(one) for one in tagged(narrow, "chart-label")][:2] == [
         "arm-number-01",
         "arm-number-02",
     ]
