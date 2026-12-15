@@ -135,7 +135,7 @@ def _plan_epochs(
     _finish(store, run_id, planned, [outcome for trials in per_task for outcome in trials])
 
 
-def _seed_tasks(cat: FileCatalog, buckets: dict[int, str]) -> None:
+def _seed_tasks(cat: FileCatalog, buckets: dict[int, str | None]) -> None:
     now = datetime(2026, 12, 1, tzinfo=UTC)
     ref = cat.put_blob(b"data")
     for idx, bucket in buckets.items():
