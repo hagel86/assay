@@ -216,8 +216,8 @@ def test_the_command_says_which_runs_and_arms_there_are_when_an_id_is_mistyped(
 def other_tasks(paired: Site, tmp_path: Path) -> Site:
     """``paired``, with one more finished run over another task set, its prompt the same."""
     config = load_eval_config(tmp_path / "assay-eval.yaml")
-    # an hour after the newest run, so that the page lists it first
-    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(hours=1))) as catalog:
+    # a day after the newest run, so that the page lists it first
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=1))) as catalog:
         store = EvalStore(catalog)
         make_run(
             store, catalog, config, OTHER_TASKS, (ARM_A,), status="finished", task_set=_OTHER_HASH
@@ -266,7 +266,7 @@ def test_a_pair_that_cannot_be_compared_says_on_the_page_which_field_differs_and
     page = other_tasks.get(_compare_path(f"{PAIR}:{ARM_A}", f"{OTHER_TASKS}:{ARM_A}"))
 
     assert page.status == 200
-    (row, _) = _cells(page.text, "<h2>Pairs</h2>")
+    (row,) = _cells(page.text, "<h2>Pairs</h2>")
     assert row[2] == f"unmatched ({TASKS}: {_HASH} in {PAIR}, {_OTHER_HASH} in {OTHER_TASKS})"
 
 
@@ -274,6 +274,5 @@ def test_a_mistyped_run_on_the_page_lists_the_runs(other_tasks: Site) -> None:
     reply = other_tasks.get(_compare_path(f"{PAIR}:{ARM_A}", "pari:arm-a"))
 
     assert reply.status == 404
-    assert shown(f"unknown run: 'pari'. Runs stored: {RUN}, {DAY}, {OTHER_TASKS}, {PAIR}") in (
-        reply.text
-    )
+    runs = ", ".join(sorted((RUN, DAY, OTHER_TASKS, PAIR)))
+    assert shown(f"unknown run: 'pari'. Runs stored: {runs}") in reply.text

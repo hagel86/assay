@@ -179,13 +179,14 @@ def test_an_unmatched_pair_prints_its_reason_and_nothing_to_rank_it_by(tmp_path:
     for other, reason in cases:
         result = _result(cat_dir, "run-1:zero", f"{other}:a")
         text = render_text(result)
-        assert f"verdict: unmatched ({reason})" in text
+        said = f"{reason}: {_HASH} in run-1, {_OTHER_HASH} in {other}"
+        assert f"verdict: unmatched ({said})" in text
         assert "not ranked" in text
         for absent in ("delta", "pass@1", "MDE", "p =", "CI"):
             assert absent not in text
         got = json.loads(render_json(result))["comparisons"][0]
         assert got["verdict"] == "unmatched"
-        assert got["unmatched_reason"] == reason
+        assert got["unmatched_reason"] == said
         assert got["delta"] is None
 
 
@@ -257,7 +258,10 @@ def test_eval_compare_cli_prints_text_or_json_and_exits_1_when_refused(
     assert len(json.loads(capsys.readouterr().out)["comparisons"]) == 3
 
     assert cli.main([*base, "--a", "run-1:zero", "--b", "other:a"]) == 1
-    assert "verdict: unmatched (task-set hashes differ)" in capsys.readouterr().out
+    assert (
+        f"verdict: unmatched (task-set hashes differ: {_HASH} in run-1, {_OTHER_HASH} in other)"
+        in capsys.readouterr().out
+    )
 
     assert cli.main([*base, "--a", "run-1:zero"]) == 1
     assert "two arms" in capsys.readouterr().err

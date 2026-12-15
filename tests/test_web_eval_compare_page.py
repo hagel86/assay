@@ -72,17 +72,23 @@ def stored(paired: Site, tmp_path: Path) -> Site:
 # --- the form, and the page without arms ---------------------------------------------------------
 
 
-def test_the_form_offers_each_arm_of_every_run_with_its_run_and_model(paired: Site) -> None:
+def test_the_form_offers_each_arm_of_every_run_under_its_run_with_its_model(paired: Site) -> None:
     page = paired.get("/eval/compare")
 
     assert page.status == 200
     assert (
         '<select name="arm" multiple size="8">\n'
+        '<optgroup label="night-2026-12-09">\n'
         '<option value="night-2026-12-09:arm-a">night-2026-12-09: arm-a (m1)</option>\n'
         '<option value="night-2026-12-09:arm-b">night-2026-12-09: arm-b (m2)</option>\n'
+        "</optgroup>\n"
+        '<optgroup label="day-2026-12-08">\n'
         '<option value="day-2026-12-08:arm-a">day-2026-12-08: arm-a (m1)</option>\n'
+        "</optgroup>\n"
+        '<optgroup label="pair-2026-12-07">\n'
         '<option value="pair-2026-12-07:arm-a">pair-2026-12-07: arm-a (m1)</option>\n'
         '<option value="pair-2026-12-07:arm-b">pair-2026-12-07: arm-b (m2)</option>\n'
+        "</optgroup>\n"
         "\n</select>"
     ) in page.text
 

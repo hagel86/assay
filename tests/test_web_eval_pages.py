@@ -956,7 +956,8 @@ def test_arms_of_runs_that_measured_another_task_set_are_unmatched_and_laid_out_
         [
             pair["a"],
             pair["b"],
-            "unmatched",
+            # the verdict, with why the pair is not ranked: the command's own words
+            f"unmatched ({pair['unmatched_reason']})",
             "none",
             "0",
             "none",
