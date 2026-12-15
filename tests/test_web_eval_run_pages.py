@@ -4,10 +4,16 @@ a page's report is read by, and how the app hands its paths out and scrubs what 
 The existing eval page tests read a page's tables and blocks; these pin the frame around them:
 the ``<title>`` and the ``<h1>`` of every eval answer, the run's flags, the config at hand
 behind a report, and the review config's own credential on the eval pages.
+
+And a run's pass rate per arm: the chart the page draws of it, one image to a reader, and
+the table beside it with the numbers the chart draws.
 """
 
 from __future__ import annotations
 
+import json
+import re
+import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -17,13 +23,20 @@ import yaml
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, served, shown
+from test_web_charts import attr, by_id, smallest_text_px, tagged, text_of
 from test_web_eval_pages import (
     ARM_A,
+    ARM_B,
     CATALOG,
+    DAY,
     HASH,
     RUN,
+    _after,
     _block,
+    _interval,
+    _pct,
     _terms,
+    _text,
     eval_runs,
     make_run,
     make_trial,
@@ -241,3 +254,236 @@ def test_a_kept_patch_that_is_no_utf_8_text_is_shown_with_its_bytes_replaced(kep
 
     assert page.status == 200
     assert _block(page.text, "patch") == TORN.decode("utf-8", "replace")
+
+
+# --- a run's pass rate per arm: the chart, and the table beside it --------------------------------
+
+PLANNED = "planned-2026-12-10"  # a run whose one trial never finished
+NINE = "wide-2026-12-02"  # nine arms over two tasks each
+TASKS = [f"github:acme/rates:{n}" for n in range(1, 11)]  # tasks no record holds
+
+
+def svgs(page: str) -> list[tuple[ET.Element, str]]:
+    """Each chart drawing of the page as a tree, with the markup it was read from."""
+    found = re.findall(r"<svg [^>]*>.*?</svg>", page, re.S)
+    assert found, "the page draws no chart"
+    return [(ET.fromstring(one), one) for one in found]
+
+
+def section(page: str) -> str:
+    """The pass rate section of a run's page: from its heading to the next heading."""
+    return _after(page, "<h2>Pass rate</h2>").split("\n<h2>", 1)[0]
+
+
+def rows_of(markup: str) -> list[list[str]]:
+    """The rows of the first table in ``markup``, each as the text of its cells, the row's own
+    name first."""
+    tbody = _after(markup, "<tbody>")
+    tbody = tbody[: tbody.index("</tbody>")]
+    return [
+        [_text(one) for one in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)]
+        for row in re.findall(r"<tr>.*?</tr>\n", tbody)
+    ]
+
+
+def _y(rate: float) -> str:
+    """Where a rate stands on the wide drawing's scale — 14 at the top of its plot and 192 at
+    the bottom — written as a coordinate is."""
+    return f"{192 - 178 * rate:g}"
+
+
+def test_a_run_page_holds_a_pass_rate_chart_named_as_an_image_and_a_table(site: Site) -> None:
+    """The chart is one image to a reader, named by a title that says what it is; under it sits
+    the table of the same name, in a box a keyboard enters and named by its caption."""
+    page = site.get(f"/eval/run/{RUN}")
+
+    assert page.status == 200
+    assert "<h2>Pass rate</h2>\n" in page.text
+    for root, _ in svgs(page.text):
+        assert root.get("role") == "img"
+        (title, _) = attr(root, "aria-labelledby").split()
+        assert text_of(by_id(root, title)) == "Pass rate per arm"
+    assert (
+        '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="pass-rate-caption">'
+        '\n<table class="pass-rate">\n<caption id="pass-rate-caption">Pass rate per arm</caption>'
+    ) in section(page.text)
+    assert "<h2>Pass rate</h2>\n<h3>Pass rate per arm</h3>\n" in page.text
+
+
+def test_run_page_has_pass_rate_chart_and_matching_table(site: Site, tmp_path: Path) -> None:
+    """One row per arm, its cells what the report says of the arm; and the chart draws the same
+    numbers: each point at the row's pass rate and each whisker over the row's interval."""
+    page = site.get(f"/eval/run/{RUN}").text
+    report = json.loads(reported(tmp_path / "assay-eval.yaml", "report", RUN))
+
+    rows = {row[0]: row for row in rows_of(section(page))}
+    assert list(rows) == [arm["arm_id"] for arm in report["arms"]]
+    wide, _ = svgs(page)[0]
+    labels = [text_of(one) for one in tagged(wide, "chart-label")]
+    for index, arm in enumerate(report["arms"]):
+        row = rows[arm["arm_id"]]
+        assert row == [
+            arm["arm_id"],
+            str(arm["n_tasks"]),
+            _pct(arm["pass_at_1"]),
+            _interval(arm["bootstrap_ci"]) + " (degenerate)",
+            f"{arm['valid_trials']} / {arm['finished_trials']} / {arm['planned_trials']}",
+            str(len(arm["dropped_tasks"])),
+            "unreliable" if arm["unreliable"] else "",
+        ], row
+        assert labels[index] == arm["arm_id"]
+        assert text_of(tagged(wide, "chart-value")[index]) == row[2]
+        (whisker,) = [
+            one
+            for one in tagged(wide, "whisker")
+            if attr(one, "class").endswith(f"series-{index % 4 + 1}")
+        ]
+        low, high = arm["bootstrap_ci"]
+        assert (attr(whisker, "y1"), attr(whisker, "y2")) == (_y(high), _y(low))
+
+
+def test_the_chart_says_which_arm_is_highest_and_draws_an_unreliable_arm_hollow(
+    site: Site,
+) -> None:
+    page = site.get(f"/eval/run/{RUN}").text
+
+    (summary,) = re.findall(r'<p class="summary">(.*?)</p>', section(page), re.S)
+    assert summary == "arm-a has the highest pass rate, 100.0%."
+    wide, _ = svgs(page)[0]
+    assert [attr(one, "class") for one in tagged(wide, "point-hollow")] == [
+        "point-hollow series-1",
+        "point-hollow series-2",
+    ]
+    assert not tagged(wide, "point")
+    assert '<li><span class="swatch swatch-hollow swatch-1"></span> unreliable</li>' in page
+
+
+# --- how a rate is written ------------------------------------------------------------------------
+
+
+def test_degenerate_interval_is_printed_as_such(site: Site, tmp_path: Path) -> None:
+    """An interval that is one point wide — which one task gives, or scores that all agree —
+    says so; one the bootstrap spread does not."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, "mixed-2026-12-06", (ARM_A,), status="finished")
+        make_trial(store, "mixed-2026-12-06", ARM_A, TASKS[0], Outcome.PASSED)
+        make_trial(store, "mixed-2026-12-06", ARM_A, TASKS[1], Outcome.FAILED_TESTS)
+
+    one_task = rows_of(section(site.get(f"/eval/run/{RUN}").text))
+    two_tasks = rows_of(section(site.get("/eval/run/mixed-2026-12-06").text))
+
+    assert [row[3] for row in one_task] == [
+        "[100.0%, 100.0%] (degenerate)",
+        "[0.0%, 0.0%] (degenerate)",
+    ]
+    (row,) = two_tasks
+    assert re.fullmatch(r"\[[0-9.]+%, [0-9.]+%\]", row[3]), row
+    assert row[1:3] == ["2", "50.0%"]
+
+
+def test_small_sample_note_is_shown_under_ten_tasks(site: Site, tmp_path: Path) -> None:
+    """A rate over fewer than ten tasks is a small sample and the chart says so; over ten it
+    says nothing."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        for run_id, tasks in (("nine-2026-12-05", TASKS[:9]), ("ten-2026-12-04", TASKS[:10])):
+            make_run(store, catalog, config, run_id, (ARM_A,), status="finished")
+            for number, task in enumerate(tasks):
+                outcome = Outcome.PASSED if number % 2 else Outcome.FAILED_TESTS
+                make_trial(store, run_id, ARM_A, task, outcome)
+
+    few = site.get("/eval/run/nine-2026-12-05").text
+    ten = site.get("/eval/run/ten-2026-12-04").text
+
+    assert section(few).count('<p class="flag">Small sample: fewer than 10 tasks.</p>') == 1
+    assert "Small sample" not in ten
+
+
+# --- an arm with no rate to draw ------------------------------------------------------------------
+
+
+def test_arm_with_no_valid_trials_is_listed_not_plotted(site: Site, tmp_path: Path) -> None:
+    """An arm whose finished trials were all excluded has no rate: it keeps its row in the
+    table, saying so, and no point is drawn for it."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, "rateless-2026-12-03", (ARM_A, ARM_B), status="finished")
+        make_trial(store, "rateless-2026-12-03", ARM_A, TASKS[0], Outcome.GRADER_ERROR)
+        make_trial(store, "rateless-2026-12-03", ARM_B, TASKS[0], Outcome.PASSED)
+    page = site.get("/eval/run/rateless-2026-12-03").text
+
+    assert rows_of(section(page)) == [
+        [ARM_A, "0", "not measured", "not measured", "0 / 1 / 1", "1", "no valid trials"],
+        [ARM_B, "1", "100.0%", "[100.0%, 100.0%] (degenerate)", "1 / 1 / 1", "0", ""],
+    ]
+    for root, _ in svgs(page):
+        assert [text_of(one) for one in tagged(root, "chart-label")] == [ARM_B]
+
+
+def test_run_with_no_finished_trial_lists_its_arms_and_draws_no_point(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run with no finished trial has no report: its arms are still listed, each over its
+    planned trials and saying it has no finished trial, and no chart is drawn."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, PLANNED, (ARM_A, ARM_B))
+        make_trial(store, PLANNED, ARM_A, TASKS[0], None)
+        make_trial(store, PLANNED, ARM_A, TASKS[1], None)
+    page = site.get(f"/eval/run/{PLANNED}")
+
+    assert page.status == 200
+    assert "<svg" not in page.text
+    assert rows_of(section(page.text)) == [
+        [ARM_A, "0", "not measured", "not measured", "0 / 0 / 2", "2", "no finished trials"],
+        [ARM_B, "0", "not measured", "not measured", "0 / 0 / 0", "0", "no finished trials"],
+    ]
+    assert '<p class="summary">No points to plot.</p>' in section(page.text)
+
+
+# --- the chart as a reader meets it ---------------------------------------------------------------
+
+
+def test_chart_text_is_at_least_11px_at_400(site: Site, tmp_path: Path) -> None:
+    """No drawing's text is under 11px in a 360px page, whatever the arms: one, two or nine."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(
+            store,
+            catalog,
+            config,
+            NINE,
+            tuple(f"arm-{n}" for n in range(9)),
+            status="finished",
+        )
+        for number in range(9):
+            arm = f"arm-{number}"
+            make_trial(store, NINE, arm, TASKS[number], Outcome.PASSED)
+            make_trial(store, NINE, arm, TASKS[9], Outcome.FAILED_TESTS)
+
+    for run_id in (f"/eval/run/{DAY}", f"/eval/run/{RUN}", f"/eval/run/{NINE}"):
+        page = site.get(run_id)
+        assert page.status == 200, run_id
+        assert len(svgs(page.text)) == 2, run_id
+        for opening in re.findall(r"<svg [^>]*>", page.text):
+            assert smallest_text_px(opening) >= 11, (run_id, opening)
+
+
+def test_chart_desc_equals_its_summary(site: Site) -> None:
+    """What a reader is told of the chart is what the summary line under it says, word for
+    word, on the wide drawing and on the narrow one."""
+    page = site.get(f"/eval/run/{RUN}").text
+
+    (summary,) = re.findall(r'<p class="summary">(.*?)</p>', section(page), re.S)
+    descs = []
+    for root, _ in svgs(page):
+        title, desc = attr(root, "aria-labelledby").split()
+        assert text_of(by_id(root, desc)) == summary, title
+        descs.append(desc)
+    assert descs == ["run-desc", "run-narrow-desc"] and summary
