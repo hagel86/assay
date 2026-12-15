@@ -9,6 +9,7 @@ refusals, with an eval config and without, and each promise is checked over the 
 
 from __future__ import annotations
 
+import html
 import re
 import socket
 from collections.abc import Iterator
@@ -43,7 +44,7 @@ from test_web_eval_pages import (
 )
 
 from assay.eval.config import load_eval_config
-from assay.web.app import BODY_CAP, FORM, POLICY
+from assay.web.app import BODY_CAP, DONE, FORM, POLICY
 
 GONE = "github:acme/gone:1"  # no record, no decision
 NAV = [("Review queue", "/")]  # the links every page's nav holds, as (text, href)
@@ -552,3 +553,32 @@ def test_preview_status_is_a_status_region(evals: tuple[Site, Path]) -> None:
     for path in (item(ADMITTED), item(REFUSED), "/no-such-page"):
         said = read(site.get(path).text).tags
         assert all(attributes.get("id") != "preview-status" for _, attributes in said), path
+
+
+def spoken(page: str) -> list[tuple[str, str]]:
+    """The live regions of the page that say something."""
+    return [one for one in regions(page) if one[1]]
+
+
+def test_done_notice_has_role_status(evals: tuple[Site, Path]) -> None:
+    """The notice a redirect lands on — that the item was approved, or its statement saved — is
+    a status region, so that a reader is told it happened."""
+    site, _ = evals
+    for done, said in DONE.items():
+        page = site.get(f"{item()}?done={done}")
+        assert page.status == 200, done
+        assert spoken(page.text) == [("status", said)], done
+    # asked for nothing that was done, the item says nothing in a live region
+    assert spoken(site.get(item()).text) == []
+
+
+def test_form_error_has_role_alert(evals: tuple[Site, Path]) -> None:
+    """A form the queue refuses comes back as the item's page with the error as an alert: it is
+    what the reviewer has to act on, and it is said at once. The words are the error's, whole."""
+    site, _ = evals
+    page = site.post(f"{item()}/reject", {"reviewer": "hana", "reason": "  "})
+
+    assert page.status == 400
+    (error,) = re.findall(r'<p class="error">(.*?)</p>', page.text, re.S)
+    assert error, page.text[:300]
+    assert spoken(page.text) == [("alert", html.unescape(error))]
