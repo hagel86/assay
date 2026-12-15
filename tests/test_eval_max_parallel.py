@@ -108,3 +108,5 @@ def test_the_readme_says_how_many_trials_run_at_once() -> None:
 
     assert "Trials run `max_parallel` at once." in section
     assert "clamps nothing" in section
+    # The SPEC's rule, in the README's words: a resume is refused, not held to the old number.
+    assert "A resume with another number than the run started with is refused" in section
