@@ -102,10 +102,11 @@ def test_a_trial_s_flags_are_badges_on_its_page_each_with_what_it_means(flagged:
     page = flagged.get(_trial(AT["tests_modified token_budget_exceeded"]))
     body = flat(page.text)
 
-    shown_badges = badges("trial_flag", "tests_modified", "token_budget_exceeded")
+    flags = ("tests_modified", "token_budget_exceeded")
+    shown_badges = badges("trial_flag", *flags)
     assert f"<h2>Flags</h2><p>{shown_badges}</p>" in body
-    for flag in ("tests_modified", "token_budget_exceeded"):
-        assert f"<li><code>{flag}</code> {shown(MEANINGS[flag])}</li>" in body, flag
+    notes = "".join(f"<li><code>{flag}</code> {shown(MEANINGS[flag])}</li>" for flag in flags)
+    assert notes in body  # one line after the other, nothing between
 
 
 def test_the_page_says_a_capped_trial_s_outcome_may_be_the_cap_s_and_not_the_model_s(
