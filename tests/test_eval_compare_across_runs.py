@@ -4,6 +4,7 @@ mistyped id is told."""
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import timedelta
 from pathlib import Path
@@ -37,9 +38,9 @@ from test_web_eval_pages import (
 
 from assay import cli
 from assay.catalog.store import FileCatalog
-from assay.eval.compare import compare
+from assay.eval.compare import Comparison, ComparisonSet, compare, render_json
 from assay.eval.config import load_eval_config
-from assay.eval.store import EvalStore, EvalStoreError
+from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.types import Outcome
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
@@ -270,9 +271,100 @@ def test_a_pair_that_cannot_be_compared_says_on_the_page_which_field_differs_and
     assert row[2] == f"unmatched ({TASKS}: {_HASH} in {PAIR}, {_OTHER_HASH} in {OTHER_TASKS})"
 
 
+def test_with_two_arms_chosen_every_arm_is_offered_and_none_is_marked(other_tasks: Site) -> None:
+    # With a pair chosen the page lays that pair out, whether it can be ranked or not. So the
+    # form is free again: no arm is held back, and none says how it differs from another.
+    page = other_tasks.get(_compare_path(f"{PAIR}:{ARM_A}", f"{OTHER_TASKS}:{ARM_A}")).text
+
+    options = re.findall(r"<option [^>]*>", page)
+    assert options
+    assert not [option for option in options if "disabled" in option or "—" in option]
+
+
 def test_a_mistyped_run_on_the_page_lists_the_runs(other_tasks: Site) -> None:
     reply = other_tasks.get(_compare_path(f"{PAIR}:{ARM_A}", "pari:arm-a"))
 
     assert reply.status == 404
     runs = ", ".join(sorted((RUN, DAY, OTHER_TASKS, PAIR)))
     assert shown(f"unknown run: 'pari'. Runs stored: {runs}") in reply.text
+
+
+# --- what else two runs bring: a seed, and no arm ---
+
+
+def _run(store: EvalStore, run_id: str, seed: int, arms: dict[str, list[list[Outcome]]]) -> None:
+    """A finished run with ``seed`` and one arm for each of ``arms``: a task for each of its
+    entries, with a trial at each epoch the entry names an outcome for. The tasks are named so
+    that they sort in the order they were planned."""
+    store.create_run(
+        run_id=run_id,
+        config_hash=_HASH,
+        config_blob="{}",
+        task_set_hash=_HASH,
+        prompt_hash=_HASH,
+        seed=seed,
+        sandbox_backend="docker",
+        budget_json="{}",
+        assay_version="0.1.0",
+    )
+    for arm_id, tasks in arms.items():
+        store.add_arm(EvalArm(run_id, arm_id, _HASH, "fake", "1.0", None, None, "m", "{}"))
+        planned = store.plan_trials(
+            run_id,
+            [
+                (arm_id, f"t{i:02d}", epoch)
+                for i, epochs in enumerate(tasks)
+                for epoch in range(len(epochs))
+            ],
+        )
+        said = [outcome for epochs in tasks for outcome in epochs]
+        for trial, outcome in zip(planned, said, strict=True):
+            store.finish_trial(trial.trial_id, outcome, agent_wall_seconds=5.0)
+    store.set_run_status(run_id, "finished")
+
+
+def _numbers(pair: Comparison) -> tuple[object, ...]:
+    """A pair's interval and its two p-values: what the seed moves."""
+    got = json.loads(render_json(ComparisonSet((pair,))))["comparisons"][0]
+    return got["ci"], got["p_raw"], got["p_adjusted"]
+
+
+def test_a_run_that_has_no_arm_at_all_says_so(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path / "cat") as cat:
+        store = EvalStore(cat)
+        _run(store, NIGHT, seed=11, arms={})
+        with pytest.raises(EvalStoreError) as refused:
+            compare(store, f"{NIGHT}:sonnet", f"{NIGHT}:opus")
+
+    assert str(refused.value) == f"run '{NIGHT}' has no arm 'sonnet'. Its arms: none"
+
+
+def test_the_interval_is_taken_with_the_seed_of_the_first_arm_s_run(tmp_path: Path) -> None:
+    # Two runs of the same arms over the same tasks whose seeds differ. A pair of two runs is
+    # resampled as a pair of the first arm's run is: the seed is that run's, and nothing else's.
+    # Each task is run at two epochs, and one task is passed by b at one of them: so a score is
+    # not all yes and no, the test is the sign-flip one, and its p-value moves with the seed
+    # (under two random seeds it is the same less than one time in a hundred).
+    both, neither, split = [_P, _P], [_F, _F], [_P, _F]
+    arms = {
+        "a": [both] * 14 + [neither] * 9 + [both] * 14,
+        "b": [neither] * 14 + [both] * 9 + [both] * 13 + [split],
+    }
+    with FileCatalog(tmp_path / "cat") as cat:
+        store = EvalStore(cat)
+        _run(store, NIGHT, seed=1, arms=arms)
+        _run(store, RERUN, seed=2, arms=arms)
+        config = load_eval_config(_config_of(tmp_path))
+        numbers = {
+            refs: _numbers(compare(store, *refs, catalog=cat, config=config).comparisons[0])
+            for refs in (
+                (f"{NIGHT}:a", f"{NIGHT}:b"),
+                (f"{NIGHT}:a", f"{RERUN}:b"),
+                (f"{RERUN}:a", f"{RERUN}:b"),
+                (f"{RERUN}:a", f"{NIGHT}:b"),
+            )
+        }
+
+    assert numbers[(f"{NIGHT}:a", f"{RERUN}:b")] == numbers[(f"{NIGHT}:a", f"{NIGHT}:b")]
+    assert numbers[(f"{RERUN}:a", f"{NIGHT}:b")] == numbers[(f"{RERUN}:a", f"{RERUN}:b")]
+    assert numbers[(f"{NIGHT}:a", f"{NIGHT}:b")] != numbers[(f"{RERUN}:a", f"{RERUN}:b")]
