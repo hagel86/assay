@@ -149,6 +149,21 @@ def test_an_arm_that_is_in_another_run_says_which_run_it_is_in(tmp_path: Path) -
     )
 
 
+def test_an_arm_that_is_in_more_runs_than_one_names_each_run_it_is_in(tmp_path: Path) -> None:
+    # What was mistyped is the run's id, and the arm is there under two runs: both are named.
+    with FileCatalog(tmp_path / "cat") as cat:
+        store = EvalStore(cat)
+        _run(store, NIGHT, seed=11, arms={"a": [[_P]]})
+        _run(store, "holder-1", seed=11, arms={"x": [[_P]]})
+        _run(store, "holder-2", seed=11, arms={"x": [[_F]]})
+        with pytest.raises(EvalStoreError) as refused:
+            compare(store, f"{NIGHT}:x", f"{NIGHT}:a")
+
+    assert str(refused.value) == (
+        f"run '{NIGHT}' has no arm 'x'. Its arms: a. Arm 'x' is in run 'holder-1', run 'holder-2'"
+    )
+
+
 def test_an_arm_no_run_holds_is_named_with_the_arms_of_its_run_and_no_other(tmp_path: Path) -> None:
     with pytest.raises(EvalStoreError) as refused:
         _compare(_seed(tmp_path, _RUNS), f"{NIGHT}:haiku-2", f"{NIGHT}:opus")
@@ -315,6 +330,38 @@ def test_a_pair_that_cannot_be_compared_says_on_the_page_which_field_differs_and
     assert row[2] == f"unmatched ({TASKS}: {_HASH} in {PAIR}, {_OTHER_HASH} in {OTHER_TASKS})"
 
 
+def test_an_arm_of_a_run_whose_id_holds_a_colon_is_held_to_its_own_run(
+    paired: Site, tmp_path: Path
+) -> None:
+    # A run id is read up to the arm's last colon, as the command reads it. With runs ``n:x``
+    # and ``n``, the arm ``n:x:a`` is the first run's: it is chosen and not held back, and it
+    # is the second run's arm that is, since the two run over another task set.
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    for days, run_id, task_set in ((1, "n:x", _HASH), (2, "n", _OTHER_HASH)):
+        with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=days))) as cat:
+            store = EvalStore(cat)
+            make_run(store, cat, config, run_id, (ARM_A,), status="finished", task_set=task_set)
+            make_trial(store, run_id, ARM_A, TASK_ID, Outcome.PASSED)
+
+    page = paired.get(_compare_path(f"n:x:{ARM_A}")).text
+
+    assert f'<option value="n:x:{ARM_A}" selected>n:x: {ARM_A} (m1)</option>\n' in page
+    assert (
+        f'<option value="n:{ARM_A}" disabled>n: {ARM_A} (m1) — another task set</option>\n' in page
+    )
+
+
+def test_a_run_with_no_arm_makes_no_group_of_its_own(paired: Site, tmp_path: Path) -> None:
+    # The form offers arms; a run that holds none has nothing to offer, and no empty group.
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=1))) as cat:
+        make_run(EvalStore(cat), cat, config, "armless", (), status="finished")
+
+    page = paired.get("/eval/compare").text
+
+    assert "armless" not in page
+
+
 def test_with_two_arms_chosen_every_arm_is_offered_and_none_is_marked(other_tasks: Site) -> None:
     # With a pair chosen the page lays that pair out, whether it can be ranked or not. So the
     # form is free again: no arm is held back, and none says how it differs from another.
@@ -454,6 +501,26 @@ def test_the_command_names_an_arm_written_without_its_run_and_lists_the_arms(
     assert code == 1
     said = f"expected an arm as RUN:ARM, got 'sonnet'. Arms stored: {ARMS}"
     assert capsys.readouterr().err == f"assay: {said}\n"
+
+
+def test_an_arm_written_without_its_run_is_refused_before_any_catalog_is_made(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The id is refused before the catalog is opened, as it was before arms of other runs
+    # could be compared: where no catalog was written, none is made for a typo.
+    cat_dir = tmp_path / "seed" / "cat"
+    config = tmp_path / "assay-eval.yaml"
+    config.write_text(yaml.safe_dump(_doc(cat_dir)), encoding="utf-8")
+
+    code = cli.main(
+        ["eval", "compare", "--config", str(config), "--a", "sonnet", "--b", f"{NIGHT}:opus"]
+    )
+
+    assert code == 1
+    assert capsys.readouterr().err == (
+        "assay: expected an arm as RUN:ARM, got 'sonnet'. No arm is stored\n"
+    )
+    assert not cat_dir.exists()
 
 
 def test_the_page_names_an_arm_written_without_its_run_and_lists_the_arms(
