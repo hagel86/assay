@@ -65,7 +65,7 @@ def dot_whisker(
     line under the drawing, name the arm with the highest rate; ``note`` is said after that,
     in both. No point to draw gives the summary line alone."""
     if not points:
-        return f'<p class="summary">{EMPTY}</p>\n'
+        return nothing_to_draw()
     highest = max(points, key=lambda one: one.value)
     summary = f"{highest.label} has the highest pass rate, {_pct(highest.value)}."
     if note:
@@ -78,6 +78,11 @@ def dot_whisker(
         + _small_sample(points)
         + f'<p class="summary">{said}</p>\n'
     )
+
+
+def nothing_to_draw() -> str:
+    """What stands where a chart would and has no point to draw: the line that says so."""
+    return f'<p class="summary">{EMPTY}</p>\n'
 
 
 def _wide(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> str:

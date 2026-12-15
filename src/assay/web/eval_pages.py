@@ -587,7 +587,7 @@ def _pass_rate(t: Pen, arms: Sequence[ArmReport]) -> str:
         )
         for arm in arms
     ]
-    return _rate_section(charts.dot_whisker(points, t, id="run"), rows)
+    return _rate_section(t, points, rows)
 
 
 def _unreported_pass_rate(t: Pen, store: EvalStore, run_id: str) -> str:
@@ -608,7 +608,7 @@ def _unreported_pass_rate(t: Pen, store: EvalStore, run_id: str) -> str:
                 "no finished trials",
             )
         )
-    return _rate_section(charts.dot_whisker((), t, id="run"), rows)
+    return _rate_section(t, (), rows)
 
 
 def _point(arm: ArmReport) -> charts.Point | None:
@@ -619,7 +619,10 @@ def _point(arm: ArmReport) -> charts.Point | None:
     return charts.Point(arm.arm_id, arm.pass_at_1, low, high, arm.n_tasks, arm.unreliable)
 
 
-def _rate_section(chart: str, rows: Sequence[str]) -> str:
+def _rate_section(t: Pen, points: Sequence[charts.Point], rows: Sequence[str]) -> str:
+    """The section: the chart over ``points``, or the line that says there are none, and under
+    it the table of ``rows``."""
+    chart = charts.dot_whisker(points, t, id="run") if points else charts.nothing_to_draw()
     return _PASS_RATE.format(
         chart=chart, table=pages.table_box("pass-rate", "Pass rate per arm"), rows="".join(rows)
     )
