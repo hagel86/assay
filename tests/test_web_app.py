@@ -93,6 +93,29 @@ def flat(text: str) -> str:
     return re.sub(r">\s+<", "><", text)
 
 
+def _open_tags(page: str, tag: str) -> list[str]:
+    """The opening tags of ``tag`` on a page, attributes included."""
+    return re.findall(rf"<{tag}\b[^>]*>", page)
+
+
+def _classes(tag: str) -> list[str]:
+    """The classes an opening tag names."""
+    found = re.search(r'\bclass="([^"]*)"', tag)
+    return found.group(1).split() if found else []
+
+
+def _declarations(css: str, selector: str) -> str:
+    """The declarations of every rule whose selector list names ``selector`` exactly,
+    comments aside. A selector the sheet does not write has none."""
+    bare = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    bodies = []
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", bare):
+        names = [one.strip() for one in sel.split(",")]
+        if selector in names:
+            bodies.append(body)
+    return "\n".join(bodies)
+
+
 def badges(group: str, *values: str, sep: str = "") -> str:
     """``values`` as the pages badge them: a span whose class names the group and the value.
     Two badges stand with nothing between on a page read through ``flat``, and with ``sep``
@@ -632,6 +655,49 @@ def test_the_patches_are_shown_as_diffs_with_the_gold_patch_folded(
         f'<details open><summary>Test patch</summary><pre class="patch">{patched}</pre></details>'
         in admitted
     )
+
+
+def test_the_statement_is_prose_and_a_patch_is_not(site: Site, tmp_path: Path) -> None:
+    """The problem statement and a text of its history are prose: the page marks them so, and
+    the style sheet wraps a long line of that class while keeping the breaks. A patch, the
+    preview's diff and a run's log are not, so they still scroll sideways. Every textarea
+    wraps: none turns wrapping off, and the sheet does not stop one."""
+    page = site.get(item()).text
+    pres = _open_tags(page, "pre")
+    statements = [one for one in pres if "statement" in _classes(one)]
+    patches = [one for one in pres if "patch" in _classes(one)]
+    diffs = [one for one in pres if 'id="diff"' in one]
+    assert statements
+    assert all("prose" in _classes(one) for one in statements), statements
+    assert patches
+    assert all("prose" not in _classes(one) for one in patches), patches
+    assert diffs
+    assert all("prose" not in _classes(one) for one in diffs), diffs
+
+    ref = stored(tmp_path / SERVED, TASK_ID).problem_statement_ref
+    history = _open_tags(site.get(f"{item()}/statement/{ref}").text, "pre")
+    assert history
+    assert all("prose" in _classes(one) for one in history), history
+    logs = [
+        one for one in _open_tags(site.get(item(REFUSED)).text, "pre") if "log" in _classes(one)
+    ]
+    assert logs
+    assert all("prose" not in _classes(one) for one in logs), logs
+
+    areas = _open_tags(page, "textarea")
+    assert areas
+    assert all('wrap="off"' not in one for one in areas), areas
+    css = site.get("/static/app.css").text
+    prose = _declarations(css, ".prose")
+    assert "white-space: pre-wrap" in prose
+    assert "overflow-wrap: anywhere" in prose
+    assert "pre-wrap" not in _declarations(css, "pre")
+    assert "pre-wrap" not in _declarations(css, ".patch")
+    assert "pre-wrap" not in _declarations(css, "#diff")
+    textarea_css = _declarations(css, "textarea")
+    assert textarea_css
+    assert "nowrap" not in textarea_css
+    assert re.search(r"white-space\s*:\s*pre\s*(?:;|$)", textarea_css) is None
 
 
 def test_a_rejected_pull_is_shown_by_its_decision_with_what_its_runs_printed(site: Site) -> None:
