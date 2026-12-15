@@ -436,7 +436,7 @@ def test_every_scrollable_table_is_a_labelled_focusable_region(
     )
 
 
-KINDS = ("queue", "runs", "arms", "trials", "pairs")  # what a table's class names it by
+KINDS = ("queue", "runs", "arms", "pass-rate", "trials", "pairs")  # what a table's class names it by
 
 
 def named_tables(text: str) -> list[tuple[str | None, str | None]]:
