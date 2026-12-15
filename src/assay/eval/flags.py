@@ -38,8 +38,9 @@ MEANINGS: Mapping[str, str] = {
         "reached."
     ),
     "usage_unknown": (
-        "The harness reported no token count. The trial's tokens are missing from its arm's "
-        "totals, and are not counted as zero."
+        "The gateway could not read the token count of at least one of the provider's replies, "
+        "so the trial's count is not whole. The trial's tokens are left out of its arm's totals, "
+        "and are not counted as zero."
     ),
     "token_budget_exceeded": (
         "The trial spent its token cap. Its outcome may reflect the cap and not the model."
