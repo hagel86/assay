@@ -238,7 +238,7 @@ def _run_page(
             sandbox=t(report.sandbox_backend),
             task_set=t(report.task_set_hash),
             prompt=t(report.prompt_hash),
-            cap=t(_cap_words(per_trial_cap(run.budget_json))),
+            cap=t(_cap_words(per_trial_cap(run.budget_json), report.sandbox_backend)),
             share=t(_pct(report.max_excluded_share)),
             flags=flags,
             arms="".join(_arm_row(t, one) for one in report.arms),
@@ -502,10 +502,13 @@ def _statement(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
     return said
 
 
-def _cap_words(cap: int | None) -> str:
-    """A run's per-trial token cap with how the cap counts, or that the run set none."""
+def _cap_words(cap: int | None, backend: str) -> str:
+    """A run's per-trial token cap: with how the gateway counts it, with that the backend
+    counts no tokens and holds nothing, or as none where the run set none."""
     if cap is None:
         return "none"
+    if backend == "openshell":
+        return f"{cap} (not enforced: this backend counts no tokens)"
     return f"{cap} (a token read from the provider's cache counts as a tenth of one)"
 
 
