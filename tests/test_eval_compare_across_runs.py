@@ -29,12 +29,10 @@ from test_web_eval_pages import (
     make_run,
     make_trial,
 )
-from test_web_eval_pages import (
-    paired as paired,
-)
-from test_web_eval_pages import (
-    site as site,
-)
+
+# The fixtures the page tests use are pytest's to find in this module's globals.
+from test_web_eval_pages import paired as paired
+from test_web_eval_pages import site as site
 
 from assay import cli
 from assay.catalog.store import FileCatalog
@@ -42,9 +40,6 @@ from assay.eval.compare import Comparison, ComparisonSet, compare, render_json, 
 from assay.eval.config import load_eval_config
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.types import Outcome
-
-# The fixtures are pytest's to find in this module's globals; named here so that is seen.
-_FIXTURES = (paired,)
 
 NIGHT = "night"  # the original run, two arms
 RERUN = "rerun"  # a rerun of one arm
@@ -360,6 +355,8 @@ def test_a_run_with_no_arm_makes_no_group_of_its_own(paired: Site, tmp_path: Pat
     page = paired.get("/eval/compare").text
 
     assert "armless" not in page
+    # it is the newest run, and the runs after it are still offered
+    assert f'<optgroup label="{RUN}">\n' in page and f'<optgroup label="{PAIR}">\n' in page
 
 
 def test_with_two_arms_chosen_every_arm_is_offered_and_none_is_marked(other_tasks: Site) -> None:
@@ -521,6 +518,28 @@ def test_an_arm_written_without_its_run_is_refused_before_any_catalog_is_made(
         "assay: expected an arm as RUN:ARM, got 'sonnet'. No arm is stored\n"
     )
     assert not cat_dir.exists()
+
+
+def test_an_arm_written_without_its_run_is_named_where_the_catalog_cannot_be_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A catalog that was written and is no catalog: said after the id, and the id's exit code.
+    cat_dir = tmp_path / "seed" / "cat"
+    cat_dir.mkdir(parents=True)
+    (cat_dir / "catalog.sqlite").write_bytes(b"not a database" * 100)
+    config = tmp_path / "assay-eval.yaml"
+    config.write_text(yaml.safe_dump(_doc(cat_dir)), encoding="utf-8")
+
+    code = cli.main(
+        ["eval", "compare", "--config", str(config), "--a", "sonnet", "--b", f"{NIGHT}:opus"]
+    )
+
+    assert code == 1
+    said = capsys.readouterr().err
+    assert said.startswith(
+        "assay: expected an arm as RUN:ARM, got 'sonnet'. The catalog cannot be read: "
+    )
+    assert "is not usable: file is not a database" in said
 
 
 def test_the_page_names_an_arm_written_without_its_run_and_lists_the_arms(
