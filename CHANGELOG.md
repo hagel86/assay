@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The eval pages of the review app show a trial's flags, which were stored and shown nowhere: a Flags column in a run's trials table, and on a trial's page each flag as a badge over a line that says what it means. The badges are named from an allowlist, `assay.eval.flags.MEANINGS`, and a flag outside it gets the neutral badge and is said to be one the app knows no meaning for. `token_budget_exceeded` says the outcome may reflect the cap and not the model, and `tests_modified` says the grader left the agent's changes under the test paths out and applied the task's own tests, so that it is a note on the patch and stands on a trial that passed as on one that failed.
+
 - `environment.cache_volumes`: paths in the container that a source's test containers keep
   between them, each mounted as a named volume of the source's own — a language's build or
   package cache, for any language. Unset, no volume is mounted. A cache must not hold test
