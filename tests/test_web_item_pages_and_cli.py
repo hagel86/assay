@@ -119,7 +119,7 @@ def test_a_statement_that_is_no_utf8_is_read_forgivingly_one_replacement_a_bad_b
     reply = site.get(item())
 
     assert reply.status == 200
-    assert '<pre class="statement">before \ufffd middle \ufffd after</pre>' in reply.text
+    assert '<pre class="statement prose">before \ufffd middle \ufffd after</pre>' in reply.text
 
 
 def test_a_rejected_item_s_page_ends_at_its_patches_with_no_actions(site: Site) -> None:

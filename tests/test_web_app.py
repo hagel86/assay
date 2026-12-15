@@ -116,6 +116,15 @@ def _declarations(css: str, selector: str) -> str:
     return "\n".join(bodies)
 
 
+def _value(body: str, prop: str) -> str:
+    """The last value a declaration block gives ``prop``, or nothing when it sets none.
+    The last one wins, as it does in a style sheet."""
+    found = ""
+    for match in re.finditer(rf"(?:^|[;\n])\s*{re.escape(prop)}\s*:\s*([^;]+)", body):
+        found = match.group(1).strip()
+    return found
+
+
 def badges(group: str, *values: str, sep: str = "") -> str:
     """``values`` as the pages badge them: a span whose class names the group and the value.
     Two badges stand with nothing between on a page read through ``flat``, and with ``sep``
@@ -577,7 +586,7 @@ def test_the_item_page_shows_the_statement_the_tests_and_the_gates(
         f"<p>{badges('status', 'pending_review')}, severity {badges('severity', '2')}</p>" in page
     )
     assert "source payments-core, pull 4821, merged 2026-11-16" in page
-    assert f'<pre class="statement">{shown(statement)}</pre>' in page
+    assert f'<pre class="statement prose">{shown(statement)}</pre>' in page
     assert f"leak flags: {badges('flag', 'code_block', 'gold_line', 'new_identifier')}" in page
     leaks = (
         f"leaked from the fix: code_block ({shown(DRAIN)}), gold_line ({shown(DRAIN)}), "
@@ -675,7 +684,11 @@ def test_the_statement_is_prose_and_a_patch_is_not(site: Site, tmp_path: Path) -
     assert all("prose" not in _classes(one) for one in diffs), diffs
 
     ref = stored(tmp_path / SERVED, TASK_ID).problem_statement_ref
-    history = _open_tags(site.get(f"{item()}/statement/{ref}").text, "pre")
+    history = [
+        one
+        for one in _open_tags(site.get(f"{item()}/statement/{ref}").text, "pre")
+        if "statement" in _classes(one)
+    ]
     assert history
     assert all("prose" in _classes(one) for one in history), history
     logs = [
@@ -689,8 +702,8 @@ def test_the_statement_is_prose_and_a_patch_is_not(site: Site, tmp_path: Path) -
     assert all('wrap="off"' not in one for one in areas), areas
     css = site.get("/static/app.css").text
     prose = _declarations(css, ".prose")
-    assert "white-space: pre-wrap" in prose
-    assert "overflow-wrap: anywhere" in prose
+    assert _value(prose, "white-space") == "pre-wrap"
+    assert _value(prose, "overflow-wrap") == "anywhere"
     assert "pre-wrap" not in _declarations(css, "pre")
     assert "pre-wrap" not in _declarations(css, ".patch")
     assert "pre-wrap" not in _declarations(css, "#diff")
@@ -1183,7 +1196,7 @@ def test_an_edit_through_the_web_writes_the_rows_the_command_writes(
         f"<p>{badges('status', 'pending_review')}, severity {badges('severity', '1')}</p>" in page
     )
     assert '<p class="notice">Statement saved.</p>' in page
-    assert f'<pre class="statement">{shown(statement_of(tmp_path / SERVED))}</pre>' in page
+    assert f'<pre class="statement prose">{shown(statement_of(tmp_path / SERVED))}</pre>' in page
     history = (
         '<h3>Statement history</h3><ol class="history">'
         f"<li>{LATER.isoformat()} by hana: it showed the fix"
@@ -1357,13 +1370,15 @@ def test_every_text_of_the_history_is_readable_and_no_other_blob_is(
 
     original = flat(site.get(f"{item()}/statement/{one.old_ref}").text)
     assert f"<main><h1>{TASK_ID}</h1><p>the text before edit 1</p>" in original
-    assert f'<pre class="statement">{shown(first)}</pre>' in original
+    assert f'<pre class="statement prose">{shown(first)}</pre>' in original
     middle = flat(site.get(f"{item()}/statement/{one.new_ref}").text)
     assert f"<main><h1>{TASK_ID}</h1><p>the text after edit 1, before edit 2</p>" in middle
-    assert f'<pre class="statement">{shown(build_statement(CLEAN, "", canary))}</pre>' in middle
+    cleaned = shown(build_statement(CLEAN, "", canary))
+    assert f'<pre class="statement prose">{cleaned}</pre>' in middle
     last = flat(site.get(f"{item()}/statement/{two.new_ref}").text)
     assert f"<main><h1>{TASK_ID}</h1><p>the statement as it stands, after edit 2</p>" in last
-    assert f'<pre class="statement">{shown(build_statement(LATER_TEXT, "", canary))}</pre>' in last
+    later = shown(build_statement(LATER_TEXT, "", canary))
+    assert f'<pre class="statement prose">{later}</pre>' in last
     assert f'<p><a href="{item()}">Back to the item</a></p>' in last
 
     other = stored(tmp_path / SERVED, OTHER).problem_statement_ref
