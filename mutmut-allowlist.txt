@@ -512,6 +512,12 @@ assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_7@22816f28: SQLite reads a keyw
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_9@be201862: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_10@128f54c5: SQLite reads a keyword or a table's name whatever its case
 
+# eval.gateway: a header's name is case-insensitive as http.server reads it, and a request
+# that sends no Authorization is refused whatever text stands in for it
+assay.eval.gateway.xǁ_Handlerǁ_proxy__mutmut_8@3342e11d: a header's name is case-insensitive, as http.server reads it, so "authorization" is "Authorization"
+assay.eval.gateway.xǁ_Handlerǁ_proxy__mutmut_9@e00584d4: a header's name is case-insensitive, as http.server reads it, so "AUTHORIZATION" is "Authorization"
+assay.eval.gateway.xǁ_Handlerǁ_proxy__mutmut_10@0228d6ea: the default stands only where no Authorization header is, and any text but the placeholder is refused alike
+
 # web.app
 assay.web.app.xǁWebAppǁrespond__mutmut_45@8a51be38: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.app.xǁWebAppǁ_preview__mutmut_38@a61c807a: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
