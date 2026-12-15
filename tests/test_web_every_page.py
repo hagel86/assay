@@ -54,6 +54,7 @@ from test_web_eval_pages import (
 
 from assay.eval.config import load_eval_config
 from assay.web.app import BODY_CAP, DONE, FORM, POLICY
+from assay.web.pages import STATUS_WORDS, STATUSES
 
 GONE = "github:acme/gone:1"  # no record, no decision
 NAV = [("Review queue", "/")]  # the links every page's nav holds, as (text, href)
@@ -435,6 +436,55 @@ def test_every_scrollable_table_is_a_labelled_focusable_region(
     )
 
 
+KINDS = ("queue", "runs", "arms", "trials", "pairs")  # what a table's class names it by
+
+
+def named_tables(text: str) -> list[tuple[str | None, str | None]]:
+    """Each table of the page with the class it was given and the id of its caption."""
+    page = read(text)
+    return [
+        (attributes.get("class"), caption.get("id"))
+        for (tag, attributes), (after, caption) in zip(page.tags, page.tags[1:], strict=False)
+        if tag == "table" and after == "caption"
+    ]
+
+
+def test_every_table_is_named_by_its_kind_and_its_caption_by_it(
+    evals: tuple[Site, Path], plain: tuple[Site, Path]
+) -> None:
+    """A table's class is its kind, which is what the style sheet selects it by, and its
+    caption's id is the kind's own: the region around a table is named by nothing else on
+    the page, and each kind of table has its caption's id to itself."""
+    site, catalog = evals
+    compared = site.get(f"/eval/compare?arm={DAY}:{ARM_A}&arm={RUN}:{ARM_A}")
+    assert compared.status == 200, compared.text[:200]
+    seen: set[str | None] = set()
+    for asked_by, page in [
+        *html_pages(site, catalog),
+        (f"{DAY} against {RUN}, compared", compared.text),
+        *html_pages(*plain),
+    ]:
+        for kind, caption in named_tables(page):
+            assert kind in KINDS, (asked_by, kind)
+            assert caption == f"{kind}-caption", (asked_by, kind, caption)
+            seen.add(kind)
+
+    assert set(KINDS) <= seen, seen
+
+
+@pytest.mark.parametrize("status", [*STATUSES, "all"])
+def test_the_queue_s_caption_names_the_status_it_shows(
+    evals: tuple[Site, Path], status: str
+) -> None:
+    """Each status a queue can be read by, and every status at once, has its caption in words:
+    the status's own, capitalised, and the count of items under it."""
+    site, _ = evals
+    reply = site.get(f"/?status={status}")
+
+    assert reply.status == 200, status
+    assert [words for _, _, words in tables(reply.text)] == [f"{STATUS_WORDS[status]} items"]
+
+
 # --- the two themes of the style sheet ------------------------------------------------------------
 
 CHART = ("--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart-grid")
@@ -532,6 +582,30 @@ def test_nav_marks_the_current_page_with_aria_current(
             path = asked_by.partition("?")[0]  # a page's filters leave it that page
             given = reply.status == 200 and path in destinations
             assert marked == ([(destinations[path], "page")] if given else []), asked_by
+
+
+def test_the_nav_s_mark_is_one_attribute_on_its_link_and_nothing_else(
+    evals: tuple[Site, Path], plain: tuple[Site, Path]
+) -> None:
+    """The mark is ``aria-current="page"`` on the link of the page asked for and nothing else
+    in the nav: no stray attribute beside a link's address, on a page of the nav's or on a
+    refusal. The nav is read as it is written, mark for mark."""
+    queue = '<a href="/">Review queue</a>\n'
+    here = '<a href="/" aria-current="page">Review queue</a>\n'
+    for site, catalog, evals_on in ((evals[0], evals[1], True), (plain[0], plain[1], False)):
+        for asked_by, reply in pages(site, catalog):
+            if not reply.headers.get("content-type", "").startswith("text/html"):
+                continue
+            path = asked_by.partition("?")[0]
+            given = reply.status == 200
+            links = here if given and path in ("/",) else queue
+            if evals_on:
+                eval = '<a href="/eval/">Eval runs</a>\n'
+                if given and path in ("/eval", "/eval/"):
+                    eval = '<a href="/eval/" aria-current="page">Eval runs</a>\n'
+                links += eval
+            (nav,) = re.findall(r"<nav .*?</nav>\n", reply.text, re.S)
+            assert nav == f'<nav aria-label="Review app">\n{links}</nav>\n', asked_by
 
 
 # --- what a page says as it changes ---------------------------------------------------------------
