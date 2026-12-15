@@ -9,6 +9,7 @@ report.
 
 from __future__ import annotations
 
+import html
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from test_edit_statement import TASK_ID
 from test_web_app import OTHER, Site
 from test_web_eval_pages import ARM_A, CATALOG, RUN, make_run, make_trial
 from test_web_eval_pages import site as site  # the fixture: pytest resolves it from this module
+from test_web_every_page import forbidden
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
@@ -144,3 +146,28 @@ def test_whatever_the_counts_the_bar_is_the_done_over_the_sum_and_never_past_its
         assert shown.endswith(f"</progress>{_how_far(status)}</label>")
 
     law()
+
+
+HOSTILE_STATUS = '<img src=x onerror="alert(1)">'
+HOSTILE_OUTCOME = '" onmouseover="alert(1)'
+
+
+def test_a_status_or_outcome_no_enum_knows_is_shown_escaped_and_names_no_attribute(
+    site: Site,
+) -> None:
+    """The words beside the bar are read out of the catalog, as whatever text a damaged one
+    holds: they are escaped as every value a page shows is, and open nothing."""
+    damaged = replace(
+        status_of(site), by_status={HOSTILE_STATUS: 1, "done": 1}, by_outcome={HOSTILE_OUTCOME: 1}
+    )
+
+    shown = _progress(damaged)
+
+    assert forbidden(shown) == [], forbidden(shown)
+    words = "2 trials: " + HOSTILE_OUTCOME + "=1; 1 " + HOSTILE_STATUS
+    assert (
+        f'<label class="progress"><progress value="1" max="2"></progress>'
+        + html.escape(words, quote=True)
+        + "</label>"
+        == shown
+    ), shown
