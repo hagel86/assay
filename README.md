@@ -284,6 +284,12 @@ lets nothing else through; the agent itself only ever sees a placeholder
 ([docs/DOCKER-EGRESS.md](docs/DOCKER-EGRESS.md)). Everything a run stores is scrubbed of the
 token. Work is counted in trials, wall time and tokens, never in money.
 
+Trials run `max_parallel` at once. A number written in the config is that number, any integer
+of 1 or more, and the parser clamps nothing. Left out, a run takes one trial for every
+`sandbox.cpus` processors and every `sandbox.memory_mb` of memory the machine has, and one at
+least. A resume is held to the number the run started with, as to every setting but the budget
+([docs/SPEC.md](docs/SPEC.md), section 4.9).
+
 **What a comparison can tell you.** Tasks come from one to three repositories, and a tie is
 not evidence that two agents are equal. With 60 tasks a run can tell correctness gaps of
 about 15 to 26 points apart, depending on how alike the two arms' results are, and nothing
