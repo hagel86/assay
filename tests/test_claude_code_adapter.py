@@ -278,7 +278,7 @@ def test_one_assistant_message_with_text_and_a_call_is_a_message_then_the_call()
 
     assert _said(stream) == [
         ("run_started", "model m; tools: Bash, Read"),
-        ("message", "Looking now."),
+        ("assistant_message", "Looking now."),
         ("tool_call", '[toolu_a] Read {"file_path": "/f"}'),
         ("tool_result", "[toolu_a] contents"),
         ("run_ended", _ENDING),
@@ -320,7 +320,7 @@ def test_a_stream_with_no_line_of_result_keeps_its_events_and_has_no_count() -> 
 
     report = ClaudeCodeAdapter(_spec()).report(_ctx(), _printed(stream))
 
-    assert [kind for kind, _ in _said(stream)] == ["message", "tool_result"]
+    assert [kind for kind, _ in _said(stream)] == ["assistant_message", "tool_result"]
     assert (report.usage, report.crashed) == (None, True)
     uncaring = ClaudeCodeAdapter(_spec(usage="none")).report(_ctx(), _printed(stream))
     assert (uncaring.usage, uncaring.crashed) == (None, False)
@@ -334,7 +334,7 @@ def test_a_malformed_line_is_kept_as_it_is_and_the_rest_is_converted() -> None:
     )
 
     assert _said(stream) == [
-        ("message", "Before."),
+        ("assistant_message", "Before."),
         ("unparsed", "warning: could not read the settings file"),
         ("run_ended", _ENDING),
     ]
@@ -343,6 +343,50 @@ def test_a_malformed_line_is_kept_as_it_is_and_the_rest_is_converted() -> None:
 @pytest.mark.parametrize("line", ["[1, 2]", '"a string"', "null", "{}, {}"], ids=str)
 def test_a_line_that_is_json_but_no_object_is_kept_as_it_is(line: str) -> None:
     assert _said(_stream(line, _result())) == [("unparsed", line), ("run_ended", _ENDING)]
+
+
+def test_a_line_nested_deeper_than_a_json_reader_reads_is_kept_as_it_is() -> None:
+    # A model may write a structure of any depth and a tool may echo it. The reader recurses
+    # only so far: the line it cannot read is kept like any other, and the rest is converted.
+    deep = '{"type": "assistant", "message": ' + "[" * 10_000 + "]" * 10_000 + "}"
+
+    said = _said(_stream(_assistant(_text("Before.")), deep, _result()))
+
+    assert [kind for kind, _ in said] == ["assistant_message", "unparsed", "run_ended"]
+    assert said[1] == (
+        "unparsed",
+        deep[:_KEPT] + "\n[line truncated: 18,034 more characters not kept]",
+    )
+
+
+def test_half_a_surrogate_pair_is_kept_as_what_stands_for_what_cannot_be_read() -> None:
+    # JSON may write one half of a surrogate pair, which is no character in a text. Kept as
+    # written it would be stored, and then fail every printing of the transcript. The
+    # characters on either side of that range are characters, and are kept as they are.
+    stream = _stream(
+        '{"type": "assistant", "message": {"content":'
+        ' [{"type": "text", "text": "a \\ud800 half \\ud7ff \\ue000"}]}}',
+        '{"type": "user", "message": {"content":'
+        ' [{"type": "tool_result", "tool_use_id": "toolu_a", "content": "b \\udfff half"}]}}',
+        _result(),
+    )
+    assert "\\ud800" in stream  # the escape as JSON writes it, not a character
+
+    said = _said(stream)
+
+    assert said[:2] == [
+        ("assistant_message", "a \ufffd half \ud7ff \ue000"),
+        ("tool_result", "[toolu_a] b \ufffd half"),
+    ]
+    for _, text in said:
+        text.encode("utf-8")
+
+
+def test_a_tool_output_keeps_its_trailing_spaces_and_loses_only_its_newlines() -> None:
+    assert _said(_stream(_tool_result("toolu_a", "done  \t\n\n"), _result())) == [
+        ("tool_result", "[toolu_a] done  \t"),
+        ("run_ended", _ENDING),
+    ]
 
 
 def test_an_empty_line_is_nothing() -> None:
@@ -429,9 +473,18 @@ def test_what_a_subagent_said_names_the_subagent_and_the_call_that_started_it() 
     )
 
     assert _said(stream)[0] == (
-        "message",
+        "assistant_message",
         "subagent a1, started by the call toolu_parent: In the subagent.",
     )
+
+
+@pytest.mark.parametrize("usage", ["none", "anthropic_json", "openai_json"])
+def test_the_count_is_the_line_of_result_s_whatever_the_usage_mode_says(usage: str) -> None:
+    # `usage` is read for one thing by this adapter: whether a stream that reports no count
+    # is a crash. The count is the line of result's own.
+    report = ClaudeCodeAdapter(_spec(usage=usage)).report(_ctx(), _printed(_stream(_result())))
+
+    assert (report.usage, report.crashed) == (Usage(input_tokens=7, output_tokens=3), False)
 
 
 def test_usage_is_input_with_the_cache_taken_in_from_the_last_line_of_result() -> None:
@@ -476,10 +529,9 @@ def test_a_long_tool_output_is_cut_with_a_note_saying_how_much_was_left_out() ->
 
     (event, _) = _said(stream)
 
-    left_out = f"{len(whole) - _KEPT:,}"
     assert event == (
         "tool_result",
-        whole[:_KEPT] + f"\n[tool output truncated: {left_out} more characters not kept]",
+        whole[:_KEPT] + "\n[tool output truncated: 48,010 more characters not kept]",
     )
 
 
@@ -498,10 +550,9 @@ def test_a_long_tool_input_is_cut_with_a_note_of_its_own() -> None:
 
     (event, _) = _said(stream)
 
-    left_out = f"{len(whole) - _KEPT:,}"
     assert event == (
         "tool_call",
-        whole[:_KEPT] + f"\n[tool input truncated: {left_out} more characters not kept]",
+        whole[:_KEPT] + "\n[tool input truncated: 48,031 more characters not kept]",
     )
 
 
@@ -620,7 +671,7 @@ def test_an_exit_code_a_timeout_explains_is_no_failed_exit() -> None:
 
 def test_an_empty_line_between_two_others_breaks_nothing() -> None:
     assert _said(_stream(_assistant(_text("Before.")), "\n", _result())) == [
-        ("message", "Before."),
+        ("assistant_message", "Before."),
         ("run_ended", _ENDING),
     ]
 
@@ -643,7 +694,10 @@ def test_only_the_system_s_init_line_starts_the_run(line: dict[str, Any]) -> Non
 def test_an_assistant_message_whose_content_is_one_text_is_one_message() -> None:
     line = {"type": "assistant", "parent_tool_use_id": None, "message": {"content": "plain"}}
 
-    assert _said(_stream(line, _result())) == [("message", "plain"), ("run_ended", _ENDING)]
+    assert _said(_stream(line, _result())) == [
+        ("assistant_message", "plain"),
+        ("run_ended", _ENDING),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -723,8 +777,7 @@ def test_a_denied_call_with_a_long_input_is_cut_with_a_note() -> None:
 
     assert _said(_stream(stream))[0] == (
         "permission_denied",
-        whole[:_KEPT]
-        + f"\n[tool input truncated: {len(whole) - _KEPT:,} more characters not kept]",
+        whole[:_KEPT] + "\n[tool input truncated: 48,031 more characters not kept]",
     )
 
 
@@ -732,7 +785,7 @@ def test_what_a_subagent_with_no_id_said_names_it_unnamed() -> None:
     line = _assistant(_text("In the subagent."), parent="toolu_parent")
 
     assert _said(_stream(line, _result()))[0] == (
-        "message",
+        "assistant_message",
         "subagent unnamed, started by the call toolu_parent: In the subagent.",
     )
 
