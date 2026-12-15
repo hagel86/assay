@@ -130,6 +130,12 @@ class ArmReport:
     # enforced" where tokens went uncounted, or "none" where the run set no cap.
     max_tokens: int | None
     token_cap: str
+    # Stubs: what the harness reported as each trial's cost, once the report reads it.
+    cost: str = "unmeasured"
+    total_cost_usd: float | None = None
+    mean_cost_usd: float | None = None
+    mean_cost_usd_passing: float | None = None
+    measured_cost_trials: int = 0
 
 
 @dataclass(frozen=True)
