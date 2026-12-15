@@ -267,6 +267,10 @@ def _stored_max_tokens(budget_json: str) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def per_trial_cap(budget_json: str) -> int | None:
+    raise NotImplementedError
+
+
 def _used(t: EvalTrial) -> int | None:
     """The tokens one trial used, or None when it reported no count."""
     if t.input_tokens is None or t.output_tokens is None:

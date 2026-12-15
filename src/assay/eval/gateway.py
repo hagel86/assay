@@ -221,6 +221,10 @@ class TokenUsage:
             + self.cache_read_tokens
         )
 
+    @property
+    def cap_tokens(self) -> int:
+        raise NotImplementedError
+
 
 class UsageMeter:
     """A session's token use: what was measured, and whether anything went unmeasured.

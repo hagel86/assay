@@ -126,9 +126,10 @@ def make_run(
     *,
     status: str = "running",
     task_set: str = HASH,
+    budget_json: str = "{}",
 ) -> None:
     """A run with an arm for each of ``arms``, storing ``config`` as a run stores its own,
-    over the tasks ``task_set`` hashed."""
+    over the tasks ``task_set`` hashed and with the budget block ``budget_json``."""
     store.create_run(
         run_id=run_id,
         config_hash=HASH,
@@ -137,7 +138,7 @@ def make_run(
         prompt_hash=HASH,
         seed=11,
         sandbox_backend="docker",
-        budget_json="{}",
+        budget_json=budget_json,
         assay_version="0.1.0",
     )
     for number, arm_id in enumerate(arms, start=1):
