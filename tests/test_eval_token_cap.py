@@ -138,9 +138,11 @@ def test_the_gateways_refusal_says_how_the_cap_counts(upstream: _Upstream) -> No
     assert "a token read from the provider's cache counts as a tenth of one" in error
 
 
-def _capped_app(root: Path, monkeypatch: pytest.MonkeyPatch, budget_json: str) -> WebApp:
+def _capped_app(
+    root: Path, monkeypatch: pytest.MonkeyPatch, budget_json: str, backend: str = "docker"
+) -> WebApp:
     """The review app over a catalog that holds one finished run whose budget block is
-    ``budget_json``."""
+    ``budget_json``, on the sandbox backend ``backend``."""
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     build(root / CATALOG)
     eval_config = load_eval_config(write_eval_config(root))
@@ -154,6 +156,7 @@ def _capped_app(root: Path, monkeypatch: pytest.MonkeyPatch, budget_json: str) -
             (ARM_A,),
             status="finished",
             budget_json=budget_json,
+            backend=backend,
         )
         make_trial(store, "capped", ARM_A, TASK_ID, Outcome.PASSED)
     return review_app(root, eval_config)
@@ -168,6 +171,22 @@ def test_a_run_page_says_its_per_trial_token_cap_and_how_the_cap_counts(
 
     assert page.status == 200
     words = shown("600000 (a token read from the provider's cache counts as a tenth of one)")
+    assert f"<dt>Token cap per trial</dt><dd>{words}</dd>" in flat(page.text)
+
+
+def test_a_run_on_the_backend_that_counts_no_tokens_says_its_cap_enforces_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The OpenShell backend meters nothing, so the cap a run wrote is not held there. The page
+    # must not say how the gateway counts when no gateway counts.
+    app = _capped_app(
+        tmp_path, monkeypatch, '{"max_tokens_per_trial": 600000}', backend="openshell"
+    )
+    with served(app) as running:
+        page = running.get("/eval/run/capped")
+
+    assert page.status == 200
+    words = shown("600000 (not enforced: this backend counts no tokens)")
     assert f"<dt>Token cap per trial</dt><dd>{words}</dd>" in flat(page.text)
 
 
