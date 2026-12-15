@@ -203,11 +203,6 @@ def _provider_said(status: int | None) -> str | None:
     return None
 
 
-# How many tokens read from the provider's cache the per-trial cap counts as one. A cache
-# read is charged at about a tenth of an input token.
-CACHE_READS_A_TOKEN = 10
-
-
 @dataclass(frozen=True)
 class TokenUsage:
     """What a response, or a trial, spent, as the upstream counted it."""
@@ -235,7 +230,7 @@ class TokenUsage:
             self.input_tokens
             + self.output_tokens
             + self.cache_creation_tokens
-            + self.cache_read_tokens // CACHE_READS_A_TOKEN
+            + self.cache_read_tokens // 10
         )
 
 
