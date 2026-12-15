@@ -223,6 +223,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The cap on a trial's tokens (`budget.max_tokens_per_trial`) counts a token read from the provider's
+  cache as a tenth of one. The gateway held every token as one, and a cache read is charged at about
+  a tenth of an input token, so one trial was cut off at 606,728 tokens, 576,327 of them read from
+  the cache, against a cap of 600,000. The gateway's refusal says how the cap counts, and a run's
+  page in the review app names the cap with the same words. What a trial stores as its tokens does
+  not change, and neither does grading. A run recorded before this was held to the old count, and
+  nothing it stored says which rule it ran under.
+
 - A collector config's `catalog` written as a path is read against the config file's
   directory: a relative path names a directory beside the config and an absolute one is that
   directory, each loading as the `file://` URI of the same place. Before, only a `file://`

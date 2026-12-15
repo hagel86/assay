@@ -29,7 +29,13 @@ from assay.eval.replay import (
     load_transcript,
     render_timeline,
 )
-from assay.eval.report import ArmReport, EmptyReportError, build_report, render_json
+from assay.eval.report import (
+    ArmReport,
+    EmptyReportError,
+    build_report,
+    per_trial_cap,
+    render_json,
+)
 from assay.eval.store import (
     EvalArtifact,
     EvalRun,
@@ -74,6 +80,7 @@ _RUN = """{head}<dl>
 <dt>Sandbox</dt><dd>{sandbox}</dd>
 <dt>Task set</dt><dd><code>{task_set}</code></dd>
 <dt>Prompt</dt><dd><code>{prompt}</code></dd>
+<dt>Token cap per trial</dt><dd>{cap}</dd>
 <dt>Max excluded share</dt><dd>{share}</dd>
 </dl>
 {flags}<h2>Arms</h2>
@@ -207,7 +214,8 @@ def _run_page(
 ) -> Response:
     """One run: what ``assay eval report --json`` prints, the same numbers laid out, and its
     trials with the statement each ran against."""
-    if store.get_run(run_id) is None:
+    run = store.get_run(run_id)
+    if run is None:
         return pages.said(t, 404, "Not found", f"No eval run is stored for {run_id}.")
     title = f"Run {run_id}"
     head = _head(t, title, ("Compare arms", "/eval/compare"))
@@ -235,6 +243,7 @@ def _run_page(
             sandbox=t(report.sandbox_backend),
             task_set=t(report.task_set_hash),
             prompt=t(report.prompt_hash),
+            cap=t(_cap_words(per_trial_cap(run.budget_json), report.sandbox_backend)),
             share=t(_pct(report.max_excluded_share)),
             flags=flags,
             arms="".join(_arm_row(t, one) for one in report.arms),
@@ -516,6 +525,16 @@ def _statement(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
     if record is not None and record.problem_statement_ref != trial.statement_ref:
         said += f' <span class="flag">{t(EDITED)}</span>'
     return said
+
+
+def _cap_words(cap: int | None, backend: str) -> str:
+    """A run's per-trial token cap: with how the gateway counts it, with that the backend
+    counts no tokens and holds nothing, or as none where the run set none."""
+    if cap is None:
+        return "none"
+    if backend == "openshell":
+        return f"{cap} (not enforced: this backend counts no tokens)"
+    return f"{cap} (a token read from the provider's cache counts as a tenth of one)"
 
 
 def _pct(value: float | None) -> str:
