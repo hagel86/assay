@@ -408,6 +408,18 @@ def _count(value: int | None) -> str:
     return "none" if value is None else str(value)
 
 
+def _cost(arm: dict[str, Any]) -> str:
+    """An arm's cost as its cell says it, from what the report prints of it."""
+    if arm["cost"] == "unmeasured":
+        return "n/a"
+    passing = arm["mean_cost_usd_passing"]
+    return (
+        f"{arm['total_cost_usd']:.4f} USD total, {arm['mean_cost_usd']:.4f} per trial, "
+        f"{'n/a' if passing is None else f'{passing:.4f}'} per passing trial; "
+        f"{arm['measured_cost_trials']} of {arm['finished_trials']} trials had a cost"
+    )
+
+
 def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
     site: Site, tmp_path: Path
 ) -> None:
@@ -441,6 +453,7 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
             _seconds(arm["mean_wall_seconds"]),
             _count(arm["total_tokens"]),
             str(arm["egress_denied"]),
+            _cost(arm),
         ]
     terms = _terms(page.text)
     assert terms == [

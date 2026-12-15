@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The cost a harness reports for a trial, shown per trial and per arm. Claude Code's line of
+  result carries `total_cost_usd`, what it estimates the trial spent at the model's list
+  price; `assay eval report` now reads it from the log the run kept for each trial. A trial
+  without one is left out of the sums. The text report has a `cost` line per arm and the
+  JSON the fields `cost`, `total_cost_usd`, `mean_cost_usd`, `mean_cost_usd_passing` and
+  `measured_cost_trials`. The run's page in `assay web` has a Cost column in its trials
+  table, a cost cell per arm, and a note that the figure is the harness's estimate and not
+  a bill. Assay computes no price of its own.
 - `assay eval compare` and `/eval/compare` take arms of different runs. Two arms are ranked
   when their runs hold the same task-set and prompt-template hashes; a pair whose runs differ
   is unmatched, and the comparison names each field that differs with what each run holds. A
