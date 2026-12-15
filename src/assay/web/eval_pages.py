@@ -44,25 +44,31 @@ from assay.web.pages import Pen, Response
 
 EDITED = "The task's statement was edited after this trial was planned."
 
-_RUNS = """<p><a href="/">Review queue</a></p>
-<h1>Eval runs</h1>
+_RUNS = """<h1>Eval runs</h1>
 <p>Read-only: these pages read the catalog the eval config names and write nothing.</p>
 <p><a href="/eval/compare">Compare arms</a></p>
 {runs}
 """
-_RUNS_TABLE = """<table>
+_RUNS_TABLE = """<div class="table-wrap">
+<table class="runs">
 <thead><tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
 <tbody>
 {rows}</tbody>
 </table>
+</div>
 """
 _RUN_ROW = (
     '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{status}</td><td>{arms}</td>'
     "<td>{trials}</td></tr>\n"
 )
 _NO_RUNS = "<p>No eval run is stored in the catalog.</p>"
+# a run's progress beside the words that say how far it got; the words are the bar's label
+_PROGRESS = (
+    '<label class="progress"><progress value="{done}" max="{planned}"></progress>{words}</label>'
+)
 _RUN = """{head}<dl>
 <dt>Status</dt><dd>{status}</dd>
+<dt>Trials</dt><dd>{progress}</dd>
 <dt>Seed</dt><dd>{seed}</dd>
 <dt>Sandbox</dt><dd>{sandbox}</dd>
 <dt>Task set</dt><dd><code>{task_set}</code></dd>
@@ -70,7 +76,8 @@ _RUN = """{head}<dl>
 <dt>Max excluded share</dt><dd>{share}</dd>
 </dl>
 {flags}<h2>Arms</h2>
-<table>
+<div class="table-wrap">
+<table class="arms">
 <thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
 <th>Planned / valid / finished / excluded</th><th>pass@1</th><th>Bootstrap CI</th>
 <th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th></tr></thead>
@@ -78,6 +85,7 @@ _RUN = """{head}<dl>
 {arms}
 </tbody>
 </table>
+</div>
 {trials}<h2>Report</h2>
 <p>What <code>assay eval report --json</code> prints:</p>
 <pre id="report-json">{json}</pre>
@@ -90,13 +98,15 @@ _ARM_ROW = (
 _INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
 _UNRELIABLE = '<p class="warning">The report is unreliable.</p>\n'
 _TRIALS = """<h2>Trials</h2>
-<table>
+<div class="table-wrap">
+<table class="trials">
 <thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
 <th>Statement</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
 </table>
+</div>
 """
 _NO_TRIALS = "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n"
 _TRIAL_ROW = (
@@ -122,13 +132,15 @@ _COMPARE = """{head}<form method="get" action="/eval/compare">
 {note}{result}"""
 _OPTION = '<option value="{arm}"{selected}>{run}: {arm_id} ({model})</option>\n'
 _PAIRS = """<h2>Pairs</h2>
-<table>
+<div class="table-wrap">
+<table class="pairs">
 <thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
 <th>CI</th><th>p (adjusted)</th><th>MDE</th><th>Status</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
 </table>
+</div>
 <h2>Comparison</h2>
 <p>What <code>assay eval compare --json</code> prints:</p>
 <pre id="compare-json">{json}</pre>
@@ -179,11 +191,10 @@ def runs_page(store: EvalStore, t: Pen) -> Response:
 
 
 def _head(t: Pen, title: str, *crumbs: tuple[str, str]) -> str:
-    """The top of an eval page: the way back to the review pages and the pages beside it, and
-    the title."""
-    links = '<a href="/">Review queue</a>\n<a href="/eval/">Eval runs</a>\n'
-    links += "".join(f'<a href="{t(one)}">{t(name)}</a>\n' for name, one in crumbs)
-    return f"{links}<h1>{t(title)}</h1>\n"
+    """The top of an eval page: the pages beside it as crumbs — the way back to the review
+    pages stands in the nav of every page — and the title."""
+    crumbs_ = "".join(f'<a href="{t(one)}">{t(name)}</a>\n' for name, one in crumbs)
+    return f"{crumbs_}<h1>{t(title)}</h1>\n"
 
 
 def _run_page(
@@ -214,6 +225,7 @@ def _run_page(
         _RUN.format(
             head=head,
             status=t(report.status),
+            progress=_progress(t, store.run_status(run_id)),
             seed=t(report.seed),
             sandbox=t(report.sandbox_backend),
             task_set=t(report.task_set_hash),
@@ -504,7 +516,18 @@ def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
         run=t(run.run_id),
         status=t(run.status),
         arms=t(arms),
-        trials=t(_how_far(store.run_status(run.run_id))),
+        trials=_progress(t, store.run_status(run.run_id)),
+    )
+
+
+def _progress(t: Pen, status: RunStatus) -> str:
+    """How far a run got, as a bar can show it: the trials that finished — their status is
+    ``done``, whatever they ended in — over all the trials planned, beside the words that say
+    how far it got, which are the bar's label and go through the pen like every value."""
+    return _PROGRESS.format(
+        done=status.by_status.get("done", 0),
+        planned=sum(status.by_status.values()),
+        words=t(_how_far(status)),
     )
 
 

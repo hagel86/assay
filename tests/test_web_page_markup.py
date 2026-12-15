@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 from conftest import make_task_record
 from test_edit_statement import CHECKED
+from test_web_app import badges
 
 from assay.catalog.records import (
     ExcusedTest,
@@ -62,7 +63,9 @@ def test_a_page_sets_the_body_into_the_layout_under_its_escaped_title() -> None:
     assert response.content_type == "text/html; charset=utf-8"
     body = response.body.decode("utf-8")
     assert "<title>assay review – Ledger &amp; co</title>" in body
-    assert "<body>\n<p>hi</p>\n</body>" in body
+    assert '<body>\n<nav aria-label="Review app">\n<a href="/">Review queue</a>\n</nav>\n' in body
+    assert "<main>\n<p>hi</p>\n</main>\n</body>" in body
+    assert 'href="/eval/"' not in body  # no eval pages were given to link to
 
 
 def test_a_page_that_says_one_thing_says_it_as_a_heading_and_titles_the_page() -> None:
@@ -98,11 +101,12 @@ def test_the_queue_lists_two_rows_and_both_filters_with_their_first_option_selec
 
     row = (
         f'<tr><td><a href="/item/{HREF}">{TASK_ID}</a></td><td>payments-core</td>'
-        "<td>0</td><td>none</td><td>1</td><td>1</td><td>2026-11-16</td></tr>\n"
+        f"<td>{badges('severity', '0')}</td>"
+        "<td>none</td><td>1</td><td>1</td><td>2026-11-16</td></tr>\n"
     )
     other_row = (
         '<tr><td><a href="/item/github%3Aacme%2Fledger%3A7">github:acme/ledger:7</a></td>'
-        "<td>payments-core</td><td>0</td><td>none</td><td>1</td><td>1</td>"
+        f"<td>payments-core</td><td>{badges('severity', '0')}</td><td>none</td><td>1</td><td>1</td>"
         "<td>2026-11-16</td></tr>\n"
     )
     assert row + other_row in body
@@ -159,7 +163,7 @@ def test_the_item_page_shows_failing_gates_and_every_pruned_or_excused_test_as_a
 
     assert "<dt>G1 oracle</dt><dd>fail</dd>" in body
     assert "<dt>G2 pre-fix failure</dt><dd>fail</dd>" in body
-    assert "<p>leak flags: code_block, gold_line</p>" in body
+    assert f"<p>leak flags: {badges('flag', 'code_block', 'gold_line', sep=' ')}</p>" in body
     assert "<p>leaked from the fix: code_block (x = 1), gold_line (+x = 1)</p>" in body
     assert (
         '<h3>Pruned by review</h3><ul class="tests">'

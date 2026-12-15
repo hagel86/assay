@@ -22,14 +22,14 @@ from test_cli_main_dispatch import _CONFIG, _FakeConfig, _Handled, _recorder
 from test_collect_cli import source_entry
 from test_edit_statement import TASK_ID
 from test_review import write_config
-from test_web_app import TOKEN, TOKEN_ENV, Site, build, href, served
+from test_web_app import TOKEN, TOKEN_ENV, Site, badges, build, href, served
 from test_web_eval_pages import eval_runs, review_app, write_eval_config
 
 from assay import cli
 from assay.config import load_config
 from assay.eval.config import load_eval_config
 from assay.web.app import run_web
-from assay.web.pages import Pen, queue_page, said
+from assay.web.pages import Pen, page, queue_page, said
 
 
 @pytest.fixture
@@ -80,20 +80,26 @@ def test_the_queue_page_holds_its_selects_its_rows_and_no_eval_link_without_the_
     ) in body, body[:600]
     row = (
         '<tr><td><a href="/item/github%3Aacme%2Fpayments-core%3A4821">'
-        "github:acme/payments-core:4821</a></td><td>payments-core</td><td>0</td>"
+        "github:acme/payments-core:4821</a></td><td>payments-core</td>"
+        f"<td>{badges('severity', '0')}</td>"
         "<td>none</td><td>1</td><td>1</td><td>2026-11-16</td></tr>"
     )
     assert row in body, body
 
 
-def test_the_queue_page_links_the_eval_runs_between_the_heading_and_the_form() -> None:
-    """With the eval pages served, the link stands right after the heading; an empty queue
-    is one row saying so, and an unchosen filter is no option marked as chosen."""
-    body = queue_page(Pen(()), [], (), source="", status="all", eval_runs="/eval/")
+def test_the_queue_page_links_the_eval_runs_above_the_heading_in_the_nav() -> None:
+    """With the eval pages served, their link stands in the nav above the heading and the
+    queue writes none of its own; an empty queue is one row saying so, and an unchosen filter
+    is no option marked as chosen."""
+    body = queue_page(Pen(()), [], (), source="", status="all")
+    whole = page(Pen((), eval_runs="/eval/"), 200, "Queue", body).body.decode()
 
-    assert body.startswith(
-        '<h1>Queue</h1>\n<p><a href="/eval/">Eval runs</a></p>\n<form method="get" action="/">'
-    ), body[:200]
+    assert body.startswith('<h1>Queue</h1>\n<form method="get" action="/">'), body[:200]
+    assert (
+        '<a href="/eval/">Eval runs</a>\n</nav>\n<main>\n<h1>Queue</h1>\n'
+        '<form method="get" action="/">'
+    ) in whole, whole[:400]
+    assert whole.count('<a href="/eval/">Eval runs</a>') == 1, whole[:400]
     assert '<option value="" selected>every source</option>' in body, body[:600]
     assert '<option value="all" selected>every status</option>' in body, body[:600]
     assert '<tr><td colspan="7">No items.</td></tr>' in body, body
@@ -111,8 +117,11 @@ def test_a_said_page_puts_its_title_in_the_frame_and_its_words_in_the_body() -> 
     text = reply.body.decode("utf-8")
     assert "<title>assay review – Not found</title>" in text, text[:200]
     assert text.endswith(
-        "<h1>Not found</h1>\n<p>No item is stored for github:acme/gone:1.</p>\n\n</body>\n</html>\n"
+        "<h1>Not found</h1>\n<p>No item is stored for github:acme/gone:1.</p>\n\n</main>\n</body>\n"
+        "</html>\n"
     ), text
+    # the way back stands above what the page says, as it does on every page
+    assert '<a href="/">Review queue</a>\n</nav>\n<main>\n<h1>Not found</h1>' in text, text
 
 
 # --- the answers on the wire ----------------------------------------------------------------------

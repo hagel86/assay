@@ -134,7 +134,7 @@ def test_a_rejected_item_s_page_ends_at_its_patches_with_no_actions(site: Site) 
     assert 'id="editor"' not in page
     assert (
         "<details><summary>Gold patch</summary>"
-        f'<pre class="patch">{shown(GOLD)}</pre></details></section></body></html>' in page
+        f'<pre class="patch">{shown(GOLD)}</pre></details></section></main></body></html>' in page
     )
 
 

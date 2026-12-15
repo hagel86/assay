@@ -1,50 +1,582 @@
-/* The review app's style sheet: the only one a page may load (see the app's policy). */
+/* The review app's style sheet: the only one a page may load (see the app's policy).
+   Nothing here is built from what a page shows: the only classes are the ones the pages
+   name themselves. Tokens come first, in light and in dark; then the elements; then the
+   parts the pages name. */
 
-body {
-  font-family: system-ui, sans-serif;
-  margin: 2rem;
-  color: #1a1a1a;
+:root {
+  color-scheme: light dark;
+
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --page: #ffffff;
+  --ink: #1f2328;
+  --muted: #59636e;
+  --line: #d1d9e0;
+  --line-strong: #afb8c1;
+  /* a form control's own boundary: dark enough to stand 3:1 out of the page and the panel,
+     where a table's or a badge's line is decoration and may be lighter */
+  --control: #7d8791;
+  --panel: #f6f8fa;
+  --zebra: #f9fafb;
+  --hover: #eef1f4;
+  --accent: #0969da;
+  --accent-ink: #ffffff;
+  --danger: #cf222e;
+  --danger-ink: #ffffff;
+  --notice-ink: #1a7f37;
+  --notice-bg: #dafbe1;
+  --notice-line: #aceebb;
+  --error-ink: #cf222e;
+  --error-bg: #ffebe9;
+  --error-line: #ffcecb;
+  --warning-ink: #9a6700;
+  --warning-bg: #fff8c5;
+  --warning-line: #eac54f;
+
+  --radius: 6px;
+  --gutter: 1.5rem;
 }
 
-h1 {
-  font-size: 1.4rem;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0d1117;
+    --ink: #e6edf3;
+    --muted: #9198a1;
+    --line: #3d444d;
+    --line-strong: #656d76;
+    --control: #6e767f;
+    --panel: #151b23;
+    --zebra: #151b23;
+    --hover: #1f2630;
+    --accent: #4493f8;
+    --accent-ink: #0d1117;
+    --danger: #f85149;
+    --danger-ink: #0d1117;
+    --notice-ink: #3fb950;
+    --notice-bg: #12261e;
+    --notice-line: #1f6337;
+    --error-ink: #f85149;
+    --error-bg: #2b1316;
+    --error-line: #8e1519;
+    --warning-ink: #d29922;
+    --warning-bg: #2a2111;
+    --warning-line: #7d5a14;
+  }
+}
+
+/* --- the page ----------------------------------------------------------------------------------- */
+
+body {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 0 var(--gutter) 3rem;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin-bottom: 1.5rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--line);
+  font-weight: 500;
+}
+
+nav a {
+  text-decoration: none;
+}
+
+nav a:hover {
+  text-decoration: underline;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 0.15em;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 650;
+  line-height: 1.25;
   overflow-wrap: anywhere;
 }
 
+h1 {
+  margin: 0 0 0.75rem;
+  font-size: 1.5rem;
+}
+
+h2 {
+  margin: 2rem 0 0.75rem;
+  font-size: 1.25rem;
+}
+
+h3 {
+  margin: 1.25rem 0 0.5rem;
+  font-size: 1rem;
+}
+
+p,
+ul,
+ol {
+  margin: 0.6rem 0;
+}
+
+li {
+  margin: 0.15rem 0;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr);
+  gap: 0.3rem 1.25rem;
+  margin: 0.75rem 0;
+}
+
+dt {
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+details > summary {
+  margin: 0.5rem 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* --- code and text kept as it was --------------------------------------------------------------- */
+
+pre {
+  margin: 0.5rem 0 1rem;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 0.875em;
+  overflow-wrap: anywhere;
+}
+
+/* --- notes -------------------------------------------------------------------------------------- */
+
+.notice,
+.error,
+.warning,
+.note {
+  padding: 0.6rem 0.9rem;
+  border: 1px solid;
+  border-radius: var(--radius);
+}
+
+.notice {
+  color: var(--notice-ink);
+  background: var(--notice-bg);
+  border-color: var(--notice-line);
+}
+
+.error {
+  color: var(--error-ink);
+  background: var(--error-bg);
+  border-color: var(--error-line);
+}
+
+.warning {
+  color: var(--warning-ink);
+  background: var(--warning-bg);
+  border-color: var(--warning-line);
+}
+
+.note {
+  color: var(--muted);
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+.hint {
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* a warning set in the middle of a table's text */
+.flag {
+  padding: 0 0.3em;
+  border-radius: 4px;
+  color: var(--warning-ink);
+  background: var(--warning-bg);
+}
+
+/* --- badges ------------------------------------------------------------------------------------- */
+
+/* a severity, an admission status or a leak flag: each kind keeps one colour whatever it
+   says, and a value the pages do not know is grey */
+.badge {
+  display: inline-block;
+  padding: 0 0.5em 0.05em;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.badge-neutral,
+.badge-status-candidate,
+.badge-status-retired,
+.badge-status-orphaned {
+  color: var(--muted);
+  background: var(--panel);
+  border-color: var(--line-strong);
+}
+
+.badge-severity-0,
+.badge-status-admitted {
+  color: var(--notice-ink);
+  background: var(--notice-bg);
+  border-color: var(--notice-line);
+}
+
+.badge-severity-1,
+.badge-severity-2,
+.badge-flag-code_block,
+.badge-flag-diff_hunk,
+.badge-flag-gold_line,
+.badge-flag-new_identifier,
+.badge-flag-gold_path,
+.badge-flag-html_comment,
+.badge-flag-unclosed_html_comment {
+  color: var(--warning-ink);
+  background: var(--warning-bg);
+  border-color: var(--warning-line);
+}
+
+.badge-severity-3,
+.badge-status-rejected {
+  color: var(--error-ink);
+  background: var(--error-bg);
+  border-color: var(--error-line);
+}
+
+.badge-status-pending_review {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: transparent;
+}
+
+/* --- tables ------------------------------------------------------------------------------------- */
+
+/* Each table keeps its own scroll: one taller than most of a screen scrolls under its
+   heading, which stays, and one wider than the page scrolls where it is, so the page is
+   never wider than the window. */
+.table-wrap {
+  max-height: 70vh;
+  margin: 0.75rem 0 1.25rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
 table {
-  border-collapse: collapse;
+  width: 100%;
+  border-spacing: 0;
+  font-size: 0.9375rem;
+  line-height: 1.4;
 }
 
 th,
 td {
-  border: 1px solid #ccc;
-  padding: 0.3rem 0.6rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--line);
   text-align: left;
+  vertical-align: top;
 }
 
-pre {
-  background: #f6f6f6;
-  padding: 0.6rem;
-  overflow-x: auto;
+thead th {
+  position: sticky;
+  top: 0;
+  color: var(--muted);
+  background: var(--panel);
+  font-weight: 600;
+  border-bottom: 2px solid var(--line-strong);
 }
 
-section {
-  margin: 1.5rem 0;
+tbody tr:nth-child(even) {
+  background: var(--zebra);
+}
+
+tbody tr:hover {
+  background: var(--hover);
+}
+
+tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+/* a number, and the heading over it, stands at the right edge of its column */
+.queue tr > :nth-child(5),
+.queue tr > :nth-child(6),
+.arms tr > :nth-child(n + 4):nth-child(-n + 8),
+.arms tr > :nth-child(n + 10),
+.trials tr > :nth-child(3),
+.pairs tr > :nth-child(n + 5) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.queue tr > :nth-child(7) {
+  white-space: nowrap;
+}
+
+/* --- a run's progress ---------------------------------------------------------------------------- */
+
+/* the bar beside the words that name it; where the two do not fit beside each other, in a
+   narrow window, the words drop under the bar whole rather than squeeze into a sliver */
+.progress {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.6rem;
+  align-items: center;
+  font-weight: inherit;
+}
+
+progress {
+  width: 7rem;
+  height: 0.6rem;
+  accent-color: var(--accent);
+}
+
+/* --- forms -------------------------------------------------------------------------------------- */
+
+form {
+  margin: 0.75rem 0 1.25rem;
+}
+
+form > p {
+  margin: 0 0 0.75rem;
+}
+
+label {
+  display: block;
+  font-weight: 500;
+}
+
+/* the two forms that only choose what to show: their controls in a row */
+form[method="get"] > p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.25rem;
+  align-items: flex-start;
+}
+
+form[method="get"] label {
+  display: inline-flex;
+  gap: 0.45rem;
+  align-items: baseline;
+}
+
+input:not([type="checkbox"]),
+select,
+textarea {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--control);
+  border-radius: var(--radius);
+  background: var(--page);
+  color: inherit;
+  font: inherit;
+}
+
+input:not([type="checkbox"]) {
+  width: 22rem;
 }
 
 textarea {
-  width: min(60rem, 100%);
-  font-family: monospace;
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  resize: vertical;
 }
 
-.note {
-  color: #1a5;
+input[type="checkbox"] {
+  margin-right: 0.35rem;
+  vertical-align: -0.1em;
 }
 
-.error {
-  color: #c22;
+fieldset {
+  min-width: 0;
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 1rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
 
-.hint {
-  font-style: italic;
+legend {
+  padding: 0 0.35rem;
+  font-weight: 600;
+}
+
+button {
+  padding: 0.45rem 0.95rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:hover {
+  filter: brightness(1.1);
+}
+
+/* the one that only asks for something is quieter than the ones that record it */
+button[type="button"] {
+  border-color: var(--control);
+  background: transparent;
+  color: var(--ink);
+}
+
+button.danger {
+  background: var(--danger);
+  color: var(--danger-ink);
+}
+
+/* --- an item ------------------------------------------------------------------------------------ */
+
+section {
+  margin-top: 1.75rem;
+}
+
+section > h2:first-child {
+  margin-top: 0.25rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--line);
+}
+
+/* the three verdicts beside one another where there is room, each in its own panel */
+#actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+#actions > h2 {
+  grid-column: 1 / -1;
+  margin: 0.25rem 0 0;
+}
+
+#actions > form {
+  margin: 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+/* the statement as it stands beside the draft where there is room, one under the other
+   where there is not; the two boxes are the same size, and the one to read does not resize */
+.draft {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+#current {
+  resize: none;
+  background: var(--panel);
+}
+
+@media (min-width: 60rem) {
+  .draft {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+}
+
+/* the preview shows itself only once there is something to show */
+#diff:empty {
+  display: none;
+}
+
+/* the preview's diff, a line at a time: each line is coloured by what it is */
+.diff-line {
+  display: block;
+}
+
+.diff-header {
+  color: var(--muted);
+}
+
+.diff-hunk {
+  color: var(--accent);
+  background: var(--panel);
+}
+
+.diff-add {
+  background: var(--notice-bg);
+}
+
+.diff-del {
+  background: var(--error-bg);
+}
+
+/* --- a narrow window ---------------------------------------------------------------------------- */
+
+@media (max-width: 30rem) {
+  :root {
+    --gutter: 0.85rem;
+  }
+
+  h1 {
+    font-size: 1.3rem;
+  }
+
+  input:not([type="checkbox"]) {
+    width: 100%;
+  }
+
+  .table-wrap {
+    max-height: 60vh;
+  }
+
+  #actions > form {
+    padding: 0.85rem;
+  }
 }

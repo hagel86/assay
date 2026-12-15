@@ -93,6 +93,13 @@ def flat(text: str) -> str:
     return re.sub(r">\s+<", "><", text)
 
 
+def badges(group: str, *values: str, sep: str = "") -> str:
+    """``values`` as the pages badge them: a span whose class names the group and the value.
+    Two badges stand with nothing between on a page read through ``flat``, and with ``sep``
+    between on a page as it is served."""
+    return sep.join(f'<span class="badge badge-{group}-{one}">{one}</span>' for one in values)
+
+
 def href(task_id: str = TASK_ID) -> str:
     """The item's path: its task id as one path segment."""
     return quote(task_id, safe="")
@@ -469,8 +476,10 @@ def test_the_queue_lists_the_pending_items_with_what_a_reviewer_sorts_them_by(si
     assert page.count(ROW) == 2
     merged = make_task_record().source.merged_at.date().isoformat()
     leaky = (
-        f'<tr><td><a href="{item()}">{TASK_ID}</a></td><td>payments-core</td><td>2</td>'
-        f"<td>code_block, gold_line, new_identifier</td><td>1</td><td>1</td><td>{merged}</td></tr>"
+        f'<tr><td><a href="{item()}">{TASK_ID}</a></td><td>payments-core</td>'
+        f"<td>{badges('severity', '2')}</td>"
+        f"<td>{badges('flag', 'code_block', 'gold_line', 'new_identifier', sep=' ')}</td>"
+        f"<td>1</td><td>1</td><td>{merged}</td></tr>"
     )
     assert leaky in page
     assert f'<a href="{item(OTHER)}">{OTHER}</a>' in page
@@ -519,10 +528,12 @@ def test_the_item_page_shows_the_statement_the_tests_and_the_gates(
         statement = catalog.get_blob(record.problem_statement_ref).decode("utf-8")
 
     assert f"<h1>{TASK_ID}</h1>" in page
-    assert "pending_review, severity 2" in page
+    assert (
+        f"<p>{badges('status', 'pending_review')}, severity {badges('severity', '2')}</p>" in page
+    )
     assert "source payments-core, pull 4821, merged 2026-11-16" in page
     assert f'<pre class="statement">{shown(statement)}</pre>' in page
-    assert "leak flags: code_block, gold_line, new_identifier" in page
+    assert f"leak flags: {badges('flag', 'code_block', 'gold_line', 'new_identifier')}" in page
     leaks = (
         f"leaked from the fix: code_block ({shown(DRAIN)}), gold_line ({shown(DRAIN)}), "
         f"gold_line ({shown(RAISE)}), new_identifier (_drain_queue)"
@@ -545,7 +556,7 @@ def test_the_item_page_shows_the_statement_the_tests_and_the_gates(
         '<dl class="gates"><dt>G1 oracle</dt><dd>pass</dd><dt>G2 pre-fix failure</dt><dd>pass</dd>'
         "<dt>G3 flake runs</dt><dd>3</dd><dt>G4 exploit</dt><dd>not_run</dd>"
         "<dt>Redactions</dt><dd>1</dd></dl>"
-        "<p>leak flags: code_block, gold_line, new_identifier</p>"
+        f"<p>leak flags: {badges('flag', 'code_block', 'gold_line', 'new_identifier')}</p>"
         f"<p>{leaks}</p>"
         "<p>statement: pull_request</p>"
         "</section>"
@@ -557,7 +568,7 @@ def test_an_admitted_item_shows_its_verdicts_its_brief_and_its_pruned_test(
 ) -> None:
     page = flat(site.get(item(ADMITTED)).text)
 
-    assert "admitted, severity 0" in page
+    assert f"<p>{badges('status', 'admitted')}, severity {badges('severity', '0')}</p>" in page
     assert "source ledger, pull 4821, merged 2026-11-16" in page
     assert "statement: ticket" in page
     assert "<h3>Fail to pass (1)</h3>" in page
@@ -604,7 +615,7 @@ def test_the_patches_are_shown_as_diffs_with_the_gold_patch_folded(
 def test_a_rejected_pull_is_shown_by_its_decision_with_what_its_runs_printed(site: Site) -> None:
     page = flat(site.get(item(REFUSED)).text)
 
-    assert f"<body><h1>{REFUSED}</h1><p>source ledger</p>" in page
+    assert f"<main><h1>{REFUSED}</h1><p>source ledger</p>" in page
     assert (
         '<section id="decision"><h2>Decision</h2>'
         "<p>rejected, setup_failed, at validate</p>"
@@ -693,7 +704,8 @@ def test_a_row_without_a_leak_flag_says_none_and_a_filter_it_cannot_read_is_esca
     page = site.get("/").text
     merged = make_task_record().source.merged_at.date().isoformat()
     plain = (
-        f'<tr><td><a href="{item(OTHER)}">{OTHER}</a></td><td>payments-core</td><td>0</td>'
+        f'<tr><td><a href="{item(OTHER)}">{OTHER}</a></td><td>payments-core</td>'
+        f"<td>{badges('severity', '0')}</td>"
         f"<td>none</td><td>2</td><td>1</td><td>{merged}</td></tr>"
     )
     assert plain in page
@@ -1079,7 +1091,9 @@ def test_an_edit_through_the_web_writes_the_rows_the_command_writes(
     assert said == [("hana", "it showed the fix", LATER)]
 
     page = site.get(reply.headers.get("location", "")).text
-    assert "pending_review, severity 1" in page
+    assert (
+        f"<p>{badges('status', 'pending_review')}, severity {badges('severity', '1')}</p>" in page
+    )
     assert '<p class="notice">Statement saved.</p>' in page
     assert f'<pre class="statement">{shown(statement_of(tmp_path / SERVED))}</pre>' in page
     history = (
@@ -1176,7 +1190,7 @@ def test_the_preview_shows_the_diff_and_hints_at_the_fix_and_writes_nothing(
         )
 
     clean = preview(site, CLEAN)
-    assert list(clean) == ["diff", "flags", "hints", "note", "severity"]
+    assert list(clean) == ["diff", "diff_lines", "flags", "hints", "note", "severity"]
     assert clean["diff"] == diff_to(build_statement(CLEAN, "", before.canary_id))
     assert (clean["hints"], clean["flags"], clean["severity"], clean["note"]) == (
         [],
@@ -1254,13 +1268,13 @@ def test_every_text_of_the_history_is_readable_and_no_other_blob_is(
     assert (one.new_ref, two.old_ref, two.reviewer) == (one.new_ref, one.new_ref, "mio")
 
     original = flat(site.get(f"{item()}/statement/{one.old_ref}").text)
-    assert f"<body><h1>{TASK_ID}</h1><p>the text before edit 1</p>" in original
+    assert f"<main><h1>{TASK_ID}</h1><p>the text before edit 1</p>" in original
     assert f'<pre class="statement">{shown(first)}</pre>' in original
     middle = flat(site.get(f"{item()}/statement/{one.new_ref}").text)
-    assert f"<body><h1>{TASK_ID}</h1><p>the text after edit 1, before edit 2</p>" in middle
+    assert f"<main><h1>{TASK_ID}</h1><p>the text after edit 1, before edit 2</p>" in middle
     assert f'<pre class="statement">{shown(build_statement(CLEAN, "", canary))}</pre>' in middle
     last = flat(site.get(f"{item()}/statement/{two.new_ref}").text)
-    assert f"<body><h1>{TASK_ID}</h1><p>the statement as it stands, after edit 2</p>" in last
+    assert f"<main><h1>{TASK_ID}</h1><p>the statement as it stands, after edit 2</p>" in last
     assert f'<pre class="statement">{shown(build_statement(LATER_TEXT, "", canary))}</pre>' in last
     assert f'<p><a href="{item()}">Back to the item</a></p>' in last
 

@@ -1,26 +1,44 @@
 """The app's pages: plain HTML built from escaped text.
 
 Each function returns the body of one page, never the page around it: the app sets the body
-into :data:`LAYOUT` and escapes the title itself. Everything a body holds that came from a
-pull, a reviewer or a test run passes through :class:`Pen` once, on its way into a template.
-The templates are plain strings with ``str.format`` placeholders; the script and the style
-sheet are files under ``static/``, so no page needs an inline one and the content security
-policy allows none.
+into :data:`LAYOUT`, under the nav every page shares (:meth:`Pen.nav`), and escapes the title
+itself. Everything a body holds that came from a pull, a reviewer or a test run passes through
+:class:`Pen` once, on its way into a template. The templates are plain strings with
+``str.format`` placeholders; the script and the style sheet are files under ``static/``, so no
+page needs an inline one and the content security policy allows none.
 """
 
 from __future__ import annotations
 
 import html
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import quote
 
-from assay.catalog.records import AdmissionStatus, ReviewVerdict, StatementEdit, TaskRecord
+from assay.catalog.records import (
+    LEAK_KINDS,
+    AdmissionStatus,
+    ReviewVerdict,
+    StatementEdit,
+    TaskRecord,
+)
 from assay.config.redact import scrub
 from assay.review.queue import HUMAN_BUCKETS, item_severity
 
 STATUSES: tuple[str, ...] = tuple(status.value for status in AdmissionStatus)
+# What a badge may name after its group: a severity of COLLECTOR's 0-3 scale, an admission
+# status, a leak flag. A value outside its group's list is a neutral badge, and a value's text
+# is never part of a class.
+SEVERITIES: tuple[str, ...] = tuple(str(one) for one in range(4))
+LEAK_FLAGS: tuple[str, ...] = (*LEAK_KINDS, "html_comment", "unclosed_html_comment")
+_KNOWN: Mapping[str, tuple[str, ...]] = {
+    "severity": SEVERITIES,
+    "status": STATUSES,
+    "flag": LEAK_FLAGS,
+}
+_BADGE = '<span class="badge badge-{group}-{suffix}">{text}</span>'
 
 LAYOUT = """<!doctype html>
 <html lang="en">
@@ -32,12 +50,17 @@ LAYOUT = """<!doctype html>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
+{nav}<main>
 {body}
+</main>
 </body>
 </html>
 """
+_NAV = '<nav aria-label="Review app">\n{links}</nav>\n'
+_QUEUE_LINK = '<a href="/">Review queue</a>\n'
+_EVAL_LINK = '<a href="{href}">Eval runs</a>\n'
 _QUEUE = """<h1>Queue</h1>
-{eval}<form method="get" action="/">
+<form method="get" action="/">
 <p><label>Source <select name="source">
 {sources}
 </select></label>
@@ -46,7 +69,8 @@ _QUEUE = """<h1>Queue</h1>
 </select></label>
 <button type="submit">Show</button></p>
 </form>
-<table>
+<div class="table-wrap">
+<table class="queue">
 <thead>
 <tr>
 <th>Task</th><th>Source</th><th>Severity</th><th>Leak flags</th><th>F2P</th><th>P2P</th>
@@ -56,13 +80,13 @@ _QUEUE = """<h1>Queue</h1>
 {rows}
 </tbody>
 </table>
+</div>
 """
 _QUEUE_ROW = (
     '<tr><td><a href="/item/{href}">{task}</a></td><td>{source}</td><td>{severity}</td>'
     "<td>{flags}</td><td>{f2p}</td><td>{p2p}</td><td>{merged}</td></tr>\n"
 )
 _QUEUE_NONE = '<tr><td colspan="7">No items.</td></tr>\n'
-_EVAL_RUNS = '<p><a href="{href}">Eval runs</a></p>\n'
 _OPTION = '<option value="{value}"{selected}>{text}</option>\n'
 _HEAD = """<h1>{task}</h1>
 <p>{status}, severity {severity}</p>
@@ -153,7 +177,7 @@ Approve as it is, past the brief's guardrail</label></p>
 <input type="hidden" name="csrf" value="{token}">
 <p><label>Reviewer <input name="reviewer" value="{reviewer}" required></label></p>
 <p><label>Reason<br><textarea name="reason" rows="3" cols="80">{reason}</textarea></label></p>
-<p><button type="submit">Reject</button></p>
+<p><button type="submit" class="danger">Reject</button></p>
 </form>
 <form method="post" action="/item/{href}/request-changes">
 <input type="hidden" name="csrf" value="{token}">
@@ -171,13 +195,24 @@ RETIRE_HINT = '<section id="closed"><p>To change it, retire it and review it aga
 
 
 class Pen:
-    """Writes a value into a page: scrubbed of the credential values, then HTML-escaped."""
+    """Writes a value into a page: scrubbed of the credential values, then HTML-escaped. A page's
+    pen also knows the way on from every page — the eval pages, when ``eval_runs`` is their
+    path — and writes the nav that holds it."""
 
-    def __init__(self, secrets: Sequence[str]) -> None:
+    def __init__(self, secrets: Sequence[str], *, eval_runs: str | None = None) -> None:
         self._secrets = tuple(secrets)
+        self._eval_runs = eval_runs
 
     def __call__(self, value: object) -> str:
         return html.escape(scrub(str(value), self._secrets), quote=True)
+
+    def nav(self) -> str:
+        """The nav every page opens with: the review queue, and the eval runs when there are
+        eval pages to go to."""
+        links = _QUEUE_LINK
+        if self._eval_runs is not None:
+            links += _EVAL_LINK.format(href=self(self._eval_runs))
+        return _NAV.format(links=links)
 
 
 class Form:
@@ -207,7 +242,11 @@ class Response:
 
 def page(t: Pen, status: int, title: str, body: str, *, allow: str | None = None) -> Response:
     """A page: ``body`` set into the layout under ``title``."""
-    return Response(status, LAYOUT.format(title=t(title), body=body).encode("utf-8"), allow=allow)
+    return Response(
+        status,
+        LAYOUT.format(title=t(title), nav=t.nav(), body=body).encode("utf-8"),
+        allow=allow,
+    )
 
 
 def said(t: Pen, status: int, title: str, text: str, *, allow: str | None = None) -> Response:
@@ -236,6 +275,21 @@ def _listed(t: Pen, items: Sequence[object]) -> str:
     return _LIST.format(items="".join(_ITEM.format(item=t(one)) for one in items))
 
 
+def badge(t: Pen, group: Literal["severity", "status", "flag"], value: object) -> str:
+    """``value`` of a ``group`` — an item's severity, its admission status, one of its leak
+    flags — as a badge: a span whose class names the group and, when the value is one the app
+    knows, the value; any other value is ``neutral``. The class is looked up in the group's
+    list and never built from the value; the value itself is shown as text, escaped."""
+    text = str(value)
+    suffix = text if text in _KNOWN[group] else "neutral"
+    return _BADGE.format(group=group, suffix=suffix, text=t(value))
+
+
+def _badges(t: Pen, flags: Sequence[str]) -> str:
+    """Each leak flag as a badge, a space between; ``none`` where there is none."""
+    return " ".join(badge(t, "flag", one) for one in flags) or "none"
+
+
 def _option(t: Pen, value: str, text: str, chosen: str) -> str:
     return _OPTION.format(
         value=t(value), selected=" selected" if value == chosen else "", text=t(text)
@@ -249,17 +303,15 @@ def queue_page(
     *,
     source: str,
     status: str,
-    eval_runs: str | None = None,
 ) -> str:
-    """The queue: one row per record, the filters as they stand, and a link to the eval pages
-    when ``eval_runs`` is their path."""
+    """The queue: one row per record and the filters as they stand."""
     rows = "".join(
         _QUEUE_ROW.format(
             href=t(item_href(record.task_id)),
             task=t(record.task_id),
             source=t(record.source.source_id),
-            severity=t(item_severity(record)),
-            flags=t(", ".join(record.gates.leak_flags) or "none"),
+            severity=badge(t, "severity", item_severity(record)),
+            flags=_badges(t, record.gates.leak_flags),
             f2p=t(len(record.fail_to_pass)),
             p2p=t(len(record.pass_to_pass)),
             merged=t(record.source.merged_at.date().isoformat()),
@@ -274,7 +326,6 @@ def queue_page(
         sources="".join(options),
         statuses="".join(statuses),
         rows=rows or _QUEUE_NONE,
-        eval="" if eval_runs is None else _EVAL_RUNS.format(href=t(eval_runs)),
     )
 
 
@@ -319,8 +370,8 @@ def item_page(
     excused = [f"{one.test_id} ({one.package})" for one in record.excused_tests]
     body = _HEAD.format(
         task=t(record.task_id),
-        status=t(record.admission_status.value),
-        severity=t(item_severity(record)),
+        status=badge(t, "status", record.admission_status.value),
+        severity=badge(t, "severity", item_severity(record)),
         source=t(record.source.source_id),
         pull=t(record.source.pull_id),
         merged=t(record.source.merged_at.date().isoformat()),
@@ -343,7 +394,7 @@ def item_page(
         g3=t(gates.g3_flake_runs),
         g4=t(gates.g4_exploit),
         redactions=t(gates.redactions),
-        flags=t(", ".join(gates.leak_flags) or "none"),
+        flags=_badges(t, gates.leak_flags),
         leaks=t(leaks or "none"),
         statement=t(record.tracker.statement_source),
     )
@@ -415,8 +466,12 @@ _EDITOR = """<section id="editor"><h2>Edit the statement</h2>
 <input type="hidden" name="csrf" value="{token}">
 <p><label>Reviewer <input name="reviewer"{reviewer} required></label></p>
 <p><label>Reason <input name="reason"{reason} required></label></p>
+<div class="draft">
+<p><label>Statement as it stands<br>
+<textarea id="current" rows="16" cols="80" readonly>{statement}</textarea></label></p>
 <p><label>Statement<br>
 <textarea id="draft" name="text" rows="16" cols="80" required>{text}</textarea></label></p>
+</div>
 <p><button type="button" id="preview">Preview</button>
 <button type="submit">Save statement</button></p>
 </form>
@@ -439,12 +494,14 @@ def _typed(t: Pen, form: Form, name: str) -> str:
 
 
 def editor_block(t: Pen, record: TaskRecord, token: str, statement: str, typed: Form) -> str:
-    """The statement editor of a pending item: the statement as it stands in its box, what the
-    reviewer has typed still in the form, and where the preview is written."""
+    """The statement editor of a pending item: the statement as it stands in a box of its own,
+    the draft in the box beside it — what the reviewer has typed still in it — and where the
+    preview is written."""
     return _EDITOR.format(
         tests="".join(_ITEM.format(item=t(one)) for one in record.fail_to_pass),
         href=t(item_href(record.task_id)),
         token=t(token),
+        statement=t(statement),
         reviewer=_typed(t, typed, "reviewer"),
         reason=_typed(t, typed, "reason"),
         text=t(typed.get("text") or statement),

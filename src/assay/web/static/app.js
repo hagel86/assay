@@ -2,8 +2,9 @@
 //
 // It does one thing. As a reviewer types a statement, it asks the app what the draft would
 // make — the diff against the statement, and a HINT of where the draft shows the fix — and
-// writes the answer as text, never as markup. The hint blocks nothing: only the Save button
-// submits, and it is the reviewer's. Nothing here reads or stores a credential.
+// writes the answer as text, never as markup: each line of the diff in an element of its
+// own, named by its kind. The hint blocks nothing: only the Save button submits, and it is
+// the reviewer's. Nothing here reads or stores a credential.
 
 (function () {
   "use strict";
@@ -18,9 +19,23 @@
   var form = draft.form;
   var waiting = null;
   var asking = false;
+  var KINDS = ["header", "hunk", "add", "del", "context"];  // the kinds a diff's line has
+
+  function lineOf(line) {
+    // a line's kind names its class when it is one of the five, and is context otherwise
+    var kind = line && KINDS.indexOf(line.kind) !== -1 ? line.kind : "context";
+    var element = document.createElement("span");
+    element.className = "diff-line diff-" + kind;
+    element.textContent = line.text;
+    return element;
+  }
 
   function show(answer) {
-    diff.textContent = answer.diff || "";
+    if (answer.diff_lines) {
+      diff.replaceChildren.apply(diff, answer.diff_lines.map(lineOf));
+    } else {
+      diff.textContent = answer.diff || "";
+    }
     var items = (answer.hints || []).map(function (hint) {
       var item = document.createElement("li");
       item.textContent = hint.kind + " (" + hint.detail + ")";

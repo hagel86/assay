@@ -160,9 +160,18 @@ class WebApp:
         """The config's resolved credential values, read as the review commands read them."""
         return queue._secrets(self.config, os.environ)
 
+    def _eval_runs(self) -> str | None:
+        """The path of the eval pages, for the nav of every page; ``None`` without an eval
+        config, when there are none to go to."""
+        return None if self.eval_config is None else f"{EVAL}/"
+
+    def _pen(self, secrets: Sequence[str]) -> Pen:
+        """The pen every page of one request is written with."""
+        return Pen(secrets, eval_runs=self._eval_runs())
+
     def respond(self, request: Request) -> Response:
         """Answer one request. A refusal writes nothing and says nothing of the catalog."""
-        t = Pen(self._credentials())
+        t = self._pen(self._credentials())
         if request.headers.get("host") not in _names(request.port):
             return pages.said(t, 403, "Refused", "This address does not serve the app.")
         if _is_eval(request.path):
@@ -185,7 +194,7 @@ class WebApp:
         values = self._credentials()
         if self.eval_config is not None:
             values += known_secrets(self.eval_config)
-        t = Pen(values)
+        t = self._pen(values)
         if request.method != "GET":
             return pages.said(t, 405, "Read-only", _READ_ONLY, allow="GET")
         if self.eval_config is None:
@@ -249,7 +258,6 @@ class WebApp:
                 sources,
                 source=source,
                 status=status,
-                eval_runs=None if self.eval_config is None else f"{EVAL}/",
             ),
         )
 
@@ -318,6 +326,7 @@ class WebApp:
             200,
             {
                 "diff": _diff(current, statement),
+                "diff_lines": _lines(current, statement),
                 "hints": [
                     {"kind": one.kind, "detail": one.detail} for one in moved.statement_leaks
                 ],
@@ -410,16 +419,36 @@ class WebApp:
         return pages.page(t, status, record.task_id, body)
 
 
+def _unified(current: str, draft: str) -> Iterator[str]:
+    """The draft against the statement as it stands, as ``diff -u`` writes it: one string
+    per line, a line that ends without a line break written without one."""
+    return difflib.unified_diff(
+        current.splitlines(keepends=True),
+        draft.splitlines(keepends=True),
+        fromfile="statement",
+        tofile="draft",
+    )
+
+
 def _diff(current: str, draft: str) -> str:
     """The draft against the statement as it stands, as ``diff -u`` writes it."""
-    return "".join(
-        difflib.unified_diff(
-            current.splitlines(keepends=True),
-            draft.splitlines(keepends=True),
-            fromfile="statement",
-            tofile="draft",
-        )
-    )
+    return "".join(_unified(current, draft))
+
+
+_KINDS = {" ": "context", "@": "hunk", "+": "add", "-": "del"}
+
+
+def _lines(current: str, draft: str) -> list[dict[str, str]]:
+    """``_diff`` of the same two texts, one line at a time: each with its kind — ``header``
+    for the two lines that name the files, ``hunk`` for a hunk's, ``add`` for a line the
+    draft adds, ``del`` for one it drops and ``context`` for one both share — and its text,
+    the diff's marker included and its line break not. The kind is read off the marker the
+    diff writes, so a line whose own text begins with any of them is still read right."""
+    lines = []
+    for number, line in enumerate(_unified(current, draft)):
+        kind = "header" if number < 2 else _KINDS[line[:1]]
+        lines.append({"kind": kind, "text": line[:-1] if line.endswith("\n") else line})
+    return lines
 
 
 def _version(record: TaskRecord, edits: Sequence[StatementEdit], ref: str) -> str | None:
