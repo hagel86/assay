@@ -28,8 +28,8 @@ from assay.config.redact import scrub
 from assay.review.queue import HUMAN_BUCKETS, item_severity
 
 STATUSES: tuple[str, ...] = tuple(status.value for status in AdmissionStatus)
-# Each status, and every status at once, as the queue's words name them
-SAID: Mapping[str, str] = {
+# Each status, and every status at once, as a page says it in words
+STATUS_WORDS: Mapping[str, str] = {
     "all": "All",
     **{one: one.replace("_", " ").capitalize() for one in STATUSES},
 }
@@ -207,7 +207,7 @@ RETIRE_HINT = '<section id="closed"><p>To change it, retire it and review it aga
 class Pen:
     """Writes a value into a page: scrubbed of the credential values, then HTML-escaped. A page's
     pen also knows the way on from every page — the eval pages, when ``eval_runs`` is their
-    path — and the path asked for, ``current``, and writes the nav that holds the first and
+    path — and the path asked for, ``current``; it writes the nav that holds the first and
     marks the second."""
 
     def __init__(
@@ -220,22 +220,21 @@ class Pen:
     def __call__(self, value: object) -> str:
         return html.escape(scrub(str(value), self._secrets), quote=True)
 
-    def nav(self, *, here: bool = True) -> str:
+    def nav(self, *, mark: bool = True) -> str:
         """The nav every page opens with: the review queue, and the eval runs when there are
-        eval pages to go to. A link that opens the page asked for says so with
-        ``aria-current="page"``, which is how a reader is told where they are. With ``here``
-        false — the nav of a page that refuses what was asked — no link says so: no page was
-        given to be on."""
-        links = _QUEUE_LINK.format(here=self._here("/") if here else "")
+        eval pages to go to. With ``mark``, a link that opens the page asked for says so with
+        ``aria-current="page"``, which is how a reader is told where they are; without it — the
+        nav of a page that refuses what was asked — no link says so, as no page was given."""
+        links = _QUEUE_LINK.format(here=self._mark("/") if mark else "")
         if self._eval_runs is not None:
             links += _EVAL_LINK.format(
-                href=self(self._eval_runs), here=self._here(self._eval_runs) if here else ""
+                href=self(self._eval_runs), here=self._mark(self._eval_runs) if mark else ""
             )
         return _NAV.format(links=links)
 
-    def _here(self, href: str) -> str:
-        """What a link to ``href`` says when the page asked for is that page: the page is the
-        same with or without the slash it may end in."""
+    def _mark(self, href: str) -> str:
+        """What a link to ``href`` says when the page asked for is that page, which is the same
+        page with or without the slash it may end in."""
         if not self._current or self._current.rstrip("/") != href.rstrip("/"):
             return ""
         return ' aria-current="page"'
@@ -266,24 +265,23 @@ class Response:
     allow: str | None = None
 
 
-def page(t: Pen, status: int, title: str, body: str, *, allow: str | None = None) -> Response:
-    """A page: ``body`` set into the layout under ``title``."""
+def page(
+    t: Pen, status: int, title: str, body: str, *, allow: str | None = None, mark: bool = True
+) -> Response:
+    """A page: ``body`` set into the layout under ``title``. With ``mark`` false its nav marks
+    no link as the page the reader is on."""
     return Response(
         status,
-        LAYOUT.format(title=t(title), nav=t.nav(), body=body).encode("utf-8"),
+        LAYOUT.format(title=t(title), nav=t.nav(mark=mark), body=body).encode("utf-8"),
         allow=allow,
     )
 
 
 def said(t: Pen, status: int, title: str, text: str, *, allow: str | None = None) -> Response:
-    """A page that says one thing and nothing of the catalog: a refusal. Its nav marks no page
-    as the one the reader is on."""
+    """A page that says one thing and nothing of the catalog: a refusal, whose nav marks no
+    page as the one the reader is on."""
     body = _SAID.format(title=t(title), text=t(text))
-    return Response(
-        status,
-        LAYOUT.format(title=t(title), nav=t.nav(here=False), body=body).encode("utf-8"),
-        allow=allow,
-    )
+    return page(t, status, title, body, allow=allow, mark=False)
 
 
 def json_answer(status: int, view: dict[str, object]) -> Response:
@@ -363,7 +361,7 @@ def queue_page(
     statuses = [_option(t, "all", "every status", status)]
     statuses += [_option(t, one, one, status) for one in STATUSES]
     return _QUEUE.format(
-        table=table_box("queue", f"{SAID.get(status, t(status))} items"),
+        table=table_box("queue", f"{STATUS_WORDS.get(status, t(status))} items"),
         sources="".join(options),
         statuses="".join(statuses),
         rows=rows or _QUEUE_NONE,
