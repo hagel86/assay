@@ -208,7 +208,14 @@ def test_a_command_that_names_another_output_format_is_refused(
 
     (problem,) = refused.value.problems
     assert problem.startswith("harnesses.claude_code.command: ")
-    assert "--output-format" in problem and "stream-json" in problem and format in problem
+    assert problem.endswith(f"the command asks for {format!r}")
+
+
+def test_a_command_whose_output_format_flag_has_no_value_is_refused_too() -> None:
+    with pytest.raises(ConfigError) as refused:
+        ClaudeCodeAdapter(_spec(_COMMAND + ("--output-format",))).invocation(_ctx())
+
+    assert refused.value.problems[0].endswith("the command asks for ''")
 
 
 def test_the_adapter_passes_the_contract_check() -> None:
@@ -583,3 +590,154 @@ def test_the_trial_s_page_shows_the_transcript(
     assert "<h2>Transcript</h2>" in page.text
     assert shown(f'[3] tool_call: [{READ}] Read {{"file_path": "/work/app/retry.py"}}') in page.text
     assert "[9] run_ended: success; 4 turns" in page.text
+
+
+# --- the verdict on a crash -----------------------------------------------------------------------
+
+
+def test_a_failed_exit_is_a_crash_whatever_the_stream_said() -> None:
+    report = ClaudeCodeAdapter(_spec()).report(_ctx(), _printed(_stream(_result()), exit_code=1))
+
+    assert report.crashed is True
+
+
+def test_an_exit_code_the_sandbox_did_not_report_is_no_failed_exit() -> None:
+    report = ClaudeCodeAdapter(_spec()).report(_ctx(), _printed(_stream(_result()), exit_code=None))
+
+    assert report.crashed is False
+
+
+def test_an_exit_code_a_timeout_explains_is_no_failed_exit() -> None:
+    killed = replace(_printed(_stream(_result()), exit_code=137), timed_out=True)
+
+    report = ClaudeCodeAdapter(_spec()).report(_ctx(), killed)
+
+    assert report.crashed is False
+
+
+# --- lines in shapes the recorded stream does not hold --------------------------------------------
+
+
+def test_an_empty_line_between_two_others_breaks_nothing() -> None:
+    assert _said(_stream(_assistant(_text("Before.")), "\n", _result())) == [
+        ("message", "Before."),
+        ("run_ended", _ENDING),
+    ]
+
+
+def test_an_init_line_with_no_tools_says_so() -> None:
+    init = {"type": "system", "subtype": "init", "model": "m"}
+
+    assert _said(_stream(init, _result()))[0] == ("run_started", "model m; tools: none named")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [{"type": "system", "subtype": "status"}, {"type": "other", "subtype": "init"}],
+    ids=["a system line that is no init", "an init that is no system line"],
+)
+def test_only_the_system_s_init_line_starts_the_run(line: dict[str, Any]) -> None:
+    assert _said(_stream(line, _result())) == [("run_ended", _ENDING)]
+
+
+def test_an_assistant_message_whose_content_is_one_text_is_one_message() -> None:
+    line = {"type": "assistant", "parent_tool_use_id": None, "message": {"content": "plain"}}
+
+    assert _said(_stream(line, _result())) == [("message", "plain"), ("run_ended", _ENDING)]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [{"type": "text", "text": 3}, {"type": "image", "text": "not said"}],
+    ids=["text that is no text", "an image"],
+)
+def test_a_block_that_is_no_text_and_no_call_is_no_event(block: dict[str, Any]) -> None:
+    assert _said(_stream(_assistant(block), _result())) == [("run_ended", _ENDING)]
+
+
+def test_a_user_message_s_blocks_before_its_tool_result_do_not_hide_it() -> None:
+    line = _tool_result("toolu_a", "x")
+    line["message"]["content"].insert(0, {"type": "text", "text": "a system note"})
+
+    assert _said(_stream(line, _result())) == [
+        ("tool_result", "[toolu_a] x"),
+        ("run_ended", _ENDING),
+    ]
+
+
+def test_what_a_tool_returned_in_text_blocks_is_joined_by_newlines() -> None:
+    blocks = [{"type": "text", "text": "first"}, {"type": "text", "text": "second"}]
+
+    assert _said(_stream(_tool_result("toolu_a", blocks), _result()))[0] == (
+        "tool_result",
+        "[toolu_a] first\nsecond",
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "said"),
+    [
+        ([{"type": "image", "source": "not kept"}], "[image]"),
+        ([{"type": "image", "text": "not said"}], "[image]"),
+        ([{"type": "text", "text": 3}], "[text]"),
+        ([{"source": "not kept"}], "[block]"),
+        (None, ""),
+        (42, "42"),
+        ("done X\n", "done X"),
+    ],
+    ids=[
+        "an image",
+        "an image with a text field",
+        "text that is no text",
+        "a block with no type",
+        "nothing",
+        "a number",
+        "a newline after an X",
+    ],
+)
+def test_what_a_tool_returned_in_another_shape_is_said_as_text(content: Any, said: str) -> None:
+    assert _said(_stream(_tool_result("toolu_a", content), _result()))[0] == (
+        "tool_result",
+        f"[toolu_a] {said}",
+    )
+
+
+def test_a_long_line_that_is_no_json_is_cut_with_a_note_of_its_own() -> None:
+    assert _said(_stream("x" * 3_000, _result()))[0] == (
+        "unparsed",
+        "x" * _KEPT + "\n[line truncated: 1,000 more characters not kept]",
+    )
+
+
+def test_a_denied_call_with_a_long_input_is_cut_with_a_note() -> None:
+    stream = _result(
+        permission_denials=[
+            {
+                "tool_name": "Write",
+                "tool_use_id": "toolu_d",
+                "tool_input": {"content": "y" * 50_000},
+            }
+        ]
+    )
+    whole = '[toolu_d] Write {"content": "' + "y" * 50_000 + '"}'
+
+    assert _said(_stream(stream))[0] == (
+        "permission_denied",
+        whole[:_KEPT]
+        + f"\n[tool input truncated: {len(whole) - _KEPT:,} more characters not kept]",
+    )
+
+
+def test_what_a_subagent_with_no_id_said_names_it_unnamed() -> None:
+    line = _assistant(_text("In the subagent."), parent="toolu_parent")
+
+    assert _said(_stream(line, _result()))[0] == (
+        "message",
+        "subagent unnamed, started by the call toolu_parent: In the subagent.",
+    )
+
+
+def test_an_answer_that_is_no_text_adds_no_line_and_raises_nothing() -> None:
+    assert _said(_stream(_result(result=["not", "text"]))) == [
+        ("run_ended", _ENDING.split("\n")[0])
+    ]
