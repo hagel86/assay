@@ -272,21 +272,18 @@ def test_a_series_takes_its_colour_from_the_first_four_in_order_and_round() -> N
 
 
 def test_a_name_is_cut_to_sixteen_characters_and_shorter_where_arms_are_crowded() -> None:
-    """On the wide drawing the names stand under their points, turned to fit; with many arms
-    each has less room, so a name is cut shorter there. The narrow drawing has a column of its
-    own for names and holds all sixteen characters."""
-    crowded = [charts.Point(f"arm-number-{n:02d}", 0.5, 0.4, 0.6, 12) for n in range(1, 10)]
-    wide, _ = svg_of(charts.dot_whisker(crowded, T))
-    narrow, _ = svg_of(charts.dot_whisker(crowded, T), "narrow")
+    """On the wide drawing the names stand under their points, turned to fit; from five arms on
+    each has less room, and a name is cut shorter there. The narrow drawing has a column of
+    its own for names and holds all sixteen characters."""
+    named = [charts.Point(f"arm-number-{n:02d}", 0.5, 0.4, 0.6, 12) for n in range(1, 6)]
 
-    assert [text_of(one) for one in tagged(wide, "chart-label")][:2] == [
-        "arm-numbe…",
-        "arm-numbe…",
-    ]
-    assert [text_of(one) for one in tagged(narrow, "chart-label")][:2] == [
-        "arm-number-01",
-        "arm-number-02",
-    ]
+    four, _ = svg_of(charts.dot_whisker(named[:4], T))
+    five, _ = svg_of(charts.dot_whisker(named, T))
+    narrow, _ = svg_of(charts.dot_whisker(named, T), "narrow")
+
+    assert [text_of(one) for one in tagged(four, "chart-label")] == [one.label for one in named[:4]]
+    assert [text_of(one) for one in tagged(five, "chart-label")] == ["arm-numbe…"] * 5
+    assert [text_of(one) for one in tagged(narrow, "chart-label")] == [one.label for one in named]
 
 
 def test_a_value_is_written_under_its_whisker_once_the_whisker_reaches_95() -> None:
