@@ -495,3 +495,29 @@ def test_chart_tokens_meet_aa(evals: tuple[Site, Path]) -> None:
                 assert _contrast(tokens[text], tokens[surface]) >= 4.5, (theme, text, surface)
         for surface in ("--page", "--hover"):
             assert _contrast(tokens["--accent"], tokens[surface]) >= 4.5, (theme, surface)
+
+
+# --- where the nav says you are --------------------------------------------------------------------
+
+
+def test_nav_marks_the_current_page_with_aria_current(
+    evals: tuple[Site, Path], plain: tuple[Site, Path]
+) -> None:
+    """The link of the nav that opens the page it stands on says so with ``aria-current`` and is
+    the only one on the page that says anything: a reader is told where they are, and is not
+    told twice."""
+    evals_at = {"/": "/", "/eval": "/eval/", "/eval/": "/eval/"}
+    for site, catalog, destinations in (
+        (evals[0], evals[1], evals_at),
+        (plain[0], plain[1], {"/": "/"}),
+    ):
+        for asked_by, reply in pages(site, catalog):
+            if not reply.headers.get("content-type", "").startswith("text/html"):
+                continue
+            page = read(reply.text)
+            marked = [
+                (href, mark) for (_, href), mark in zip(page.links, page.marks, strict=True) if mark
+            ]
+            assert marked == (
+                [(destinations[asked_by], "page")] if asked_by in destinations else []
+            ), asked_by
