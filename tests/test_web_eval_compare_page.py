@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -41,6 +42,7 @@ _FIXTURES = (paired, site)
 STORED = "resampled-2026-12-05"  # two arms over three tasks, its stored config resamples once
 UNUSABLE = "unread-2026-12-04"  # the same three tasks, its stored config is no mapping
 TASK_THREE = "github:acme/gone:9"  # a task no record in the catalog holds
+SPLIT = "split-2026-12-08"  # two arms that share no task both have a valid trial for
 
 
 @pytest.fixture
@@ -72,17 +74,23 @@ def stored(paired: Site, tmp_path: Path) -> Site:
 # --- the form, and the page without arms ---------------------------------------------------------
 
 
-def test_the_form_offers_each_arm_of_every_run_with_its_run_and_model(paired: Site) -> None:
+def test_the_form_offers_each_arm_of_every_run_under_its_run_with_its_model(paired: Site) -> None:
     page = paired.get("/eval/compare")
 
     assert page.status == 200
     assert (
         '<select name="arm" multiple size="8">\n'
+        '<optgroup label="night-2026-12-09">\n'
         '<option value="night-2026-12-09:arm-a">night-2026-12-09: arm-a (m1)</option>\n'
         '<option value="night-2026-12-09:arm-b">night-2026-12-09: arm-b (m2)</option>\n'
+        "</optgroup>\n"
+        '<optgroup label="day-2026-12-08">\n'
         '<option value="day-2026-12-08:arm-a">day-2026-12-08: arm-a (m1)</option>\n'
+        "</optgroup>\n"
+        '<optgroup label="pair-2026-12-07">\n'
         '<option value="pair-2026-12-07:arm-a">pair-2026-12-07: arm-a (m1)</option>\n'
         '<option value="pair-2026-12-07:arm-b">pair-2026-12-07: arm-b (m2)</option>\n'
+        "</optgroup>\n"
         "\n</select>"
     ) in page.text
 
@@ -190,6 +198,32 @@ def test_the_numbers_fall_back_to_the_config_at_hand_when_a_run_stored_none_read
 
 
 # --- a trial's facts, as its page holds them -----------------------------------------------------
+
+
+def test_two_arms_with_no_task_valid_in_both_are_said_and_laid_out_in_no_table(
+    paired: Site, tmp_path: Path
+) -> None:
+    # The comparison refuses the pair, and the page says what it said under its form.
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=1))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, SPLIT, (ARM_A, ARM_B), status="finished")
+        make_trial(store, SPLIT, ARM_A, TASK_ID, Outcome.PASSED)
+        make_trial(store, SPLIT, ARM_A, OTHER, Outcome.INFRA_ERROR)
+        make_trial(store, SPLIT, ARM_B, TASK_ID, Outcome.INFRA_ERROR)
+        make_trial(store, SPLIT, ARM_B, OTHER, Outcome.PASSED)
+
+    page = paired.get(_compare_path(f"{SPLIT}:{ARM_A}", f"{SPLIT}:{ARM_B}"))
+
+    assert page.status == 200
+    assert (
+        shown(
+            f"{SPLIT}:{ARM_A} and {SPLIT}:{ARM_B} have no task valid in both"
+            f" (dropped from a: {OTHER}; from b: {TASK_ID})."
+        )
+        in page.text
+    )
+    assert 'id="compare-json"' not in page.text
 
 
 def test_a_trial_s_facts_follow_its_outcome_one_under_another(paired: Site) -> None:
