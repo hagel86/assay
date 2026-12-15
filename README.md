@@ -273,7 +273,7 @@ sandbox:
 assay eval tasks   --config assay-eval.yaml             # what a run would select, and what it leaves out
 assay eval run     --config assay-eval.yaml             # every arm on every task; prints the run id
 assay eval status  --config assay-eval.yaml RUN_ID
-assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals, wall time, tokens
+assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals, wall time, tokens, cost
 assay eval compare --config assay-eval.yaml --a RUN_ID:cc-sonnet --b RUN_ID:cc-opus
 assay eval replay  --config assay-eval.yaml RUN_ID TASK_ID --arm cc-sonnet
 ```
@@ -282,7 +282,11 @@ Each trial runs in a container of its own. An arm with no credential gets no net
 all. An arm with one reaches its model API through a gateway that holds the real token and
 lets nothing else through; the agent itself only ever sees a placeholder
 ([docs/DOCKER-EGRESS.md](docs/DOCKER-EGRESS.md)). Everything a run stores is scrubbed of the
-token. Work is counted in trials, wall time and tokens, never in money.
+token. Work is counted in trials, wall time and tokens, never in money. The one figure of
+money is the harness's own: a harness that reports what a trial spent at the model's list
+price (Claude Code does, in its line of result) has it shown per trial and summed per arm,
+in the report and on the run's page, as the harness's estimate and not as a bill. A trial
+whose harness said none is left out of those sums.
 
 **What a comparison can tell you.** Tasks come from one to three repositories, and a tie is
 not evidence that two agents are equal. With 60 tasks a run can tell correctness gaps of
