@@ -56,6 +56,16 @@ class ArmRef:
             raise ValueError(f"expected an arm as RUN:ARM, got {text!r}")
         return cls(run_id, arm_id)
 
+    @classmethod
+    def stored(cls, store: EvalStore) -> str:
+        """Every arm there is, as ``RUN:ARM`` and sorted, for an arm written some other way."""
+        said = sorted(
+            f"{run.run_id}:{arm.arm_id}"
+            for run in store.list_runs()
+            for arm in store.arms(run.run_id)
+        )
+        return f"Arms stored: {', '.join(said)}" if said else "No arm is stored"
+
 
 @dataclass(frozen=True)
 class Comparison:
@@ -145,8 +155,14 @@ def compare(
 
     The resample counts come from the config the first arm's run stored, and after that
     from ``config``, as the report reads them. The random seed is that run's.
+
+    An arm that is no run's, that a run does not have, or that is written some other way
+    than ``RUN:ARM``, is refused with what it is and what there is to choose from.
     """
-    refs = tuple(a if isinstance(a, ArmRef) else ArmRef.parse(a) for a in arms)
+    try:
+        refs = tuple(a if isinstance(a, ArmRef) else ArmRef.parse(a) for a in arms)
+    except ValueError as error:
+        raise ValueError(f"{error}. {ArmRef.stored(store)}") from None
     if len(refs) < 2:
         raise ValueError(f"compare needs at least two arms, got {len(refs)}")
 

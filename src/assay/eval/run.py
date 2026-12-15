@@ -1033,14 +1033,16 @@ def run_compare(
     if len(arms) < 2:
         print("assay: compare needs two arms or more (--a RUN:ARM --b RUN:ARM)", file=sys.stderr)
         return 1
-    try:
-        refs = [ArmRef.parse(text) for text in arms]
-    except ValueError as exc:
-        print(f"assay: {exc}", file=sys.stderr)
-        return 1
     with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
         try:
-            result = compare(EvalStore(cat), *refs, catalog=cat, config=config)
+            refs = [ArmRef.parse(text) for text in arms]
+        except ValueError as exc:
+            # written some other way than RUN:ARM: said with what there is to choose from
+            print(f"assay: {exc}. {ArmRef.stored(store)}", file=sys.stderr)
+            return 1
+        try:
+            result = compare(store, *refs, catalog=cat, config=config)
         except (EvalStoreError, EmptyComparisonError) as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1
