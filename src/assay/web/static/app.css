@@ -36,6 +36,17 @@
 
   --radius: 6px;
   --gutter: 1.5rem;
+
+  /* what a chart draws: one hue a series, in a fixed order — blue, orange, aqua, yellow — and
+     the line of its grid. Each is the step of its hue that stands at least 3:1 out of the page,
+     as a mark must (WCAG 2, 1.4.11); no two beside each other in that order are alike under any
+     of the three kinds of colour-blindness. A chart writes no word in them: its words are
+     --ink and --muted. */
+  --chart-1: #1187fe;
+  --chart-2: #ec6103;
+  --chart-3: #0da081;
+  --chart-4: #bc8002;
+  --chart-grid: #848e98;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -62,6 +73,12 @@
     --warning-ink: #d29922;
     --warning-bg: #2a2111;
     --warning-line: #7d5a14;
+
+    --chart-1: #0089ff;
+    --chart-2: #ff6911;
+    --chart-3: #1cb896;
+    --chart-4: #d28f0f;
+    --chart-grid: #5f6770;
   }
 }
 

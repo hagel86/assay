@@ -425,7 +425,7 @@ def test_every_scrollable_table_is_a_labelled_focusable_region(
     )
 
 
-# --- the two themes of the style sheet -------------------------------------------------------------
+# --- the two themes of the style sheet ------------------------------------------------------------
 
 CHART = ("--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart-grid")
 
@@ -485,10 +485,11 @@ def test_chart_tokens_meet_aa(evals: tuple[Site, Path]) -> None:
         assert set(CHART) <= tokens.keys(), (theme, sorted(set(CHART) - tokens.keys()))
         for token in CHART:
             assert _contrast(tokens[token], tokens["--page"]) >= 3, (theme, token)
-        for ink in ("accent", "danger", "notice", "error", "warning"):
+        # a word on a button or a badge of one colour, and a word in a box of its own colour
+        for ink in ("accent", "danger"):
             assert _contrast(tokens[f"--{ink}-ink"], tokens[f"--{ink}"]) >= 4.5, (theme, ink)
-            if f"--{ink}-bg" in tokens:
-                assert _contrast(tokens[f"--{ink}-ink"], tokens[f"--{ink}-bg"]) >= 4.5, (theme, ink)
+        for kind in ("notice", "error", "warning"):
+            assert _contrast(tokens[f"--{kind}-ink"], tokens[f"--{kind}-bg"]) >= 4.5, (theme, kind)
         for text in ("--ink", "--muted"):
             for surface in ("--page", "--panel", "--zebra", "--hover"):
                 assert _contrast(tokens[text], tokens[surface]) >= 4.5, (theme, text, surface)
