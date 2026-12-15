@@ -299,6 +299,27 @@ def test_a_value_is_written_under_its_whisker_once_the_whisker_reaches_95() -> N
     assert attr(tagged(at_the_line, "chart-value")[0], "y") == "56.7"  # under the bottom end
 
 
+def test_a_value_goes_beside_its_point_where_its_whisker_runs_the_whole_plot() -> None:
+    """Under the whisker is where a value goes once the whisker reaches 95%, so long as the
+    whisker's bottom end leaves room there: below a tenth it runs the whole plot, and the value
+    is written beside the point instead, where no name of an arm stands."""
+    under = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.5, 0.1, 1.0, 12)], T))[0]
+    beside = svg_of(charts.dot_whisker([charts.Point("arm-b", 0.5, 0.09, 1.0, 12)], T))[0]
+
+    (value,) = tagged(under, "chart-value")
+    assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
+        "226",
+        "190.2",
+        "middle",
+    )
+    (value,) = tagged(beside, "chart-value")
+    assert (attr(value, "x"), attr(value, "y"), value.get("text-anchor")) == (
+        "234",
+        "107",
+        None,
+    )
+
+
 def test_on_the_narrow_drawing_a_value_goes_behind_its_whisker_from_75() -> None:
     """Beside the whisker's far end is where a value goes; where that end reaches the last
     quarter of the plot there is no longer room, and from 75% up it goes behind the near end,
