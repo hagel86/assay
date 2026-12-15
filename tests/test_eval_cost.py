@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ from assay.types import Outcome
 from assay.web.app import WebApp
 
 RUN = "measured-2026-12-10"
+NO_PASS = "no-pass"  # an arm whose trials that have a cost none passed
 
 
 def _result(cost: Any = 0.4213, **more: Any) -> dict[str, Any]:
@@ -331,7 +333,7 @@ def _cost_app(root: Path, monkeypatch: pytest.MonkeyPatch) -> WebApp:
     eval_config = load_eval_config(write_eval_config(root))
     with FileCatalog(root / CATALOG) as catalog:
         store = EvalStore(catalog)
-        make_run(store, catalog, eval_config, RUN, (ARM_A, ARM_B), status="finished")
+        make_run(store, catalog, eval_config, RUN, (ARM_A, ARM_B, NO_PASS), status="finished")
         # arm-a: two trials with a cost, one passing; arm-b: one with, one without
         make_trial(
             store,
@@ -365,6 +367,23 @@ def _cost_app(root: Path, monkeypatch: pytest.MonkeyPatch) -> WebApp:
             Outcome.PASSED,
             agent_log_ref=catalog.put_blob(b"no harness said a cost\n"),
         )
+        # no-pass: two trials with a cost, and neither passing
+        make_trial(
+            store,
+            RUN,
+            NO_PASS,
+            TASK_ID,
+            Outcome.FAILED_TESTS,
+            agent_log_ref=catalog.put_blob(_stream(_result(0.25))),
+        )
+        make_trial(
+            store,
+            RUN,
+            NO_PASS,
+            OTHER,
+            Outcome.TIMEOUT,
+            agent_log_ref=catalog.put_blob(_stream(_result(0.75))),
+        )
     return review_app(root, eval_config)
 
 
@@ -381,6 +400,8 @@ def test_the_run_page_shows_each_trial_s_cost_and_leaves_one_that_has_none_out(
         (ARM_A, OTHER): "0.0787 USD",
         (ARM_B, TASK_ID): "1.2500 USD",
         (ARM_B, OTHER): "n/a",
+        (NO_PASS, TASK_ID): "0.2500 USD",
+        (NO_PASS, OTHER): "0.7500 USD",
     }
     assert "<th>Statement</th><th>Cost</th></tr></thead>" in body
 
@@ -423,3 +444,39 @@ def test_a_run_whose_harnesses_said_no_cost_shows_na_and_none_and_never_a_zero(
     trials = _cells(page.text, "<h2>Trials</h2>")
     assert {row[-1] for row in trials} == {"n/a"}
     assert "<th>Statement</th><th>Cost</th></tr></thead>" in body
+
+
+def test_an_arm_whose_trials_with_a_cost_none_passed_says_no_cost_per_passing_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with served(_cost_app(tmp_path, monkeypatch)) as running:
+        page = running.get(f"/eval/run/{RUN}")
+
+    rows = {cells[0]: cells for cells in _cells(page.text, "<h2>Arms</h2>")}
+    assert rows[NO_PASS][-1] == (
+        "1.0000 USD total, 0.5000 per trial, n/a per passing trial; 2 of 2 trials had a cost"
+    )
+
+
+def test_the_run_page_reads_each_trial_s_log_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Once for its row in the trials table, and the report's sums are taken from that reading:
+    # a second would double what the page spends on logs.
+    app = _cost_app(tmp_path, monkeypatch)
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        logs = [one.agent_log_ref for one in EvalStore(catalog).trials(RUN) if one.agent_log_ref]
+    reads: list[str] = []
+    get_blob = FileCatalog.get_blob
+
+    def counting(self: FileCatalog, ref: str) -> bytes:
+        reads.append(ref)
+        return get_blob(self, ref)
+
+    monkeypatch.setattr(FileCatalog, "get_blob", counting)
+    with served(app) as running:
+        page = running.get(f"/eval/run/{RUN}")
+
+    assert page.status == 200
+    assert len(logs) == 6
+    assert Counter(ref for ref in reads if ref in logs) == Counter(logs)
