@@ -99,7 +99,10 @@ _HEAD = """<h1>{task}</h1>
 <p>{status}, severity {severity}</p>
 <p>source {source}, pull {pull}, merged {merged}</p>
 """
-_NOTE = '<p class="{kind}">{text}</p>\n'
+# a notice and an error are each a live region: the first is spoken as a status, the second —
+# what the reviewer has to act on — as an alert
+_NOTE = '<div role="{role}"><p class="{kind}">{text}</p></div>\n'
+_ROLES: Mapping[str, str] = {"notice": "status", "error": "alert"}
 _STATEMENT = """<section id="statement"><h2>Problem statement</h2>
 <pre class="statement prose">{text}</pre>
 {history}</section>
@@ -415,7 +418,7 @@ def item_page(
         merged=t(record.source.merged_at.date().isoformat()),
     )
     if note is not None:
-        body += _NOTE.format(kind=t(note[0]), text=t(note[1]))
+        body += _NOTE.format(kind=t(note[0]), role=_ROLES[note[0]], text=t(note[1]))
     body += _STATEMENT.format(text=t(read(record.problem_statement_ref)), history=history)
     body += _TESTS.format(
         f2p_count=t(len(record.fail_to_pass)),
