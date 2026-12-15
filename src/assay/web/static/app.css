@@ -14,6 +14,9 @@
   --muted: #59636e;
   --line: #d1d9e0;
   --line-strong: #afb8c1;
+  /* a form control's own boundary: dark enough to stand 3:1 out of the page and the panel,
+     where a table's or a badge's line is decoration and may be lighter */
+  --control: #7d8791;
   --panel: #f6f8fa;
   --zebra: #f9fafb;
   --hover: #eef1f4;
@@ -42,6 +45,7 @@
     --muted: #9198a1;
     --line: #3d444d;
     --line-strong: #656d76;
+    --control: #6e767f;
     --panel: #151b23;
     --zebra: #151b23;
     --hover: #1f2630;
@@ -390,7 +394,7 @@ textarea {
   box-sizing: border-box;
   max-width: 100%;
   padding: 0.4rem 0.6rem;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control);
   border-radius: var(--radius);
   background: var(--page);
   color: inherit;
@@ -446,7 +450,7 @@ button:hover {
 
 /* the one that only asks for something is quieter than the ones that record it */
 button[type="button"] {
-  border-color: var(--line-strong);
+  border-color: var(--control);
   background: transparent;
   color: var(--ink);
 }
