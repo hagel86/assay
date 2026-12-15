@@ -443,6 +443,28 @@ def test_every_answer_carries_the_content_security_policy(site: Site) -> None:
     )
 
 
+def _sources(policy: str, name: str) -> tuple[str, ...]:
+    """The sources one directive of a content security policy names, in the order written.
+    A directive the policy does not set names nothing."""
+    for part in policy.split(";"):
+        words = part.split()
+        if words and words[0] == name:
+            return tuple(words[1:])
+    return ()
+
+
+def test_the_served_policy_lets_a_page_connect_to_itself_and_nothing_broader(site: Site) -> None:
+    """The preview posts to its own origin with fetch, and the page's policy is what allows
+    or blocks that. connect-src must name ``'self'`` and nothing broader: no star, no
+    ``http:`` or ``https:`` scheme, and no other host."""
+    header = site.get(item()).headers.get("content-security-policy", "")
+    sources = _sources(header, "connect-src")
+    assert sources == ("'self'",)
+    assert "*" not in sources
+    assert not any(source.startswith(("http:", "https:")) for source in sources)
+    assert not any("://" in source for source in sources)
+
+
 def test_no_page_holds_an_inline_script_or_a_style_attribute(site: Site) -> None:
     pages = [site.get(path).text for path in ("/", item(), item(OTHER), item(ADMITTED))]
     # a post that is refused is answered with the item's page again
