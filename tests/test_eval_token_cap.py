@@ -19,7 +19,7 @@ from hypothesis import strategies as st
 from test_edit_statement import TASK_ID
 from test_eval_gateway import _JSON, _call, _running, _Upstream
 from test_eval_gateway import upstream as upstream
-from test_web_app import TOKEN, TOKEN_ENV, Site, build, flat, served
+from test_web_app import TOKEN, TOKEN_ENV, Site, build, flat, served, shown
 from test_web_eval_pages import (
     ARM_A,
     CATALOG,
@@ -116,7 +116,7 @@ def test_the_cap_still_stops_a_trial_once_what_it_counts_passes_it(upstream: _Up
     upstream.reply(**_reply(30, 0, 3, 5_999_700))
     with _running(upstream, budget=CAP) as (gateway, session):
         assert _call(gateway, placeholder=session.placeholder)[0] == 200
-        assert session.usage.tokens.total_tokens == 6_000_033
+        assert session.usage.tokens.total_tokens == 5_999_733
         assert session.usage.tokens.cap_tokens == CAP + 3
         for refused in (1, 2):
             status, headers, body = _call(gateway, placeholder=session.placeholder)
@@ -167,10 +167,8 @@ def test_a_run_page_says_its_per_trial_token_cap_and_how_the_cap_counts(
         page = running.get("/eval/run/capped")
 
     assert page.status == 200
-    assert (
-        "<dt>Token cap per trial</dt><dd>600000 (a token read from the provider's cache counts "
-        "as a tenth of one)</dd>"
-    ) in flat(page.text)
+    words = shown("600000 (a token read from the provider's cache counts as a tenth of one)")
+    assert f"<dt>Token cap per trial</dt><dd>{words}</dd>" in flat(page.text)
 
 
 def test_a_run_page_says_when_a_run_set_no_per_trial_token_cap(site: Site) -> None:

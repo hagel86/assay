@@ -203,6 +203,11 @@ def _provider_said(status: int | None) -> str | None:
     return None
 
 
+# How many tokens read from the provider's cache the per-trial cap counts as one. A cache
+# read is charged at about a tenth of an input token.
+CACHE_READS_A_TOKEN = 10
+
+
 @dataclass(frozen=True)
 class TokenUsage:
     """What a response, or a trial, spent, as the upstream counted it."""
@@ -223,7 +228,15 @@ class TokenUsage:
 
     @property
     def cap_tokens(self) -> int:
-        raise NotImplementedError
+        """What the per-trial cap counts: each token as one, and one read from the provider's
+        cache as a tenth of one, since that is about what it is charged. ``total_tokens`` is
+        what was moved."""
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.cache_creation_tokens
+            + self.cache_read_tokens // CACHE_READS_A_TOKEN
+        )
 
 
 class UsageMeter:
@@ -726,14 +739,16 @@ class _Handler(BaseHTTPRequestHandler):
                 404, "not_found_error", "no such path on this gateway", denial="path"
             )
         budget = session.token_budget
-        if budget is not None and session.usage.tokens.total_tokens > budget:
-            # The trial's token budget is spent. Every later call on this session gets
-            # the gateway's own 429, and none of them reaches the upstream again.
+        if budget is not None and session.usage.tokens.cap_tokens > budget:
+            # The trial's token budget is spent, as the cap counts it (``TokenUsage.cap_tokens``).
+            # Every later call on this session gets the gateway's own 429, and none of them
+            # reaches the upstream again.
             session.budget_refusals += 1
             self._refuse_early(
                 429,
                 "rate_limit_error",
-                "this trial's token budget is spent",
+                "this trial's token budget is spent: a token read from the provider's cache "
+                "counts as a tenth of one",
                 gateway_reason="token_budget",
             )
         body = self._read_body()

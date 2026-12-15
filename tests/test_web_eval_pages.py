@@ -440,6 +440,7 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
         ["Sandbox", "docker"],
         ["Task set", HASH],
         ["Prompt", HASH],
+        ["Token cap per trial", "none"],  # the run set none; tests/test_eval_token_cap.py
         ["Max excluded share", _pct(report["max_excluded_share"])],
     ]
     assert ('<p class="flag">The run is incomplete.</p>' in page.text) is report["incomplete"]

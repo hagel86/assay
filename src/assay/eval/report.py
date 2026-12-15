@@ -268,7 +268,17 @@ def _stored_max_tokens(budget_json: str) -> int | None:
 
 
 def per_trial_cap(budget_json: str) -> int | None:
-    raise NotImplementedError
+    """The cap each trial of the run whose budget block this is was held to, if it set one.
+
+    Read as the config parser writes it: an integer. ``None`` where the block sets none, is
+    no JSON or is no mapping.
+    """
+    try:
+        budget = json.loads(budget_json)
+    except ValueError:
+        return None
+    value = budget.get("max_tokens_per_trial") if isinstance(budget, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _used(t: EvalTrial) -> int | None:
