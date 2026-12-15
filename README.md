@@ -240,7 +240,7 @@ budget:
   max_trials: 200                  # a run with more trials than this refuses to start
   max_wall_hours: 4
   max_tokens: 20000000             # required when an arm has a credential
-  max_tokens_per_trial: 1500000
+  max_tokens_per_trial: 1500000   # a token read from the provider's cache counts as a tenth of one
 harnesses:
   claude_code:
     adapter: cli

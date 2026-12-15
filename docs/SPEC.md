@@ -657,7 +657,7 @@ Section 4 describes the Docker backend, which is the default. A second, **OpenSh
 | | Docker backend | OpenShell backend |
 |---|---|---|
 | Who holds the credential | The harness's own gateway, a container on the trial's network ([DOCKER-EGRESS.md](DOCKER-EGRESS.md)) | OpenShell. The harness has no gateway in the path |
-| Tokens | Metered from the provider's responses; capped per trial and per run | **Not measurable.** The report says `tokens: unmeasured` for the arm, and says the token cap is not fully enforced |
+| Tokens | Metered from the provider's responses; capped per trial and per run. The cap on a trial counts a token read from the provider's cache as a tenth of one, which is about what it is charged | **Not measurable.** The report says `tokens: unmeasured` for the arm, and says the token cap is not fully enforced |
 | What a refusal is | A request the gateway refused, with its reason | A connection the sandbox's log says was denied, with host, port, reason and the executable that opened it. On both, each is kept with its trial and listed per arm by `eval status` and `eval report` |
 | The inputs and the bundle | Read-only mounts | **Writable.** They are unpacked into the sandbox after it is made, and OpenShell refuses an upload into a read-only path |
 | Limits | cpus, memory, pids, the size of scratch and of files | CPU and memory are enforced. **No limit on processes**, on scratch or on file size. The tree's size is checked after the run, as on Docker |
