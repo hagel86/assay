@@ -428,6 +428,20 @@ tbody tr {
   white-space: nowrap;
 }
 
+/* a cell of numbers that says so itself, in a table this sheet does not name column by column */
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* a heading and a row's name stay on one line: where the columns do not fit, the box around
+   the table scrolls to them, and a word is never broken to make room */
+th[scope="col"],
+th[scope="row"] {
+  white-space: nowrap;
+}
+
 /* --- a run's progress ---------------------------------------------------------------------------- */
 
 /* the bar beside the words that name it; where the two do not fit beside each other, in a
@@ -630,6 +644,119 @@ section > h2:first-child {
 
 .diff-del {
   background: var(--error-bg);
+}
+
+/* --- charts -------------------------------------------------------------------------------------- */
+
+/* A chart is SVG the server draws in a viewBox of fixed proportions, so it scales with the
+   page and never overflows it; it is drawn twice — wide, and narrow for a small window — and
+   the window's width says which is shown. It is never drawn wider than this, or its text
+   would grow past the page's own. Its colours are the chart tokens by class; no chart holds
+   a style of its own, as the policy allows none. */
+.chart {
+  display: block;
+  width: 100%;
+  max-width: 36rem;
+  height: auto;
+  margin: 0.5rem 0;
+}
+
+.chart-narrow {
+  display: none;
+}
+
+.chart text {
+  fill: var(--muted);
+}
+
+.chart .chart-value {
+  fill: var(--ink);
+}
+
+.chart .grid {
+  stroke: var(--chart-grid);
+  stroke-width: 1;
+}
+
+/* an interval: the line through its ends, a cap across each, so one of no length is seen */
+.chart .whisker,
+.chart .cap {
+  fill: none;
+  stroke-width: 1.5;
+}
+
+.chart .point {
+  stroke: none;
+}
+
+/* a point that cannot be trusted is hollow: the page's colour inside, its series' around */
+.chart .point-hollow {
+  fill: var(--page);
+  stroke-width: 2;
+}
+
+.series-1 {
+  fill: var(--chart-1);
+  stroke: var(--chart-1);
+}
+
+.series-2 {
+  fill: var(--chart-2);
+  stroke: var(--chart-2);
+}
+
+.series-3 {
+  fill: var(--chart-3);
+  stroke: var(--chart-3);
+}
+
+.series-4 {
+  fill: var(--chart-4);
+  stroke: var(--chart-4);
+}
+
+/* what each kind of mark stands for, with a swatch of it: a colour alone says nothing */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.swatch {
+  display: inline-block;
+  width: 0.75em;
+  height: 0.75em;
+  margin-right: 0.35em;
+  border-radius: 50%;
+  vertical-align: -0.05em;
+}
+
+.swatch-1 {
+  background-color: var(--chart-1);
+}
+
+.swatch-hollow {
+  background-color: var(--page);
+  border: 2px solid var(--chart-1);
+}
+
+/* the one line under a chart that says in words what it shows */
+.summary {
+  margin: 0.4rem 0 0;
+}
+
+/* under 30rem a chart is drawn with a row a line: the wide drawing gives way to the narrow */
+@media (max-width: 30rem) {
+  .chart-wide {
+    display: none;
+  }
+
+  .chart-narrow {
+    display: block;
+  }
 }
 
 /* --- a narrow window ---------------------------------------------------------------------------- */
