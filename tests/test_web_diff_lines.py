@@ -199,3 +199,19 @@ def test_whatever_the_two_texts_each_line_is_named_by_its_marker_and_together_ar
         assert one["text"].startswith(markers[one["kind"]]), one
     assert all("\n" not in one["text"] for one in lines)
     assert "".join(one["text"] for one in lines) == diff.replace("\n", "")
+
+
+def test_diff_lines_carry_their_marker_in_text(site: Site) -> None:
+    """Every line the editor colours as one the draft adds starts with ``+`` and every one it
+    colours as one the draft removes with ``-``. The kind is read off that marker, so which is
+    which is also said in the text, to a reader who cannot tell the two colours apart."""
+    kinds: set[str] = set()
+    for draft in (CLEAN, LEAKY):
+        for line in preview(site, draft)["diff_lines"]:
+            kinds.add(line["kind"])
+            if line["kind"] == "add":
+                assert line["text"].startswith("+"), line
+            if line["kind"] == "del":
+                assert line["text"].startswith("-"), line
+
+    assert {"add", "del"} <= kinds, kinds

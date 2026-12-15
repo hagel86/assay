@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from html.parser import HTMLParser
 from http.client import HTTPResponse
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 import pytest
 from test_edit_statement import CLEAN, LEAKY, TASK_ID
@@ -30,14 +31,17 @@ from test_web_app import (
     build,
     item,
     served,
+    shown,
     stored,
 )
 from test_web_eval_pages import (
     ARM_A,
     ARM_B,
     DAY,
+    HOSTILE,
     RUN,
     eval_runs,
+    hostile_runs,
     review_app,
     trial_path,
     write_eval_config,
@@ -582,3 +586,140 @@ def test_form_error_has_role_alert(evals: tuple[Site, Path]) -> None:
     (error,) = re.findall(r'<p class="error">(.*?)</p>', page.text, re.S)
     assert error, page.text[:300]
     assert spoken(page.text) == [("alert", html.unescape(error))]
+
+
+# --- what no page adds of its own -----------------------------------------------------------------
+
+
+def test_no_page_adds_a_second_nav(evals: tuple[Site, Path], plain: tuple[Site, Path]) -> None:
+    """The nav at the top of a page is the one navigation landmark on it: a page that listed its
+    own links as a second one would have a reader hear two ways back where there is one."""
+    for site, catalog in (evals, plain):
+        for asked_by, page in html_pages(site, catalog):
+            assert [tag for tag, _ in read(page).tags if tag == "nav"] == ["nav"], asked_by
+
+
+def test_the_script_writes_text_only(evals: tuple[Site, Path]) -> None:
+    """The script puts into the page what it is told as text, never as markup: it names none of
+    the ways a page is written as HTML, so nothing the app answers can become a tag."""
+    script = evals[0].get("/static/app.js").text
+
+    for way in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert way not in script, way
+    assert "textContent" in script and "replaceChildren" in script
+
+
+def test_crumbs_never_point_at_the_queue_or_the_evals_list(evals: tuple[Site, Path]) -> None:
+    """A page that sits under another links up to it with a crumb before its title, and none of
+    those crumbs is the way back to the queue or to the eval runs: the nav is the one place a
+    page says them. A statement's text links to its item."""
+    site, _ = evals
+    versions = re.findall(r'href="(/item/[^"]+/statement/[^"]+)"', site.get(item()).text)
+    assert len(versions) >= 2, versions
+    for path in (f"/eval/run/{RUN}", trial_path(), *versions):
+        page = site.get(path)
+        assert page.status == 200, path
+        outside = read(page.text).outside
+        assert "/" not in outside and "/eval/" not in outside, (path, outside)
+    for version in versions:
+        assert item() in read(site.get(version).text).outside, version
+
+
+def test_the_reading_sees_a_table_s_box_its_caption_and_what_a_link_says_is_current() -> None:
+    """The reading itself: a table is met as its box, its caption and the caption's words; a
+    link of the nav with what it says is current, and a link outside the nav on its own; a live
+    region with its role and its words as the page holds them."""
+    page = read(
+        '<nav><a href="/">Review queue</a><a href="/eval/" aria-current="page">Eval runs</a>\n'
+        "</nav>"
+        '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="arms-caption">\n'
+        '<table class="arms">\n<caption id="arms-caption"> Arms </caption><thead></thead>'
+        '</table></div>\n<p><a href="/item/x">an item</a></p>'
+    )
+
+    assert page.links == [("Review queue", "/"), ("Eval runs", "/eval/")]
+    assert page.marks == [None, "page"]
+    assert page.outside == ["/item/x"]
+    assert tables('<div class="table-wrap"><table><caption id="a">A</caption>') == [
+        ({"class": "table-wrap"}, {"id": "a"}, "A")
+    ]
+    with pytest.raises(AssertionError, match="caption"):  # a table that opens with no caption
+        tables('<div class="table-wrap"><table><thead></thead></table></div>')
+    assert regions('<div role="status"><p class="notice">Done.</p></div><p role="alert">x</p>') == [
+        ("status", "Done."),
+        ("alert", "x"),
+    ]
+    assert regions('<p id="preview-status" role="status"></p><p>none</p>') == [("status", "")]
+
+
+# --- what a page is given as markup ---------------------------------------------------------------
+
+HOSTILE_DIR = HOSTILE.replace("/", "")  # the same, as a name on disk holds no slash
+
+
+@pytest.fixture
+def hostile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[Site, Path, dict[str, str]]]:
+    """The app with an eval config — and the catalog the config names — under a directory whose
+    name carries ``HOSTILE``, over a run of ``hostile_runs``: with its root and that run's
+    names."""
+    root = tmp_path / f"eval {HOSTILE_DIR}"
+    root.mkdir()
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    build(root / CATALOG)
+    config = load_eval_config(write_eval_config(root))
+    names = hostile_runs(root / CATALOG, config)
+    with served(review_app(root, config)) as running:
+        yield running, root, names
+
+
+def test_hostile_values_never_reach_a_page_as_markup(
+    monkeypatch: pytest.MonkeyPatch, hostile: tuple[Site, Path, dict[str, str]]
+) -> None:
+    """A run, an arm, a task, a model, a harness, a version, a statement ref and the path of a
+    config, each holding a script tag, a quote, an ampersand, an event handler and the end of a
+    title: no page holds any of it as markup, and where a page shows one of them it shows it
+    escaped. The sandbox backend is left out: the store takes none but its two own values."""
+    site, root, names = hostile
+    run, arm, task, ref = (quote(names[one], safe="") for one in ("run", "arm", "task", "ref"))
+    chosen = urlencode([("arm", f"{names['run']}:{names['arm']}")])
+    asked: list[tuple[str, Reply]] = [
+        (path, site.get(path))
+        for path in (
+            f"/eval/run/{run}",
+            f"/eval/run/{run}/trial/{arm}/{quote(TASK_ID, safe='')}/0",
+            f"/eval/run/{run}/trial/{arm}/{task}/0",
+            f"{item()}/statement/{ref}",
+            f"/item/{task}",
+            "/eval/compare",
+            f"/eval/compare?{chosen}",
+            f"/eval/run/{quote('gone' + HOSTILE, safe='')}",
+        )
+    ]
+    # a config whose catalog cannot be read: the page that says so names the catalog's path
+    broken = root / f"unreadable {HOSTILE_DIR}"
+    broken.mkdir()
+    (broken / "catalog.sqlite").write_bytes(b"not a database" * 100)
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    config = load_eval_config(write_eval_config(broken, catalog=broken))
+    with served(review_app(root, config)) as unfit:
+        asked.append(("a config whose catalog cannot be read", unfit.get("/eval/")))
+
+    assert [reply.status for _, reply in asked] == [200, 200, 200, 404, 404, 200, 200, 404, 500], [
+        (asked_by, reply.status) for asked_by, reply in asked
+    ]
+    pages = [(asked_by, reply.text) for asked_by, reply in asked]
+    for asked_by, page in pages:
+        # what the policy forbids, a script tag of the page's own, and one end of a title
+        assert forbidden(page) == [], (asked_by, forbidden(page))
+        assert page.count("<script") == 1 and page.count("</title>") == 1, asked_by
+        for name, value in names.items():
+            assert value not in page, (name, asked_by)
+    # each name is on some page — escaped, as the lines above say — so each was given to one
+    shown_on = {
+        name for name, value in names.items() if any(shown(value) in page for _, page in pages)
+    }
+    assert shown_on == set(names), sorted(set(names) - shown_on)
+    (said,) = [page for asked_by, page in pages if asked_by.startswith("a config")]
+    assert shown(str(broken)) in said and str(broken) not in said
