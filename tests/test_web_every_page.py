@@ -522,3 +522,33 @@ def test_nav_marks_the_current_page_with_aria_current(
             path = asked_by.partition("?")[0]  # a page's filters leave it that page
             given = reply.status == 200 and path in destinations
             assert marked == ([(destinations[path], "page")] if given else []), asked_by
+
+
+# --- what a page says as it changes ---------------------------------------------------------------
+
+
+def regions(page: str) -> list[tuple[str, str]]:
+    """Each live region of the page — an element with a role of ``status`` or ``alert`` — with
+    its role and its words, in the order they come."""
+    return [
+        (role, re.sub(r"<[^>]+>", "", inner).strip())
+        for _, role, inner in re.findall(
+            r'<(\w+)[^>]*\brole="(status|alert)"[^>]*>(.*?)</\1>', page, re.S
+        )
+    ]
+
+
+def test_preview_status_is_a_status_region(evals: tuple[Site, Path]) -> None:
+    """Where the preview of a statement is written is no live region: a reader is not read the
+    whole diff again each time a pause in the typing asks for it. One line of its own, empty
+    until the script has something to say, is what speaks."""
+    site, _ = evals
+    for path in (item(), item(OTHER)):  # pending items: the editor is on the page
+        tags = read(site.get(path).text).tags
+        assert ("p", {"id": "preview-status", "role": "status"}) in tags, path
+        assert ("pre", {"id": "diff"}) in tags and ("ul", {"id": "hints"}) in tags, path
+        assert not any("aria-live" in attributes for _, attributes in tags), path
+    # no editor on an item that waits for nothing, on a decision, or on a page that is none
+    for path in (item(ADMITTED), item(REFUSED), "/no-such-page"):
+        said = read(site.get(path).text).tags
+        assert all(attributes.get("id") != "preview-status" for _, attributes in said), path
