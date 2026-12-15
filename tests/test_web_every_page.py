@@ -5,6 +5,11 @@ carries the content security policy, no page holds a style attribute, a ``<style
 an inline script or an event handler, and every page carries the same way back — the top nav
 of the layout — instead of writing its own. So every page is asked for here, good ones and
 refusals, with an eval config and without, and each promise is checked over the whole set.
+
+Held over the same set: every table sits in a region a keyboard enters, named by the table's
+caption; the nav says which page it is on and says it once; a notice is spoken as a status
+and an error as an alert; and no crumb is a second way back. A site of another kind is walked
+too — one whose every stored name is markup — so that no value reaches a page as markup.
 """
 
 from __future__ import annotations
