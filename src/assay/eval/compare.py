@@ -209,14 +209,15 @@ def _load_arm(store: EvalStore, ref: ArmRef, run: EvalRun) -> _Arm:
     if all(arm.arm_id != ref.arm_id for arm in arms):
         said = f"run {ref.run_id!r} has no arm {ref.arm_id!r}. Its arms: "
         said += ", ".join(sorted(arm.arm_id for arm in arms)) if arms else "none"
-        elsewhere = [
+        elsewhere = sorted(
             other.run_id
             for other in store.list_runs()
             if other.run_id != ref.run_id
             and any(arm.arm_id == ref.arm_id for arm in store.arms(other.run_id))
-        ]
+        )
         if elsewhere:
-            said += f". Arm {ref.arm_id!r} is in run {elsewhere[0]!r}"
+            held = ", ".join(f"run {held_by!r}" for held_by in elsewhere)
+            said += f". Arm {ref.arm_id!r} is in {held}"
         raise EvalStoreError(said)
     trials = store.trials(ref.run_id, arm_id=ref.arm_id)
     return _Arm(ref, run, trials, task_scores(trials))

@@ -306,10 +306,11 @@ def _compare_page(
     """The compare page: every arm to choose from, under its run, and for two arms or more
     what ``assay eval compare --json`` prints with each pair laid out. With one arm chosen,
     the arms that can be compared with it are offered as such, and the others are not, each
-    saying why."""
+    saying why. A run with no arm is not listed: it has nothing to choose from."""
     options = ""
     runs = store.list_runs()
-    chosen = [run for run in runs if any(ref.startswith(f"{run.run_id}:") for ref in arms)]
+    # The run of a reference is what stands before its last colon, as ``ArmRef.parse`` reads it.
+    chosen = [run for run in runs if any(ref.rpartition(":")[0] == run.run_id for ref in arms)]
     against = chosen[0] if len(arms) == 1 and chosen else None
     for run in runs:
         group = ""
@@ -327,6 +328,8 @@ def _compare_page(
                 if against is None or run.run_id == against.run_id
                 else f" — {_how_it_differs(against, run)}",
             )
+        if not group:
+            continue
         options += _GROUP.format(run=t(run.run_id), options=group)
     note = result = ""
     if arms and len(arms) < 2:
@@ -359,7 +362,8 @@ def _pairs(a: EvalRun, b: EvalRun) -> bool:
 
 
 def _how_it_differs(a: EvalRun, b: EvalRun) -> str:
-    """What ``b``'s run has that ``a``'s has not, of what a comparison needs equal."""
+    """How ``b``'s run differs from ``a``'s in what a comparison needs equal, or that it is
+    the same."""
     tasks, prompt = _differences(a, b)
     if tasks and prompt:
         return "another task set and prompt template"
