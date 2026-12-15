@@ -38,7 +38,7 @@ from test_web_eval_pages import (
 
 from assay import cli
 from assay.catalog.store import FileCatalog
-from assay.eval.compare import Comparison, ComparisonSet, compare, render_json
+from assay.eval.compare import Comparison, ComparisonSet, compare, render_json, render_text
 from assay.eval.config import load_eval_config
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.types import Outcome
@@ -293,14 +293,21 @@ def test_a_mistyped_run_on_the_page_lists_the_runs(other_tasks: Site) -> None:
 # --- what else two runs bring: a seed, and no arm ---
 
 
-def _run(store: EvalStore, run_id: str, seed: int, arms: dict[str, list[list[Outcome]]]) -> None:
+def _run(
+    store: EvalStore,
+    run_id: str,
+    seed: int,
+    arms: dict[str, list[list[Outcome]]],
+    config_blob: str = "{}",
+) -> None:
     """A finished run with ``seed`` and one arm for each of ``arms``: a task for each of its
     entries, with a trial at each epoch the entry names an outcome for. The tasks are named so
-    that they sort in the order they were planned."""
+    that they sort in the order they were planned. ``config_blob`` is what the run stored as
+    its config."""
     store.create_run(
         run_id=run_id,
         config_hash=_HASH,
-        config_blob="{}",
+        config_blob=config_blob,
         task_set_hash=_HASH,
         prompt_hash=_HASH,
         seed=seed,
@@ -417,3 +424,124 @@ def test_the_page_names_an_arm_written_without_its_run_and_lists_the_arms(
         f"{PAIR}:{ARM_A}, {PAIR}:{ARM_B}"
     )
     assert shown(f"expected an arm as RUN:ARM, got '{ARM_A}'. Arms stored: {arms}") in reply.text
+
+
+# --- the command: what it says, where, and by whose settings ---
+
+
+def test_the_command_says_on_stderr_alone_that_it_needs_two_arms(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = ["eval", "compare", "--config", str(_config_of(tmp_path))]
+
+    assert cli.main([*base, "--a", f"{NIGHT}:sonnet"]) == 1
+
+    shown = capsys.readouterr()
+    assert shown.out == ""
+    assert shown.err == "assay: compare needs two arms or more (--a RUN:ARM --b RUN:ARM)\n"
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_the_command_prints_what_the_library_renders_and_nothing_else(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    config = _config_of(tmp_path)
+    refs = (f"{NIGHT}:sonnet", f"{RERUN}:haiku")
+
+    code = cli.main(
+        [
+            "eval",
+            "compare",
+            "--config",
+            str(config),
+            "--a",
+            refs[0],
+            "--b",
+            refs[1],
+            *(["--json"] if as_json else []),
+        ]
+    )
+
+    assert code == 0
+    with FileCatalog(tmp_path / "seed" / "cat") as cat:
+        result = compare(EvalStore(cat), *refs, catalog=cat, config=load_eval_config(config))
+    rendered = render_json(result) if as_json else render_text(result)
+    shown = capsys.readouterr()
+    # the rendering and one newline at the end of it, were it without one
+    assert shown.out == rendered + ("" if rendered.endswith("\n") else "\n")
+    assert shown.err == ""
+
+
+# Two arms whose interval moves with the number of resamples: forty tasks that one passes and
+# the other fails, and twenty that neither does.
+_MANY = {
+    "a": [[Outcome.PASSED]] * 40 + [[Outcome.FAILED_TESTS]] * 20,
+    "b": [[Outcome.FAILED_TESTS]] * 60,
+}
+_PAIR = (f"{NIGHT}:a", f"{NIGHT}:b")
+
+
+def _command_config(tmp_path: Path, stats: dict[str, int]) -> Path:
+    """A config at hand whose stats are ``stats``, for a catalog at ``tmp_path / "seed" /
+    "cat"``; the path it is written to."""
+    cat_dir = tmp_path / "seed" / "cat"
+    path = tmp_path / "assay-eval.yaml"
+    path.write_text(yaml.safe_dump({**_doc(cat_dir), "stats": stats}), encoding="utf-8")
+    return path
+
+
+def _interval_printed(config: Path, capsys: pytest.CaptureFixture[str]) -> list[float]:
+    """The interval ``assay eval compare --json`` prints for ``_PAIR``, read by ``config``."""
+    code = cli.main(
+        ["eval", "compare", "--config", str(config), "--a", _PAIR[0], "--b", _PAIR[1], "--json"]
+    )
+
+    assert code == 0
+    interval = json.loads(capsys.readouterr().out)["comparisons"][0]["ci"]
+    assert isinstance(interval, list)
+    return [float(one) for one in interval]
+
+
+def _interval_by_the_library(cat_dir: Path, at_hand: Path | None, *, catalog: bool) -> list[float]:
+    """The interval the library takes for ``_PAIR``: with the catalog open or without it, and
+    with the config at hand or with none."""
+    with FileCatalog(cat_dir) as cat:
+        config = load_eval_config(at_hand) if at_hand is not None else None
+        result = compare(EvalStore(cat), *_PAIR, catalog=cat if catalog else None, config=config)
+    interval = result.comparisons[0].ci
+    assert interval is not None
+    return list(interval)
+
+
+def test_the_command_reads_a_run_by_the_settings_the_run_stored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The config the run stored says 50 resamples; the one at hand says 70. The run's own are
+    # what it was held to, so the interval is the one 50 gives: read from the catalog, where
+    # the run stored them.
+    stored = json.dumps({"stats": {"bootstrap": 50, "permutations": 50}}).encode()
+    config = _command_config(tmp_path, {"bootstrap": 70, "permutations": 70})
+    cat_dir = tmp_path / "seed" / "cat"
+    with FileCatalog(cat_dir) as cat:
+        _run(EvalStore(cat), NIGHT, seed=11, arms=_MANY, config_blob=cat.put_blob(stored))
+
+    printed = _interval_printed(config, capsys)
+
+    assert printed == _interval_by_the_library(cat_dir, config, catalog=True)
+    assert printed != _interval_by_the_library(cat_dir, config, catalog=False)
+
+
+def test_a_run_that_stored_no_settings_is_read_by_the_config_at_hand(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Nothing usable is stored: the config at hand stands in, with its 50 resamples and not
+    # the default's 10,000.
+    config = _command_config(tmp_path, {"bootstrap": 50, "permutations": 50})
+    cat_dir = tmp_path / "seed" / "cat"
+    with FileCatalog(cat_dir) as cat:
+        _run(EvalStore(cat), NIGHT, seed=11, arms=_MANY)
+
+    printed = _interval_printed(config, capsys)
+
+    assert printed == _interval_by_the_library(cat_dir, config, catalog=True)
+    assert printed != _interval_by_the_library(cat_dir, None, catalog=True)
