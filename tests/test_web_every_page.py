@@ -423,3 +423,74 @@ def test_every_scrollable_table_is_a_labelled_focusable_region(
     assert {"Pending review items", "All items", "Runs", "Arms", "Trials", "Pairs"} <= captions, (
         captions
     )
+
+
+# --- the two themes of the style sheet -------------------------------------------------------------
+
+CHART = ("--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart-grid")
+
+
+def themes(css: str) -> dict[str, dict[str, str]]:
+    """The colour tokens of each theme of a style sheet: ``light``, as the ``:root`` rule sets
+    them, and ``dark``, as the ``:root`` of the dark media query does."""
+    bare = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    dark = re.search(r"@media \(prefers-color-scheme: dark\)\s*\{\s*:root\s*\{(.*?)\}", bare, re.S)
+    light = re.search(r":root\s*\{(.*?)\}", bare, re.S)
+    assert dark is not None and light is not None, "no :root rule under each theme"
+    token = r"(--[\w-]+)\s*:\s*([^;]+);"
+    return {
+        name: {one: value.strip() for one, value in re.findall(token, found.group(1))}
+        for name, found in (("light", light), ("dark", dark))
+    }
+
+
+def test_chart_tokens_are_defined_for_both_themes(evals: tuple[Site, Path]) -> None:
+    site, _ = evals
+    found = themes(site.get("/static/app.css").text)
+
+    assert set(found) == {"light", "dark"}
+    for theme, tokens in found.items():
+        for token in CHART:
+            assert re.fullmatch(r"#[0-9a-f]{6}", tokens.get(token, "")), (theme, token)
+
+
+def _luminance(color: str) -> float:
+    """WCAG 2's relative luminance of a ``#rrggbb`` colour."""
+    channels = [int(color[at : at + 2], 16) / 255 for at in (1, 3, 5)]
+    light = [one / 12.92 if one <= 0.04045 else ((one + 0.055) / 1.055) ** 2.4 for one in channels]
+    return 0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2]
+
+
+def _contrast(one: str, other: str) -> float:
+    """WCAG 2's contrast ratio of two colours, 1 to 21."""
+    high, low = sorted((_luminance(one), _luminance(other)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_the_contrast_is_the_wcag_ratio() -> None:
+    """The measure itself on the cases WCAG 2 names: black on white is 21, a colour on itself
+    1, and the two greys either side of its 4.5:1 line for text fall on their own side."""
+    assert _contrast("#000000", "#ffffff") == pytest.approx(21, abs=1e-9)
+    assert _contrast("#767676", "#ffffff") == pytest.approx(4.54, abs=0.01)
+    assert _contrast("#777777", "#ffffff") == pytest.approx(4.48, abs=0.01)
+    assert _contrast("#123456", "#123456") == 1
+    assert _contrast("#ffffff", "#000000") == _contrast("#000000", "#ffffff")
+
+
+def test_chart_tokens_meet_aa(evals: tuple[Site, Path]) -> None:
+    """What a chart draws stands 3:1 out of the page, in both themes, as a mark must; and each
+    colour a word is written in stands 4.5:1 out of what it is written on, as text must."""
+    site, _ = evals
+    for theme, tokens in themes(site.get("/static/app.css").text).items():
+        assert set(CHART) <= tokens.keys(), (theme, sorted(set(CHART) - tokens.keys()))
+        for token in CHART:
+            assert _contrast(tokens[token], tokens["--page"]) >= 3, (theme, token)
+        for ink in ("accent", "danger", "notice", "error", "warning"):
+            assert _contrast(tokens[f"--{ink}-ink"], tokens[f"--{ink}"]) >= 4.5, (theme, ink)
+            if f"--{ink}-bg" in tokens:
+                assert _contrast(tokens[f"--{ink}-ink"], tokens[f"--{ink}-bg"]) >= 4.5, (theme, ink)
+        for text in ("--ink", "--muted"):
+            for surface in ("--page", "--panel", "--zebra", "--hover"):
+                assert _contrast(tokens[text], tokens[surface]) >= 4.5, (theme, text, surface)
+        for surface in ("--page", "--hover"):
+            assert _contrast(tokens["--accent"], tokens[surface]) >= 4.5, (theme, surface)
