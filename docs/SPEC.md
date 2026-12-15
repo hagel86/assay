@@ -405,6 +405,9 @@ A retry repeats the same configuration; nothing learned from the failed trial al
 
 **4.8 Grading integrity.** (1) Hidden tests are applied only after the HUT has finished [BM-03]. (2) The grader records the test command's exit code and discards any run whose logged results disagree with it, because a patch can print its own `PASSED` lines, for example from a `conftest.py` hook [BM-25]. (3) Test files are diffed against a pristine checkout [BM-25]. (4) Protected files (tests, fixtures, scoring scripts) are snapshotted before the run and the agent's changes reverted afterwards; a pass that turns into a fail is flagged as tampering regardless of what the agent said [FR-14]. (5) Tests are mounted read-only where possible [FR-25]. (6) Fuzzed holdout tests stay hidden, and we report the share of visible-test passes that fail them [FR-16]. (7) Grading runs in a second container from the same image (proposal).
 
+**4.9 How many trials run at once.** On the Docker backend `max_parallel` is the number of trials that run at once. A number written in the config is that number, any integer of 1 or more: the parser clamps nothing, and refuses 0, a negative number, a fraction or text, so a config that says 3 runs three trials at once. A file that leaves the key out gets no number of its own, and the run takes one trial for every `sandbox.cpus` processors and every `sandbox.memory_mb` of memory the machine has, and one at least. A document handed to the parser in code, or a config built in code, keeps the default of the type, 2, since only a file can leave something for the run to decide. The number is part of the config a resume is held to, as every setting is but the budget: a resume with another number than the run started with is refused. On the OpenShell backend a run is held to `sandbox.openshell.max_parallel` instead (13.2).
+
+
 ## 5. Metrics
 
 Metrics are computed per trial, reduced per task (default: mean over trials) and reported per HUT per tier; unreduced per-trial scores are retained [IN-18].
@@ -657,14 +660,14 @@ Section 4 describes the Docker backend, which is the default. A second, **OpenSh
 | | Docker backend | OpenShell backend |
 |---|---|---|
 | Who holds the credential | The harness's own gateway, a container on the trial's network ([DOCKER-EGRESS.md](DOCKER-EGRESS.md)) | OpenShell. The harness has no gateway in the path |
-| Tokens | Metered from the provider's responses; capped per trial and per run | **Not measurable.** The report says `tokens: unmeasured` for the arm, and says the token cap is not fully enforced |
+| Tokens | Metered from the provider's responses; capped per trial and per run. The cap on a trial counts a token read from the provider's cache as a tenth of one, which is about what it is charged | **Not measurable.** The report says `tokens: unmeasured` for the arm, and says the token cap is not fully enforced |
 | What a refusal is | A request the gateway refused, with its reason | A connection the sandbox's log says was denied, with host, port, reason and the executable that opened it. On both, each is kept with its trial and listed per arm by `eval status` and `eval report` |
 | The inputs and the bundle | Read-only mounts | **Writable.** They are unpacked into the sandbox after it is made, and OpenShell refuses an upload into a read-only path |
 | Limits | cpus, memory, pids, the size of scratch and of files | CPU and memory are enforced. **No limit on processes**, on scratch or on file size. The tree's size is checked after the run, as on Docker |
 | The agent's output | Streamed from the container, capped at `sandbox.max_log_mb` | **Written to two files in the sandbox and printed once the command has ended.** A child holding the output open would keep the CLI waiting half a minute |
 | A command that outlasts its wait | The container is killed | `--timeout` ends the wait, not the command. After the agent's command the backend kills every process outside the sandbox's own process groups |
 | Before a run | The probe of [DOCKER-EGRESS.md](DOCKER-EGRESS.md) 3.1, when an arm has a credential | The gateway has to answer, and [OPENSHELL.md](OPENSHELL.md) has to record a `pass` for each of the gate's items (1, 2, 3, 4, 5, 9). Otherwise exit 1 and no trial |
-| At once | `max_parallel`; left out, one trial for every `sandbox.cpus` processors and every `sandbox.memory_mb` of memory the machine has, and one at least | Clamped to `sandbox.openshell.max_parallel` (8 by default, the most measured on one gateway), with a note on stderr; left out, that limit |
+| At once | `max_parallel`, a number written as it is (4.9); left out, one trial for every `sandbox.cpus` processors and every `sandbox.memory_mb` of memory the machine has, and one at least | Clamped to `sandbox.openshell.max_parallel` (8 by default, the most measured on one gateway), with a note on stderr; left out, that limit |
 | Where it has run | One real daemon, in a virtual machine (OrbStack) | One real gateway, on the same machine |
 
 ### 13.3 What is not known, or is a known weakness

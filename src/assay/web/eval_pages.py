@@ -19,6 +19,7 @@ from assay.eval.compare import (
     compare,
 )
 from assay.eval.compare import render_json as render_compare_json
+from assay.eval.flags import MEANINGS
 from assay.eval.replay import (
     STDERR,
     STDOUT,
@@ -28,7 +29,13 @@ from assay.eval.replay import (
     load_transcript,
     render_timeline,
 )
-from assay.eval.report import ArmReport, EmptyReportError, build_report, render_json
+from assay.eval.report import (
+    ArmReport,
+    EmptyReportError,
+    build_report,
+    per_trial_cap,
+    render_json,
+)
 from assay.eval.store import (
     EvalArtifact,
     EvalRun,
@@ -73,6 +80,7 @@ _RUN = """{head}<dl>
 <dt>Sandbox</dt><dd>{sandbox}</dd>
 <dt>Task set</dt><dd><code>{task_set}</code></dd>
 <dt>Prompt</dt><dd><code>{prompt}</code></dd>
+<dt>Token cap per trial</dt><dd>{cap}</dd>
 <dt>Max excluded share</dt><dd>{share}</dd>
 </dl>
 {flags}<h2>Arms</h2>
@@ -101,7 +109,7 @@ _TRIALS = """<h2>Trials</h2>
 <div class="table-wrap">
 <table class="trials">
 <thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
-<th>Statement</th></tr></thead>
+<th>Statement</th><th>Flags</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
@@ -111,7 +119,7 @@ _TRIALS = """<h2>Trials</h2>
 _NO_TRIALS = "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n"
 _TRIAL_ROW = (
     '<tr><td>{arm}</td><td><a href="{href}">{task}</a></td><td>{epoch}</td>'
-    "<td>{status}</td><td>{outcome}</td><td>{statement}</td></tr>\n"
+    "<td>{status}</td><td>{outcome}</td><td>{statement}</td><td>{flags}</td></tr>\n"
 )
 _TRIAL = """{head}<dl>
 <dt>Run</dt><dd><a href="/eval/run/{run_href}">{run}</a></dd>
@@ -121,7 +129,7 @@ _TRIAL = """{head}<dl>
 <dt>Status</dt><dd>{status}</dd>
 <dt>Outcome</dt><dd>{outcome}</dd>
 {facts}</dl>
-<h2>Statement</h2>
+{flags}<h2>Statement</h2>
 <p>This trial was planned against {statement}.</p>
 {kept}"""
 _COMPARE = """{head}<form method="get" action="/eval/compare">
@@ -151,6 +159,10 @@ _PAIR_ROW = (
     "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td></tr>\n"
 )
 _FACT = "<dt>{name}</dt><dd>{value}</dd>\n"
+_NO_FLAGS = "<h2>Flags</h2>\n<p>No flag is set on this trial.</p>\n"
+_FLAGS = '<h2>Flags</h2>\n<p>{badges}</p>\n<ul class="meanings">\n{notes}</ul>\n'
+_FLAG_NOTE = "<li><code>{name}</code> {meaning}</li>\n"
+_NO_MEANING = "is not a flag this app knows the meaning of."
 _KEPT = '<h2>{title}</h2>\n<pre id="{name}">{text}</pre>\n'
 _KEPT_NONE = "<h2>{title}</h2>\n<p>No {what} is stored for this trial.</p>\n"
 _KEPT_UNREADABLE = "<h2>{title}</h2>\n<p>The {what} stored for this trial cannot be read.</p>\n"
@@ -203,7 +215,8 @@ def _run_page(
 ) -> Response:
     """One run: what ``assay eval report --json`` prints, the same numbers laid out, and its
     trials with the statement each ran against."""
-    if store.get_run(run_id) is None:
+    run = store.get_run(run_id)
+    if run is None:
         return pages.said(t, 404, "Not found", f"No eval run is stored for {run_id}.")
     title = f"Run {run_id}"
     head = _head(t, title, ("Compare arms", "/eval/compare"))
@@ -231,6 +244,7 @@ def _run_page(
             sandbox=t(report.sandbox_backend),
             task_set=t(report.task_set_hash),
             prompt=t(report.prompt_hash),
+            cap=t(_cap_words(per_trial_cap(run.budget_json), report.sandbox_backend)),
             share=t(_pct(report.max_excluded_share)),
             flags=flags,
             arms="".join(_arm_row(t, one) for one in report.arms),
@@ -290,6 +304,7 @@ def _trial_page(
             status=t(trial.status),
             outcome=t(trial.outcome or trial.status),
             facts=_facts(trial, t),
+            flags=_flag_notes(t, trial),
             statement=_statement(t, catalog, trial),
             kept="".join(kept),
         ),
@@ -437,6 +452,24 @@ def _facts(trial: EvalTrial, t: Pen) -> str:
     return facts + _FACT.format(name="Egress denied", value=t(trial.egress_denied))
 
 
+def _flag_badges(t: Pen, trial: EvalTrial) -> str:
+    """The trial's flags as badges from the allowlist, a space between; ``none`` where it has
+    none."""
+    return " ".join(pages.badge(t, "trial_flag", one) for one in trial.flags) or "none"
+
+
+def _flag_notes(t: Pen, trial: EvalTrial) -> str:
+    """The trial's flags on its page: the badges, and under them a line for each that says
+    what it means, or that the app knows no meaning for it."""
+    if not trial.flags:
+        return _NO_FLAGS
+    notes = "".join(
+        _FLAG_NOTE.format(name=t(one), meaning=t(MEANINGS.get(one, _NO_MEANING)))
+        for one in trial.flags
+    )
+    return _FLAGS.format(badges=_flag_badges(t, trial), notes=notes)
+
+
 def _kept(t: Pen, catalog: FileCatalog, ref: str | None, title: str, name: str, what: str) -> str:
     """What the run kept under ``ref``: its text, or why there is none to read."""
     if ref is None:
@@ -520,6 +553,7 @@ def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
         status=t(trial.status),
         outcome=t(ended),
         statement=_statement(t, catalog, trial),
+        flags=_flag_badges(t, trial),
     )
 
 
@@ -536,6 +570,16 @@ def _statement(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
     if record is not None and record.problem_statement_ref != trial.statement_ref:
         said += f' <span class="flag">{t(EDITED)}</span>'
     return said
+
+
+def _cap_words(cap: int | None, backend: str) -> str:
+    """A run's per-trial token cap: with how the gateway counts it, with that the backend
+    counts no tokens and holds nothing, or as none where the run set none."""
+    if cap is None:
+        return "none"
+    if backend == "openshell":
+        return f"{cap} (not enforced: this backend counts no tokens)"
+    return f"{cap} (a token read from the provider's cache counts as a tenth of one)"
 
 
 def _pct(value: float | None) -> str:

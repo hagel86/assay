@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arm asked of the wrong one; one written some other way than `RUN:ARM`, with every arm there
   is. With one arm chosen, the compare page offers the arms of other
   runs that pair with it, each marked with how its run differs or that it does not.
+- The eval pages of the review app show a trial's flags, which were stored and shown nowhere: a Flags column in a run's trials table, and on a trial's page each flag as a badge over a line that says what it means. The badges are named from an allowlist, `assay.eval.flags.MEANINGS`, and a flag outside it gets the neutral badge and is said to be one the app knows no meaning for. `token_budget_exceeded` says the outcome may reflect the cap and not the model, and `tests_modified` says the grader left the agent's changes under the test paths out and applied the task's own tests, so that it is a note on the patch and stands on a trial that passed as on one that failed.
 
 - `environment.cache_volumes`: paths in the container that a source's test containers keep
   between them, each mounted as a named volume of the source's own — a language's build or
@@ -232,6 +233,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The default `test_paths` takes the names JavaScript and TypeScript give their tests (`*.test.ts`, `*.spec.ts`, `*.test.tsx`, `*.spec.tsx`, `*.test.js`, `*.spec.js`, `*.test.jsx`, `*.spec.jsx`, `*.test.mjs`, `*.test.cjs`) and files under `__tests__/`, beside the test directories and file names there always were. The default is one list, read by the collector's split, the grader's reading of a patch and the dry run alike. Every collector config's digest moves again: `review` gained `min_brief_chars`, which takes part as every field does.
 
 ### Fixed
+
+- The cap on a trial's tokens (`budget.max_tokens_per_trial`) counts a token read from the provider's
+  cache as a tenth of one. The gateway held every token as one, and a cache read is charged at about
+  a tenth of an input token, so one trial was cut off at 606,728 tokens, 576,327 of them read from
+  the cache, against a cap of 600,000. The gateway's refusal says how the cap counts, and a run's
+  page in the review app names the cap with the same words. What a trial stores as its tokens does
+  not change, and neither does grading. A run recorded before this was held to the old count, and
+  nothing it stored says which rule it ran under.
 
 - A collector config's `catalog` written as a path is read against the config file's
   directory: a relative path names a directory beside the config and an absolute one is that

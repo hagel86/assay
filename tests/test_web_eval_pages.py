@@ -127,9 +127,12 @@ def make_run(
     status: str = "running",
     task_set: str = HASH,
     prompt: str = HASH,
+    budget_json: str = "{}",
+    backend: str = "docker",
 ) -> None:
     """A run with an arm for each of ``arms``, storing ``config`` as a run stores its own,
-    over the tasks ``task_set`` hashed and the prompt template ``prompt`` hashed."""
+    over the tasks ``task_set`` hashed, with the prompt template ``prompt`` hashed, the
+    budget block ``budget_json`` and on the sandbox backend ``backend``."""
     store.create_run(
         run_id=run_id,
         config_hash=HASH,
@@ -137,8 +140,8 @@ def make_run(
         task_set_hash=task_set,
         prompt_hash=prompt,
         seed=11,
-        sandbox_backend="docker",
-        budget_json="{}",
+        sandbox_backend=backend,
+        budget_json=budget_json,
         assay_version="0.1.0",
     )
     for number, arm_id in enumerate(arms, start=1):
@@ -148,10 +151,17 @@ def make_run(
 
 
 def make_trial(
-    store: EvalStore, run_id: str, arm: str, task: str, outcome: Outcome | None, **kept: Any
+    store: EvalStore,
+    run_id: str,
+    arm: str,
+    task: str,
+    outcome: Outcome | None,
+    *,
+    epoch: int = 0,
+    **kept: Any,
 ) -> EvalTrial:
-    """The trial of ``task`` at epoch 0 on ``arm``, finished as ``outcome`` says."""
-    planned = store.plan_trials(run_id, [(arm, task, 0)])[0]
+    """The trial of ``task`` at epoch ``epoch`` on ``arm``, finished as ``outcome`` says."""
+    planned = store.plan_trials(run_id, [(arm, task, epoch)])[0]
     if outcome is not None:
         store.finish_trial(planned.trial_id, outcome, **kept)
     return planned
@@ -440,6 +450,7 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
         ["Sandbox", "docker"],
         ["Task set", HASH],
         ["Prompt", HASH],
+        ["Token cap per trial", "none"],  # the run set none; tests/test_eval_token_cap.py
         ["Max excluded share", _pct(report["max_excluded_share"])],
     ]
     assert ('<p class="flag">The run is incomplete.</p>' in page.text) is report["incomplete"]
