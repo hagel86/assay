@@ -225,7 +225,7 @@ def _run_page(
         _RUN.format(
             head=head,
             status=t(report.status),
-            progress=_progress(store.run_status(run_id)),
+            progress=_progress(t, store.run_status(run_id)),
             seed=t(report.seed),
             sandbox=t(report.sandbox_backend),
             task_set=t(report.task_set_hash),
@@ -516,18 +516,18 @@ def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
         run=t(run.run_id),
         status=t(run.status),
         arms=t(arms),
-        trials=_progress(store.run_status(run.run_id)),
+        trials=_progress(t, store.run_status(run.run_id)),
     )
 
 
-def _progress(status: RunStatus) -> str:
+def _progress(t: Pen, status: RunStatus) -> str:
     """How far a run got, as a bar can show it: the trials that finished — their status is
     ``done``, whatever they ended in — over all the trials planned, beside the words that say
-    how far it got, which are the bar's label."""
+    how far it got, which are the bar's label and go through the pen like every value."""
     return _PROGRESS.format(
         done=status.by_status.get("done", 0),
         planned=sum(status.by_status.values()),
-        words=_how_far(status),
+        words=t(_how_far(status)),
     )
 
 

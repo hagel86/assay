@@ -26,6 +26,7 @@ from assay.eval.config import load_eval_config
 from assay.eval.store import EvalStore, RunStatus
 from assay.types import Outcome
 from assay.web.eval_pages import _how_far, _progress
+from assay.web.pages import Pen
 
 NIGHT = "5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; 1 pending"
 
@@ -101,11 +102,11 @@ def test_the_bar_is_the_finished_trials_over_every_planned_one_whatever_they_end
     status = status_of(site)
 
     assert dict(status.by_status) == {"done": 4, "pending": 1}
-    assert _progress(status) == bar(4, 5, NIGHT)
+    assert _progress(Pen(()), status) == bar(4, 5, NIGHT)
     # nothing planned is 0 over 0; a status other than done is planned and not finished
-    assert _progress(replace(status, by_status={}, by_outcome={})) == bar(0, 0, "0 trials")
+    assert _progress(Pen(()), replace(status, by_status={}, by_outcome={})) == bar(0, 0, "0 trials")
     waiting = replace(status, by_status={"done": 2, "running": 1, "queued": 3})
-    assert _progress(waiting) == bar(
+    assert _progress(Pen(()), waiting) == bar(
         2,
         6,
         "6 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; 3 queued, 1 running",
@@ -137,7 +138,7 @@ def test_whatever_the_counts_the_bar_is_the_done_over_the_sum_and_never_past_its
     def law(by_status: dict[str, int]) -> None:
         status = replace(run, by_status=by_status)
 
-        shown = _progress(status)
+        shown = _progress(Pen(()), status)
 
         done, planned = by_status.get("done", 0), sum(by_status.values())
         assert 0 <= done <= planned
@@ -161,12 +162,12 @@ def test_a_status_or_outcome_no_enum_knows_is_shown_escaped_and_names_no_attribu
         status_of(site), by_status={HOSTILE_STATUS: 1, "done": 1}, by_outcome={HOSTILE_OUTCOME: 1}
     )
 
-    shown = _progress(damaged)
+    shown = _progress(Pen(()), damaged)
 
     assert forbidden(shown) == [], forbidden(shown)
-    words = "2 trials: " + HOSTILE_OUTCOME + "=1; 1 " + HOSTILE_STATUS
+    words = "2 trials: 1 " + HOSTILE_OUTCOME + "; 1 " + HOSTILE_STATUS
     assert (
-        f'<label class="progress"><progress value="1" max="2"></progress>'
+        '<label class="progress"><progress value="1" max="2"></progress>'
         + html.escape(words, quote=True)
         + "</label>"
         == shown
