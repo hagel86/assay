@@ -289,6 +289,46 @@ def test_a_name_is_cut_to_sixteen_characters_and_shorter_where_arms_are_crowded(
     ]
 
 
+def test_a_value_is_written_under_its_whisker_once_the_whisker_reaches_95() -> None:
+    """Over the whisker is where a value goes, until the whisker's top end comes too near the top
+    of the plot for it: from 95% up it is written under the whisker instead."""
+    just_under = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.9, 0.85, 0.94, 12)], T))[0]
+    at_the_line = svg_of(charts.dot_whisker([charts.Point("arm-b", 0.9, 0.85, 0.95, 12)], T))[0]
+
+    assert attr(tagged(just_under, "chart-value")[0], "y") == "16.68"  # over the top end
+    assert attr(tagged(at_the_line, "chart-value")[0], "y") == "56.7"  # under the bottom end
+
+
+def test_on_the_narrow_drawing_a_value_goes_behind_its_whisker_from_75() -> None:
+    """Beside the whisker's far end is where a value goes; where that end reaches the last
+    quarter of the plot there is no longer room, and from 75% up it goes behind the near end,
+    ending there."""
+    beside = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.7, 0.65, 0.74, 12)], T), "narrow")[
+        0
+    ]
+    behind = svg_of(charts.dot_whisker([charts.Point("arm-b", 0.7, 0.65, 0.75, 12)], T), "narrow")[
+        0
+    ]
+
+    (value,) = tagged(beside, "chart-value")
+    assert (attr(value, "x"), value.get("text-anchor")) == ("293.76", None)
+    (value,) = tagged(behind, "chart-value")
+    assert (attr(value, "x"), attr(value, "text-anchor")) == ("257.6", "end")
+
+
+def test_a_name_of_sixteen_characters_is_whole_and_the_seventeenth_is_cut() -> None:
+    """The cut falls on a name longer than sixteen characters and on no shorter one."""
+    sixteen = charts.dot_whisker([charts.Point("a" * 16, 0.5, 0.4, 0.6, 12)], T)
+    seventeen = charts.dot_whisker([charts.Point("a" * 17, 0.5, 0.4, 0.6, 12)], T)
+
+    assert [text_of(one) for one in tagged(svg_of(seventeen, "narrow")[0], "chart-label")] == [
+        "a" * 15 + "…"
+    ]
+    assert [text_of(one) for one in tagged(svg_of(sixteen, "narrow")[0], "chart-label")] == [
+        "a" * 16
+    ]
+
+
 def test_no_chart_text_renders_under_11px_in_a_360px_window() -> None:
     """The smallest a chart is drawn is the width of a 400px window's content, about 360px;
     the text of both of its drawings is at least 11px tall there, with one arm or with nine."""
