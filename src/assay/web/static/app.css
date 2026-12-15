@@ -295,6 +295,27 @@ code {
   border-color: transparent;
 }
 
+/* a flag of an eval trial: a warning where something cut the trial short, changed what was
+   graded or left a count unknown; a notice where the grader set test changes aside */
+.badge-trial_flag-token_budget_exceeded,
+.badge-trial_flag-protected_dropped,
+.badge-trial_flag-grade_unstable,
+.badge-trial_flag-log_truncated,
+.badge-trial_flag-egress_denied,
+.badge-trial_flag-provider_limit_seen,
+.badge-trial_flag-provider_error_seen,
+.badge-trial_flag-usage_unknown {
+  color: var(--warning-ink);
+  background: var(--warning-bg);
+  border-color: var(--warning-line);
+}
+
+.badge-trial_flag-tests_modified {
+  color: var(--notice-ink);
+  background: var(--notice-bg);
+  border-color: var(--notice-line);
+}
+
 /* --- tables ------------------------------------------------------------------------------------- */
 
 /* Each table keeps its own scroll: one taller than most of a screen scrolls under its

@@ -19,6 +19,7 @@ from test_web_eval_pages import (
     make_run,
     make_trial,
     review_app,
+    trial_path,
     write_eval_config,
 )
 
@@ -76,7 +77,7 @@ def flagged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
 
 
 def _trial(epoch: int) -> str:
-    return f"/eval/run/{FLAGGED}/trial/{ARM_A}/{TASK_ID}/{epoch}"
+    return trial_path(FLAGGED, ARM_A, TASK_ID, epoch)
 
 
 def test_the_trials_table_shows_each_flag_as_a_badge_from_the_allowlist(flagged: Site) -> None:
@@ -89,7 +90,7 @@ def test_the_trials_table_shows_each_flag_as_a_badge_from_the_allowlist(flagged:
     assert {row[2]: row[-1] for row in rows} == {str(epoch): flags for flags, epoch in AT.items()}
     for flag in SET_BY_THE_HARNESS:
         assert f"<td>{badges('trial_flag', flag)}</td>" in body, flag
-    both = badges("trial_flag", "tests_modified", "token_budget_exceeded", sep=" ")
+    both = badges("trial_flag", "tests_modified", "token_budget_exceeded")
     assert f"<td>{both}</td>" in body
     # A flag outside the allowlist gets the neutral badge, and its name is its text and never
     # a class.
@@ -101,7 +102,7 @@ def test_a_trial_s_flags_are_badges_on_its_page_each_with_what_it_means(flagged:
     page = flagged.get(_trial(AT["tests_modified token_budget_exceeded"]))
     body = flat(page.text)
 
-    shown_badges = badges("trial_flag", "tests_modified", "token_budget_exceeded", sep=" ")
+    shown_badges = badges("trial_flag", "tests_modified", "token_budget_exceeded")
     assert f"<h2>Flags</h2><p>{shown_badges}</p>" in body
     for flag in ("tests_modified", "token_budget_exceeded"):
         assert f"<li><code>{flag}</code> {shown(MEANINGS[flag])}</li>" in body, flag
@@ -146,7 +147,7 @@ def test_a_flag_the_app_does_not_know_is_a_neutral_badge_and_says_it_has_no_mean
 
 
 def test_a_trial_with_no_flag_says_so(flagged: Site) -> None:
-    page = flagged.get(f"/eval/run/{FLAGGED}/trial/{ARM_A}/{OTHER}/0")
+    page = flagged.get(trial_path(FLAGGED, ARM_A, OTHER, AT["none"]))
 
     assert "<h2>Flags</h2><p>No flag is set on this trial.</p>" in flat(page.text)
 
