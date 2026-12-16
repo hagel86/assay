@@ -466,12 +466,12 @@ def _made(run: EvalRun) -> str:
     return datetime.fromisoformat(run.created_at).strftime("%Y-%m-%d %H:%M")
 
 
-def _pct(value: float | None, none: str = "none") -> str:
-    return none if value is None else f"{100 * value:.1f}%"
+def _pct(value: float | None) -> str:
+    return "none" if value is None else f"{100 * value:.1f}%"
 
 
-def _interval(bounds: list[float] | None, none: str = "none") -> str:
-    return none if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
+def _interval(bounds: list[float] | None) -> str:
+    return "none" if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
 
 
 def _degenerate(bounds: list[float] | None) -> str:
@@ -479,12 +479,17 @@ def _degenerate(bounds: list[float] | None) -> str:
     return " (degenerate)" if bounds is not None and bounds[0] == bounds[1] else ""
 
 
-def _seconds(value: float | None, none: str = "none") -> str:
-    return none if value is None else f"{value:.1f} s"
+def _not_measured(written: str) -> str:
+    """What the table of arms writes where the writers above write "none"."""
+    return "not measured" if written == "none" else written
 
 
-def _count(value: int | None, none: str = "none") -> str:
-    return none if value is None else str(value)
+def _seconds(value: float | None) -> str:
+    return "none" if value is None else f"{value:.1f} s"
+
+
+def _count(value: int | None) -> str:
+    return "none" if value is None else str(value)
 
 
 def _cost(arm: dict[str, Any]) -> str:
@@ -528,11 +533,11 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
             f"{arm['planned_trials']} / {arm['valid_trials']} / {arm['finished_trials']}"
             f" / {arm['excluded_trials']}",
             str(len(arm["dropped_tasks"])),
-            _pct(arm["pass_at_1"], "not measured"),
-            _interval(arm["bootstrap_ci"], "not measured") + _degenerate(arm["bootstrap_ci"]),
+            _not_measured(_pct(arm["pass_at_1"])),
+            _not_measured(_interval(arm["bootstrap_ci"])) + _degenerate(arm["bootstrap_ci"]),
             ", ".join(f"{name}={n}" for name, n in sorted(arm["outcome_counts"].items())),
-            _seconds(arm["mean_wall_seconds"], "not measured"),
-            _count(arm["total_tokens"], "not measured"),
+            _not_measured(_seconds(arm["mean_wall_seconds"])),
+            _not_measured(_count(arm["total_tokens"])),
             str(arm["egress_denied"]),
             _cost(arm),
         ]
