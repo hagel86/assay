@@ -539,13 +539,19 @@ ARM_B_TRIALS = [
     [ARM_B, TASK_ID, "0", "done", "grader_error (no_report)"],
     [ARM_B, OTHER, "0", "done", "failed_tests"],
 ]
-TRIALS = '<h2>Trials</h2>\n'
+TRIALS = "<h2>Trials</h2>\n"
 LISTED = '<div class="table-wrap"'
 
 
 def _trials(page: str) -> list[list[str]]:
     """What a run's table of trials says of each trial: its arm, task, epoch, status, outcome."""
     return [row[:5] for row in _cells(page, TRIALS)]
+
+
+def _over_trials(page: str) -> str:
+    """What the run's page holds from the heading of its trials on."""
+    assert TRIALS in page, "the page has no heading for its trials"
+    return _after(page, TRIALS)[len(TRIALS) :]
 
 
 def test_run_trials_filter_by_arm(site: Site) -> None:
@@ -557,10 +563,10 @@ def test_run_trials_filter_by_arm(site: Site) -> None:
     assert _trials(page.text) == ARM_B_TRIALS
     # the page says what it lists, between its heading and its table, and says nothing when it
     # lists all; everything else on it is the run's own, the filter's or not
-    assert _after(page.text, TRIALS).startswith(
+    assert _over_trials(page.text).startswith(
         f'<p class="note">2 trials of arm {ARM_B}.</p>\n{LISTED}'
     )
-    assert _after(whole.text, TRIALS).startswith(LISTED)
+    assert _over_trials(whole.text).startswith(LISTED)
     assert _cells(page.text, "<h2>Arms</h2>") == _cells(whole.text, "<h2>Arms</h2>")
     assert _terms(page.text) == _terms(whole.text)
 
@@ -577,7 +583,7 @@ def test_run_trials_filter_by_outcome(site: Site, outcome: str, trials: list[lis
 
     assert page.status == 200
     assert _trials(page.text) == trials
-    assert _after(page.text, TRIALS).startswith(
+    assert _over_trials(page.text).startswith(
         f'<p class="note">1 trial with outcome {outcome}.</p>\n{LISTED}'
     )
 
@@ -587,9 +593,19 @@ def test_run_trials_filter_by_arm_and_outcome_together(site: Site) -> None:
 
     assert page.status == 200
     assert _trials(page.text) == [[ARM_A, OTHER, "0", "done", "infra_error (sandbox_unavailable)"]]
-    assert _after(page.text, TRIALS).startswith(
+    assert _over_trials(page.text).startswith(
         f'<p class="note">1 trial of arm {ARM_A} with outcome infra_error.</p>\n{LISTED}'
     )
+
+
+def test_a_filter_that_leaves_no_trial_out_says_so_and_shows_no_table(site: Site) -> None:
+    page = site.get(f"/eval/run/{RUN}?arm={ARM_A}&outcome=failed_tests")
+
+    assert page.status == 200
+    assert _over_trials(page.text).startswith(
+        f"<p>No trial of arm {ARM_A} with outcome failed_tests is stored for this run.</p>\n"
+    )
+    assert '<table class="trials">' not in page.text
 
 
 @pytest.mark.parametrize(
@@ -610,4 +626,4 @@ def test_run_trial_filter_rejects_an_unknown_value_with_404(
 
     assert reply.status == 404
     assert shown(refusal) in reply.text
-    assert _cells(reply.text, TRIALS) == []
+    assert TRIALS not in reply.text
