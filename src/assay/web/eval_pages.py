@@ -460,7 +460,7 @@ def _compare_page(
             return pages.said(t, 404, "Not found", str(error))
         try:
             groups = cohorts(store, *arms)
-            pair = _pair_of(arms, query.get("a", ()), query.get("b", ()))
+            pair = _pair_of(arms, query)
             view = _cap_note(t, groups) + _cohort(t, groups[0])
             # the task diff of the pair, which says what was dropped where nothing was compared
             diff = _task_diff(t, store, arms, pair)
@@ -741,10 +741,11 @@ def _p_label(arms: Sequence[str], comparisons: Sequence[Comparison]) -> str:
     return f"p (Holm-adjusted, {len(comparisons)} pairs)"
 
 
-def _pair_of(arms: Sequence[str], a: Sequence[str], b: Sequence[str]) -> tuple[str, str]:
+def _pair_of(arms: Sequence[str], query: Mapping[str, tuple[str, ...]]) -> tuple[str, str]:
     """The pair the task diff is of, among the ``arms`` chosen: ``a`` and ``b`` as the query
-    names them; where it names neither, the first two arms chosen; and where it names one,
-    the first arm chosen that is not it."""
+    names them, the first value of each; where it names neither, the first two arms chosen;
+    and where it names one, the first arm chosen that is not it."""
+    a, b = query.get("a"), query.get("b")
     if a and b:
         return a[0], b[0]
     if a:
