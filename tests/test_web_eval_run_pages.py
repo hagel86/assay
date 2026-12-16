@@ -1091,3 +1091,16 @@ def test_what_an_arm_did_not_measure_is_said_so_and_a_stored_zero_is_written_zer
     ]
     # the site's own run: an arm whose tokens no harness counted
     assert stored[ARM_B][11] == "not measured"
+
+
+def test_the_heading_cells_of_the_runs_table_and_of_the_arms_table_say_they_head_columns(
+    site: Site,
+) -> None:
+    """Every cell of each table's heading row says it heads a column, as a screen reader reads
+    a table by."""
+    runs = _after(site.get("/eval/").text, "<h1>Runs</h1>")
+    arms = _after(site.get(f"/eval/run/{RUN}").text, "<h2>Arms</h2>")
+    for table in (runs, arms):
+        (head, *_) = re.findall(r"<thead>(.*?)</thead>", table, re.S)
+        cells = [cell.strip() for cell in re.findall(r"<th([^>]*)>", head)]
+        assert cells and cells == ['scope="col"'] * len(cells), (table[:80], cells)
