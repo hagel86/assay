@@ -28,7 +28,7 @@ from assay.eval.metrics import (
     unmeasured_by,
 )
 from assay.eval.store import EvalArm, EvalStore, EvalTrial
-from assay.eval.types import EvalConfig
+from assay.eval.types import EvalConfig, canonical_json
 from assay.types import Outcome
 
 
@@ -306,7 +306,7 @@ def test_none_replay_store_is_not_measured_and_says_why(at_hand: EvalConfig) -> 
 def test_cli_adapter_arm_is_not_measured(at_hand: EvalConfig) -> None:
     """The cli adapter emits no events, so a transcript of its trials counts nothing."""
     arm = EvalArm(RUN, "a", "h", "scripted", "1.0", None, None, "m", "{}")
-    config = {"harnesses": {"scripted": {"adapter": "cli"}}}
+    config = {"harnesses": [{"name": "scripted", "adapter": "cli"}]}
 
     assert unmeasured_by(config, arm, at_hand) == "the cli adapter emits no events"
 
@@ -316,7 +316,10 @@ def test_an_arm_whose_run_kept_every_transcript_of_an_events_adapter_is_measured
 ) -> None:
     """What the run stored is read before the config at hand, which keeps none here."""
     arm = EvalArm(RUN, "a", "h", "claude", "1.0", None, None, "m", "{}")
-    config = {"replay": {"store": "all"}, "harnesses": {"claude": {"adapter": "claude_code"}}}
+    config = {
+        "replay": {"store": "all"},
+        "harnesses": [{"name": "claude", "adapter": "claude_code"}],
+    }
 
     assert (
         unmeasured_by(config, arm, replace(at_hand, replay=replace(at_hand.replay, store="none")))
@@ -333,7 +336,7 @@ def test_what_the_stored_config_does_not_say_the_config_at_hand_does(at_hand: Ev
 
     assert unmeasured_by({}, arm, at_hand) == "the cli adapter emits no events"
     assert unmeasured_by({}, arm, keeping_none) == KEPT_NONE
-    said = {"replay": {"store": "all"}, "harnesses": {"fake": {"adapter": "claude_code"}}}
+    said = {"replay": {"store": "all"}, "harnesses": [{"name": "fake", "adapter": "claude_code"}]}
     assert unmeasured_by(said, arm, at_hand) is None
 
 
@@ -346,3 +349,24 @@ def test_called_gives_the_median_of_an_even_count_as_the_mean_of_the_middle_two(
     found = called(catalog, store, store.trials(RUN, arm_id="a"))
 
     assert (found.mean, found.median) == (30.5, 10.0)
+
+
+def test_the_adapter_is_read_off_the_config_a_run_stores_as_it_stores_it(
+    at_hand: EvalConfig,
+) -> None:
+    """A run stores its config as the app writes it, its harnesses a list of specs each named;
+    the arm's adapter is read off that, as it is stored."""
+    (script,) = at_hand.harnesses
+    emitting = replace(at_hand, harnesses=(replace(script, adapter="claude_code"),))
+    stored = json.loads(canonical_json(emitting))
+    assert stored["harnesses"] == [
+        {**json.loads(canonical_json(script)), "adapter": "claude_code"}
+    ], "a list of specs, each named"
+    arm = EvalArm(RUN, "a", "h", "fake", "1.0", None, None, "m", "{}")
+
+    assert unmeasured_by(stored, arm, at_hand) is None
+    scripted = replace(at_hand, harnesses=(*at_hand.harnesses, replace(script, name="s")))
+    said = EvalArm(RUN, "a", "h", "s", "1.0", None, None, "m", "{}")
+    assert unmeasured_by(json.loads(canonical_json(scripted)), said, at_hand) == (
+        "the cli adapter emits no events"
+    )
