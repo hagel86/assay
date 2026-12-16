@@ -1288,7 +1288,7 @@ def test_time_bars_have_a_legend_naming_each_series(metered: Site) -> None:
     ]
 
 
-@pytest.mark.parametrize("heading", ["Time"])
+@pytest.mark.parametrize("heading", ["Time", "Tokens"])
 def test_time_and_token_chart_desc_equal_their_summaries(metered: Site, heading: str) -> None:
     """Each drawing of each chart says of itself what the line under it says."""
     page = metered.get(_compare_path(*METERED_ARMS)).text
@@ -1335,3 +1335,130 @@ def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
     assert few.count(f'<p class="flag">{FEW_TRIALS}</p>') == 1
     assert FEW_TRIALS not in many
     assert rows_of(many)[0][1:3] == ["1.0 s", "10 of 10"]
+
+
+def test_token_table_gives_input_and_output_means_over_measured_trials(
+    metered: Site, tmp_path: Path
+) -> None:
+    """One row per arm charted: the mean input and the mean output over its measured trials —
+    finished, with both counts — with how many that is beside how many were finished, and the
+    state its run's report gives its token counts; an arm with no counted trial says not
+    measured."""
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+
+    assert caption(page, "tokens") == "Tokens per trial"
+    assert head_of(section(page, "Tokens")) == [
+        "Arm",
+        "Mean input",
+        "Mean output",
+        "Measured",
+        "State",
+    ]
+    assert rows_of(section(page, "Tokens")) == [
+        [ARM_A, "2,000", "300", "2 of 2", "measured"],
+        [ARM_B, NOT_MEASURED, NOT_MEASURED, "0 of 2", "unmeasured"],
+        [THIRD, "700", "70", "1 of 2", "partial"],
+    ]
+    printed = json.loads(reported(tmp_path / "assay-eval.yaml", "report", METERED))["arms"]
+    assert [one["measured_token_trials"] for one in printed] == [2, 0, 1]
+    assert [one["tokens"] for one in printed] == ["measured", "unmeasured", "partial"]
+
+
+def test_token_bars_use_hatch_not_only_colour_for_output(metered: Site) -> None:
+    """Of each arm's two bars the first is solid, the input, and the second hatched, the
+    output; an arm with no counted trial has neither."""
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+    part = section(page, "Tokens")
+
+    assert bar_classes(part) == [
+        "bar bar-solid",
+        "bar bar-hatch",
+        "bar bar-solid",
+        "bar bar-hatch",
+    ]
+    assert re.findall(r'<li><span class="swatch (swatch-\w+)"></span> (.*?)</li>', part) == [
+        ("swatch-solid", "Input"),
+        ("swatch-hatch", "Output"),
+    ]
+
+
+def test_unmeasured_tokens_say_not_measured_and_draw_no_bar(metered: Site) -> None:
+    page = metered.get(_compare_path(METERED_ARMS[0], METERED_ARMS[1])).text
+    part = section(page, "Tokens")
+
+    assert rows_of(part)[1][1:3] == [NOT_MEASURED, NOT_MEASURED]
+    assert bar_classes(part) == ["bar bar-solid", "bar bar-hatch"]
+    (wide,) = [root for root, _ in svgs(part) if "chart-wide" in attr(root, "class").split()]
+    assert [text_of(one) for one in tagged(wide, "chart-value")] == [
+        "2,000",
+        "300",
+        NOT_MEASURED,
+        NOT_MEASURED,
+    ]
+    assert (
+        summary_in(part)
+        == f"Input: {ARM_A} 2,000, {ARM_B} not measured. Output: {ARM_A} 300, {ARM_B} not measured."
+    )
+
+
+def test_an_all_unmeasured_section_shows_its_table_and_no_svg(paired: Site) -> None:
+    """A section whose arms are all unmeasured shows its table, each arm not measured, and a
+    summary line saying so, and draws nothing; a section beside it with a value is drawn."""
+    page = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
+
+    tokens = section(page, "Tokens")
+    assert "<svg" not in tokens
+    assert rows_of(tokens) == [
+        [ARM_A, NOT_MEASURED, NOT_MEASURED, "0 of 2", "unmeasured"],
+        [ARM_B, NOT_MEASURED, NOT_MEASURED, "0 of 2", "unmeasured"],
+    ]
+    assert summary_in(tokens) == "No arm measured its tokens."
+    assert len(svgs(section(page, "Time"))) == 2
+
+
+def test_a_reported_zero_is_shown_as_0(metered: Site, tmp_path: Path) -> None:
+    """A trial that reported a time of zero and counts of zero is a measurement: the tables say
+    0, never not measured, and a bar stands for it."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    zero = "zero-2026-12-06"
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=8))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, zero, (ARM_A,), status="finished")
+        make_trial(
+            store,
+            zero,
+            ARM_A,
+            TASK_ID,
+            Outcome.PASSED,
+            agent_wall_seconds=0.0,
+            input_tokens=0,
+            output_tokens=0,
+        )
+
+    page = metered.get(_compare_path(f"{zero}:{ARM_A}", METERED_ARMS[1])).text
+
+    assert rows_of(section(page, "Time"))[0] == [ARM_A, "0.0 s", "1 of 1", "0.0 s", "1 of 1"]
+    assert rows_of(section(page, "Tokens"))[0] == [ARM_A, "0", "0", "1 of 1", "measured"]
+    assert bar_classes(section(page, "Tokens")) == ["bar bar-solid", "bar bar-hatch"]
+    assert summary_in(section(page, "Time")).startswith(f"All finished trials: {ARM_A} 0.0 s")
+
+
+def test_time_and_token_sections_state_empty_when_no_arm_has_a_value(stored: Site) -> None:
+    """Where no arm charted holds a time, and none a token count, each section says so in a
+    summary line, draws nothing, and still shows each arm as not measured with its counts."""
+    page = stored.get(_compare_path(f"{STORED}:{ARM_A}", f"{STORED}:{ARM_B}")).text
+
+    for heading, empty in (
+        ("Time", "No arm measured its agent time."),
+        ("Tokens", "No arm measured its tokens."),
+    ):
+        assert "<svg" not in section(page, heading)
+        assert summary_in(section(page, heading)) == empty
+    assert rows_of(section(page, "Time")) == [
+        [ARM_A, NOT_MEASURED, "0 of 3", NO_PASSING, "0 of 1"],
+        [ARM_B, NOT_MEASURED, "0 of 3", NO_PASSING, "0 of 2"],
+    ]
+    assert rows_of(section(page, "Tokens")) == [
+        [ARM_A, NOT_MEASURED, NOT_MEASURED, "0 of 3", "unmeasured"],
+        [ARM_B, NOT_MEASURED, NOT_MEASURED, "0 of 3", "unmeasured"],
+    ]
