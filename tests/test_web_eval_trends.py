@@ -1020,8 +1020,8 @@ def test_beyond_eight_series_the_chart_gives_way_to_the_table_and_a_note(
 def test_the_cap_note_stands_over_the_trends_where_a_run_of_the_cohort_set_a_cap(
     tides: Site, tmp_path: Path
 ) -> None:
-    """The note on the rule a per-trial token cap is counted by stands over the chart where any
-    run of the cohort set a cap, and nowhere where none did."""
+    """The note on the rule a per-trial token cap is counted by stands over the timeline where
+    any run of the cohort set a cap, above its title, and nowhere where none did."""
     assert f'<p class="flag">{CAP_NOTE}</p>' not in _shown(tides)
     with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
         _tide(
@@ -1036,7 +1036,9 @@ def test_the_cap_note_stands_over_the_trends_where_a_run_of_the_cohort_set_a_cap
         )
     page = _shown(tides)
 
-    assert f'<p class="flag">{CAP_NOTE}</p>\n<svg role="img"' in page
+    assert f'<p class="flag">{CAP_NOTE}</p>\n<h3>{charts.TIMELINE_TITLE}</h3>\n<svg role="img"' in (
+        page
+    )
 
 
 def test_the_page_reads_the_config_a_run_stored_and_no_log(
@@ -1289,13 +1291,66 @@ def test_eight_series_are_drawn_and_only_beyond_them_does_the_chart_give_way(
     ]
 
 
-def test_nothing_stands_between_the_form_and_the_chart_but_the_cap_note(
+def test_the_timeline_follows_the_form_and_nothing_follows_the_form_with_no_cohort_named(
     tides: Site, tmp_path: Path
 ) -> None:
-    """Where no run of the cohort set a token cap the chart follows the form at once; with no
-    cohort named, nothing follows the form."""
-    assert '</form>\n<svg role="img"' in _shown(tides), "the chart follows the form at once"
+    """A cohort's timeline follows the form at once, but for its section's heading and its own
+    title; with no cohort named, nothing follows the form."""
+    shown = _shown(tides)
+    follows = f'</form>\n<h2>Timeline</h2>\n<h3>{charts.TIMELINE_TITLE}</h3>\n<svg role="img"'
+    assert follows in shown, shown[-400:]
+    assert f'<p class="flag">{CAP_NOTE}</p>' not in shown
     assert "</form>\n\n</main>" in tides.get(TIDES).text, "nothing follows the form"
+
+
+def test_the_timeline_stands_in_a_section_and_is_titled_by_a_heading_of_its_own(
+    tides: Site, tmp_path: Path
+) -> None:
+    """A cohort's timeline stands in a section of its own, under a heading of the second level
+    right after the form, and is titled by a heading of the third level right over it, with
+    the words of its title; nothing stands above that title. Where there are more series than
+    it draws, the section and the title still stand over the note and the table; where a
+    cohort is none, the section stands over the words that there are no points and holds no
+    title; with no cohort named, the page holds no such section."""
+    title = f"<h3>{charts.TIMELINE_TITLE}</h3>\n"
+    page = _shown(tides)
+
+    assert page.count("<h2>Timeline</h2>\n") == 1, "the timeline's section"
+    assert page.count(title) == 1, "the timeline's title, once"
+    assert page.split("<h2>Timeline</h2>\n", 1)[0].endswith("</form>\n"), "after the form"
+    over, chart = page.split("<h2>Timeline</h2>\n", 1)[1].split(title, 1)
+    assert over == ""
+    assert chart.startswith(
+        '<svg role="img" aria-labelledby="trends-title trends-desc" class="chart '
+    )
+    unknown = "sha256:" + "0" * 64
+    bare = tides.get(f"{TIDES}?cohort={unknown}:{unknown}").text
+
+    assert bare.count("<h2>Timeline</h2>\n") == 1, bare[-300:]
+    assert bare.split("<h2>Timeline</h2>\n", 1)[1].startswith(
+        '<p class="note">No points to plot.</p>\n'
+    )
+    assert "<h3>" not in bare
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        make_run(
+            store,
+            catalog,
+            configs[AT_HAND],
+            "many",
+            tuple(f"arm-{number}" for number in range(1, 10)),
+            task_set=TREND,
+            prompt=TREND,
+            status="finished",
+        )
+        for number in range(1, 10):
+            make_trial(store, "many", f"arm-{number}", TASK_ID, PASSED)
+    over, rest = _shown(tides).split("<h2>Timeline</h2>\n", 1)[1].split(title, 1)
+
+    assert over == ""
+    assert rest.startswith(
+        '<p class="note">9 series are too many to draw; the table holds every point.</p>\n'
+    )
+    assert "<h2>Timeline</h2>" not in tides.get(TIDES).text, "no cohort named: no section"
 
 
 def test_nothing_is_written_in_the_trends_table_outside_its_cells(tides: Site) -> None:
