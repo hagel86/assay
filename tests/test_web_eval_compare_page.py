@@ -824,6 +824,25 @@ def test_pass_rate_chart_draws_only_arms_of_the_first_arms_cohort(unlike_too: Si
     assert [one[-1] for one in rows] == ["", UNPLOTTED, ""]
 
 
+def test_the_arms_charted_are_of_arm_a_s_cohort_however_the_arms_are_chosen(
+    unlike_too: Site
+) -> None:
+    """Where ``a`` and ``b`` name a pair of another cohort than the first chosen arm's, the
+    chart, the cohort header and the charted rows are that cohort's, and it is the first
+    chosen arm that is said not charted."""
+    chosen = [f"{UNALIKE}:{ARM_A}", f"{DROPS}:{ARM_A}", f"{DROPS}:{ARM_B}"]
+    page = unlike_too.get(with_pair(*chosen, a=chosen[1], b=chosen[2])).text
+
+    assert chart_labels(page) == [ARM_A, ARM_B]
+    rows = arm_rows(page)
+    assert [one[0] for one in rows] == chosen
+    assert rows[0] == [chosen[0], UNPLOTTED]
+    assert [one[-1] for one in rows] == [UNPLOTTED, "", ""]
+    of_drops = unlike_too.get(_compare_path(chosen[1], chosen[2])).text
+    of_unlike = unlike_too.get(_compare_path(chosen[0], chosen[1])).text
+    assert cohort_terms(page) == cohort_terms(of_drops) != cohort_terms(of_unlike)
+
+
 def test_cross_cohort_url_charts_no_arm_of_the_other_cohort(unlike_too: Site) -> None:
     """Of two arms of two cohorts the chart draws the first arm's alone; the table names the
     other, as not charted; and their pair is not ranked."""
