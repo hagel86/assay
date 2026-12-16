@@ -1058,11 +1058,11 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
         epochs=t(arm.k_epochs),
         trials=t(trials),
         dropped=t(len(arm.dropped_tasks)),
-        passed=t(_pct(arm.pass_at_1)),
+        passed=t(_rate(arm.pass_at_1)),
         ci=t(_rate_interval(arm.bootstrap_ci)),
         outcomes=outcomes,
-        wall=t(_seconds(arm.mean_wall_seconds)),
-        tokens=t(_count(arm.total_tokens)),
+        wall=t(_seconds(arm.mean_wall_seconds, NOT_MEASURED)),
+        tokens=t(_count(arm.total_tokens, NOT_MEASURED)),
         denied=t(arm.egress_denied),
         cost=t(_arm_cost(arm)),
     )
@@ -1169,10 +1169,15 @@ def _rate_interval(bounds: tuple[float, float] | None) -> str:
 
 
 def _arm_cost(arm: ArmReport) -> str:
-    """An arm's cost as one cell says it: the sum, the two means, and over how many trials."""
+    """An arm's cost as one cell says it: the sum, the two means, and over how many trials;
+    "not measured" where no trial of it was costed, or no trial of it passed."""
     if arm.cost == "unmeasured":
-        return "n/a"
-    passing = f"{arm.mean_cost_usd_passing:.4f}" if arm.mean_cost_usd_passing is not None else "n/a"
+        return NOT_MEASURED
+    passing = (
+        f"{arm.mean_cost_usd_passing:.4f}"
+        if arm.mean_cost_usd_passing is not None
+        else NOT_MEASURED
+    )
     return (
         f"{arm.total_cost_usd:.4f} USD total, {arm.mean_cost_usd:.4f} per trial, "
         f"{passing} per passing trial; {arm.measured_cost_trials} of {arm.finished_trials} "
@@ -1243,12 +1248,14 @@ def _interval(bounds: tuple[float, float] | None) -> str:
     return "none" if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
 
 
-def _seconds(value: float | None) -> str:
-    return "none" if value is None else f"{value:.1f} s"
+def _seconds(value: float | None, none: str = "none") -> str:
+    """Seconds as they are written; ``none`` where there are none to write."""
+    return none if value is None else f"{value:.1f} s"
 
 
-def _count(value: int | None) -> str:
-    return "none" if value is None else str(value)
+def _count(value: int | None, none: str = "none") -> str:
+    """A count as it is written; ``none`` where there is none to write."""
+    return none if value is None else str(value)
 
 
 def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:

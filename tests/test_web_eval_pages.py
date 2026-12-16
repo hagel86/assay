@@ -466,12 +466,12 @@ def _made(run: EvalRun) -> str:
     return datetime.fromisoformat(run.created_at).strftime("%Y-%m-%d %H:%M")
 
 
-def _pct(value: float | None) -> str:
-    return "none" if value is None else f"{100 * value:.1f}%"
+def _pct(value: float | None, none: str = "none") -> str:
+    return none if value is None else f"{100 * value:.1f}%"
 
 
-def _interval(bounds: list[float] | None) -> str:
-    return "none" if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
+def _interval(bounds: list[float] | None, none: str = "none") -> str:
+    return none if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
 
 
 def _degenerate(bounds: list[float] | None) -> str:
@@ -479,22 +479,22 @@ def _degenerate(bounds: list[float] | None) -> str:
     return " (degenerate)" if bounds is not None and bounds[0] == bounds[1] else ""
 
 
-def _seconds(value: float | None) -> str:
-    return "none" if value is None else f"{value:.1f} s"
+def _seconds(value: float | None, none: str = "none") -> str:
+    return none if value is None else f"{value:.1f} s"
 
 
-def _count(value: int | None) -> str:
-    return "none" if value is None else str(value)
+def _count(value: int | None, none: str = "none") -> str:
+    return none if value is None else str(value)
 
 
 def _cost(arm: dict[str, Any]) -> str:
     """An arm's cost as its cell says it, from what the report prints of it."""
     if arm["cost"] == "unmeasured":
-        return "n/a"
+        return "not measured"
     passing = arm["mean_cost_usd_passing"]
     return (
         f"{arm['total_cost_usd']:.4f} USD total, {arm['mean_cost_usd']:.4f} per trial, "
-        f"{'n/a' if passing is None else f'{passing:.4f}'} per passing trial; "
+        f"{'not measured' if passing is None else f'{passing:.4f}'} per passing trial; "
         f"{arm['measured_cost_trials']} of {arm['finished_trials']} trials had a cost"
     )
 
@@ -528,11 +528,11 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
             f"{arm['planned_trials']} / {arm['valid_trials']} / {arm['finished_trials']}"
             f" / {arm['excluded_trials']}",
             str(len(arm["dropped_tasks"])),
-            _pct(arm["pass_at_1"]),
-            _interval(arm["bootstrap_ci"]) + _degenerate(arm["bootstrap_ci"]),
+            _pct(arm["pass_at_1"], "not measured"),
+            _interval(arm["bootstrap_ci"], "not measured") + _degenerate(arm["bootstrap_ci"]),
             ", ".join(f"{name}={n}" for name, n in sorted(arm["outcome_counts"].items())),
-            _seconds(arm["mean_wall_seconds"]),
-            _count(arm["total_tokens"]),
+            _seconds(arm["mean_wall_seconds"], "not measured"),
+            _count(arm["total_tokens"], "not measured"),
             str(arm["egress_denied"]),
             _cost(arm),
         ]
@@ -1001,8 +1001,8 @@ def test_what_a_trial_did_not_measure_is_left_out_of_its_page_and_of_its_arm(
     names = [term for term, _ in _terms(site.get(trial_path("half-2026-12-10")).text)]
     assert names == ["Run", "Arm", "Task", "Epoch", "Status", "Outcome", "Egress denied"]
     arms = {cells[0]: cells for cells in _cells(page, "<h2>Arms</h2>")}
-    assert arms[ARM_A][11:13] == ["none", "0"]
-    assert arms[ARM_B][10] == "none"
+    assert arms[ARM_A][11:13] == ["not measured", "0"]
+    assert arms[ARM_B][10] == "not measured"
 
 
 def test_what_the_agent_printed_is_shown_whether_or_not_a_transcript_was_kept(

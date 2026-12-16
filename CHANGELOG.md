@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all of them that keeps the filters. In the arms table an arm's name is a link to its trials,
   and each outcome it counted a link to the trials that ended in it. A statement's ref is
   quoted as one path segment of the link to its text, whatever it holds.
+- The review app's list of eval runs is headed Runs, and says of each run when it was made, in
+  UTC to the minute; how many trials it holds; and, in a column of its own, how far they got.
+  Each arm in it is a link to the comparison page with that arm chosen. With no run stored it
+  says "No runs yet." A run's table of arms says how many tasks each arm dropped, marks an
+  interval that is one point wide "(degenerate)", and says "not measured" where the report has
+  nothing of an arm — no valid trial, no time, no tokens, no cost — where it said "none" and
+  "n/a".
 - The review app's nav names its links Review and, where eval pages are served, Evals and then
   Compare, which opens the comparison of arms; their addresses are as they were. The nav marks
   the page it is on with `aria-current="page"`, once per page and
