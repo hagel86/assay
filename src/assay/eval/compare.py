@@ -8,6 +8,7 @@ import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from operator import attrgetter
 from typing import Any, TypedDict
 
 from assay.catalog.store import FileCatalog
@@ -598,12 +599,14 @@ class Side:
 
 @dataclass(frozen=True)
 class ScoredTask:
-    """A task with what each arm made of it; ``None`` on a side with no valid trial of it."""
+    """A task with what each arm made of it; ``None`` on a side with no valid trial of it.
+    ``opened`` is the trial a link to the task opens: the first arm's of its lowest epoch, and
+    the second arm's where the first has no trial of it."""
 
     task: str
     a: Side | None
     b: Side | None
-    opened: EvalTrial | None = None
+    opened: EvalTrial
 
 
 @dataclass(frozen=True)
@@ -658,7 +661,11 @@ def task_flips(store: EvalStore, a: ArmRef | str, b: ArmRef | str) -> TaskFlips:
         return TaskFlips(a_ref, b_ref, reason, (), (), (), (), (), ())
     a_counts, b_counts = _task_counts(first.trials), _task_counts(second.trials)
     seen = sorted({t.task_id for t in first.trials} | {t.task_id for t in second.trials})
-    scored = [ScoredTask(task, a_counts.get(task), b_counts.get(task)) for task in seen]
+    # the first arm's trial of a task where it has one, and only the second's where it has none
+    opened = {**_lowest(second.trials), **_lowest(first.trials)}
+    scored = [
+        ScoredTask(task, a_counts.get(task), b_counts.get(task), opened[task]) for task in seen
+    ]
     scored = [one for one in scored if one.a is not None or one.b is not None]
     higher: list[list[ScoredTask]] = [[], []]
     alike: list[list[ScoredTask]] = [[], [], []]
@@ -687,6 +694,14 @@ def task_flips(store: EvalStore, a: ArmRef | str, b: ArmRef | str) -> TaskFlips:
         tuple(alike[2]),
         tuple(one for one in scored if one.a is None or one.b is None),
     )
+
+
+def _lowest(trials: Sequence[EvalTrial]) -> dict[str, EvalTrial]:
+    """Each task's trial of its lowest epoch."""
+    by_task: dict[str, list[EvalTrial]] = {}
+    for trial in trials:
+        by_task.setdefault(trial.task_id, []).append(trial)
+    return {task: min(found, key=attrgetter("epoch")) for task, found in by_task.items()}
 
 
 def _task_counts(trials: Sequence[EvalTrial]) -> dict[str, Side]:

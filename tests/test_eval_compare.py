@@ -425,6 +425,12 @@ _FLIPPED: dict[str, list[Any]] = {  # one epoch and three; t6, t7, t8 valid on o
 }
 
 
+_OPENED: dict[str, list[Any]] = {  # one epoch and two; t2 is the second arm's alone
+    "a": [_P, [_F, _P]],
+    "b": [[_P, _F], _F, _F],
+}
+
+
 def _flips(cat_dir: Path, a: str, b: str) -> TaskFlips:
     with FileCatalog(cat_dir) as cat:
         return task_flips(EvalStore(cat), a, b)
@@ -541,7 +547,7 @@ def test_a_task_neither_arm_has_a_valid_trial_of_is_in_no_group(tmp_path: Path) 
 def test_task_flips_names_the_trial_a_link_to_a_task_opens(tmp_path: Path) -> None:
     # the first arm's trial of the task's lowest epoch, and the second arm's where the first
     # arm has none of the task at all
-    cat_dir = _seed(tmp_path, {"run-1": {"a": [_P, [_F, _P]], "b": [[_P, _F], _F, _F]}})
+    cat_dir = _seed(tmp_path, {"run-1": _OPENED})
     flips = _flips(cat_dir, "run-1:a", "run-1:b")
     with FileCatalog(cat_dir) as cat:
         trials = {(t.arm_id, t.task_id): t for t in EvalStore(cat).trials("run-1") if t.epoch == 0}
