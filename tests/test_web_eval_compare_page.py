@@ -2181,7 +2181,7 @@ def test_an_arm_whose_run_kept_failed_trials_transcripts_only_is_not_measured(
             "no",
         ],
         [f"{NONE_KEPT}:{ARM_A}", f"not measured: {KEPT_NONE}", "not measured", "0 of 1", "—", "no"],
-        [f"{CALLS}:{ARM_B}", "2.5", "2.5", "2 of 2", "0", "no"],
+        [ARM_B, "2.5", "2.5", "2 of 2", "0", "no"],  # the one arm-b, bare as it stands alone
     ]
 
 
@@ -2258,7 +2258,7 @@ def test_tool_calls_read_no_transcript_of_an_arm_of_another_cohort(
     assert set(kept.values()) & set(read) == charted, sorted(
         (set(kept.values()) & set(read)) ^ charted
     )
-    assert [one[0] for one in calls_rows(page.text)] == [f"{CALLS}:{ARM_A}", f"{CALLS}:{ARM_B}"]
+    assert [one[0] for one in calls_rows(page.text)] == [ARM_A, ARM_B]
 
 
 def test_where_no_arm_s_tool_calls_can_be_counted_the_section_says_so(paired: Site) -> None:
@@ -2270,7 +2270,7 @@ def test_where_no_arm_s_tool_calls_can_be_counted_the_section_says_so(paired: Si
     assert "<svg" not in part
     assert summary_in(part) == NO_CALLS
     assert calls_rows(page) == [
-        [f"{PAIR}:{one}", f"not measured: {NO_EVENTS}", "not measured", "0 of 2", "—", "no"]
+        [one, f"not measured: {NO_EVENTS}", "not measured", "0 of 2", "—", "no"]
         for one in (ARM_A, ARM_B)
     ]
 
