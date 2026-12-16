@@ -9,26 +9,48 @@ asked of the real parser the way the other CLI tests do.
 
 from __future__ import annotations
 
+import html
 import http.client
+import re
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterator
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 from conftest import make_task_record
+from test_catalog_store import FakeClock
 from test_cli_catalog_and_source_arguments import _entry, _help_text, _word
 from test_cli_main_dispatch import _CONFIG, _FakeConfig, _Handled, _recorder
 from test_collect_cli import source_entry
-from test_edit_statement import TASK_ID
+from test_edit_statement import NOW, TASK_ID
 from test_review import write_config
-from test_web_app import TOKEN, TOKEN_ENV, Site, badges, build, href, served
+from test_web_app import (
+    ADMITTED,
+    BRIEF,
+    OTHER,
+    SERVED,
+    TOKEN,
+    TOKEN_ENV,
+    Site,
+    add,
+    badges,
+    build,
+    href,
+    item,
+    served,
+    site,
+)
 from test_web_eval_pages import eval_runs, review_app, write_eval_config
 
 from assay import cli
+from assay.catalog.records import AdmissionStatus
+from assay.catalog.store import FileCatalog
 from assay.config import load_config
 from assay.eval.config import load_eval_config
-from assay.web.app import run_web
+from assay.review import queue
+from assay.web.app import WebApp, run_web
 from assay.web.pages import Pen, page, queue_page, said
 
 
@@ -290,3 +312,142 @@ def test_the_web_command_loads_the_collector_yaml_its_config_option_names(
     assert seen == ["collector.yaml"], seen
     expected = (_CONFIG,), {"host": "127.0.0.1", "port": 8765, "eval_config": eval_config}
     assert handled == [expected], handled
+
+
+# --- the queue's status chips, and the way on ------------------------------------------------
+
+# The fixtures are pytest's to find in this module's globals; named here so that is seen.
+_FIXTURES = (site,)
+
+_STATUSES = ("candidate", "pending_review", "admitted", "rejected", "retired", "orphaned")
+_WORDS = {  # each status, and every status at once, as a chip names it
+    "candidate": "Candidate",
+    "pending_review": "Pending review",
+    "admitted": "Admitted",
+    "rejected": "Rejected",
+    "retired": "Retired",
+    "orphaned": "Orphaned",
+    "all": "All",
+}
+
+
+def chips(page: str) -> list[tuple[str, str, bool]]:
+    """Each chip of the queue's statuses: where it goes, what it says, and whether it is the
+    one the queue is read by."""
+    lists = re.findall(r'<ul aria-label="Statuses">\n(.*?)</ul>\n', page, re.S)
+    assert len(lists) == 1, "the page holds one list of status chips"
+    read = re.findall(r'<li><a href="([^"]+)"( aria-current="true")?>(.*?)</a></li>\n', lists[0])
+    return [(one, html.unescape(said), bool(current)) for one, current, said in read]
+
+
+def test_queue_shows_a_count_chip_per_status(site: Site, tmp_path: Path) -> None:
+    """One chip for each status there is and one for every status at once, each saying how many
+    items stand under it, each a link to the queue read by it."""
+    page = site.get("/").text
+    with FileCatalog(tmp_path / SERVED) as catalog:
+        every = catalog.list_records()
+    counts = Counter(one.admission_status.value for one in every)
+
+    assert page.count('<ul aria-label="Statuses">') == 1
+    assert chips(page) == [
+        (f"/?status={one}", f"{_WORDS[one]} ({counts[one]})", one == "pending_review")
+        for one in _STATUSES
+    ] + [(("/?status=all"), f"All ({len(every)})", False)]
+    assert sum(counts.values()) == len(every) == 3
+
+
+@pytest.mark.parametrize("status", ["pending_review", "rejected", "all"])
+def test_queue_chip_for_the_effective_status_has_aria_current_true(site: Site, status: str) -> None:
+    """The chip of the status the queue is read by — the one asked for, or pending review where
+    nothing was — and no other says it is current, as a chip is not a page; nothing on the page
+    is current as a page but the nav's own link."""
+    page = site.get("/" if status == "pending_review" else f"/?status={status}").text
+
+    assert [one for one, _, current in chips(page) if current] == [f"/?status={status}"]
+    assert page.count('aria-current="true"') == 1
+    assert page.count('aria-current="page"') == 1
+
+
+def test_queue_chips_are_a_list_after_the_form_and_not_a_nav(site: Site) -> None:
+    """The chips stand between the filter form and the table, as a list; the nav is the one
+    the page had."""
+    page = site.get("/").text
+    body = page[page.index("<main>") :]
+
+    assert page.count("<nav") == 1
+    assert '<ul aria-label="Statuses">' in body, "the chips stand on the page"
+    assert body.index("</form>\n") < body.index('<ul aria-label="Statuses">')
+    assert body.index("</ul>\n") < body.index('<div class="table-wrap"')
+
+
+def test_a_queue_page_asked_for_without_chips_has_none_between_its_form_and_its_table() -> None:
+    """The page function, asked with no chips, puts nothing between the form and the table."""
+    body = queue_page(Pen(()), [], (), source="", status="all")
+
+    assert '</form>\n<div class="table-wrap"' in body, body[300:500]
+
+
+def next_item(page: str) -> tuple[str, str] | str:
+    """The way on to the next item: where the link goes and its words; or the words that say
+    there is none."""
+    found = re.findall(r'<p class="next">(.*?)</p>\n', page, re.S)
+    assert len(found) == 1, "the page says once where the next item is"
+    link = re.fullmatch(r'<a href="([^"]+)">(.*?)</a>', found[0])
+    return (html.unescape(link[1]), link[2]) if link else found[0]
+
+
+def test_item_links_to_the_next_pending_item_by_task_id(site: Site) -> None:
+    """The first pending item links to the pending item whose task id sorts after it; an item
+    of another status links there too, as the way on does not depend on what it is."""
+    for shown in (TASK_ID, ADMITTED):
+        page = site.get(item(shown)).text
+
+        assert next_item(page) == (item(OTHER), "Next pending item")
+
+
+def test_last_pending_item_links_to_the_first_other_pending_item(site: Site) -> None:
+    page = site.get(item(OTHER)).text
+
+    assert next_item(page) == (item(TASK_ID), "Next pending item")
+
+
+def test_with_no_pending_item_left_the_item_says_no_pending_items(
+    site: Site, tmp_path: Path
+) -> None:
+    with FileCatalog(tmp_path / SERVED, clock=FakeClock(NOW)) as catalog:
+        queue.approve(catalog, OTHER, reviewer="hana", bucket="15_min_1_h", brief=BRIEF)
+    for shown in (TASK_ID, OTHER):
+        page = site.get(item(shown)).text
+
+        assert next_item(page) == "No pending items."
+        assert "Next pending item" not in page
+
+
+def test_next_item_links_quote_their_identifiers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task id holding what a path reads specially comes through the link as what it is."""
+    ids = ['github:acme/a&b#c?"/x:1', 'github:acme/a&b#c?"/x:2']
+    entry = source_entry("payments-core", "acme/payments-core")
+    entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
+    config = write_config(tmp_path, [entry])
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    with FileCatalog(tmp_path / SERVED) as catalog:
+        for task_id in ids:
+            add(catalog, task_id, "payments-core", "Fix it", AdmissionStatus.PENDING_REVIEW)
+    with served(WebApp(load_config(str(config)))) as running:
+        (first, second) = (running.get(item(one)).text for one in ids)
+
+    assert next_item(first) == (item(ids[1]), "Next pending item")
+    assert next_item(second) == (item(ids[0]), "Next pending item")
+
+
+def test_existing_redirects_are_unchanged(site: Site) -> None:
+    reply = site.post(
+        f"{item()}/request-changes", {"reviewer": "hana", "note": "say which error is returned"}
+    )
+
+    assert (reply.status, reply.headers.get("location")) == (
+        303,
+        f"{item()}?done=request_changes",
+    )
