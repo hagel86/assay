@@ -86,9 +86,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trial and per passing trial — and a table with each mean to four decimals and the trials it
   stands on beside the finished and the passed; the figures are the harness's own, at the
   model's list price, and an arm whose harness reported none says not measured. A Cost
-  against pass rate section scatters each arm that has a cost by it and its pass rate, with a
+  against pass rate section scatters each arm that has a cost and a pass rate by them, with a
   table of every arm's cost, rate and interval; it is not shown where the pair named is of
-  two cohorts. The cost section is the one place a compare page reads a trial's log, and only
+  two cohorts. Where a plotted arm's figures stand on fewer than ten tasks, each section says
+  so. The cost section is the one place a compare page reads a trial's log, and only
   the finished trials of the arms charted. `assay.web.charts.scatter` draws the plot, and its
   round-number scale now reaches below one, for costs in cents.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
