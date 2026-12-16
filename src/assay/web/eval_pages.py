@@ -77,7 +77,7 @@ _RUN_ROW = (
     '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{status}</td><td>{arms}</td>'
     "<td>{trials}</td></tr>\n"
 )
-_NO_RUNS = "<p>No eval run is stored in the catalog.</p>"
+_NO_RUNS = '<p class="note">No runs yet.</p>'
 # a run's progress beside the words that say how far it got; the words are the bar's label
 _PROGRESS = (
     '<label class="progress"><progress value="{done}" max="{planned}"></progress>{words}</label>'

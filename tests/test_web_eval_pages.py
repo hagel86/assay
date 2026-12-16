@@ -392,7 +392,7 @@ def test_a_catalog_with_no_run_says_so(tmp_path: Path, monkeypatch: pytest.Monke
         reply = empty.get("/eval/")
 
     assert reply.status == 200
-    assert "<p>No eval run is stored in the catalog.</p>" in reply.text
+    assert '<p class="note">No runs yet.</p>' in reply.text
 
 
 @pytest.mark.parametrize("path", ["/eval/", f"/eval/run/{RUN}", trial_path(), "/eval/compare"])
