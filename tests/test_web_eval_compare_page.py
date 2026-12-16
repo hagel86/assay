@@ -6,6 +6,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -1178,33 +1179,6 @@ def test_compare_chart_desc_equals_its_summary(charted: Site) -> None:
         assert set(descs(page)) == {summary_of(page)}
 
 
-def test_compare_reads_no_cost_blob_before_the_cost_section(
-    paired: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A compare page reads no blob of an agent log for a cost: the report it builds of a run
-    is given no costs to look for."""
-    read: list[str] = []
-    get_blob = FileCatalog.get_blob
-
-    def counting(self: FileCatalog, ref: str, *args: Any, **given: Any) -> bytes:
-        read.append(ref)
-        return get_blob(self, ref, *args, **given)
-
-    monkeypatch.setattr(FileCatalog, "get_blob", counting)
-    with FileCatalog(tmp_path / CATALOG) as catalog:
-        logs = {
-            one.agent_log_ref
-            for one in EvalStore(catalog).trials(RUN)
-            if one.agent_log_ref is not None
-        }
-    page = paired.get(_compare_path(f"{RUN}:{ARM_A}", f"{RUN}:{ARM_B}"))
-
-    assert page.status == 200
-    assert "<h2>Pass rate</h2>" in page.text
-    assert read, "the page read a blob: the counting saw what it read"
-    assert not logs & set(read), sorted(logs & set(read))
-
-
 def test_compare_urls_quote_their_identifiers(paired: Site, tmp_path: Path) -> None:
     """A run and an arm whose names hold what a query reads specially: the picker's option for
     the arm, as a form sends it, opens the comparison of it, with the option still selected."""
@@ -1644,3 +1618,263 @@ def test_time_and_token_tables_hold_the_arms_charted_and_no_other(unlike_too: Si
         if "chart-wide" in attr(root, "class").split()
     ]
     assert [text_of(one) for one in tagged(wide, "chart-label")] == [ARM_A, ARM_B]
+
+
+# --- cost: what each arm's harness reported, and against its pass rate ---------------------------
+
+PRICED = "priced-2026-12-06"  # three arms: two whose trials' logs carry a cost, one whose log none
+PRICED_ARMS = [f"{PRICED}:{ARM_A}", f"{PRICED}:{ARM_B}", f"{PRICED}:{THIRD}"]
+COST_TITLE = "Cost per trial"
+COST_LABEL = "USD, harness-reported; finished trials incl. excluded outcomes"
+RATE_TITLE = "Cost against pass rate"
+NO_COST = "No arm's harness reported a cost."
+UNPRICED = "unpriced-2026-12-05"  # a run over another task set, its one trial's log with a cost
+
+
+def _log(cost: float | None) -> bytes:
+    """A harness's line of result as a log: with the cost where it reported one."""
+    line: dict[str, Any] = {"type": "result", "subtype": "success"}
+    if cost is not None:
+        line["total_cost_usd"] = cost
+    return (json.dumps(line) + "\n").encode()
+
+
+@pytest.fixture
+def priced(paired: Site, tmp_path: Path) -> Site:
+    """``paired``, with ``PRICED``: arm-a passed both tasks, at 0.10 and 0.30 USD; arm-b passed
+    one and failed one, at 0.50 and 0.70 USD; arm-c passed its one task, its log says no cost."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=9))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, PRICED, (ARM_A, ARM_B, THIRD), status="finished")
+        for arm, task, outcome, cost in (
+            (ARM_A, TASK_ID, Outcome.PASSED, 0.10),
+            (ARM_A, OTHER, Outcome.PASSED, 0.30),
+            (ARM_B, TASK_ID, Outcome.PASSED, 0.50),
+            (ARM_B, OTHER, Outcome.FAILED_TESTS, 0.70),
+            (THIRD, TASK_ID, Outcome.PASSED, None),
+        ):
+            make_trial(
+                store, PRICED, arm, task, outcome, agent_log_ref=catalog.put_blob(_log(cost))
+            )
+    return paired
+
+
+def wide_of(part: str) -> ET.Element:
+    """The wide drawing of a section's chart, as a tree."""
+    (wide,) = [root for root, _ in svgs(part) if "chart-wide" in attr(root, "class").split()]
+    return wide
+
+
+def test_cost_table_prints_four_decimals_and_says_harness_reported(priced: Site) -> None:
+    """The cost section says its figures are the harness's own, in USD, and prints a cost to
+    four decimals — the tenth of a cent."""
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+
+    assert caption(page, "cost") == COST_TITLE
+    assert f'<p class="hint">{COST_LABEL}</p>' in section(page, "Cost")
+    assert head_of(section(page, "Cost")) == [
+        "Arm",
+        "All: mean",
+        "All: measured",
+        "Passing: mean",
+        "Passing: measured",
+    ]
+    for said in ("0.2000", "0.6000", "0.5000"):
+        assert said in page, said
+
+
+def test_cost_table_gives_both_passing_and_all_means_with_both_measured_counts(
+    priced: Site, tmp_path: Path
+) -> None:
+    """One row per arm charted: the mean cost of its finished trials the harness reported one
+    for, and of those that passed, as its run's report gives them, each with how many trials
+    stand behind it beside how many could — the finished, and the passed; an arm whose harness
+    reported none says not measured over no trial."""
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+
+    assert rows_of(section(page, "Cost")) == [
+        [ARM_A, "0.2000", "2 of 2", "0.2000", "2 of 2"],
+        [ARM_B, "0.6000", "2 of 2", "0.5000", "1 of 1"],  # the failed trial's cost stands in all
+        [THIRD, NOT_MEASURED, "0 of 1", NOT_MEASURED, "0 of 1"],
+    ]
+    printed = json.loads(reported(tmp_path / "assay-eval.yaml", "report", PRICED))["arms"]
+    assert [one["mean_cost_usd"] for one in printed] == [0.2, 0.6, None]
+    assert [one["mean_cost_usd_passing"] for one in printed] == [0.2, 0.5, None]
+    assert [one["measured_cost_trials"] for one in printed] == [2, 2, 0]
+
+
+def test_cost_bars_give_mean_per_trial_and_per_passing_trial_with_measured_n(
+    priced: Site,
+) -> None:
+    """A solid bar for what an arm cost per trial and a hatched one for what it cost per
+    passing trial, each with its value over it; an arm whose harness reported no cost has
+    neither, and is said so once."""
+    part = section(priced.get(_compare_path(*PRICED_ARMS)).text, "Cost")
+
+    assert bar_classes(part) == [
+        "bar bar-solid",
+        "bar bar-hatch",
+        "bar bar-solid",
+        "bar bar-hatch",
+    ]
+    assert [text_of(one) for one in tagged(wide_of(part), "chart-value")] == [
+        "0.2000",
+        "0.2000",
+        "0.6000",
+        "0.5000",
+        NOT_MEASURED,
+    ]
+    assert summary_in(part) == (
+        f"All finished trials: {ARM_A} 0.2000, {ARM_B} 0.6000, {THIRD} not measured. "
+        f"Passing trials: {ARM_A} 0.2000, {ARM_B} 0.5000, {THIRD} not measured."
+    )
+
+
+def test_cost_bars_have_a_legend_naming_each_series(priced: Site) -> None:
+    part = section(priced.get(_compare_path(*PRICED_ARMS)).text, "Cost")
+
+    assert re.findall(r'<li><span class="swatch (swatch-\w+)"></span> (.*?)</li>', part) == [
+        ("swatch-solid", "All finished trials"),
+        ("swatch-hatch", "Passing trials"),
+    ]
+
+
+def test_only_the_cost_section_reads_cost_blobs_and_only_for_the_charted_arms_finished_trials(
+    priced: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A compare page reads a trial's log for its cost in the cost section alone, and there
+    only the finished trials of the arms charted: not a trial that never finished, though its
+    log stands by it, and not an arm of another cohort."""
+    read: list[str] = []
+    get_blob = FileCatalog.get_blob
+
+    def counting(self: FileCatalog, ref: str, *args: Any, **given: Any) -> bytes:
+        read.append(ref)
+        return get_blob(self, ref, *args, **given)
+
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=10))) as catalog:
+        store = EvalStore(catalog)
+        make_run(
+            store, catalog, config, UNPRICED, (ARM_A,), status="finished", task_set=OTHER_TASKS
+        )
+        make_trial(
+            store,
+            UNPRICED,
+            ARM_A,
+            TASK_ID,
+            Outcome.PASSED,
+            agent_log_ref=catalog.put_blob(_log(9.0)),
+        )
+        pending = make_trial(store, PRICED, ARM_A, "github:acme/pending:1", None)
+        with catalog.transaction() as conn:  # a log kept for a trial that never finished
+            conn.execute(
+                "UPDATE eval_trials SET agent_log_ref = ? WHERE trial_id = ?",
+                (catalog.put_blob(_log(8.0)), pending.trial_id),
+            )
+        every = {
+            one.agent_log_ref
+            for run_id in (PRICED, UNPRICED)
+            for one in store.trials(run_id)
+            if one.agent_log_ref
+        }
+        finished = {
+            one.agent_log_ref
+            for arm in (ARM_A, ARM_B, THIRD)
+            for one in store.trials(PRICED, arm_id=arm)
+            if one.status == "done" and one.agent_log_ref
+        }
+    assert len(every - finished) == 2, "a pending trial's log and another cohort's are set apart"
+    monkeypatch.setattr(FileCatalog, "get_blob", counting)
+    page = priced.get(_compare_path(*PRICED_ARMS))
+
+    assert page.status == 200
+    assert "<h2>Cost</h2>" in page.text
+    assert read, "the page read a blob: the counting saw what it read"
+    assert every & set(read) == finished, sorted((every & set(read)) ^ finished)
+
+
+def test_arm_without_cost_is_listed_as_not_measured_beside_the_scatter(priced: Site) -> None:
+    """The scatter plots an arm that has a cost; the table beside it lists every arm charted,
+    an arm without one as not measured, with its rate and interval."""
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+    part = section(page, RATE_TITLE)
+
+    assert caption(page, "cost-rate") == RATE_TITLE
+    assert head_of(part) == ["Arm", "Mean cost USD", "Pass", "CI"]
+    rows = rows_of(part)
+    assert [one[:3] for one in rows] == [
+        [ARM_A, "0.2000", "100.0%"],
+        [ARM_B, "0.6000", "50.0%"],
+        [THIRD, NOT_MEASURED, "100.0%"],
+    ]
+    assert all(re.fullmatch(r"\[[0-9.]+%, [0-9.]+%\].*", one[3]) for one in rows), rows
+    assert [text_of(one) for one in tagged(wide_of(part), "chart-label")] == [ARM_A, ARM_B]
+    assert summary_in(part) == f"{ARM_A} 0.2000 at 100.0%; {ARM_B} 0.6000 at 50.0%."
+
+
+def test_scatter_is_absent_when_no_arm_has_a_cost(paired: Site) -> None:
+    """Where no arm's harness reported a cost, the cost section says so and draws nothing, and
+    the scatter says there is no point to plot; each still shows its table, every arm not
+    measured."""
+    page = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
+
+    cost, rate = section(page, "Cost"), section(page, RATE_TITLE)
+    assert "<svg" not in cost and summary_in(cost) == NO_COST
+    assert [one[1:3] for one in rows_of(cost)] == [[NOT_MEASURED, "0 of 2"]] * 2
+    assert "<svg" not in rate and summary_in(rate) == "No points to plot."
+    assert [one[1] for one in rows_of(rate)] == [NOT_MEASURED] * 2
+    assert [one[2] for one in rows_of(rate)] == ["50.0%"] * 2
+
+
+def test_scatter_plots_higher_cost_further_right(priced: Site) -> None:
+    """On the page's scatter an arm that cost more per trial stands further right, and one that
+    passed more stands higher; the scale of cost is written under the plot."""
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+    wide = wide_of(section(page, RATE_TITLE))
+
+    assert [(one.get("cx"), one.get("cy")) for one in tagged(wide, "point")] == [
+        ("126.4", "14"),
+        ("267.2", "103"),
+    ]
+    assert [text_of(one) for one in tagged(wide, "tick")][-3:] == ["0.0000", "0.5000", "1.0000"]
+
+
+def test_scatter_is_not_shown_for_an_unmatched_pair(unlike_too: Site) -> None:
+    """Where the pair named is of two cohorts nothing is scattered: the section is not there.
+    The cost of the arms charted still is, and a pair that joins is scattered."""
+    page = unlike_too.get(_compare_path(f"{PAIR}:{ARM_A}", f"{UNALIKE}:{ARM_A}")).text
+
+    assert f"<h2>{RATE_TITLE}</h2>" not in page
+    assert "<h2>Cost</h2>" in page
+    joined = unlike_too.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
+    assert f"<h2>{RATE_TITLE}</h2>" in joined
+
+
+def test_the_cost_sections_stand_after_tokens_and_before_the_comparison(priced: Site) -> None:
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+
+    assert re.findall(r"<h2>(.*?)</h2>", page) == [
+        "Cohort",
+        "Pass rate",
+        "Pairs",
+        "Task diff",
+        "Time",
+        "Tokens",
+        "Cost",
+        "Cost against pass rate",
+        "Comparison",
+    ]
+
+
+@pytest.mark.parametrize("heading", ["Cost", "Cost against pass rate"])
+def test_cost_charts_desc_equal_their_summaries(priced: Site, heading: str) -> None:
+    """Each drawing of each cost chart says of itself what the line under it says."""
+    part = section(priced.get(_compare_path(*PRICED_ARMS)).text, heading)
+    told = summary_in(part)
+    assert told
+
+    assert len(svgs(part)) == 2, "a drawing for a wide window and one for a narrow"
+    for drawing, _ in svgs(part):
+        assert text_of(by_id(drawing, attr(drawing, "aria-labelledby").split()[1])) == told
