@@ -52,6 +52,8 @@ from assay.eval.store import EvalArm, EvalStore
 from assay.types import Outcome
 
 TORN = b"\xff\xfe <not text>"  # bytes that are no UTF-8 text, as a run may keep a patch
+_INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
+_UNRELIABLE = '<p class="warning">The report is unreliable.</p>\n'
 
 
 @pytest.fixture
@@ -166,6 +168,39 @@ def test_a_run_page_is_titled_after_its_run_and_holds_its_flags(site: Site) -> N
     assert '<p class="flag">The run is incomplete.</p>' in page.text
     assert '<p class="warning">The report is unreliable.</p>' in page.text
     assert "XXXX" not in page.text, "the page holds text none of the page's templates sets"
+
+
+def test_a_run_page_that_is_both_incomplete_and_unreliable_says_so_in_that_order(
+    site: Site,
+) -> None:
+    page = site.get(f"/eval/run/{RUN}").text
+
+    assert "</dl>\n" + _INCOMPLETE + _UNRELIABLE + "<h2>Arms</h2>" in page
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome", "flags"),
+    [
+        ("finished", Outcome.PASSED, ""),
+        ("running", Outcome.PASSED, _INCOMPLETE),
+        ("finished", Outcome.INFRA_ERROR, _UNRELIABLE),
+    ],
+)
+def test_a_run_page_says_of_a_run_exactly_what_is_wrong_with_it_and_nothing_else(
+    site: Site, tmp_path: Path, status: str, outcome: Outcome, flags: str
+) -> None:
+    """A run of one trial, by what is wrong with it: nothing between its facts and its arms
+    where it is finished and its trial counts; only that it is incomplete where it is not
+    finished; only that its report is unreliable where its one trial was excluded."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, "one-2026-12-10", (ARM_A,), status=status)
+        make_trial(store, "one-2026-12-10", ARM_A, TASK_ID, outcome)
+    page = site.get("/eval/run/one-2026-12-10").text
+
+    assert "</dl>\n" + flags + "<h2>Arms</h2>" in page
+    assert "XXXX" not in page, "the page holds text none of the page's templates sets"
 
 
 def test_a_run_with_no_trial_says_so_instead_of_a_table(site: Site, tmp_path: Path) -> None:
