@@ -213,6 +213,10 @@ _CHART_ROW = (
 )
 _OTHER_ROW = '<tr><th scope="row">{arm}</th><td colspan="9">{said}</td></tr>\n'
 _NOT_DEFINED = "not defined"
+_NOT_CHARTED = (
+    '<p class="flag">These arms use different tasks or prompts, so they are not charted'
+    " together.</p>\n"
+)
 _NOT_OF_PAIR = "not of the pair"
 _NO_FINISHED = "no finished trials"
 _OTHER_COHORT = "not charted: other cohort"
@@ -758,14 +762,15 @@ def _another(arms: Sequence[str], not_this: str) -> str:
 def _task_diff(t: Pen, store: EvalStore, chosen: Sequence[str], pair: tuple[str, str]) -> str:
     """Where the ``pair`` disagrees, task by task: a table of six groups, each opened by its
     name and count. The pair must be two of the ``chosen`` arms and is refused as a comparison
-    refuses an arm that is none; a pair whose runs do not join has none of it to show."""
+    refuses an arm that is none; a pair whose runs do not join is said not to be charted
+    together instead."""
     flips = task_flips(store, *pair)  # refused as a comparison refuses an arm that is none
     chosen_refs = {ArmRef.parse(one) for one in chosen}
     for named in (flips.a, flips.b):
         if named not in chosen_refs:
             raise ValueError(f"{named} is not among the arms chosen.")
     if flips.unmatched_reason is not None:
-        return ""
+        return _NOT_CHARTED
     said = str(flips.a), str(flips.b)
     return _TASK_DIFF.format(
         table=pages.table_box("task-diff", t(f"Task diff: {said[0]} against {said[1]}")),
