@@ -1496,7 +1496,12 @@ def test_the_page_reads_a_run_that_stored_no_config_by_the_config_at_hand(
 
 
 def test_the_runs_page_links_to_the_trends_page(site: Site) -> None:
-    assert '<a href="/eval/trends">Trends</a>' in site.get("/eval").text
+    """Over its table of runs, the runs page links the trends page, right beside its link to
+    the comparison of arms and after it."""
+    assert (
+        '<p><a href="/eval/compare">Compare arms</a></p>\n'
+        '<p><a href="/eval/trends">Trends</a></p>\n' in site.get("/eval").text
+    )
 
 
 # --- the nav's link to the trends page -----------------------------------------------------------
