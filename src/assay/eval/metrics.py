@@ -225,3 +225,35 @@ def cohorts(store: EvalStore, *arms: ArmRef | str) -> tuple[Cohort, ...]:
 def _record(store: EvalStore, ref: ArmRef) -> EvalArm:
     """The arm's own record, which ``_loaded`` has made sure is there."""
     return next(one for one in store.arms(ref.run_id) if one.arm_id == ref.arm_id)
+
+
+@dataclass(frozen=True)
+class Timed:
+    """What an arm's finished trials say of the agent time they took."""
+
+    finished: int
+    n: int
+    all_mean: float | None
+    passed: int
+    p: int
+    passing_mean: float | None
+
+
+@dataclass(frozen=True)
+class Counted:
+    """What an arm's finished trials say of the tokens they used."""
+
+    finished: int
+    n: int
+    mean_input: float | None
+    mean_output: float | None
+
+
+def timed(trials: Sequence[EvalTrial]) -> Timed:
+    """The agent time of an arm's ``trials`` as its report counts it."""
+    return Timed(0, 0, None, 0, 0, None)
+
+
+def tokens(trials: Sequence[EvalTrial]) -> Counted:
+    """The tokens of an arm's ``trials`` as its report counts them."""
+    return Counted(0, 0, None, None)
