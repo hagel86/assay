@@ -26,6 +26,7 @@ from test_web_eval_pages import (
     _block,
     _compare_path,
     _interval,
+    _terms,
     _text,
     make_run,
     make_trial,
@@ -448,3 +449,118 @@ def test_pairwise_p_is_labelled_holm_adjusted_with_more_than_two_arms_and_raw_wi
     assert "p (raw)" in pairs_head(two)
     assert "p (Holm-adjusted, 3 pairs)" in pairs_head(three)
     assert not any(one.endswith("adjusted)") for one in pairs_head(two) + pairs_head(three))
+
+
+# --- the cohort of the arms charted ---------------------------------------------------------------
+
+COHORT = "cohort-2026-12-05"  # two arms over two tasks, its hashes unlike any other run's
+CAPPED = "capped-2026-12-06"  # a run of one arm over the same tasks, its budget setting a cap
+SHELL = "openshell-2026-12-06"  # the same, on another sandbox backend
+CAP_NOTE = (
+    "Token-cap counting changed in PR #271 (cache reads now count a tenth); "
+    "runs are not marked with the rule they used."
+)
+
+
+@pytest.fixture
+def differing(paired: Site, tmp_path: Path) -> Site:
+    """``paired``, with two more runs of one arm over the same tasks: ``CAPPED`` stored a
+    budget with a per-trial token cap and another assay version, ``SHELL`` ran on OpenShell."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=2))) as catalog:
+        store = EvalStore(catalog)
+        make_run(
+            store,
+            catalog,
+            config,
+            CAPPED,
+            (ARM_A,),
+            status="finished",
+            budget_json='{"max_tokens_per_trial": 500}',
+        )
+        make_trial(store, CAPPED, ARM_A, TASK_ID, Outcome.PASSED)
+        make_run(store, catalog, config, SHELL, (ARM_A,), status="finished", backend="openshell")
+        make_trial(store, SHELL, ARM_A, TASK_ID, Outcome.FAILED_TESTS)
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET assay_version = ? WHERE run_id = ?", ("0.2.0", CAPPED)
+            )
+    return paired
+
+
+def cohort_terms(page: str) -> list[list[str]]:
+    """The cohort header's terms, as a browser reads them."""
+    return _terms(_after(page, "<h2>Cohort</h2>"))
+
+
+def warnings_of(page: str) -> list[str]:
+    """What the cohort header warns, each warning as a browser reads it; nothing where it
+    warns nothing."""
+    found = re.findall(
+        r'<ul class="warnings">\n(.*?)</ul>\n', _after(page, "<h2>Cohort</h2>"), re.S
+    )
+    assert len(found) <= 1, "the cohort header warns in one list"
+    return [_text(one) for one in re.findall(r"<li>(.*?)</li>", found[0], re.S)] if found else []
+
+
+def test_cohort_header_shows_task_set_prompt_and_n_tasks(paired: Site, tmp_path: Path) -> None:
+    """The header names the cohort charted: its task set and prompt by the first eight
+    characters of each hash, and the tasks planned among its arms."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=2))) as catalog:
+        store = EvalStore(catalog)
+        make_run(
+            store,
+            catalog,
+            config,
+            COHORT,
+            (ARM_A, ARM_B),
+            status="finished",
+            task_set="sha256:" + "0123456789abcdef" * 4,
+            prompt="sha256:" + "fedcba9876543210" * 4,
+        )
+        make_trial(store, COHORT, ARM_A, TASK_ID, Outcome.PASSED)
+        make_trial(store, COHORT, ARM_A, OTHER, Outcome.PASSED)
+        make_trial(store, COHORT, ARM_B, TASK_ID, Outcome.PASSED)
+    page = paired.get(_compare_path(f"{COHORT}:{ARM_A}", f"{COHORT}:{ARM_B}")).text
+
+    assert cohort_terms(page) == [
+        ["Task set", "01234567"],
+        ["Prompt", "fedcba98"],
+        ["Tasks", "2"],
+        ["Budget per arm", "{}"],
+    ]
+
+
+def test_cohort_header_warns_when_budget_backend_or_version_differ(differing: Site) -> None:
+    """One warning for each of budget, sandbox backend and assay version that is not the same
+    among the arms charted, each naming every value and the first arm that has it; none where
+    all three agree."""
+    page = differing.get(
+        _compare_path(f"{PAIR}:{ARM_A}", f"{CAPPED}:{ARM_A}", f"{SHELL}:{ARM_A}")
+    ).text
+    alike = differing.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
+
+    assert warnings_of(page) == [
+        f"The budget differs: {{}} ({PAIR}:{ARM_A}) and "
+        f'{{"max_tokens_per_trial": 500}} ({CAPPED}:{ARM_A}).',
+        f"The sandbox backend differs: docker ({PAIR}:{ARM_A}) and openshell ({SHELL}:{ARM_A}).",
+        f"The assay version differs: 0.1.0 ({PAIR}:{ARM_A}) and 0.2.0 ({CAPPED}:{ARM_A}).",
+    ]
+    assert warnings_of(alike) == []
+    assert '<ul class="warnings">' not in alike
+    # where the arms agree the header shows the one budget; where they do not, it says so
+    assert [term for term in cohort_terms(page) if term[0] == "Budget per arm"] == [
+        ["Budget per arm", "differs among these arms"]
+    ]
+    assert [term for term in cohort_terms(alike) if term[0] == "Budget per arm"] == [
+        ["Budget per arm", "{}"]
+    ]
+
+
+def test_compare_prints_the_cap_rule_note_when_a_run_has_a_per_trial_cap(differing: Site) -> None:
+    capped = differing.get(_compare_path(f"{PAIR}:{ARM_A}", f"{CAPPED}:{ARM_A}")).text
+    uncapped = differing.get(_compare_path(f"{PAIR}:{ARM_A}", f"{SHELL}:{ARM_A}")).text
+
+    assert f'<p class="flag">{CAP_NOTE}</p>\n' in capped
+    assert "PR #271" not in uncapped
