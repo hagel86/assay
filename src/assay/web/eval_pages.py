@@ -1138,7 +1138,7 @@ def _cost_section(
     it reported a cost for, per trial and per passing trial, and a table of every arm with the
     mean of the trials it reported one for, and of those that passed, each with how many trials
     stand behind it beside how many could."""
-    found = {member: _arm_reported(reports, member) for member in cohort.members}
+    found = {member: _arm_of(reports, member) for member in cohort.members}
     own = {
         member: [
             one
@@ -1172,14 +1172,6 @@ def _cost_section(
             for member in cohort.members
         ),
     )
-
-
-def _arm_reported(reports: Mapping[str, Report | None], member: Member) -> ArmReport | None:
-    """What the ``reports`` say of the arm itself — nothing where its run has no report."""
-    report = reports[member.run.run_id]
-    if report is None:
-        return None
-    return next(one for one in report.arms if one.arm_id == member.arm.arm_id)
 
 
 def _cost_row(
@@ -1219,7 +1211,7 @@ def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | No
     """Each arm of the ``cohort`` charted by what it cost per trial against its pass rate: a
     scatter of the arms that have both, and a table of every arm with its cost, its rate and
     its interval — an arm without a cost says so and is not plotted."""
-    found = {member: _arm_reported(reports, member) for member in cohort.members}
+    found = {member: _arm_of(reports, member) for member in cohort.members}
     spots = [
         charts.Spot(
             _arm_named(member, cohort.members),
