@@ -1015,3 +1015,29 @@ def test_the_arms_table_says_of_each_arm_how_many_tasks_it_dropped(
     assert head == ARMS_HEAD
     assert [len(arm["dropped_tasks"]) for arm in report["arms"]] == [2, 1]
     assert [rows[arm["arm_id"]][6] for arm in report["arms"]] == ["2", "1"]
+
+
+def test_an_interval_that_is_one_point_wide_is_said_to_be_degenerate(
+    site: Site, tmp_path: Path
+) -> None:
+    """An arm's bootstrap interval that is one point wide — what one task or all-equal scores
+    give — is written "[x, x] (degenerate)"; one with two ends is written without the word."""
+    (_, all_alike) = _arms_table(site.get(f"/eval/run/{RUN}").text)
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, "mixed-2026-12-10", (ARM_A,))
+        make_trial(store, "mixed-2026-12-10", ARM_A, TASK_ID, Outcome.PASSED)
+        make_trial(store, "mixed-2026-12-10", ARM_A, OTHER, Outcome.FAILED_TESTS)
+    (arm, *_) = json.loads(reported(tmp_path / "assay-eval.yaml", "report", "mixed-2026-12-10"))[
+        "arms"
+    ]
+    (_, of_two_ends) = _arms_table(site.get("/eval/run/mixed-2026-12-10").text)
+
+    assert [all_alike[ARM_A][8], all_alike[ARM_B][8]] == [
+        "[100.0%, 100.0%] (degenerate)",
+        "[0.0%, 0.0%] (degenerate)",
+    ]
+    assert arm["bootstrap_ci"][0] != arm["bootstrap_ci"][1]
+    assert of_two_ends[ARM_A][8] == "[" + ", ".join(_pct(one) for one in arm["bootstrap_ci"]) + "]"
+    assert "(degenerate)" not in of_two_ends[ARM_A][8]
