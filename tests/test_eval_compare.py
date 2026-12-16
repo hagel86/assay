@@ -463,6 +463,16 @@ def test_task_flips_puts_each_common_task_in_one_of_five_groups(tmp_path: Path) 
     assert flips.unmatched_reason is None
 
 
+def test_task_flips_leaves_a_grader_error_out_as_it_leaves_an_infra_error_out(
+    tmp_path: Path,
+) -> None:
+    cat_dir = _seed(tmp_path, {"run-1": {"a": [_P, _P], "b": [Outcome.GRADER_ERROR, _F]}})
+    flips = _flips(cat_dir, "run-1:a", "run-1:b")
+
+    assert _tasks(flips.a_higher) == ("t1",)
+    assert [(one.task, one.a, one.b) for one in flips.dropped] == [("t0", Side(1, 1), None)]
+
+
 def test_task_flips_reports_scores_as_count_over_epochs(tmp_path: Path) -> None:
     cat_dir = _seed(tmp_path, {"run-1": _FLIPPED})
     flips = _flips(cat_dir, "run-1:a", "run-1:b")

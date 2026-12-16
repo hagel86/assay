@@ -300,26 +300,38 @@ _FIRST, _SECOND, _THIRD = THREE
 
 
 @pytest.mark.parametrize(
-    ("pair", "caption"),
+    ("asked", "caption"),
     [
-        ({}, f"Task diff: {_FIRST} against {_SECOND}"),
-        ({"a": _THIRD, "b": _FIRST}, f"Task diff: {_THIRD} against {_FIRST}"),
-        ({"a": _THIRD}, f"Task diff: {_THIRD} against {_FIRST}"),
-        ({"b": _THIRD}, f"Task diff: {_FIRST} against {_THIRD}"),
-        ({"a": _FIRST}, f"Task diff: {_FIRST} against {_SECOND}"),
-        ({"b": _FIRST}, f"Task diff: {_SECOND} against {_FIRST}"),
+        ([], f"Task diff: {_FIRST} against {_SECOND}"),
+        ([("a", _THIRD), ("b", _FIRST)], f"Task diff: {_THIRD} against {_FIRST}"),
+        ([("a", _THIRD)], f"Task diff: {_THIRD} against {_FIRST}"),
+        ([("b", _THIRD)], f"Task diff: {_FIRST} against {_THIRD}"),
+        ([("a", _FIRST)], f"Task diff: {_FIRST} against {_SECOND}"),
+        ([("b", _FIRST)], f"Task diff: {_SECOND} against {_FIRST}"),
+        ([("a", _THIRD), ("a", _FIRST)], f"Task diff: {_THIRD} against {_FIRST}"),
+        ([("b", _THIRD), ("b", _FIRST)], f"Task diff: {_FIRST} against {_THIRD}"),
     ],
 )
 def test_a_and_b_select_the_pair_and_default_to_the_first_two_arms(
-    paired: Site, pair: dict[str, str], caption: str
+    paired: Site, asked: list[tuple[str, str]], caption: str
 ) -> None:
     """The pair is the first two arms chosen, in the order chosen; ``a`` and ``b`` name another
-    pair; and where they name one of it, the other is the first arm chosen that is not it —
-    the second where the first was named."""
-    page = paired.get(with_pair(*THREE, **pair))
+    pair, by the first value of each where one is written twice; and where they name one of
+    it, the other is the first arm chosen that is not it — the second where the first was
+    named."""
+    page = paired.get(_compare_path(*THREE) + "&" + urlencode(asked))
 
     assert page.status == 200
     assert caption_of(page.text) == caption
+
+
+def test_an_arm_chosen_twice_is_refused_as_a_pair_of_one_arm(paired: Site) -> None:
+    """One arm named twice among the arms chosen is no pair: the page says so in the words the
+    task diff refuses a pair of one arm, not with an empty name nobody wrote."""
+    reply = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_A}"))
+
+    assert reply.status == 404
+    assert shown(f"a pair is two arms, got {PAIR}:{ARM_A} twice.") in reply.text
 
 
 def test_compare_page_task_diff_table_names_both_arms_in_its_caption(paired: Site) -> None:
@@ -440,7 +452,7 @@ def test_compare_page_task_diff_links_every_task_to_a_trial(paired: Site) -> Non
 def test_task_diff_links_quote_their_identifiers(paired: Site, tmp_path: Path) -> None:
     """A run, an arm and a task whose names hold what a path or a query reads specially each
     reach the trial page as what they are."""
-    run, arm, task = 'quirk&y#run?"x/1', 'arm&b#c?"/d', 'github:acme/a&b#c?"/x:1'
+    run, arm, task = "quirk&y#run?\"x/1'<z>", "arm&b#c?\"/d'<e>", "github:acme/a&b#c?\"/x'<y>:1"
     config = load_eval_config(tmp_path / "assay-eval.yaml")
     with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=3))) as catalog:
         store = EvalStore(catalog)
@@ -454,7 +466,10 @@ def test_task_diff_links_quote_their_identifiers(paired: Site, tmp_path: Path) -
     (href,) = re.findall(r'<th scope="row"><a href="([^"]+)">', task_diff(page))
 
     assert html.unescape(href) == trial_path(run, arm, task)
-    assert caption_of(page) == f"Task diff: {a} against {b}"
+    assert f'<caption id="task-diff-caption">{shown(f"Task diff: {a} against {b}")}</caption>' in (
+        task_diff(page)
+    )
+    assert (f'<th scope="col">{shown(a)}</th><th scope="col">{shown(b)}</th>') in task_diff(page)
     reply = paired.get(html.unescape(href))
     assert reply.status == 200
     assert f"<dt>Arm</dt><dd>{shown(arm)}</dd>" in reply.text
@@ -479,6 +494,7 @@ def test_task_diff_is_not_shown_for_an_unmatched_pair(unlike: Site) -> None:
             f"a pair is two arms, got {PAIR}:{ARM_A} twice",
         ),
         ({"a": f"{RUN}:{ARM_A}"}, f"{RUN}:{ARM_A} is not among the arms chosen."),
+        ({"b": f"{RUN}:{ARM_A}"}, f"{RUN}:{ARM_A} is not among the arms chosen."),
         ({"b": ARM_B}, f"expected an arm as RUN:ARM, got '{ARM_B}'"),
     ],
 )
