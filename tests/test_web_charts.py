@@ -847,3 +847,130 @@ def test_a_zero_is_drawn_as_no_bar_and_written_as_zero() -> None:
 def test_no_bar_text_renders_under_11px_in_a_360px_window() -> None:
     for markup in re.findall(r"<svg [^>]*>.*?</svg>", _bars(BARS), re.S):
         assert smallest_text_px(markup) >= 11
+
+
+# --- cost against pass rate, a scatter ------------------------------------------------------------
+
+SPOTS = [  # one arm at 0.2 USD and every task passed, one at 0.6 USD and half with a wide interval
+    charts.Spot("arm-a", 0.2, 1.0, 0.4, 1.0),
+    charts.Spot("arm-b", 0.6, 0.5, 0.1, 0.9),
+]
+
+
+def _dollars(value: float) -> str:
+    return f"{value:.4f}"
+
+
+def _scatter(spots: list[charts.Spot]) -> str:
+    """A scatter of cost against pass rate, with the words a compare page's cost section
+    gives it."""
+    return charts.scatter(spots, T, id="cost-rate", x_said=_dollars, title="Cost against pass rate")
+
+
+def test_scatter_plots_higher_cost_further_right_and_names_each_point() -> None:
+    """The whole of a scatter plot: the scale of pass rate up the plot and of cost across it,
+    a marker per arm where its cost and its rate meet with the whisker of its interval through
+    it, and its name beside it; the same drawn narrow, a square plot with no names; and a
+    summary line saying of each arm what it cost and its rate."""
+    assert _scatter(SPOTS) == (  # noqa: E501 — a chart is written on lines of its own
+        '<svg role="img" aria-labelledby="cost-rate-title cost-rate-desc" class="chart chart-wide" '
+        'viewBox="0 0 420 250" width="100%" font-size="13">\n'
+        '<title id="cost-rate-title">Cost against pass rate</title>\n'
+        '<desc id="cost-rate-desc">arm-a 0.2000 at 100.0%; arm-b 0.6000 at 50.0%.</desc>\n'
+        '<line class="grid" x1="56" y1="192" x2="408" y2="192"/>\n'
+        '<text class="tick" x="38" y="196" text-anchor="end">0%</text>\n'
+        '<line class="grid" x1="56" y1="147.5" x2="408" y2="147.5"/>\n'
+        '<text class="tick" x="38" y="151.5" text-anchor="end">25%</text>\n'
+        '<line class="grid" x1="56" y1="103" x2="408" y2="103"/>\n'
+        '<text class="tick" x="38" y="107" text-anchor="end">50%</text>\n'
+        '<line class="grid" x1="56" y1="58.5" x2="408" y2="58.5"/>\n'
+        '<text class="tick" x="38" y="62.5" text-anchor="end">75%</text>\n'
+        '<line class="grid" x1="56" y1="14" x2="408" y2="14"/>\n'
+        '<text class="tick" x="38" y="18" text-anchor="end">100%</text>\n'
+        '<text class="tick" x="56" y="210" text-anchor="middle">0.0000</text>\n'
+        '<text class="tick" x="232" y="210" text-anchor="middle">0.5000</text>\n'
+        '<text class="tick" x="408" y="210" text-anchor="middle">1.0000</text>\n'
+        '<line class="whisker series-1" x1="126.4" y1="14" x2="126.4" y2="120.8"/>\n'
+        '<line class="cap series-1" x1="120.4" y1="14" x2="132.4" y2="14"/>\n'
+        '<line class="cap series-1" x1="120.4" y1="120.8" x2="132.4" y2="120.8"/>\n'
+        '<circle class="point series-1" cx="126.4" cy="14" r="4.5"/>\n'
+        '<text class="chart-label" x="134.4" y="18" text-anchor="start">arm-a</text>\n'
+        '<line class="whisker series-2" x1="267.2" y1="31.8" x2="267.2" y2="174.2"/>\n'
+        '<line class="cap series-2" x1="261.2" y1="31.8" x2="273.2" y2="31.8"/>\n'
+        '<line class="cap series-2" x1="261.2" y1="174.2" x2="273.2" y2="174.2"/>\n'
+        '<circle class="point series-2" cx="267.2" cy="103" r="4.5"/>\n'
+        '<text class="chart-label" x="275.2" y="107" text-anchor="start">arm-b</text>\n'
+        "</svg>\n"
+        '<svg role="img" aria-labelledby="cost-rate-narrow-title cost-rate-narrow-desc" '
+        'class="chart chart-narrow" viewBox="0 0 360 300" width="100%" font-size="12">\n'
+        '<title id="cost-rate-narrow-title">Cost against pass rate</title>\n'
+        '<desc id="cost-rate-narrow-desc">arm-a 0.2000 at 100.0%; arm-b 0.6000 at 50.0%.</desc>\n'
+        '<line class="grid" x1="64" y1="250" x2="344" y2="250"/>\n'
+        '<text class="tick" x="50" y="254" text-anchor="end">0%</text>\n'
+        '<line class="grid" x1="64" y1="191.5" x2="344" y2="191.5"/>\n'
+        '<text class="tick" x="50" y="195.5" text-anchor="end">25%</text>\n'
+        '<line class="grid" x1="64" y1="133" x2="344" y2="133"/>\n'
+        '<text class="tick" x="50" y="137" text-anchor="end">50%</text>\n'
+        '<line class="grid" x1="64" y1="74.5" x2="344" y2="74.5"/>\n'
+        '<text class="tick" x="50" y="78.5" text-anchor="end">75%</text>\n'
+        '<line class="grid" x1="64" y1="16" x2="344" y2="16"/>\n'
+        '<text class="tick" x="50" y="20" text-anchor="end">100%</text>\n'
+        '<text class="tick" x="64" y="270" text-anchor="middle">0.0000</text>\n'
+        '<text class="tick" x="204" y="270" text-anchor="middle">0.5000</text>\n'
+        '<text class="tick" x="344" y="270" text-anchor="middle">1.0000</text>\n'
+        '<line class="whisker series-1" x1="120" y1="16" x2="120" y2="156.4"/>\n'
+        '<line class="cap series-1" x1="114" y1="16" x2="126" y2="16"/>\n'
+        '<line class="cap series-1" x1="114" y1="156.4" x2="126" y2="156.4"/>\n'
+        '<circle class="point series-1" cx="120" cy="16" r="4.5"/>\n'
+        '<line class="whisker series-2" x1="232" y1="39.4" x2="232" y2="226.6"/>\n'
+        '<line class="cap series-2" x1="226" y1="39.4" x2="238" y2="39.4"/>\n'
+        '<line class="cap series-2" x1="226" y1="226.6" x2="238" y2="226.6"/>\n'
+        '<circle class="point series-2" cx="232" cy="133" r="4.5"/>\n'
+        "</svg>\n"
+        '<p class="summary">arm-a 0.2000 at 100.0%; arm-b 0.6000 at 50.0%.</p>\n'
+    )
+
+
+def test_a_scatter_name_that_would_leave_the_plot_is_written_to_the_left_of_its_point() -> None:
+    """A name is written to the right of its point so long as it stays inside the plot, and to
+    the left of it, ending there, where it would not."""
+    far = svg_of(_scatter([charts.Spot("arm-costly-beyond-measure", 0.8, 0.5, 0.4, 0.6)]))[0]
+    near = svg_of(_scatter([charts.Spot("arm-costly-beyond-measure", 0.05, 0.5, 0.4, 0.6)]))[0]
+
+    (point,) = tagged(far, "point")
+    assert (attr(point, "cx"), attr(point, "cy")) == ("338.4", "103")  # 0.8 over a scale of 1
+    (name,) = tagged(far, "chart-label")
+    assert (attr(name, "x"), attr(name, "y"), attr(name, "text-anchor")) == (
+        "330.4",
+        "107",
+        "end",
+    )
+    assert 330.4 - 0.62 * 13 * len("arm-costly-beyond-…") >= 56
+    (name,) = tagged(near, "chart-label")
+    assert (attr(name, "x"), attr(name, "text-anchor")) == ("81.6", "start")  # 0.05 over 0.1
+
+
+def test_a_scatter_with_no_spot_says_so_and_draws_nothing() -> None:
+    assert _scatter([]) == '<p class="summary">No points to plot.</p>\n'
+
+
+def test_a_scatter_s_words_are_escaped_and_its_names_cut_at_sixteen() -> None:
+    """The plot's words are the page's raw text, escaped on the way out; a name is cut to
+    sixteen characters before it is escaped."""
+    out = charts.scatter(
+        [charts.Spot("<b>arm</b>-longer-than-sixteen", 0.2, 1.0, 0.4, 1.0)],
+        T,
+        x_said=lambda value: f"{value} <i>usd</i>",
+        title="Cost <s>against</s> pass rate",
+    )
+
+    assert "&lt;b&gt;arm&lt;/b&gt;-longe…" in out
+    assert "<b>" not in out and "<i>" not in out and "<s>" not in out
+    assert "<title>Cost &lt;s&gt;against&lt;/s&gt; pass rate</title>" in out
+    assert "<desc>…0.2 <i>usd</i> at 100.0%." not in out
+    assert "0.2 &lt;i&gt;usd&lt;/i&gt; at 100.0%." in out
+
+
+def test_no_scatter_text_renders_under_11px_in_a_360px_window() -> None:
+    for markup in re.findall(r"<svg [^>]*>.*?</svg>", _scatter(SPOTS), re.S):
+        assert smallest_text_px(markup) >= 11

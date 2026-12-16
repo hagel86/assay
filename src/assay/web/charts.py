@@ -496,3 +496,23 @@ def _bars_legend(t: Pen, legend: tuple[str, str]) -> str:
         f'<li><span class="swatch swatch-hatch"></span> {t(legend[1])}</li>\n'
         "</ul>\n"
     )
+
+
+@dataclass(frozen=True)
+class Spot:
+    """One arm on a scatter plot: what it cost per trial, and its pass rate with the interval
+    it is known by."""
+
+    label: str
+    cost: float
+    rate: float
+    low: float
+    high: float
+
+
+def scatter(
+    spots: Sequence[Spot], t: Pen, id: str = "s", *, x_said: Callable[[float], str], title: str
+) -> str:
+    """Cost against pass rate: one marker per arm. No spot to draw gives the summary line
+    alone."""
+    return nothing_to_draw()
