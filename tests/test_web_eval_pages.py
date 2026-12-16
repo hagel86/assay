@@ -490,11 +490,11 @@ def _count(value: int | None, none: str = "none") -> str:
 def _cost(arm: dict[str, Any]) -> str:
     """An arm's cost as its cell says it, from what the report prints of it."""
     if arm["cost"] == "unmeasured":
-        return "not measured"
+        return "n/a"
     passing = arm["mean_cost_usd_passing"]
     return (
         f"{arm['total_cost_usd']:.4f} USD total, {arm['mean_cost_usd']:.4f} per trial, "
-        f"{'not measured' if passing is None else f'{passing:.4f}'} per passing trial; "
+        f"{'n/a' if passing is None else f'{passing:.4f}'} per passing trial; "
         f"{arm['measured_cost_trials']} of {arm['finished_trials']} trials had a cost"
     )
 
