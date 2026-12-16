@@ -369,8 +369,9 @@ def called(
     """An arm's tool calls per trial over its ``trials``, as its report counts them: over the
     finished trials — done, with an outcome — those that hold a count give the mean and the
     median, counted beside the finished and beside those that hold none; where any counted
-    trial's transcript was cut the figures are a lower bound. Where the arm cannot be measured
-    ``why`` stands instead of every figure."""
+    trial's transcript was cut the figures are a lower bound — a cut transcript that cannot be
+    read holds no count, and makes them none. Where the arm cannot be measured ``why`` stands
+    instead of every figure."""
     finished = [one for one in trials if _finished(one)]
     if why is not None:
         return Called(len(finished), 0, len(finished), None, None, False, why)
@@ -382,7 +383,7 @@ def called(
         missing=len(finished) - len(counts),
         mean=_mean(counts),
         median=_median(counts),
-        lower_bound=any(cut for _, cut in found),
+        lower_bound=any(cut for count, cut in found if count is not None),
         unmeasured=None,
     )
 
@@ -453,14 +454,16 @@ BY_HARNESS = "harness"  # a series per harness, the model fixed
 @dataclass(frozen=True)
 class Moment:
     """One arm of one run on a trend: when it ran, what it made of its tasks, and what tells
-    it from the arm before it in its series."""
+    it from the arm before it in its series. A moment as made says nothing and is joined to
+    the one before it; ``trends`` has each after the first of its series say how it differs
+    from the one before it, and whether a line joins them."""
 
     run: EvalRun
     arm: EvalArm
     report: ArmReport | None
     adapter: str | None
-    differences: tuple[str, ...]
-    joined: bool
+    differences: tuple[str, ...] = ()
+    joined: bool = True
 
     @property
     def unfinished(self) -> bool:
@@ -537,16 +540,12 @@ def trends(
         except EmptyReportError:
             report = None
         stored = load_blob_config(catalog, run.config_blob)
+        reported = {one.arm_id: one for one in report.arms} if report is not None else {}
         for arm in store.arms(run.run_id):
             if (value := _faceted(arm, facet, fixed)) is None:
                 continue
-            found = (
-                next((one for one in report.arms if one.arm_id == arm.arm_id), None)
-                if report is not None
-                else None
-            )
             series.setdefault(value, []).append(
-                Moment(run, arm, found, _stored_adapter(stored, arm.harness), (), True)
+                Moment(run, arm, reported.get(arm.arm_id), _stored_adapter(stored, arm.harness))
             )
     return Trends(
         facet, fixed, tuple(Trend(value, _differing(moments)) for value, moments in series.items())
