@@ -1467,5 +1467,14 @@ def test_timeline_notes_a_small_sample_where_any_point_stands_on_fewer_than_ten_
     other charts do; where every point stands on ten or more, it says nothing."""
     few = (charts.Track("m1", (_step(START, 0.5, n=4), _step(START + DAY, 0.75, n=12))),)
 
-    assert f'<p class="flag">{charts.SMALL}</p>\n' in _timeline(few)
-    assert '<p class="flag">' not in _timeline()
+    # the note stands between the legend and the line under the chart, and nothing else does:
+    # where no point is a small sample the legend is followed by that line at once
+    told = "</ul>\n"
+    assert (
+        _timeline(few).index(told)
+        < _timeline(few).index(f'<p class="flag">{charts.SMALL}</p>\n')
+        < _timeline(few).index('<p class="summary">')
+    )
+    assert _timeline().endswith(
+        '</ul>\n<p class="summary">m1: 50.0%, 75.0%, 100.0%. m2: 25.0%, 25.0%, 50.0%.</p>\n'
+    ), "nothing stands between the legend and the line"
