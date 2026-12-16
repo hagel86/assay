@@ -1343,10 +1343,11 @@ def test_timeline_writes_a_note_by_its_point_and_escapes_every_word() -> None:
     assert out.count("<b>") == 0, "no markup of a name is read"
 
 
-def test_a_note_is_kept_inside_the_view_and_under_its_top() -> None:
+def test_a_note_is_kept_inside_the_plot_and_under_its_top() -> None:
     """A long note by a point at either end of the plot is moved in, so that none of it is cut
-    off by the view's edge; a note by a point at the very top is written just under the top,
-    over its point, rather than beyond it."""
+    off by the view's edge or stands over the scale's words; a short one by a point at the
+    plot's edge is moved in too; and a note by a point at the very top is written just under
+    the top, over its point, rather than beyond it."""
     long = "claude_code 2.0 → 2.1"
     noted = charts.Track(
         "m1",
@@ -1358,12 +1359,16 @@ def test_a_note_is_kept_inside_the_view_and_under_its_top() -> None:
 
     assert [(attr(one, "x"), attr(one, "y")) for one in tagged(wide, "chart-note")] == [
         ("84.63", "10"),
-        ("335.37", "90"),
+        ("323.37", "90"),
     ]
     assert [(attr(one, "x"), attr(one, "y")) for one in tagged(narrow, "chart-note")] == [
-        ("78.12", "10"),
-        ("281.88", "90"),
+        ("118.12", "10"),
+        ("265.88", "90"),
     ]
+    short = charts.Track("m1", (_step(START, 0.75, note="1.0"), _step(START + 2 * DAY, 0.75)))
+    out = _timeline((short,))
+    assert [attr(one, "x") for one in tagged(svg_of(out)[0], "chart-note")] == ["68.09"]
+    assert [attr(one, "x") for one in tagged(svg_of(out, "narrow")[0], "chart-note")] == ["51.16"]
 
 
 def test_timeline_notes_a_small_sample_where_any_point_stands_on_fewer_than_ten_tasks() -> None:
