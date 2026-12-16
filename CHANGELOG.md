@@ -91,27 +91,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trials, excluded outcomes among them, and where a mean stands on fewer than ten trials.
   Its Tokens section holds the mean input and the mean output over the measured trials, each
   arm's count beside its finished trials and the state its run's report gives the counts; an
-  arm with no counted trial says not measured and draws no bar. `assay.eval.metrics.timed`
-  and `assay.eval.metrics.tokens` give the numbers.
+  arm with no counted trial says not measured and draws no bar, and where any arm that draws
+  one stands on fewer than ten tasks the section says so. Each chart is titled by a heading
+  of its own, right over it. `assay.eval.metrics.timed` and `assay.eval.metrics.tokens` give
+  the numbers.
 - A compare page shows what each arm charted cost, as its harness reported it in the log the
   run kept: a Cost section with a chart of two bars per arm — the mean cost per finished
   trial and per passing trial — and a table with each mean to four decimals and the trials it
   stands on beside the finished and the passed; the figures are the harness's own, at the
   model's list price, and an arm whose harness reported none says not measured. A Cost
-  against pass rate section scatters each arm that has a cost by it and its pass rate, with a
+  against pass rate section scatters each arm that has a cost and a pass rate by them, with a
   table of every arm's cost, rate and interval; it is not shown where the pair named is of
-  two cohorts. The cost section is the one place a compare page reads a trial's log, and only
+  two cohorts. Where a plotted arm's figures stand on fewer than ten tasks, each section says
+  so. The cost section is the one place a compare page reads a trial's log, and only
   the finished trials of the arms charted. `assay.web.charts.scatter` draws the plot, and its
   round-number scale now reaches below one, for costs in cents.
 - A compare page shows how many tools each arm charted's agent called per trial, counted off
   the transcripts its run kept: a Tool calls section with a chart of two bars per measured arm
   — its mean and its median over the finished trials that hold a count — and a table with
   each, how many trials hold a count beside how many were finished, how many finished trials
-  hold no transcript, and whether a cut transcript makes the figures a lower bound, in which
-  case each is written "≥". An arm is not measured, and says why, where its run kept the failed
+  hold no transcript or one that cannot be read, and whether a cut transcript makes the figures
+  a lower bound, in which case each is written "≥". An arm is not measured, and says why, where its run kept the failed
   trials' transcripts only or none, or where its adapter emits no events; a trial with no
   transcript is never read as zero. Only the finished trials of the arms charted have their
   transcripts read, and where the pair named is of two cohorts the section does not stand.
+  Where a plotted arm's figures stand on fewer than ten tasks, the section says so.
   `assay.eval.metrics.tool_calls`, `called` and `unmeasured_by` give the figures.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call

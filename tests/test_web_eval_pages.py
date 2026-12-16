@@ -261,7 +261,8 @@ def hostile_runs(root: Path, config: EvalConfig) -> dict[str, str]:
     run's own, its arm's, the arm's model, harness and harness version, a task's, and — on one
     trial of the first, planned against a task that is a record — the ref of the statement it
     was planned against. The first run's arm passed a task and failed another; the second's,
-    on another assay version, failed one. The names, by what each is. The sandbox backend is
+    on another assay version, failed one; each trial holds an agent time and token counts, so
+    that a page of theirs draws every chart. The names, by what each is. The sandbox backend is
     not among them: the store takes none but its own two values."""
     names = {one: f"{one}{HOSTILE}" for one in NAMES_OF_HOSTILE_RUN}
     with FileCatalog(root, clock=FakeClock(NOW)) as catalog:
@@ -294,9 +295,16 @@ def hostile_runs(root: Path, config: EvalConfig) -> dict[str, str]:
                     "{}",
                 )
             )
-        planned = make_trial(store, names["run"], names["arm"], TASK_ID, Outcome.PASSED)
-        make_trial(store, names["run"], names["arm"], names["task"], Outcome.FAILED_TESTS)
-        make_trial(store, names["again"], names["other"], TASK_ID, Outcome.FAILED_TESTS)
+        measured: dict[str, Any] = {  # a time in seconds, counts in tokens
+            "agent_wall_seconds": 1.5,
+            "input_tokens": 1000,
+            "output_tokens": 100,
+        }
+        planned = make_trial(store, names["run"], names["arm"], TASK_ID, Outcome.PASSED, **measured)
+        make_trial(
+            store, names["run"], names["arm"], names["task"], Outcome.FAILED_TESTS, **measured
+        )
+        make_trial(store, names["again"], names["other"], TASK_ID, Outcome.FAILED_TESTS, **measured)
         with catalog.transaction() as conn:
             conn.execute(
                 "UPDATE eval_trials SET statement_ref = ? WHERE trial_id = ?",
