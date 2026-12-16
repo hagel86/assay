@@ -18,6 +18,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -53,8 +54,11 @@ from test_web_eval_pages import (
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
+from assay.eval.report import build_report
 from assay.eval.store import EvalArm, EvalStore
 from assay.types import Outcome
+from assay.web.eval_pages import _arm_row
+from assay.web.pages import Pen
 
 TORN = b"\xff\xfe <not text>"  # bytes that are no UTF-8 text, as a run may keep a patch
 _INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
@@ -599,6 +603,18 @@ def test_run_trials_filter_by_outcome(site: Site, outcome: str, trials: list[lis
     )
 
 
+def test_a_filter_given_twice_is_read_once_by_its_first_value(site: Site) -> None:
+    """A filter's parameter given more than once in a query is read once, by its first value, as
+    the page's other parameters are."""
+    page = site.get(f"/eval/run/{RUN}?arm={ARM_A}&arm={ARM_B}")
+
+    assert page.status == 200
+    assert {row[0] for row in _trials(page.text)} == {ARM_A}
+    assert _over_trials(page.text).startswith(
+        f'<p class="note">3 trials of arm {ARM_A}.</p>\n{LISTED}'
+    )
+
+
 def test_run_trials_filter_by_arm_and_outcome_together(site: Site) -> None:
     page = site.get(f"/eval/run/{RUN}?arm={ARM_A}&outcome=infra_error")
 
@@ -806,3 +822,22 @@ def test_show_all_and_arm_links_survive_identifiers_with_query_characters(
     cut = site.get(arm).text
     assert _linked(cut, to_all) == f"{base}?{urlencode({'arm': odd_arm, 'all': '1'})}"
     assert len(_tasks(site.get(_linked(cut, to_all)).text)) == CAP + 2
+
+
+def test_an_arm_s_outcomes_are_written_through_the_pen_whatever_they_are_named(
+    site: Site, tmp_path: Path
+) -> None:
+    """Each outcome's name and count in an arm's row are written as everything else a body
+    holds, through the pen: markup in a name is shown and never read, and the link beside it
+    carries the name encoded."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        report = build_report(EvalStore(catalog), RUN, catalog=catalog, config=config, costs={})
+    (arm,) = [one for one in report.arms if one.arm_id == ARM_A]
+    hostile = "<b>passed</b>"
+
+    row = _arm_row(Pen(()), replace(arm, outcome_counts={hostile: 1}), RUN)
+
+    assert row.count("<b>") == 0, "the name's markup is escaped"
+    (href,) = re.findall(r'href="([^"]+)">&lt;b&gt;passed&lt;/b&gt;=1</a>', row)
+    assert html.unescape(href) == f"/eval/run/{RUN}?arm={ARM_A}&outcome=" + quote(hostile, safe="")
