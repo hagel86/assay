@@ -244,7 +244,8 @@ _CHART_ROW = (
 _OTHER_ROW = '<tr><th scope="row">{arm}</th><td colspan="9">{said}</td></tr>\n'
 _TIME = """<h2>Time</h2>
 <p class="hint">{rule}</p>
-{few}{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (s)</th>"""
+{few}<h3>{title}</h3>
+{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (s)</th>"""
 _TIME += """<th scope="col">n of N</th><th scope="col">Passing mean (s)</th>"""
 _TIME += """<th scope="col">p of P</th></tr></thead>
 <tbody>
@@ -258,6 +259,7 @@ _TIME_ROW = (
     '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
 )
 _TOKENS = """<h2>Tokens</h2>
+<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean input</th>"""
 _TOKENS += (
     """<th scope="col">Mean output</th><th scope="col">Measured</th><th scope="col">State</th>"""
@@ -285,6 +287,7 @@ _UNMEASURED = "unmeasured"
 _HATCHED = re.compile(r'class="bar bar-hatch"')
 _COST = """<h2>Cost</h2>
 <p class="hint">{rule}</p>
+<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (USD)</th>"""
 _COST += """<th scope="col">n of N</th><th scope="col">Passing mean (USD)</th>"""
 _COST += """<th scope="col">p of P</th></tr></thead>
@@ -299,6 +302,7 @@ _COST_ROW = (
     '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
 )
 _COST_RATE = """<h2>Cost against pass rate</h2>
+<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th>"""
 _COST_RATE += """<th scope="col">Mean cost USD</th><th scope="col">Pass</th>"""
 _COST_RATE += """<th scope="col">CI</th></tr></thead>
@@ -318,6 +322,7 @@ COST_RATE_TITLE = "Cost against pass rate"
 _NO_COST = "No arm's harness reported a cost."
 _CALLS = """<h2>Tool calls</h2>
 <p class="hint">{rule}</p>
+<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean</th>"""
 _CALLS += """<th scope="col">Median</th><th scope="col">Counted n of N</th>"""
 _CALLS += """<th scope="col">No transcript</th><th scope="col">Lower bound</th></tr></thead>
@@ -1103,6 +1108,7 @@ def _time_section(t: Pen, store: EvalStore, cohort: Cohort) -> str:
     return _TIME.format(
         rule=t(TIME_RULE),
         few=few,
+        title=TIME_TITLE,
         chart=charts.bars(
             [
                 charts.Bar(_arm_named(member, cohort.members), one.all_mean, one.passing_mean)
@@ -1145,6 +1151,7 @@ def _tokens_section(
         for member in cohort.members
     }
     return _TOKENS.format(
+        title=TOKENS_TITLE,
         chart=charts.bars(
             [
                 charts.Bar(_arm_named(member, cohort.members), one.mean_input, one.mean_output)
@@ -1218,6 +1225,7 @@ def _cost_section(
     }
     return _COST.format(
         rule=t(COST_RULE),
+        title=COST_TITLE,
         chart=charts.bars(
             [
                 charts.Bar(
@@ -1303,6 +1311,7 @@ def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | No
         and arm.bootstrap_ci is not None
     ]
     return _COST_RATE.format(
+        title=COST_RATE_TITLE,
         chart=charts.scatter(spots, t, id="cost-rate", x_said=_dollars, title=COST_RATE_TITLE),
         table=pages.table_box("cost-rate", COST_RATE_TITLE),
         rows="".join(
@@ -1356,6 +1365,7 @@ def _calls_section(
         )
     return _CALLS.format(
         rule=t(CALLS_RULE),
+        title=CALLS_TITLE,
         chart=charts.bars(
             [
                 charts.Bar(

@@ -1485,6 +1485,33 @@ def test_each_section_s_chart_is_a_named_image_on_both_its_drawings(
     _named_image(page, heading, drawing, name)
 
 
+_ABOVE_TIME = f'<p class="hint">{TIME_LABEL}</p>\n<p class="flag">{FEW_TRIALS}</p>\n'
+
+
+@pytest.mark.parametrize(
+    ("heading", "drawing", "name", "above"),
+    [
+        ("Time", "time", "Agent time per trial", _ABOVE_TIME),
+        ("Tokens", "tokens", "Tokens per trial", ""),
+    ],
+)
+def test_each_chart_is_titled_by_a_heading_of_its_own_above_it(
+    metered: Site, heading: str, drawing: str, name: str, above: str
+) -> None:
+    """Each chart is titled by a heading of the third level under its section's heading of the
+    second: its section's rule and its small-sample note stand above that heading and nothing
+    else does, the chart stands right under it, and the heading is the chart's title — the
+    words of its table's caption — written once on the page."""
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+
+    assert page.count(f"<h3>{name}</h3>\n") == 1
+    over, chart = section(page, heading).split(f"<h3>{name}</h3>\n", 1)
+    assert over == f"<h2>{heading}</h2>\n{above}"
+    assert chart.startswith(
+        f'<svg role="img" aria-labelledby="{drawing}-title {drawing}-desc" class="chart '
+    )
+
+
 def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
     metered: Site, tmp_path: Path
 ) -> None:
@@ -1506,12 +1533,14 @@ def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
     )
 
     assert few.count(f'<p class="flag">{FEW_TRIALS}</p>') == 1
-    assert few.startswith(  # the rule, then the note, then the chart
-        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<p class="flag">{FEW_TRIALS}</p>\n<svg '
+    assert few.startswith(  # the rule, then the note, then the chart's title, then the chart
+        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<p class="flag">{FEW_TRIALS}</p>\n'
+        "<h3>Agent time per trial</h3>\n<svg "
     )
     assert FEW_TRIALS not in many
-    assert many.startswith(  # the rule, then the chart
-        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<svg role="img" '
+    assert many.startswith(  # the rule, then the chart's title, then the chart
+        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<h3>Agent time per trial</h3>\n'
+        '<svg role="img" '
     )
     assert rows_of(many)[0][1:3] == ["1.0 s", "10 of 10"]
 
@@ -2087,6 +2116,30 @@ def test_each_cost_chart_is_a_named_image_on_both_its_drawings(
     _named_image(page, heading, drawing, name)
 
 
+@pytest.mark.parametrize(
+    ("heading", "drawing", "name", "above"),
+    [
+        ("Cost", "cost", "Cost per trial", f'<p class="hint">{COST_LABEL}</p>\n'),
+        ("Cost against pass rate", "cost-rate", "Cost against pass rate", ""),
+    ],
+)
+def test_each_cost_chart_is_titled_by_a_heading_of_its_own_above_it(
+    priced: Site, heading: str, drawing: str, name: str, above: str
+) -> None:
+    """Each cost chart is titled by a heading of the third level under its section's heading
+    of the second, with the section's rule above that heading and nothing else, as the time
+    and token charts are; the heading is the chart's title, the words of its table's caption,
+    written once on the page."""
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+
+    assert page.count(f"<h3>{name}</h3>\n") == 1
+    over, chart = section(page, heading).split(f"<h3>{name}</h3>\n", 1)
+    assert over == f"<h2>{heading}</h2>\n{above}"
+    assert chart.startswith(
+        f'<svg role="img" aria-labelledby="{drawing}-title {drawing}-desc" class="chart '
+    )
+
+
 def test_each_point_s_whisker_spans_its_arm_s_interval(priced: Site, tmp_path: Path) -> None:
     """A point's whisker runs from its arm's interval's low end to its high, read as its run's
     report prints them: where the two differ the line has length."""
@@ -2509,6 +2562,21 @@ def test_tool_call_chart_is_a_named_image_and_its_desc_equals_its_summary(callin
         assert text_of(by_id(drawing, named[0])) == CALLS_TITLE
         assert text_of(by_id(drawing, named[1])) == told
     _named_image(page, "Tool calls", "tool-calls", CALLS_TITLE)
+
+
+def test_tool_call_chart_is_titled_by_a_heading_of_its_own_above_it(calling: Site) -> None:
+    """The chart is titled by a heading of the third level under its section's heading, with
+    the section's rule above that heading and nothing else, as the charts before it are; the
+    heading is the chart's title, the words of its table's caption, written once on the
+    page."""
+    page = calling.get(_compare_path(*CALLS_ARMS)).text
+
+    assert page.count(f"<h3>{CALLS_TITLE}</h3>\n") == 1
+    over, chart = section(page, "Tool calls").split(f"<h3>{CALLS_TITLE}</h3>\n", 1)
+    assert over == f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n'
+    assert chart.startswith(
+        '<svg role="img" aria-labelledby="tool-calls-title tool-calls-desc" class="chart '
+    )
 
 
 def test_the_raw_comparison_stands_closed_under_a_summary_that_names_it(
