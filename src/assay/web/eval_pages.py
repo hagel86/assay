@@ -400,20 +400,23 @@ def _compare_page(
         note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
     if len(arms) >= 2:
         try:
-            diff = _task_diff(
-                t, store, arms, _pair_of(arms, query.get("a", ()), query.get("b", ()))
-            )
             compared = compare(store, *arms, catalog=catalog, config=config)
-        # EmptyComparisonError is a ValueError too, so it is read before the other; only
-        # compare raises it, with the task diff already made, which then says what was dropped
+        # EmptyComparisonError is a ValueError too, so it is read before the other
         except EmptyComparisonError as error:
-            note = f'<p class="note">{t(str(error))}.</p>\n'
-            result = diff
+            compared, note = None, f'<p class="note">{t(str(error))}.</p>\n'
         except EvalStoreError as error:  # a run that is no run, or an arm it does not have
             return pages.said(t, 404, "Not found", str(error))
         except ValueError as error:  # an arm written some other way than RUN:ARM
             return pages.said(t, 404, "Not found", str(error))
-        else:
+        try:
+            # the task diff of the pair, which says what was dropped where nothing was compared
+            diff = _task_diff(
+                t, store, arms, _pair_of(arms, query.get("a", ()), query.get("b", ()))
+            )
+        except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
+            return pages.said(t, 404, "Not found", str(error))
+        result = diff
+        if compared is not None:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
                 _PAIRS.format(table=pages.table_box("pairs", "Pairs"), rows=rows)
@@ -494,11 +497,11 @@ def _task_diff(t: Pen, store: EvalStore, chosen: Sequence[str], pair: tuple[str,
     """Where the ``pair`` disagrees, task by task: a table of six groups, each opened by its
     name and count. The pair must be two of the ``chosen`` arms and is refused as a comparison
     refuses an arm that is none; a pair whose runs do not join has none of it to show."""
+    flips = task_flips(store, *pair)  # refused as a comparison refuses an arm that is none
     chosen_refs = {ArmRef.parse(one) for one in chosen}
-    for named in pair:
-        if ArmRef.parse(named) not in chosen_refs:
+    for named in (flips.a, flips.b):
+        if named not in chosen_refs:
             raise ValueError(f"{named} is not among the arms chosen.")
-    flips = task_flips(store, *pair)
     if flips.unmatched_reason is not None:
         return ""
     said = str(flips.a), str(flips.b)
