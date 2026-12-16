@@ -626,12 +626,12 @@ def arm_head(page: str) -> list[str]:
     """The names of the table of arms' columns."""
     head = rates(page)
     head = head[: head.index("</thead>")]
-    return [text_of(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head, re.S)]
+    return [_text(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head, re.S)]
 
 
 def chart_labels(page: str) -> list[str]:
     """The names of the arms the wide drawing of the page's pass rate chart plots."""
-    (wide, markup), _ = svgs(page)[0]
+    wide, _ = svgs(page)[0]
     assert "chart-wide" in attr(wide, "class")
     return [text_of(one) for one in tagged(wide, "chart-label")]
 
@@ -668,7 +668,12 @@ def test_per_arm_rows_give_what_the_report_says_of_each_arm(stored: Site, tmp_pa
             by_arm[arm]["model"],
             f"{by_arm[arm]['harness']} {by_arm[arm]['harness_version']}",
             _pct(by_arm[arm]["pass_at_1"]),
-            _interval(by_arm[arm]["bootstrap_ci"]),
+            _interval(by_arm[arm]["bootstrap_ci"])
+            + (
+                " (degenerate)"
+                if by_arm[arm]["bootstrap_ci"][0] == by_arm[arm]["bootstrap_ci"][1]
+                else ""
+            ),
             _interval(by_arm[arm]["wilson_ci"]),
             f"{by_arm[arm]['valid_trials']} / {by_arm[arm]['finished_trials']}"
             f" / {by_arm[arm]['planned_trials']}",
@@ -727,7 +732,7 @@ def test_pass_rate_chart_draws_only_arms_of_the_first_arms_cohort(unlike_too: Si
     chosen = [f"{PAIR}:{ARM_A}", f"{UNALIKE}:{ARM_A}", f"{PAIR}:{ARM_B}"]
     page = unlike_too.get(_compare_path(*chosen)).text
 
-    assert chart_labels(page) == [chosen[0], chosen[2]]
+    assert chart_labels(page) == [ARM_A, ARM_B]
     rows = arm_rows(page)
     assert [one[0] for one in rows] == chosen
     assert rows[1] == [chosen[1], UNPLOTTED]
@@ -739,7 +744,7 @@ def test_cross_cohort_url_charts_no_arm_of_the_other_cohort(unlike_too: Site) ->
     other, as not charted; and their pair is not ranked."""
     page = unlike_too.get(_compare_path(f"{PAIR}:{ARM_A}", f"{UNALIKE}:{ARM_A}")).text
 
-    assert chart_labels(page) == [f"{PAIR}:{ARM_A}"]
+    assert chart_labels(page) == [ARM_A]
     assert arm_rows(page)[1] == [f"{UNALIKE}:{ARM_A}", UNPLOTTED]
     assert "<td>unmatched" in page
 
@@ -749,7 +754,8 @@ def test_an_arm_of_a_run_with_no_finished_trial_is_listed_and_draws_no_point(
 ) -> None:
     page = charted.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PENDING}:{ARM_A}")).text
 
-    assert chart_labels(page) == [f"{PAIR}:{ARM_A}"]
+    # named by its run too, as the arm not drawn is of the same id
+    assert chart_labels(page) == ["pair-2026-12-07\u2026"]
     assert arm_rows(page)[1] == [
         f"{PENDING}:{ARM_A}",
         "m1",
@@ -764,6 +770,22 @@ def test_an_arm_of_a_run_with_no_finished_trial_is_listed_and_draws_no_point(
     ]
 
 
+def test_arms_of_one_id_in_several_runs_are_named_by_run_and_id_on_the_chart(
+    paired: Site,
+) -> None:
+    """Where the arms charted are one arm id of several runs, each is named by its run too,
+    cut to what the chart has room for; the table under the chart holds every name whole."""
+    page = paired.get(_compare_path(*THREE)).text
+
+    assert chart_labels(page) == [
+        "night-2026-12-0\u2026",
+        "day-2026-12-08:\u2026",
+        "pair-2026-12-07\u2026",
+    ]
+    assert "night-2026-12-09:arm-a has the highest pass rate" in summary_of(page)
+    assert [one[0] for one in arm_rows(page)] == THREE
+
+
 def test_chart_desc_and_summary_say_the_delta_is_on_the_tasks_valid_in_both_when_a_side_drops(
     charted: Site,
 ) -> None:
@@ -776,7 +798,7 @@ def test_chart_desc_and_summary_say_the_delta_is_on_the_tasks_valid_in_both_when
         "the pairwise delta is on the 1 tasks valid in both"
     )
 
-    assert descs(page) == [summary_of(page)]
+    assert set(descs(page)) == {summary_of(page)}
     assert summary_of(page).endswith(said), summary_of(page)
     alike = charted.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
     assert "dots are pass@1" not in alike

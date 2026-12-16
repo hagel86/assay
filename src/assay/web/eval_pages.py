@@ -40,6 +40,7 @@ from assay.eval.replay import (
 from assay.eval.report import (
     ArmReport,
     EmptyReportError,
+    Report,
     build_report,
     per_trial_cap,
     render_json,
@@ -190,6 +191,31 @@ _TASK_DIFF = (
 </div>
 """
 )
+_RATES = """<h2>Pass rate</h2>
+<h3>Pass rate per arm</h3>
+{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Model</th>"""
+_RATES += """<th scope="col">Harness</th>
+<th scope="col">Pass@1 on its own valid tasks</th><th scope="col">Bootstrap CI</th>"""
+_RATES += """<th scope="col">Wilson CI</th>
+<th scope="col">Valid / finished / planned</th><th scope="col">Dropped tasks</th>"""
+_RATES += """<th scope="col">{paired}</th><th scope="col">Mark</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+</div>
+"""
+_CHART_ROW = (
+    '<tr><th scope="row">{arm}</th><td>{model}</td><td>{harness}</td>'
+    '<td class="num">{own}</td><td class="num">{ci}</td><td class="num">{wilson}</td>'
+    '<td class="num">{trials}</td><td class="num">{dropped}</td><td class="num">{paired}</td>'
+    "<td>{mark}</td></tr>\n"
+)
+_OTHER_ROW = '<tr><th scope="row">{arm}</th><td colspan="9">{said}</td></tr>\n'
+_NOT_DEFINED = "not defined"
+_NOT_OF_PAIR = "not of the pair"
+_NO_FINISHED = "no finished trials"
+_OTHER_COHORT = "not charted: other cohort"
 _COHORT = """<h2>Cohort</h2>
 <dl>
 <dt>Task set</dt><dd><code>{task_set}</code></dd>
@@ -421,16 +447,15 @@ def _compare_page(
     if len(arms) >= 2:
         try:
             groups = cohorts(store, *arms)
+            pair = _pair_of(arms, query.get("a", ()), query.get("b", ()))
             view = _cap_note(t, groups) + _cohort(t, groups[0])
-            diff = _task_diff(
-                t, store, arms, _pair_of(arms, query.get("a", ()), query.get("b", ()))
-            )
+            diff = _task_diff(t, store, arms, pair)
             compared = compare(store, *arms, catalog=catalog, config=config)
         # EmptyComparisonError is a ValueError too, so it is read before the other; only
         # compare raises it, with the task diff already made, which then says what was dropped
         except EmptyComparisonError as error:
             note = f'<p class="note">{t(str(error))}.</p>\n'
-            result = view + diff
+            result = view + _pass_rates(t, store, catalog, config, arms, groups, pair, ()) + diff
         except EvalStoreError as error:  # a run that is no run, or an arm it does not have
             return pages.said(t, 404, "Not found", str(error))
         except ValueError as error:  # an arm written some other way than RUN:ARM
@@ -439,6 +464,7 @@ def _compare_page(
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
                 view
+                + _pass_rates(t, store, catalog, config, arms, groups, pair, compared.comparisons)
                 + _PAIRS.format(
                     table=pages.table_box("pairs", "Pairs"),
                     rows=rows,
@@ -496,6 +522,153 @@ def _pair_row(t: Pen, one: Comparison) -> str:
         p=t(_pvalue(one.p_adjusted)),
         mde=t(_pct(one.mde)),
         status=t("incomplete" if one.incomplete else "complete"),
+    )
+
+
+def _pass_rates(
+    t: Pen,
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    chosen: Sequence[str],
+    groups: Sequence[Cohort],
+    pair: tuple[str, str],
+    comparisons: Sequence[Comparison],
+) -> str:
+    """The pass rate per arm chosen: a chart over the arms of the first arm's cohort that have
+    a rate, and under it a table of every arm chosen, in the order chosen — each of that cohort
+    with what its run's report says of it, and each of another cohort as not charted. The
+    report of a run is built as a run's page builds it, reading no log for a cost."""
+    charted = groups[0].members
+    reports: dict[str, Report | None] = {}
+    for run_id in dict.fromkeys(one.run.run_id for one in charted):
+        try:
+            reports[run_id] = build_report(store, run_id, catalog=catalog, config=config, costs={})
+        except EmptyReportError:
+            reports[run_id] = None
+    said = {
+        (report.run_id, arm.arm_id): arm
+        for report in reports.values()
+        if report is not None
+        for arm in report.arms
+    }
+    members = {
+        str(member.ref): (member, index == 0)
+        for index, group in enumerate(groups)
+        for member in group.members
+    }
+    comparison = _comparison_of(comparisons, pair)
+    rows = "".join(
+        _chosen_row(t, store, reports, said, member, of_first, pair, comparison)
+        for member, of_first in (members[ref] for ref in chosen)
+    )
+    points = []
+    for member in charted:
+        one = said.get(_key(member))
+        if one is None:
+            continue
+        # an arm is named by its own id where no other arm charted has it, and by its run too
+        # where one does
+        named = member.arm.arm_id
+        if [other.arm.arm_id for other in charted].count(named) > 1:
+            named = str(member.ref)
+        if (point := _point_named(named, one)) is not None:
+            points.append(point)
+    return _RATES.format(
+        chart=charts.dot_whisker(points, t, id="compare", note=_dots_note(comparison, said, pair)),
+        table=pages.table_box("pass-rate", "Pass rate per arm"),
+        paired=t(
+            f"Pass@1 on the {comparison.n_tasks if comparison is not None else 0} tasks valid"
+            f" in both {pair[0]} and {pair[1]}"
+        ),
+        rows=rows,
+    )
+
+
+def _key(member: Member) -> tuple[str, str]:
+    """Where an arm's report is looked up by: its run and its own id."""
+    return member.run.run_id, member.arm.arm_id
+
+
+def _comparison_of(comparisons: Sequence[Comparison], pair: tuple[str, str]) -> Comparison | None:
+    """The comparison of the ``pair``, where ``comparisons`` holds one; either order of the
+    two arms is the pair."""
+    named = set(pair)
+    return next((one for one in comparisons if {str(one.a), str(one.b)} == named), None)
+
+
+def _chosen_row(
+    t: Pen,
+    store: EvalStore,
+    reports: Mapping[str, Report | None],
+    said: Mapping[tuple[str, str], ArmReport],
+    member: Member,
+    of_first: bool,
+    pair: tuple[str, str],
+    comparison: Comparison | None,
+) -> str:
+    """One arm chosen, as the table of arms holds it: of another cohort than the first arm's,
+    it is said not charted and nothing more; of the first's, with what its run's report says
+    of it — or, where no report could be built, that it has no finished trial."""
+    arm = member.arm
+    named = t(f"{arm.harness} {arm.harness_version}")
+    if not of_first:
+        return _OTHER_ROW.format(arm=t(member.ref), said=_OTHER_COHORT)
+    report = reports[member.run.run_id]
+    if report is None:
+        planned = len(store.trials(member.run.run_id, arm_id=arm.arm_id))
+        return _CHART_ROW.format(
+            arm=t(member.ref),
+            model=t(arm.model),
+            harness=named,
+            own=NOT_MEASURED,
+            ci=NOT_MEASURED,
+            wilson=_NOT_DEFINED,
+            trials=t(f"0 / 0 / {planned}"),
+            dropped="0",
+            paired=NOT_MEASURED,
+            mark=_NO_FINISHED,
+        )
+    one = said[_key(member)]
+    return _CHART_ROW.format(
+        arm=t(member.ref),
+        model=t(arm.model),
+        harness=named,
+        own=t(_rate(one.pass_at_1)),
+        ci=t(_rate_interval(one.bootstrap_ci)),
+        wilson=t(_NOT_DEFINED if one.wilson_ci is None else _rate_interval(one.wilson_ci)),
+        trials=t(f"{one.valid_trials} / {one.finished_trials} / {one.planned_trials}"),
+        dropped=t(str(len(one.dropped_tasks))),
+        paired=t(_paired(comparison, pair, str(member.ref))),
+        mark=t("unreliable" if one.unreliable else ""),
+    )
+
+
+def _paired(comparison: Comparison | None, pair: tuple[str, str], ref: str) -> str:
+    """An arm's pass rate over the tasks valid in both it and the other of the ``pair``: not
+    measured where the pair was compared to nothing, and not of the pair for any other arm."""
+    if ref not in pair:
+        return _NOT_OF_PAIR
+    if comparison is None:
+        return NOT_MEASURED
+    return _rate(comparison.pass_at_1_a if ref == str(comparison.a) else comparison.pass_at_1_b)
+
+
+def _dots_note(
+    comparison: Comparison | None, said: Mapping[tuple[str, str], ArmReport], pair: tuple[str, str]
+) -> str:
+    """What the chart says where a side of the pair dropped a task: its dots are each arm's
+    own, and the delta between the arms is over the tasks valid in both."""
+    if comparison is None or not (comparison.dropped_a or comparison.dropped_b):
+        return ""
+    own = []
+    for ref in pair:
+        arm = ArmRef.parse(ref)
+        one = said.get((arm.run_id, arm.arm_id))
+        own.append(0 if one is None else one.n_tasks)
+    return (
+        f"dots are pass@1 on each arm's own valid tasks (a: {own[0]}, b: {own[1]}); "
+        f"the pairwise delta is on the {comparison.n_tasks} tasks valid in both"
     )
 
 
@@ -787,13 +960,19 @@ def _unreported_pass_rate(t: Pen, store: EvalStore, run_id: str) -> str:
 
 
 def _point(arm: ArmReport) -> charts.Point | None:
-    """The arm as a point to draw, or ``None`` where the report gave it no rate: the report
-    gives an arm its rate and its interval together or neither."""
+    """The arm as a point to draw, named by its id, or ``None`` where the report gave it no
+    rate."""
+    return _point_named(arm.arm_id, arm)
+
+
+def _point_named(named: str, arm: ArmReport) -> charts.Point | None:
+    """The arm as a point to draw under the name ``named``, or ``None`` where the report gave
+    it no rate: the report gives an arm its rate and its interval together or neither."""
     if arm.pass_at_1 is None:
         return None
     assert arm.bootstrap_ci is not None  # given with the rate
     low, high = arm.bootstrap_ci
-    return charts.Point(arm.arm_id, arm.pass_at_1, low, high, arm.n_tasks, arm.unreliable)
+    return charts.Point(named, arm.pass_at_1, low, high, arm.n_tasks, arm.unreliable)
 
 
 def _rate_section(chart: str, rows: Sequence[str]) -> str:
