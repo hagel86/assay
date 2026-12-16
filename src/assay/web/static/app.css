@@ -516,7 +516,7 @@ label {
   font-weight: 500;
 }
 
-/* the two forms that only choose what to show: their controls in a row */
+/* the forms that only choose what to show: their controls in a row */
 form[method="get"] > p {
   display: flex;
   flex-wrap: wrap;
@@ -524,10 +524,18 @@ form[method="get"] > p {
   align-items: flex-start;
 }
 
+/* a label and its select give way to a narrow window: a select is as wide as its longest
+   option, and would else carry the page past the viewport */
 form[method="get"] label {
   display: inline-flex;
   gap: 0.45rem;
   align-items: baseline;
+  max-width: 100%;
+  min-width: 0;
+}
+
+form[method="get"] select {
+  min-width: 0;
 }
 
 input:not([type="checkbox"]),
