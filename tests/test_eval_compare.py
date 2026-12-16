@@ -581,7 +581,7 @@ def test_cohorts_groups_the_arms_by_their_runs_task_set_and_prompt(tmp_path: Pat
         tmp_path,
         {
             "same-1": {"a": [_P, _F], "b": [_F]},
-            "same-2": {"x": [[_P, _F], _P]},
+            "same-2": {"x": [_P, _F]},
             "other": ({"y": [_P]}, {"task_set_hash": _OTHER_HASH}),
         },
     )
