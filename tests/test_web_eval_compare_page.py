@@ -325,15 +325,6 @@ def test_a_and_b_select_the_pair_and_default_to_the_first_two_arms(
     assert caption_of(page.text) == caption
 
 
-def test_an_arm_chosen_twice_is_refused_as_a_pair_of_one_arm(paired: Site) -> None:
-    """One arm named twice among the arms chosen is no pair: the page says so in the words the
-    task diff refuses a pair of one arm, not with an empty name nobody wrote."""
-    reply = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_A}"))
-
-    assert reply.status == 404
-    assert shown(f"a pair is two arms, got {PAIR}:{ARM_A} twice.") in reply.text
-
-
 def test_compare_page_task_diff_table_names_both_arms_in_its_caption(paired: Site) -> None:
     a, b = f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}"
     page = paired.get(_compare_path(a, b)).text
@@ -428,10 +419,12 @@ def test_a_side_with_no_valid_trial_of_a_task_is_not_measured_on_it(split: Site)
 
 
 def test_an_arm_chosen_twice_names_no_pair_and_is_refused(paired: Site) -> None:
+    """One arm named twice among the arms chosen is no pair: the page says so in the words the
+    task diff refuses a pair of one arm, and not with an empty name nobody wrote."""
     reply = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_A}"))
 
     assert reply.status == 404
-    assert shown("expected an arm as RUN:ARM, got ''") in reply.text
+    assert shown(f"a pair is two arms, got {PAIR}:{ARM_A} twice") in reply.text
 
 
 def test_compare_page_task_diff_links_every_task_to_a_trial(paired: Site) -> None:
