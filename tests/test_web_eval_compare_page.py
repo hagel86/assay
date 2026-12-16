@@ -46,6 +46,7 @@ _FIXTURES = (paired, site)
 STORED = "resampled-2026-12-05"  # two arms over three tasks, its stored config resamples once
 UNUSABLE = "unread-2026-12-04"  # the same three tasks, its stored config is no mapping
 TASK_THREE = "github:acme/gone:9"  # a task no record in the catalog holds
+TWICE = "twice-2026-12-09"  # two arms over two tasks, each flipped the same way
 SPLIT = "split-2026-12-08"  # two arms that share no task both have a valid trial for
 
 
@@ -355,6 +356,32 @@ def test_compare_page_task_diff_opens_each_group_with_a_rowgroup_header_naming_i
     assert task_diff(page).count('<th scope="rowgroup" colspan="3">') == 6
 
 
+def test_the_task_diff_table_holds_nothing_but_its_groups_and_their_rows(
+    paired: Site, tmp_path: Path
+) -> None:
+    """Between the table's groups, and between a group's rows, no text stands: each follows
+    the one before it on a line of its own."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    tasks = [f"github:acme/gone:{n}" for n in (1, 2)]
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=2))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, TWICE, (ARM_A, ARM_B), status="finished")
+        for task in tasks:
+            make_trial(store, TWICE, ARM_A, task, Outcome.PASSED)
+            make_trial(store, TWICE, ARM_B, task, Outcome.FAILED_TESTS)
+    page = paired.get(_compare_path(f"{TWICE}:{ARM_A}", f"{TWICE}:{ARM_B}")).text
+
+    assert groups_of(task_diff(page))[1] == [
+        [f"{TWICE}:{ARM_A} scores higher (2)"],
+        [tasks[0], "1/1", "0/1"],
+        [tasks[1], "1/1", "0/1"],
+    ]
+    (table,) = re.findall(r'<table class="task-diff">.*?</table>', task_diff(page), re.S)
+    words = r"<(?:t[hd][^>]*|caption[^>]*)>.*?</(?:t[hd]|caption)>"  # a cell, the caption
+    bare = re.sub(words, "", table, flags=re.S)
+    assert re.sub(r"<[^>]+>", "", bare).strip("\n") == ""
+
+
 @pytest.fixture
 def split(paired: Site, tmp_path: Path) -> Site:
     """``paired``, with two arms that share no task both have a valid trial for."""
@@ -440,6 +467,8 @@ def test_task_diff_is_not_shown_for_an_unmatched_pair(unlike: Site) -> None:
     assert "<td>unmatched" in page.text
     assert "<h2>Task diff</h2>" not in page.text
     assert "task-diff" not in page.text
+    # and nothing else stands where it would: the comparison follows the pairs' table itself
+    assert "</table>\n</div>\n<h2>Comparison</h2>" in page.text
 
 
 @pytest.mark.parametrize(
