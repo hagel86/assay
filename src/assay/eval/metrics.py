@@ -524,9 +524,9 @@ def trends(
     series per facet value, holding that value's arm from every run that has one, in the order
     the runs were made; each arm with its run's report — built as a run's page builds it, over
     no costs — or with none where its run finished no trial. Each arm after the first of its
-    series says how it differs from the one before it, and whether a line joins them: nothing
-    joins two whose harness version, adapter, params, budget or epochs differ. No point is
-    dropped."""
+    series says how it differs from those before it, and whether a line joins it to the point
+    before it: nothing joins two whose harness version, adapter, params, budget or epochs
+    differ. No point is dropped."""
     runs = sorted(
         (one for one in store.list_runs() if (one.task_set_hash, one.prompt_hash) == cohort),
         key=lambda one: (one.created_at, one.run_id),
@@ -561,11 +561,11 @@ def _faceted(arm: EvalArm, facet: str, fixed: str) -> str | None:
 
 
 def _differing(moments: Sequence[Moment]) -> tuple[Moment, ...]:
-    """The ``moments`` of one series, each after the first saying how it differs from the one
-    before it, and whether a line joins them."""
+    """The ``moments`` of one series, each after the first saying how it differs from the
+    moments before it, and whether a line joins it to the point before it."""
     told = []
     for number, moment in enumerate(moments):
-        said = () if number == 0 else _differences(moments[number - 1], moment)
+        said = () if number == 0 else _differences(moments[:number], moment)
         told.append(
             replace(
                 moment,
@@ -576,24 +576,41 @@ def _differing(moments: Sequence[Moment]) -> tuple[Moment, ...]:
     return tuple(told)
 
 
-def _differences(before: Moment, after: Moment) -> tuple[tuple[str, str], ...]:
-    """How ``after`` differs from ``before``, each as what differs and how it reads — empty
-    where how is only that it does — in a fixed order."""
+def _differences(before: Sequence[Moment], after: Moment) -> tuple[tuple[str, str], ...]:
+    """How ``after`` differs from the moments ``before`` it, each as what differs and how it
+    reads — empty where how is only that it does — in a fixed order. Each thing is taken of
+    the moment itself and of the last before it that has it: a run that finished no trial
+    has no epochs, and one whose stored config cannot be read has no adapter, and neither
+    hides a change between the runs around it."""
+    mine = _fields(after)
     said: list[tuple[str, str]] = []
-    for kind, was, is_now in (
-        ("harness version", before.arm.harness_version, after.arm.harness_version),
-        ("adapter", before.adapter, after.adapter),
-        ("params", before.arm.params_json, after.arm.params_json),
-        ("budget", before.run.budget_json, after.run.budget_json),
-        ("epochs", _epochs_of(before), _epochs_of(after)),
-        ("sandbox backend", before.run.sandbox_backend, after.run.sandbox_backend),
-        ("assay version", before.run.assay_version, after.run.assay_version),
-    ):
+    for kind, is_now in mine.items():
+        was = _last_known(before, kind)
         if was is not None and is_now is not None and was != is_now:
-            # a change is named where both sides are known: an arm whose report is none has
-            # no epochs to compare, and no adapter is read from a config that cannot be
             said.append((kind, "" if kind in _WORDLESS else f"{was} → {is_now}"))
     return tuple(said)
+
+
+def _fields(moment: Moment) -> dict[str, object]:
+    """What one moment is compared by another against, in the order a difference is named
+    in; None where the moment cannot say."""
+    return {
+        "harness version": moment.arm.harness_version,
+        "adapter": moment.adapter,
+        "params": moment.arm.params_json,
+        "budget": moment.run.budget_json,
+        "epochs": _epochs_of(moment),
+        "sandbox backend": moment.run.sandbox_backend,
+        "assay version": moment.run.assay_version,
+    }
+
+
+def _last_known(before: Sequence[Moment], kind: str) -> object:
+    """The ``kind`` of the last of the ``before`` that has it, None where none does."""
+    for one in reversed(before):
+        if (value := _fields(one)[kind]) is not None:
+            return value
+    return None
 
 
 def _epochs_of(moment: Moment) -> int | None:
