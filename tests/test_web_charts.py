@@ -663,6 +663,9 @@ def test_the_two_values_of_an_arm_never_stand_within_a_line_of_each_other() -> N
 
     assert lines(taller) == [("20.0 s", "27.6"), ("19.0 s", "50.72")]
     assert lines(lower) == [("19.0 s", "50.72"), ("20.0 s", "27.6")]
+    # of two bars of one height, the second series' value is the one that stands higher
+    alike = svg_of(_bars([charts.Bar("arm-a", 20.0, 20.0)]))[0]
+    assert lines(alike) == [("20.0 s", "43.6"), ("20.0 s", "27.6")]
 
     for first in (0.5, 1, 3, 5, 9, 12, 19, 20, 30, 48):
         for second in (0.5, 2, 4, 9, 13.5, 18, 21, 33, 47):

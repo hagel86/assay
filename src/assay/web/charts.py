@@ -265,8 +265,7 @@ _ROOM = 52.0  # the width an upright value needs, the widest at the wide drawing
 _HEADROOM = 1.12  # how far the scale reaches over the tallest bar, for the value over it
 _TURNED_HEADROOM = 1.3  # the same where the values are turned to read along the bars
 _BLOCK = 86.0  # the height of one arm's row, narrow: its name, then a value and a bar, twice
-_LINE = 16.0  # how far the second series' value stands above the first's, so the two of one
-# arm never touch, wide
+_LINE = 16.0  # how far apart, at least, the two values of one arm stand, so they never touch
 _WIDE_TYPE = 13  # the type's size on the wide drawing
 _CHAR = 62  # how wide a character is, in hundredths of the type's size: wider than most, so
 # a value kept inside the plot by it stays inside
@@ -363,10 +362,11 @@ def _bars_wide(
     told: str,
 ) -> str:
     """The drawing for a wide window: a pair of bars standing on the bottom of the plot for each
-    arm. A value stands upright over its bar while the arm's column has room for it — the
-    second series' a line above the first's, and never past the ends of the plot — and is
-    turned to read along the bar from eight arms on. An arm that measured neither series is
-    said so once, over the middle of its column."""
+    arm. A value stands upright over its bar while the arm's column has room for it, never
+    past the ends of the plot, and where the two of an arm would be less than a line apart the
+    value of the taller bar stands a line higher still; from eight arms on a value is turned to
+    read along the bar. An arm that measured neither series is said so once, over the middle of
+    its column."""
     slot = (_WIDE_RIGHT - _WIDE_LEFT) / len(bars)  # the width one arm's column has
     width = min(_BAR, (slot - _GAP) / 2)
     upright = slot >= _ROOM
@@ -388,12 +388,18 @@ def _bars_wide(
     for index, one in enumerate(bars):
         center = _WIDE_LEFT + slot * (index + 0.5)
         unmeasured = one.first is None and one.second is None
-        for number, value in enumerate((one.first, one.second)):
+        values = (one.first, one.second)
+        heights = [0.0 if value is None else (_BOTTOM - _TOP) * value / top for value in values]
+        tops = [_BOTTOM - height - 6 for height in heights]  # each value's line, over its bar
+        if upright and not unmeasured and abs(tops[0] - tops[1]) < _LINE:
+            # the two would touch: the value of the taller bar stands a line higher still
+            tops[0 if tops[0] < tops[1] else 1] -= _LINE
+        for number, value in enumerate(values):
             if upright and unmeasured and number == 1:  # the first series says it for the arm
                 break
             kind = "bar-solid" if number == 0 else "bar-hatch"
             x = center - _GAP / 2 - width if number == 0 else center + _GAP / 2
-            height = 0.0 if value is None else (_BOTTOM - _TOP) * value / top
+            height = heights[number]
             if value is not None:
                 out.append(
                     f'<rect class="bar {kind}" x="{_n(x)}" y="{_n(_BOTTOM - height)}" '
@@ -401,7 +407,7 @@ def _bars_wide(
                 )
             middle = center if unmeasured else x + width / 2
             words = _value(said, value)
-            over = _n(_BOTTOM - height - 6 - _LINE * number)  # the value's line, over the bar
+            over = _n(tops[number])
             if upright:
                 kept = _n(_kept(middle, words))
                 place = f'x="{kept}" y="{over}" text-anchor="middle"'
