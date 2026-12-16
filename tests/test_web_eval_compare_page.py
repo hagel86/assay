@@ -3,11 +3,13 @@ refuses, and where the numbers it holds come from."""
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 from test_catalog_store import FakeClock
@@ -18,11 +20,13 @@ from test_web_eval_pages import (
     ARM_B,
     CATALOG,
     PAIR,
+    RUN,
     THREE,
     _after,
     _block,
     _compare_path,
     _interval,
+    _text,
     make_run,
     make_trial,
     paired,
@@ -243,3 +247,170 @@ def test_a_trial_s_facts_follow_its_outcome_one_under_another(paired: Site) -> N
         "<dt>Tokens</dt><dd>1500 (1200 in, 300 out)</dd>\n"
         "<dt>Egress denied</dt><dd>0</dd>\n"
     )
+
+
+# --- the task-level diff of the chosen pair -------------------------------------------------------
+
+UNALIKE = "unlike-2026-12-03"  # a run over another task set, whose arm joins no other's
+OTHER_TASKS = "sha256:" + "b" * 64  # the hash of a task set no other run of the site has
+
+
+@pytest.fixture
+def unlike(paired: Site, tmp_path: Path) -> Site:
+    """``paired``, with a run whose task set hash is another's, so its arm pairs with none."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=3))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, UNALIKE, (ARM_A,), status="finished", task_set=OTHER_TASKS)
+        make_trial(store, UNALIKE, ARM_A, TASK_ID, Outcome.PASSED)
+    return paired
+
+
+def task_diff(page: str) -> str:
+    """The task diff of a compare page: from its heading to the next one."""
+    return _after(page, "<h2>Task diff</h2>").split("\n<h2>", 1)[0]
+
+
+def caption_of(page: str) -> str:
+    """What the task diff table's caption says, as a browser reads it."""
+    found = re.findall(r'<caption id="task-diff-caption">(.*?)</caption>', page, re.S)
+    assert len(found) == 1, "the page names its task diff table exactly once"
+    return _text(found[0])
+
+
+def groups_of(markup: str) -> list[list[list[str]]]:
+    """Each `<tbody>` of the table in ``markup`` as its rows, each row the text of its cells."""
+    bodies = re.findall(r"<tbody>\n(.*?)</tbody>\n", markup, re.S)
+    return [
+        [
+            [_text(cell) for cell in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)]
+            for row in re.findall(r"<tr>.*?</tr>\n", body)
+        ]
+        for body in bodies
+    ]
+
+
+def with_pair(*arms: str, **pair: str) -> str:
+    """The compare page of ``arms`` with the pair of the task diff named in the query."""
+    return _compare_path(*arms) + "&" + urlencode(pair)
+
+
+def test_a_and_b_select_the_pair_and_default_to_the_first_two_arms(paired: Site) -> None:
+    """The pair is the first two arms chosen, in the order they were chosen; ``a`` and ``b``
+    name another pair, and where they name one of the two, the other is the first arm chosen
+    that is not it."""
+    first, second, third = THREE
+    asked = {
+        (): paired.get(_compare_path(*THREE)),
+        ("a", "b"): paired.get(with_pair(*THREE, a=third, b=first)),
+        ("a",): paired.get(with_pair(*THREE, a=second)),
+        ("b",): paired.get(with_pair(*THREE, b=second)),
+    }
+
+    for page in asked.values():
+        assert page.status == 200
+    assert {named: caption_of(page.text) for named, page in asked.items()} == {
+        (): f"Task diff: {first} against {second}",
+        ("a", "b"): f"Task diff: {third} against {first}",
+        ("a",): f"Task diff: {second} against {first}",
+        ("b",): f"Task diff: {first} against {second}",
+    }
+
+
+def test_compare_page_task_diff_table_names_both_arms_in_its_caption(paired: Site) -> None:
+    a, b = f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}"
+    page = paired.get(_compare_path(a, b)).text
+
+    assert (
+        '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="task-diff-caption">'
+        '\n<table class="task-diff">\n<caption id="task-diff-caption">'
+        f"Task diff: {a} against {b}</caption>"
+    ) in task_diff(page)
+    assert (
+        f'<thead><tr><th scope="col">Task</th><th scope="col">{a}</th>'
+        f'<th scope="col">{b}</th></tr></thead>'
+    ) in task_diff(page)
+
+
+def test_compare_page_task_diff_opens_each_group_with_a_rowgroup_header_naming_it_and_its_count(
+    paired: Site,
+) -> None:
+    """Six groups in their order, each opened by a header that names it and counts its tasks:
+    arm-a of PAIR passes TASK_ID where arm-b fails it, and both fail OTHER."""
+    a, b = f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}"
+    page = paired.get(_compare_path(a, b)).text
+
+    assert groups_of(task_diff(page)) == [
+        [[f"{b} scores higher (0)"]],
+        [[f"{a} scores higher (1)"], [TASK_ID, "1/1", "0/1"]],
+        [["both 1.0 (0)"]],
+        [["both 0.0 (1)"], [OTHER, "0/1", "0/1"]],
+        [["same score, between 0 and 1 (0)"]],
+        [["dropped on one side (0)"]],
+    ]
+    assert task_diff(page).count('<th scope="rowgroup" colspan="3">') == 6
+
+
+def test_compare_page_task_diff_links_every_task_to_a_trial(paired: Site) -> None:
+    """A task is a link to the trial of it the first arm ran, and each link opens that trial."""
+    page = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
+    links = re.findall(r'<th scope="row"><a href="([^"]+)">(.*?)</a></th>', task_diff(page))
+
+    assert [(html.unescape(href), _text(name)) for href, name in links] == [
+        (trial_path(PAIR, ARM_A, TASK_ID), TASK_ID),
+        (trial_path(PAIR, ARM_A, OTHER), OTHER),
+    ]
+    for href, _ in links:
+        reply = paired.get(html.unescape(href))
+        assert reply.status == 200
+        assert f'<dt>Run</dt><dd><a href="/eval/run/{PAIR}">{PAIR}</a></dd>' in reply.text
+
+
+def test_task_diff_links_quote_their_identifiers(paired: Site, tmp_path: Path) -> None:
+    """A run, an arm and a task whose names hold what a path or a query reads specially each
+    reach the trial page as what they are."""
+    run, arm, task = 'quirk&y#run?"x/1', 'arm&b#c?"/d', 'github:acme/a&b#c?"/x:1'
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=3))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, run, (arm,), status="finished")
+        make_trial(store, run, arm, task, Outcome.PASSED)
+        make_run(store, catalog, config, f"{run}-twin", (arm,), status="finished")
+        make_trial(store, f"{run}-twin", arm, task, Outcome.FAILED_TESTS)
+
+    a, b = f"{run}:{arm}", f"{run}-twin:{arm}"
+    page = paired.get(_compare_path(a, b)).text
+    (href,) = re.findall(r'<th scope="row"><a href="([^"]+)">', task_diff(page))
+
+    assert html.unescape(href) == trial_path(run, arm, task)
+    assert caption_of(page) == f"Task diff: {a} against {b}"
+    reply = paired.get(html.unescape(href))
+    assert reply.status == 200
+    assert f"<dt>Arm</dt><dd>{shown(arm)}</dd>" in reply.text
+
+
+def test_task_diff_is_not_shown_for_an_unmatched_pair(unlike: Site) -> None:
+    page = unlike.get(_compare_path(f"{PAIR}:{ARM_A}", f"{UNALIKE}:{ARM_A}"))
+
+    assert page.status == 200
+    assert "<td>unmatched" in page.text
+    assert "<h2>Task diff</h2>" not in page.text
+    assert "task-diff" not in page.text
+
+
+@pytest.mark.parametrize(
+    ("pair", "said"),
+    [
+        ({"a": f"{PAIR}:{ARM_A}"}, f"a pair is two arms, got {PAIR}:{ARM_A} twice"),
+        ({"a": f"{RUN}:{ARM_A}"}, f"{RUN}:{ARM_A} is not among the arms chosen."),
+        ({"b": ARM_B}, f"expected an arm as RUN:ARM, got '{ARM_B}'"),
+    ],
+)
+def test_a_pair_that_is_not_two_of_the_arms_chosen_is_refused(
+    paired: Site, pair: dict[str, str], said: str
+) -> None:
+    reply = paired.get(with_pair(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}", **pair))
+
+    assert reply.status == 404
+    assert "<h1>Not found</h1>" in reply.text
+    assert shown(said) in reply.text
