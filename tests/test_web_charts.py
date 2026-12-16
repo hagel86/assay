@@ -991,3 +991,19 @@ def test_a_scatter_name_whose_end_falls_exactly_on_the_plot_s_edge_stays_on_the_
 
     assert attr(tagged(on, "chart-label")[0], "text-anchor") == "start"
     assert attr(tagged(past, "chart-label")[0], "text-anchor") == "end"
+
+
+def test_a_scatter_tick_that_would_leave_the_view_stays_inside_it() -> None:
+    """The last tick of the scale of cost stands at the plot's right edge on both drawings,
+    where a value of six characters would be cut off by the edge of the view: on each it is kept
+    inside, to the width of half the value at that drawing's type."""
+    wide, _ = svg_of(_scatter(SPOTS))
+    narrow, _ = svg_of(_scatter(SPOTS), "narrow")
+    costs = lambda root: {  # noqa: E731 — the ticks of the scale of cost, by what they say
+        text_of(one): attr(one, "x") for one in tagged(root, "tick") if "." in text_of(one)
+    }
+
+    assert costs(wide) == {"0.0000": "56", "0.5000": "232", "1.0000": "395.82"}
+    assert costs(narrow) == {"0.0000": "64", "0.5000": "204", "1.0000": "337.68"}
+    assert 395.82 + 0.62 * 13 * len("1.0000") / 2 <= 420
+    assert 337.68 + 0.62 * 12 * len("1.0000") / 2 <= 360
