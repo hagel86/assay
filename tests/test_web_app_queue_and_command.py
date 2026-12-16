@@ -495,5 +495,5 @@ def test_a_status_that_is_no_status_is_refused_with_a_page_saying_not_found(site
 
 
 def test_the_queue_is_titled_Queue_however_it_is_read(site: Site) -> None:
-    for path in ("/", "/?status=all", "/?status=pending_review", f"/?source=ledger&status=all"):
+    for path in ("/", "/?status=all", "/?status=pending_review", "/?source=ledger&status=all"):
         assert "<title>assay review – Queue</title>" in site.get(path).text, path
