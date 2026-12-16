@@ -30,6 +30,7 @@ from assay.eval.replay import (
     decode_events,
     load_transcript,
 )
+from assay.eval.report import ArmReport
 from assay.eval.store import EvalArm, EvalRun, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
@@ -435,3 +436,64 @@ def _median(values: Sequence[float]) -> float | None:
     if len(ordered) % 2:
         return ordered[middle]
     return (ordered[middle - 1] + ordered[middle]) / 2
+
+
+# --- a cohort over time --------------------------------------------------------------------------
+
+BY_MODEL = "model"  # a series per model, the harness fixed
+BY_HARNESS = "harness"  # a series per harness, the model fixed
+
+
+@dataclass(frozen=True)
+class Moment:
+    """One arm of one run on a trend: when it ran, what it made of its tasks, and what tells
+    it from the arm before it in its series."""
+
+    run: EvalRun
+    arm: EvalArm
+    report: ArmReport | None
+    adapter: str | None
+    differences: tuple[str, ...]
+    joined: bool
+
+    @property
+    def incomplete(self) -> bool:
+        return False
+
+    @property
+    def hollow(self) -> bool:
+        return False
+
+    @property
+    def marks(self) -> tuple[str, ...]:
+        return ()
+
+
+@dataclass(frozen=True)
+class Trend:
+    """One series of a trend: the arms of one facet's value across a cohort's runs, in the
+    order the runs were made."""
+
+    name: str
+    moments: tuple[Moment, ...]
+
+
+@dataclass(frozen=True)
+class Trends:
+    """A cohort's runs over time, read by one facet."""
+
+    facet: str
+    fixed: str
+    series: tuple[Trend, ...]
+
+
+def trends(
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    cohort: tuple[str, str],
+    facet: str,
+    fixed: str,
+) -> Trends:
+    """The ``cohort``'s runs over time by ``facet``, the other of model and harness ``fixed``."""
+    return Trends(facet, fixed, ())
