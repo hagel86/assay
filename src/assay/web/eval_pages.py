@@ -280,9 +280,9 @@ _UNMEASURED = "unmeasured"
 _HATCHED = re.compile(r'class="bar bar-hatch"')
 _COST = """<h2>Cost</h2>
 <p class="hint">{rule}</p>
-{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All: mean</th>"""
-_COST += """<th scope="col">All: measured</th><th scope="col">Passing: mean</th>"""
-_COST += """<th scope="col">Passing: measured</th></tr></thead>
+{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (USD)</th>"""
+_COST += """<th scope="col">n of N</th><th scope="col">Passing mean (USD)</th>"""
+_COST += """<th scope="col">p of P</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
