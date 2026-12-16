@@ -369,8 +369,9 @@ def called(
     """An arm's tool calls per trial over its ``trials``, as its report counts them: over the
     finished trials — done, with an outcome — those that hold a count give the mean and the
     median, counted beside the finished and beside those that hold none; where any counted
-    trial's transcript was cut the figures are a lower bound. Where the arm cannot be measured
-    ``why`` stands instead of every figure."""
+    trial's transcript was cut the figures are a lower bound — a cut transcript that cannot be
+    read holds no count, and makes them none. Where the arm cannot be measured ``why`` stands
+    instead of every figure."""
     finished = [one for one in trials if _finished(one)]
     if why is not None:
         return Called(len(finished), 0, len(finished), None, None, False, why)
@@ -382,7 +383,7 @@ def called(
         missing=len(finished) - len(counts),
         mean=_mean(counts),
         median=_median(counts),
-        lower_bound=any(cut for _, cut in found),
+        lower_bound=any(cut for count, cut in found if count is not None),
         unmeasured=None,
     )
 

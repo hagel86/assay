@@ -1737,6 +1737,12 @@ def wide_of(part: str) -> ET.Element:
     return wide
 
 
+def narrow_of(part: str) -> ET.Element:
+    """The narrow drawing of a section's chart, as a tree."""
+    (narrow,) = [root for root, _ in svgs(part) if "chart-narrow" in attr(root, "class").split()]
+    return narrow
+
+
 def test_cost_table_prints_four_decimals_and_says_harness_reported(priced: Site) -> None:
     """The cost section says its figures are the harness's own, in USD, and prints a cost to
     four decimals — the tenth of a cent."""
@@ -2155,6 +2161,7 @@ CLI = "arm-d"  # the arm of the cli adapter, which emits none
 CALLS_ARMS = [f"{CALLS}:{one}" for one in (ARM_A, ARM_B, THIRD, CLI)]
 FAILED_ONLY = "failed-only-2026-12-05"  # a run that kept the failed trials' transcripts only
 NONE_KEPT = "none-kept-2026-12-04"  # a run that kept no transcript at all
+UNREADABLE = "unreadable-2026-12-03"  # a run whose kept transcripts cannot be read
 CALLS_TITLE = "Tool calls per trial"
 CALLS_RULE = "tool-call events; finished trials incl. excluded outcomes"
 NO_CALLS = "No arm's tool calls were counted."
@@ -2177,7 +2184,9 @@ def calling(unlike: Site, tmp_path: Path) -> Site:
     kept every trial's transcript: arm-a's first trial made 14 calls, on a transcript that was
     cut, and its second has none kept; arm-b's made none, then 5, and it holds a trial that
     never finished, of 9; arm-c's one trial has none kept; arm-d is the cli adapter's.
-    ``FAILED_ONLY`` kept the failed trials' transcripts only, ``NONE_KEPT`` none."""
+    ``FAILED_ONLY`` kept the failed trials' transcripts only, ``NONE_KEPT`` none. In
+    ``UNREADABLE`` each arm's one trial keeps a cut transcript that cannot be read: arm-a's
+    is no event, and arm-b's blob is gone."""
     at_hand = load_eval_config(tmp_path / "assay-eval.yaml")
     emitting = _emitting(at_hand)
     with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=10))) as catalog:
@@ -2205,6 +2214,25 @@ def calling(unlike: Site, tmp_path: Path) -> Site:
         make_trial(store, CALLS, CLI, TASK_ID, Outcome.PASSED)
         pending = store.plan_trials(CALLS, [(ARM_B, "github:acme/gone:9", 0)])[0]
         _kept(store, pending, _events(*["tool_call"] * 9))
+        make_run(store, catalog, emitting, UNREADABLE, (ARM_A, ARM_B), status="finished")
+        _kept(
+            store,
+            make_trial(store, UNREADABLE, ARM_A, TASK_ID, Outcome.PASSED),
+            "this line is no event\n",
+            cut=True,
+        )
+        gone = make_trial(store, UNREADABLE, ARM_B, TASK_ID, Outcome.PASSED)
+        # its own bytes: a blob is stored once for every trial that kept it, so one shared
+        # with a later-kept transcript would be written again
+        _kept(
+            store,
+            gone,
+            json.dumps({"seq": 1, "kind": "tool_call", "text": "of this trial alone"}) + "\n",
+            cut=True,
+        )
+        (kept,) = [one for one in store.artifacts(gone.trial_id) if one.kind == TRANSCRIPT]
+        digest = kept.blob_ref.removeprefix("sha256:")
+        (catalog.root / "blobs" / digest[:2] / digest).unlink()
         for run_id, store_rule in ((FAILED_ONLY, "failed"), (NONE_KEPT, "none")):
             kept = replace(emitting, replay=replace(emitting.replay, store=store_rule))
             make_run(store, catalog, kept, run_id, (ARM_A,), status="finished")
@@ -2234,7 +2262,14 @@ def test_compare_tool_call_table_gives_mean_and_median_and_says_not_measured(
     part = section(page, "Tool calls")
 
     assert f'<p class="hint">{CALLS_RULE}</p>' in part
-    assert head_of(part) == ["Arm", "Mean", "Median", "Counted", "No transcript", "Lower bound"]
+    assert head_of(part) == [
+        "Arm",
+        "Mean",
+        "Median",
+        "Counted n of N",
+        "No transcript",
+        "Lower bound",
+    ]
     assert calls_rows(page) == [
         [ARM_A, "≥ 14", "≥ 14", "1 of 2", "1", "yes"],
         [ARM_B, "2.5", "2.5", "2 of 2", "0", "no"],
@@ -2302,25 +2337,58 @@ def test_an_arm_whose_run_kept_failed_trials_transcripts_only_is_not_measured(
     ]
 
 
+def test_an_arm_whose_kept_transcripts_cannot_be_read_is_not_measured_and_no_lower_bound(
+    calling: Site,
+) -> None:
+    """An arm whose finished trials' transcripts were kept and cannot be read holds no count:
+    not measured, its trials among those with no transcript, and — where such a transcript was
+    cut — no lower bound, as no figure stands to be one. The page itself stands."""
+    reply = calling.get(
+        _compare_path(f"{UNREADABLE}:{ARM_A}", f"{UNREADABLE}:{ARM_B}", f"{CALLS}:{ARM_B}")
+    )
+
+    assert reply.status == 200
+    assert calls_rows(reply.text) == [
+        [ARM_A, "not measured", "not measured", "0 of 1", "1", "no"],
+        [f"{UNREADABLE}:{ARM_B}", "not measured", "not measured", "0 of 1", "1", "no"],
+        [f"{CALLS}:{ARM_B}", "2.5", "2.5", "2 of 2", "0", "no"],  # arm-b is two arms here
+    ]
+
+
 def test_tool_call_bars_give_mean_and_median_per_arm_with_a_legend(calling: Site) -> None:
     """A solid bar for what an arm called per trial on average and a hatched one for its
-    median, each with its value over it — bare of the prefix, which says of the trials kept —
-    an arm with no count having neither and said so once; the two series named in a legend."""
+    median, each with its value over it — "≥" before the values of an arm whose figures are a
+    lower bound, on both drawings and in the line under the chart, and before no other — an
+    arm with no count having neither and said so once; the two series named in a legend."""
     part = section(calling.get(_compare_path(*CALLS_ARMS)).text, "Tool calls")
 
     assert bar_classes(part) == ["bar bar-solid", "bar bar-hatch"] * 2
+    said = ["not measured"]  # what an arm with no count is said, once on the wide drawing
     assert [text_of(one) for one in tagged(wide_of(part), "chart-value")] == [
-        "14",
-        "14",
+        "≥ 14",
+        "≥ 14",
         "2.5",
         "2.5",
-        "not measured",
-        "not measured",
+        *said,
+        *said,
     ]
-    assert summary_in(part) == (
-        f"Mean: {ARM_A} 14, {ARM_B} 2.5, {THIRD} not measured, {CLI} not measured. "
-        f"Median: {ARM_A} 14, {ARM_B} 2.5, {THIRD} not measured, {CLI} not measured."
+    assert [text_of(one) for one in tagged(narrow_of(part), "chart-value")] == [
+        "≥ 14",
+        "≥ 14",
+        "2.5",
+        "2.5",
+        *said,
+        *said,
+        *said,
+        *said,  # once a series on the narrow drawing
+    ]
+    told = (
+        f"Mean: {ARM_A} ≥ 14, {ARM_B} 2.5, {THIRD} not measured, {CLI} not measured. "
+        f"Median: {ARM_A} ≥ 14, {ARM_B} 2.5, {THIRD} not measured, {CLI} not measured."
     )
+    assert summary_in(part) == told
+    for drawing, _ in svgs(part):  # each drawing's description says what that line says
+        assert text_of(by_id(drawing, attr(drawing, "aria-labelledby").split()[1])) == told
     assert re.findall(r'<li><span class="swatch (swatch-\w+)"></span> (.*?)</li>', part) == [
         ("swatch-solid", "Mean"),
         ("swatch-hatch", "Median"),
@@ -2402,7 +2470,11 @@ def test_tool_call_chart_is_a_named_image_and_its_desc_equals_its_summary(callin
     part = section(page, "Tool calls")
 
     assert caption(page, "tool-calls") == CALLS_TITLE
+    told = summary_in(part)
+    assert told, "the chart has a line under it"
     assert len(svgs(part)) == 2, "a drawing for a wide window and one for a narrow"
     for drawing, _ in svgs(part):
-        assert text_of(by_id(drawing, attr(drawing, "aria-labelledby").split()[0])) == CALLS_TITLE
+        named = attr(drawing, "aria-labelledby").split()
+        assert text_of(by_id(drawing, named[0])) == CALLS_TITLE
+        assert text_of(by_id(drawing, named[1])) == told
     _named_image(page, "Tool calls", "tool-calls", CALLS_TITLE)

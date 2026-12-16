@@ -15,6 +15,7 @@ from test_edit_statement import NOW, TASK_ID
 from test_web_app import OTHER
 from test_web_eval_pages import make_run, make_trial, write_eval_config
 
+from assay.catalog.errors import CatalogError
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
 from assay.eval.metrics import (
@@ -226,6 +227,94 @@ def test_truncated_transcript_sets_the_lower_bound_flag(
 
     assert tool_calls(catalog, store, whole) == (1, False)
     assert tool_calls(catalog, store, cut) == (2, True)
+
+
+def _blob(store: EvalStore, catalog: FileCatalog, trial: EvalTrial) -> Path:
+    """The file ``trial``'s transcript is stored as, in the catalog's blob store."""
+    (kept,) = [one for one in store.artifacts(trial.trial_id) if one.kind == "transcript"]
+    digest = kept.blob_ref.removeprefix("sha256:")
+    return catalog.root / "blobs" / digest[:2] / digest
+
+
+def test_a_transcript_whose_blob_is_gone_is_no_count(
+    stored: tuple[EvalStore, FileCatalog],
+) -> None:
+    """A transcript whose blob is no longer stored gives no count: nothing is left to say
+    what the agent called, so it is never read as zero."""
+    store, catalog = stored
+    trial = make_trial(store, RUN, "a", TASK_ID, Outcome.PASSED)
+    _kept(store, trial, _events("tool_call"))
+    _blob(store, catalog, trial).unlink()
+
+    assert tool_calls(catalog, store, trial) == (None, False)
+
+
+def test_a_transcript_whose_blob_is_corrupt_is_no_count(
+    stored: tuple[EvalStore, FileCatalog],
+) -> None:
+    """A transcript whose stored bytes no longer hash to its ref is not trusted for a count."""
+    store, catalog = stored
+    trial = make_trial(store, RUN, "a", TASK_ID, Outcome.PASSED)
+    _kept(store, trial, _events("tool_call"))
+    _blob(store, catalog, trial).write_bytes(
+        _events("tool_call", "tool_call", "tool_call").encode("utf-8")
+    )
+
+    assert tool_calls(catalog, store, trial) == (None, False)
+
+
+def test_a_transcript_that_is_not_utf8_is_no_count(
+    stored: tuple[EvalStore, FileCatalog],
+) -> None:
+    """A transcript stored as bytes that are not UTF-8 cannot be read for its events."""
+    store, catalog = stored
+    trial = make_trial(store, RUN, "a", TASK_ID, Outcome.PASSED)
+    store.put_artifact(trial.trial_id, "transcript", b"\xff\xfe\x00tool_call")
+
+    assert tool_calls(catalog, store, trial) == (None, False)
+
+
+def test_a_transcript_the_catalog_fails_to_give_is_no_count(
+    stored: tuple[EvalStore, FileCatalog], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A catalog that fails while giving the transcript costs that one trial its count, and
+    would cost the page its figure for the arm and nothing else."""
+
+    def failing(self: FileCatalog, ref: str) -> bytes:
+        raise CatalogError("the catalog cannot be read")
+
+    store, catalog = stored
+    trial = make_trial(store, RUN, "a", TASK_ID, Outcome.PASSED)
+    _kept(store, trial, _events("tool_call"))
+    monkeypatch.setattr(FileCatalog, "get_blob", failing)
+
+    assert tool_calls(catalog, store, trial) == (None, False)
+
+
+def test_a_cut_transcript_that_cannot_be_read_makes_the_figures_no_lower_bound(
+    stored: tuple[EvalStore, FileCatalog],
+) -> None:
+    """A cut transcript that cannot be read holds no count, so nothing of it stands under the
+    arm's figures: alone it leaves the arm with no figure and no lower bound, and beside a
+    whole transcript it leaves the figures whole. The cut is still said of the trial."""
+    store, catalog = stored
+    _kept(
+        store,
+        make_trial(store, RUN, "a", "github:acme/gone:0", Outcome.PASSED),
+        _events("tool_call"),
+    )
+    _kept(
+        store,
+        make_trial(store, RUN, "a", "github:acme/gone:1", Outcome.PASSED),
+        "this line is no event\n",
+        cut=True,
+    )
+    by_task = {one.task_id: one for one in store.trials(RUN, arm_id="a")}
+    whole, unreadable = by_task["github:acme/gone:0"], by_task["github:acme/gone:1"]
+
+    assert tool_calls(catalog, store, unreadable) == (None, True)
+    assert called(catalog, store, [unreadable]) == Called(1, 0, 1, None, None, False, None)
+    assert called(catalog, store, [whole, unreadable]) == Called(2, 1, 1, 1.0, 1.0, False, None)
 
 
 def _calls(store: EvalStore, counts: list[int | None]) -> list[EvalTrial]:

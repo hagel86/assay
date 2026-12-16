@@ -630,6 +630,41 @@ def test_a_series_an_arm_did_not_measure_draws_no_bar_and_says_so() -> None:
     ]
 
 
+def test_an_arm_whose_figures_are_a_lower_bound_has_at_least_before_each_of_them() -> None:
+    """An arm whose figures are a lower bound has "≥" before each of them: over its bars on
+    both drawings, and in the description and the line under the chart. Another arm's values
+    and the scale's marks are bare, and an arm that measured nothing is not said to be at
+    least anything."""
+    out = charts.bars(
+        [
+            charts.Bar("arm-a", 14.0, 14.0, lower_bound=True),
+            charts.Bar("arm-b", 2.5, None),
+            charts.Bar("arm-c", None, None),
+        ],
+        T,
+        legend=("Mean", "Median"),
+        said=lambda value: f"{value:g}",
+        title="Tool calls per trial",
+        empty="No arm's tool calls were counted.",
+    )
+    told = (
+        "Mean: arm-a ≥ 14, arm-b 2.5, arm-c not measured. "
+        "Median: arm-a ≥ 14, arm-b not measured, arm-c not measured."
+    )
+
+    (summary,) = re.findall(r'<p class="summary">(.*?)</p>', out, re.S)
+    assert html.unescape(summary) == told
+    for kind, values in (
+        ("wide", ["≥ 14", "≥ 14", "2.5", "not measured", "not measured"]),
+        ("narrow", ["≥ 14", "≥ 14", "2.5", "not measured", "not measured", "not measured"]),
+    ):
+        root, markup = svg_of(out, kind)
+        (desc,) = re.findall(r"<desc[^>]*>(.*?)</desc>", markup, re.S)
+        assert html.unescape(desc) == told
+        assert [text_of(one) for one in tagged(root, "chart-value")] == values
+        assert [text_of(one) for one in tagged(root, "tick")] == ["0", "5", "10", "15", "20"]
+
+
 def test_where_an_arm_measured_neither_series_the_wide_drawing_says_so_once() -> None:
     """On the wide drawing an arm that measured neither series has one not measured, over the
     middle of its column, and never past the ends of the plot; the narrow drawing keeps one
