@@ -31,6 +31,7 @@ from test_web_eval_pages import (
     _after,
     _pct,
     _text,
+    digest,
     make_run,
     make_trial,
     review_app,
@@ -503,6 +504,32 @@ def _rows(page: str) -> list[list[str]]:
 def _points(page: str) -> list[list[str]]:
     """The trends table's rows that are a point's."""
     return [one for one in _rows(page) if len(one) > 1]
+
+
+@pytest.mark.parametrize("path", [TIDES, f"{TIDES}?cohort={TREND}:{TREND}"])
+@pytest.mark.parametrize("origin", ["same", ""])
+def test_trends_is_get_only(waves: Site, path: str, origin: str) -> None:
+    """A POST to the trends page, from the app's own origin or from none, is refused with 405
+    and GET named as the one method it answers."""
+    reply = waves.post(path, {"reviewer": "hana"}, origin=origin)
+
+    assert reply.status == 405
+    assert reply.headers.get("allow") == "GET"
+    assert "These pages are read-only" in reply.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [TIDES, f"{TIDES}?cohort={TREND}:{TREND}", f"{TIDES}?cohort=none:none&facet=harness"],
+)
+def test_trends_writes_nothing(waves: Site, tmp_path: Path, path: str) -> None:
+    """Reading the trends page — its form alone, a cohort's page and the page of a cohort that
+    is none — leaves every byte of the catalog as it was."""
+    before = digest(tmp_path)
+
+    assert waves.get(path).status == 200
+
+    assert digest(tmp_path) == before
 
 
 def test_the_trends_page_offers_a_form_of_three_selects_and_nothing_else(tides: Site) -> None:
