@@ -21,6 +21,7 @@ import os
 import secrets
 import socket
 import sys
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -248,7 +249,9 @@ class WebApp:
         )
         with self._open() as catalog:
             records = catalog.list_records(wanted)
-            sources = sorted({record.source.source_id for record in catalog.list_records()})
+            every = catalog.list_records()
+            sources = sorted({record.source.source_id for record in every})
+        counts = Counter(record.admission_status.value for record in every)
         return pages.page(
             t,
             200,
@@ -259,6 +262,7 @@ class WebApp:
                 sources,
                 source=source,
                 status=status,
+                chips=pages.status_chips(t, counts, status),
             ),
         )
 
@@ -395,6 +399,15 @@ class WebApp:
     ) -> Response:
         verdicts = catalog.review_verdicts(record.task_id)
         edits = catalog.statement_edits(record.task_id)
+        # the way on: the first pending item whose task id sorts after this one, as the
+        # catalog lists them in that order, and where there is none, the first other one
+        pending = catalog.list_records(RecordFilter(statuses=(AdmissionStatus.PENDING_REVIEW,)))
+        after = [one.task_id for one in pending if one.task_id > record.task_id]
+        nxt = (
+            after[0]
+            if after
+            else next((one.task_id for one in pending if one.task_id != record.task_id), "")
+        )
         texts = {
             ref: catalog.get_blob(ref).decode("utf-8", "replace")
             for ref in (
@@ -416,7 +429,7 @@ class WebApp:
             )
         elif record.admission_status is AdmissionStatus.ADMITTED:
             actions = pages.RETIRE_HINT
-        body = pages.item_page(t, record, texts.__getitem__, verdicts, edits, note, actions)
+        body = pages.item_page(t, record, texts.__getitem__, verdicts, edits, note, actions, nxt)
         return pages.page(t, status, record.task_id, body)
 
 

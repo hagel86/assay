@@ -334,7 +334,7 @@ _WORDS = {  # each status, and every status at once, as a chip names it
 def chips(page: str) -> list[tuple[str, str, bool]]:
     """Each chip of the queue's statuses: where it goes, what it says, and whether it is the
     one the queue is read by."""
-    lists = re.findall(r'<ul aria-label="Statuses">\n(.*?)</ul>\n', page, re.S)
+    lists = re.findall(r'<ul class="chips" aria-label="Statuses">\n(.*?)</ul>\n', page, re.S)
     assert len(lists) == 1, "the page holds one list of status chips"
     read = re.findall(r'<li><a href="([^"]+)"( aria-current="true")?>(.*?)</a></li>\n', lists[0])
     return [(one, html.unescape(said), bool(current)) for one, current, said in read]
@@ -348,7 +348,7 @@ def test_queue_shows_a_count_chip_per_status(site: Site, tmp_path: Path) -> None
         every = catalog.list_records()
     counts = Counter(one.admission_status.value for one in every)
 
-    assert page.count('<ul aria-label="Statuses">') == 1
+    assert page.count('aria-label="Statuses"') == 1
     assert chips(page) == [
         (f"/?status={one}", f"{_WORDS[one]} ({counts[one]})", one == "pending_review")
         for one in _STATUSES
@@ -375,8 +375,8 @@ def test_queue_chips_are_a_list_after_the_form_and_not_a_nav(site: Site) -> None
     body = page[page.index("<main>") :]
 
     assert page.count("<nav") == 1
-    assert '<ul aria-label="Statuses">' in body, "the chips stand on the page"
-    assert body.index("</form>\n") < body.index('<ul aria-label="Statuses">')
+    chips_at = body.index('aria-label="Statuses"')
+    assert body.index("</form>\n") < chips_at
     assert body.index("</ul>\n") < body.index('<div class="table-wrap"')
 
 
@@ -399,10 +399,12 @@ def next_item(page: str) -> tuple[str, str] | str:
 def test_item_links_to_the_next_pending_item_by_task_id(site: Site) -> None:
     """The first pending item links to the pending item whose task id sorts after it; an item
     of another status links there too, as the way on does not depend on what it is."""
-    for shown in (TASK_ID, ADMITTED):
+    # the admitted item sorts before both pending ones, so its way on is the first of them
+    assert ADMITTED < TASK_ID < OTHER
+    for shown, way_on in ((TASK_ID, OTHER), (ADMITTED, TASK_ID)):
         page = site.get(item(shown)).text
 
-        assert next_item(page) == (item(OTHER), "Next pending item")
+        assert next_item(page) == (item(way_on), "Next pending item")
 
 
 def test_last_pending_item_links_to_the_first_other_pending_item(site: Site) -> None:
@@ -416,11 +418,12 @@ def test_with_no_pending_item_left_the_item_says_no_pending_items(
 ) -> None:
     with FileCatalog(tmp_path / SERVED, clock=FakeClock(NOW)) as catalog:
         queue.approve(catalog, OTHER, reviewer="hana", bucket="15_min_1_h", brief=BRIEF)
-    for shown in (TASK_ID, OTHER):
-        page = site.get(item(shown)).text
-
-        assert next_item(page) == "No pending items."
-        assert "Next pending item" not in page
+    page = site.get(item(TASK_ID)).text
+    assert next_item(page) == "No pending items."
+    assert "Next pending item" not in page
+    # the item just approved still has its way on: the one pending item left
+    page = site.get(item(OTHER)).text
+    assert next_item(page) == (item(TASK_ID), "Next pending item")
 
 
 def test_next_item_links_quote_their_identifiers(

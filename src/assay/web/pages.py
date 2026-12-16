@@ -15,7 +15,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from assay.catalog.records import (
     LEAK_KINDS,
@@ -80,7 +80,7 @@ _QUEUE = """<h1>Queue</h1>
 </select></label>
 <button type="submit">Show</button></p>
 </form>
-{table}<thead>
+{chips}{table}<thead>
 <tr>
 <th>Task</th><th>Source</th><th>Severity</th><th>Leak flags</th><th>F2P</th><th>P2P</th>
 <th>Merged</th></tr>
@@ -96,6 +96,13 @@ _QUEUE_ROW = (
     "<td>{flags}</td><td>{f2p}</td><td>{p2p}</td><td>{merged}</td></tr>\n"
 )
 _QUEUE_NONE = '<tr><td colspan="7">No items.</td></tr>\n'
+# the statuses of the queue as chips — a list, and not a nav: the nav is the one way back
+_CHIPS = '<ul class="chips" aria-label="Statuses">\n{items}</ul>\n'
+_CHIP = '<li><a href="/?{query}"{current}>{said}</a></li>\n'
+_CURRENT = ' aria-current="true"'
+# the way on from an item to the next pending one
+_NEXT = '<p class="next"><a href="/item/{href}">Next pending item</a></p>\n'
+_NO_PENDING = '<p class="next">No pending items.</p>\n'
 _OPTION = '<option value="{value}"{selected}>{text}</option>\n'
 _HEAD = """<h1>{task}</h1>
 <p>{status}, severity {severity}</p>
@@ -344,8 +351,10 @@ def queue_page(
     *,
     source: str,
     status: str,
+    chips: str = "",
 ) -> str:
-    """The queue: one row per record and the filters as they stand."""
+    """The queue: one row per record, the filters as they stand, and — where ``chips`` is
+    given — the statuses as chips between the two."""
     rows = "".join(
         _QUEUE_ROW.format(
             href=t(item_href(record.task_id)),
@@ -367,7 +376,27 @@ def queue_page(
         table=table_box("queue", f"{STATUS_WORDS[status]} items"),
         sources="".join(options),
         statuses="".join(statuses),
+        chips=chips,
         rows=rows or _QUEUE_NONE,
+    )
+
+
+def status_chips(t: Pen, counts: Mapping[str, int], current: str) -> str:
+    """The statuses as chips, each a link to the queue read by it that says how many items
+    stand under it, and one more for every status at once; the chip of ``current`` — the status
+    the queue is read by — says it is current, as a chip may, and never as a page."""
+    said = [(one, counts[one]) for one in STATUSES] + [
+        ("all", sum(counts[one] for one in STATUSES))
+    ]
+    return _CHIPS.format(
+        items="".join(
+            _CHIP.format(
+                query=urlencode({"status": one}),
+                current=_CURRENT if one == current else "",
+                said=t(f"{STATUS_WORDS[one]} ({count})"),
+            )
+            for one, count in said
+        )
     )
 
 
@@ -379,9 +408,12 @@ def item_page(
     edits: Sequence[StatementEdit],
     note: tuple[str, str] | None = None,
     actions: str = "",
+    nxt: str | None = None,
 ) -> str:
     """One item of the queue or of the catalog: all a reviewer reads before a verdict, then
-    ``actions``."""
+    ``actions``. ``nxt`` is the task id of the next pending item, the way on from this one;
+    an empty string where none is left, which says so; and ``None``, where nothing is asked
+    about it, says nothing."""
     href = t(item_href(record.task_id))
     gates = record.gates
     leaks = ", ".join(f"{one.kind} ({one.detail})" for one in record.statement_leaks)
@@ -420,6 +452,8 @@ def item_page(
     )
     if note is not None:
         body += _NOTE.format(kind=t(note[0]), role=_ROLES[note[0]], text=t(note[1]))
+    if nxt is not None:
+        body += _NO_PENDING if nxt == "" else _NEXT.format(href=t(item_href(nxt)))
     body += _STATEMENT.format(text=t(read(record.problem_statement_ref)), history=history)
     body += _TESTS.format(
         f2p_count=t(len(record.fail_to_pass)),
