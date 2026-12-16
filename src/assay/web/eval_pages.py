@@ -1149,7 +1149,7 @@ def _cost_section(
     }
     return _COST.format(
         rule=t(COST_RULE),
-        title=COST_TITLE,
+        title=t(COST_TITLE),
         chart=charts.bars(
             [
                 charts.Bar(
@@ -1227,7 +1227,7 @@ def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | No
         and arm.bootstrap_ci is not None
     ]
     return _COST_RATE.format(
-        title=COST_RATE_TITLE,
+        title=t(COST_RATE_TITLE),
         chart=charts.scatter(spots, t, id="cost-rate", x_said=_dollars, title=COST_RATE_TITLE),
         table=pages.table_box("cost-rate", COST_RATE_TITLE),
         rows="".join(
