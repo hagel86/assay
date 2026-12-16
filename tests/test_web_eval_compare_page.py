@@ -9,12 +9,14 @@ import re
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
 import pytest
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import OTHER, Site, shown
+from test_web_charts import attr, by_id, tagged, text_of
 from test_web_eval_pages import (
     ARM_A,
     ARM_B,
@@ -26,6 +28,7 @@ from test_web_eval_pages import (
     _block,
     _compare_path,
     _interval,
+    _pct,
     _terms,
     _text,
     make_run,
@@ -35,6 +38,7 @@ from test_web_eval_pages import (
     site,
     trial_path,
 )
+from test_web_eval_run_pages import rows_of, svgs
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
@@ -564,3 +568,278 @@ def test_compare_prints_the_cap_rule_note_when_a_run_has_a_per_trial_cap(differi
 
     assert f'<p class="flag">{CAP_NOTE}</p>\n' in capped
     assert "PR #271" not in uncapped
+
+
+# --- the arms charted: a table of each, and a chart -------------------------------------------
+
+DROPS = "drops-2026-12-04"  # two arms over two tasks: arm-a's trial of OTHER was an infra error
+EPOCHS = "epochs-2026-12-03"  # one arm whose one task has two epochs, one passed and one failed
+PENDING = "pending-2026-12-02"  # one arm whose one trial never finished
+UNPLOTTED = "not charted: other cohort"
+
+
+@pytest.fixture
+def charted(paired: Site, tmp_path: Path) -> Site:
+    """``paired``, with ``DROPS``, ``EPOCHS`` and ``PENDING``, each over the same tasks as
+    ``PAIR``."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=4))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, DROPS, (ARM_A, ARM_B), status="finished")
+        make_trial(store, DROPS, ARM_A, TASK_ID, Outcome.PASSED)
+        make_trial(store, DROPS, ARM_A, OTHER, Outcome.INFRA_ERROR)
+        make_trial(store, DROPS, ARM_B, TASK_ID, Outcome.PASSED)
+        make_trial(store, DROPS, ARM_B, OTHER, Outcome.PASSED)
+        make_run(store, catalog, config, EPOCHS, (ARM_A,), status="finished")
+        make_trial(store, EPOCHS, ARM_A, TASK_ID, Outcome.PASSED)
+        make_trial(store, EPOCHS, ARM_A, TASK_ID, Outcome.FAILED_TESTS, epoch=1)
+        make_run(store, catalog, config, PENDING, (ARM_A,), status="finished")
+        make_trial(store, PENDING, ARM_A, TASK_ID, None)
+    return paired
+
+
+@pytest.fixture
+def unlike_too(unlike: Site, tmp_path: Path) -> Site:
+    """``unlike`` with the runs of ``charted``, for a page that charts one cohort among two."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=4))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, DROPS, (ARM_A, ARM_B), status="finished")
+        make_trial(store, DROPS, ARM_A, TASK_ID, Outcome.PASSED)
+        make_trial(store, DROPS, ARM_A, OTHER, Outcome.INFRA_ERROR)
+        make_trial(store, DROPS, ARM_B, TASK_ID, Outcome.PASSED)
+        make_trial(store, DROPS, ARM_B, OTHER, Outcome.PASSED)
+    return unlike
+
+
+def rates(page: str) -> str:
+    """The pass rate section of a compare page: from its heading to the next of its level."""
+    return _after(page, "<h2>Pass rate</h2>").split("\n<h2>", 1)[0]
+
+
+def arm_rows(page: str) -> list[list[str]]:
+    """The rows of the table of arms, each as the text of its cells."""
+    return rows_of(rates(page))
+
+
+def arm_head(page: str) -> list[str]:
+    """The names of the table of arms' columns."""
+    head = rates(page)
+    head = head[: head.index("</thead>")]
+    return [text_of(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head, re.S)]
+
+
+def chart_labels(page: str) -> list[str]:
+    """The names of the arms the wide drawing of the page's pass rate chart plots."""
+    (wide, markup), _ = svgs(page)[0]
+    assert "chart-wide" in attr(wide, "class")
+    return [text_of(one) for one in tagged(wide, "chart-label")]
+
+
+def descs(page: str) -> list[str]:
+    """What each drawing of the page's pass rate chart says of itself, wide first."""
+    said = []
+    for root, _ in svgs(page):
+        desc = attr(root, "aria-labelledby").split()[1]
+        said.append(text_of(by_id(root, desc)))
+    return said
+
+
+def summary_of(page: str) -> str:
+    """The summary line under the page's pass rate chart."""
+    (found,) = re.findall(r'<p class="summary">(.*?)</p>', rates(page), re.S)
+    return _text(found)
+
+
+def test_per_arm_rows_give_what_the_report_says_of_each_arm(stored: Site, tmp_path: Path) -> None:
+    """One row per arm chosen: its model, its harness and version, its pass rate and intervals,
+    its valid, finished and planned trials and its dropped tasks, each what ``assay eval
+    report`` prints for its run; and for the pair, its pass rate over the tasks valid in both."""
+    a, b = f"{STORED}:{ARM_A}", f"{STORED}:{ARM_B}"
+    page = stored.get(_compare_path(a, b)).text
+    printed = json.loads(reported(tmp_path / "assay-eval.yaml", "report", STORED))
+    (pair,) = json.loads(reported(tmp_path / "assay-eval.yaml", "compare", a, b))["comparisons"]
+    by_arm = {one["arm_id"]: one for one in printed["arms"]}
+    assert pair["n_tasks"] == 3, "the two arms' valid tasks are all three"
+
+    assert arm_rows(page) == [
+        [
+            ref,
+            by_arm[arm]["model"],
+            f"{by_arm[arm]['harness']} {by_arm[arm]['harness_version']}",
+            _pct(by_arm[arm]["pass_at_1"]),
+            _interval(by_arm[arm]["bootstrap_ci"]),
+            _interval(by_arm[arm]["wilson_ci"]),
+            f"{by_arm[arm]['valid_trials']} / {by_arm[arm]['finished_trials']}"
+            f" / {by_arm[arm]['planned_trials']}",
+            str(len(by_arm[arm]["dropped_tasks"])),
+            _pct(rate),
+            "",
+        ]
+        for ref, arm, rate in ((a, ARM_A, pair["pass_at_1_a"]), (b, ARM_B, pair["pass_at_1_b"]))
+    ]
+    assert arm_head(page) == [
+        "Arm",
+        "Model",
+        "Harness",
+        "Pass@1 on its own valid tasks",
+        "Bootstrap CI",
+        "Wilson CI",
+        "Valid / finished / planned",
+        "Dropped tasks",
+        f"Pass@1 on the 3 tasks valid in both {a} and {b}",
+        "Mark",
+    ]
+
+
+def test_pair_pass_rate_is_over_the_tasks_valid_in_both_beside_each_arm_s_own(
+    unlike_too: Site,
+) -> None:
+    """Where a side of the pair dropped a task, its pass rate over the tasks valid in both is
+    not the one over its own valid tasks; each column says what it is over."""
+    a, b = f"{DROPS}:{ARM_A}", f"{DROPS}:{ARM_B}"
+    page = unlike_too.get(_compare_path(a, b)).text
+    row = next(one for one in arm_rows(page) if one[0] == a)
+
+    assert (row[3], row[8]) == ("100.0%", "100.0%"), "arm-a passed the one task both made valid"
+    assert arm_head(page)[8] == f"Pass@1 on the 1 tasks valid in both {a} and {b}"
+    b_row = next(one for one in arm_rows(page) if one[0] == b)
+    assert (b_row[3], b_row[8]) == ("100.0%", "100.0%"), "arm-b passed both its own"
+    assert [one[7] for one in arm_rows(page)] == ["1", "0"], "dropped tasks, by arm"
+
+
+def test_wilson_interval_is_shown_when_defined_and_says_not_defined_otherwise(
+    charted: Site,
+) -> None:
+    """A Wilson interval is defined where every task scores 0 or 1, and is said not to be where
+    a task's epochs split; the bootstrap interval is defined for both."""
+    page = charted.get(_compare_path(f"{PAIR}:{ARM_A}", f"{EPOCHS}:{ARM_A}")).text
+    (defined, undefined) = [one[5] for one in arm_rows(page)]
+
+    assert re.fullmatch(r"\[[0-9.]+%, [0-9.]+%\]", defined), defined
+    assert undefined == "not defined"
+    assert all(re.fullmatch(r"\[[0-9.]+%, [0-9.]+%\].*", one[4]) for one in arm_rows(page))
+
+
+def test_pass_rate_chart_draws_only_arms_of_the_first_arms_cohort(unlike_too: Site) -> None:
+    """The chart is of the first arm's cohort: an arm chosen of another cohort has its row in
+    the table, marked as not charted, and no point on the chart."""
+    chosen = [f"{PAIR}:{ARM_A}", f"{UNALIKE}:{ARM_A}", f"{PAIR}:{ARM_B}"]
+    page = unlike_too.get(_compare_path(*chosen)).text
+
+    assert chart_labels(page) == [chosen[0], chosen[2]]
+    rows = arm_rows(page)
+    assert [one[0] for one in rows] == chosen
+    assert rows[1] == [chosen[1], UNPLOTTED]
+    assert [one[-1] for one in rows] == ["", UNPLOTTED, ""]
+
+
+def test_cross_cohort_url_charts_no_arm_of_the_other_cohort(unlike_too: Site) -> None:
+    """Of two arms of two cohorts the chart draws the first arm's alone; the table names the
+    other, as not charted; and their pair is not ranked."""
+    page = unlike_too.get(_compare_path(f"{PAIR}:{ARM_A}", f"{UNALIKE}:{ARM_A}")).text
+
+    assert chart_labels(page) == [f"{PAIR}:{ARM_A}"]
+    assert arm_rows(page)[1] == [f"{UNALIKE}:{ARM_A}", UNPLOTTED]
+    assert "<td>unmatched" in page
+
+
+def test_an_arm_of_a_run_with_no_finished_trial_is_listed_and_draws_no_point(
+    charted: Site,
+) -> None:
+    page = charted.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PENDING}:{ARM_A}")).text
+
+    assert chart_labels(page) == [f"{PAIR}:{ARM_A}"]
+    assert arm_rows(page)[1] == [
+        f"{PENDING}:{ARM_A}",
+        "m1",
+        "fake 1.0",
+        "not measured",
+        "not measured",
+        "not defined",
+        "0 / 0 / 1",
+        "0",
+        "not measured",
+        "no finished trials",
+    ]
+
+
+def test_chart_desc_and_summary_say_the_delta_is_on_the_tasks_valid_in_both_when_a_side_drops(
+    charted: Site,
+) -> None:
+    """Where a side of the pair dropped a task, the chart says its dots are each arm's own and
+    the delta is over the tasks valid in both; where neither did, it says nothing of the kind."""
+    a, b = f"{DROPS}:{ARM_A}", f"{DROPS}:{ARM_B}"
+    page = charted.get(_compare_path(a, b)).text
+    said = (
+        "dots are pass@1 on each arm's own valid tasks (a: 1, b: 2); "
+        "the pairwise delta is on the 1 tasks valid in both"
+    )
+
+    assert descs(page) == [summary_of(page)]
+    assert summary_of(page).endswith(said), summary_of(page)
+    alike = charted.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
+    assert "dots are pass@1" not in alike
+    assert alike.count("has the highest pass rate") == len(descs(alike)) + 1
+
+
+def test_compare_chart_desc_equals_its_summary(charted: Site) -> None:
+    for chosen in (
+        [f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}"],
+        [f"{DROPS}:{ARM_A}", f"{DROPS}:{ARM_B}"],
+        [f"{PAIR}:{ARM_A}", f"{EPOCHS}:{ARM_A}", f"{DROPS}:{ARM_B}"],
+    ):
+        page = charted.get(_compare_path(*chosen)).text
+
+        assert len(descs(page)) == 2, "a drawing for a wide window and one for a narrow"
+        assert set(descs(page)) == {summary_of(page)}
+
+
+def test_compare_reads_no_cost_blob_before_the_cost_section(
+    paired: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A compare page reads no blob of an agent log for a cost: the report it builds of a run
+    is given no costs to look for."""
+    read: list[str] = []
+    get_blob = FileCatalog.get_blob
+
+    def counting(self: FileCatalog, ref: str, *args: Any, **given: Any) -> bytes:
+        read.append(ref)
+        return get_blob(self, ref, *args, **given)
+
+    monkeypatch.setattr(FileCatalog, "get_blob", counting)
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        logs = {
+            one.agent_log_ref
+            for one in EvalStore(catalog).trials(RUN)
+            if one.agent_log_ref is not None
+        }
+    page = paired.get(_compare_path(f"{RUN}:{ARM_A}", f"{RUN}:{ARM_B}"))
+
+    assert page.status == 200
+    assert "<h2>Pass rate</h2>" in page.text
+    assert read, "the page read a blob: the counting saw what it read"
+    assert not logs & set(read), sorted(logs & set(read))
+
+
+def test_compare_urls_quote_their_identifiers(paired: Site, tmp_path: Path) -> None:
+    """A run and an arm whose names hold what a query reads specially: the picker's option for
+    the arm, as a form sends it, opens the comparison of it, with the option still selected."""
+    run, arm, twin = 'quirk&y#run?"x/1', 'arm&b#c?"/d', 'quirk&y#run?"x/2'
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=5))) as catalog:
+        store = EvalStore(catalog)
+        for run_id in (run, twin):
+            make_run(store, catalog, config, run_id, (arm,), status="finished")
+            make_trial(store, run_id, arm, TASK_ID, Outcome.PASSED)
+    picker = paired.get("/eval/compare").text
+    offered = [html.unescape(one) for one in re.findall(r'<option value="([^"]*)"', picker)]
+    chosen = [one for one in offered if one.rpartition(":")[0] in (run, twin)]
+    assert sorted(chosen) == sorted([f"{run}:{arm}", f"{twin}:{arm}"]), "as the picker offers them"
+
+    page = paired.get("/eval/compare?" + urlencode({"arm": chosen}, doseq=True))
+
+    assert page.status == 200, page.text[:300]
+    assert re.findall(r'<option value="([^"]*)" selected', page.text) == list(map(shown, chosen))
+    assert [one[0] for one in arm_rows(page.text)] == chosen
+    assert shown(run) in rates(page.text) and shown(arm) in rates(page.text)
