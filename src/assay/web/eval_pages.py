@@ -362,7 +362,7 @@ def _run_page(
             share=t(_pct(report.max_excluded_share)),
             flags=flags,
             arms_table=pages.table_box("arms", "Arms"),
-            arms="".join(_arm_row(t, one) for one in report.arms),
+            arms="".join(_arm_row(t, one, run_id) for one in report.arms),
             pass_rate=_pass_rate(t, report.arms),
             trials=listed,
             cost_note=t(_COST_NOTE),
@@ -382,6 +382,12 @@ def _filter_of(
     if outcome is not None and outcome not in {one.value for one in Outcome}:
         raise ValueError(f"No such outcome: {outcome!r}.")
     return arm, outcome
+
+
+def _run_path(run_id: str, query: Mapping[str, str]) -> str:
+    """The path of a run's page with ``query`` behind it: the run one path segment, and each
+    value of the query written as a query writes one, whatever it holds."""
+    return f"/eval/run/{quote(run_id, safe='')}?{urlencode(query)}"
 
 
 def _first(query: Mapping[str, tuple[str, ...]], name: str) -> str | None:
@@ -429,8 +435,7 @@ def _trials_of(
         }
         again["all"] = "1"
         said = _SHOWING.format(shown=shown, total=chosen, **words)
-        href = f"/eval/run/{quote(run_id, safe='')}?{urlencode(again)}"
-        all_ = _SHOW_ALL.format(href=t(href))
+        all_ = _SHOW_ALL.format(href=t(_run_path(run_id, again)))
     elif chosen != stored:
         said = _COUNT.format(count=chosen, trials="trial" if chosen == 1 else "trials", **words)
     note = _LISTING.format(said=said, all=all_) if said else ""
@@ -994,13 +999,19 @@ def _printed(t: Pen, catalog: FileCatalog, artifact: EvalArtifact) -> str:
     return f'<h3>{title}</h3>\n<pre id="{name}">{t(text)}</pre>\n'
 
 
-def _arm_row(t: Pen, arm: ArmReport) -> str:
+def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
+    """One arm of the arms table. Its name is a link to the page of the run's trials that are
+    this arm's, and each outcome it counted a link to the ones that ended in it."""
     trials = (
         f"{arm.planned_trials} / {arm.valid_trials} / {arm.finished_trials} / {arm.excluded_trials}"
     )
-    outcomes = ", ".join(f"{name}={count}" for name, count in sorted(arm.outcome_counts.items()))
+    its = f'<a href="{t(_run_path(run_id, {"arm": arm.arm_id}))}">{t(arm.arm_id)}</a>'
+    outcomes = ", ".join(
+        f'<a href="{t(_run_path(run_id, {"arm": arm.arm_id, "outcome": name}))}">{name}={count}</a>'
+        for name, count in sorted(arm.outcome_counts.items())
+    )
     return _ARM_ROW.format(
-        arm=t(arm.arm_id),
+        arm=its,
         harness=t(f"{arm.harness} {arm.harness_version}"),
         model=t(arm.model),
         tasks=t(arm.n_tasks),
@@ -1008,7 +1019,7 @@ def _arm_row(t: Pen, arm: ArmReport) -> str:
         trials=t(trials),
         passed=t(_pct(arm.pass_at_1)),
         ci=t(_interval(arm.bootstrap_ci)),
-        outcomes=t(outcomes),
+        outcomes=outcomes,
         wall=t(_seconds(arm.mean_wall_seconds)),
         tokens=t(_count(arm.total_tokens)),
         denied=t(arm.egress_denied),
@@ -1162,7 +1173,10 @@ def _statement(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
         if catalog.get_record(trial.task_id) is None:
             return t("none: the task was no record when the trial was planned")
         return t("none: the trial was planned before the ref was kept")
-    href = f"/item/{quote(trial.task_id, safe='')}/statement/{trial.statement_ref}"
+    # a ref is one path segment and is quoted as one; its own colon stays, for a blob is named
+    # `sha256:` and its hash, and the page's links to a statement's text name it so
+    ref = quote(trial.statement_ref, safe=":")
+    href = f"/item/{quote(trial.task_id, safe='')}/statement/{ref}"
     said = f'<a href="{t(href)}"><code>{t(trial.statement_ref)}</code></a>'
     record = catalog.get_record(trial.task_id)
     if record is not None and record.problem_statement_ref != trial.statement_ref:
