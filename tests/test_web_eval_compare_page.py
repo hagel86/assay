@@ -640,7 +640,7 @@ def test_cohort_header_warns_when_budget_backend_or_version_differ(differing: Si
         ["Budget per arm", "{}"]
     ]
     # and where they agree on all three nothing follows the header's terms
-    header = _after(alike, "<h2>Cohort</h2>")
+    header = _after(alike, "<h2>Cohort</h2>").split("\n<h2>", 1)[0]
     assert header.endswith("</dl>")
 
 
