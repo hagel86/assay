@@ -980,3 +980,14 @@ def test_a_scatter_s_words_are_escaped_and_its_names_cut_at_sixteen() -> None:
 def test_no_scatter_text_renders_under_11px_in_a_360px_window() -> None:
     for markup in re.findall(r"<svg [^>]*>.*?</svg>", _scatter(SPOTS), re.S):
         assert smallest_text_px(markup) >= 11
+
+
+def test_a_scatter_name_whose_end_falls_exactly_on_the_plot_s_edge_stays_on_the_right() -> None:
+    """A name stays to the right of its point so long as its end is no further than the plot's
+    right edge — exactly on it included; a hair past, it goes to the left."""
+    edge = 0.8284375  # on a scale of 1: a name of thirteen characters ends on the edge
+    on = svg_of(_scatter([charts.Spot("arm-012345678", edge, 0.5, 0.4, 0.6)]))[0]
+    past = svg_of(_scatter([charts.Spot("arm-012345678", 0.8284376, 0.5, 0.4, 0.6)]))[0]
+
+    assert attr(tagged(on, "chart-label")[0], "text-anchor") == "start"
+    assert attr(tagged(past, "chart-label")[0], "text-anchor") == "end"
