@@ -518,17 +518,23 @@ def test_every_chart_is_titled_by_a_heading_right_over_it_and_no_level_is_skippe
     element before it, with nothing between — with the words of the drawing's own title, so
     that a reader moving by headings is told what is drawn before it is drawn; and on every
     page a heading stands under one a level above it at most, so that no part of a page is
-    passed over. The pages of the hostile-values site are read too: a heading's words are read
-    as a browser shows them, whatever they hold."""
+    passed over. The pages of the hostile-values site are read too, its compared page among
+    them, which draws the same three charts under names holding markup: a heading's words are
+    read as a browser shows them, whatever they hold."""
     site, catalog = evals
     compared = site.get(f"/eval/compare?arm={DAY}:{ARM_A}&arm={RUN}:{ARM_A}")
     assert compared.status == 200, compared.text[:200]
-    titled: set[str] = set()
+    names = hostile[2]
+    under_markup = "/eval/compare?" + urlencode(
+        [("arm", f"{names['run']}:{names['arm']}"), ("arm", f"{names['again']}:{names['other']}")]
+    )
+    titled: dict[str, set[str]] = {}
     for asked_by, page in [
         *html_pages(site, catalog),
         (f"{DAY} against {RUN}, compared", compared.text),
         *html_pages(*plain),
         *html_pages(hostile[0], hostile[1] / CATALOG),
+        (under_markup, hostile[0].get(under_markup).text),
     ]:
         met = outline(page)
         levels: list[int] = []
@@ -544,9 +550,26 @@ def test_every_chart_is_titled_by_a_heading_right_over_it_and_no_level_is_skippe
                 )
                 between = page[before[4] : place]
                 assert between.strip() == "", (asked_by, between[:200])
-                titled.add(words)
+                titled.setdefault(asked_by, set()).add(words)
 
-    assert {"Pass rate per arm", "Agent time per trial", "Tokens per trial"} <= titled, titled
+    drawn = {"Pass rate per arm", "Agent time per trial", "Tokens per trial"}
+    assert drawn <= set().union(*titled.values()), titled
+    assert drawn <= titled[under_markup], titled[under_markup]
+
+
+def test_outline_reads_an_attributed_heading_and_a_drawing_as_a_browser_shows_them() -> None:
+    """A heading with attributes is read by its level and by its words — the markup inside them
+    dropped, its entities as a browser shows them — and where it ends; a drawing by the words
+    of its title, in the same way, and where it starts."""
+    heading = '<h3 id="net-title"><em>Net</em> &lt;gain&gt;</h3>\n'
+    drawing = (
+        '<svg role="img" aria-labelledby="net-title net-desc" class="chart chart-wide">\n'
+        '<title id="net-title">Net &lt;gain&gt;</title>\n'
+    )
+    assert outline(heading + drawing) == [
+        ("heading", "", 3, "Net <gain>", heading.index("\n")),  # the end of the element itself
+        ("drawing", "net", 0, "Net <gain>", len(heading)),
+    ]
 
 
 WORDS = {  # each status a queue can be read by, as its caption says it in words
