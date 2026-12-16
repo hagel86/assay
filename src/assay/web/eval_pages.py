@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from operator import attrgetter
+from typing import Any
 from urllib.parse import quote, unquote, urlencode
 
 from assay.catalog.blobs import BlobStoreError
@@ -20,16 +21,19 @@ from assay.eval.compare import render_json as render_compare_json
 from assay.eval.cost import trial_costs
 from assay.eval.flags import MEANINGS
 from assay.eval.metrics import (
+    Called,
     Cohort,
     Counted,
     Member,
     ScoredTask,
     Side,
     Timed,
+    called,
     cohorts,
     task_flips,
     timed,
     tokens,
+    unmeasured_by,
 )
 from assay.eval.replay import (
     STDERR,
@@ -45,6 +49,7 @@ from assay.eval.report import (
     EmptyReportError,
     Report,
     build_report,
+    load_blob_config,
     per_trial_cap,
     render_json,
 )
@@ -299,6 +304,27 @@ COST_TITLE = "Cost per trial"
 COST_RULE = "USD, harness-reported; finished trials incl. excluded outcomes"
 COST_RATE_TITLE = "Cost against pass rate"
 _NO_COST = "No arm's harness reported a cost."
+_CALLS = """<h2>Tool calls</h2>
+<p class="hint">{rule}</p>
+{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean</th>"""
+_CALLS += """<th scope="col">Median</th><th scope="col">Counted</th>"""
+_CALLS += """<th scope="col">No transcript</th><th scope="col">Lower bound</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+</div>
+"""
+_CALL_ROW = (
+    '<tr><th scope="row">{arm}</th><td class="num">{mean}</td><td class="num">{median}</td>'
+    '<td class="num">{n}</td><td class="num">{missing}</td><td>{bound}</td></tr>\n'
+)
+CALLS_TITLE = "Tool calls per trial"
+CALLS_RULE = "tool-call events; finished trials incl. excluded outcomes"
+_NO_CALLS = "No arm's tool calls were counted."
+_YES = "yes"
+_NO = "no"
+_NOT_READ = "—"
 _NOT_DEFINED = "not defined"
 _NOT_CHARTED = (
     '<p class="flag">These arms use different tasks or prompts, so they are not charted'
@@ -642,13 +668,16 @@ def _compare_page(
             # what each arm charted cost in agent time, then in tokens
             measures = _measures(t, store, cohort, reports)
             # and what its harness reported it cost, that against its pass rate
-            costs = _cost_sections(t, store, catalog, config, cohort, _joins(cohort, pair))
+            joined = _joins(cohort, pair)
+            costs = _cost_sections(t, store, catalog, config, cohort, joined)
+            # and how many tools its agent called per trial, where the pair is of one cohort
+            calls = _calls_section(t, store, catalog, config, cohort) if joined else ""
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
         pairs = compared.comparisons if compared is not None else ()
         view += _pass_rates(t, store, reports, arms, groups, cohort, pair, pairs)
         if compared is None:  # nothing could be compared: the note says why
-            result = view + diff + measures + costs
+            result = view + diff + measures + costs + calls
         else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
@@ -661,10 +690,11 @@ def _compare_page(
                 + diff
                 + measures
                 + costs
+                + calls
                 + _COMPARISON.format(json=t(_as_printed(render_compare_json(compared))))
             )
         # the hatching a hatched bar is filled with, held once
-        result += _hatch(measures + costs)
+        result += _hatch(measures + costs + calls)
     return pages.page(
         t,
         200,
@@ -1233,6 +1263,77 @@ def _cost_rate_row(t: Pen, member: Member, charted: Sequence[Member], arm: ArmRe
 
 def _dollars(value: float) -> str:
     return f"{value:.4f}"
+
+
+def _calls_section(
+    t: Pen, store: EvalStore, catalog: FileCatalog, config: EvalConfig, cohort: Cohort
+) -> str:
+    """The tool calls of each arm of the ``cohort`` charted, per trial: a chart over the arms
+    that hold a count, and a table of every arm with the mean and the median over its finished
+    trials that hold a count, how many that is beside how many were finished, how many finished
+    trials hold none, and whether a cut transcript makes the figures a lower bound. An arm is
+    not measured, and says why, where its run kept no transcript of its passing trials or its
+    adapter emits no events. Only the finished trials of the arms charted have their
+    transcripts read; where the pair named is of two cohorts the section does not stand."""
+    stored: dict[str, Mapping[str, Any]] = {}
+    found = {}
+    for member in cohort.members:
+        run_id = member.run.run_id
+        if run_id not in stored:
+            stored[run_id] = load_blob_config(catalog, member.run.config_blob)
+        trials = store.trials(run_id, arm_id=member.arm.arm_id)
+        found[member] = called(
+            catalog, store, trials, why=unmeasured_by(stored[run_id], member.arm, config)
+        )
+    return _CALLS.format(
+        rule=t(CALLS_RULE),
+        chart=charts.bars(
+            [
+                charts.Bar(_arm_named(member, cohort.members), one.mean, one.median)
+                for member, one in found.items()
+            ],
+            t,
+            id="tool-calls",
+            legend=("Mean", "Median"),
+            said=_calls,
+            title=CALLS_TITLE,
+            empty=_NO_CALLS,
+        ),
+        table=pages.table_box("tool-calls", CALLS_TITLE),
+        rows="".join(_call_row(t, member, cohort.members, one) for member, one in found.items()),
+    )
+
+
+def _call_row(t: Pen, member: Member, charted: Sequence[Member], one: Called) -> str:
+    """One arm of the tool calls table: the mean and the median as the chart writes them, each
+    with "≥" before it where a cut transcript makes the figures a lower bound, or as not
+    measured — with why, where the arm cannot be measured; how many finished trials hold a
+    count beside how many were finished, and how many hold none; and whether the figures are
+    a lower bound."""
+    arm = t(_arm_named(member, charted))
+    if one.unmeasured is not None:
+        return _CALL_ROW.format(
+            arm=arm,
+            mean=t(f"{NOT_MEASURED}: {one.unmeasured}"),
+            median=t(NOT_MEASURED),
+            n=t(f"{one.n} of {one.finished}"),
+            missing=t(_NOT_READ),
+            bound=t(_NO),
+        )
+    bound = "≥ " if one.lower_bound else ""
+    return _CALL_ROW.format(
+        arm=arm,
+        mean=t(f"{bound}{NOT_MEASURED if one.mean is None else _calls(one.mean)}"),
+        median=t(f"{bound}{NOT_MEASURED if one.median is None else _calls(one.median)}"),
+        n=t(f"{one.n} of {one.finished}"),
+        missing=t(str(one.missing)),
+        bound=t(_YES if one.lower_bound else _NO),
+    )
+
+
+def _calls(value: float) -> str:
+    """Tool calls per trial as they are written: a whole number bare, else its tenth."""
+    return f"{value:.0f}" if value == int(value) else f"{value:.1f}"
 
 
 def _token_state(reports: Mapping[str, Report | None], member: Member) -> str:
