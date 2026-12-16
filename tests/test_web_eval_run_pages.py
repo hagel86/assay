@@ -158,7 +158,7 @@ def test_the_runs_page_is_titled_eval_runs(site: Site) -> None:
 
     assert page.status == 200
     assert "<title>assay review – Eval runs</title>" in page.text
-    assert "<h1>Eval runs</h1>" in page.text
+    assert "<h1>Runs</h1>" in page.text
 
 
 def test_a_run_that_is_not_stored_is_said_not_found_with_its_name(site: Site) -> None:

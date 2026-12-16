@@ -14,7 +14,7 @@ import io
 import json
 import re
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -35,7 +35,7 @@ from assay.eval.adapters.base import ReplayEvent
 from assay.eval.config import load_eval_config
 from assay.eval.replay import store_transcript
 from assay.eval.run import run_compare, run_replay, run_report
-from assay.eval.store import EvalArm, EvalStore, EvalTrial
+from assay.eval.store import EvalArm, EvalRun, EvalStore, EvalTrial
 from assay.eval.types import EvalConfig, ReplaySpec, canonical_json
 from assay.review import queue
 from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
@@ -373,12 +373,17 @@ def test_the_queue_links_to_the_eval_pages_and_they_list_the_runs(site: Site) ->
     rows = table[: table.index("</tbody>")].rstrip("\n")
     assert rows == (
         '<tr><td><a href="/eval/run/night-2026-12-09">night-2026-12-09</a></td>'
-        "<td>running</td><td>arm-a (m1), arm-b (m2)</td>"
+        "<td>2026-12-10 21:00</td><td>running</td>"
+        '<td><a href="/eval/compare?arm=night-2026-12-09%3Aarm-a">arm-a (m1)</a>, '
+        '<a href="/eval/compare?arm=night-2026-12-09%3Aarm-b">arm-b (m2)</a></td>'
+        '<td class="num">5</td>'
         '<td><label class="progress"><progress value="4" max="5"></progress>'
         "5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; "
         "1 pending</label></td></tr>\n"
-        '<tr><td><a href="/eval/run/day-2026-12-08">day-2026-12-08</a></td><td>finished</td>'
-        "<td>arm-a (m1)</td>"
+        '<tr><td><a href="/eval/run/day-2026-12-08">day-2026-12-08</a></td>'
+        "<td>2026-12-10 09:00</td><td>finished</td>"
+        '<td><a href="/eval/compare?arm=day-2026-12-08%3Aarm-a">arm-a (m1)</a></td>'
+        '<td class="num">1</td>'
         '<td><label class="progress"><progress value="1" max="1"></progress>1 trial: 1 passed'
         "</label></td></tr>"
     )
@@ -453,6 +458,12 @@ def _terms(body: str) -> list[list[str]]:
     listed = listed[: listed.index("</dl>")]
     pairs = re.findall(r"<dt>(.*?)</dt>\s*<dd>(.*?)</dd>", listed)
     return [[_text(term), _text(said)] for term, said in pairs]
+
+
+def _made(run: EvalRun) -> str:
+    """When a run was made, as the runs table writes it: the time it is stamped with, to the
+    minute."""
+    return datetime.fromisoformat(run.created_at).strftime("%Y-%m-%d %H:%M")
 
 
 def _pct(value: float | None) -> str:
@@ -926,10 +937,19 @@ def _config_of(tmp_path: Path) -> EvalConfig:
 
 def test_a_run_with_no_trial_is_listed_as_having_none(site: Site, tmp_path: Path) -> None:
     with FileCatalog(tmp_path / CATALOG) as catalog:
-        make_run(EvalStore(catalog), catalog, _config_of(tmp_path), "bare-2026-12-10", (ARM_A,))
-    rows = {cells[0]: cells for cells in _cells(site.get("/eval/").text, "<h1>Eval runs</h1>")}
+        store = EvalStore(catalog)
+        make_run(store, catalog, _config_of(tmp_path), "bare-2026-12-10", (ARM_A,))
+        bare = next(run for run in store.list_runs() if run.run_id == "bare-2026-12-10")
+    rows = {cells[0]: cells for cells in _cells(site.get("/eval/").text, "<h1>Runs</h1>")}
 
-    assert rows["bare-2026-12-10"] == ["bare-2026-12-10", "running", "arm-a (m1)", "0 trials"]
+    assert rows["bare-2026-12-10"] == [
+        "bare-2026-12-10",
+        _made(bare),
+        "running",
+        "arm-a (m1)",
+        "0",
+        "0 trials",
+    ]
 
 
 def test_an_epoch_of_nine_digits_is_read_as_a_number_and_one_digit_more_is_no_page(

@@ -255,7 +255,7 @@ def test_run_web_serves_the_eval_pages_of_the_eval_config_it_is_given(
     (status, page), (eval_status, eval_page) = asked
     assert '<a href="/eval/">Evals</a>' in page, page[:400]
     assert eval_status == 200, (eval_status, eval_page[:200])
-    assert "<h1>Eval runs</h1>" in eval_page, eval_page[:400]
+    assert "<h1>Runs</h1>" in eval_page, eval_page[:400]
 
 
 # --- the command's arguments ----------------------------------------------------------------------

@@ -8,6 +8,7 @@ what ``assay eval compare --json`` prints.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from operator import attrgetter
 from urllib.parse import quote, unquote, urlencode
 
@@ -61,21 +62,22 @@ EDITED = "The task's statement was edited after this trial was planned."
 NOT_MEASURED = "not measured"
 DEGENERATE = " (degenerate)"  # said of an interval that is one point wide
 
-_RUNS = """<h1>Eval runs</h1>
+_RUNS = """<h1>Runs</h1>
 <p>Read-only: these pages read the catalog the eval config names and write nothing.</p>
 <p><a href="/eval/compare">Compare arms</a></p>
 {runs}
 """
 _RUNS_TABLE = """{table}<thead>
-<tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
+<tr><th>Run</th><th>Created</th><th>Status</th><th>Arms</th><th>Trials</th><th>Progress</th></tr>
+</thead>
 <tbody>
 {rows}</tbody>
 </table>
 </div>
 """
 _RUN_ROW = (
-    '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{status}</td><td>{arms}</td>'
-    "<td>{trials}</td></tr>\n"
+    '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{created}</td><td>{status}</td>'
+    '<td>{arms}</td><td class="num">{trials}</td><td>{progress}</td></tr>\n'
 )
 _NO_RUNS = '<p class="note">No runs yet.</p>'
 # a run's progress beside the words that say how far it got; the words are the bar's label
@@ -1248,14 +1250,33 @@ def _count(value: int | None) -> str:
 
 
 def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
-    arms = ", ".join(f"{arm.arm_id} ({arm.model})" for arm in store.arms(run.run_id))
+    """One run of the runs table: when it was made, how it stands, each of its arms as a link
+    to the comparison page with that arm chosen, how many trials it holds, and how far they
+    got."""
+    arms = ", ".join(
+        f'<a href="{t(_chosen(f"{run.run_id}:{arm.arm_id}"))}">{t(arm.arm_id)} ({t(arm.model)})</a>'
+        for arm in store.arms(run.run_id)
+    )
+    status = store.run_status(run.run_id)
     return _RUN_ROW.format(
         href=t(quote(run.run_id, safe="")),
         run=t(run.run_id),
+        created=t(_stamped(run.created_at)),
         status=t(run.status),
-        arms=t(arms),
-        trials=_progress(t, store.run_status(run.run_id)),
+        arms=arms,
+        trials=t(sum(status.by_status.values())),
+        progress=_progress(t, status),
     )
+
+
+def _stamped(created: str) -> str:
+    """When a run was made, to the minute, in UTC as the store stamps it."""
+    return datetime.fromisoformat(created).strftime("%Y-%m-%d %H:%M")
+
+
+def _chosen(arm: str) -> str:
+    """The path of the comparison page with ``arm`` — a run's and an arm's id — chosen."""
+    return f"/eval/compare?{urlencode({'arm': arm})}"
 
 
 def _progress(t: Pen, status: RunStatus) -> str:
