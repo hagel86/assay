@@ -167,10 +167,10 @@ _COMPARE = """{head}<form method="get" action="/eval/compare">
 </form>
 {note}{result}"""
 _OPTION = '<option value="{arm}"{selected}{disabled}>{run}: {arm_id} ({model}){hint}</option>\n'
-_GROUP = '<optgroup label="{run}">\n{options}</optgroup>\n'
+_GROUP = '<optgroup label="{label}">\n{options}</optgroup>\n'
 _PAIRS = """<h2>Pairs</h2>
 {table}<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
-<th>CI</th><th>{p}</th><th>MDE</th><th>Status</th></tr></thead>
+<th>CI</th><th>{p}</th><th>MDE</th><th>Status</th><th>Dropped a/b</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
@@ -242,7 +242,8 @@ _TASK_ROW = (
 )
 _PAIR_ROW = (
     "<tr><td>{a}</td><td>{b}</td><td>{verdict}</td><td>{better}</td><td>{tasks}</td>"
-    "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td></tr>\n"
+    "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td>"
+    "<td>{dropped}</td></tr>\n"
 )
 _FACT = "<dt>{name}</dt><dd>{value}</dd>\n"
 _NO_FLAGS = "<h2>Flags</h2>\n<p>No flag is set on this trial.</p>\n"
@@ -405,6 +406,12 @@ def _trial_page(
     )
 
 
+def _eight(hashed: str) -> str:
+    """The first eight hex digits of a stored hash, which names itself by its algorithm and a
+    colon before them."""
+    return hashed.partition(":")[2][:8]
+
+
 def _compare_page(
     store: EvalStore,
     catalog: FileCatalog,
@@ -412,7 +419,7 @@ def _compare_page(
     query: Mapping[str, tuple[str, ...]],
     t: Pen,
 ) -> Response:
-    """The compare page: every arm to choose from, under its run, and for two arms or more
+    """The compare page: every arm to choose from, under its cohort, and for two arms or more
     what ``assay eval compare --json`` prints with each pair laid out, then where the pair
     named by ``a`` and ``b`` — the first two chosen where neither is named — disagrees task
     by task. With one arm chosen, the arms that can be compared with it are offered as such,
@@ -427,6 +434,9 @@ def _compare_page(
     # The run of a reference is what stands before its last colon, as ``ArmRef.parse`` reads it.
     chosen = [run for run in runs if any(ref.rpartition(":")[0] == run.run_id for ref in arms)]
     against = chosen[0] if len(arms) == 1 and chosen else None
+    # each cohort's groups of options, a run's at a time with its arms counted, in the order
+    # of the cohort's newest run
+    offered: dict[tuple[str, str], list[tuple[str, int]]] = {}
     for run in runs:
         group = ""
         for arm in store.arms(run.run_id):
@@ -445,7 +455,17 @@ def _compare_page(
             )
         if not group:
             continue
-        options += _GROUP.format(run=t(run.run_id), options=group)
+        cohort = (run.task_set_hash, run.prompt_hash)
+        offered.setdefault(cohort, []).append((group, group.count("<option")))
+    for (task_set, prompt), members in offered.items():
+        counted = sum(number for _, number in members)
+        options += _GROUP.format(
+            label=t(
+                f"task set {_eight(task_set)} · prompt {_eight(prompt)} · {counted} "
+                + ("arm" if counted == 1 else "arms")
+            ),
+            options="".join(group for group, _ in members),
+        )
     note = result = ""
     if arms and len(arms) < 2:
         note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
@@ -540,6 +560,7 @@ def _pair_row(t: Pen, one: Comparison) -> str:
         p=t(_pvalue(one.p_adjusted)),
         mde=t(_pct(one.mde)),
         status=t("incomplete" if one.incomplete else "complete"),
+        dropped=t(f"{len(one.dropped_a)} / {len(one.dropped_b)}"),
     )
 
 

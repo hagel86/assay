@@ -45,8 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped tasks — and, for the pair the task diff is of, its pass rate over the tasks valid in
   both. An arm chosen of another cohort is in the table as not charted and on no chart. Where a
   side of the pair dropped a task the chart says what its dots and the delta are over. The
-  picker says that adding arms changes adjusted p-values, and the pairs table's p column says
-  whether its values are raw or Holm-adjusted. A run with a per-trial token cap brings the note
+  picker groups the arms by cohort, each group named by the first eight hex digits of its task
+  set's hash and of its prompt's and by how many arms it holds, and says that adding arms
+  changes adjusted p-values; the pairs table's p column says whether its values are raw or
+  Holm-adjusted, and its last column, "Dropped a/b", says how many tasks each side dropped. A
+  run with a per-trial token cap brings the note
   that the rule a cap is counted by changed. `assay.eval.metrics.cohorts` gives the groups.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
