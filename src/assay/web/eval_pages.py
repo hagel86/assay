@@ -68,7 +68,8 @@ _RUNS = """<h1>Runs</h1>
 {runs}
 """
 _RUNS_TABLE = """{table}<thead>
-<tr><th>Run</th><th>Created</th><th>Status</th><th>Arms</th><th>Trials</th><th>Progress</th></tr>
+<tr><th scope="col">Run</th><th scope="col">Created</th><th scope="col">Status</th>
+<th scope="col">Arms</th><th scope="col">Trials</th><th scope="col">Progress</th></tr>
 </thead>
 <tbody>
 {rows}</tbody>
@@ -95,10 +96,12 @@ _RUN = """{head}<dl>
 <dt>Max excluded share</dt><dd>{share}</dd>
 </dl>
 {flags}<h2>Arms</h2>
-{arms_table}<thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
-<th>Planned / valid / finished / excluded</th><th>Dropped tasks</th><th>pass@1</th>
-<th>Bootstrap CI</th>
-<th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th><th>Cost</th></tr></thead>
+{arms_table}<thead><tr><th scope="col">Arm</th><th scope="col">Harness</th>
+<th scope="col">Model</th><th scope="col">Tasks</th><th scope="col">Epochs</th>
+<th scope="col">Planned / valid / finished / excluded</th><th scope="col">Dropped tasks</th>
+<th scope="col">pass@1</th><th scope="col">Bootstrap CI</th>
+<th scope="col">Outcomes</th><th scope="col">Mean wall</th><th scope="col">Tokens</th>
+<th scope="col">Egress denied</th><th scope="col">Cost</th></tr></thead>
 <tbody>
 {arms}
 </tbody>
