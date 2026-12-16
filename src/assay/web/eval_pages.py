@@ -248,7 +248,7 @@ _TIME_ROW = (
     '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
 )
 _TOKENS = """<h2>Tokens</h2>
-<h3>{title}</h3>
+{few}<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean input</th>"""
 _TOKENS += (
     """<th scope="col">Mean output</th><th scope="col">Measured</th><th scope="col">State</th>"""
@@ -269,6 +269,7 @@ TIME_RULE = "agent time; finished trials incl. excluded outcomes"
 NO_PASSING = "no passing trials with a value"
 FEW_TRIALS = "Small sample: fewer than 10 trials measured."
 _FEW = 10  # the trials a mean of an arm's times stands on, under which the section says so
+_TEN_TASKS = 10  # the tasks an arm's rate stands on, under which the arm is a small sample
 _NO_TIME = "No arm measured its agent time."
 TOKENS_TITLE = "Tokens per trial"
 _NO_TOKENS = "No arm measured its tokens."
@@ -1021,12 +1022,13 @@ def _tokens_section(
     """The tokens of each arm of the ``cohort`` charted: a chart over the arms that hold a
     count, and a table of every arm with the mean input and the mean output over its measured
     trials, how many that is beside how many were finished, and its run's report's state for
-    its counts."""
+    its counts. Where a plotted arm's rate stands on few tasks, the section says so."""
     found = {
         member: tokens(store.trials(member.run.run_id, arm_id=member.arm.arm_id))
         for member in cohort.members
     }
     return _TOKENS.format(
+        few=_few_tasks(reports, [member for member, one in found.items() if one.n > 0]),
         title=t(TOKENS_TITLE),
         chart=charts.bars(
             [
@@ -1055,6 +1057,25 @@ def _token_state(reports: Mapping[str, Report | None], member: Member) -> str:
     if report is None:
         return _UNMEASURED
     return next(one for one in report.arms if one.arm_id == member.arm.arm_id).tokens
+
+
+def _arm_of(reports: Mapping[str, Report | None], member: Member) -> ArmReport | None:
+    """The ``member``'s arm as its run's ``reports`` give it; none where its run finished no
+    trial and has no report."""
+    report = reports[member.run.run_id]
+    if report is None:
+        return None
+    return next(one for one in report.arms if one.arm_id == member.arm.arm_id)
+
+
+def _few_tasks(reports: Mapping[str, Report | None], plotted: Sequence[Member]) -> str:
+    """The note that an arm's figures stand on a small sample, in the words the pass rate chart
+    uses: where any ``plotted`` arm's report stands on fewer than ten tasks, and nowhere
+    else."""
+    stood = [_arm_of(reports, member) for member in plotted]
+    if all(arm is None or arm.n_tasks >= _TEN_TASKS for arm in stood):
+        return ""
+    return f'<p class="flag">{charts.SMALL}</p>\n'
 
 
 def _token_row(t: Pen, member: Member, charted: Sequence[Member], one: Counted, state: str) -> str:

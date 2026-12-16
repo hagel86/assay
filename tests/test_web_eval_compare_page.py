@@ -1504,13 +1504,14 @@ def test_each_section_s_chart_is_a_named_image_on_both_its_drawings(
 
 
 _ABOVE_TIME = f'<p class="hint">{TIME_LABEL}</p>\n<p class="flag">{FEW_TRIALS}</p>\n'
+_ABOVE_TOKENS = f'<p class="flag">{charts.SMALL}</p>\n'  # the metered arms stand on few tasks
 
 
 @pytest.mark.parametrize(
     ("heading", "drawing", "name", "above"),
     [
         ("Time", "time", "Agent time per trial", _ABOVE_TIME),
-        ("Tokens", "tokens", "Tokens per trial", ""),
+        ("Tokens", "tokens", "Tokens per trial", _ABOVE_TOKENS),
     ],
 )
 def test_each_chart_is_titled_by_a_heading_of_its_own_above_it(
