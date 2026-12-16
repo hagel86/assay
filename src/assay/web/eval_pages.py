@@ -316,6 +316,7 @@ COST_RATE_TITLE = "Cost against pass rate"
 _NO_COST = "No arm's harness reported a cost."
 _CALLS = """<h2>Tool calls</h2>
 <p class="hint">{rule}</p>
+<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean</th>"""
 _CALLS += """<th scope="col">Median</th><th scope="col">Counted n of N</th>"""
 _CALLS += """<th scope="col">No transcript</th><th scope="col">Lower bound</th></tr></thead>
@@ -1317,6 +1318,7 @@ def _calls_section(
         )
     return _CALLS.format(
         rule=t(CALLS_RULE),
+        title=CALLS_TITLE,
         chart=charts.bars(
             [
                 charts.Bar(
