@@ -50,6 +50,7 @@ from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
 from assay.eval.store import EvalStore
 from assay.types import Outcome
+from assay.web import charts
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
 _FIXTURES = (paired, site)
@@ -1482,13 +1483,14 @@ def test_each_section_s_chart_is_a_named_image_on_both_its_drawings(
 
 
 _ABOVE_TIME = f'<p class="hint">{TIME_LABEL}</p>\n<p class="flag">{FEW_TRIALS}</p>\n'
+_ABOVE_TOKENS = f'<p class="flag">{charts.SMALL}</p>\n'  # the metered arms stand on few tasks
 
 
 @pytest.mark.parametrize(
     ("heading", "drawing", "name", "above"),
     [
         ("Time", "time", "Agent time per trial", _ABOVE_TIME),
-        ("Tokens", "tokens", "Tokens per trial", ""),
+        ("Tokens", "tokens", "Tokens per trial", _ABOVE_TOKENS),
     ],
 )
 def test_each_chart_is_titled_by_a_heading_of_its_own_above_it(
@@ -1539,6 +1541,62 @@ def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
         '<svg role="img" '
     )
     assert rows_of(many)[0][1:3] == ["1.0 s", "10 of 10"]
+
+
+def test_the_tokens_chart_notes_a_small_sample_where_a_plotted_arm_stands_on_fewer_than_ten_tasks(
+    metered: Site, tmp_path: Path
+) -> None:
+    """Where any arm charted with a token count has a report that stands on fewer than ten
+    tasks, the section says so above the chart's title — the one arm that does, beside another
+    that stands on ten; where every plotted arm stands on ten, it says nothing, and an arm with
+    no count of its own says nothing, on however few tasks."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    plenty = "counted-2026-12-06"
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=7))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, plenty, (ARM_A, ARM_B, THIRD), status="finished")
+        for number in range(10):
+            make_trial(
+                store,
+                plenty,
+                ARM_A,
+                f"github:acme/tokens:{number}",  # a task no record holds
+                Outcome.PASSED,
+                input_tokens=1000,
+                output_tokens=100,
+            )
+        make_trial(
+            store, plenty, ARM_B, TASK_ID, Outcome.PASSED, input_tokens=5000, output_tokens=50
+        )
+        make_trial(store, plenty, THIRD, TASK_ID, Outcome.PASSED)  # no count: nothing plotted
+
+    def tokens_of(*arms: str) -> str:
+        return section(
+            metered.get(_compare_path(*(f"{plenty}:{one}" for one in arms))).text, "Tokens"
+        )
+
+    few = section(metered.get(_compare_path(*METERED_ARMS)).text, "Tokens")
+    mixed = tokens_of(ARM_A, ARM_B, THIRD)
+    many = tokens_of(ARM_A, THIRD)
+    noted = f'<h2>Tokens</h2>\n<p class="flag">{charts.SMALL}</p>\n<h3>Tokens per trial</h3>\n<svg '
+
+    assert (
+        bar_classes(mixed)
+        == [  # arm-a's and arm-b's; the third arm's counts stand on none
+            "bar bar-solid",
+            "bar bar-hatch",
+        ]
+        * 2
+    )
+    assert rows_of(mixed)[1][3] == "1 of 1", "arm-b's figure stands on one trial, so one task"
+    assert few.startswith(noted)
+    assert mixed.startswith(noted), "arm-b's figure stands on one task"
+    assert bar_classes(many) == ["bar bar-solid", "bar bar-hatch"], "arm-a alone is plotted"
+    assert rows_of(many)[0][3] == "10 of 10", "arm-a's figure stands on ten tasks"
+    assert charts.SMALL not in many
+    assert many.startswith(  # the chart's title, then the chart
+        '<h2>Tokens</h2>\n<h3>Tokens per trial</h3>\n<svg role="img" '
+    )
 
 
 def test_token_table_gives_input_and_output_means_over_measured_trials(
