@@ -639,6 +639,47 @@ def test_cohort_header_warns_when_budget_backend_or_version_differ(differing: Si
     assert [term for term in cohort_terms(alike) if term[0] == "Budget per arm"] == [
         ["Budget per arm", "{}"]
     ]
+    # and where they agree on all three nothing follows the header's terms
+    header = _after(alike, "<h2>Cohort</h2>")
+    assert header.endswith("</dl>")
+
+
+def test_an_agreed_field_is_passed_over_and_the_fields_after_it_are_still_read(
+    differing: Site,
+) -> None:
+    """Where the arms charted hold one budget but not one sandbox backend, the one warning is
+    of the backend."""
+    page = differing.get(_compare_path(f"{PAIR}:{ARM_A}", f"{SHELL}:{ARM_A}")).text
+
+    assert warnings_of(page) == [
+        f"The sandbox backend differs: docker ({PAIR}:{ARM_A}) and openshell ({SHELL}:{ARM_A})."
+    ]
+
+
+def test_a_warning_names_three_values_first_to_last_joined_by_and(
+    paired: Site, tmp_path: Path
+) -> None:
+    """Where three arms charted hold three budgets, the warning names each value with the
+    first arm that holds it, the last two joined by and."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    others = ("tight-2026-12-05", "loose-2026-12-05")
+    caps = ('{"max_tokens_per_trial": 100}', '{"max_tokens_per_trial": 900}')
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=5))) as catalog:
+        store = EvalStore(catalog)
+        for run_id, budget in zip(others, caps, strict=True):
+            make_run(
+                store, catalog, config, run_id, (ARM_A,), status="finished", budget_json=budget
+            )
+            make_trial(store, run_id, ARM_A, TASK_ID, Outcome.PASSED)
+    page = paired.get(
+        _compare_path(f"{PAIR}:{ARM_A}", f"{others[0]}:{ARM_A}", f"{others[1]}:{ARM_A}")
+    ).text
+
+    assert warnings_of(page) == [
+        f"The budget differs: {{}} ({PAIR}:{ARM_A}), "
+        f'{{"max_tokens_per_trial": 100}} ({others[0]}:{ARM_A}) and '
+        f'{{"max_tokens_per_trial": 900}} ({others[1]}:{ARM_A}).'
+    ]
 
 
 def test_compare_prints_the_cap_rule_note_when_a_run_has_a_per_trial_cap(differing: Site) -> None:
