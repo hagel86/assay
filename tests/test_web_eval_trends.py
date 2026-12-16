@@ -555,9 +555,7 @@ def test_the_trends_page_offers_a_form_of_three_selects_and_nothing_else(tides: 
     page = tides.get(TIDES)
 
     assert page.status == 200
-    assert (
-        '<a href="/eval/compare">Compare arms</a>\n<h1>Trends</h1>\n'  # the way back is the nav's
-    ) in page.text
+    assert "</nav>\n<main>\n<h1>Trends</h1>\n" in page.text  # no crumb: the way back is the nav's
     assert '<form method="get" action="/eval/trends">' in page.text
     assert re.findall(r'<select name="([^"]+)">', page.text) == ["cohort", "facet", "fixed"]
     assert _options(page.text, "cohort") == [
@@ -567,6 +565,19 @@ def test_the_trends_page_offers_a_form_of_three_selects_and_nothing_else(tides: 
     assert _options(page.text, "facet") == [("model", "by model"), ("harness", "by harness")]
     assert _options(page.text, "fixed") == [("", "a cohort first")]
     assert "<svg" not in page.text and "<table" not in page.text
+
+
+@pytest.mark.parametrize("path", [TIDES, f"{TIDES}?cohort={TREND}:{TREND}"])
+def test_the_trends_page_has_no_crumb(tides: Site, path: str) -> None:
+    """The trends page has no crumb, with a cohort read or without one: the only page above it,
+    the comparison of arms, is a destination of the nav, which the page carries. Its title opens
+    ``main``, and nothing outside the nav leads to the compare page."""
+    page = tides.get(path)
+
+    assert page.status == 200
+    assert page.text.count("</nav>\n<main>\n<h1>Trends</h1>\n") == 1
+    _, rest = page.text.split("</nav>\n", 1)
+    assert "/eval/compare" not in rest and "Compare arms" not in rest
 
 
 def test_a_cohort_alone_is_read_by_model_with_its_first_harness_fixed(tides: Site) -> None:
