@@ -654,7 +654,8 @@ def test_where_an_arm_measured_neither_series_the_wide_drawing_says_so_once() ->
     (said,) = [one for one in tagged(edge, "chart-value") if text_of(one) == "not measured"]
     assert (attr(said, "x"), attr(said, "y")) == ("359.64", "186")
     left = 56.36  # where the plot starts: after its widest tick's words, "25.0 s"
-    assert left + (408 - left) / 7 * 6.5 - 50 <= 359.64 <= left + (408 - left) / 7 * 6.5
+    half = 0.62 * 13 * len("not measured") / 2
+    assert left + (408 - left) / 7 * 6.5 - half <= 359.64 <= left + (408 - left) / 7 * 6.5
     assert 359.64 + 0.62 * 13 * len("not measured") / 2 <= 408
     # the first of seven: kept inside the plot on the left as on the right
     first, _ = svg_of(_bars([seven[-1], *seven[:-1]]))
@@ -709,8 +710,8 @@ def test_the_two_values_of_an_arm_never_stand_within_a_line_of_each_other() -> N
 
 
 def test_where_arms_are_crowded_a_value_is_turned_up_and_a_name_cut_shorter() -> None:
-    """With room, a value stands upright over its bar; where eight or more arms leave less, it is
-    turned up to read along the bar, and from five arms on each name is cut to ten characters.
+    """Under eight arms a value stands upright over its bar; from eight arms on it is turned up
+    to read along the bar, and from five arms on each name is cut to ten characters.
     A turned value needs the more room over it: the scale gives the tallest bar a third, where
     an upright value asks an eighth; it reads up from the top of its bar, a little inside the
     plot's edge; and the two of an arm stand as their bars do, apart or not."""
