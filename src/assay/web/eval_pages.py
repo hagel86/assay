@@ -14,9 +14,13 @@ from assay.catalog.blobs import BlobStoreError
 from assay.catalog.errors import CatalogError
 from assay.catalog.store import FileCatalog
 from assay.eval.compare import (
+    ArmRef,
     Comparison,
     EmptyComparisonError,
+    ScoredTask,
+    Side,
     compare,
+    task_flips,
 )
 from assay.eval.compare import render_json as render_compare_json
 from assay.eval.cost import trial_costs
@@ -169,10 +173,25 @@ _PAIRS = """<h2>Pairs</h2>
 </tbody>
 </table>
 </div>
-<h2>Comparison</h2>
+"""
+_COMPARISON = """<h2>Comparison</h2>
 <p>What <code>assay eval compare --json</code> prints:</p>
 <pre id="compare-json">{json}</pre>
 """
+_TASK_DIFF = (
+    """<h2>Task diff</h2>
+{table}<thead><tr><th scope="col">Task</th>"""
+    """<th scope="col">{a}</th><th scope="col">{b}</th></tr></thead>
+{groups}</table>
+</div>
+"""
+)
+_ROWGROUP = '<tr><th scope="rowgroup" colspan="3">{name} ({count})</th></tr>\n'
+_TASK_GROUP = "<tbody>\n" + _ROWGROUP + "{rows}</tbody>\n"
+_TASK_ROW = (
+    '<tr><th scope="row"><a href="{href}">{task}</a></th>'
+    '<td class="num">{a}</td><td class="num">{b}</td></tr>\n'
+)
 _PAIR_ROW = (
     "<tr><td>{a}</td><td>{b}</td><td>{verdict}</td><td>{better}</td><td>{tasks}</td>"
     "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td></tr>\n"
@@ -203,7 +222,7 @@ def answer(
     if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
         return _run_page(store, catalog, config, unquote(parts[3]), t)
     if path == "/eval/compare":
-        return _compare_page(store, catalog, config, asked[1].get("arm", ()), t)
+        return _compare_page(store, catalog, config, asked[1], t)
     if (
         len(parts) == 8
         and parts[:3] == ["", "eval", "run"]
@@ -342,13 +361,16 @@ def _compare_page(
     store: EvalStore,
     catalog: FileCatalog,
     config: EvalConfig,
-    arms: tuple[str, ...],
+    query: Mapping[str, tuple[str, ...]],
     t: Pen,
 ) -> Response:
     """The compare page: every arm to choose from, under its run, and for two arms or more
-    what ``assay eval compare --json`` prints with each pair laid out. With one arm chosen,
-    the arms that can be compared with it are offered as such, and the others are not, each
-    saying why. A run with no arm is not listed: it has nothing to choose from."""
+    what ``assay eval compare --json`` prints with each pair laid out, then where the pair
+    named by ``a`` and ``b`` — the first two chosen where neither is named — disagrees task
+    by task. With one arm chosen, the arms that can be compared with it are offered as such,
+    and the others are not, each saying why. A run with no arm is not listed: it has nothing
+    to choose from."""
+    arms = query.get("arm", ())
     options = ""
     runs = store.list_runs()
     # The run of a reference is what stands before its last colon, as ``ArmRef.parse`` reads it.
@@ -378,20 +400,25 @@ def _compare_page(
         note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
     if len(arms) >= 2:
         try:
+            diff = _task_diff(
+                t, store, arms, _pair_of(arms, query.get("a", ()), query.get("b", ()))
+            )
             compared = compare(store, *arms, catalog=catalog, config=config)
-        # EmptyComparisonError is a ValueError too, so it is read before the other
+        # EmptyComparisonError is a ValueError too, so it is read before the other; only
+        # compare raises it, with the task diff already made, which then says what was dropped
         except EmptyComparisonError as error:
             note = f'<p class="note">{t(str(error))}.</p>\n'
+            result = diff
         except EvalStoreError as error:  # a run that is no run, or an arm it does not have
             return pages.said(t, 404, "Not found", str(error))
         except ValueError as error:  # an arm written some other way than RUN:ARM
             return pages.said(t, 404, "Not found", str(error))
         else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
-            result = _PAIRS.format(
-                table=pages.table_box("pairs", "Pairs"),
-                rows=rows,
-                json=t(_as_printed(render_compare_json(compared))),
+            result = (
+                _PAIRS.format(table=pages.table_box("pairs", "Pairs"), rows=rows)
+                + diff
+                + _COMPARISON.format(json=t(_as_printed(render_compare_json(compared))))
             )
     return pages.page(
         t,
@@ -443,6 +470,67 @@ def _pair_row(t: Pen, one: Comparison) -> str:
         mde=t(_pct(one.mde)),
         status=t("incomplete" if one.incomplete else "complete"),
     )
+
+
+def _pair_of(arms: Sequence[str], a: Sequence[str], b: Sequence[str]) -> tuple[str, str]:
+    """The pair the task diff is of, among the ``arms`` chosen: ``a`` and ``b`` as the query
+    names them; where it names neither, the first two arms chosen; and where it names one,
+    the first arm chosen that is not it."""
+    if a and b:
+        return a[0], b[0]
+    if a:
+        return a[0], _another(arms, a[0])
+    if b:
+        return _another(arms, b[0]), b[0]
+    return arms[0], _another(arms, arms[0])
+
+
+def _another(arms: Sequence[str], not_this: str) -> str:
+    """The first of the ``arms`` that is not ``not_this``; none there is, as an empty string."""
+    return next((one for one in arms if one != not_this), "")
+
+
+def _task_diff(t: Pen, store: EvalStore, chosen: Sequence[str], pair: tuple[str, str]) -> str:
+    """Where the ``pair`` disagrees, task by task: a table of six groups, each opened by its
+    name and count. The pair must be two of the ``chosen`` arms and is refused as a comparison
+    refuses an arm that is none; a pair whose runs do not join has none of it to show."""
+    chosen_refs = {ArmRef.parse(one) for one in chosen}
+    for named in pair:
+        if ArmRef.parse(named) not in chosen_refs:
+            raise ValueError(f"{named} is not among the arms chosen.")
+    flips = task_flips(store, *pair)
+    if flips.unmatched_reason is not None:
+        return ""
+    said = str(flips.a), str(flips.b)
+    return _TASK_DIFF.format(
+        table=pages.table_box("task-diff", t(f"Task diff: {said[0]} against {said[1]}")),
+        a=t(said[0]),
+        b=t(said[1]),
+        groups="".join(_task_group(t, name, tasks) for name, tasks in flips.groups),
+    )
+
+
+def _task_group(t: Pen, name: str, tasks: Sequence[ScoredTask]) -> str:
+    """One group of the task diff: its header with its count, and under it its tasks."""
+    return _TASK_GROUP.format(
+        name=t(name), count=len(tasks), rows="".join(_task_row(t, one) for one in tasks)
+    )
+
+
+def _task_row(t: Pen, one: ScoredTask) -> str:
+    """One task of the diff: a link to the trial of it a reader opens, and what each arm
+    made of it."""
+    return _TASK_ROW.format(
+        href=t(_trial_href(one.opened)),
+        task=t(one.task),
+        a=t(_side(one.a)),
+        b=t(_side(one.b)),
+    )
+
+
+def _side(side: Side | None) -> str:
+    """An arm's score on a task as passed over valid trials; not measured where it has none."""
+    return NOT_MEASURED if side is None else str(side)
 
 
 def _as_printed(text: str) -> str:
@@ -681,11 +769,9 @@ def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial, cost: float | Non
     ended = trial.outcome or trial.status
     if trial.error_code:
         ended = f"{ended} ({trial.error_code})"
-    href = f"/eval/run/{quote(trial.run_id, safe='')}/trial/{quote(trial.arm_id, safe='')}"
-    href += f"/{quote(trial.task_id, safe='')}/{trial.epoch}"
     return _TRIAL_ROW.format(
         arm=t(trial.arm_id),
-        href=t(href),
+        href=t(_trial_href(trial)),
         task=t(trial.task_id),
         epoch=t(trial.epoch),
         status=t(trial.status),
@@ -693,6 +779,14 @@ def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial, cost: float | Non
         statement=_statement(t, catalog, trial),
         cost=t("n/a" if cost is None else f"{cost:.4f} USD"),
         flags=_flag_badges(t, trial),
+    )
+
+
+def _trial_href(trial: EvalTrial) -> str:
+    """The path of a trial's page: its run, arm and task each one path segment."""
+    return (
+        f"/eval/run/{quote(trial.run_id, safe='')}/trial/{quote(trial.arm_id, safe='')}"
+        f"/{quote(trial.task_id, safe='')}/{trial.epoch}"
     )
 
 

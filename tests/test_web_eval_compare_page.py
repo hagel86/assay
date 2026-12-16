@@ -401,7 +401,10 @@ def test_task_diff_is_not_shown_for_an_unmatched_pair(unlike: Site) -> None:
 @pytest.mark.parametrize(
     ("pair", "said"),
     [
-        ({"a": f"{PAIR}:{ARM_A}"}, f"a pair is two arms, got {PAIR}:{ARM_A} twice"),
+        (
+            {"a": f"{PAIR}:{ARM_A}", "b": f"{PAIR}:{ARM_A}"},
+            f"a pair is two arms, got {PAIR}:{ARM_A} twice",
+        ),
         ({"a": f"{RUN}:{ARM_A}"}, f"{RUN}:{ARM_A} is not among the arms chosen."),
         ({"b": ARM_B}, f"expected an arm as RUN:ARM, got '{ARM_B}'"),
     ],
