@@ -2560,3 +2560,18 @@ def test_tool_call_chart_is_a_named_image_and_its_desc_equals_its_summary(callin
         assert text_of(by_id(drawing, named[0])) == CALLS_TITLE
         assert text_of(by_id(drawing, named[1])) == told
     _named_image(page, "Tool calls", "tool-calls", CALLS_TITLE)
+
+
+def test_tool_call_chart_is_titled_by_a_heading_of_its_own_above_it(calling: Site) -> None:
+    """The chart is titled by a heading of the third level under its section's heading, with
+    the section's rule above that heading and nothing else, as the charts before it are; the
+    heading is the chart's title, the words of its table's caption, written once on the
+    page."""
+    page = calling.get(_compare_path(*CALLS_ARMS)).text
+
+    assert page.count(f"<h3>{CALLS_TITLE}</h3>\n") == 1
+    over, chart = section(page, "Tool calls").split(f"<h3>{CALLS_TITLE}</h3>\n", 1)
+    assert over == f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n'
+    assert chart.startswith(
+        '<svg role="img" aria-labelledby="tool-calls-title tool-calls-desc" class="chart '
+    )
