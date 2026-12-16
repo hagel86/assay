@@ -937,7 +937,9 @@ def test_hostile_values_never_reach_a_page_as_markup(
     """A run, an arm, a task, a model, a harness, a version, a statement ref and the path of a
     config, each holding a script tag, a quote, an ampersand, an event handler and the end of a
     title: no page holds any of it as markup, and where a page shows one of them it shows it
-    escaped. The sandbox backend is left out: the store takes none but its two own values."""
+    escaped — the run's page, a trial's, the compare page's and the trends page's of their
+    cohort, read each way. The sandbox backend is left out: the store takes none but its two
+    own values."""
     site, root, names = hostile
     run, arm, task, ref = (quote(names[one], safe="") for one in ("run", "arm", "task", "ref"))
     first, second = (f"{names['run']}:{names['arm']}", f"{names['again']}:{names['other']}")
@@ -948,6 +950,11 @@ def test_hostile_values_never_reach_a_page_as_markup(
         + "&"
         + urlencode([("a", second), ("b", first)])
     )
+    # the trends page of the runs' cohort, read by model with the hostile harness held and by
+    # harness with the hostile model held
+    cohort = urlencode({"cohort": f"{HASH}:{HASH}"})
+    trends = cohort + "&" + urlencode({"facet": "model", "fixed": names["harness"]})
+    by_harness = cohort + "&" + urlencode({"facet": "harness", "fixed": names["model"]})
     asked: list[tuple[str, Reply]] = [
         (path, site.get(path))
         for path in (
@@ -959,6 +966,9 @@ def test_hostile_values_never_reach_a_page_as_markup(
             "/eval/compare",
             f"/eval/compare?{chosen}",
             f"/eval/compare?{compared}",
+            "/eval/trends",
+            f"/eval/trends?{trends}",
+            f"/eval/trends?{by_harness}",
             f"/eval/run/{quote('gone' + HOSTILE, safe='')}",
         )
     ]
@@ -977,6 +987,9 @@ def test_hostile_values_never_reach_a_page_as_markup(
         200,
         404,
         404,
+        200,
+        200,
+        200,
         200,
         200,
         200,
@@ -1005,3 +1018,10 @@ def test_hostile_values_never_reach_a_page_as_markup(
     (compared_page,) = [page for asked_by, page in pages if asked_by == f"/eval/compare?{compared}"]
     for name in ("run", "again", "arm", "other"):
         assert shown(names[name]) in compared_page, name
+    # the trends page read by model names the model of its series, the harness held and each
+    # run and arm as a link, and each version — escaped; and it shows the harness held as the
+    # one option selected, escaped
+    (trends_page,) = [page for asked_by, page in pages if asked_by == f"/eval/trends?{trends}"]
+    for name in ("run", "again", "arm", "other", "model", "harness", "version"):
+        assert shown(names[name]) in trends_page, name
+    assert f'<option value="{shown(names["harness"])}" selected>' in trends_page
