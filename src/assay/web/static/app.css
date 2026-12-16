@@ -781,12 +781,12 @@ section > h2:first-child {
   stroke: var(--chart-8);
 }
 
-/* a timeline's mark: a shape of its series', filled in its colour, on a chart and in a legend;
-   a plus and a cross have no inside and are drawn in line alone. One that is hollow — a point
-   incomplete or unreliable — has the page's colour inside and its series' around, as a hollow
-   point does, and a mark in line is dashed, as it has no inside to show. */
-.chart .mark:not(.mark-line),
-.swatch-mark .mark:not(.mark-line) {
+/* a timeline's mark: a shape of its series', filled in its colour, on a chart and in a legend.
+   A mark that is filled and whole has no stroke — but the rule is kept off a hollow one, which
+   is the page's colour inside and its series' colour around, as a hollow point is. A plus and a
+   cross have no inside and are drawn in line alone; one that is hollow is dashed. */
+.chart .mark:not(.mark-line):not(.point-hollow),
+.swatch-mark .mark:not(.mark-line):not(.point-hollow) {
   stroke: none;
 }
 
@@ -811,6 +811,11 @@ section > h2:first-child {
 .chart .trend {
   fill: none;
   stroke-width: 1.5;
+}
+
+/* a run's time in a trends table, a date and a time on one line however narrow its column */
+.trends time {
+  white-space: nowrap;
 }
 
 /* a legend's mark of a series' shape, in a small square of a view of its own */
