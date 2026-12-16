@@ -475,8 +475,11 @@ def test_task_diff_is_not_shown_for_an_unmatched_pair(unlike: Site) -> None:
     assert "<td>unmatched" in page.text
     assert "<h2>Task diff</h2>" not in page.text
     assert "task-diff" not in page.text
-    # and nothing else stands where it would: the comparison follows the pairs' table itself
-    assert "</table>\n</div>\n<h2>Comparison</h2>" in page.text
+    # and where the table would stand only the sentence that says why nothing is charted
+    assert (
+        '</table>\n</div>\n<p class="flag">These arms use different tasks or prompts, so they are '
+        "not charted together.</p>\n<h2>Comparison</h2>"
+    ) in page.text
 
 
 @pytest.mark.parametrize(
@@ -909,7 +912,9 @@ def test_arms_of_one_id_in_several_runs_are_named_by_run_and_id_on_the_chart(
         "day-2026-12-08:\u2026",
         "pair-2026-12-07\u2026",
     ]
-    assert "night-2026-12-09:arm-a has the highest pass rate" in summary_of(page)
+    assert summary_of(page).startswith(
+        "night-2026-12-09:arm-a and day-2026-12-08:arm-a share the highest pass rate, 100.0%."
+    )
     assert [one[0] for one in arm_rows(page)] == THREE
 
 
