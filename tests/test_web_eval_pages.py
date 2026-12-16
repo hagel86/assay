@@ -305,13 +305,14 @@ def hostile_runs(root: Path, config: EvalConfig) -> dict[str, str]:
     return names
 
 
-def review_app(root: Path, eval_config: EvalConfig | None) -> WebApp:
-    """The app over the review config of ``test_web_app``, with an eval config or without."""
+def review_app(root: Path, eval_config: EvalConfig | None, *, path: str | None = None) -> WebApp:
+    """The app over the review config of ``test_web_app``, with an eval config or without, and
+    the path it was given by where one is given."""
     entry = source_entry("payments-core", "acme/payments-core")
     entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
     config = load_config(str(write_config(root, [entry])))
     try:
-        return WebApp(config, eval_config=eval_config)
+        return WebApp(config, eval_config=eval_config, eval_config_path=path)
     except TypeError:
         pytest.fail("the app takes no eval config")
 

@@ -5,16 +5,22 @@ that would run it. Read-only, and reached from the eval runs page, not the nav."
 
 from __future__ import annotations
 
+import http.client
 import re
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from socketserver import BaseServer
 from typing import Any
 
 import pytest
 import yaml
 from test_catalog_store import FakeClock
+from test_collect_cli import source_entry
 from test_edit_statement import CLEAN, NOW
+from test_review import write_config
 from test_web_app import TOKEN, TOKEN_ENV, Site, add, served
 from test_web_eval_compare_page import caption, head_of
 from test_web_eval_pages import (
@@ -32,11 +38,13 @@ from test_web_eval_run_pages import rows_of
 
 from assay.catalog.records import AdmissionStatus
 from assay.catalog.store import FileCatalog
+from assay.config import load_config
 from assay.eval.config import load_eval_config
 from assay.eval.paired import mde, power
 from assay.eval.run import plan
 from assay.eval.tasks import select_tasks
 from assay.eval.types import EvalConfig
+from assay.web.app import run_web
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
 _FIXTURES = (site,)
@@ -106,6 +114,9 @@ def app_over(
     eval_config = load_eval_config(path)
     with served(review_app(tmp_path, eval_config)) as running:
         yield running, eval_config
+
+
+GIVEN = "configs/assay-eval.yaml"  # the path an app is given for its eval config
 
 
 # --- what the page is ----------------------------------------------------------------------------
@@ -315,6 +326,66 @@ def test_beyond_five_hundred_tasks_the_figures_stand_on_five_hundred_and_say_so(
 
 
 # --- the command ---------------------------------------------------------------------------------
+
+
+def test_plan_shows_the_cli_command_with_the_config_path_in_a_code_element(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command names the eval config by the path the app was given for it, as it was
+    given — not by where the file is found to be; a path with markup in it is written as
+    text; and where the app was given none, the command says so in place of a path."""
+    with app_over(tmp_path, monkeypatch, FEW) as (_, eval_config):
+        asked = [GIVEN, "<configs>/assay-eval.yaml", None]
+        pages = []
+        for given in asked:
+            with served(review_app(tmp_path, eval_config, path=given)) as running:
+                pages.append(running.get(PLAN).text)
+
+    assert [_command(one) for one in pages[:2]] == [
+        f"assay eval run --config {GIVEN}",
+        "assay eval run --config <configs>/assay-eval.yaml",
+    ]
+    assert "&lt;configs&gt;/assay-eval.yaml" in pages[1] and "<configs>" not in pages[1]
+    assert _command(pages[2]) == "assay eval run --config <the path of the eval config>"
+
+
+def test_the_served_plan_page_names_the_config_by_the_path_the_app_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`assay web` builds its app with the path its eval config was given by, so the plan page
+    it serves names the config by that path."""
+    entry = source_entry("payments-core", "acme/payments-core")
+    entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    pages: list[tuple[int, str]] = []
+
+    def one_plan_page(server: ThreadingHTTPServer) -> None:
+        """Serve for one request, read the plan page off the socket, then stop."""
+        loop = threading.Thread(target=BaseServer.serve_forever, args=(server,), daemon=True)
+        loop.start()
+        port = int(server.server_address[1])
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            connection.request("GET", PLAN, headers={"Host": f"127.0.0.1:{port}"})
+            response = connection.getresponse()
+            pages.append((response.status, response.read().decode("utf-8")))
+        finally:
+            connection.close()
+            server.shutdown()
+            loop.join()
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", one_plan_page)
+
+    served_ = run_web(
+        load_config(str(write_config(tmp_path, [entry]))),
+        port=0,
+        eval_config=load_eval_config(write_eval_config(tmp_path)),
+        eval_config_path=GIVEN,
+    )
+
+    assert served_ == 0
+    assert [status for status, _ in pages] == [200]
+    assert _command(pages[0][1]) == f"assay eval run --config {GIVEN}"
 
 
 def test_plan_shows_the_run_s_command_in_a_code_element(
