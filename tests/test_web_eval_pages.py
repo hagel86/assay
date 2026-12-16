@@ -818,6 +818,7 @@ def test_the_arms_chosen_are_compared_as_eval_compare_compares_them(
             _pvalue(one["p_adjusted"]),
             _pct(one["mde"]),
             "incomplete" if one["incomplete"] else "complete",
+            f"{len(one['dropped_a'])} / {len(one['dropped_b'])}",
         ]
         for one in pairs
     ]
@@ -1054,6 +1055,7 @@ def test_arms_of_runs_that_measured_another_task_set_are_unmatched_and_laid_out_
             "none",
             "none",
             "incomplete" if pair["incomplete"] else "complete",
+            f"{len(pair['dropped_a'])} / {len(pair['dropped_b'])}",
         ]
     ]
 

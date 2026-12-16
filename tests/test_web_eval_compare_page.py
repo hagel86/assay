@@ -27,6 +27,7 @@ from test_web_eval_pages import (
     THREE,
     _after,
     _block,
+    _cells,
     _compare_path,
     _interval,
     _pct,
@@ -554,6 +555,16 @@ def pairs_head(page: str) -> list[str]:
     table = _after(page, "<h2>Pairs</h2>")
     head = table[: table.index("</thead>")]
     return [_text(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head, re.S)]
+
+
+def test_the_pairs_table_says_how_many_tasks_each_side_dropped(charted: Site) -> None:
+    """The pairs table ends with a column "Dropped a/b": for each pair, how many of the tasks
+    it had in sight each side dropped, the first arm's count and then the second's."""
+    page = charted.get(_compare_path(f"{DROPS}:{ARM_A}", f"{DROPS}:{ARM_B}")).text
+
+    assert pairs_head(page)[-2:] == ["Status", "Dropped a/b"]
+    (row,) = _cells(page, "<h2>Pairs</h2>")
+    assert len(row) == 11 and row[-1] == "1 / 0"
 
 
 def test_picker_says_adding_arms_changes_adjusted_p_values(paired: Site) -> None:
