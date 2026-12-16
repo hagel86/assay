@@ -484,8 +484,8 @@ def _pair_of(arms: Sequence[str], query: Mapping[str, tuple[str, ...]]) -> tuple
 def _another(arms: Sequence[str], not_this: str) -> str:
     """The first of the ``arms`` that is not ``not_this``; where the arms chosen hold no other,
     the pair is refused as one arm taken twice."""
-    other = next((one for one in arms if one != not_this), "")
-    if not other:
+    other = next((one for one in arms if one != not_this), None)
+    if other is None:
         raise ValueError(f"a pair is two arms, got {not_this} twice")
     return other
 
