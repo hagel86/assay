@@ -417,3 +417,34 @@ def test_a_pair_that_is_not_two_of_the_arms_chosen_is_refused(
     assert reply.status == 404
     assert "<h1>Not found</h1>" in reply.text
     assert shown(said) in reply.text
+
+
+# --- cohorts: what is charted together ------------------------------------------------------------
+
+
+def pairs_head(page: str) -> list[str]:
+    """The names of the pairs table's columns, as a browser reads them."""
+    table = _after(page, "<h2>Pairs</h2>")
+    head = table[: table.index("</thead>")]
+    return [_text(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head, re.S)]
+
+
+def test_picker_says_adding_arms_changes_adjusted_p_values(paired: Site) -> None:
+    """The picker says what choosing more arms does to the p-values; it is said inside the
+    form, and on a page with nothing chosen too."""
+    page = paired.get("/eval/compare").text
+    form = page[page.index("<form") : page.index("</form>")]
+
+    assert '<p class="hint">Adding arms changes adjusted p-values.</p>\n' in form
+    assert page.count("adjusted p-values") == 1
+
+
+def test_pairwise_p_is_labelled_holm_adjusted_with_more_than_two_arms_and_raw_with_two(
+    paired: Site,
+) -> None:
+    two = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
+    three = paired.get(_compare_path(*THREE)).text
+
+    assert "<th>p (raw)</th>" in pairs_head(two)
+    assert "<th>p (Holm-adjusted, 3 pairs)</th>" in pairs_head(three)
+    assert "adjusted)</th>" not in two and "adjusted)</th>" not in three
