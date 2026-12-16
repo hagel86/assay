@@ -568,6 +568,8 @@ assay.web.eval_pages.x__statement__mutmut_21@63c7315a: quote never escapes a let
 assay.web.eval_pages.x__trial_page__mutmut_67@90fcf828: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_page__mutmut_203@eac966a5: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_page__mutmut_164@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trend_row__mutmut_37@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__hash_short__mutmut_2@bbe06ed8: a hash is stored as its algorithm's name, one colon and its hex, so the first colon and the last are the same one
 
 assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec lookup ignores case ("utf-8" and "UTF-8" are one codec)
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
