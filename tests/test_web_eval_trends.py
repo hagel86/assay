@@ -59,7 +59,7 @@ def _wave(
     under = given.pop("under", AT_HAND)
     epochs = given.pop("epochs", 1)
     kind = given.pop("passed", Outcome.PASSED)
-    made: dict[str, Any] = {"task_set": TREND, "prompt": TREND}
+    made: dict[str, Any] = {"task_set": TREND, "prompt": TREND, "status": "finished"}
     made.update(given)
     make_run(store, catalog, configs[under], run_id, tuple(arms), **made)
     for arm_id, fields in arms.items():
