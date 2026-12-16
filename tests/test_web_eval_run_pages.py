@@ -1041,3 +1041,55 @@ def test_an_interval_that_is_one_point_wide_is_said_to_be_degenerate(
     assert arm["bootstrap_ci"][0] != arm["bootstrap_ci"][1]
     assert of_two_ends[ARM_A][8] == "[" + ", ".join(_pct(one) for one in arm["bootstrap_ci"]) + "]"
     assert "(degenerate)" not in of_two_ends[ARM_A][8]
+
+
+def test_what_an_arm_did_not_measure_is_said_so_and_a_stored_zero_is_written_zero(
+    site: Site, tmp_path: Path
+) -> None:
+    """Where the report has nothing of an arm — no valid trial, no time, no tokens, no cost —
+    the table of arms says "not measured", never a zero or a dash; what was stored as zero is
+    written 0."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, "unmeasured-2026-12-10", (ARM_A, ARM_B))
+        make_trial(store, "unmeasured-2026-12-10", ARM_A, TASK_ID, Outcome.INFRA_ERROR)
+        make_trial(
+            store,
+            "unmeasured-2026-12-10",
+            ARM_B,
+            TASK_ID,
+            Outcome.PASSED,
+            agent_wall_seconds=0.0,
+            input_tokens=0,
+            output_tokens=0,
+        )
+    (_, unmeasured) = _arms_table(site.get("/eval/run/unmeasured-2026-12-10").text)
+    (_, stored) = _arms_table(site.get(f"/eval/run/{RUN}").text)
+
+    # arm-a: its one trial is no valid trial, and nothing of it was timed, counted or costed
+    assert unmeasured[ARM_A][5:14] == [
+        "1 / 0 / 1 / 1",
+        "1",
+        "not measured",
+        "not measured",
+        "infra_error=1",
+        "not measured",
+        "not measured",
+        "0",
+        "not measured",
+    ]
+    # arm-b: a zero stored is a zero written; a cost none gave is not measured
+    assert unmeasured[ARM_B][5:14] == [
+        "1 / 1 / 1 / 0",
+        "0",
+        "100.0%",
+        "[100.0%, 100.0%] (degenerate)",
+        "passed=1",
+        "0.0 s",
+        "0",
+        "0",
+        "not measured",
+    ]
+    # the site's own run: an arm whose tokens no harness counted, and costs none reported
+    assert [stored[ARM_B][11], stored[ARM_A][13]] == ["not measured", "not measured"]
