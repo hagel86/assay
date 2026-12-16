@@ -120,6 +120,7 @@ def test_the_queue_page_links_the_eval_runs_above_the_heading_in_the_nav() -> No
     assert body.startswith('<h1>Queue</h1>\n<form method="get" action="/">'), body[:200]
     assert (
         '<a href="/eval/">Evals</a>\n<a href="/eval/compare">Compare</a>\n'
+        '<a href="/eval/trends">Trends</a>\n'
         "</nav>\n<main>\n<h1>Queue</h1>\n"
         '<form method="get" action="/">'
     ) in whole, whole[:400]

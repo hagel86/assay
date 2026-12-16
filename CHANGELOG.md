@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table, "Pass rate over time", holds one row per point — when the run was made, the model, the
   harness and its version, a link to the run, the tasks the rate stands on, the rate, its
   interval, and what tells the point. Beyond eight series the table stands alone and says so.
+  Where eval pages are served, the nav links the page as Trends, after Compare.
   The style sheet defines four more chart colours, `--chart-5` to `--chart-8`, and the rules a
   timeline's marks take.
 - A run's page in the review app lists its trials by arm and by outcome — `?arm=` and

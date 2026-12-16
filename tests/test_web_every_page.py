@@ -62,7 +62,7 @@ from assay.web.pages import STATUSES
 
 GONE = "github:acme/gone:1"  # no record, no decision
 NAV = [("Review", "/")]  # the links every page's nav holds, as (text, href)
-WITH_EVALS = [*NAV, ("Evals", "/eval/"), ("Compare", "/eval/compare")]
+WITH_EVALS = [*NAV, ("Evals", "/eval/"), ("Compare", "/eval/compare"), ("Trends", "/eval/trends")]
 CATALOG = "catalog"
 
 
@@ -745,7 +745,13 @@ def test_nav_marks_the_current_page_with_aria_current(
     the only one on the page that says anything: a reader is told where they are, and is not
     told twice. A page that refuses what was asked — a 403, a 404, a 405 — is no page of the
     nav's and marks none, even where it was asked at a page's own path."""
-    evals_at = {"/": "/", "/eval": "/eval/", "/eval/": "/eval/", "/eval/compare": "/eval/compare"}
+    evals_at = {
+        "/": "/",
+        "/eval": "/eval/",
+        "/eval/": "/eval/",
+        "/eval/compare": "/eval/compare",
+        "/eval/trends": "/eval/trends",
+    }
     for site, catalog, destinations in (
         (evals[0], evals[1], evals_at),
         (plain[0], plain[1], {"/": "/"}),
@@ -785,7 +791,10 @@ def test_the_nav_s_mark_is_one_attribute_on_its_link_and_nothing_else(
                 compare = '<a href="/eval/compare">Compare</a>\n'
                 if given and path == "/eval/compare":
                     compare = '<a href="/eval/compare" aria-current="page">Compare</a>\n'
-                links += eval + compare
+                trends = '<a href="/eval/trends">Trends</a>\n'
+                if given and path == "/eval/trends":
+                    trends = '<a href="/eval/trends" aria-current="page">Trends</a>\n'
+                links += eval + compare + trends
             (nav,) = re.findall(r"<nav .*?</nav>\n", reply.text, re.S)
             assert nav == f'<nav aria-label="Review app">\n{links}</nav>\n', asked_by
 
