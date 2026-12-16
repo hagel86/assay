@@ -1721,10 +1721,10 @@ def test_cost_table_prints_four_decimals_and_says_harness_reported(priced: Site)
     assert f'<p class="hint">{COST_LABEL}</p>' in section(page, "Cost")
     assert head_of(section(page, "Cost")) == [
         "Arm",
-        "All: mean",
-        "All: measured",
-        "Passing: mean",
-        "Passing: measured",
+        "All mean (USD)",
+        "n of N",
+        "Passing mean (USD)",
+        "p of P",
     ]
     for said in ("0.2000", "0.6000", "0.5000"):
         assert said in page, said
