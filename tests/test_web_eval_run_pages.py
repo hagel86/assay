@@ -407,15 +407,21 @@ def test_degenerate_interval_is_printed_as_such(site: Site, tmp_path: Path) -> N
         make_trial(store, "mixed-2026-12-06", ARM_A, TASKS[1], Outcome.FAILED_TESTS)
 
     one_task = rows_of(section(site.get(f"/eval/run/{RUN}").text))
-    two_tasks = rows_of(section(site.get("/eval/run/mixed-2026-12-06").text))
+    two_tasks_page = site.get("/eval/run/mixed-2026-12-06")
+    two_tasks = rows_of(section(two_tasks_page.text))
 
     assert [row[3] for row in one_task] == [
         "[100.0%, 100.0%] (degenerate)",
         "[0.0%, 0.0%] (degenerate)",
     ]
     (row,) = two_tasks
-    assert re.fullmatch(r"\[[0-9.]+%, [0-9.]+%\]", row[3]), row
-    assert row[1:3] == ["2", "50.0%"]
+    printed = json.loads(reported(tmp_path / "assay-eval.yaml", "report", "mixed-2026-12-06"))
+    (arm,) = printed["arms"]
+    low, high = arm["bootstrap_ci"]
+    assert low < high, "two tasks that disagree give an interval with two ends"
+    assert row[1:4] == ["2", _pct(arm["pass_at_1"]), _interval(arm["bootstrap_ci"])], row
+    (whisker,) = tagged(svgs(two_tasks_page.text)[0][0], "whisker")
+    assert (attr(whisker, "y1"), attr(whisker, "y2")) == (_y(high), _y(low))
 
 
 def test_small_sample_note_is_shown_under_ten_tasks(site: Site, tmp_path: Path) -> None:
