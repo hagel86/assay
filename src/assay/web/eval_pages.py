@@ -984,7 +984,7 @@ def _time_section(t: Pen, store: EvalStore, cohort: Cohort) -> str:
     return _TIME.format(
         rule=t(TIME_RULE),
         few=few,
-        title=TIME_TITLE,
+        title=t(TIME_TITLE),
         chart=charts.bars(
             [
                 charts.Bar(_arm_named(member, cohort.members), one.all_mean, one.passing_mean)
@@ -1027,7 +1027,7 @@ def _tokens_section(
         for member in cohort.members
     }
     return _TOKENS.format(
-        title=TOKENS_TITLE,
+        title=t(TOKENS_TITLE),
         chart=charts.bars(
             [
                 charts.Bar(_arm_named(member, cohort.members), one.mean_input, one.mean_output)
