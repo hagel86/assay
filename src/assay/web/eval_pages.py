@@ -124,8 +124,8 @@ _RUN = """{head}<dl>
 </div>
 <p class="note">{cost_note}</p>
 {pass_rate}{trials}<h2>Report</h2>
-<p>What <code>assay eval report --json</code> prints:</p>
-<pre id="report-json">{json}</pre>
+<details><summary>What <code>assay eval report --json</code> prints</summary>
+<pre id="report-json">{json}</pre></details>
 """
 # a run's pass rate per arm: the chart over the arms that have one, the table of them all
 _PASS_RATE = """<h2>Pass rate</h2>
@@ -209,8 +209,8 @@ _PAIRS = """<h2>Pairs</h2>
 </div>
 """
 _COMPARISON = """<h2>Comparison</h2>
-<p>What <code>assay eval compare --json</code> prints:</p>
-<pre id="compare-json">{json}</pre>
+<details><summary>What <code>assay eval compare --json</code> prints</summary>
+<pre id="compare-json">{json}</pre></details>
 """
 _TASK_DIFF = (
     """<h2>Task diff</h2>
