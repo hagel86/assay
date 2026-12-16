@@ -653,3 +653,43 @@ def _beside(frame: _Frame, where: float, at: str, words: str) -> str:
     return (
         f'<text class="chart-label" x="{_n(where - 8)}" y="{at}" text-anchor="end">{words}</text>\n'
     )
+
+
+# --- a timeline --------------------------------------------------------------------------------
+
+TIMELINE_TITLE = "Pass rate over time"
+
+
+@dataclass(frozen=True)
+class Step:
+    """One arm of one run on a timeline: when the run was made, as seconds since the epoch;
+    its pass@1 and interval; whether it is drawn hollow and joined to the step before it; and
+    a small note to stand by it."""
+
+    at: float
+    rate: float | None
+    low: float
+    high: float
+    hollow: bool = False
+    joined: bool = True
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class Track:
+    """One series on a timeline: the steps of one facet's value, in time order."""
+
+    name: str
+    steps: tuple[Step, ...]
+
+
+def timeline(
+    tracks: Sequence[Track],
+    t: Pen,
+    *,
+    dated: Callable[[float], str],
+    id: str = "t",
+    title: str = TIMELINE_TITLE,
+) -> str:
+    """Each series' pass rate over time."""
+    return nothing_to_draw()

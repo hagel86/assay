@@ -7,6 +7,8 @@ from __future__ import annotations
 import html
 import re
 import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from test_web_every_page import forbidden
@@ -1068,3 +1070,219 @@ def test_the_plot_stands_far_enough_from_the_left_for_its_widest_tick() -> None:
     )[0]
     assert {attr(one, "x1") for one in tagged(plain, "grid")} == {"44"}
     assert {attr(one, "x") for one in tagged(plain, "tick")} == {"38"}
+
+
+# --- a timeline --------------------------------------------------------------------------------
+
+DAY = 86_400.0  # a day, in the seconds a timeline is given its times in
+START = datetime(2026, 12, 1, tzinfo=UTC).timestamp()  # when a timeline's first run was made
+MARK = '<svg class="swatch-mark" viewBox="-6 -6 12 12" width="12" height="12" aria-hidden="true">'
+
+
+def _dated(when: float) -> str:
+    """A time as the trends page writes it on a timeline's scale."""
+    return datetime.fromtimestamp(when, UTC).strftime("%d %b")
+
+
+def _step(
+    when: float,
+    rate: float | None,
+    low: float | None = None,
+    high: float | None = None,
+    **given: Any,
+) -> charts.Step:
+    """A point at ``when`` with its rate and an interval as wide as need be."""
+    if rate is None:
+        low = high = 0.0
+    else:
+        low = rate - 0.1 if low is None else low
+        high = rate + 0.1 if high is None else high
+    return charts.Step(at=when, rate=rate, low=low, high=high, **given)
+
+
+RISEN = charts.Track(  # three runs a day apart, each better than the last
+    "m1",
+    (
+        _step(START, 0.5, low=0.4, high=0.6),
+        _step(START + DAY, 0.75),
+        _step(START + 2 * DAY, 1.0, low=0.9, high=1.0),
+    ),
+)
+BROKEN = charts.Track(  # as long again; its second point unreliable, its third of a new version
+    "m2",
+    (
+        _step(START, 0.25),
+        _step(START + DAY, 0.25, hollow=True),
+        _step(START + 2 * DAY, 0.5, joined=False),
+    ),
+)
+TIMELINES = (RISEN, BROKEN)
+
+
+def _timeline(tracks: Any = TIMELINES, **given: Any) -> str:
+    return charts.timeline(tracks, T, dated=_dated, **given)
+
+
+def test_timeline_plots_each_series_points_by_time_and_rate_and_joins_them() -> None:
+    """Each point stands at its run's time across the plot and its rate up it; a line joins
+    each point of a series to the one before it, and none where the two are not to be joined;
+    the interval of each runs through it. The first point of a series has no line before it."""
+    wide, _ = svg_of(_timeline())
+    marks = tagged(wide, "mark")
+
+    assert [(one.get("cx"), one.get("cy")) for one in marks] == [
+        ("56", "103"),
+        ("232", "58.5"),
+        ("408", "14"),
+        ("56", "147.5"),
+        ("232", "147.5"),
+        ("408", "103"),
+    ]
+    assert [
+        (one.get("x1"), one.get("y1"), one.get("x2"), one.get("y2"))
+        for one in tagged(wide, "trend")
+    ] == [
+        ("56", "103", "232", "58.5"),
+        ("232", "58.5", "408", "14"),
+        ("56", "147.5", "232", "147.5"),
+    ]
+    assert [(one.get("y1"), one.get("y2")) for one in tagged(wide, "whisker")] == [
+        ("121.2", "84.8"),
+        ("80.9", "36.3"),
+        ("32.2", "14"),
+        ("165.3", "129.8"),
+        ("165.3", "129.8"),
+        ("121.2", "84.8"),
+    ]
+
+
+def test_timeline_gives_each_series_its_own_shape_and_colour() -> None:
+    """One shape and one colour per series, the eight there are in order: a circle, a square, a
+    triangle, a diamond, a plus, a cross, a down-pointing triangle and a star; a ninth takes
+    the first again."""
+    tracks = [charts.Track(f"s{number}", (_step(START, 0.5),)) for number in range(1, 10)]
+    marks = tagged(svg_of(_timeline(tuple(tracks)))[0], "mark")
+
+    assert [attr(one, "class").split()[-1] for one in marks] == [
+        f"series-{number}" for number in (1, 2, 3, 4, 5, 6, 7, 8, 1)
+    ]
+    assert [one.tag for one in marks] == [
+        "circle",
+        "rect",
+        "polygon",
+        "polygon",
+        "path",
+        "path",
+        "polygon",
+        "polygon",
+        "circle",
+    ]
+    assert [attr(one, "class").split()[1] for one in marks] == [
+        "mark-circle",
+        "mark-square",
+        "mark-triangle",
+        "mark-diamond",
+        "mark-plus",
+        "mark-cross",
+        "mark-down",
+        "mark-star",
+        "mark-circle",
+    ]
+
+
+def test_timeline_draws_an_incomplete_or_unreliable_point_hollow() -> None:
+    """A point that is incomplete or unreliable is drawn hollow — the page's colour inside its
+    series' — and is not dropped; the legend names the hollow mark."""
+    wide, _ = svg_of(_timeline())
+
+    hollow = [one for one in tagged(wide, "mark") if "point-hollow" in attr(one, "class").split()]
+    assert [one.get("cx") for one in hollow] == ["232"]
+    assert (
+        f'{MARK}<circle class="mark point-hollow series-1 mark-circle" cx="0" cy="0" r="4"/>'
+        "</svg> incomplete or unreliable</li>\n" in _timeline()
+    )
+
+
+def test_timeline_writes_dates_under_the_plot_five_wide_and_four_narrow() -> None:
+    """The scale of time is written under the plot: five dates across a wide window and four
+    across a narrow one, each from the first run's day to the last's, each kept inside the
+    view; a single day is written once, under its point."""
+    wide, _ = svg_of(_timeline())
+    narrow, _ = svg_of(_timeline(), "narrow")
+
+    assert [(text_of(one), attr(one, "x")) for one in tagged(wide, "tick")][-5:] == [
+        ("01 Dec", "56"),
+        ("01 Dec", "144"),
+        ("02 Dec", "232"),
+        ("02 Dec", "320"),
+        ("03 Dec", "408"),
+    ]
+    assert [(text_of(one), attr(one, "x")) for one in tagged(narrow, "tick")][-4:] == [
+        ("01 Dec", "40"),
+        ("01 Dec", "141.333"),
+        ("02 Dec", "242.667"),
+        ("03 Dec", "344"),
+    ]
+    one_day = charts.Track("m1", (_step(START, 0.5),))
+    ticks = [
+        one for one in tagged(svg_of(_timeline((one_day,)))[0], "tick") if "Dec" in text_of(one)
+    ]
+    assert [attr(one, "x") for one in ticks] == ["232"]
+
+
+def test_timeline_is_a_named_image_on_both_drawings_and_its_desc_equals_its_summary() -> None:
+    """The timeline is one image to a reader on each drawing, named "Pass rate over time" and
+    told by a description that says what the line under it says: each series and its rates."""
+    out = _timeline()
+    told = "m1: 50.0%, 75.0%, 100.0%. m2: 25.0%, 25.0%, 50.0%."
+
+    assert f'<p class="summary">{told}</p>\n' in out
+    for kind in ("wide", "narrow"):
+        root, markup = svg_of(out, kind)
+        named = "t-title" if kind == "wide" else "t-narrow-title"
+        assert text_of(by_id(root, named)) == "Pass rate over time"
+        assert text_of(by_id(root, attr(root, "aria-labelledby").split()[1])) == told
+        assert smallest_text_px(markup) >= 11
+
+
+def test_timeline_has_a_legend_naming_each_series() -> None:
+    """A legend names each series with a mark of its own shape and colour."""
+    found = re.findall(
+        r'<li><svg class="swatch-mark"[^>]*>(<[^>]+>).*?</svg> (.*?)</li>', _timeline()
+    )
+
+    assert found == [
+        ('<circle class="mark series-1 mark-circle" cx="0" cy="0" r="4"/>', "m1"),
+        ('<circle class="mark series-2 mark-circle" cx="0" cy="0" r="4"/>', "m2"),
+    ]
+
+
+def test_a_point_with_no_rate_is_not_plotted_and_the_summary_says_so() -> None:
+    """A point whose arm has no valid trial is in no drawing and in the summary as no valid
+    trials; its neighbours are joined as they would be without it."""
+    bare = charts.Track(
+        "m3",
+        (_step(START, 0.5), _step(START + DAY, None), _step(START + 2 * DAY, 0.75)),
+    )
+    out = _timeline((bare,))
+    wide, _ = svg_of(out)
+
+    assert [one.get("cx") for one in tagged(wide, "mark")] == ["56", "408"]
+    assert [(one.get("x1"), one.get("x2")) for one in tagged(wide, "trend")] == [("56", "408")]
+    assert '<p class="summary">m3: 50.0%, no valid trials, 75.0%.</p>\n' in out
+
+
+def test_timeline_writes_a_note_by_its_point_and_escapes_every_word() -> None:
+    """A point's note, as the version of its harness, is written small above it; a series' name
+    is written in the legend and in the summary as text, markup in it shown and never read, and
+    cut to sixteen characters in the legend."""
+    told = charts.Track("<b>m9</b>" + "x" * 20, (_step(START, 0.5, note="1.0 <b>"),))
+    out = _timeline((told,))
+    wide, _ = svg_of(out)
+
+    (note,) = tagged(wide, "chart-note")
+    assert (text_of(note), attr(note, "x"), attr(note, "y")) == ("1.0 <", "56", "90")
+    legend = re.findall(r'<li><svg class="swatch-mark".*?</svg> (.*?)</li>', out)
+    assert legend == ["&lt;b&gt;m9&lt;/b&gt;xxxxxxx…"]
+    assert "&lt;b&gt;m9&lt;/b&gt;" + "x" * 20 + ": 50.0%." in out
+    assert out.count("<b>") == 0, "no markup of a name is read"
