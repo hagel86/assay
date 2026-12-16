@@ -307,7 +307,7 @@ _NO_COST = "No arm's harness reported a cost."
 _CALLS = """<h2>Tool calls</h2>
 <p class="hint">{rule}</p>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean</th>"""
-_CALLS += """<th scope="col">Median</th><th scope="col">Counted</th>"""
+_CALLS += """<th scope="col">Median</th><th scope="col">Counted n of N</th>"""
 _CALLS += """<th scope="col">No transcript</th><th scope="col">Lower bound</th></tr></thead>
 <tbody>
 {rows}
@@ -1290,7 +1290,12 @@ def _calls_section(
         rule=t(CALLS_RULE),
         chart=charts.bars(
             [
-                charts.Bar(_arm_named(member, cohort.members), one.mean, one.median)
+                charts.Bar(
+                    _arm_named(member, cohort.members),
+                    one.mean,
+                    one.median,
+                    lower_bound=one.lower_bound,
+                )
                 for member, one in found.items()
             ],
             t,
