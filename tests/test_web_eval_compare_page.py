@@ -1393,17 +1393,10 @@ def test_the_page_holds_the_hatch_pattern_once_where_a_bar_is_hatched(
     assert bare.endswith("</pre>\n\n</main>\n</body>\n</html>\n")  # and nothing stands for it
 
 
-@pytest.mark.parametrize(
-    ("heading", "drawing", "name"),
-    [("Time", "time", "Agent time per trial"), ("Tokens", "tokens", "Tokens per trial")],
-)
-def test_each_section_s_chart_is_a_named_image_on_both_its_drawings(
-    metered: Site, heading: str, drawing: str, name: str
-) -> None:
-    """Each section's chart is an image on both its drawings, each named by its own title and
+def _named_image(page: str, heading: str, drawing: str, name: str) -> None:
+    """The section's chart is an image on both its drawings, each named by its own title and
     description, its title the words of its table's caption; and its table's rows stand one to
     a line with no text between them."""
-    page = metered.get(_compare_path(*METERED_ARMS)).text
     part = section(page, heading)
 
     assert caption(page, drawing) == name
@@ -1420,6 +1413,18 @@ def test_each_section_s_chart_is_a_named_image_on_both_its_drawings(
     words = r"<(?:t[hd][^>]*|caption[^>]*)>.*?</(?:t[hd]|caption)>"  # a cell, the caption
     bare = re.sub(words, "", table, flags=re.S)
     assert re.sub(r"<[^>]+>", "", bare).strip("\n") == ""
+
+
+@pytest.mark.parametrize(
+    ("heading", "drawing", "name"),
+    [("Time", "time", "Agent time per trial"), ("Tokens", "tokens", "Tokens per trial")],
+)
+def test_each_section_s_chart_is_a_named_image_on_both_its_drawings(
+    metered: Site, heading: str, drawing: str, name: str
+) -> None:
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+
+    _named_image(page, heading, drawing, name)
 
 
 def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
@@ -1639,24 +1644,41 @@ def _log(cost: float | None) -> bytes:
     return (json.dumps(line) + "\n").encode()
 
 
+def _price(store: EvalStore, catalog: FileCatalog, config: Any, run_id: str) -> None:
+    """Make ``run_id`` finished over three arms, storing ``config`` as its own: arm-a passed
+    both tasks, at 0.10 and 0.30 USD; arm-b passed one and failed one, at 0.50 and 0.70 USD;
+    arm-c passed its one task, its log says no cost."""
+    make_run(store, catalog, config, run_id, (ARM_A, ARM_B, THIRD), status="finished")
+    for arm, task, outcome, cost in (
+        (ARM_A, TASK_ID, Outcome.PASSED, 0.10),
+        (ARM_A, OTHER, Outcome.PASSED, 0.30),
+        (ARM_B, TASK_ID, Outcome.PASSED, 0.50),
+        (ARM_B, OTHER, Outcome.FAILED_TESTS, 0.70),
+        (THIRD, TASK_ID, Outcome.PASSED, None),
+    ):
+        make_trial(store, run_id, arm, task, outcome, agent_log_ref=catalog.put_blob(_log(cost)))
+
+
 @pytest.fixture
 def priced(paired: Site, tmp_path: Path) -> Site:
-    """``paired``, with ``PRICED``: arm-a passed both tasks, at 0.10 and 0.30 USD; arm-b passed
-    one and failed one, at 0.50 and 0.70 USD; arm-c passed its one task, its log says no cost."""
+    """``paired``, with ``PRICED``, made under the config at hand."""
     config = load_eval_config(tmp_path / "assay-eval.yaml")
     with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=9))) as catalog:
-        store = EvalStore(catalog)
-        make_run(store, catalog, config, PRICED, (ARM_A, ARM_B, THIRD), status="finished")
-        for arm, task, outcome, cost in (
-            (ARM_A, TASK_ID, Outcome.PASSED, 0.10),
-            (ARM_A, OTHER, Outcome.PASSED, 0.30),
-            (ARM_B, TASK_ID, Outcome.PASSED, 0.50),
-            (ARM_B, OTHER, Outcome.FAILED_TESTS, 0.70),
-            (THIRD, TASK_ID, Outcome.PASSED, None),
-        ):
-            make_trial(
-                store, PRICED, arm, task, outcome, agent_log_ref=catalog.put_blob(_log(cost))
-            )
+        _price(EvalStore(catalog), catalog, config, PRICED)
+    return paired
+
+
+ONCE = "rejudged-2026-12-06"  # the priced run, made under a config that stored one resample
+
+
+@pytest.fixture
+def once(paired: Site, tmp_path: Path) -> Site:
+    """``paired``, with ``ONCE``: the priced run's arms and trials, under a config whose stats
+    hold one bootstrap resample where the config at hand asks for fifty."""
+    at_hand = load_eval_config(tmp_path / "assay-eval.yaml")
+    resampling_once = replace(at_hand, stats=replace(at_hand.stats, bootstrap=1))
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=9))) as catalog:
+        _price(EvalStore(catalog), catalog, resampling_once, ONCE)
     return paired
 
 
@@ -1745,7 +1767,8 @@ def test_only_the_cost_section_reads_cost_blobs_and_only_for_the_charted_arms_fi
 ) -> None:
     """A compare page reads a trial's log for its cost in the cost section alone, and there
     only the finished trials of the arms charted: not a trial that never finished, though its
-    log stands by it, and not an arm of another cohort."""
+    log stands by it and it holds an outcome; not one that finished with no outcome; and not
+    an arm of another cohort."""
     read: list[str] = []
     get_blob = FileCatalog.get_blob
 
@@ -1768,10 +1791,21 @@ def test_only_the_cost_section_reads_cost_blobs_and_only_for_the_charted_arms_fi
             agent_log_ref=catalog.put_blob(_log(9.0)),
         )
         pending = make_trial(store, PRICED, ARM_A, "github:acme/pending:1", None)
-        with catalog.transaction() as conn:  # a log kept for a trial that never finished
+        running = make_trial(  # one that holds an outcome, but never finished
+            store, PRICED, ARM_A, "github:acme/running:1", Outcome.PASSED
+        )
+        unjudged = make_trial(store, PRICED, ARM_A, "github:acme/unjudged:1", None)
+        with catalog.transaction() as conn:  # a log kept for each of the three
+            for trial, cost in ((pending, 8.0), (running, 6.0), (unjudged, 7.0)):
+                conn.execute(
+                    "UPDATE eval_trials SET agent_log_ref = ? WHERE trial_id = ?",
+                    (catalog.put_blob(_log(cost)), trial.trial_id),
+                )
             conn.execute(
-                "UPDATE eval_trials SET agent_log_ref = ? WHERE trial_id = ?",
-                (catalog.put_blob(_log(8.0)), pending.trial_id),
+                "UPDATE eval_trials SET status = 'done' WHERE trial_id = ?", (unjudged.trial_id,)
+            )
+            conn.execute(
+                "UPDATE eval_trials SET status = 'running' WHERE trial_id = ?", (running.trial_id,)
             )
         every = {
             one.agent_log_ref
@@ -1779,13 +1813,13 @@ def test_only_the_cost_section_reads_cost_blobs_and_only_for_the_charted_arms_fi
             for one in store.trials(run_id)
             if one.agent_log_ref
         }
-        finished = {
+        finished = {  # done, with an outcome: what the cost section counts as finished
             one.agent_log_ref
             for arm in (ARM_A, ARM_B, THIRD)
             for one in store.trials(PRICED, arm_id=arm)
-            if one.status == "done" and one.agent_log_ref
+            if one.status == "done" and one.outcome is not None and one.agent_log_ref
         }
-    assert len(every - finished) == 2, "a pending trial's log and another cohort's are set apart"
+    assert len(every - finished) == 4, "three trials' logs and another cohort's are set apart"
     monkeypatch.setattr(FileCatalog, "get_blob", counting)
     page = priced.get(_compare_path(*PRICED_ARMS))
 
@@ -1793,6 +1827,7 @@ def test_only_the_cost_section_reads_cost_blobs_and_only_for_the_charted_arms_fi
     assert "<h2>Cost</h2>" in page.text
     assert read, "the page read a blob: the counting saw what it read"
     assert every & set(read) == finished, sorted((every & set(read)) ^ finished)
+    assert rows_of(section(page.text, "Cost"))[0] == [ARM_A, "0.2000", "2 of 2", "0.2000", "2 of 2"]
 
 
 def test_arm_without_cost_is_listed_as_not_measured_beside_the_scatter(priced: Site) -> None:
@@ -1878,3 +1913,114 @@ def test_cost_charts_desc_equal_their_summaries(priced: Site, heading: str) -> N
     assert len(svgs(part)) == 2, "a drawing for a wide window and one for a narrow"
     for drawing, _ in svgs(part):
         assert text_of(by_id(drawing, attr(drawing, "aria-labelledby").split()[1])) == told
+
+
+@pytest.mark.parametrize(
+    ("heading", "drawing", "name"),
+    [
+        ("Cost", "cost", "Cost per trial"),
+        ("Cost against pass rate", "cost-rate", "Cost against pass rate"),
+    ],
+)
+def test_each_cost_chart_is_a_named_image_on_both_its_drawings(
+    priced: Site, heading: str, drawing: str, name: str
+) -> None:
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+
+    _named_image(page, heading, drawing, name)
+
+
+def test_each_point_s_whisker_spans_its_arm_s_interval(priced: Site, tmp_path: Path) -> None:
+    """A point's whisker runs from its arm's interval's low end to its high, read as its run's
+    report prints them: where the two differ the line has length."""
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+    wide = wide_of(section(page, RATE_TITLE))
+    arms = [
+        one
+        for one in json.loads(reported(tmp_path / "assay-eval.yaml", "report", PRICED))["arms"]
+        if one["mean_cost_usd"] is not None
+    ]
+    (low, high) = arms[1]["bootstrap_ci"]
+    assert low != high, "arm-b passed one of two: its interval is a span"
+
+    def down(rate: float) -> float:  # where a rate stands on the plot: 1.0 at 14, 0.5 at 103
+        return 192.0 - 178.0 * rate
+
+    assert len(tagged(wide, "whisker")) == len(arms)
+    for line, arm in zip(tagged(wide, "whisker"), arms, strict=True):
+        near, far = float(attr(line, "y1")), float(attr(line, "y2"))
+        assert abs(near - down(arm["bootstrap_ci"][1])) < 0.001, "the high end, the nearer"
+        assert abs(far - down(arm["bootstrap_ci"][0])) < 0.001, "the low end, the farther"
+
+
+# --- what judges the figures set beside a cost ---------------------------------------------------
+
+
+def _intervals(page: str) -> list[str]:
+    """The interval beside each arm's cost on the page, in the order of its table."""
+    return [one[3] for one in rows_of(section(page, RATE_TITLE))]
+
+
+def _printed_intervals(config: Path, run_id: str) -> list[str]:
+    """What ``assay eval report --json`` prints of each arm's interval, as a cell says it: a
+    degenerate one, whose two ends are one, said so."""
+    arms = json.loads(reported(config, "report", run_id))["arms"]
+    return [
+        _interval(one["bootstrap_ci"])
+        + (" (degenerate)" if one["bootstrap_ci"][0] == one["bootstrap_ci"][1] else "")
+        for one in arms
+    ]
+
+
+def test_the_interval_beside_a_cost_is_taken_by_the_config_the_run_stored(
+    priced: Site, once: Site, tmp_path: Path
+) -> None:
+    """The pass rate and the interval set beside each arm's cost are its run's report's,
+    judged by the config the run stored: one bootstrap resample here, where the config at
+    hand asks for fifty, and the same trials judged by it give another interval."""
+    page = once.get(_compare_path(f"{ONCE}:{ARM_A}", f"{ONCE}:{ARM_B}", f"{ONCE}:{THIRD}")).text
+    printed = _printed_intervals(tmp_path / "assay-eval.yaml", ONCE)
+    by_fifty = _printed_intervals(tmp_path / "assay-eval.yaml", PRICED)
+
+    assert printed != by_fifty, "one resample gives an interval unlike fifty's"
+    assert _intervals(page) == printed
+
+
+def test_the_interval_beside_a_cost_of_a_run_that_stored_no_config_is_the_config_at_hand_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that stored no config a report can read has the interval beside its cost judged
+    by the config the app was given: one resample there, where a report's own default would
+    take fifty."""
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    build(tmp_path / CATALOG)
+    path = write_eval_config(tmp_path)
+    document: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["stats"]["bootstrap"] = 1
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    at_hand = load_eval_config(path)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=9))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, at_hand, ONCE, (ARM_A, ARM_B), status="finished")
+        make_trial(
+            store, ONCE, ARM_A, TASK_ID, Outcome.PASSED, agent_log_ref=catalog.put_blob(_log(0.1))
+        )
+        make_trial(
+            store, ONCE, ARM_B, TASK_ID, Outcome.PASSED, agent_log_ref=catalog.put_blob(_log(0.5))
+        )
+        make_trial(
+            store,
+            ONCE,
+            ARM_B,
+            OTHER,
+            Outcome.FAILED_TESTS,
+            agent_log_ref=catalog.put_blob(_log(0.7)),
+        )
+        nothing = catalog.put_blob(b"[]")
+        with catalog.transaction() as conn:
+            conn.execute("UPDATE eval_runs SET config_blob = ? WHERE run_id = ?", (nothing, ONCE))
+    with served(review_app(tmp_path, at_hand)) as app:
+        page = app.get(_compare_path(f"{ONCE}:{ARM_A}", f"{ONCE}:{ARM_B}")).text
+
+    printed = _printed_intervals(path, ONCE)
+    assert _intervals(page) == printed
