@@ -2105,6 +2105,30 @@ def test_each_cost_chart_is_a_named_image_on_both_its_drawings(
     _named_image(page, heading, drawing, name)
 
 
+@pytest.mark.parametrize(
+    ("heading", "drawing", "name", "above"),
+    [
+        ("Cost", "cost", "Cost per trial", f'<p class="hint">{COST_LABEL}</p>\n'),
+        ("Cost against pass rate", "cost-rate", "Cost against pass rate", ""),
+    ],
+)
+def test_each_cost_chart_is_titled_by_a_heading_of_its_own_above_it(
+    priced: Site, heading: str, drawing: str, name: str, above: str
+) -> None:
+    """Each cost chart is titled by a heading of the third level under its section's heading
+    of the second, with the section's rule above that heading and nothing else, as the time
+    and token charts are; the heading is the chart's title, the words of its table's caption,
+    written once on the page."""
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+
+    assert page.count(f"<h3>{name}</h3>\n") == 1
+    over, chart = section(page, heading).split(f"<h3>{name}</h3>\n", 1)
+    assert over == f"<h2>{heading}</h2>\n{above}"
+    assert chart.startswith(
+        f'<svg role="img" aria-labelledby="{drawing}-title {drawing}-desc" class="chart '
+    )
+
+
 def test_each_point_s_whisker_spans_its_arm_s_interval(priced: Site, tmp_path: Path) -> None:
     """A point's whisker runs from its arm's interval's low end to its high, read as its run's
     report prints them: where the two differ the line has length."""
