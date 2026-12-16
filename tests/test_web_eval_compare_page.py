@@ -1562,12 +1562,15 @@ def test_the_tokens_chart_notes_a_small_sample_where_a_plotted_arm_stands_on_few
     """Where any arm charted with a token count has a report that stands on fewer than ten
     tasks, the section says so above the chart's title — the one arm that does, beside another
     that stands on ten; where every plotted arm stands on ten, it says nothing, and an arm with
-    no count of its own says nothing, on however few tasks."""
+    no count of its own says nothing, on however few tasks. The tasks are the report's — the
+    ones with a valid trial: an arm whose counted trials were all excluded is charted, stands
+    on none, and is said so, though its figures stand on ten measured trials over ten tasks."""
     config = load_eval_config(tmp_path / "assay-eval.yaml")
     plenty = "counted-2026-12-06"
+    excluded = "arm-x"  # ten counted trials, each an infra error: no valid task among them
     with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=7))) as catalog:
         store = EvalStore(catalog)
-        make_run(store, catalog, config, plenty, (ARM_A, ARM_B, THIRD), status="finished")
+        make_run(store, catalog, config, plenty, (ARM_A, ARM_B, THIRD, excluded), status="finished")
         for number in range(10):
             make_trial(
                 store,
@@ -1582,11 +1585,22 @@ def test_the_tokens_chart_notes_a_small_sample_where_a_plotted_arm_stands_on_few
             store, plenty, ARM_B, TASK_ID, Outcome.PASSED, input_tokens=5000, output_tokens=50
         )
         make_trial(store, plenty, THIRD, TASK_ID, Outcome.PASSED)  # no count: nothing plotted
+        for number in range(10):
+            make_trial(
+                store,
+                plenty,
+                excluded,
+                f"github:acme/void:{number}",
+                Outcome.INFRA_ERROR,
+                input_tokens=1000,
+                output_tokens=100,
+            )
+
+    def page_of(*arms: str) -> str:
+        return metered.get(_compare_path(*(f"{plenty}:{one}" for one in arms))).text
 
     def tokens_of(*arms: str) -> str:
-        return section(
-            metered.get(_compare_path(*(f"{plenty}:{one}" for one in arms))).text, "Tokens"
-        )
+        return section(page_of(*arms), "Tokens")
 
     few = section(metered.get(_compare_path(*METERED_ARMS)).text, "Tokens")
     mixed = tokens_of(ARM_A, ARM_B, THIRD)
@@ -1610,6 +1624,10 @@ def test_the_tokens_chart_notes_a_small_sample_where_a_plotted_arm_stands_on_few
     assert many.startswith(  # the chart's title, then the chart
         '<h2>Tokens</h2>\n<h3>Tokens per trial</h3>\n<svg role="img" '
     )
+    void = tokens_of(ARM_A, excluded)
+    assert rows_of(void)[1][3] == "10 of 10", "its figures stand on ten measured trials"
+    assert void.startswith(noted), "and its report stands on no valid task"
+    assert charts.SMALL not in section(page_of(ARM_A, excluded), "Pass rate")  # no point
 
 
 def test_token_table_gives_input_and_output_means_over_measured_trials(
@@ -1742,7 +1760,8 @@ def test_a_reported_zero_is_shown_as_0(metered: Site, tmp_path: Path) -> None:
 
 def test_time_and_token_sections_state_empty_when_no_arm_has_a_value(stored: Site) -> None:
     """Where no arm charted holds a time, and none a token count, each section says so in a
-    summary line, draws nothing, and still shows each arm as not measured with its counts."""
+    summary line, draws nothing and notes no small sample, and still shows each arm as not
+    measured with its counts."""
     page = stored.get(_compare_path(f"{STORED}:{ARM_A}", f"{STORED}:{ARM_B}")).text
 
     for heading, empty in (
@@ -1751,6 +1770,8 @@ def test_time_and_token_sections_state_empty_when_no_arm_has_a_value(stored: Sit
     ):
         assert "<svg" not in section(page, heading)
         assert summary_in(section(page, heading)) == empty
+    assert FEW_TRIALS not in section(page, "Time")  # no chart stands to carry a note
+    assert charts.SMALL not in section(page, "Tokens")
     assert rows_of(section(page, "Time")) == [
         [ARM_A, NOT_MEASURED, "0 of 3", NO_PASSING, "0 of 1"],
         [ARM_B, NOT_MEASURED, "0 of 3", NO_PASSING, "0 of 2"],
