@@ -809,7 +809,7 @@ def _time_drawing(
         words = day if day != yesterday else timed(when)
         out.append(f'<line class="grid" x1="{_n(x)}" y1="{_n(_TOP)}" x2="{_n(x)}" y2="{end}"/>\n')
         out.append(
-            f'<text class="tick" x="{_n(_kept_in(x, words, frame))}" '
+            f'<text class="tick" x="{_n(_within(x, words, frame.font, frame.width))}" '
             f'y="{_n(_BOTTOM + 16)}" text-anchor="middle">{t(words)}</text>\n'
         )
         yesterday = day
@@ -846,7 +846,7 @@ def _time_drawing(
             if step.note:
                 over = _n(max(_y(step.rate) - _NOTE_ABOVE, _NOTE_TOP))
                 out.append(
-                    f'<text class="chart-note" x="{_n(_kept_in(x, step.note, frame))}" '
+                    f'<text class="chart-note" x="{_n(_kept_in(x, step.note, frame, frame.left, frame.right))}" '
                     f'y="{over}" text-anchor="middle">{t(step.note)}</text>\n'
                 )
     out.append("</svg>\n")
@@ -891,8 +891,9 @@ def _along(at: float, between: tuple[float, float], frame: _Time) -> float:
     return frame.left + (frame.right - frame.left) * share
 
 
-def _kept_in(where: float, words: str, frame: _Time) -> float:
-    """``where`` moved, where it must be, for the ``words`` centred on it to stand inside a view
-    ``frame.width`` wide, at a type of ``frame.font``."""
+def _kept_in(where: float, words: str, frame: _Time, left: float, right: float) -> float:
+    """``where`` moved, where it must be, for the ``words`` centred on it to stand from ``left``
+    to ``right``, at a type of ``frame.font``: a note keeps inside the plot, that it never
+    stands on the scale's words or beyond the view."""
     half = frame.font * len(words) * _CHAR / 200
-    return min(max(where, half), frame.width - half)
+    return min(max(where, left + half), right - half)
