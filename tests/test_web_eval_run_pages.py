@@ -429,7 +429,8 @@ def test_degenerate_interval_is_printed_as_such(site: Site, tmp_path: Path) -> N
 
 def test_small_sample_note_is_shown_under_ten_tasks(site: Site, tmp_path: Path) -> None:
     """A rate over fewer than ten tasks is a small sample and the chart says so; over ten it
-    says nothing."""
+    says nothing. Tasks are counted, not trials: nine tasks tried at two epochs are eighteen
+    valid trials and still nine tasks."""
     config = load_eval_config(tmp_path / "assay-eval.yaml")
     with FileCatalog(tmp_path / CATALOG) as catalog:
         store = EvalStore(catalog)
@@ -438,12 +439,20 @@ def test_small_sample_note_is_shown_under_ten_tasks(site: Site, tmp_path: Path) 
             for number, task in enumerate(tasks):
                 outcome = Outcome.PASSED if number % 2 else Outcome.FAILED_TESTS
                 make_trial(store, run_id, ARM_A, task, outcome)
+        make_run(store, catalog, config, "twice-2026-12-03", (ARM_A,), status="finished")
+        for task in TASKS[:9]:
+            for epoch in range(2):
+                make_trial(store, "twice-2026-12-03", ARM_A, task, Outcome.PASSED, epoch=epoch)
 
     few = site.get("/eval/run/nine-2026-12-05").text
     ten = site.get("/eval/run/ten-2026-12-04").text
+    twice = site.get("/eval/run/twice-2026-12-03").text
 
     assert section(few).count('<p class="flag">Small sample: fewer than 10 tasks.</p>') == 1
     assert "Small sample" not in ten
+    (row,) = rows_of(section(twice))
+    assert row[1:5] == ["9", "100.0%", "[100.0%, 100.0%] (degenerate)", "18 / 18 / 18"]
+    assert section(twice).count('<p class="flag">Small sample: fewer than 10 tasks.</p>') == 1
 
 
 # --- an arm with no rate to draw ------------------------------------------------------------------
