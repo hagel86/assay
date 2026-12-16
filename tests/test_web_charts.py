@@ -896,7 +896,7 @@ def test_scatter_plots_higher_cost_further_right_and_names_each_point() -> None:
         '<text class="tick" x="38" y="18" text-anchor="end">100%</text>\n'
         '<text class="tick" x="56" y="210" text-anchor="middle">0.0000</text>\n'
         '<text class="tick" x="232" y="210" text-anchor="middle">0.5000</text>\n'
-        '<text class="tick" x="408" y="210" text-anchor="middle">1.0000</text>\n'
+        '<text class="tick" x="395.82" y="210" text-anchor="middle">1.0000</text>\n'
         '<line class="whisker series-1" x1="126.4" y1="14" x2="126.4" y2="120.8"/>\n'
         '<line class="cap series-1" x1="120.4" y1="14" x2="132.4" y2="14"/>\n'
         '<line class="cap series-1" x1="120.4" y1="120.8" x2="132.4" y2="120.8"/>\n'
@@ -924,7 +924,7 @@ def test_scatter_plots_higher_cost_further_right_and_names_each_point() -> None:
         '<text class="tick" x="50" y="20" text-anchor="end">100%</text>\n'
         '<text class="tick" x="64" y="270" text-anchor="middle">0.0000</text>\n'
         '<text class="tick" x="204" y="270" text-anchor="middle">0.5000</text>\n'
-        '<text class="tick" x="344" y="270" text-anchor="middle">1.0000</text>\n'
+        '<text class="tick" x="337.68" y="270" text-anchor="middle">1.0000</text>\n'
         '<line class="whisker series-1" x1="120" y1="16" x2="120" y2="156.4"/>\n'
         '<line class="cap series-1" x1="114" y1="16" x2="126" y2="16"/>\n'
         '<line class="cap series-1" x1="114" y1="156.4" x2="126" y2="156.4"/>\n'
@@ -993,16 +993,18 @@ def test_a_scatter_name_whose_end_falls_exactly_on_the_plot_s_edge_stays_on_the_
     assert attr(tagged(past, "chart-label")[0], "text-anchor") == "end"
 
 
+def _cost_ticks(root: ET.Element) -> dict[str, str]:
+    """The ticks of a scatter drawing's scale of cost, by what they say."""
+    return {text_of(one): attr(one, "x") for one in tagged(root, "tick") if "." in text_of(one)}
+
+
 def test_a_scatter_tick_that_would_leave_the_view_stays_inside_it() -> None:
     """The last tick of the scale of cost stands at the plot's right edge on both drawings,
     where a value of six characters would be cut off by the edge of the view: on each it is kept
     inside, to the width of half the value at that drawing's type."""
     wide, _ = svg_of(_scatter(SPOTS))
     narrow, _ = svg_of(_scatter(SPOTS), "narrow")
-    costs = lambda root: {  # noqa: E731 — the ticks of the scale of cost, by what they say
-        text_of(one): attr(one, "x") for one in tagged(root, "tick") if "." in text_of(one)
-    }
-
+    costs = _cost_ticks
     assert costs(wide) == {"0.0000": "56", "0.5000": "232", "1.0000": "395.82"}
     assert costs(narrow) == {"0.0000": "64", "0.5000": "204", "1.0000": "337.68"}
     assert 395.82 + 0.62 * 13 * len("1.0000") / 2 <= 420

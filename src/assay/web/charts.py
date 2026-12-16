@@ -434,11 +434,11 @@ def _kept(where: float, words: str) -> float:
     return min(max(where, _WIDE_LEFT + half), _WIDE_RIGHT - half)
 
 
-def _within(where: float, words: str) -> float:
-    """``where`` moved left, where it must be, for the ``words`` centred on it to stay inside
-    the narrow drawing's view, 360 wide, at its type's size."""
-    half = 12 * len(words) * _CHAR / 200
-    return min(where, 360.0 - half)
+def _within(where: float, words: str, font: int, width: float) -> float:
+    """``where`` moved left, where it must be, for the ``words`` centred on it to stay inside a
+    view ``width`` wide, at a type of ``font``."""
+    half = font * len(words) * _CHAR / 200
+    return min(where, width - half)
 
 
 def _bars_narrow(
@@ -465,7 +465,8 @@ def _bars_narrow(
         words = said(top * step)  # its tick kept inside the view where the value is a long one
         out.append(f'<line class="grid" x1="{x}" y1="16" x2="{x}" y2="{_n(rows)}"/>\n')
         out.append(
-            f'<text class="tick" x="{_n(_within(_x(step), words))}" y="{_n(rows + 20)}" '
+            f'<text class="tick" x="{_n(_within(_x(step), words, 12, 360.0))}" '
+            f'y="{_n(rows + 20)}" '
             f'text-anchor="middle">{t(words)}</text>\n'
         )
     for index, one in enumerate(bars):
@@ -526,23 +527,24 @@ class Spot:
 
 @dataclass(frozen=True)
 class _Frame:
-    """Where a drawing's plot stands — its left, right, top and bottom edges — with its view,
-    its type's size, whether it names its points, and where each of its two scales is written:
-    that of the rate at ``rate_x``, that of the cost at ``cost_y``."""
+    """Where a drawing's plot stands — its left, right, top and bottom edges — with its view
+    and how wide that view is, its type's size, whether it names its points, and where each of
+    its two scales is written: that of the rate at ``rate_x``, that of the cost at ``cost_y``."""
 
     left: float
     right: float
     top: float
     bottom: float
     view: str
+    width: float
     font: int
     named: bool
     rate_x: float
     cost_y: float
 
 
-_WIDE_FRAME = _Frame(56.0, 408.0, _TOP, _BOTTOM, _WIDE_VIEW, 13, True, 38.0, 210.0)
-_SQUARE_FRAME = _Frame(64.0, 344.0, 16.0, 250.0, "0 0 360 300", 12, False, 50.0, 270.0)
+_WIDE_FRAME = _Frame(56.0, 408.0, _TOP, _BOTTOM, _WIDE_VIEW, 420.0, 13, True, 38.0, 210.0)
+_SQUARE_FRAME = _Frame(64.0, 344.0, 16.0, 250.0, "0 0 360 300", 360.0, 12, False, 50.0, 270.0)
 
 
 def scatter(
@@ -592,9 +594,11 @@ def _scatter(
             f'text-anchor="end">{_tick(tick)}</text>\n'
         )
     for tick in _X_TICKS:
+        where, words = _across(frame, reach, reach * tick), x_said(reach * tick)
+        kept = _n(_within(where, words, frame.font, frame.width))  # inside the view
         out.append(
-            f'<text class="tick" x="{_n(_across(frame, reach, reach * tick))}" '
-            f'y="{_n(frame.cost_y)}" text-anchor="middle">{t(x_said(reach * tick))}</text>\n'
+            f'<text class="tick" x="{kept}" y="{_n(frame.cost_y)}" text-anchor="middle">'
+            f"{t(words)}</text>\n"
         )
     for index, one in enumerate(spots):
         series = _series(index)
