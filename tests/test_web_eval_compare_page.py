@@ -1416,6 +1416,29 @@ def test_an_all_unmeasured_section_shows_its_table_and_no_svg(paired: Site) -> N
     assert len(svgs(section(page, "Time"))) == 2
 
 
+def test_an_arm_of_a_run_with_no_finished_trial_is_unmeasured_in_time_and_tokens(
+    charted: Site,
+) -> None:
+    """An arm whose run finished no trial has no report: in each section it is not measured,
+    over no trial, and its token counts are unmeasured."""
+    page = charted.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PENDING}:{ARM_A}")).text
+
+    assert rows_of(section(page, "Time"))[1] == [
+        f"{PENDING}:{ARM_A}",
+        NOT_MEASURED,
+        "0 of 0",
+        NO_PASSING,
+        "0 of 0",
+    ]
+    assert rows_of(section(page, "Tokens"))[1] == [
+        f"{PENDING}:{ARM_A}",
+        NOT_MEASURED,
+        NOT_MEASURED,
+        "0 of 0",
+        "unmeasured",
+    ]
+
+
 def test_a_reported_zero_is_shown_as_0(metered: Site, tmp_path: Path) -> None:
     """A trial that reported a time of zero and counts of zero is a measurement: the tables say
     0, never not measured, and a bar stands for it."""
