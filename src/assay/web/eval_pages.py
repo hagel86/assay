@@ -543,7 +543,7 @@ def _figures(tasks: int) -> tuple[str, str]:
         return _NO_TASKS, _NO_TASKS
     count = min(tasks, _WORKED_OUT)
     on = f"{count} tasks" if count == tasks else f"{count} of the {tasks} tasks"
-    smallest = mde(count, _Q, target_power=_POWER)
+    smallest = mde(count, _Q)  # at the power mde asks for, 0.80, as the words below say
     told = f"{100 * _GAP:g}-point gap"
     at_gap = f"{power(count, _Q, _GAP):.2f} at {on}, q = {_Q}, for a {told}"
     if smallest == _Q:
