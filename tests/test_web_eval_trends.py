@@ -5,12 +5,14 @@ holds both — its form, what it refuses, and what it reads.
 
 from __future__ import annotations
 
+import os
 import re
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +102,22 @@ def opened(
     emitting = replace(at_hand, harnesses=(replace(script, adapter="claude_code"),))
     with FileCatalog(tmp_path / CATALOG, clock=clock or FakeClock(NOW)) as catalog:
         yield EvalStore(catalog), catalog, {AT_HAND: at_hand, EMITTING: emitting}
+
+
+@pytest.fixture
+def zone_ten_behind() -> Iterator[None]:
+    """The process's local zone, ten hours behind UTC for the test — by its POSIX spelling,
+    so that no zone database is asked for — and the machine's own zone put back afterwards.
+    The C library is told of each change."""
+    was = os.environ.get("TZ")
+    os.environ["TZ"] = "HST10"
+    time.tzset()
+    yield
+    if was is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = was
+    time.tzset()
 
 
 @pytest.fixture
@@ -518,6 +536,23 @@ def test_trends_by_model_draws_each_model_s_series_over_the_runs(
     assert re.findall(r'<li><svg class="swatch-mark".*?</svg> (.*?)</li>', _shown(tides)) == [
         "m1",
         "m2",
+    ]
+
+
+def test_the_scale_of_time_is_written_in_utc_whatever_the_machine_s_zone(
+    tides: Site, zone_ten_behind: None
+) -> None:
+    """Each run is stamped in UTC, and the scale under the plot is written in UTC too: on a
+    machine whose zone is ten hours behind, every mark would be another day or another hour
+    were it read in that zone, and each says what it says in UTC."""
+    assert datetime.fromtimestamp(0).hour == 14, "the machine's zone is ten hours behind"
+    wide, _ = svg_of(_shown(tides))
+
+    assert _time_marks(wide) == [
+        ("2026-12-01", "56"),
+        ("2026-12-02", "173.333"),
+        ("17:00", "290.667"),
+        ("2026-12-03", "379.7"),
     ]
 
 
