@@ -141,12 +141,10 @@ class WebApp:
         *,
         token: str | None = None,
         eval_config: EvalConfig | None = None,
-        eval_config_path: str | None = None,
     ) -> None:
         self.config = config
         self.token = token or secrets.token_urlsafe(32)
         self.eval_config = eval_config
-        self.eval_config_path = eval_config_path  # the path it was given by, as it was given
 
     def listen(self, port: int, address: str = "127.0.0.1") -> ThreadingHTTPServer:
         """A server of this app at ``address``; port 0 takes a free one."""
@@ -205,14 +203,7 @@ class WebApp:
         asked = (request.path, request.lists)
         try:
             with FileCatalog(self.eval_config.catalog_path()) as catalog:
-                return eval_pages.answer(
-                    EvalStore(catalog),
-                    catalog,
-                    self.eval_config,
-                    asked,
-                    t,
-                    config_path=self.eval_config_path,
-                )
+                return eval_pages.answer(EvalStore(catalog), catalog, self.eval_config, asked, t)
         except (BlobStoreError, CatalogError) as error:
             return pages.said(t, 500, "Not built", f"The eval catalog could not be read: {error}")
 
@@ -587,14 +578,10 @@ def run_web(
     host: str = "127.0.0.1",
     port: int,
     eval_config: EvalConfig | None = None,
-    eval_config_path: str | None = None,
 ) -> int:
-    """`assay web --config FILE [--eval-config FILE]`: serve the app until Ctrl-C. The eval
-    config's path, as it was given, is kept for the plan page's command."""
+    """`assay web --config FILE [--eval-config FILE]`: serve the app until Ctrl-C."""
     address = bind_address(host)
-    with WebApp(config, eval_config=eval_config, eval_config_path=eval_config_path).listen(
-        port, address
-    ) as server:
+    with WebApp(config, eval_config=eval_config).listen(port, address) as server:
         print(f"assay web: listening on http://{address}:{server.server_address[1]}")
         sys.stdout.flush()
         try:

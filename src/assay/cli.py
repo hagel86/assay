@@ -556,15 +556,8 @@ def main(argv: list[str] | None = None) -> int:
             except ConfigError as error:
                 _config_error(args.eval_config, error)
                 return 1
-            # the eval config's path is handed on only where one was given: with none there
-            # is nothing to name it by
-            given = {"eval_config_path": args.eval_config} if args.eval_config else {}
             return run_web(
-                load_config(args.config),
-                host=args.host,
-                port=args.port,
-                eval_config=eval_config,
-                **given,
+                load_config(args.config), host=args.host, port=args.port, eval_config=eval_config
             )
         except ConfigError as error:
             _config_error(_given_config(args), error)

@@ -425,18 +425,15 @@ def answer(
     config: EvalConfig,
     asked: tuple[str, Mapping[str, tuple[str, ...]]],
     t: Pen,
-    *,
-    config_path: str | None = None,
 ) -> Response:
     """The eval page asked for by its path and its query's values, or the app's page for no
-    such page. ``config_path`` is the path the eval config was given by, where the app was
-    given one: the plan page writes it in its command."""
+    such page."""
     path, _ = asked
     parts = path.split("/")
     if path in ("/eval", "/eval/"):
         return runs_page(store, t)
     if path == "/eval/plan":
-        return plan_page(catalog, config, config_path, t)
+        return plan_page(catalog, config, t)
     if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
         return _run_page(store, catalog, config, unquote(parts[3]), asked[1], t)
     if path == "/eval/compare":
@@ -500,12 +497,13 @@ _NOT_SET = "not set"
 _NO_PATH = "<the path of the eval config>"
 
 
-def plan_page(catalog: FileCatalog, config: EvalConfig, path: str | None, t: Pen) -> Response:
+def plan_page(catalog: FileCatalog, config: EvalConfig, t: Pen) -> Response:
     """What ``config`` would run, without running it: the tasks it selects over the catalog,
     its epochs and the trials they plan, each cap of its budget, an arm per row, the smallest
     gap of pass rate the run could tell and the power of a five-point one, and the command
-    that would run it, naming the config by ``path`` where the app was given one."""
+    that would run it, naming the config by the path it was read from where it says one."""
     selection = select_tasks(catalog, config)
+    path = getattr(config, "given_path", None)
     planned = plan(config, selection)
     smallest, at_gap = _figures(len(selection.tasks))
     return pages.page(
