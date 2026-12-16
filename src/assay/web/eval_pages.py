@@ -479,13 +479,13 @@ the figures below assume q = 0.2.</p>
 </dl>
 <p>To run exactly this: <code>assay eval run --config {path}</code></p>
 """
-_ARMS_TABLE = """{table}<thead><tr><th>Arm</th><th>Harness</th><th>Model</th></tr></thead>
+_PLAN_ARMS_TABLE = """{table}<thead><tr><th>Arm</th><th>Harness</th><th>Model</th></tr></thead>
 <tbody>
 {rows}</tbody>
 </table>
 </div>
 """
-_ARM_ROW = '<tr><th scope="row">{arm}</th><td>{harness}</td><td>{model}</td></tr>\n'
+_PLAN_ARM_ROW = '<tr><th scope="row">{arm}</th><td>{harness}</td><td>{model}</td></tr>\n'
 _Q = 0.2  # the discordance the page assumes, as its note says: how many tasks the arms split on
 _GAP = 0.05  # the gap of pass rate the page gives the power of: five points
 _POWER = 0.8  # the power the smallest gap a run could tell is asked for
@@ -519,10 +519,10 @@ def plan_page(catalog: FileCatalog, config: EvalConfig, t: Pen) -> Response:
             max_wall_hours=t(f"{config.budget.max_wall_hours:g}"),
             max_tokens=t(_cap(config.budget.max_tokens)),
             max_tokens_per_trial=t(_cap(config.budget.max_tokens_per_trial)),
-            arms=_ARMS_TABLE.format(
+            arms=_PLAN_ARMS_TABLE.format(
                 table=pages.table_box("arms", "Arms"),
                 rows="".join(
-                    _ARM_ROW.format(arm=t(arm.id), harness=t(arm.harness), model=t(arm.model))
+                    _PLAN_ARM_ROW.format(arm=t(arm.id), harness=t(arm.harness), model=t(arm.model))
                     for arm in config.arms
                 ),
             ),
