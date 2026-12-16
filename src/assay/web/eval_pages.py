@@ -1059,7 +1059,7 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
         trials=t(trials),
         dropped=t(len(arm.dropped_tasks)),
         passed=t(_pct(arm.pass_at_1)),
-        ci=t(_interval(arm.bootstrap_ci)),
+        ci=t(_rate_interval(arm.bootstrap_ci)),
         outcomes=outcomes,
         wall=t(_seconds(arm.mean_wall_seconds)),
         tokens=t(_count(arm.total_tokens)),

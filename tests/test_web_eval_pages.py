@@ -474,6 +474,11 @@ def _interval(bounds: list[float] | None) -> str:
     return "none" if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
 
 
+def _degenerate(bounds: list[float] | None) -> str:
+    """What a run's page says of an interval that is one point wide."""
+    return " (degenerate)" if bounds is not None and bounds[0] == bounds[1] else ""
+
+
 def _seconds(value: float | None) -> str:
     return "none" if value is None else f"{value:.1f} s"
 
@@ -524,7 +529,7 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
             f" / {arm['excluded_trials']}",
             str(len(arm["dropped_tasks"])),
             _pct(arm["pass_at_1"]),
-            _interval(arm["bootstrap_ci"]),
+            _interval(arm["bootstrap_ci"]) + _degenerate(arm["bootstrap_ci"]),
             ", ".join(f"{name}={n}" for name, n in sorted(arm["outcome_counts"].items())),
             _seconds(arm["mean_wall_seconds"]),
             _count(arm["total_tokens"]),
