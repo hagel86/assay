@@ -1438,7 +1438,7 @@ def _trends_page(
         200,
         "Trends",
         _TRENDS.format(
-            head=_head(t, "Trends", ("Eval runs", "/eval/"), ("Compare arms", "/eval/compare")),
+            head=_head(t, "Trends", ("Compare arms", "/eval/compare")),
             cohorts="".join(
                 _CHOICE.format(
                     value=t(value),
