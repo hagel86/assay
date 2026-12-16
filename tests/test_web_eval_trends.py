@@ -390,11 +390,35 @@ def test_a_cohort_alone_is_read_by_model_with_its_first_harness_fixed(tides: Sit
     assert 'aria-labelledby="trends-title trends-desc"' in page
 
 
-def test_trends_by_model_draws_each_model_s_series_over_the_runs(tides: Site) -> None:
+def _whiskers(tmp_path: Path, runs: tuple[str, ...] = ("ebb-1", "ebb-2", "ebb-3")) -> list[str]:
+    """Where each point's interval stands up the wide drawing's plot — 14 at a rate of all,
+    192 at none — as its run's report gives the interval: arm-a's points in time order, then
+    arm-b's."""
+    with opened(tmp_path) as (store, catalog, configs):
+        arms = [
+            one
+            for arm_id in (ARM_A, ARM_B)
+            for run_id in runs
+            for one in build_report(
+                store, run_id, catalog=catalog, config=configs[AT_HAND], costs={}
+            ).arms
+            if one.arm_id == arm_id
+        ]
+    said = []
+    for arm in arms:
+        assert arm.bootstrap_ci is not None
+        said.append(f"{192 - 178 * arm.bootstrap_ci[1]:g} {192 - 178 * arm.bootstrap_ci[0]:g}")
+    return said
+
+
+def test_trends_by_model_draws_each_model_s_series_over_the_runs(
+    tides: Site, tmp_path: Path
+) -> None:
     """By model, with a harness fixed: one series per model, a point per run at the run's time
-    across the plot and its pass@1 up it, joined to the point before it in its series where
-    nothing of the two differs, and not where the harness is a version on; the scale of time
-    under the plot from the first run to the last."""
+    across the plot and its pass@1 up it, its interval through it as its run's report gives it,
+    joined to the point before it in its series where nothing of the two differs, and not where
+    the harness is a version on; the scale of time under the plot from the first run to the
+    last."""
     wide, _ = svg_of(_shown(tides))
 
     assert text_of(by_id(wide, "trends-title")) == "Pass rate over time"
@@ -419,6 +443,9 @@ def test_trends_by_model_draws_each_model_s_series_over_the_runs(tides: Site) ->
         ("17:00", "173.333"),
         ("2026-12-02", "290.667"),
         ("2026-12-03", "379.7"),
+    ]
+    assert [(one.get("y1"), one.get("y2")) for one in tagged(wide, "whisker")] == [
+        tuple(one.split()) for one in _whiskers(tmp_path)
     ]
     assert tagged(wide, "chart-note") == [], "no version is noted by model"
     assert re.findall(r'<li><svg class="swatch-mark".*?</svg> (.*?)</li>', _shown(tides)) == [
@@ -614,6 +641,41 @@ def test_a_run_with_no_finished_trial_keeps_its_row_and_draws_no_point(
     ]
     (row,) = [one for one in _points(page) if one[4] == "ebb-4: arm-a"]
     assert row[5:] == ["—", "no valid trials", "—", "no finished trials"]
+
+
+def test_a_point_with_no_valid_trial_is_in_no_drawing_and_in_the_table_as_no_valid_trials(
+    tides: Site, tmp_path: Path
+) -> None:
+    """An arm whose every trial was excluded has a report with no valid task: no point is drawn
+    for it and its row says it has no valid trial and no interval, and that it is unreliable;
+    the series about it are drawn as they would be without it."""
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        _tide(
+            store, catalog, configs, "ebb-4", (EXCLUDED, EXCLUDED), (PASSED, PASSED), version="2.0"
+        )
+    page = _shown(tides)
+    wide, _ = svg_of(page)
+
+    assert [_at(one) for one in tagged(wide, "mark")] == [
+        ("56", "14"),
+        ("144", "103"),
+        ("232", "192"),
+        ("56", "103"),
+        ("144", "192"),
+        ("232", "14"),
+        ("320", "14"),
+    ]
+    assert [
+        (one.get("x1"), one.get("y1"), one.get("x2"), one.get("y2"))
+        for one in tagged(wide, "trend")
+    ] == [
+        ("56", "14", "144", "103"),
+        ("56", "103", "144", "192"),
+        ("144", "192", "232", "14"),
+        ("232", "14", "320", "14"),
+    ]
+    (row,) = [one for one in _points(page) if one[4] == "ebb-4: arm-a"]
+    assert row[5:] == ["0", "no valid trials", "not measured", "unreliable"]
 
 
 def test_with_no_points_the_chart_and_the_table_are_absent_and_the_page_says_so(
