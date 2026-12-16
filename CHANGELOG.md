@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   side of the pair dropped a task the chart says what its dots and the delta are over. The
   picker says that adding arms changes adjusted p-values, and the pairs table's p column says
   whether its values are raw or Holm-adjusted. A run with a per-trial token cap brings the note
-  that the rule a cap is counted by changed. `assay.eval.compare.cohorts` gives the groups.
+  that the rule a cap is counted by changed. `assay.eval.metrics.cohorts` gives the groups.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
   with the tool's result, and how it ended. `assay eval replay` prints it and a trial's page
