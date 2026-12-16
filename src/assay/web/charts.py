@@ -265,6 +265,7 @@ _BAR = 30.0  # how wide a bar is where there is room for it
 _TURNED_FROM = 8  # the arms from which a value is turned to read along its bar
 _HEADROOM = 1.12  # how far the scale reaches over the tallest bar, for the value over it
 _TURNED_HEADROOM = 1.3  # the same where the values are turned to read along the bars
+_RAISES = 3  # how many times a scale's top may be doubled for its marks to read apart
 _BLOCK = 86.0  # the height of one arm's row, narrow: its name, then a value and a bar, twice
 _LINE = 16.0  # how far apart, at least, the two values of one arm stand, so they never touch
 _WIDE_TYPE = 13  # the type's size on the wide drawing
@@ -306,12 +307,29 @@ def bars(
         f"{legend[0]}: {_listed(bars, said)}. {legend[1]}: {_listed(bars, said, second=True)}."
     )
     told = t(summary)
+    # the top of the scale: an eighth over the tallest bar where the values stand upright, a
+    # third where they are turned; each raised, where its marks would read alike, until they do
+    tops = (_scale(bars, _HEADROOM, said), _scale(bars, _TURNED_HEADROOM, said))
     return (
-        _bars_wide(bars, t, id, said, title, told)
-        + _bars_narrow(bars, t, id, said, title, told)
+        _bars_wide(bars, t, id, said, title, told, tops)
+        + _bars_narrow(bars, t, id, said, title, told, tops[0])
         + _bars_legend(t, legend)
         + f'<p class="summary">{told}</p>\n'
     )
+
+
+def _scale(bars: Sequence[Bar], headroom: float, said: Callable[[float], str]) -> float:
+    """The top of a bar chart's scale: the round number that leaves ``headroom`` of the tallest
+    bar over it. Its five marks are written by ``said``, and where two would read alike — a mean
+    of tokens is a whole number, and under five three of the five read 0 or 1 — the top is
+    doubled until each reads apart, and no more than three times: a ``said`` that writes every
+    value alike is not served by a scale at all."""
+    top = _nice(_tallest(bars) * headroom)
+    for _ in range(_RAISES):
+        if len({said(top * step) for step in _TICKS}) == len(_TICKS):
+            break
+        top = 2 * top
+    return top
 
 
 # the hatching the style sheet fills a hatched bar with, by its id; a page holds it once
@@ -365,6 +383,7 @@ def _bars_wide(
     said: Callable[[float], str],
     title: str,
     told: str,
+    scales: tuple[float, float],
 ) -> str:
     """The drawing for a wide window: a pair of bars standing on the bottom of the plot for each
     arm. A value stands upright over its bar while the arm's column has room for it, never
@@ -372,8 +391,7 @@ def _bars_wide(
     value of the taller bar stands a line higher still; from eight arms on a value is turned to
     read along the bar. An arm that measured neither series is said so once, over the middle of
     its column. The plot starts far enough from the left for the ticks' widest words."""
-    scales = [_nice(_tallest(bars) * headroom) for headroom in (_HEADROOM, _TURNED_HEADROOM)]
-    left = _plot_left([said(scale * step) for scale in scales for step in _TICKS])
+    left = _plot_left([said(top * step) for top in scales for step in _TICKS])
     slot = (_WIDE_RIGHT - left) / len(bars)  # the width one arm's column has
     width = min(_BAR, (slot - _GAP) / 2)
     upright = len(bars) < _TURNED_FROM
@@ -403,7 +421,7 @@ def _bars_wide(
             # the two would touch: the value of the taller bar stands a line higher still
             tops[0 if tops[0] < tops[1] else 1] -= _LINE
         for number, value in enumerate(values):
-            if upright and unmeasured and number == 1:  # the first series says it for the arm
+            if unmeasured and number == 1:  # the first series says it for the arm
                 break
             kind = "bar-solid" if number == 0 else "bar-hatch"
             x = center - _GAP / 2 - width if number == 0 else center + _GAP / 2
@@ -461,11 +479,11 @@ def _bars_narrow(
     said: Callable[[float], str],
     title: str,
     told: str,
+    top: float,
 ) -> str:
     """The drawing for a narrow window: one row per arm, its name over a value and a bar for
     each series, the value kept inside the plot and the bar running along it."""
     rows = 16.0 + _BLOCK * len(bars)  # where the last row ends
-    top = _nice(_tallest(bars) * _HEADROOM)
     out = [
         f'<svg role="img" aria-labelledby="{id}-narrow-title {id}-narrow-desc" '
         f'class="chart chart-narrow" viewBox="0 0 360 {_n(rows + 26)}" width="100%" '

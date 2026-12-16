@@ -232,9 +232,9 @@ _CHART_ROW = (
 _OTHER_ROW = '<tr><th scope="row">{arm}</th><td colspan="9">{said}</td></tr>\n'
 _TIME = """<h2>Time</h2>
 <p class="hint">{rule}</p>
-{few}{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All: mean</th>"""
-_TIME += """<th scope="col">All: measured</th><th scope="col">Passing: mean</th>"""
-_TIME += """<th scope="col">Passing: measured</th></tr></thead>
+{few}{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (s)</th>"""
+_TIME += """<th scope="col">n of N</th><th scope="col">Passing mean (s)</th>"""
+_TIME += """<th scope="col">p of P</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
