@@ -15,10 +15,13 @@ from assay.catalog.errors import CatalogError
 from assay.catalog.store import FileCatalog
 from assay.eval.compare import (
     ArmRef,
+    Cohort,
     Comparison,
     EmptyComparisonError,
+    Member,
     ScoredTask,
     Side,
+    cohorts,
     compare,
     task_flips,
 )
@@ -187,6 +190,22 @@ _TASK_DIFF = (
 </div>
 """
 )
+_COHORT = """<h2>Cohort</h2>
+<dl>
+<dt>Task set</dt><dd><code>{task_set}</code></dd>
+<dt>Prompt</dt><dd><code>{prompt}</code></dd>
+<dt>Tasks</dt><dd>{tasks}</dd>
+<dt>Budget per arm</dt><dd>{budget}</dd>
+</dl>
+{warnings}"""
+_WARNINGS = '<ul class="warnings">\n{items}</ul>\n'
+_WARNING = "<li>{said}</li>\n"
+_BUDGET_DIFFERS = "differs among these arms"
+_CAP_RULE = (
+    "Token-cap counting changed in PR #271 (cache reads now count a tenth); "
+    "runs are not marked with the rule they used."
+)
+_CAP_NOTE = '<p class="flag">{said}</p>\n'
 _ROWGROUP = '<tr><th scope="rowgroup" colspan="3">{name} ({count})</th></tr>\n'
 _TASK_GROUP = "<tbody>\n" + _ROWGROUP + "{rows}</tbody>\n"
 _TASK_ROW = (
@@ -401,6 +420,8 @@ def _compare_page(
         note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
     if len(arms) >= 2:
         try:
+            groups = cohorts(store, *arms)
+            view = _cap_note(t, groups) + _cohort(t, groups[0])
             diff = _task_diff(
                 t, store, arms, _pair_of(arms, query.get("a", ()), query.get("b", ()))
             )
@@ -409,7 +430,7 @@ def _compare_page(
         # compare raises it, with the task diff already made, which then says what was dropped
         except EmptyComparisonError as error:
             note = f'<p class="note">{t(str(error))}.</p>\n'
-            result = diff
+            result = view + diff
         except EvalStoreError as error:  # a run that is no run, or an arm it does not have
             return pages.said(t, 404, "Not found", str(error))
         except ValueError as error:  # an arm written some other way than RUN:ARM
@@ -417,7 +438,8 @@ def _compare_page(
         else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
-                _PAIRS.format(
+                view
+                + _PAIRS.format(
                     table=pages.table_box("pairs", "Pairs"),
                     rows=rows,
                     p=_p_label(arms, compared.comparisons),
@@ -475,6 +497,58 @@ def _pair_row(t: Pen, one: Comparison) -> str:
         mde=t(_pct(one.mde)),
         status=t("incomplete" if one.incomplete else "complete"),
     )
+
+
+def _cap_note(t: Pen, groups: Sequence[Cohort]) -> str:
+    """The note on the rule a per-trial token cap is counted by, where a run of any arm
+    chosen set a cap; no rule is recorded with a run, so the note is the page's."""
+    capped = any(per_trial_cap(member.run.budget_json) for one in groups for member in one.members)
+    return _CAP_NOTE.format(said=t(_CAP_RULE)) if capped else ""
+
+
+def _cohort(t: Pen, cohort: Cohort) -> str:
+    """The header of the cohort charted: its task set and prompt template by the first eight
+    characters of each hash, the tasks planned among its arms and its budget — or that the
+    arms' budgets differ — and a warning for each of budget, sandbox backend and assay
+    version the arms do not hold alike."""
+    budgets = [one.run.budget_json for one in cohort.members]
+    return _COHORT.format(
+        task_set=t(cohort.task_set_hash[7:15]),
+        prompt=t(cohort.prompt_hash[7:15]),
+        tasks=cohort.n_tasks,
+        budget=t(budgets[0] if _alike(budgets) else _BUDGET_DIFFERS),
+        warnings=_warnings(t, cohort.members),
+    )
+
+
+def _alike(values: Sequence[str]) -> bool:
+    """Whether every one of the ``values`` is the same."""
+    return len(set(values)) == 1
+
+
+def _warnings(t: Pen, members: Sequence[Member]) -> str:
+    """A warning for each of budget, sandbox backend and assay version the ``members`` do not
+    hold alike, naming every value there is and the first member that holds it; nothing where
+    they agree on all three."""
+    said = ""
+    for named, values in (
+        ("budget", [one.run.budget_json for one in members]),
+        ("sandbox backend", [one.run.sandbox_backend for one in members]),
+        ("assay version", [one.run.assay_version for one in members]),
+    ):
+        if _alike(values):
+            continue
+        firsts: dict[str, str] = {}
+        for member, value in zip(members, values, strict=True):
+            firsts.setdefault(value, str(member.ref))
+        listed = [f"{value} ({held_by})" for value, held_by in firsts.items()]
+        said += _WARNING.format(said=t(f"The {named} differs: {_and(listed)}."))
+    return _WARNINGS.format(items=said) if said else ""
+
+
+def _and(listed: Sequence[str]) -> str:
+    """``listed`` as a sentence joins them: commas, and ``and`` before the last."""
+    return ", ".join(listed[:-1]) + " and " + listed[-1]
 
 
 def _p_label(arms: Sequence[str], comparisons: Sequence[Comparison]) -> str:
