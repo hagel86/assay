@@ -825,7 +825,7 @@ def test_pass_rate_chart_draws_only_arms_of_the_first_arms_cohort(unlike_too: Si
 
 
 def test_the_arms_charted_are_of_arm_a_s_cohort_however_the_arms_are_chosen(
-    unlike_too: Site
+    unlike_too: Site,
 ) -> None:
     """Where ``a`` and ``b`` name a pair of another cohort than the first chosen arm's, the
     chart, the cohort header and the charted rows are that cohort's, and it is the first
@@ -837,7 +837,7 @@ def test_the_arms_charted_are_of_arm_a_s_cohort_however_the_arms_are_chosen(
     rows = arm_rows(page)
     assert [one[0] for one in rows] == chosen
     assert rows[0] == [chosen[0], UNPLOTTED]
-    assert [one[-1] for one in rows] == [UNPLOTTED, "", ""]
+    assert [one[1] == UNPLOTTED for one in rows] == [True, False, False]
     of_drops = unlike_too.get(_compare_path(chosen[1], chosen[2])).text
     of_unlike = unlike_too.get(_compare_path(chosen[0], chosen[1])).text
     assert cohort_terms(page) == cohort_terms(of_drops) != cohort_terms(of_unlike)
