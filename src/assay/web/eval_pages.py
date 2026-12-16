@@ -468,7 +468,8 @@ def _run_path(run_id: str, query: Mapping[str, str]) -> str:
 
 
 def _first(query: Mapping[str, tuple[str, ...]], name: str) -> str | None:
-    """The first value the query gives ``name``, or ``None`` where it gives none."""
+    """The first value the query gives ``name``, or ``None`` where it gives none; given more
+    than once, it is read once."""
     found = query.get(name)
     return None if found is None else found[0]
 
@@ -1411,7 +1412,8 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
     )
     its = f'<a href="{t(_run_path(run_id, {"arm": arm.arm_id}))}">{t(arm.arm_id)}</a>'
     outcomes = ", ".join(
-        f'<a href="{t(_run_path(run_id, {"arm": arm.arm_id, "outcome": name}))}">{name}={count}</a>'
+        f'<a href="{t(_run_path(run_id, {"arm": arm.arm_id, "outcome": name}))}">'
+        f"{t(name)}={t(count)}</a>"
         for name, count in sorted(arm.outcome_counts.items())
     )
     return _ARM_ROW.format(
