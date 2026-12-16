@@ -1604,13 +1604,13 @@ def _trend_row(t: Pen, moment: Moment) -> str:
         href=t(quote(run.run_id, safe="")),
         run=t(run.run_id),
         arm=t(arm.arm_id),
-        tasks=t(str(report.n_tasks)) if report is not None else _NOT_READ,
+        tasks=t(str(report.n_tasks)) if report is not None else t(NOT_MEASURED),
         rate=t(
             charts.NO_RATE
             if report is None or report.pass_at_1 is None
             else _rate(report.pass_at_1)
         ),
-        ci=t(_rate_interval(report.bootstrap_ci)) if report is not None else _NOT_READ,
+        ci=t(_rate_interval(report.bootstrap_ci)) if report is not None else t(NOT_MEASURED),
         marks=t("; ".join(moment.marks + moment.differences)),
     )
 
