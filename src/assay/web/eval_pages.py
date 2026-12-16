@@ -266,6 +266,39 @@ TOKENS_TITLE = "Tokens per trial"
 _NO_TOKENS = "No arm measured its tokens."
 _UNMEASURED = "unmeasured"
 _HATCHED = re.compile(r'class="bar bar-hatch"')
+_COST = """<h2>Cost</h2>
+<p class="hint">{rule}</p>
+{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All: mean</th>"""
+_COST += """<th scope="col">All: measured</th><th scope="col">Passing: mean</th>"""
+_COST += """<th scope="col">Passing: measured</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+</div>
+"""
+_COST_ROW = (
+    '<tr><th scope="row">{arm}</th><td class="num">{all_mean}</td><td class="num">{n}</td>'
+    '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
+)
+_COST_RATE = """<h2>Cost against pass rate</h2>
+{chart}{table}<thead><tr><th scope="col">Arm</th>"""
+_COST_RATE += """<th scope="col">Mean cost USD</th><th scope="col">Pass</th>"""
+_COST_RATE += """<th scope="col">CI</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+</div>
+"""
+_COST_RATE_ROW = (
+    '<tr><th scope="row">{arm}</th><td class="num">{cost}</td><td class="num">{rate}</td>'
+    '<td class="num">{ci}</td></tr>\n'
+)
+COST_TITLE = "Cost per trial"
+COST_RULE = "USD, harness-reported; finished trials incl. excluded outcomes"
+COST_RATE_TITLE = "Cost against pass rate"
+_NO_COST = "No arm's harness reported a cost."
 _NOT_DEFINED = "not defined"
 _NOT_CHARTED = (
     '<p class="flag">These arms use different tasks or prompts, so they are not charted'
@@ -605,15 +638,17 @@ def _compare_page(
             groups = cohorts(store, *arms)
             cohort = _charted(groups, pair)
             view = _cap_note(t, groups) + _cohort(t, cohort)
-            reports = _reports(store, catalog, config, cohort)
+            reports = _reports(store, catalog, config, cohort, {})
             # what each arm charted cost in agent time, then in tokens
             measures = _measures(t, store, cohort, reports)
+            # and what its harness reported it cost, that against its pass rate
+            costs = _cost_sections(t, store, catalog, config, cohort, _joins(cohort, pair))
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
         pairs = compared.comparisons if compared is not None else ()
         view += _pass_rates(t, store, reports, arms, groups, cohort, pair, pairs)
         if compared is None:  # nothing could be compared: the note says why
-            result = view + diff + measures
+            result = view + diff + measures + costs
         else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
@@ -625,9 +660,11 @@ def _compare_page(
                 )
                 + diff
                 + measures
+                + costs
                 + _COMPARISON.format(json=t(_as_printed(render_compare_json(compared))))
             )
-        result += _hatch(measures)  # the hatching a hatched bar is filled with, held once
+        # the hatching a hatched bar is filled with, held once
+        result += _hatch(measures + costs)
     return pages.page(
         t,
         200,
@@ -687,14 +724,21 @@ def _pair_row(t: Pen, one: Comparison) -> str:
 
 
 def _reports(
-    store: EvalStore, catalog: FileCatalog, config: EvalConfig, cohort: Cohort
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    cohort: Cohort,
+    costs: Mapping[str, float | None],
 ) -> dict[str, Report | None]:
-    """The report of each run with an arm in the ``cohort``, built as a run's page builds it,
-    reading no log for a cost; a run with no finished trial has none."""
+    """The report of each run with an arm in the ``cohort``, built as a run's page builds it
+    over the ``costs`` of trials by id — none read from a log here; a run with no finished
+    trial has no report."""
     reports: dict[str, Report | None] = {}
     for run_id in dict.fromkeys(member.run.run_id for member in cohort.members):
         try:
-            reports[run_id] = build_report(store, run_id, catalog=catalog, config=config, costs={})
+            reports[run_id] = build_report(
+                store, run_id, catalog=catalog, config=config, costs=costs
+            )
         except EmptyReportError:
             reports[run_id] = None
     return reports
@@ -1020,6 +1064,175 @@ def _tokens_section(
             for member, one in found.items()
         ),
     )
+
+
+def _joins(cohort: Cohort, pair: tuple[str, str]) -> bool:
+    """Whether the ``pair`` is two arms of the ``cohort`` charted."""
+    return any(str(member.ref) == pair[1] for member in cohort.members)
+
+
+def _cost_sections(
+    t: Pen,
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    cohort: Cohort,
+    joined: bool,
+) -> str:
+    """What each arm of the ``cohort`` charted cost, as its harness reported it, and — where
+    the ``pair`` named is two arms of the cohort — each arm's cost against its pass rate. The
+    one place a compare page reads a trial's log for a cost: the finished trials of the arms
+    charted, and no other."""
+    finished = [
+        one
+        for member in cohort.members
+        for one in store.trials(member.run.run_id, arm_id=member.arm.arm_id)
+        if one.status == "done" and one.outcome is not None
+    ]
+    said = trial_costs(catalog, finished)
+    reports = _reports(store, catalog, config, cohort, said)
+    cost = _cost_section(t, cohort, finished, said, reports)
+    if not joined:
+        return cost
+    return cost + _cost_against_rate(t, cohort, reports)
+
+
+def _cost_section(
+    t: Pen,
+    cohort: Cohort,
+    finished: Sequence[EvalTrial],
+    said: Mapping[str, float | None],
+    reports: Mapping[str, Report | None],
+) -> str:
+    """What the harness reported for each arm of the ``cohort`` charted: a chart over the arms
+    it reported a cost for, per trial and per passing trial, and a table of every arm with the
+    mean of the trials it reported one for, and of those that passed, each with how many trials
+    stand behind it beside how many could."""
+    found = {member: _arm_reported(reports, member) for member in cohort.members}
+    own = {
+        member: [
+            one
+            for one in finished
+            if one.run_id == member.run.run_id and one.arm_id == member.arm.arm_id
+        ]
+        for member in cohort.members
+    }
+    return _COST.format(
+        rule=t(COST_RULE),
+        chart=charts.bars(
+            [
+                charts.Bar(
+                    _arm_named(member, cohort.members),
+                    arm.mean_cost_usd if arm is not None else None,
+                    arm.mean_cost_usd_passing if arm is not None else None,
+                )
+                for member, arm in found.items()
+            ],
+            t,
+            id="cost",
+            legend=("All finished trials", "Passing trials"),
+            said=_dollars,
+            title=COST_TITLE,
+            empty=_NO_COST,
+        ),
+        table=pages.table_box("cost", COST_TITLE),
+        rows="".join(
+            _cost_row(t, member, cohort.members, own[member], said, found[member])
+            for member in cohort.members
+        ),
+    )
+
+
+def _arm_reported(reports: Mapping[str, Report | None], member: Member) -> ArmReport | None:
+    """What the ``reports`` say of the arm itself — nothing where its run has no report."""
+    report = reports[member.run.run_id]
+    if report is None:
+        return None
+    return next(one for one in report.arms if one.arm_id == member.arm.arm_id)
+
+
+def _cost_row(
+    t: Pen,
+    member: Member,
+    charted: Sequence[Member],
+    trials: Sequence[EvalTrial],
+    said: Mapping[str, float | None],
+    arm: ArmReport | None,
+) -> str:
+    """One arm of the cost table: each mean as the chart writes it or as not measured, and how
+    many trials the harness reported a cost for beside how many were finished, and of those
+    how many passed beside how many passed."""
+    measured = [one for one in trials if said[one.trial_id] is not None]
+    passed = [one for one in trials if one.outcome == Outcome.PASSED.value]
+    return _COST_ROW.format(
+        arm=t(_arm_named(member, charted)),
+        all_mean=t(
+            NOT_MEASURED
+            if arm is None or arm.mean_cost_usd is None
+            else _dollars(arm.mean_cost_usd)
+        ),
+        n=t(f"{len(measured)} of {len(trials)}"),
+        passing=t(
+            NOT_MEASURED
+            if arm is None or arm.mean_cost_usd_passing is None
+            else _dollars(arm.mean_cost_usd_passing)
+        ),
+        p=t(
+            f"{len([one for one in measured if one.outcome == Outcome.PASSED.value])}"
+            f" of {len(passed)}"
+        ),
+    )
+
+
+def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | None]) -> str:
+    """Each arm of the ``cohort`` charted by what it cost per trial against its pass rate: a
+    scatter of the arms that have both, and a table of every arm with its cost, its rate and
+    its interval — an arm without a cost says so and is not plotted."""
+    found = {member: _arm_reported(reports, member) for member in cohort.members}
+    spots = [
+        charts.Spot(
+            _arm_named(member, cohort.members),
+            arm.mean_cost_usd,
+            arm.pass_at_1,
+            arm.bootstrap_ci[0],
+            arm.bootstrap_ci[1],
+        )
+        for member, arm in found.items()
+        if arm is not None
+        and arm.mean_cost_usd is not None
+        and arm.pass_at_1 is not None
+        and arm.bootstrap_ci is not None
+    ]
+    return _COST_RATE.format(
+        chart=charts.scatter(spots, t, id="cost-rate", x_said=_dollars, title=COST_RATE_TITLE),
+        table=pages.table_box("cost-rate", COST_RATE_TITLE),
+        rows="".join(
+            _cost_rate_row(t, member, cohort.members, found[member]) for member in cohort.members
+        ),
+    )
+
+
+def _cost_rate_row(t: Pen, member: Member, charted: Sequence[Member], arm: ArmReport | None) -> str:
+    """One arm of the scatter's table: its cost per trial, its pass rate and its interval, or
+    that each is not measured or not defined."""
+    return _COST_RATE_ROW.format(
+        arm=t(_arm_named(member, charted)),
+        cost=t(
+            NOT_MEASURED
+            if arm is None or arm.mean_cost_usd is None
+            else _dollars(arm.mean_cost_usd)
+        ),
+        rate=t(NOT_MEASURED if arm is None or arm.pass_at_1 is None else _rate(arm.pass_at_1)),
+        ci=t(
+            _NOT_DEFINED
+            if arm is None or arm.bootstrap_ci is None
+            else _rate_interval(arm.bootstrap_ci)
+        ),
+    )
+
+
+def _dollars(value: float) -> str:
+    return f"{value:.4f}"
 
 
 def _token_state(reports: Mapping[str, Report | None], member: Member) -> str:
