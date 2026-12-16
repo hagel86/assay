@@ -21,6 +21,7 @@ from assay.eval.cost import trial_costs
 from assay.eval.flags import MEANINGS
 from assay.eval.metrics import (
     Cohort,
+    Counted,
     Member,
     ScoredTask,
     Side,
@@ -28,6 +29,7 @@ from assay.eval.metrics import (
     cohorts,
     task_flips,
     timed,
+    tokens,
 )
 from assay.eval.replay import (
     STDERR,
@@ -238,12 +240,31 @@ _TIME_ROW = (
     '<tr><th scope="row">{arm}</th><td class="num">{all_mean}</td><td class="num">{n}</td>'
     '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
 )
+_TOKENS = """<h2>Tokens</h2>
+{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean input</th>"""
+_TOKENS += (
+    """<th scope="col">Mean output</th><th scope="col">Measured</th><th scope="col">State</th>"""
+)
+_TOKENS += """</tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+</div>
+"""
+_TOKEN_ROW = (
+    '<tr><th scope="row">{arm}</th><td class="num">{mean_in}</td><td class="num">{mean_out}</td>'
+    '<td class="num">{n}</td><td>{state}</td></tr>\n'
+)
 TIME_TITLE = "Agent time per trial"
 TIME_RULE = "agent time; finished trials incl. excluded outcomes"
 NO_PASSING = "no passing trials with a value"
 FEW_TRIALS = "Small sample: fewer than 10 trials measured."
 _FEW = 10  # the trials a mean of an arm's times stands on, under which the section says so
 _NO_TIME = "No arm measured its agent time."
+TOKENS_TITLE = "Tokens per trial"
+_NO_TOKENS = "No arm measured its tokens."
+_UNMEASURED = "unmeasured"
 _HATCHED = re.compile(r'class="bar bar-hatch"')
 _NOT_DEFINED = "not defined"
 _NOT_CHARTED = (
@@ -581,8 +602,8 @@ def _compare_page(
             groups = _charted_first(cohorts(store, *arms), pair)
             view = _cap_note(t, groups) + _cohort(t, groups[0])
             reports = _reports(store, catalog, config, groups[0])
-            # what each arm charted cost in agent time
-            measures = _measures(t, store, groups[0])
+            # what each arm charted cost in agent time, then in tokens
+            measures = _measures(t, store, groups[0], reports)
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
         pairs = compared.comparisons if compared is not None else ()
@@ -907,9 +928,11 @@ def _another(arms: Sequence[str], not_this: str) -> str:
     return other
 
 
-def _measures(t: Pen, store: EvalStore, cohort: Cohort) -> str:
-    """What each arm of the ``cohort`` charted cost in agent time."""
-    return _time_section(t, store, cohort)
+def _measures(
+    t: Pen, store: EvalStore, cohort: Cohort, reports: Mapping[str, Report | None]
+) -> str:
+    """What each arm of the ``cohort`` charted cost in agent time, then in tokens."""
+    return _time_section(t, store, cohort) + _tokens_section(t, store, cohort, reports)
 
 
 def _hatch(measures: str) -> str:
@@ -959,6 +982,59 @@ def _time_row(t: Pen, member: Member, charted: Sequence[Member], one: Timed) -> 
         n=t(f"{one.n} of {one.finished}"),
         passing=t(passing),
         p=t(f"{one.p} of {one.passed}"),
+    )
+
+
+def _tokens_section(
+    t: Pen, store: EvalStore, cohort: Cohort, reports: Mapping[str, Report | None]
+) -> str:
+    """The tokens of each arm of the ``cohort`` charted: a chart over the arms that hold a
+    count, and a table of every arm with the mean input and the mean output over its measured
+    trials, how many that is beside how many were finished, and its run's report's state for
+    its counts."""
+    found = {
+        member: tokens(store.trials(member.run.run_id, arm_id=member.arm.arm_id))
+        for member in cohort.members
+    }
+    return _TOKENS.format(
+        chart=charts.bars(
+            [
+                charts.Bar(_arm_named(member, cohort.members), one.mean_input, one.mean_output)
+                for member, one in found.items()
+            ],
+            t,
+            id="tokens",
+            legend=("Input", "Output"),
+            said=_counted,
+            title=TOKENS_TITLE,
+            empty=_NO_TOKENS,
+        ),
+        table=pages.table_box("tokens", TOKENS_TITLE),
+        rows="".join(
+            _token_row(t, member, cohort.members, one, _token_state(reports, member))
+            for member, one in found.items()
+        ),
+    )
+
+
+def _token_state(reports: Mapping[str, Report | None], member: Member) -> str:
+    """What the arm's run's ``reports`` say of its token counts — measured, partial or
+    unmeasured; unmeasured where its run finished no trial and has no report."""
+    report = reports[member.run.run_id]
+    if report is None:
+        return _UNMEASURED
+    return next(one for one in report.arms if one.arm_id == member.arm.arm_id).tokens
+
+
+def _token_row(t: Pen, member: Member, charted: Sequence[Member], one: Counted, state: str) -> str:
+    """One arm of the tokens table: each mean as the chart writes it or as not measured, how
+    many trials were measured beside how many were finished, and the state of its counts."""
+    return _TOKEN_ROW.format(
+        arm=t(_arm_named(member, charted)),
+        mean_in=t(NOT_MEASURED if one.mean_input is None else _counted(one.mean_input)),
+        mean_out=t(NOT_MEASURED if one.mean_output is None else _counted(one.mean_output)),
+        n=t(f"{one.n} of {one.finished}"),
+        state=t(state),
     )
 
 
@@ -1318,6 +1394,11 @@ def _seconds(value: float | None) -> str:
 
 def _count(value: int | None) -> str:
     return "none" if value is None else str(value)
+
+
+def _counted(value: float) -> str:
+    """A mean of token counts, as a count with its thousands set off."""
+    return f"{value:,.0f}"
 
 
 def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
