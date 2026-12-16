@@ -96,11 +96,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the transcripts its run kept: a Tool calls section with a chart of two bars per measured arm
   — its mean and its median over the finished trials that hold a count — and a table with
   each, how many trials hold a count beside how many were finished, how many finished trials
-  hold no transcript, and whether a cut transcript makes the figures a lower bound, in which
-  case each is written "≥". An arm is not measured, and says why, where its run kept the failed
+  hold no transcript or one that cannot be read, and whether a cut transcript makes the figures
+  a lower bound, in which case each is written "≥". An arm is not measured, and says why, where its run kept the failed
   trials' transcripts only or none, or where its adapter emits no events; a trial with no
   transcript is never read as zero. Only the finished trials of the arms charted have their
   transcripts read, and where the pair named is of two cohorts the section does not stand.
+  Where a plotted arm's figures stand on fewer than ten tasks, the section says so.
   `assay.eval.metrics.tool_calls`, `called` and `unmeasured_by` give the figures.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
