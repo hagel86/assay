@@ -33,6 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arm made of it, as passed over valid trials, and links to the trial of it the first arm
   ran. `assay.eval.compare.task_flips` gives the six lists for any two arms; a pair whose
   runs do not join carries its reason and no tasks.
+- A compare page in the review app is laid out around cohorts. It names the cohort it charts
+  — the task set and the prompt template by the first eight characters of each hash, the tasks
+  planned among its arms and its budget — and warns where the arms charted differ in budget,
+  sandbox backend or assay version, naming each value and the first arm that has it. Under it
+  each arm chosen has its pass rate on a chart and its row in a table with what its run's report
+  says of it — rate, bootstrap and Wilson intervals, valid, finished and planned trials,
+  dropped tasks — and, for the pair the task diff is of, its pass rate over the tasks valid in
+  both. An arm chosen of another cohort is in the table as not charted and on no chart. Where a
+  side of the pair dropped a task the chart says what its dots and the delta are over. The
+  picker says that adding arms changes adjusted p-values, and the pairs table's p column says
+  whether its values are raw or Holm-adjusted. A run with a per-trial token cap brings the note
+  that the rule a cap is counted by changed. `assay.eval.compare.cohorts` gives the groups.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
   with the tool's result, and how it ended. `assay eval replay` prints it and a trial's page
