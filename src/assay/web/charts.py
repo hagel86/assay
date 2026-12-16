@@ -668,8 +668,8 @@ class Step:
 
     at: float
     rate: float | None
-    low: float
-    high: float
+    low: float = 0.0  # the interval's low end, where the arm has one
+    high: float = 0.0
     hollow: bool = False
     joined: bool = True
     note: str = ""
