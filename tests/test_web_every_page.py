@@ -829,7 +829,7 @@ def test_the_nav_s_mark_is_one_attribute_on_its_link_and_nothing_else(
     """The mark is ``aria-current="page"`` on the link of the page asked for and nothing else
     in the nav: no stray attribute beside a link's address, on a page of the nav's or on a
     refusal. The nav is read as it is written, mark for mark: Review, and with eval pages
-    Evals and then Compare."""
+    Evals, Compare and then Trends."""
     queue = '<a href="/">Review</a>\n'
     here = '<a href="/" aria-current="page">Review</a>\n'
     for site, catalog, evals_on in ((evals[0], evals[1], True), (plain[0], plain[1], False)):
