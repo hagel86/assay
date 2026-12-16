@@ -752,6 +752,33 @@ section > h2:first-child {
   stroke: var(--chart-4);
 }
 
+/* a bar chart's two series: the first solid, in the first colour; the second hatched — the
+   page's colour crossed by lines of the second colour, from a pattern the page holds once —
+   and edged in that colour, so the two are told apart where no colour is */
+.chart .bar-solid {
+  fill: var(--chart-1);
+  stroke: none;
+}
+
+.chart .bar-hatch {
+  fill: url(#hatch);
+  stroke: var(--chart-2);
+  stroke-width: 1;
+}
+
+.hatch-line {
+  stroke: var(--chart-2);
+  stroke-width: 2;
+}
+
+/* the drawing that holds the pattern stands in no line of the page */
+.hatch-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
 /* what each kind of mark stands for, with a swatch of it: a colour alone says nothing */
 .legend {
   display: flex;
@@ -778,6 +805,26 @@ section > h2:first-child {
 .swatch-hollow {
   background-color: var(--page);
   border: 2px solid var(--chart-1);
+}
+
+/* the two kinds of bar, each a square as its bar is */
+.swatch-solid,
+.swatch-hatch {
+  border-radius: 2px;
+}
+
+.swatch-solid {
+  background-color: var(--chart-1);
+}
+
+.swatch-hatch {
+  background-image: repeating-linear-gradient(
+    45deg,
+    var(--chart-2) 0,
+    var(--chart-2) 2px,
+    var(--page) 2px,
+    var(--page) 4px
+  );
 }
 
 /* the one line under a chart that says in words what it shows */
