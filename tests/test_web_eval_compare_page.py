@@ -997,3 +997,219 @@ def test_compare_urls_quote_their_identifiers(paired: Site, tmp_path: Path) -> N
     assert re.findall(r'<option value="([^"]*)" selected', page.text) == list(map(shown, chosen))
     assert [one[0] for one in arm_rows(page.text)] == chosen
     assert shown(run) in rates(page.text) and shown(arm) in rates(page.text)
+
+
+# --- time and tokens: what each arm's finished trials cost ----------------------------------------
+
+METERED = "metered-2026-12-06"  # three arms whose trials kept their agent time and their tokens
+THIRD = "arm-c"
+METERED_ARMS = [f"{METERED}:{ARM_A}", f"{METERED}:{ARM_B}", f"{METERED}:{THIRD}"]
+TIME_LABEL = "agent time; finished trials incl. excluded outcomes"
+NO_PASSING = "no passing trials with a value"
+NOT_MEASURED = "not measured"
+FEW_TRIALS = "Small sample: fewer than 10 trials measured."
+
+
+@pytest.fixture
+def metered(paired: Site, tmp_path: Path) -> Site:
+    """``paired``, with a run of three arms over TASK_ID and OTHER whose trials kept an agent
+    time and token counts as a run keeps them. Arm-a's two trials are timed and counted, one of
+    them an excluded outcome; arm-b has one time, no passing time and no counted tokens; arm-c
+    has one time and one count, and one trial that reported no usage."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=6))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, METERED, (ARM_A, ARM_B, THIRD), status="finished")
+        make_trial(
+            store,
+            METERED,
+            ARM_A,
+            TASK_ID,
+            Outcome.PASSED,
+            agent_wall_seconds=10.0,
+            input_tokens=1000,
+            output_tokens=200,
+        )
+        make_trial(
+            store,
+            METERED,
+            ARM_A,
+            OTHER,
+            Outcome.INFRA_ERROR,
+            agent_wall_seconds=30.0,
+            input_tokens=3000,
+            output_tokens=400,
+        )
+        make_trial(
+            store,
+            METERED,
+            ARM_B,
+            TASK_ID,
+            Outcome.FAILED_TESTS,
+            agent_wall_seconds=50.0,
+            input_tokens=5000,
+        )
+        make_trial(store, METERED, ARM_B, OTHER, Outcome.PASSED)
+        make_trial(
+            store,
+            METERED,
+            THIRD,
+            TASK_ID,
+            Outcome.PASSED,
+            agent_wall_seconds=5.0,
+            input_tokens=700,
+            output_tokens=70,
+        )
+        make_trial(store, METERED, THIRD, OTHER, Outcome.FAILED_TESTS, flags=("usage_unknown",))
+    return paired
+
+
+def section(page: str, heading: str) -> str:
+    """The part of a compare page from its ``heading`` to the next of its level."""
+    return _after(page, f"<h2>{heading}</h2>").split("\n<h2>", 1)[0]
+
+
+def head_of(part: str) -> list[str]:
+    """The names of the columns of the first table in ``part``."""
+    head = part[: part.index("</thead>")]
+    return [_text(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head, re.S)]
+
+
+def caption(page: str, name: str) -> str:
+    """What the table named ``name`` is called, as a browser reads it; the page names it once."""
+    found = re.findall(rf'<caption id="{name}-caption">(.*?)</caption>', page, re.S)
+    assert len(found) == 1, f"the page names its {name} table exactly once"
+    return _text(found[0])
+
+
+def summary_in(part: str) -> str:
+    """The one summary line of a section."""
+    (found,) = re.findall(r'<p class="summary">(.*?)</p>', part, re.S)
+    return _text(found)
+
+
+def bar_classes(part: str) -> list[str]:
+    """The class of each bar of the section's wide drawing, in the order drawn."""
+    (wide, _), _narrow = svgs(part)
+    assert "chart-wide" in attr(wide, "class").split()
+    return [attr(one, "class") for one in tagged(wide, "bar")]
+
+
+def test_time_table_gives_mean_and_passing_mean_per_arm_with_both_measured_counts(
+    metered: Site, tmp_path: Path
+) -> None:
+    """One row per arm charted: the mean agent time of its finished trials that hold a value,
+    and of those that passed, as its run's report gives them, each with how many trials stand
+    behind it beside how many could — the finished, and the passed."""
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+
+    assert caption(page, "time") == "Agent time per trial"
+    assert head_of(section(page, "Time")) == [
+        "Arm",
+        "All: mean",
+        "All: measured",
+        "Passing: mean",
+        "Passing: measured",
+    ]
+    assert rows_of(section(page, "Time")) == [
+        [ARM_A, "20.0 s", "2 of 2", "10.0 s", "1 of 1"],
+        [ARM_B, "50.0 s", "1 of 2", NO_PASSING, "0 of 1"],
+        [THIRD, "5.0 s", "1 of 2", "5.0 s", "1 of 1"],
+    ]
+    printed = json.loads(reported(tmp_path / "assay-eval.yaml", "report", METERED))["arms"]
+    assert [one["mean_wall_seconds"] for one in printed] == [20.0, 50.0, 5.0]
+    assert [one["mean_wall_seconds_passing"] for one in printed] == [10.0, None, 5.0]
+
+
+def test_passing_count_zero_says_no_passing_trials_with_a_value(metered: Site) -> None:
+    """Where an arm's passing trials hold no time, its passing mean says so in words and is
+    never a zero or a blank, and no passing bar is drawn for the arm."""
+    page = metered.get(_compare_path(METERED_ARMS[0], METERED_ARMS[1])).text
+
+    assert rows_of(section(page, "Time"))[1][3:] == [NO_PASSING, "0 of 1"]
+    assert bar_classes(section(page, "Time")) == ["bar bar-solid", "bar bar-hatch", "bar bar-solid"]
+
+
+def test_time_section_is_labelled_with_the_report_rule_for_excluded_outcomes(
+    metered: Site,
+) -> None:
+    """The section says what it counts — the agent time of the finished trials, an excluded
+    outcome among them — and counts so: the infra error's time stands in its arm's mean."""
+    page = metered.get(_compare_path(METERED_ARMS[0], METERED_ARMS[1])).text
+
+    assert f'<p class="note">{TIME_LABEL}</p>' in section(page, "Time")
+    assert rows_of(section(page, "Time"))[0][1:3] == ["20.0 s", "2 of 2"]  # (10 + 30) / 2
+
+
+def test_time_bars_use_hatch_not_only_colour_for_passing(metered: Site) -> None:
+    """Of each arm's two bars the first is solid and the second, the passing mean, hatched; an
+    arm with no passing time has the first alone."""
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+
+    assert bar_classes(section(page, "Time")) == [
+        "bar bar-solid",
+        "bar bar-hatch",
+        "bar bar-solid",
+        "bar bar-solid",
+        "bar bar-hatch",
+    ]
+
+
+def test_time_bars_have_a_legend_naming_each_series(metered: Site) -> None:
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+
+    assert re.findall(
+        r'<li><span class="swatch (swatch-\w+)"></span> (.*?)</li>', section(page, "Time")
+    ) == [
+        ("swatch-solid", "All finished trials"),
+        ("swatch-hatch", "Passing trials"),
+    ]
+
+
+def test_time_and_token_chart_desc_equal_their_summaries(metered: Site) -> None:
+    """Each drawing of each chart says of itself what the line under it says."""
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+
+    for heading in ("Time", "Tokens"):
+        part = section(page, heading)
+        told = summary_in(part)
+        assert told
+        for drawing, _ in svgs(part):
+            assert text_of(by_id(drawing, attr(drawing, "aria-labelledby").split()[1])) == told
+
+
+def test_the_page_holds_the_hatch_pattern_once_where_a_bar_is_hatched(
+    metered: Site, stored: Site
+) -> None:
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+
+    assert page.count('<pattern id="hatch"') == 1
+    assert (
+        '<pattern id="hatch"'
+        not in stored.get(_compare_path(f"{STORED}:{ARM_A}", f"{STORED}:{ARM_B}")).text
+    )  # nothing is hatched where nothing was measured
+
+
+def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
+    metered: Site, tmp_path: Path
+) -> None:
+    """Where any arm charted holds a time on fewer than ten finished trials, and on at least
+    one, the section says so; where every arm holds ten or more, it says nothing."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    plenty = "plenty-2026-12-06"
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=7))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, plenty, (ARM_A, ARM_B), status="finished")
+        for arm in (ARM_A, ARM_B):
+            for number in range(10):
+                task = f"github:acme/rates:{number}"  # a task no record holds
+                make_trial(store, plenty, arm, task, Outcome.PASSED, agent_wall_seconds=1.0)
+
+    few = section(metered.get(_compare_path(*METERED_ARMS)).text, "Time")
+    many = section(
+        metered.get(_compare_path(f"{plenty}:{ARM_A}", f"{plenty}:{ARM_B}")).text, "Time"
+    )
+
+    assert few.count(f'<p class="flag">{FEW_TRIALS}</p>') == 1
+    assert FEW_TRIALS not in many
+    assert rows_of(many)[0][1:3] == ["1.0 s", "10 of 10"]
