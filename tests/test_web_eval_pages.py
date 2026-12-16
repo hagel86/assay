@@ -243,44 +243,60 @@ def eval_runs(root: Path, config: EvalConfig) -> None:
 
 
 HOSTILE = 'x"><script>alert(1)</script>&onload=</title>'  # markup no page may hold as markup
-NAMES_OF_HOSTILE_RUN = ("run", "arm", "task", "model", "harness", "version", "ref")
+NAMES_OF_HOSTILE_RUN = (
+    "run",
+    "again",
+    "arm",
+    "other",
+    "task",
+    "model",
+    "harness",
+    "version",
+    "ref",
+)
 
 
 def hostile_runs(root: Path, config: EvalConfig) -> dict[str, str]:
-    """A run in the catalog at ``root`` whose every stored name carries ``HOSTILE``: its own, an
-    arm's, the arm's model, harness and harness version, a task's, and — on one trial, planned
-    against a task that is a record — the ref of the statement it was planned against. The
-    names, by what each is. The sandbox backend is not among them: the store takes none but its
-    own two values."""
+    """Two runs in the catalog at ``root`` whose every stored name carries ``HOSTILE``: each
+    run's own, its arm's, the arm's model, harness and harness version, a task's, and — on one
+    trial of the first, planned against a task that is a record — the ref of the statement it
+    was planned against. The first run's arm passed a task and failed another; the second's,
+    on another assay version, failed one. The names, by what each is. The sandbox backend is
+    not among them: the store takes none but its own two values."""
     names = {one: f"{one}{HOSTILE}" for one in NAMES_OF_HOSTILE_RUN}
     with FileCatalog(root, clock=FakeClock(NOW)) as catalog:
         store = EvalStore(catalog)
-        store.create_run(
-            run_id=names["run"],
-            config_hash=HASH,
-            config_blob=catalog.put_blob(canonical_json(config).encode("utf-8")),
-            task_set_hash=HASH,
-            prompt_hash=HASH,
-            seed=11,
-            sandbox_backend="docker",
-            budget_json="{}",
-            assay_version="0.1.0",
-        )
-        store.add_arm(
-            EvalArm(
-                names["run"],
-                names["arm"],
-                HASH,
-                names["harness"],
-                names["version"],
-                None,
-                None,
-                names["model"],
-                "{}",
+        for run_id, arm_id, version in (
+            (names["run"], names["arm"], "0.1.0"),
+            (names["again"], names["other"], "0.2.0"),
+        ):
+            store.create_run(
+                run_id=run_id,
+                config_hash=HASH,
+                config_blob=catalog.put_blob(canonical_json(config).encode("utf-8")),
+                task_set_hash=HASH,
+                prompt_hash=HASH,
+                seed=11,
+                sandbox_backend="docker",
+                budget_json="{}",
+                assay_version=version,
             )
-        )
+            store.add_arm(
+                EvalArm(
+                    run_id,
+                    arm_id,
+                    HASH,
+                    names["harness"],
+                    names["version"],
+                    None,
+                    None,
+                    names["model"],
+                    "{}",
+                )
+            )
         planned = make_trial(store, names["run"], names["arm"], TASK_ID, Outcome.PASSED)
         make_trial(store, names["run"], names["arm"], names["task"], Outcome.FAILED_TESTS)
+        make_trial(store, names["again"], names["other"], TASK_ID, Outcome.FAILED_TESTS)
         with catalog.transaction() as conn:
             conn.execute(
                 "UPDATE eval_trials SET statement_ref = ? WHERE trial_id = ?",
