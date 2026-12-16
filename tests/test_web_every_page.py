@@ -54,7 +54,7 @@ from test_web_eval_pages import (
 
 from assay.eval.config import load_eval_config
 from assay.web.app import BODY_CAP, DONE, FORM, POLICY
-from assay.web.pages import STATUS_WORDS, STATUSES
+from assay.web.pages import STATUSES
 
 GONE = "github:acme/gone:1"  # no record, no decision
 NAV = [("Review queue", "/")]  # the links every page's nav holds, as (text, href)
@@ -472,7 +472,18 @@ def test_every_table_is_named_by_its_kind_and_its_caption_by_it(
     assert set(KINDS) <= seen, seen
 
 
-@pytest.mark.parametrize("status", [*STATUSES, "all"])
+WORDS = {  # each status a queue can be read by, as its caption says it in words
+    "candidate": "Candidate",
+    "pending_review": "Pending review",
+    "admitted": "Admitted",
+    "rejected": "Rejected",
+    "retired": "Retired",
+    "orphaned": "Orphaned",
+    "all": "All",
+}
+
+
+@pytest.mark.parametrize("status", list(WORDS))
 def test_the_queue_s_caption_names_the_status_it_shows(
     evals: tuple[Site, Path], status: str
 ) -> None:
@@ -482,7 +493,9 @@ def test_the_queue_s_caption_names_the_status_it_shows(
     reply = site.get(f"/?status={status}")
 
     assert reply.status == 200, status
-    assert [words for _, _, words in tables(reply.text)] == [f"{STATUS_WORDS[status]} items"]
+    assert [words for _, _, words in tables(reply.text)] == [f"{WORDS[status]} items"]
+    # no status a queue can be read by is left out of the words above
+    assert set(WORDS) - {"all"} == set(STATUSES)
 
 
 # --- the two themes of the style sheet ------------------------------------------------------------
