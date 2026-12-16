@@ -1305,11 +1305,41 @@ def test_the_page_holds_the_hatch_pattern_once_where_a_bar_is_hatched(
 ) -> None:
     page = metered.get(_compare_path(*METERED_ARMS)).text
 
+    bare = stored.get(_compare_path(f"{STORED}:{ARM_A}", f"{STORED}:{ARM_B}")).text
+
     assert page.count('<pattern id="hatch"') == 1
-    assert (
-        '<pattern id="hatch"'
-        not in stored.get(_compare_path(f"{STORED}:{ARM_A}", f"{STORED}:{ARM_B}")).text
-    )  # nothing is hatched where nothing was measured
+    assert page.endswith("</svg>\n\n</main>\n</body>\n</html>\n")  # the pattern, last of all
+    assert '<pattern id="hatch"' not in bare  # nothing is hatched where nothing was measured
+    assert bare.endswith("</pre>\n\n</main>\n</body>\n</html>\n")  # and nothing stands for it
+
+
+@pytest.mark.parametrize(
+    ("heading", "drawing", "name"),
+    [("Time", "time", "Agent time per trial"), ("Tokens", "tokens", "Tokens per trial")],
+)
+def test_each_section_s_chart_is_a_named_image_on_both_its_drawings(
+    metered: Site, heading: str, drawing: str, name: str
+) -> None:
+    """Each section's chart is an image on both its drawings, each named by its own title and
+    description, its title the words of its table's caption; and its table's rows stand one to
+    a line with no text between them."""
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+    part = section(page, heading)
+
+    assert caption(page, drawing) == name
+    for named in (drawing, f"{drawing}-narrow"):
+        assert (
+            page.count(
+                f'<svg role="img" aria-labelledby="{named}-title {named}-desc" class="chart '
+            )
+            == 1
+        )
+        assert page.count(f'<title id="{named}-title">{name}</title>\n') == 1
+        assert page.count(f'<desc id="{named}-desc">') == 1
+    (table,) = re.findall(rf'<table class="{drawing}">.*?</table>', part, re.S)
+    words = r"<(?:t[hd][^>]*|caption[^>]*)>.*?</(?:t[hd]|caption)>"  # a cell, the caption
+    bare = re.sub(words, "", table, flags=re.S)
+    assert re.sub(r"<[^>]+>", "", bare).strip("\n") == ""
 
 
 def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
@@ -1333,7 +1363,13 @@ def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
     )
 
     assert few.count(f'<p class="flag">{FEW_TRIALS}</p>') == 1
+    assert few.startswith(  # the rule, then the note, then the chart
+        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<p class="flag">{FEW_TRIALS}</p>\n<svg '
+    )
     assert FEW_TRIALS not in many
+    assert many.startswith(  # the rule, then the chart
+        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<svg role="img" '
+    )
     assert rows_of(many)[0][1:3] == ["1.0 s", "10 of 10"]
 
 
