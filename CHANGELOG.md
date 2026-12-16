@@ -19,12 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   colours a chart draws in, `--chart-1` to `--chart-4` and `--chart-grid`, for both themes.
 - A run's page in the review app shows each arm's pass rate as a chart: a point at the rate on
   a scale of 0 to 100%, the whisker of its 95% interval through it, and the value written
-  beside it, drawn as SVG by the server with a table of the same numbers under it — tasks,
+  by it, drawn as SVG by the server with a table of the same numbers under it — tasks,
   rate, interval, valid, finished and planned trials, dropped tasks, and whether the arm is
   unreliable. A run whose arms' trials were all excluded, or all unfinished, lists its arms
   without drawing them. The chart is drawn wide and narrow, the window's width picks one, and
   each is one image to a screen reader, told by a description equal to the summary line under
-  it. A sample under ten tasks is said to be one.
+  it, which names the arm with the highest pass rate, or each of the arms where they tie. A
+  sample under ten tasks is said to be one.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
   with the tool's result, and how it ended. `assay eval replay` prints it and a trial's page
