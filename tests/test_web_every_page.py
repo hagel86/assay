@@ -57,8 +57,8 @@ from assay.web.app import BODY_CAP, DONE, FORM, POLICY
 from assay.web.pages import STATUSES
 
 GONE = "github:acme/gone:1"  # no record, no decision
-NAV = [("Review queue", "/")]  # the links every page's nav holds, as (text, href)
-WITH_EVALS = [*NAV, ("Eval runs", "/eval/")]
+NAV = [("Review", "/")]  # the links every page's nav holds, as (text, href)
+WITH_EVALS = [*NAV, ("Evals", "/eval/"), ("Compare", "/eval/compare")]
 CATALOG = "catalog"
 
 
@@ -602,9 +602,10 @@ def test_the_nav_s_mark_is_one_attribute_on_its_link_and_nothing_else(
 ) -> None:
     """The mark is ``aria-current="page"`` on the link of the page asked for and nothing else
     in the nav: no stray attribute beside a link's address, on a page of the nav's or on a
-    refusal. The nav is read as it is written, mark for mark."""
-    queue = '<a href="/">Review queue</a>\n'
-    here = '<a href="/" aria-current="page">Review queue</a>\n'
+    refusal. The nav is read as it is written, mark for mark: Review, and with eval pages
+    Evals and then Compare."""
+    queue = '<a href="/">Review</a>\n'
+    here = '<a href="/" aria-current="page">Review</a>\n'
     for site, catalog, evals_on in ((evals[0], evals[1], True), (plain[0], plain[1], False)):
         for asked_by, reply in pages(site, catalog):
             if not reply.headers.get("content-type", "").startswith("text/html"):
@@ -613,10 +614,13 @@ def test_the_nav_s_mark_is_one_attribute_on_its_link_and_nothing_else(
             given = reply.status == 200
             links = here if given and path in ("/",) else queue
             if evals_on:
-                eval = '<a href="/eval/">Eval runs</a>\n'
+                eval = '<a href="/eval/">Evals</a>\n'
                 if given and path in ("/eval", "/eval/"):
-                    eval = '<a href="/eval/" aria-current="page">Eval runs</a>\n'
-                links += eval
+                    eval = '<a href="/eval/" aria-current="page">Evals</a>\n'
+                compare = '<a href="/eval/compare">Compare</a>\n'
+                if given and path == "/eval/compare":
+                    compare = '<a href="/eval/compare" aria-current="page">Compare</a>\n'
+                links += eval + compare
             (nav,) = re.findall(r"<nav .*?</nav>\n", reply.text, re.S)
             assert nav == f'<nav aria-label="Review app">\n{links}</nav>\n', asked_by
 
