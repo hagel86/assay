@@ -1358,7 +1358,7 @@ def test_a_note_is_kept_inside_the_plot_and_under_its_top() -> None:
     narrow, _ = svg_of(out, "narrow")
 
     assert [(attr(one, "x"), attr(one, "y")) for one in tagged(wide, "chart-note")] == [
-        ("84.63", "10"),
+        ("140.63", "10"),  # its left edge on the plot's: 56 and half of its twenty-one characters
         ("323.37", "90"),
     ]
     assert [(attr(one, "x"), attr(one, "y")) for one in tagged(narrow, "chart-note")] == [

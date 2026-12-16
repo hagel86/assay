@@ -845,8 +845,9 @@ def _time_drawing(
             out.append(_shaped(index, step.hollow, (x, _y(step.rate))) + "\n")
             if step.note:
                 over = _n(max(_y(step.rate) - _NOTE_ABOVE, _NOTE_TOP))
+                kept = _kept_in(x, step.note, frame, frame.left, frame.right)
                 out.append(
-                    f'<text class="chart-note" x="{_n(_kept_in(x, step.note, frame, frame.left, frame.right))}" '
+                    f'<text class="chart-note" x="{_n(kept)}" '
                     f'y="{over}" text-anchor="middle">{t(step.note)}</text>\n'
                 )
     out.append("</svg>\n")
