@@ -1478,7 +1478,7 @@ def _trends_page(
         200,
         "Trends",
         _TRENDS.format(
-            head=_head(t, "Trends", ("Compare arms", "/eval/compare")),
+            head=_head(t, "Trends"),  # no crumb: the page above is a destination of the nav
             cohorts="".join(
                 _CHOICE.format(
                     value=t(_cohort_key(pair)),
