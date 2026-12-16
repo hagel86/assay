@@ -645,9 +645,31 @@ def test_where_an_arm_measured_neither_series_the_wide_drawing_says_so_once() ->
     # the last of seven columns: the words stay inside the plot, over their own column
     edge, _ = svg_of(_bars(seven))
     (said,) = [one for one in tagged(edge, "chart-value") if text_of(one) == "not measured"]
-    column = 44 + (408 - 44) / 7 * 6.5
-    assert column - 52 <= float(attr(said, "x")) <= column
-    assert float(attr(said, "x")) + 0.62 * 13 * len("not measured") / 2 <= 408
+    assert (attr(said, "x"), attr(said, "y")) == ("359.64", "186")
+    assert 44 + (408 - 44) / 7 * 6.5 - 52 <= 359.64 <= 44 + (408 - 44) / 7 * 6.5
+    assert 359.64 + 0.62 * 13 * len("not measured") / 2 <= 408
+
+
+def test_the_two_values_of_an_arm_never_stand_within_a_line_of_each_other() -> None:
+    """Where the two bars of an arm are near enough in height for their values to touch, the
+    value of the taller bar stands a line higher still, and the other stays over its bar; so
+    for any two values, the two of an arm are a line apart at least, and neither leaves the
+    plot."""
+    taller = svg_of(_bars([charts.Bar("arm-a", 20.0, 19.0)]))[0]
+    lower = svg_of(_bars([charts.Bar("arm-a", 19.0, 20.0)]))[0]
+
+    def lines(root: ET.Element) -> list[tuple[str, str]]:
+        return [(text_of(one), attr(one, "y")) for one in tagged(root, "chart-value")]
+
+    assert lines(taller) == [("20.0 s", "27.6"), ("19.0 s", "50.72")]
+    assert lines(lower) == [("19.0 s", "50.72"), ("20.0 s", "27.6")]
+
+    for first in (0.5, 1, 3, 5, 9, 12, 19, 20, 30, 48):
+        for second in (0.5, 2, 4, 9, 13.5, 18, 21, 33, 47):
+            wide, _ = svg_of(_bars([charts.Bar("arm-a", first, second)]))
+            (one, two) = [float(attr(each, "y")) for each in tagged(wide, "chart-value")]
+            assert 14 <= one <= 186 and 14 <= two <= 186, (first, second, one, two)
+            assert abs(one - two) >= 16, (first, second, one, two)
 
 
 def test_where_arms_are_crowded_a_value_is_turned_up_and_a_name_cut_shorter() -> None:
