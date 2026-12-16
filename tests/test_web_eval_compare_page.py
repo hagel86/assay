@@ -1393,8 +1393,7 @@ def test_unmeasured_tokens_say_not_measured_and_draw_no_bar(metered: Site) -> No
         "2,000",
         "300",
         NOT_MEASURED,
-        NOT_MEASURED,
-    ]
+    ]  # once for the arm, over its column
     assert (
         summary_in(part)
         == f"Input: {ARM_A} 2,000, {ARM_B} not measured. Output: {ARM_A} 300, {ARM_B} not measured."
