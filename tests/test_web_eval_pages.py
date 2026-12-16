@@ -14,7 +14,7 @@ import io
 import json
 import re
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -35,7 +35,7 @@ from assay.eval.adapters.base import ReplayEvent
 from assay.eval.config import load_eval_config
 from assay.eval.replay import store_transcript
 from assay.eval.run import run_compare, run_replay, run_report
-from assay.eval.store import EvalArm, EvalStore, EvalTrial
+from assay.eval.store import EvalArm, EvalRun, EvalStore, EvalTrial
 from assay.eval.types import EvalConfig, ReplaySpec, canonical_json
 from assay.review import queue
 from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
@@ -362,23 +362,28 @@ def test_without_an_eval_config_there_are_no_eval_pages(tmp_path: Path) -> None:
 
 
 def test_the_queue_links_to_the_eval_pages_and_they_list_the_runs(site: Site) -> None:
-    assert '<a href="/eval/">Eval runs</a>' in flat(site.get("/").text)
+    assert '<a href="/eval/">Evals</a>' in flat(site.get("/").text)
     page = site.get("/eval/")
 
     assert page.status == 200
     body = page.text
-    assert '<a href="/">Review queue</a>' in flat(body)
+    assert '<a href="/">Review</a>' in flat(body)
     assert '<a href="/eval/compare">Compare arms</a>' in flat(body)
     table = body[body.index("<tbody>") + len("<tbody>\n") :]
     rows = table[: table.index("</tbody>")].rstrip("\n")
     assert rows == (
         '<tr><td><a href="/eval/run/night-2026-12-09">night-2026-12-09</a></td>'
-        "<td>running</td><td>arm-a (m1), arm-b (m2)</td>"
+        "<td>2026-12-10 21:00</td><td>running</td>"
+        '<td><a href="/eval/compare?arm=night-2026-12-09%3Aarm-a">arm-a (m1)</a>, '
+        '<a href="/eval/compare?arm=night-2026-12-09%3Aarm-b">arm-b (m2)</a></td>'
+        '<td class="num">5</td>'
         '<td><label class="progress"><progress value="4" max="5"></progress>'
         "5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; "
         "1 pending</label></td></tr>\n"
-        '<tr><td><a href="/eval/run/day-2026-12-08">day-2026-12-08</a></td><td>finished</td>'
-        "<td>arm-a (m1)</td>"
+        '<tr><td><a href="/eval/run/day-2026-12-08">day-2026-12-08</a></td>'
+        "<td>2026-12-10 09:00</td><td>finished</td>"
+        '<td><a href="/eval/compare?arm=day-2026-12-08%3Aarm-a">arm-a (m1)</a></td>'
+        '<td class="num">1</td>'
         '<td><label class="progress"><progress value="1" max="1"></progress>1 trial: 1 passed'
         "</label></td></tr>"
     )
@@ -392,7 +397,7 @@ def test_a_catalog_with_no_run_says_so(tmp_path: Path, monkeypatch: pytest.Monke
         reply = empty.get("/eval/")
 
     assert reply.status == 200
-    assert "<p>No eval run is stored in the catalog.</p>" in reply.text
+    assert '<p class="note">No runs yet.</p>' in reply.text
 
 
 @pytest.mark.parametrize("path", ["/eval/", f"/eval/run/{RUN}", trial_path(), "/eval/compare"])
@@ -455,12 +460,28 @@ def _terms(body: str) -> list[list[str]]:
     return [[_text(term), _text(said)] for term, said in pairs]
 
 
+def _made(run: EvalRun) -> str:
+    """When a run was made, as the runs table writes it: the time it is stamped with, to the
+    minute."""
+    return datetime.fromisoformat(run.created_at).strftime("%Y-%m-%d %H:%M")
+
+
 def _pct(value: float | None) -> str:
     return "none" if value is None else f"{100 * value:.1f}%"
 
 
 def _interval(bounds: list[float] | None) -> str:
     return "none" if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
+
+
+def _degenerate(bounds: list[float] | None) -> str:
+    """What a run's page says of an interval that is one point wide."""
+    return " (degenerate)" if bounds is not None and bounds[0] == bounds[1] else ""
+
+
+def _not_measured(written: str) -> str:
+    """What the table of arms writes where the writers above write "none"."""
+    return "not measured" if written == "none" else written
 
 
 def _seconds(value: float | None) -> str:
@@ -490,8 +511,9 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
 
     assert page.status == 200
     for link in (
-        '<a href="/">Review queue</a>',
-        '<a href="/eval/">Eval runs</a>',
+        '<a href="/">Review</a>',
+        '<a href="/eval/">Evals</a>',
+        '<a href="/eval/compare">Compare</a>',
         '<a href="/eval/compare">Compare arms</a>',
     ):
         assert link in page.text
@@ -510,11 +532,12 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
             str(arm["k_epochs"]),
             f"{arm['planned_trials']} / {arm['valid_trials']} / {arm['finished_trials']}"
             f" / {arm['excluded_trials']}",
-            _pct(arm["pass_at_1"]),
-            _interval(arm["bootstrap_ci"]),
+            str(len(arm["dropped_tasks"])),
+            _not_measured(_pct(arm["pass_at_1"])),
+            _not_measured(_interval(arm["bootstrap_ci"])) + _degenerate(arm["bootstrap_ci"]),
             ", ".join(f"{name}={n}" for name, n in sorted(arm["outcome_counts"].items())),
-            _seconds(arm["mean_wall_seconds"]),
-            _count(arm["total_tokens"]),
+            _not_measured(_seconds(arm["mean_wall_seconds"])),
+            _not_measured(_count(arm["total_tokens"])),
             str(arm["egress_denied"]),
             _cost(arm),
         ]
@@ -817,6 +840,7 @@ def test_the_arms_chosen_are_compared_as_eval_compare_compares_them(
             _pvalue(one["p_adjusted"]),
             _pct(one["mde"]),
             "incomplete" if one["incomplete"] else "complete",
+            f"{len(one['dropped_a'])} / {len(one['dropped_b'])}",
         ]
         for one in pairs
     ]
@@ -924,10 +948,19 @@ def _config_of(tmp_path: Path) -> EvalConfig:
 
 def test_a_run_with_no_trial_is_listed_as_having_none(site: Site, tmp_path: Path) -> None:
     with FileCatalog(tmp_path / CATALOG) as catalog:
-        make_run(EvalStore(catalog), catalog, _config_of(tmp_path), "bare-2026-12-10", (ARM_A,))
-    rows = {cells[0]: cells for cells in _cells(site.get("/eval/").text, "<h1>Eval runs</h1>")}
+        store = EvalStore(catalog)
+        make_run(store, catalog, _config_of(tmp_path), "bare-2026-12-10", (ARM_A,))
+        bare = next(run for run in store.list_runs() if run.run_id == "bare-2026-12-10")
+    rows = {cells[0]: cells for cells in _cells(site.get("/eval/").text, "<h1>Runs</h1>")}
 
-    assert rows["bare-2026-12-10"] == ["bare-2026-12-10", "running", "arm-a (m1)", "0 trials"]
+    assert rows["bare-2026-12-10"] == [
+        "bare-2026-12-10",
+        _made(bare),
+        "running",
+        "arm-a (m1)",
+        "0",
+        "0 trials",
+    ]
 
 
 def test_an_epoch_of_nine_digits_is_read_as_a_number_and_one_digit_more_is_no_page(
@@ -973,8 +1006,8 @@ def test_what_a_trial_did_not_measure_is_left_out_of_its_page_and_of_its_arm(
     names = [term for term, _ in _terms(site.get(trial_path("half-2026-12-10")).text)]
     assert names == ["Run", "Arm", "Task", "Epoch", "Status", "Outcome", "Egress denied"]
     arms = {cells[0]: cells for cells in _cells(page, "<h2>Arms</h2>")}
-    assert arms[ARM_A][10:12] == ["none", "0"]
-    assert arms[ARM_B][9] == "none"
+    assert arms[ARM_A][11:13] == ["not measured", "0"]
+    assert arms[ARM_B][10] == "not measured"
 
 
 def test_what_the_agent_printed_is_shown_whether_or_not_a_transcript_was_kept(
@@ -1053,6 +1086,7 @@ def test_arms_of_runs_that_measured_another_task_set_are_unmatched_and_laid_out_
             "none",
             "none",
             "incomplete" if pair["incomplete"] else "complete",
+            f"{len(pair['dropped_a'])} / {len(pair['dropped_b'])}",
         ]
     ]
 

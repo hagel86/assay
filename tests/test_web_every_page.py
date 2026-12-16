@@ -61,8 +61,8 @@ from assay.web.app import BODY_CAP, DONE, FORM, POLICY
 from assay.web.pages import STATUSES
 
 GONE = "github:acme/gone:1"  # no record, no decision
-NAV = [("Review queue", "/")]  # the links every page's nav holds, as (text, href)
-WITH_EVALS = [*NAV, ("Eval runs", "/eval/")]
+NAV = [("Review", "/")]  # the links every page's nav holds, as (text, href)
+WITH_EVALS = [*NAV, ("Evals", "/eval/"), ("Compare", "/eval/compare"), ("Trends", "/eval/trends")]
 CATALOG = "catalog"
 
 
@@ -746,7 +746,13 @@ def test_nav_marks_the_current_page_with_aria_current(
     the only one on the page that says anything: a reader is told where they are, and is not
     told twice. A page that refuses what was asked — a 403, a 404, a 405 — is no page of the
     nav's and marks none, even where it was asked at a page's own path."""
-    evals_at = {"/": "/", "/eval": "/eval/", "/eval/": "/eval/"}
+    evals_at = {
+        "/": "/",
+        "/eval": "/eval/",
+        "/eval/": "/eval/",
+        "/eval/compare": "/eval/compare",
+        "/eval/trends": "/eval/trends",
+    }
     for site, catalog, destinations in (
         (evals[0], evals[1], evals_at),
         (plain[0], plain[1], {"/": "/"}),
@@ -768,9 +774,10 @@ def test_the_nav_s_mark_is_one_attribute_on_its_link_and_nothing_else(
 ) -> None:
     """The mark is ``aria-current="page"`` on the link of the page asked for and nothing else
     in the nav: no stray attribute beside a link's address, on a page of the nav's or on a
-    refusal. The nav is read as it is written, mark for mark."""
-    queue = '<a href="/">Review queue</a>\n'
-    here = '<a href="/" aria-current="page">Review queue</a>\n'
+    refusal. The nav is read as it is written, mark for mark: Review, and with eval pages
+    Evals and then Compare."""
+    queue = '<a href="/">Review</a>\n'
+    here = '<a href="/" aria-current="page">Review</a>\n'
     for site, catalog, evals_on in ((evals[0], evals[1], True), (plain[0], plain[1], False)):
         for asked_by, reply in pages(site, catalog):
             if not reply.headers.get("content-type", "").startswith("text/html"):
@@ -779,10 +786,16 @@ def test_the_nav_s_mark_is_one_attribute_on_its_link_and_nothing_else(
             given = reply.status == 200
             links = here if given and path in ("/",) else queue
             if evals_on:
-                eval = '<a href="/eval/">Eval runs</a>\n'
+                eval = '<a href="/eval/">Evals</a>\n'
                 if given and path in ("/eval", "/eval/"):
-                    eval = '<a href="/eval/" aria-current="page">Eval runs</a>\n'
-                links += eval
+                    eval = '<a href="/eval/" aria-current="page">Evals</a>\n'
+                compare = '<a href="/eval/compare">Compare</a>\n'
+                if given and path == "/eval/compare":
+                    compare = '<a href="/eval/compare" aria-current="page">Compare</a>\n'
+                trends = '<a href="/eval/trends">Trends</a>\n'
+                if given and path == "/eval/trends":
+                    trends = '<a href="/eval/trends" aria-current="page">Trends</a>\n'
+                links += eval + compare + trends
             (nav,) = re.findall(r"<nav .*?</nav>\n", reply.text, re.S)
             assert nav == f'<nav aria-label="Review app">\n{links}</nav>\n', asked_by
 
@@ -938,7 +951,9 @@ def test_hostile_values_never_reach_a_page_as_markup(
     """A run, an arm, a task, a model, a harness, a version, a statement ref and the path of a
     config, each holding a script tag, a quote, an ampersand, an event handler and the end of a
     title: no page holds any of it as markup, and where a page shows one of them it shows it
-    escaped. The sandbox backend is left out: the store takes none but its two own values."""
+    escaped — the run's page, a trial's, the compare page's and the trends page's of their
+    cohort, read each way. The sandbox backend is left out: the store takes none but its two
+    own values."""
     site, root, names = hostile
     run, arm, task, ref = (quote(names[one], safe="") for one in ("run", "arm", "task", "ref"))
     first, second = (f"{names['run']}:{names['arm']}", f"{names['again']}:{names['other']}")
@@ -949,6 +964,11 @@ def test_hostile_values_never_reach_a_page_as_markup(
         + "&"
         + urlencode([("a", second), ("b", first)])
     )
+    # the trends page of the runs' cohort, read by model with the hostile harness held and by
+    # harness with the hostile model held
+    cohort = urlencode({"cohort": f"{HASH}:{HASH}"})
+    trends = cohort + "&" + urlencode({"facet": "model", "fixed": names["harness"]})
+    by_harness = cohort + "&" + urlencode({"facet": "harness", "fixed": names["model"]})
     asked: list[tuple[str, Reply]] = [
         (path, site.get(path))
         for path in (
@@ -960,6 +980,9 @@ def test_hostile_values_never_reach_a_page_as_markup(
             "/eval/compare",
             f"/eval/compare?{chosen}",
             f"/eval/compare?{compared}",
+            "/eval/trends",
+            f"/eval/trends?{trends}",
+            f"/eval/trends?{by_harness}",
             f"/eval/run/{quote('gone' + HOSTILE, safe='')}",
         )
     ]
@@ -978,6 +1001,9 @@ def test_hostile_values_never_reach_a_page_as_markup(
         200,
         404,
         404,
+        200,
+        200,
+        200,
         200,
         200,
         200,
@@ -1006,3 +1032,10 @@ def test_hostile_values_never_reach_a_page_as_markup(
     (compared_page,) = [page for asked_by, page in pages if asked_by == f"/eval/compare?{compared}"]
     for name in ("run", "again", "arm", "other"):
         assert shown(names[name]) in compared_page, name
+    # the trends page read by model names the model of its series, the harness held and each
+    # run and arm as a link, and each version — escaped; and it shows the harness held as the
+    # one option selected, escaped
+    (trends_page,) = [page for asked_by, page in pages if asked_by == f"/eval/trends?{trends}"]
+    for name in ("run", "again", "arm", "other", "model", "harness", "version"):
+        assert shown(names[name]) in trends_page, name
+    assert f'<option value="{shown(names["harness"])}" selected>' in trends_page

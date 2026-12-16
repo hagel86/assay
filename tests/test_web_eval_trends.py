@@ -5,14 +5,17 @@ holds both — its form, what it refuses, and what it reads.
 
 from __future__ import annotations
 
+import os
 import re
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 import yaml
@@ -29,6 +32,7 @@ from test_web_eval_pages import (
     _after,
     _pct,
     _text,
+    digest,
     make_run,
     make_trial,
     review_app,
@@ -100,6 +104,22 @@ def opened(
     emitting = replace(at_hand, harnesses=(replace(script, adapter="claude_code"),))
     with FileCatalog(tmp_path / CATALOG, clock=clock or FakeClock(NOW)) as catalog:
         yield EvalStore(catalog), catalog, {AT_HAND: at_hand, EMITTING: emitting}
+
+
+@pytest.fixture
+def zone_ten_behind() -> Iterator[None]:
+    """The process's local zone, ten hours behind UTC for the test — by its POSIX spelling,
+    so that no zone database is asked for — and the machine's own zone put back afterwards.
+    The C library is told of each change."""
+    was = os.environ.get("TZ")
+    os.environ["TZ"] = "HST10"
+    time.tzset()
+    yield
+    if was is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = was
+    time.tzset()
 
 
 @pytest.fixture
@@ -281,6 +301,70 @@ def test_a_run_with_no_finished_trial_keeps_a_row_and_draws_no_point(
     assert (bare.differences, since.differences) == ((), ())
 
 
+def test_a_change_of_epochs_is_named_and_cut_across_a_run_that_finished_no_trial(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run that finished no trial has no epochs of its own, and hides no change between
+    the runs on either side of it: the two points around it are not joined, on the page as
+    in the series, and the later one's row names the change."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        _wave(clock, store, catalog, configs, "once", {ARM_A: {}}, epochs=1)
+        _wave(clock, store, catalog, configs, "nothing-yet", {ARM_A: {}}, epochs=0)
+        store.plan_trials("nothing-yet", [(ARM_A, TASK_ID, 0)])
+        clock.advance(timedelta(days=1))
+        _wave(clock, store, catalog, configs, "twice", {ARM_A: {}}, epochs=2)
+        found = trends(store, catalog, configs[AT_HAND], (TREND, TREND), BY_MODEL, HARNESS)
+    reply = site.get(f"{TIDES}?cohort={TREND}:{TREND}")
+    wide, _ = svg_of(reply.text)
+
+    (once, bare, twice) = found.series[0].moments
+    assert (bare.differences, twice.differences) == ((), ("epochs 1 → 2",))
+    assert (once.joined, twice.joined) == (True, False)
+    assert tagged(wide, "trend") == [], "no line joins the points on either side of the cut"
+    assert [(row[4], row[-1]) for row in _points(reply.text)] == [
+        ("once: arm-a", ""),
+        ("nothing-yet: arm-a", "no finished trials"),
+        ("twice: arm-a", "epochs 1 → 2"),
+    ]
+
+
+def test_a_change_of_adapter_is_named_and_cut_across_a_run_whose_config_cannot_be_read(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run whose stored config cannot be read has no adapter of its own, and hides no
+    change between the runs on either side of it: its point is joined to the one before it,
+    and not to the one after, whose row names the change."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        _wave(clock, store, catalog, configs, "emitting", {ARM_A: {}}, under=EMITTING)
+        _wave(clock, store, catalog, configs, "unreadable", {ARM_A: {}})
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET config_blob = ? WHERE run_id = 'unreadable'",
+                ("neither-a-digest-nor-none",),
+            )
+        clock.advance(timedelta(days=1))
+        _wave(clock, store, catalog, configs, "scripted", {ARM_A: {}})
+        found = trends(store, catalog, configs[AT_HAND], (TREND, TREND), BY_MODEL, HARNESS)
+    reply = site.get(f"{TIDES}?cohort={TREND}:{TREND}")
+    wide, _ = svg_of(reply.text)
+
+    emitting, unreadable, scripted = found.series[0].moments
+    assert (emitting.adapter, unreadable.adapter, scripted.adapter) == (
+        "claude_code",
+        None,
+        "cli",
+    )
+    assert (unreadable.differences, scripted.differences) == (
+        (),
+        ("adapter claude_code → cli",),
+    )
+    assert (unreadable.joined, scripted.joined) == (True, False)
+    assert len(tagged(wide, "trend")) == 1, "the line before the unreadable run, and none after"
+    assert [row[-1] for row in _points(reply.text)] == ["", "", "adapter claude_code → cli"]
+
+
 def test_trends_reads_each_run_by_the_config_it_stored_and_by_the_one_at_hand(
     site: Site, tmp_path: Path
 ) -> None:
@@ -423,6 +507,32 @@ def _points(page: str) -> list[list[str]]:
     return [one for one in _rows(page) if len(one) > 1]
 
 
+@pytest.mark.parametrize("path", [TIDES, f"{TIDES}?cohort={TREND}:{TREND}"])
+@pytest.mark.parametrize("origin", ["same", ""])
+def test_trends_is_get_only(waves: Site, path: str, origin: str) -> None:
+    """A POST to the trends page, from the app's own origin or from none, is refused with 405
+    and GET named as the one method it answers."""
+    reply = waves.post(path, {"reviewer": "hana"}, origin=origin)
+
+    assert reply.status == 405
+    assert reply.headers.get("allow") == "GET"
+    assert "These pages are read-only" in reply.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [TIDES, f"{TIDES}?cohort={TREND}:{TREND}", f"{TIDES}?cohort=none:none&facet=harness"],
+)
+def test_trends_writes_nothing(waves: Site, tmp_path: Path, path: str) -> None:
+    """Reading the trends page — its form alone, a cohort's page and the page of a cohort that
+    is none — leaves every byte of the catalog as it was."""
+    before = digest(tmp_path)
+
+    assert waves.get(path).status == 200
+
+    assert digest(tmp_path) == before
+
+
 def test_the_trends_page_offers_a_form_of_three_selects_and_nothing_else(tides: Site) -> None:
     """``/eval/trends`` with no cohort named is the form alone: a cohort to choose — each by its
     task set and prompt, and its runs counted, the oldest first — the facet to read it by, and
@@ -518,6 +628,23 @@ def test_trends_by_model_draws_each_model_s_series_over_the_runs(
     assert re.findall(r'<li><svg class="swatch-mark".*?</svg> (.*?)</li>', _shown(tides)) == [
         "m1",
         "m2",
+    ]
+
+
+def test_the_scale_of_time_is_written_in_utc_whatever_the_machine_s_zone(
+    tides: Site, zone_ten_behind: None
+) -> None:
+    """Each run is stamped in UTC, and the scale under the plot is written in UTC too: on a
+    machine whose zone is ten hours behind, every mark would be another day or another hour
+    were it read in that zone, and each says what it says in UTC."""
+    assert datetime.fromtimestamp(0).hour == 14, "the machine's zone is ten hours behind"
+    wide, _ = svg_of(_shown(tides))
+
+    assert _time_marks(wide) == [
+        ("2026-12-01", "56"),
+        ("2026-12-02", "173.333"),
+        ("17:00", "290.667"),
+        ("2026-12-03", "379.7"),
     ]
 
 
@@ -712,7 +839,22 @@ def test_a_run_with_no_finished_trial_keeps_its_row_and_draws_no_point(
         ("408", "14"),
     ]
     (row,) = [one for one in _points(page) if one[4] == "ebb-4: arm-a"]
-    assert row[5:] == ["—", "no valid trials", "—", "no finished trials"]
+    # its tasks and its interval are not measured, as a missing value is written
+    assert row[5:] == ["not measured", "no valid trials", "not measured", "no finished trials"]
+
+
+def test_trends_links_quote_their_identifiers(tides: Site, tmp_path: Path) -> None:
+    """A run's id holding an ampersand, a hash, a question mark, a quote, a slash and a space
+    is one path segment in each link to its page, and a link opens that run's page."""
+    late = 'ebb&late?"x"#1/ two'
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        _tide(store, catalog, configs, late, (PASSED, PASSED), (PASSED, FAILED))
+    page = _shown(tides)
+    href = f"/eval/run/{quote(late, safe='')}"
+
+    found = re.findall(rf'<a href="({re.escape(href)})">(.*?)</a>', page)
+    assert found and [_text(one) for _, one in found] == [f"{late}: arm-a", f"{late}: arm-b"]
+    assert tides.get(href).status == 200
 
 
 def test_a_point_with_no_valid_trial_is_in_no_drawing_and_in_the_table_as_no_valid_trials(
@@ -1274,3 +1416,47 @@ def test_the_page_reads_a_run_that_stored_no_config_by_the_config_at_hand(
 
 def test_the_runs_page_links_to_the_trends_page(site: Site) -> None:
     assert '<a href="/eval/trends">Trends</a>' in site.get("/eval").text
+
+
+# --- the nav's link to the trends page -----------------------------------------------------------
+
+_LINK = re.compile(r'<a href="([^"]+)"( aria-current="page")?>([^<]+)</a>\n')
+
+
+def _nav_links(body: str) -> list[tuple[str, str, str]]:
+    """The nav's links in order: where each goes, whether it is marked the current page, and
+    its text."""
+    (nav,) = re.findall(r"<nav[^>]*>(.*?)</nav>", body, re.S)
+    return _LINK.findall(nav)
+
+
+def test_the_nav_links_the_trends_page_after_compare_and_marks_it_on_that_page(waves: Site) -> None:
+    """Where eval pages are served, the nav holds Review, Evals, Compare and then Trends, to
+    /eval/trends. On the trends page that link alone is marked current, whatever its query;
+    on any other page no link is marked but its own."""
+    page = ' aria-current="page"'
+    unmarked = [("/", "", "Review"), ("/eval/", "", "Evals"), ("/eval/compare", "", "Compare")]
+
+    assert _nav_links(waves.get(TIDES).text) == unmarked + [("/eval/trends", page, "Trends")]
+    assert _nav_links(
+        waves.get(f"{TIDES}?cohort={TREND}:{TREND}&facet=harness").text
+    ) == unmarked + [("/eval/trends", page, "Trends")]
+    assert _nav_links(waves.get("/eval/").text) == [
+        ("/", "", "Review"),
+        ("/eval/", page, "Evals"),
+        ("/eval/compare", "", "Compare"),
+        ("/eval/trends", "", "Trends"),
+    ]
+    assert _nav_links(waves.get("/").text)[0] == ("/", page, "Review")
+
+
+def test_without_an_eval_config_the_nav_holds_no_link_to_the_trends_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build(tmp_path / CATALOG)
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    with served(review_app(tmp_path, None)) as plain:
+        body = plain.get("/").text
+
+    assert "/eval/trends" not in body
+    assert _nav_links(body) == [("/", ' aria-current="page"', "Review")]
