@@ -93,19 +93,37 @@ def test_the_form_offers_each_arm_of_every_run_under_its_run_with_its_model(pair
     assert page.status == 200
     assert (
         '<select name="arm" multiple size="8">\n'
-        '<optgroup label="night-2026-12-09">\n'
+        '<optgroup label="task set aaaaaaaa · prompt aaaaaaaa · 5 arms">\n'
         '<option value="night-2026-12-09:arm-a">night-2026-12-09: arm-a (m1)</option>\n'
         '<option value="night-2026-12-09:arm-b">night-2026-12-09: arm-b (m2)</option>\n'
-        "</optgroup>\n"
-        '<optgroup label="day-2026-12-08">\n'
         '<option value="day-2026-12-08:arm-a">day-2026-12-08: arm-a (m1)</option>\n'
-        "</optgroup>\n"
-        '<optgroup label="pair-2026-12-07">\n'
         '<option value="pair-2026-12-07:arm-a">pair-2026-12-07: arm-a (m1)</option>\n'
         '<option value="pair-2026-12-07:arm-b">pair-2026-12-07: arm-b (m2)</option>\n'
         "</optgroup>\n"
         "\n</select>"
     ) in page.text
+
+
+def test_the_picker_groups_the_arms_by_cohort_and_names_each_cohort(unlike: Site) -> None:
+    """One group for each cohort — the runs of one task set and one prompt template — in the
+    order of the cohort's newest run, and under its label every arm of every run of the
+    cohort, the newest run's first. The label names the cohort by the first eight hex digits
+    of its task set's hash and of its prompt's, and counts the arms."""
+    page = unlike.get("/eval/compare").text
+
+    groups = dict(re.findall(r'<optgroup label="([^"]+)">\n((?:<option .*\n)+)</optgroup>', page))
+    assert list(groups) == [
+        "task set bbbbbbbb · prompt aaaaaaaa · 1 arm",
+        "task set aaaaaaaa · prompt aaaaaaaa · 5 arms",
+    ]
+    assert re.findall(r"<option value=\"([^\"]*)\"", page) == [
+        f"{UNALIKE}:{ARM_A}",
+        f"{RUN}:{ARM_A}",
+        f"{RUN}:{ARM_B}",
+        f"day-2026-12-08:{ARM_A}",
+        f"{PAIR}:{ARM_A}",
+        f"{PAIR}:{ARM_B}",
+    ]
 
 
 def test_the_page_without_arms_holds_its_title_and_nothing_but_the_form(paired: Site) -> None:
