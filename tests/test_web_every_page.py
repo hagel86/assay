@@ -15,6 +15,7 @@ too — one whose every stored name is markup — so that no value reaches a pag
 from __future__ import annotations
 
 import html
+import itertools
 import re
 import socket
 from collections.abc import Iterator
@@ -515,7 +516,18 @@ def test_the_queue_s_caption_names_the_status_it_shows(
 
 # --- the two themes of the style sheet ------------------------------------------------------------
 
-CHART = ("--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart-grid")
+CHART = (
+    "--chart-1",
+    "--chart-2",
+    "--chart-3",
+    "--chart-4",
+    "--chart-5",
+    "--chart-6",
+    "--chart-7",
+    "--chart-8",
+    "--chart-grid",
+)
+SERIES = tuple(f"--chart-{number}" for number in range(1, 9))  # a series' colour by its number
 
 
 def themes(css: str) -> dict[str, dict[str, str]]:
@@ -603,6 +615,106 @@ def test_hatch_is_defined_in_the_style_sheet(evals: tuple[Site, Path]) -> None:
     assert "repeating-linear-gradient" in hatched and "var(--chart-2)" in hatched
     assert _value(rule(".hatch-defs"), "position") == "absolute"
     assert _value(rule(".hatch-defs"), "height") == "0"
+
+
+def test_each_series_takes_a_colour_of_its_own(evals: tuple[Site, Path]) -> None:
+    """The eight series a timeline draws take eight colours, no two alike, in both themes."""
+    site, _ = evals
+    for theme, tokens in themes(site.get("/static/app.css").text).items():
+        assert len({tokens[token] for token in SERIES}) == len(SERIES), theme
+
+
+_BLIND = (  # Machado's matrices of the three kinds of colour-blindness at their full severity,
+    (  # protanopia, on the linear red, green and blue of a colour
+        (0.152286, 1.052583, -0.204868),
+        (0.114503, 0.786281, 0.099216),
+        (-0.003882, -0.048116, 1.051998),
+    ),
+    (  # deuteranopia
+        (0.367322, 0.860646, -0.227968),
+        (0.280085, 0.672501, 0.047413),
+        (-0.011820, 0.042940, 0.968881),
+    ),
+    (  # tritanopia
+        (1.255528, -0.076749, -0.178779),
+        (-0.078411, 0.930809, 0.147602),
+        (0.004733, 0.691367, 0.303900),
+    ),
+)
+
+
+def _as_seen(color: str, blind: tuple[tuple[float, float, float], ...] | None) -> list[float]:
+    """A colour's place in Lab space as a reader sees it: in full colour, or with the light at
+    its retina turned by ``blind``."""
+    rgb = []
+    for at in (1, 3, 5):
+        value = int(color[at : at + 2], 16) / 255
+        rgb.append(value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4)
+    if blind is not None:
+        rgb = [
+            min(max(sum(a * b for a, b in zip(row, rgb, strict=True)), 0.0), 1.0) for row in blind
+        ]
+    x, y, z = (sum(a * b for a, b in zip(row, rgb, strict=True)) for row in _XYZ)
+    roots = [
+        value ** (1 / 3) if value > 0.008856 else 7.787 * value + 16 / 116 for value in (x, y, z)
+    ]
+    return [116 * roots[1] - 16, 500 * (roots[0] - roots[1]), 200 * (roots[1] - roots[2])]
+
+
+_XYZ = (  # the linear red, green and blue of D65 as the three of XYZ, each over the white's own
+    (0.4124 / 0.95047, 0.3576 / 0.95047, 0.1805 / 0.95047),
+    (0.2126, 0.7152, 0.0722),
+    (0.0193 / 1.08883, 0.1192 / 1.08883, 0.9505 / 1.08883),
+)
+
+
+def test_series_are_told_apart_by_colour_by_a_colour_blind_reader(evals: tuple[Site, Path]) -> None:
+    """Two series that stand beside each other in the order, and any two where one is of the
+    four a timeline adds, are told apart by colour alone under each of the three kinds of
+    colour-blindness and in full colour, in both themes: no two nearer in Lab space than eight
+    units, well over the two or so a reader just notices."""
+    site, _ = evals
+    for theme, tokens in themes(site.get("/static/app.css").text).items():
+        colours = [tokens[token] for token in SERIES]
+        for blind in (None, *_BLIND):
+            for one, other in itertools.combinations(range(8), 2):
+                if other >= 4 or other == one + 1:
+                    apart = (
+                        sum(
+                            (a - b) ** 2
+                            for a, b in zip(
+                                _as_seen(colours[one], blind),
+                                _as_seen(colours[other], blind),
+                                strict=True,
+                            )
+                        )
+                        ** 0.5
+                    )
+                    assert apart >= 8, (theme, one + 1, other + 1, apart)
+
+
+def test_a_timeline_s_series_are_styled_in_the_style_sheet(evals: tuple[Site, Path]) -> None:
+    """Each of a timeline's eight series is filled and stroked in its own colour; a mark is
+    filled in its series' colour, and a plus or a cross is drawn in line alone; a hollow mark is
+    the page's colour inside, and one drawn in line is dashed; the line from a point to the one
+    before it is drawn in line; and a legend's mark takes the rules a mark on a chart takes."""
+    css = evals[0].get("/static/app.css").text
+
+    def rule(selector: str) -> str:
+        return _declarations(css, selector)
+
+    for number in range(1, 9):
+        assert _value(rule(f".series-{number}"), "fill") == f"var(--chart-{number})"
+        assert _value(rule(f".series-{number}"), "stroke") == f"var(--chart-{number})"
+    for where in (".chart", ".swatch-mark"):
+        assert _value(rule(f"{where} .mark"), "stroke") == "none"
+        assert _value(rule(f"{where} .mark-line"), "fill") == "none"
+        assert _value(rule(f"{where} .mark-line"), "stroke-width") == "2"
+        assert _value(rule(f"{where} .point-hollow"), "fill") == "var(--page)"
+        dashed = _value(rule(f"{where} .mark-line.point-hollow"), "stroke-dasharray")
+        assert dashed.count(" ") == 1, "a line of dashes: how long, how far apart"
+    assert _value(rule(".chart .trend"), "fill") == "none"
+    assert _value(rule(".swatch-mark"), "display") == "inline-block"
 
 
 # --- where the nav says you are ------------------------------------------------------------------
