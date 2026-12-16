@@ -504,28 +504,28 @@ def test_bars_draw_two_bars_per_arm_and_name_their_two_series() -> None:
         '<title id="p-title">Agent time per trial</title>\n'
         '<desc id="p-desc">All finished trials: arm-a 12.5 s, arm-b 5.0 s. '
         "Passing trials: arm-a 14.0 s, arm-b 5.5 s.</desc>\n"
-        '<line class="grid" x1="44" y1="192" x2="408" y2="192"/>\n'
-        '<text class="tick" x="38" y="196" text-anchor="end">0.0 s</text>\n'
-        '<line class="grid" x1="44" y1="147.5" x2="408" y2="147.5"/>\n'
-        '<text class="tick" x="38" y="151.5" text-anchor="end">5.0 s</text>\n'
-        '<line class="grid" x1="44" y1="103" x2="408" y2="103"/>\n'
-        '<text class="tick" x="38" y="107" text-anchor="end">10.0 s</text>\n'
-        '<line class="grid" x1="44" y1="58.5" x2="408" y2="58.5"/>\n'
-        '<text class="tick" x="38" y="62.5" text-anchor="end">15.0 s</text>\n'
-        '<line class="grid" x1="44" y1="14" x2="408" y2="14"/>\n'
-        '<text class="tick" x="38" y="18" text-anchor="end">20.0 s</text>\n'
-        '<rect class="bar bar-solid" x="103" y="80.75" width="30" height="111.25"/>\n'
-        '<text class="chart-value" x="118" y="74.75" text-anchor="middle">12.5 s</text>\n'
-        '<rect class="bar bar-hatch" x="137" y="67.4" width="30" height="124.6"/>\n'
-        '<text class="chart-value" x="152" y="45.4" text-anchor="middle">14.0 s</text>\n'
-        '<text class="chart-label" x="135" y="204" text-anchor="end" '
-        'transform="rotate(-45 135 204)">arm-a</text>\n'
-        '<rect class="bar bar-solid" x="285" y="147.5" width="30" height="44.5"/>\n'
-        '<text class="chart-value" x="300" y="141.5" text-anchor="middle">5.0 s</text>\n'
-        '<rect class="bar bar-hatch" x="319" y="143.05" width="30" height="48.95"/>\n'
-        '<text class="chart-value" x="334" y="121.05" text-anchor="middle">5.5 s</text>\n'
-        '<text class="chart-label" x="317" y="204" text-anchor="end" '
-        'transform="rotate(-45 317 204)">arm-b</text>\n'
+        '<line class="grid" x1="56.36" y1="192" x2="408" y2="192"/>\n'
+        '<text class="tick" x="50.36" y="196" text-anchor="end">0.0 s</text>\n'
+        '<line class="grid" x1="56.36" y1="147.5" x2="408" y2="147.5"/>\n'
+        '<text class="tick" x="50.36" y="151.5" text-anchor="end">5.0 s</text>\n'
+        '<line class="grid" x1="56.36" y1="103" x2="408" y2="103"/>\n'
+        '<text class="tick" x="50.36" y="107" text-anchor="end">10.0 s</text>\n'
+        '<line class="grid" x1="56.36" y1="58.5" x2="408" y2="58.5"/>\n'
+        '<text class="tick" x="50.36" y="62.5" text-anchor="end">15.0 s</text>\n'
+        '<line class="grid" x1="56.36" y1="14" x2="408" y2="14"/>\n'
+        '<text class="tick" x="50.36" y="18" text-anchor="end">20.0 s</text>\n'
+        '<rect class="bar bar-solid" x="112.27" y="80.75" width="30" height="111.25"/>\n'
+        '<text class="chart-value" x="127.27" y="74.75" text-anchor="middle">12.5 s</text>\n'
+        '<rect class="bar bar-hatch" x="146.27" y="67.4" width="30" height="124.6"/>\n'
+        '<text class="chart-value" x="161.27" y="45.4" text-anchor="middle">14.0 s</text>\n'
+        '<text class="chart-label" x="144.27" y="204" text-anchor="end" '
+        'transform="rotate(-45 144.27 204)">arm-a</text>\n'
+        '<rect class="bar bar-solid" x="288.09" y="147.5" width="30" height="44.5"/>\n'
+        '<text class="chart-value" x="303.09" y="141.5" text-anchor="middle">5.0 s</text>\n'
+        '<rect class="bar bar-hatch" x="322.09" y="143.05" width="30" height="48.95"/>\n'
+        '<text class="chart-value" x="337.09" y="121.05" text-anchor="middle">5.5 s</text>\n'
+        '<text class="chart-label" x="320.09" y="204" text-anchor="end" '
+        'transform="rotate(-45 320.09 204)">arm-b</text>\n'
         "</svg>\n"
         '<svg role="img" aria-labelledby="p-narrow-title p-narrow-desc" '
         'class="chart chart-narrow" viewBox="0 0 360 214" width="100%" font-size="12">\n'
@@ -641,9 +641,9 @@ def test_where_an_arm_measured_neither_series_the_wide_drawing_says_so_once() ->
     assert [
         (text_of(one), attr(one, "x"), attr(one, "y")) for one in tagged(wide, "chart-value")
     ] == [
-        ("12.5 s", "118", "74.75"),
-        ("14.0 s", "152", "45.4"),
-        ("not measured", "317", "186"),
+        ("12.5 s", "127.27", "74.75"),
+        ("14.0 s", "161.27", "45.4"),
+        ("not measured", "320.09", "186"),
     ]
     narrow, _ = svg_of(_bars(none), "narrow")
     assert [
@@ -653,27 +653,28 @@ def test_where_an_arm_measured_neither_series_the_wide_drawing_says_so_once() ->
     edge, _ = svg_of(_bars(seven))
     (said,) = [one for one in tagged(edge, "chart-value") if text_of(one) == "not measured"]
     assert (attr(said, "x"), attr(said, "y")) == ("359.64", "186")
-    assert 44 + (408 - 44) / 7 * 6.5 - 52 <= 359.64 <= 44 + (408 - 44) / 7 * 6.5
+    left = 56.36  # where the plot starts: after its widest tick's words, "25.0 s"
+    assert left + (408 - left) / 7 * 6.5 - 50 <= 359.64 <= left + (408 - left) / 7 * 6.5
     assert 359.64 + 0.62 * 13 * len("not measured") / 2 <= 408
     # the first of seven: kept inside the plot on the left as on the right
     first, _ = svg_of(_bars([seven[-1], *seven[:-1]]))
     (said,) = [one for one in tagged(first, "chart-value") if text_of(one) == "not measured"]
-    assert (attr(said, "x"), attr(said, "y")) == ("92.36", "186")
-    assert 92.36 - 0.62 * 13 * len("not measured") / 2 >= 44
+    assert (attr(said, "x"), attr(said, "y")) == ("104.72", "186")
+    assert 104.72 - 0.62 * 13 * len("not measured") / 2 >= left
 
 
 def test_where_arms_are_crowded_each_bar_takes_half_its_column_less_the_gap() -> None:
-    """With seven arms a column is 52 wide, and each of its two bars 24 with the 4 between
-    them kept; with two, a bar keeps its 30."""
+    """With seven arms a column is 50 wide, and each of its two bars 23 with the 4 between them
+    kept; with two, a bar keeps its 30."""
     seven = [charts.Bar(f"arm-{n}", 10.0 + n, 9.0 + n) for n in range(1, 8)]
     wide, _ = svg_of(_bars(seven))
     two, _ = svg_of(_bars(BARS))
 
     assert [(attr(one, "x"), attr(one, "width")) for one in tagged(wide, "bar")][:2] == [
-        ("44", "24"),
-        ("72", "24"),
+        ("56.36", "23.1171"),
+        ("83.4771", "23.1171"),
     ]
-    assert {attr(one, "width") for one in tagged(wide, "bar")} == {"24"}
+    assert {attr(one, "width") for one in tagged(wide, "bar")} == {"23.1171"}
     assert {attr(one, "width") for one in tagged(two, "bar")} == {"30"}
 
 
@@ -741,8 +742,8 @@ def test_where_arms_are_crowded_a_value_is_turned_up_and_a_name_cut_shorter() ->
         (text_of(one), attr(one, "x"), attr(one, "y"), attr(one, "transform"))
         for one in tagged(turned, "chart-value")[:2]
     ] == [
-        ("13.0 s", "58.875", "139.72", "rotate(-90 58.875 139.72)"),
-        ("12.0 s", "83.625", "143.28", "rotate(-90 83.625 143.28)"),
+        ("13.0 s", "70.8488", "139.72", "rotate(-90 70.8488 139.72)"),
+        ("12.0 s", "94.8263", "143.28", "rotate(-90 94.8263 143.28)"),
     ]
     assert [text_of(one) for one in tagged(svg_of(_bars(nine))[0], "chart-label")] == [
         "arm-numbe…"
@@ -756,7 +757,7 @@ def test_where_arms_are_crowded_a_value_is_turned_up_and_a_name_cut_shorter() ->
             .removesuffix(")")
             .split()
         )
-        assert 44 <= x <= 408 and y >= 14
+        assert 56.36 <= x <= 408 and y >= 14  # inside the plot, which starts after its ticks
 
 
 @pytest.mark.parametrize(
@@ -886,7 +887,7 @@ def test_the_plot_stands_far_enough_from_the_left_for_its_widest_tick() -> None:
     (edge,) = {attr(one, "x1") for one in tagged(wide, "grid")}
     for tick in tagged(wide, "tick"):
         end, words = float(attr(tick, "x")), text_of(tick)
-        assert end - 0.62 * 13 * len(words) >= 2, (words, end)  # inside the view, by two
+        assert end - 0.62 * 13 * len(words) >= 2 - 1e-9, (words, end)  # inside the view
         assert float(edge) - end >= 4, (words, edge)  # a gap before the plot
     first = attr(tagged(wide, "bar")[0], "x")
     assert float(first) >= float(edge)  # the bars stand in the plot
