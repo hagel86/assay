@@ -1061,8 +1061,8 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
         passed=t(_rate(arm.pass_at_1)),
         ci=t(_rate_interval(arm.bootstrap_ci)),
         outcomes=outcomes,
-        wall=t(_seconds(arm.mean_wall_seconds, NOT_MEASURED)),
-        tokens=t(_count(arm.total_tokens, NOT_MEASURED)),
+        wall=t(_measured(_seconds(arm.mean_wall_seconds))),
+        tokens=t(_measured(_count(arm.total_tokens))),
         denied=t(arm.egress_denied),
         cost=t(_arm_cost(arm)),
     )
@@ -1243,14 +1243,18 @@ def _interval(bounds: tuple[float, float] | None) -> str:
     return "none" if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
 
 
-def _seconds(value: float | None, none: str = "none") -> str:
-    """Seconds as they are written; ``none`` where there are none to write."""
-    return none if value is None else f"{value:.1f} s"
+def _seconds(value: float | None) -> str:
+    return "none" if value is None else f"{value:.1f} s"
 
 
-def _count(value: int | None, none: str = "none") -> str:
-    """A count as it is written; ``none`` where there is none to write."""
-    return none if value is None else str(value)
+def _count(value: int | None) -> str:
+    return "none" if value is None else str(value)
+
+
+def _measured(written: str) -> str:
+    """An arm's seconds or tokens as the table of arms writes them: "not measured" where the
+    report has none, which the writers above say as "none"."""
+    return NOT_MEASURED if written == "none" else written
 
 
 def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
