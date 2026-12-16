@@ -173,10 +173,13 @@ def test_trends_breaks_a_series_where_harness_version_adapter_params_budget_or_e
     """Two consecutive points of one series are not joined where their harness version,
     adapter, params, budget or epochs differ, and the later one names the change, as "what:
     was → is"; where nothing of these differs they are joined and nothing is named."""
+    # the parametrized dicts are read and never changed: pytest hands the same objects to
+    # every run of the test in one process, as a mutation gate's clean run after its statistics
+    changed = {name: value for name, value in second.items() if name != "arm"}
     clock = FakeClock(FIRST)
     with opened(tmp_path, clock) as (store, catalog, configs):
         _wave(clock, store, catalog, configs, "still-1", {ARM_A: {}}, **first)
-        _wave(clock, store, catalog, configs, "still-2", {ARM_A: second.pop("arm", {})}, **second)
+        _wave(clock, store, catalog, configs, "still-2", {ARM_A: second.get("arm", {})}, **changed)
         found = trends(store, catalog, configs[AT_HAND], (TREND, TREND), BY_MODEL, HARNESS)
 
     (series,) = found.series
