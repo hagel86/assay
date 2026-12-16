@@ -359,7 +359,7 @@ _NOT_MEASURED = "not measured"
 _AT_LEAST = "≥ "  # before each figure of an arm whose figures are a lower bound
 
 
-def _value(said: Callable[[float], str], value: float | None, lower_bound: bool = False) -> str:
+def _value(said: Callable[[float], str], value: float | None, lower_bound: bool) -> str:
     """A value as ``said`` writes it, with "≥" before it where the arm's figures are a lower
     bound; a series that was not measured says so — bare, as no figure stands — and is never a
     zero."""
