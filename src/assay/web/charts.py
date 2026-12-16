@@ -673,6 +673,7 @@ class Step:
     hollow: bool = False
     joined: bool = True
     note: str = ""
+    n: int = 10  # the tasks its rate stands on
 
 
 @dataclass(frozen=True)
