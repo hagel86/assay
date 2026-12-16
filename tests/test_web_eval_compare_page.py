@@ -49,6 +49,7 @@ from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
 from assay.eval.store import EvalStore
 from assay.types import Outcome
+from assay.web import charts
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
 _FIXTURES = (paired, site)
@@ -1560,6 +1561,43 @@ def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
         '<svg role="img" '
     )
     assert rows_of(many)[0][1:3] == ["1.0 s", "10 of 10"]
+
+
+def test_the_tokens_chart_notes_a_small_sample_where_a_plotted_arm_stands_on_fewer_than_ten_tasks(
+    metered: Site, tmp_path: Path
+) -> None:
+    """Where any arm charted with a token count has a report that stands on fewer than ten
+    tasks, the section says so above the chart's title; where every such arm stands on ten, it
+    says nothing — and an arm with no count of its own says nothing, on however few tasks."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    plenty = "counted-2026-12-06"
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=7))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, plenty, (ARM_A, ARM_B), status="finished")
+        for number in range(10):
+            make_trial(
+                store,
+                plenty,
+                ARM_A,
+                f"github:acme/tokens:{number}",  # a task no record holds
+                Outcome.PASSED,
+                input_tokens=1000,
+                output_tokens=100,
+            )
+        make_trial(store, plenty, ARM_B, TASK_ID, Outcome.PASSED)  # no count: nothing plotted
+    few = section(metered.get(_compare_path(*METERED_ARMS)).text, "Tokens")
+    many = section(
+        metered.get(_compare_path(f"{plenty}:{ARM_A}", f"{plenty}:{ARM_B}")).text, "Tokens"
+    )
+
+    assert few.startswith(  # the note, then the chart's title, then the chart
+        f'<h2>Tokens</h2>\n<p class="flag">{charts.SMALL}</p>\n<h3>Tokens per trial</h3>\n<svg '
+    )
+    assert rows_of(many)[0][3] == "10 of 10", "arm-a is plotted, on ten tasks"
+    assert charts.SMALL not in many
+    assert many.startswith(  # the chart's title, then the chart
+        '<h2>Tokens</h2>\n<h3>Tokens per trial</h3>\n<svg role="img" '
+    )
 
 
 def test_token_table_gives_input_and_output_means_over_measured_trials(
