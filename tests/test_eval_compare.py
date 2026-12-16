@@ -523,6 +523,21 @@ def test_task_flips_keeps_the_join_rule(tmp_path: Path) -> None:
         assert group == ()
 
 
+def test_a_task_neither_arm_has_a_valid_trial_of_is_in_no_group(tmp_path: Path) -> None:
+    # t1 is pending on one arm and an infra error on the other: neither scored it, so it
+    # says nothing of where they disagree, and it is not dropped from one side either.
+    cat_dir = _seed(tmp_path, {"run-1": {"a": [_P, None, _F, _F], "b": [_X, _X, None, _F]}})
+    flips = _flips(cat_dir, "run-1:a", "run-1:b")
+
+    assert flips.a_higher == flips.b_higher == flips.both_perfect == flips.same_between == ()
+    assert _tasks(flips.both_zero) == ("t3",)
+    assert [(one.task, one.a, one.b) for one in flips.dropped] == [
+        ("t0", Side(1, 1), None),
+        ("t2", Side(0, 1), None),
+    ]
+    assert "t1" not in {one.task for _, group in flips.groups for one in group}
+
+
 def test_task_flips_names_an_arm_that_is_none_as_compare_does(tmp_path: Path) -> None:
     cat_dir = _seed(tmp_path, {"run-1": {"a": [_P], "b": [_F]}})
     with pytest.raises(EvalStoreError, match="unknown run"):
