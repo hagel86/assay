@@ -13,18 +13,11 @@ from urllib.parse import quote, unquote
 from assay.catalog.blobs import BlobStoreError
 from assay.catalog.errors import CatalogError
 from assay.catalog.store import FileCatalog
-from assay.eval.compare import (
-    ArmRef,
-    Comparison,
-    EmptyComparisonError,
-    ScoredTask,
-    Side,
-    compare,
-    task_flips,
-)
+from assay.eval.compare import ArmRef, Comparison, EmptyComparisonError, compare
 from assay.eval.compare import render_json as render_compare_json
 from assay.eval.cost import trial_costs
 from assay.eval.flags import MEANINGS
+from assay.eval.metrics import ScoredTask, Side, task_flips
 from assay.eval.replay import (
     STDERR,
     STDOUT,

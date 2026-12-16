@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first does, where both score 1.0, where both score 0.0, where they score alike between, and
   the tasks dropped from one side — each opened by its name and count; a task shows what each
   arm made of it, as passed over valid trials, and links to the trial of it the first arm
-  ran. `assay.eval.compare.task_flips` gives the six lists for any two arms; a pair whose
+  ran. `assay.eval.metrics.task_flips` gives the six lists for any two arms; a pair whose
   runs do not join carries its reason and no tasks.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
