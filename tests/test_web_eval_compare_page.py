@@ -1825,7 +1825,7 @@ def test_scatter_is_absent_when_no_arm_has_a_cost(paired: Site) -> None:
     assert [one[1:3] for one in rows_of(cost)] == [[NOT_MEASURED, "0 of 2"]] * 2
     assert "<svg" not in rate and summary_in(rate) == "No points to plot."
     assert [one[1] for one in rows_of(rate)] == [NOT_MEASURED] * 2
-    assert [one[2] for one in rows_of(rate)] == ["50.0%"] * 2
+    assert [one[2] for one in rows_of(rate)] == ["50.0%", "0.0%"]
 
 
 def test_scatter_plots_higher_cost_further_right(priced: Site) -> None:
