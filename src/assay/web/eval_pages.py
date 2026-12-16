@@ -455,8 +455,8 @@ def _compare_page(
             )
         if not group:
             continue
-        cohort = (run.task_set_hash, run.prompt_hash)
-        offered.setdefault(cohort, []).append((group, group.count("<option")))
+        key = (run.task_set_hash, run.prompt_hash)
+        offered.setdefault(key, []).append((group, group.count("<option")))
     for (task_set, prompt), members in offered.items():
         counted = sum(number for _, number in members)
         options += _GROUP.format(
