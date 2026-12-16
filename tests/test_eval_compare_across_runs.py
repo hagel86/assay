@@ -285,11 +285,16 @@ def test_the_form_groups_the_arms_under_their_runs(other_tasks: Site) -> None:
     page = other_tasks.get("/eval/compare").text
 
     groups = dict(re.findall(r'<optgroup label="([^"]+)">\n((?:<option .*\n)+)</optgroup>', page))
-    assert list(groups) == [OTHER_TASKS, RUN, DAY, PAIR]
-    assert groups[OTHER_TASKS] == (
+    other = f"task set {_OTHER_HASH[7:15]} · prompt {_HASH[7:15]} · 1 arm"
+    own = f"task set {_HASH[7:15]} · prompt {_HASH[7:15]} · 5 arms"
+    assert list(groups) == [other, own]
+    assert groups[other] == (
         f'<option value="{OTHER_TASKS}:{ARM_A}">{OTHER_TASKS}: {ARM_A} (m1)</option>\n'
     )
-    assert groups[PAIR] == (
+    assert groups[own] == (
+        f'<option value="{RUN}:{ARM_A}">{RUN}: {ARM_A} (m1)</option>\n'
+        f'<option value="{RUN}:{ARM_B}">{RUN}: {ARM_B} (m2)</option>\n'
+        f'<option value="{DAY}:{ARM_A}">{DAY}: {ARM_A} (m1)</option>\n'
         f'<option value="{PAIR}:{ARM_A}">{PAIR}: {ARM_A} (m1)</option>\n'
         f'<option value="{PAIR}:{ARM_B}">{PAIR}: {ARM_B} (m2)</option>\n'
     )
@@ -355,8 +360,11 @@ def test_a_run_with_no_arm_makes_no_group_of_its_own(paired: Site, tmp_path: Pat
     page = paired.get("/eval/compare").text
 
     assert "armless" not in page
-    # it is the newest run, and the runs after it are still offered
-    assert f'<optgroup label="{RUN}">\n' in page and f'<optgroup label="{PAIR}">\n' in page
+    # it is the newest run offered, so its cohort's group opens on it, and the runs after it
+    # are still offered in that group
+    own = f'<optgroup label="task set {_HASH[7:15]} · prompt {_HASH[7:15]} · 5 arms">\n'
+    assert own + f'<option value="{RUN}:{ARM_A}">' in page
+    assert f'<option value="{PAIR}:{ARM_A}">{PAIR}: {ARM_A} (m1)</option>\n' in page
 
 
 def test_with_two_arms_chosen_every_arm_is_offered_and_none_is_marked(other_tasks: Site) -> None:
