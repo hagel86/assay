@@ -1423,7 +1423,7 @@ def _trends_page(
     more series than a timeline draws, the table stands alone and says so above itself."""
     asked = _first(query, "cohort")
     cohorts = _trend_cohorts(store)
-    chosen = None if asked is None else next((one for one in cohorts if one[0] == asked), None)
+    chosen = {_cohort_key(one[0]): one for one in cohorts}.get(asked or "")
     facet = _first(query, "facet")
     if facet not in tuple(one[0] for one in _FACETS):
         facet = BY_MODEL
@@ -1441,11 +1441,11 @@ def _trends_page(
             head=_head(t, "Trends", ("Compare arms", "/eval/compare")),
             cohorts="".join(
                 _CHOICE.format(
-                    value=t(value),
-                    chosen=" selected" if value == asked else "",
-                    words=t(f"{value[:71][7:15]} / {value[72:][7:15]}, {_runs_of(one)}"),
+                    value=t(_cohort_key(pair)),
+                    chosen=" selected" if _cohort_key(pair) == asked else "",
+                    words=t(f"{_hash_short(pair[0])} / {_hash_short(pair[1])}, {_runs_of(runs)}"),
                 )
-                for value, one in cohorts
+                for pair, runs in cohorts
             ),
             facets="".join(
                 _CHOICE.format(
@@ -1470,15 +1470,27 @@ def _trends_page(
     )
 
 
-def _trend_cohorts(store: EvalStore) -> list[tuple[str, tuple[EvalRun, ...]]]:
+def _cohort_key(cohort: tuple[str, str]) -> str:
+    """A cohort's task set and prompt as the form names it: the two hashes, a colon
+    between."""
+    return ":".join(cohort)
+
+
+def _hash_short(value: str) -> str:
+    """A hash as the cohort menu names it: the first eight of its hex digits."""
+    return value.partition(":")[2][:8]
+
+
+def _trend_cohorts(store: EvalStore) -> list[tuple[tuple[str, str], tuple[EvalRun, ...]]]:
     """Every cohort there are runs of, by the hashes of its task set and its prompt, each with
-    its runs in the order they were made; the cohort whose first run is the oldest first."""
-    by_cohort: dict[str, list[EvalRun]] = {}
+    its runs in the order they were made; the cohort whose first run is the oldest first, and
+    where two are as old, the one whose first run is named first."""
+    by_cohort: dict[tuple[str, str], list[EvalRun]] = {}
     for run in store.list_runs():
-        by_cohort.setdefault(f"{run.task_set_hash}:{run.prompt_hash}", []).append(run)
+        by_cohort.setdefault((run.task_set_hash, run.prompt_hash), []).append(run)
     found = [
-        (value, tuple(sorted(runs, key=lambda one: (one.created_at, one.run_id))))
-        for value, runs in by_cohort.items()
+        (cohort, tuple(sorted(runs, key=lambda one: (one.created_at, one.run_id))))
+        for cohort, runs in by_cohort.items()
     ]
     return sorted(found, key=lambda one: (one[1][0].created_at, one[1][0].run_id))
 
@@ -1500,7 +1512,7 @@ def _trends_of(
     store: EvalStore,
     catalog: FileCatalog,
     config: EvalConfig,
-    chosen: tuple[str, tuple[EvalRun, ...]] | None,
+    chosen: tuple[tuple[str, str], tuple[EvalRun, ...]] | None,
     facet: str,
     held: str,
 ) -> str:
@@ -1511,15 +1523,14 @@ def _trends_of(
     if chosen is None:
         return _NO_POINTS
     runs = chosen[1]
-    found = trends(
-        store, catalog, config, (runs[0].task_set_hash, runs[0].prompt_hash), facet, held
-    )
+    found = trends(store, catalog, config, chosen[0], facet, held)
     if not found.series:
         return _NO_POINTS
-    tracks = tuple(
-        charts.Track(one.name, tuple(_step_of(each, facet) for each in one.moments))
+    drawn = [
+        (one, charts.Track(one.name, tuple(_step_of(each, facet) for each in one.moments)))
         for one in found.series
-    )
+    ]
+    tracks = tuple(track for _, track in drawn)
     chart = (
         _TOO_MANY.format(count=len(tracks))
         if len(tracks) > _DRAWN
@@ -1533,7 +1544,7 @@ def _trends_of(
             count=len(track.steps),
             rows="".join(_trend_row(t, moment) for moment in one.moments),
         )
-        for track, one in zip(tracks, found.series, strict=True)
+        for one, track in drawn
     )
     return (
         cap
@@ -1548,15 +1559,19 @@ def _step_of(moment: Moment, facet: str) -> charts.Step:
     version noted where the series are harnesses, its interval where its arm has one, and the
     tasks its rate stands on."""
     report = moment.report
+    at = _instant(moment.run.created_at)
+    note = moment.arm.harness_version if facet == BY_HARNESS else ""
+    if report is None:
+        return charts.Step(at=at, rate=None, hollow=moment.hollow, joined=moment.joined, note=note)
     step = charts.Step(
-        at=_instant(moment.run.created_at),
-        rate=None if report is None else report.pass_at_1,
+        at=at,
+        rate=report.pass_at_1,
         hollow=moment.hollow,
         joined=moment.joined,
-        note=moment.arm.harness_version if facet == BY_HARNESS else "",
-        n=report.n_tasks if report is not None else 0,
+        note=note,
+        n=report.n_tasks,
     )
-    if report is not None and report.bootstrap_ci is not None:
+    if report.bootstrap_ci is not None:
         step = replace(step, low=report.bootstrap_ci[0], high=report.bootstrap_ci[1])
     return step
 
