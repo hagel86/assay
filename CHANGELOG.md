@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A run's page in the review app lists its trials by arm and by outcome — `?arm=` and
+  `?outcome=` in its query, with a line over the table that says what it lists — and no more
+  than two hundred at a time: past that it says how many it shows of how many, with a link to
+  all of them that keeps the filters. In the arms table an arm's name is a link to its trials,
+  and each outcome it counted a link to the trials that ended in it. A statement's ref is
+  quoted as one path segment of the link to its text, whatever it holds.
 - The review app's nav marks the page it is on with `aria-current="page"`, once per page and
   on no link of a page that refuses what was asked, so a screen reader says where you are.
   Every table has a caption that names it and sits in a region a keyboard enters, named by
