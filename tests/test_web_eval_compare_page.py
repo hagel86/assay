@@ -13,9 +13,10 @@ from typing import Any
 from urllib.parse import urlencode
 
 import pytest
+import yaml
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
-from test_web_app import OTHER, Site, shown
+from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, served, shown
 from test_web_charts import attr, by_id, tagged, text_of
 from test_web_eval_pages import (
     ARM_A,
@@ -35,8 +36,10 @@ from test_web_eval_pages import (
     make_trial,
     paired,
     reported,
+    review_app,
     site,
     trial_path,
+    write_eval_config,
 )
 from test_web_eval_run_pages import rows_of, svgs
 
@@ -619,6 +622,7 @@ def test_compare_prints_the_cap_rule_note_when_a_run_has_a_per_trial_cap(differi
 DROPS = "drops-2026-12-04"  # two arms over two tasks: arm-a's trial of OTHER was an infra error
 EPOCHS = "epochs-2026-12-03"  # one arm whose one task has two epochs, one passed and one failed
 PENDING = "pending-2026-12-02"  # one arm whose one trial never finished
+HALF = "half-2026-12-01"  # two arms with half their trials excluded, no config a report reads
 UNPLOTTED = "not charted: other cohort"
 
 
@@ -808,6 +812,39 @@ def test_cross_cohort_pair_renders_unmatched_verdict_and_no_charts(unlike_too: S
     alike = unlike_too.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
     assert "not charted together" not in alike
     assert "<h2>Task diff</h2>" in alike
+
+
+def test_arms_of_a_run_whose_stored_config_is_unreadable_are_read_by_the_config_at_hand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that stored no config a report can read is reported by the config the app was
+    given: half its trials excluded is within the share that config allows, so its arms are
+    reliable there, where the share a report falls back to would make them unreliable."""
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    build(tmp_path / CATALOG)
+    path = write_eval_config(tmp_path)
+    document: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["stats"]["max_excluded_share"] = 0.5
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    at_hand = load_eval_config(path)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, at_hand, HALF, (ARM_A, ARM_B), status="finished")
+        for arm in (ARM_A, ARM_B):
+            make_trial(store, HALF, arm, TASK_ID, Outcome.PASSED)
+            make_trial(store, HALF, arm, OTHER, Outcome.INFRA_ERROR)
+        nothing = catalog.put_blob(b"[]")
+        with catalog.transaction() as conn:
+            conn.execute("UPDATE eval_runs SET config_blob = ? WHERE run_id = ?", (nothing, HALF))
+    with served(review_app(tmp_path, at_hand)) as app:
+        page = app.get(_compare_path(f"{HALF}:{ARM_A}", f"{HALF}:{ARM_B}")).text
+
+    rows = arm_rows(page)
+    assert [(one[3], one[7], one[-1]) for one in rows] == [
+        ("100.0%", "1", ""),
+        ("100.0%", "1", ""),
+    ]
+    assert "unreliable" not in page and "swatch-hollow" not in page
 
 
 def test_an_arm_of_a_run_with_no_finished_trial_is_listed_and_draws_no_point(
