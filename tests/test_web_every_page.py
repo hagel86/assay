@@ -33,6 +33,8 @@ from test_web_app import (
     TOKEN_ENV,
     Reply,
     Site,
+    _declarations,
+    _value,
     build,
     item,
     served,
@@ -576,6 +578,26 @@ def test_chart_tokens_meet_aa(evals: tuple[Site, Path]) -> None:
                 assert _contrast(tokens[text], tokens[surface]) >= 4.5, (theme, text, surface)
         for surface in ("--page", "--hover"):
             assert _contrast(tokens["--accent"], tokens[surface]) >= 4.5, (theme, surface)
+
+
+def test_hatch_is_defined_in_the_style_sheet(evals: tuple[Site, Path]) -> None:
+    """A hatched bar is filled with a pattern and never with a colour alone: the sheet fills it
+    by the pattern's id and draws the pattern's lines in the second chart colour; a solid bar is
+    filled with the first; each kind has a swatch of its own kind; and the pattern's own
+    drawing takes no room on the page."""
+    css = evals[0].get("/static/app.css").text
+
+    def rule(selector: str) -> str:
+        return _declarations(css, selector)
+
+    assert _value(rule(".chart .bar-solid"), "fill") == "var(--chart-1)"
+    assert _value(rule(".chart .bar-hatch"), "fill") == "url(#hatch)"
+    assert _value(rule(".hatch-line"), "stroke") == "var(--chart-2)"
+    assert _value(rule(".swatch-solid"), "background-color") == "var(--chart-1)"
+    hatched = _value(rule(".swatch-hatch"), "background-image")
+    assert "repeating-linear-gradient" in hatched and "var(--chart-2)" in hatched
+    assert _value(rule(".hatch-defs"), "position") == "absolute"
+    assert _value(rule(".hatch-defs"), "height") == "0"
 
 
 # --- where the nav says you are ------------------------------------------------------------------
