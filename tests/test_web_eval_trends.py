@@ -519,6 +519,21 @@ def test_trends_is_get_only(waves: Site, path: str, origin: str) -> None:
     assert "These pages are read-only" in reply.text
 
 
+@pytest.mark.parametrize("path", [TIDES, f"{TIDES}?cohort={TREND}:{TREND}"])
+def test_a_refused_post_to_the_trends_page_marks_no_link_of_the_nav(waves: Site, path: str) -> None:
+    """The page that refuses a POST is no page of the nav's: its nav holds the four links, as
+    the trends page's does, and marks none of them — not Trends, though the post was made at
+    that page's own path."""
+    reply = waves.post(path, {"reviewer": "hana"})
+
+    assert reply.status == 405
+    (nav,) = re.findall(r"<nav .*?</nav>\n", reply.text, re.S)
+    assert nav == (
+        '<nav aria-label="Review app">\n<a href="/">Review</a>\n<a href="/eval/">Evals</a>\n'
+        '<a href="/eval/compare">Compare</a>\n<a href="/eval/trends">Trends</a>\n</nav>\n'
+    ), path
+
+
 @pytest.mark.parametrize(
     "path",
     [TIDES, f"{TIDES}?cohort={TREND}:{TREND}", f"{TIDES}?cohort=none:none&facet=harness"],
