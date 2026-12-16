@@ -165,6 +165,25 @@ def test_evals_page_links_to_the_plan_and_the_nav_does_not(site: Site) -> None:
         assert "/eval/plan" not in _nav(page)
 
 
+def test_the_plan_page_is_titled_plan_a_run(site: Site) -> None:
+    """The page's title names it, as the tab and the history read it."""
+    reply = site.get(PLAN)
+
+    assert "<title>assay review – Plan a run</title>" in reply.text
+
+
+def test_a_crumb_above_the_title_leads_to_the_compare_page(site: Site) -> None:
+    """Above its title the page has one link, to the compare page, as every eval page leads on
+    to the pages beside it."""
+    page = site.get(PLAN).text
+    above = _after(page, "<main>")
+    above = above[: above.index("<h1>")]
+
+    assert re.findall(r'<a href="([^"]*)">(.*?)</a>', above, re.S) == [
+        ("/eval/compare", "Compare arms")
+    ]
+
+
 # --- what it says --------------------------------------------------------------------------------
 
 
@@ -205,6 +224,26 @@ def test_plan_lists_every_configured_arm(tmp_path: Path, monkeypatch: pytest.Mon
         [ARM_B, "fake", "m2"],
         ["arm-c", "fake", "m3"],
     ]
+
+
+def test_nothing_is_written_in_the_arms_table_outside_its_cells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The table holds its rows and nothing else: no words between one arm's row and the next."""
+    with app_over(
+        tmp_path,
+        monkeypatch,
+        FEW,
+        arms=[
+            {"id": ARM_A, "harness": "fake", "model": "m1"},
+            {"id": ARM_B, "harness": "fake", "model": "m2"},
+        ],
+    ) as (site, _):
+        page = site.get(PLAN).text
+    body = _after(page, "<tbody>")
+    body = body[len("<tbody>") : body.index("</tbody>")]  # the rows and what lies between
+
+    assert [one.strip() for one in re.split(r"<tr>.*?</tr>", body, flags=re.S)] == ["", "", ""]
 
 
 def test_plan_gives_budget_caps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
