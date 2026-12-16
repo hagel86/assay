@@ -496,58 +496,89 @@ def test_every_table_is_named_by_its_kind_and_its_caption_by_it(
 
 
 _OUTLINE = re.compile(
-    r'<h([1-6])>(.*?)</h\1>|<svg role="img" aria-labelledby="([^"]+)-title ', re.S
+    r'<h([1-6])[^>]*>(.*?)</h\1>|<svg role="img" aria-labelledby="([^"]+)-title ', re.S
 )
 
 
-def outline(text: str) -> list[tuple[str, str, int, str]]:
+def outline(text: str) -> list[tuple[str, str, int, str, int]]:
     """What a reader moving by headings and by images meets on a page, in order: each heading
-    with its level and its words, and each drawing of a chart with the name it is given — a
-    chart's wide drawing by its own, its narrow one by that and ``-narrow`` — and the words of
-    its title."""
-    met: list[tuple[str, str, int, str]] = []
+    with its level, its words and where it ends, and each drawing of a chart with the name it
+    is given — a chart's wide drawing by its own, its narrow one by that and ``-narrow`` — the
+    words of its title and where it starts."""
+    met: list[tuple[str, str, int, str, int]] = []
     for one in _OUTLINE.finditer(text):
         if one.group(1):
             words = re.sub(r"<[^>]+>", "", one.group(2))
-            met.append(("heading", "", int(one.group(1)), html.unescape(words).strip()))
+            met.append(("heading", "", int(one.group(1)), html.unescape(words).strip(), one.end()))
         else:
-            (title,) = re.findall(rf'<title id="{one.group(3)}-title">(.*?)</title>', text, re.S)
-            met.append(("drawing", one.group(3), 0, html.unescape(title)))
+            name = re.escape(one.group(3))
+            (title,) = re.findall(rf'<title id="{name}-title">(.*?)</title>', text, re.S)
+            met.append(("drawing", one.group(3), 0, html.unescape(title), one.start()))
     return met
 
 
 def test_every_chart_is_titled_by_a_heading_right_over_it_and_no_level_is_skipped(
-    evals: tuple[Site, Path], plain: tuple[Site, Path]
+    evals: tuple[Site, Path],
+    plain: tuple[Site, Path],
+    hostile: tuple[Site, Path, dict[str, str]],
 ) -> None:
-    """A chart's title is a heading of the third level right over its first drawing, with the
-    words of the drawing's own title, so that a reader moving by headings is told what is
-    drawn before it is drawn; and on every page a heading stands under one a level above it
-    at most, so that no part of a page is passed over."""
+    """A chart's title is a heading of the third level right over its first drawing — the
+    element before it, with nothing between — with the words of the drawing's own title, so
+    that a reader moving by headings is told what is drawn before it is drawn; and on every
+    page a heading stands under one a level above it at most, so that no part of a page is
+    passed over. The pages of the hostile-values site are read too, its compared page among
+    them, which draws the same three charts under names holding markup: a heading's words are
+    read as a browser shows them, whatever they hold."""
     site, catalog = evals
     compared = site.get(f"/eval/compare?arm={DAY}:{ARM_A}&arm={RUN}:{ARM_A}")
     assert compared.status == 200, compared.text[:200]
-    titled: set[str] = set()
+    names = hostile[2]
+    under_markup = "/eval/compare?" + urlencode(
+        [("arm", f"{names['run']}:{names['arm']}"), ("arm", f"{names['again']}:{names['other']}")]
+    )
+    titled: dict[str, set[str]] = {}
     for asked_by, page in [
         *html_pages(site, catalog),
         (f"{DAY} against {RUN}, compared", compared.text),
         *html_pages(*plain),
+        *html_pages(hostile[0], hostile[1] / CATALOG),
+        (under_markup, hostile[0].get(under_markup).text),
     ]:
         met = outline(page)
         levels: list[int] = []
-        for at, (kind, name, level, words) in enumerate(met):
+        for at, (kind, name, level, words, place) in enumerate(met):
             if kind == "heading":
                 assert not levels or level <= levels[-1] + 1, (asked_by, met)
                 levels.append(level)
             elif not name.endswith("-narrow"):
-                assert met[at - 1] == ("heading", "", 3, words), (asked_by, met[at - 1 : at + 1])
-                titled.add(words)
+                before = met[at - 1] if at else None
+                assert before is not None and before[:4] == ("heading", "", 3, words), (
+                    asked_by,
+                    met,
+                )
+                between = page[before[4] : place]
+                assert between.strip() == "", (asked_by, between[:200])
+                titled.setdefault(asked_by, set()).add(words)
 
-    assert {
-        "Pass rate per arm",
-        "Agent time per trial",
-        "Tokens per trial",
-        "Pass rate over time",
-    } <= titled, titled
+    drawn = {"Pass rate per arm", "Agent time per trial", "Tokens per trial"}
+    met_on_pages = set().union(*titled.values())
+    assert drawn | {"Pass rate over time"} <= met_on_pages, titled  # the timeline is titled too
+    assert drawn <= titled[under_markup], titled[under_markup]
+
+
+def test_outline_reads_an_attributed_heading_and_a_drawing_as_a_browser_shows_them() -> None:
+    """A heading with attributes is read by its level and by its words — the markup inside them
+    dropped, its entities as a browser shows them — and where it ends; a drawing by the words
+    of its title, in the same way, and where it starts."""
+    heading = '<h3 id="net-title"><em>Net</em> &lt;gain&gt;</h3>\n'
+    drawing = (
+        '<svg role="img" aria-labelledby="net-title net-desc" class="chart chart-wide">\n'
+        '<title id="net-title">Net &lt;gain&gt;</title>\n'
+    )
+    assert outline(heading + drawing) == [
+        ("heading", "", 3, "Net <gain>", heading.index("\n")),  # the end of the element itself
+        ("drawing", "net", 0, "Net <gain>", len(heading)),
+    ]
 
 
 WORDS = {  # each status a queue can be read by, as its caption says it in words
@@ -830,7 +861,7 @@ def test_the_nav_s_mark_is_one_attribute_on_its_link_and_nothing_else(
     """The mark is ``aria-current="page"`` on the link of the page asked for and nothing else
     in the nav: no stray attribute beside a link's address, on a page of the nav's or on a
     refusal. The nav is read as it is written, mark for mark: Review, and with eval pages
-    Evals and then Compare."""
+    Evals, Compare and then Trends."""
     queue = '<a href="/">Review</a>\n'
     here = '<a href="/" aria-current="page">Review</a>\n'
     for site, catalog, evals_on in ((evals[0], evals[1], True), (plain[0], plain[1], False)):

@@ -172,16 +172,15 @@ def test_the_plan_page_is_titled_plan_a_run(site: Site) -> None:
     assert "<title>assay review – Plan a run</title>" in reply.text
 
 
-def test_a_crumb_above_the_title_leads_to_the_compare_page(site: Site) -> None:
-    """Above its title the page has one link, to the compare page, as every eval page leads on
-    to the pages beside it."""
+def test_the_plan_page_has_no_crumb(site: Site) -> None:
+    """The plan page has no crumb: the only page above it, the comparison of arms, is a
+    destination of the nav, which the page carries. Its title opens ``main``, and nothing
+    outside the nav leads to the compare page."""
     page = site.get(PLAN).text
-    above = _after(page, "<main>")
-    above = above[: above.index("<h1>")]
+    _, rest = page.split("</nav>\n", 1)
 
-    assert re.findall(r'<a href="([^"]*)">(.*?)</a>', above, re.S) == [
-        ("/eval/compare", "Compare arms")
-    ]
+    assert page.count("</nav>\n<main>\n<h1>Plan a run</h1>\n") == 1
+    assert "/eval/compare" not in rest and "Compare arms" not in rest
 
 
 # --- what it says --------------------------------------------------------------------------------
