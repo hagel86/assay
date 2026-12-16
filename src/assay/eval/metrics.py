@@ -229,7 +229,9 @@ def _record(store: EvalStore, ref: ArmRef) -> EvalArm:
 
 @dataclass(frozen=True)
 class Timed:
-    """What an arm's finished trials say of the agent time they took."""
+    """What an arm's finished trials say of the agent time they took: how many were finished
+    and how many of those passed, and — over the finished trials that hold a value, and over
+    those of them that passed — how many there are and their means."""
 
     finished: int
     n: int
@@ -241,7 +243,8 @@ class Timed:
 
 @dataclass(frozen=True)
 class Counted:
-    """What an arm's finished trials say of the tokens they used."""
+    """What an arm's finished trials say of the tokens they used: how many were finished, and
+    — over the measured ones — how many there are and the mean input and the mean output."""
 
     finished: int
     n: int
@@ -250,10 +253,50 @@ class Counted:
 
 
 def timed(trials: Sequence[EvalTrial]) -> Timed:
-    """The agent time of an arm's ``trials`` as its report counts it."""
-    return Timed(0, 0, None, 0, 0, None)
+    """The agent time of an arm's ``trials`` as its report counts it: over the finished trials
+    — done, with an outcome, an excluded outcome among them — those that hold a value give the
+    mean of all and, of those that passed, the passing mean; each is counted beside the
+    finished and the passed."""
+    finished = [one for one in trials if _finished(one)]
+    valued = [one.agent_wall_seconds for one in finished if one.agent_wall_seconds is not None]
+    passing = [
+        one.agent_wall_seconds
+        for one in finished
+        if one.agent_wall_seconds is not None and one.outcome == Outcome.PASSED.value
+    ]
+    return Timed(
+        finished=len(finished),
+        n=len(valued),
+        all_mean=_mean(valued),
+        passed=sum(one.outcome == Outcome.PASSED.value for one in finished),
+        p=len(passing),
+        passing_mean=_mean(passing),
+    )
 
 
 def tokens(trials: Sequence[EvalTrial]) -> Counted:
-    """The tokens of an arm's ``trials`` as its report counts them."""
-    return Counted(0, 0, None, None)
+    """The tokens of an arm's ``trials`` as its report counts them: a trial is measured where
+    it is finished and holds both an input and an output count, and the mean input and the
+    mean output are over the measured trials, counted beside the finished."""
+    finished = [one for one in trials if _finished(one)]
+    spent = [counts for one in finished if (counts := _counts(one)) is not None]
+    return Counted(
+        finished=len(finished),
+        n=len(spent),
+        mean_input=_mean([counts[0] for counts in spent]),
+        mean_output=_mean([counts[1] for counts in spent]),
+    )
+
+
+def _counts(one: EvalTrial) -> tuple[int, int] | None:
+    """The input and the output a trial counted, or None where it counted one of them not at
+    all — the rule its report measures a trial by."""
+    if one.input_tokens is None or one.output_tokens is None:
+        return None
+    return one.input_tokens, one.output_tokens
+
+
+def _mean(values: Sequence[float]) -> float | None:
+    """The mean of the ``values``, or None where there are none: never a zero that was not
+    measured."""
+    return sum(values) / len(values) if values else None
