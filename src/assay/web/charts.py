@@ -259,6 +259,15 @@ def _mark(point: Point) -> str:
     return "point-hollow" if point.hollow else "point"
 
 
+_GAP = 4.0  # between the two bars of one arm, wide
+_BAR = 30.0  # how wide a bar is where there is room for it
+_ROOM = 52.0  # the width an upright value needs, the widest at the wide drawing's type
+_HEADROOM = 1.12  # how far the scale reaches over the tallest bar, for the value over it
+_TURNED_HEADROOM = 1.3  # the same where the values are turned to read along the bars
+_BLOCK = 86.0  # the height of one arm's row, narrow: its name, then a value and a bar, twice
+_NICE = (1.0, 2.0, 2.5, 5.0, 10.0)
+
+
 @dataclass(frozen=True)
 class Bar:
     """One arm on a bar chart: what each of its two series measured, or ``None`` where that
@@ -272,12 +281,187 @@ class Bar:
 def bars(
     bars: Sequence[Bar],
     t: Pen,
-    id: str = "b",
+    id: str = "p",
     *,
     legend: tuple[str, str],
     said: Callable[[float], str],
     title: str,
     empty: str,
 ) -> str:
-    """Two bars per arm, the first of each pair solid and the second hatched."""
-    return ""
+    """Two bars per arm, the first of each pair solid and the second hatched, each with its
+    value over it; ``legend`` names the two series and ``said`` writes a value. The
+    description, and the summary line under the drawing, list what each arm measured in each
+    series, saying ``not measured`` where it measured nothing. Where no arm measured anything
+    ``empty`` stands alone, and nothing is drawn."""
+    if all(one.first is None and one.second is None for one in bars):
+        return f'<p class="summary">{t(empty)}</p>\n'
+    summary = (
+        f"{legend[0]}: {_listed(bars, said, [one.first for one in bars])}. "
+        f"{legend[1]}: {_listed(bars, said, [one.second for one in bars])}."
+    )
+    told = t(summary)
+    return (
+        _bars_wide(bars, t, id, said, title, told)
+        + _bars_narrow(bars, t, id, said, title, told)
+        + _bars_legend(t, legend)
+        + f'<p class="summary">{told}</p>\n'
+    )
+
+
+# the hatching the style sheet fills a hatched bar with, by its id; a page holds it once
+HATCH = (
+    '<svg class="hatch-defs" width="0" height="0" aria-hidden="true" focusable="false">\n'
+    '<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" '
+    'patternTransform="rotate(45)">\n'
+    '<line class="hatch-line" x1="0" y1="0" x2="0" y2="6"/>\n'
+    "</pattern></defs>\n"
+    "</svg>\n"
+)
+
+
+def _listed(
+    bars: Sequence[Bar], said: Callable[[float], str], values: Sequence[float | None]
+) -> str:
+    """Each arm's name and its value of ``values``, written by ``said`` or as not measured."""
+    return ", ".join(
+        f"{one.label} {_value(said, value)}" for one, value in zip(bars, values, strict=True)
+    )
+
+
+def _value(said: Callable[[float], str], value: float | None) -> str:
+    """A value as ``said`` writes it; a series that was not measured says so, and is never a
+    zero."""
+    return "not measured" if value is None else said(value)
+
+
+def _tallest(bars: Sequence[Bar]) -> float:
+    """The greatest value any arm measured, or zero where none did."""
+    measured = [value for one in bars for value in (one.first, one.second) if value is not None]
+    return max(measured, default=0.0)
+
+
+def _nice(least: float) -> float:
+    """The smallest round number — one, two, two and a half, five or ten times a power of ten
+    — that is at least ``least``."""
+    for step in _NICE:
+        if step >= least:
+            return step
+    return 10 * _nice(least / 10)
+
+
+def _bars_wide(
+    bars: Sequence[Bar],
+    t: Pen,
+    id: str,
+    said: Callable[[float], str],
+    title: str,
+    told: str,
+) -> str:
+    """The drawing for a wide window: a pair of bars standing on the bottom of the plot for each
+    arm. A value stands upright over its bar while the arm's column has room for it, and is
+    turned to read along the bar from eight arms on."""
+    slot = (_WIDE_RIGHT - _WIDE_LEFT) / len(bars)  # the width one arm's column has
+    width = min(_BAR, (slot - _GAP) / 2)
+    upright = slot >= _ROOM
+    top = _nice(_tallest(bars) * (_HEADROOM if upright else _TURNED_HEADROOM))
+    out = [
+        f'<svg role="img" aria-labelledby="{id}-title {id}-desc" class="chart chart-wide" '
+        f'viewBox="{_WIDE_VIEW}" width="100%" font-size="13">\n'
+        f'<title id="{id}-title">{t(title)}</title>\n'
+        f'<desc id="{id}-desc">{told}</desc>\n'
+    ]
+    for step in _TICKS:
+        y = _n(_y(step))
+        out.append(f'<line class="grid" x1="44" y1="{y}" x2="408" y2="{y}"/>\n')
+        out.append(
+            f'<text class="tick" x="38" y="{_n(_y(step) + 4)}" text-anchor="end">'
+            f"{t(said(top * step))}</text>\n"
+        )
+    limit = 16 if len(bars) <= _CROWDED else 10
+    for index, one in enumerate(bars):
+        center = _WIDE_LEFT + slot * (index + 0.5)
+        for number, value in enumerate((one.first, one.second)):
+            kind = "bar-solid" if number == 0 else "bar-hatch"
+            x = center - _GAP / 2 - width if number == 0 else center + _GAP / 2
+            height = 0.0 if value is None else (_BOTTOM - _TOP) * value / top
+            if value is not None:
+                out.append(
+                    f'<rect class="bar {kind}" x="{_n(x)}" y="{_n(_BOTTOM - height)}" '
+                    f'width="{_n(width)}" height="{_n(height)}"/>\n'
+                )
+            middle = x + width / 2
+            over = _n(_BOTTOM - height - 6)  # where the value's line stands, over the bar
+            if upright:
+                place = f'x="{_n(middle)}" y="{over}" text-anchor="middle"'
+            else:
+                turned = _n(middle + 4.5)
+                place = f'x="{turned}" y="{over}" transform="rotate(-90 {turned} {over})"'
+            out.append(f'<text class="chart-value" {place}>{t(_value(said, value))}</text>\n')
+        column = _n(center)
+        out.append(
+            f'<text class="chart-label" x="{column}" y="204" text-anchor="end" '
+            f'transform="rotate(-45 {column} 204)">{t(_cut(one.label, limit))}</text>\n'
+        )
+    out.append("</svg>\n")
+    return "".join(out)
+
+
+def _bars_narrow(
+    bars: Sequence[Bar],
+    t: Pen,
+    id: str,
+    said: Callable[[float], str],
+    title: str,
+    told: str,
+) -> str:
+    """The drawing for a narrow window: one row per arm, its name over a value and a bar for
+    each series, the value kept inside the plot and the bar running along it."""
+    rows = 16.0 + _BLOCK * len(bars)  # where the last row ends
+    top = _nice(_tallest(bars) * _HEADROOM)
+    out = [
+        f'<svg role="img" aria-labelledby="{id}-narrow-title {id}-narrow-desc" '
+        f'class="chart chart-narrow" viewBox="0 0 360 {_n(rows + 26)}" width="100%" '
+        'font-size="12">\n'
+        f'<title id="{id}-narrow-title">{t(title)}</title>\n'
+        f'<desc id="{id}-narrow-desc">{told}</desc>\n'
+    ]
+    for step in _TICKS:
+        x = _n(_x(step))
+        out.append(f'<line class="grid" x1="{x}" y1="16" x2="{x}" y2="{_n(rows)}"/>\n')
+        out.append(
+            f'<text class="tick" x="{x}" y="{_n(rows + 20)}" text-anchor="middle">'
+            f"{t(said(top * step))}</text>\n"
+        )
+    for index, one in enumerate(bars):
+        base = 16.0 + _BLOCK * index
+        out.append(
+            f'<text class="chart-label" x="8" y="{_n(base + 12)}">{t(_cut(one.label, 16))}</text>\n'
+        )
+        for number, value in enumerate((one.first, one.second)):
+            kind = "bar-solid" if number == 0 else "bar-hatch"
+            reach = 0.0 if value is None else value / top
+            y = _n(base + 36 + 34 * number)  # the bar's top; its value stands on the line over it
+            if value is None:
+                place = f'x="120" y="{_n(base + 30 + 34 * number)}"'
+            else:
+                kept = _n(_inside(_x(reach), _NARROW_LEFT, _NARROW_RIGHT))
+                place = f'x="{kept}" y="{_n(base + 30 + 34 * number)}" text-anchor="middle"'
+            out.append(f'<text class="chart-value" {place}>{t(_value(said, value))}</text>\n')
+            if value is not None:
+                out.append(
+                    f'<rect class="bar {kind}" x="120" y="{y}" '
+                    f'width="{_n(_x(reach) - _NARROW_LEFT)}" height="12"/>\n'
+                )
+    out.append("</svg>\n")
+    return "".join(out)
+
+
+def _bars_legend(t: Pen, legend: tuple[str, str]) -> str:
+    """What each kind of bar is: the solid one and the hatched one, each with its series' name.
+    A colour alone tells nothing, and the hatching is not to be read by its colour either."""
+    return (
+        '<ul class="legend">\n'
+        f'<li><span class="swatch swatch-solid"></span> {t(legend[0])}</li>\n'
+        f'<li><span class="swatch swatch-hatch"></span> {t(legend[1])}</li>\n'
+        "</ul>\n"
+    )

@@ -514,14 +514,14 @@ def test_bars_draw_two_bars_per_arm_and_name_their_two_series() -> None:
         '<line class="grid" x1="44" y1="14" x2="408" y2="14"/>\n'
         '<text class="tick" x="38" y="18" text-anchor="end">20.0 s</text>\n'
         '<rect class="bar bar-solid" x="103" y="80.75" width="30" height="111.25"/>\n'
-        '<rect class="bar bar-hatch" x="137" y="67.4" width="30" height="124.6"/>\n'
         '<text class="chart-value" x="118" y="74.75" text-anchor="middle">12.5 s</text>\n'
+        '<rect class="bar bar-hatch" x="137" y="67.4" width="30" height="124.6"/>\n'
         '<text class="chart-value" x="152" y="61.4" text-anchor="middle">14.0 s</text>\n'
         '<text class="chart-label" x="135" y="204" text-anchor="end" '
         'transform="rotate(-45 135 204)">arm-a</text>\n'
         '<rect class="bar bar-solid" x="285" y="147.5" width="30" height="44.5"/>\n'
-        '<rect class="bar bar-hatch" x="319" y="143.05" width="30" height="48.95"/>\n'
         '<text class="chart-value" x="300" y="141.5" text-anchor="middle">5.0 s</text>\n'
+        '<rect class="bar bar-hatch" x="319" y="143.05" width="30" height="48.95"/>\n'
         '<text class="chart-value" x="334" y="137.05" text-anchor="middle">5.5 s</text>\n'
         '<text class="chart-label" x="317" y="204" text-anchor="end" '
         'transform="rotate(-45 317 204)">arm-b</text>\n'
@@ -549,8 +549,8 @@ def test_bars_draw_two_bars_per_arm_and_name_their_two_series() -> None:
         '<text class="chart-label" x="8" y="114">arm-b</text>\n'
         '<text class="chart-value" x="176" y="132" text-anchor="middle">5.0 s</text>\n'
         '<rect class="bar bar-solid" x="120" y="138" width="56" height="12"/>\n'
-        '<text class="chart-value" x="181.6" y="162" text-anchor="middle">5.5 s</text>\n'
-        '<rect class="bar bar-hatch" x="120" y="168" width="61.6" height="12"/>\n'
+        '<text class="chart-value" x="181.6" y="166" text-anchor="middle">5.5 s</text>\n'
+        '<rect class="bar bar-hatch" x="120" y="172" width="61.6" height="12"/>\n'
         "</svg>\n"
         '<ul class="legend">\n'
         '<li><span class="swatch swatch-solid"></span> All finished trials</li>\n'
@@ -594,33 +594,29 @@ def test_with_no_arm_measured_a_bar_chart_says_so_and_draws_nothing() -> None:
 
 
 def test_a_series_an_arm_did_not_measure_draws_no_bar_and_says_so() -> None:
-    """Where an arm measured one series and not the other, it has one bar; where its value was
-    written over the other's place it says not measured, and the summary says the same."""
-    wide, _ = svg_of(_bars([charts.Bar("arm-a", 12.5, None), charts.Bar("arm-b", None, 7.0)]))
-    narrow, _ = svg_of(
-        _bars([charts.Bar("arm-a", 12.5, None), charts.Bar("arm-b", None, 7.0)]), "narrow"
-    )
+    """Where an arm measured one series and not the other, it has one bar; where its value
+    would stand it says not measured, and each drawing's description says the same."""
+    half = [charts.Bar("arm-a", 12.5, None), charts.Bar("arm-b", None, 7.0)]
+    wide, _ = svg_of(_bars(half))
+    narrow, _ = svg_of(_bars(half), "narrow")
 
     assert [attr(one, "class") for one in tagged(wide, "bar")] == ["bar bar-solid", "bar bar-hatch"]
-    assert [text_of(one) for one in tagged(wide, "chart-value")] == [
-        "12.5 s",
-        "not measured",
-        "not measured",
-        "7.0 s",
-    ]
     assert [attr(one, "class") for one in tagged(narrow, "bar")] == [
         "bar bar-solid",
         "bar bar-hatch",
     ]
-    (desc,) = re.findall(
-        r"<desc[^>]*>(.*?)</desc>",
-        _bars([charts.Bar("arm-a", 12.5, None), charts.Bar("arm-b", None, 7.0)]),
-        re.S,
-    )
-    assert desc == (
-        "All finished trials: arm-a 12.5 s, arm-b not measured. "
-        "Passing trials: arm-a not measured, arm-b 7.0 s."
-    )
+    for drawing in (wide, narrow):
+        assert [text_of(one) for one in tagged(drawing, "chart-value")] == [
+            "12.5 s",
+            "not measured",
+            "not measured",
+            "7.0 s",
+        ]
+        (desc,) = [one for one in drawing if one.tag.endswith("desc")]
+        assert text_of(desc) == (
+            "All finished trials: arm-a 12.5 s, arm-b not measured. "
+            "Passing trials: arm-a not measured, arm-b 7.0 s."
+        )
 
 
 def test_where_arms_are_crowded_a_value_is_turned_up_and_a_name_cut_shorter() -> None:
