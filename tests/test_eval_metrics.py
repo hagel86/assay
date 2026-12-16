@@ -365,8 +365,10 @@ def test_the_adapter_is_read_off_the_config_a_run_stores_as_it_stores_it(
     arm = EvalArm(RUN, "a", "h", "fake", "1.0", None, None, "m", "{}")
 
     assert unmeasured_by(stored, arm, at_hand) is None
-    scripted = replace(at_hand, harnesses=(*at_hand.harnesses, replace(script, name="s")))
-    said = EvalArm(RUN, "a", "h", "s", "1.0", None, None, "m", "{}")
-    assert unmeasured_by(json.loads(canonical_json(scripted)), said, at_hand) == (
-        "the cli adapter emits no events"
-    )
+    both = replace(emitting, harnesses=(*emitting.harnesses, replace(script, name="scripted")))
+    said = json.loads(canonical_json(both))
+    off_hand = replace(at_hand, harnesses=(replace(script, adapter="claude_code"),))
+
+    assert unmeasured_by(said, arm, off_hand) is None  # still the emitting one, by its own name
+    scripted = EvalArm(RUN, "a", "h", "scripted", "1.0", None, None, "m", "{}")
+    assert unmeasured_by(said, scripted, off_hand) == "the cli adapter emits no events"
