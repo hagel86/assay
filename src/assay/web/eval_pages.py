@@ -96,7 +96,8 @@ _RUN = """{head}<dl>
 </dl>
 {flags}<h2>Arms</h2>
 {arms_table}<thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
-<th>Planned / valid / finished / excluded</th><th>pass@1</th><th>Bootstrap CI</th>
+<th>Planned / valid / finished / excluded</th><th>Dropped tasks</th><th>pass@1</th>
+<th>Bootstrap CI</th>
 <th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th><th>Cost</th></tr></thead>
 <tbody>
 {arms}
@@ -126,8 +127,8 @@ _RATE_ROW = (
 )
 _ARM_ROW = (
     "<tr><td>{arm}</td><td>{harness}</td><td>{model}</td><td>{tasks}</td><td>{epochs}</td>"
-    "<td>{trials}</td><td>{passed}</td><td>{ci}</td><td>{outcomes}</td><td>{wall}</td>"
-    "<td>{tokens}</td><td>{denied}</td><td>{cost}</td></tr>\n"
+    '<td>{trials}</td><td class="num">{dropped}</td><td>{passed}</td><td>{ci}</td>'
+    "<td>{outcomes}</td><td>{wall}</td><td>{tokens}</td><td>{denied}</td><td>{cost}</td></tr>\n"
 )
 # the figure is the harness's, and the page says so wherever it stands
 _COST_NOTE = (
@@ -1056,6 +1057,7 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
         tasks=t(arm.n_tasks),
         epochs=t(arm.k_epochs),
         trials=t(trials),
+        dropped=t(len(arm.dropped_tasks)),
         passed=t(_pct(arm.pass_at_1)),
         ci=t(_interval(arm.bootstrap_ci)),
         outcomes=outcomes,

@@ -522,6 +522,7 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
             str(arm["k_epochs"]),
             f"{arm['planned_trials']} / {arm['valid_trials']} / {arm['finished_trials']}"
             f" / {arm['excluded_trials']}",
+            str(len(arm["dropped_tasks"])),
             _pct(arm["pass_at_1"]),
             _interval(arm["bootstrap_ci"]),
             ", ".join(f"{name}={n}" for name, n in sorted(arm["outcome_counts"].items())),
@@ -995,8 +996,8 @@ def test_what_a_trial_did_not_measure_is_left_out_of_its_page_and_of_its_arm(
     names = [term for term, _ in _terms(site.get(trial_path("half-2026-12-10")).text)]
     assert names == ["Run", "Arm", "Task", "Epoch", "Status", "Outcome", "Egress denied"]
     arms = {cells[0]: cells for cells in _cells(page, "<h2>Arms</h2>")}
-    assert arms[ARM_A][10:12] == ["none", "0"]
-    assert arms[ARM_B][9] == "none"
+    assert arms[ARM_A][11:13] == ["none", "0"]
+    assert arms[ARM_B][10] == "none"
 
 
 def test_what_the_agent_printed_is_shown_whether_or_not_a_transcript_was_kept(
