@@ -819,18 +819,18 @@ def _time_drawing(
             f'<text class="tick" x="{_n(frame.left - _TICK_GAP)}" y="{_n(_y(tick) + 4)}" '
             f'text-anchor="end">{_tick(tick)}</text>\n'
         )
-    yesterday: str | None = None  # the date of the mark before this one
+    earlier: float | None = None  # the instant of the mark before this one
     for share in (0.5,) if first == last else _FOURTHS:
         x = frame.left + (frame.right - frame.left) * share
         when = first + (last - first) * share
         day = dated(when)
-        words = day if day != yesterday else timed(when)
+        words = day if earlier is None or dated(earlier) != day else timed(when)
         out.append(f'<line class="grid" x1="{_n(x)}" y1="{_n(_TOP)}" x2="{_n(x)}" y2="{end}"/>\n')
         out.append(
             f'<text class="tick" x="{_n(_within(x, words, frame.font, frame.width))}" '
             f'y="{_n(_BOTTOM + 16)}" text-anchor="middle">{t(words)}</text>\n'
         )
-        yesterday = day
+        earlier = when
     for index, track in enumerate(tracks):
         series = f"series-{_shape_of(index) + 1}"
         before: tuple[str, str] | None = None  # the point before this one in the series
@@ -878,9 +878,10 @@ def _shape_of(index: int) -> int:
     return index % len(_SHAPES)
 
 
-def _shaped(index: int, hollow: bool, at: tuple[float, float] | None = None) -> str:
-    """The mark of the series ``index`` — its shape and its colour — hollow where ``hollow``,
-    standing at ``at`` where one is given, and about the origin where none is, as in a legend."""
+def _shaped(index: int, hollow: bool = False, at: tuple[float, float] | None = None) -> str:
+    """The mark of the series ``index`` — its shape and its colour — hollow where ``hollow``
+    and filled where not, standing at ``at`` where one is given, and about the origin where
+    none is, as in a legend."""
     number = _shape_of(index)
     name, tag, inside = _SHAPES[number]
     classes = f"mark mark-{name} {'point-hollow ' if hollow else ''}series-{number + 1}"
@@ -895,7 +896,7 @@ def _time_legend(tracks: Sequence[Track], t: Pen, hollow: bool) -> str:
     where any step is drawn so."""
     out = ['<ul class="legend">\n']
     for index, track in enumerate(tracks):
-        out.append(f"<li>{_MARK}{_shaped(index, False)}</svg> {t(_cut(track.name, 16))}</li>\n")
+        out.append(f"<li>{_MARK}{_shaped(index)}</svg> {t(_cut(track.name, 16))}</li>\n")
     if hollow:
         out.append(f"<li>{_MARK}{_shaped(0, True)}</svg> {HOLLOW}</li>\n")
     out.append("</ul>\n")
