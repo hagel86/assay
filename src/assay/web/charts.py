@@ -684,6 +684,47 @@ class Track:
     steps: tuple[Step, ...]
 
 
+_SHAPES = (  # a series' mark by its number: its name, the tag drawn, and what places it
+    ("circle", "circle", 'cx="0" cy="0" r="4"'),
+    ("square", "rect", 'x="-4" y="-4" width="8" height="8"'),
+    ("triangle", "polygon", 'points="0,-5 4.8,3.5 -4.8,3.5"'),
+    ("diamond", "polygon", 'points="0,-5.5 5,0 0,5.5 -5,0"'),
+    ("plus", "path", 'd="M-5 0H5M0 -5V5"'),
+    ("cross", "path", 'd="M-4 -4L4 4M-4 4L4 -4"'),
+    ("down", "polygon", 'points="-4.8,-3.5 4.8,-3.5 0,5"'),
+    (
+        "star",
+        "polygon",
+        "points="
+        '"0,-5.5 1.6,-1.7 5.8,-1.7 2.4,0.9 3.6,4.8 0,2.4 -3.6,4.8 -2.4,0.9 -5.8,-1.7 -1.6,-1.7"',
+    ),
+)
+_LINES = frozenset({"plus", "cross"})  # the marks drawn in stroke alone
+_FOURTHS = (0.0, 1 / 3, 2 / 3, 1.0)  # where the four marks of time stand across a plot
+HOLLOW = "incomplete or unreliable"  # what a timeline's legend calls a hollow mark
+NO_RATE = "no valid trials"
+_MARK = '<svg class="swatch-mark" viewBox="-6 -6 12 12" width="12" height="12" aria-hidden="true">'
+_NOTE_ABOVE = 13.0  # how far above its point a note stands
+_NOTE_TOP = 10.0  # where a note by a point at the very top is written instead, over it
+
+
+@dataclass(frozen=True)
+class _Time:
+    """A timeline drawing: its view, its type, where its plot starts and ends across, and the
+    kind the style sheet shows by a window's width."""
+
+    view: str
+    width: float
+    font: int
+    left: float
+    right: float
+    kind: str
+
+
+_TIME_WIDE = _Time(_WIDE_VIEW, 420.0, _WIDE_TYPE, 56.0, 408.0, "wide")
+_TIME_NARROW = _Time("0 0 360 250", 360.0, 12, 40.0, 344.0, "narrow")
+
+
 def timeline(
     tracks: Sequence[Track],
     t: Pen,
@@ -693,5 +734,165 @@ def timeline(
     id: str = "t",
     title: str = TIMELINE_TITLE,
 ) -> str:
-    """Each series' pass rate over time."""
-    return nothing_to_draw()
+    """Each series' pass rate over the time its runs were made: a point per step at its time
+    across the plot and its rate up it, the whisker of its interval through it, and a line from
+    each point to the one before it in its series that it is joined to. A series has a shape
+    and a colour of its own, the eight there are, and is named in a legend by them; a hollow
+    step is drawn hollow and the legend names that too. Time is written under the plot by four
+    marks from the first step's instant to the last's, a date each, or the time of day where a
+    mark falls on the day of the one before it. A step with no rate is not drawn and is said so
+    in the description, which says what the line under the drawings says. Where no step is
+    drawn, that line says so alone."""
+    drawn = [one for track in tracks for one in track.steps if one.rate is not None]
+    if not drawn:
+        return nothing_to_draw()
+    told = t(" ".join(f"{track.name}: {_rates(track)}." for track in tracks))
+    between = (min(one.at for one in drawn), max(one.at for one in drawn))
+    return (
+        _time_drawing(tracks, t, id, told, title, dated, timed, between, _TIME_WIDE)
+        + _time_drawing(tracks, t, id, told, title, dated, timed, between, _TIME_NARROW)
+        + _time_legend(tracks, t, any(one.hollow for one in drawn))
+        + _few_tasks(drawn)
+        + f'<p class="summary">{told}</p>\n'
+    )
+
+
+def _rates(track: Track) -> str:
+    """A series' rates in time order, no valid trials where a step has none."""
+    return ", ".join(NO_RATE if one.rate is None else _pct(one.rate) for one in track.steps)
+
+
+def _few_tasks(steps: Sequence[Step]) -> str:
+    """The note that a rate over fewer than ten tasks is a small sample."""
+    if all(one.n >= 10 for one in steps):
+        return ""
+    return f'<p class="flag">{SMALL}</p>\n'
+
+
+def _time_drawing(
+    tracks: Sequence[Track],
+    t: Pen,
+    id: str,
+    told: str,
+    title: str,
+    dated: Callable[[float], str],
+    timed: Callable[[float], str],
+    between: tuple[float, float],
+    frame: _Time,
+) -> str:
+    """One drawing of the timeline on ``frame``: the scale of rates up the left, the marks of
+    time from ``between`` under the plot, and each series in its shape and colour — its lines
+    first, that no line runs over a point of another series, then each point's interval, its
+    mark and its note."""
+    first, last = between
+    named = id if frame.kind == "wide" else f"{id}-narrow"
+    left, right, end = _n(frame.left), _n(frame.right), _n(_BOTTOM)
+    out = [
+        f'<svg role="img" aria-labelledby="{named}-title {named}-desc" '
+        f'class="chart chart-{frame.kind}" '
+        f'viewBox="{frame.view}" width="100%" font-size="{frame.font}">\n'
+        f'<title id="{named}-title">{t(title)}</title>\n'
+        f'<desc id="{named}-desc">{told}</desc>\n'
+    ]
+    for tick in _TICKS:
+        y = _n(_y(tick))
+        out.append(f'<line class="grid" x1="{left}" y1="{y}" x2="{right}" y2="{y}"/>\n')
+        out.append(
+            f'<text class="tick" x="{_n(frame.left - _TICK_GAP)}" y="{_n(_y(tick) + 4)}" '
+            f'text-anchor="end">{_tick(tick)}</text>\n'
+        )
+    yesterday: str | None = None  # the date of the mark before this one
+    for share in (0.5,) if first == last else _FOURTHS:
+        x = frame.left + (frame.right - frame.left) * share
+        when = first + (last - first) * share
+        day = dated(when)
+        words = day if day != yesterday else timed(when)
+        out.append(f'<line class="grid" x1="{_n(x)}" y1="{_n(_TOP)}" x2="{_n(x)}" y2="{end}"/>\n')
+        out.append(
+            f'<text class="tick" x="{_n(_kept_in(x, words, frame))}" '
+            f'y="{_n(_BOTTOM + 16)}" text-anchor="middle">{t(words)}</text>\n'
+        )
+        yesterday = day
+    for index, track in enumerate(tracks):
+        series = f"series-{_shape_of(index) + 1}"
+        before: tuple[str, str] | None = None  # the point before this one in the series
+        for step in track.steps:
+            if step.rate is None:
+                continue
+            place = (_n(_along(step.at, between, frame)), _n(_y(step.rate)))
+            if before is not None and step.joined:
+                out.append(
+                    f'<line class="trend {series}" x1="{before[0]}" y1="{before[1]}" '
+                    f'x2="{place[0]}" y2="{place[1]}"/>\n'
+                )
+            before = place
+    for index, track in enumerate(tracks):
+        series = f"series-{_shape_of(index) + 1}"
+        for step in track.steps:
+            if step.rate is None:
+                continue
+            x = _along(step.at, between, frame)
+            top, bottom = _n(_y(step.high)), _n(_y(step.low))
+            near, far = _n(x - _CAP), _n(x + _CAP)
+            out.append(
+                f'<line class="whisker {series}" x1="{_n(x)}" y1="{top}" '
+                f'x2="{_n(x)}" y2="{bottom}"/>\n'
+            )
+            for y in (top, bottom):
+                out.append(
+                    f'<line class="cap {series}" x1="{near}" y1="{y}" x2="{far}" y2="{y}"/>\n'
+                )
+            out.append(_shaped(index, step.hollow, (x, _y(step.rate))) + "\n")
+            if step.note:
+                over = _n(max(_y(step.rate) - _NOTE_ABOVE, _NOTE_TOP))
+                out.append(
+                    f'<text class="chart-note" x="{_n(_kept_in(x, step.note, frame))}" '
+                    f'y="{over}" text-anchor="middle">{t(step.note)}</text>\n'
+                )
+    out.append("</svg>\n")
+    return "".join(out)
+
+
+def _shape_of(index: int) -> int:
+    """The shape and the colour a series takes by its number: the eight there are, in order
+    and round."""
+    return index % len(_SHAPES)
+
+
+def _shaped(index: int, hollow: bool, at: tuple[float, float] | None = None) -> str:
+    """The mark of the series ``index`` — its shape and its colour — hollow where ``hollow``,
+    standing at ``at`` where one is given, and about the origin where none is, as in a legend."""
+    number = _shape_of(index)
+    name, tag, inside = _SHAPES[number]
+    classes = f"mark mark-{name} {'point-hollow ' if hollow else ''}series-{number + 1}"
+    if name in _LINES:
+        classes += " mark-line"
+    place = "" if at is None else f' transform="translate({_n(at[0])} {_n(at[1])})"'
+    return f'<{tag} class="{classes}" {inside}{place}/>'
+
+
+def _time_legend(tracks: Sequence[Track], t: Pen, hollow: bool) -> str:
+    """A legend naming each series by a mark of its shape and colour, and then the hollow mark
+    where any step is drawn so."""
+    out = ['<ul class="legend">\n']
+    for index, track in enumerate(tracks):
+        out.append(f"<li>{_MARK}{_shaped(index, False)}</svg> {t(_cut(track.name, 16))}</li>\n")
+    if hollow:
+        out.append(f"<li>{_MARK}{_shaped(0, True)}</svg> {HOLLOW}</li>\n")
+    out.append("</ul>\n")
+    return "".join(out)
+
+
+def _along(at: float, between: tuple[float, float], frame: _Time) -> float:
+    """How far across ``frame``'s plot the instant ``at`` stands, the first of ``between`` at
+    the plot's left and the last at its right; where the two are one, in the middle."""
+    first, last = between
+    share = (at - first) / (last - first) if last > first else 0.5
+    return frame.left + (frame.right - frame.left) * share
+
+
+def _kept_in(where: float, words: str, frame: _Time) -> float:
+    """``where`` moved, where it must be, for the ``words`` centred on it to stand inside a view
+    ``frame.width`` wide, at a type of ``frame.font``."""
+    half = frame.font * len(words) * _CHAR / 200
+    return min(max(where, half), frame.width - half)
