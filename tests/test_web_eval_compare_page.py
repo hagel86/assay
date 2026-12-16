@@ -1007,6 +1007,10 @@ def test_an_arm_of_a_run_with_no_finished_trial_is_listed_and_draws_no_point(
         "not measured",
         "no finished trials",
     ]
+    # nothing of the two could be compared, so the paired column is over no task
+    assert arm_head(page)[-2] == (
+        f"Pass@1 on the 0 tasks valid in both {PAIR}:{ARM_A} and {PENDING}:{ARM_A}"
+    )
 
 
 def test_arms_of_one_id_in_several_runs_are_named_by_run_and_id_on_the_chart(
