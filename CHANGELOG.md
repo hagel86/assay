@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first does, where both score 1.0, where both score 0.0, where they score alike between, and
   the tasks dropped from one side — each opened by its name and count; a task shows what each
   arm made of it, as passed over valid trials, and links to the trial of it the first arm
-  ran. `assay.eval.compare.task_flips` gives the six lists for any two arms; a pair whose
+  ran. `assay.eval.metrics.task_flips` gives the six lists for any two arms; a pair whose
   runs do not join carries its reason and no tasks.
 - A compare page in the review app is laid out around cohorts. It names the cohort it charts
   — the task set and the prompt template by the first eight characters of each hash, the tasks

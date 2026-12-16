@@ -16,15 +16,17 @@ from assay.eval.compare import (
     ArmRef,
     Comparison,
     EmptyComparisonError,
+    compare,
+    decide_verdict,
+)
+from assay.eval.config import parse_eval_config
+from assay.eval.metrics import (
     ScoredTask,
     Side,
     TaskFlips,
     cohorts,
-    compare,
-    decide_verdict,
     task_flips,
 )
-from assay.eval.config import parse_eval_config
 from assay.eval.paired import mde, sign_flip_test
 from assay.eval.stats import task_scores
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
