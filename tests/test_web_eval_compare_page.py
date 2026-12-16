@@ -1567,13 +1567,14 @@ def test_the_tokens_chart_notes_a_small_sample_where_a_plotted_arm_stands_on_few
     metered: Site, tmp_path: Path
 ) -> None:
     """Where any arm charted with a token count has a report that stands on fewer than ten
-    tasks, the section says so above the chart's title; where every such arm stands on ten, it
-    says nothing — and an arm with no count of its own says nothing, on however few tasks."""
+    tasks, the section says so above the chart's title — the one arm that does, beside another
+    that stands on ten; where every plotted arm stands on ten, it says nothing, and an arm with
+    no count of its own says nothing, on however few tasks."""
     config = load_eval_config(tmp_path / "assay-eval.yaml")
     plenty = "counted-2026-12-06"
     with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=7))) as catalog:
         store = EvalStore(catalog)
-        make_run(store, catalog, config, plenty, (ARM_A, ARM_B), status="finished")
+        make_run(store, catalog, config, plenty, (ARM_A, ARM_B, THIRD), status="finished")
         for number in range(10):
             make_trial(
                 store,
@@ -1584,16 +1585,34 @@ def test_the_tokens_chart_notes_a_small_sample_where_a_plotted_arm_stands_on_few
                 input_tokens=1000,
                 output_tokens=100,
             )
-        make_trial(store, plenty, ARM_B, TASK_ID, Outcome.PASSED)  # no count: nothing plotted
-    few = section(metered.get(_compare_path(*METERED_ARMS)).text, "Tokens")
-    many = section(
-        metered.get(_compare_path(f"{plenty}:{ARM_A}", f"{plenty}:{ARM_B}")).text, "Tokens"
-    )
+        make_trial(
+            store, plenty, ARM_B, TASK_ID, Outcome.PASSED, input_tokens=5000, output_tokens=50
+        )
+        make_trial(store, plenty, THIRD, TASK_ID, Outcome.PASSED)  # no count: nothing plotted
 
-    assert few.startswith(  # the note, then the chart's title, then the chart
-        f'<h2>Tokens</h2>\n<p class="flag">{charts.SMALL}</p>\n<h3>Tokens per trial</h3>\n<svg '
+    def tokens_of(*arms: str) -> str:
+        return section(
+            metered.get(_compare_path(*(f"{plenty}:{one}" for one in arms))).text, "Tokens"
+        )
+
+    few = section(metered.get(_compare_path(*METERED_ARMS)).text, "Tokens")
+    mixed = tokens_of(ARM_A, ARM_B, THIRD)
+    many = tokens_of(ARM_A, THIRD)
+    noted = f'<h2>Tokens</h2>\n<p class="flag">{charts.SMALL}</p>\n<h3>Tokens per trial</h3>\n<svg '
+
+    assert (
+        bar_classes(mixed)
+        == [  # arm-a's and arm-b's; the third arm's counts stand on none
+            "bar bar-solid",
+            "bar bar-hatch",
+        ]
+        * 2
     )
-    assert rows_of(many)[0][3] == "10 of 10", "arm-a is plotted, on ten tasks"
+    assert rows_of(mixed)[1][3] == "1 of 1", "arm-b's figure stands on one trial, so one task"
+    assert few.startswith(noted)
+    assert mixed.startswith(noted), "arm-b's figure stands on one task"
+    assert bar_classes(many) == ["bar bar-solid", "bar bar-hatch"], "arm-a alone is plotted"
+    assert rows_of(many)[0][3] == "10 of 10", "arm-a's figure stands on ten tasks"
     assert charts.SMALL not in many
     assert many.startswith(  # the chart's title, then the chart
         '<h2>Tokens</h2>\n<h3>Tokens per trial</h3>\n<svg role="img" '
