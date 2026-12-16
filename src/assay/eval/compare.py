@@ -612,7 +612,8 @@ class TaskFlips:
     The five lists over the tasks valid in both partition them: where one arm scores higher
     than the other, where both score 1.0, where both score 0.0, and where they score alike
     between. ``dropped`` holds the tasks one side has no valid trial of, with what the other
-    made of it. A pair whose runs do not join carries its reason and no tasks.
+    made of it; a task neither has a valid trial of is in no list. A pair whose runs do not
+    join carries its reason and no tasks.
     """
 
     a: ArmRef
@@ -657,6 +658,7 @@ def task_flips(store: EvalStore, a: ArmRef | str, b: ArmRef | str) -> TaskFlips:
     a_counts, b_counts = _task_counts(first.trials), _task_counts(second.trials)
     seen = sorted({t.task_id for t in first.trials} | {t.task_id for t in second.trials})
     scored = [ScoredTask(task, a_counts.get(task), b_counts.get(task)) for task in seen]
+    scored = [one for one in scored if one.a is not None or one.b is not None]
     higher: list[list[ScoredTask]] = [[], []]
     alike: list[list[ScoredTask]] = [[], [], []]
     for one in scored:
