@@ -2216,6 +2216,8 @@ def test_tool_calls_are_not_shown_for_an_unmatched_pair(calling: Site) -> None:
     page = calling.get(_compare_path(f"{CALLS}:{ARM_A}", f"{UNALIKE}:{ARM_A}")).text
 
     assert "<h2>Tool calls</h2>" not in page
+    # nothing stands in its place: the cost table is the last thing before the comparison
+    assert page[: page.index("<h2>Comparison</h2>")].endswith("</table>\n</div>\n")
     joined = calling.get(_compare_path(f"{CALLS}:{ARM_A}", f"{CALLS}:{ARM_B}")).text
     assert "<h2>Tool calls</h2>" in joined
 
