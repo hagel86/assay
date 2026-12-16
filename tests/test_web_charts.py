@@ -755,11 +755,12 @@ def test_where_arms_are_crowded_each_bar_takes_half_its_column_less_the_gap() ->
     assert {attr(one, "width") for one in tagged(two, "bar")} == {"30"}
 
 
-def test_the_two_values_of_an_arm_never_stand_within_a_line_of_each_other() -> None:
+def test_the_two_upright_values_of_an_arm_never_stand_within_a_line_of_each_other() -> None:
     """Where the two bars of an arm are near enough in height for their values to touch, the
-    value of the taller bar stands a line higher still, and the other stays over its bar; so
-    for any two values, the two of an arm are a line apart at least, and neither leaves the
-    plot."""
+    value of the taller bar stands a line higher still, and the other stays over its bar; so,
+    while a value stands upright — under eight arms — for any two values, the two of an arm
+    are a line apart at least, and neither leaves the plot. From eight arms on the values are
+    turned, and the two stand as their bars do, apart or not."""
     taller = svg_of(_bars([charts.Bar("arm-a", 20.0, 19.0)]))[0]
     lower = svg_of(_bars([charts.Bar("arm-a", 19.0, 20.0)]))[0]
 

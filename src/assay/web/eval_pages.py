@@ -233,7 +233,8 @@ _CHART_ROW = (
 _OTHER_ROW = '<tr><th scope="row">{arm}</th><td colspan="9">{said}</td></tr>\n'
 _TIME = """<h2>Time</h2>
 <p class="hint">{rule}</p>
-{few}{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (s)</th>"""
+{few}<h3>{title}</h3>
+{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (s)</th>"""
 _TIME += """<th scope="col">n of N</th><th scope="col">Passing mean (s)</th>"""
 _TIME += """<th scope="col">p of P</th></tr></thead>
 <tbody>
@@ -247,6 +248,7 @@ _TIME_ROW = (
     '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
 )
 _TOKENS = """<h2>Tokens</h2>
+<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean input</th>"""
 _TOKENS += (
     """<th scope="col">Mean output</th><th scope="col">Measured</th><th scope="col">State</th>"""
@@ -1026,6 +1028,7 @@ def _time_section(t: Pen, store: EvalStore, cohort: Cohort) -> str:
     return _TIME.format(
         rule=t(TIME_RULE),
         few=few,
+        title=TIME_TITLE,
         chart=charts.bars(
             [
                 charts.Bar(_arm_named(member, cohort.members), one.all_mean, one.passing_mean)
@@ -1068,6 +1071,7 @@ def _tokens_section(
         for member in cohort.members
     }
     return _TOKENS.format(
+        title=TOKENS_TITLE,
         chart=charts.bars(
             [
                 charts.Bar(_arm_named(member, cohort.members), one.mean_input, one.mean_output)
