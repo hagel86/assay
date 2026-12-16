@@ -590,7 +590,9 @@ def _differences(before: Moment, after: Moment) -> tuple[tuple[str, str], ...]:
         ("sandbox backend", before.run.sandbox_backend, after.run.sandbox_backend),
         ("assay version", before.run.assay_version, after.run.assay_version),
     ):
-        if was != is_now:
+        if was is not None and is_now is not None and was != is_now:
+            # a change is named where both sides are known: an arm whose report is none has
+            # no epochs to compare, and no adapter is read from a config that cannot be
             said.append((kind, "" if kind in _WORDLESS else f"{was} → {is_now}"))
     return tuple(said)
 
