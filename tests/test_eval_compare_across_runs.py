@@ -360,11 +360,14 @@ def test_a_run_with_no_arm_makes_no_group_of_its_own(paired: Site, tmp_path: Pat
     page = paired.get("/eval/compare").text
 
     assert "armless" not in page
-    # it is the newest run offered, so its cohort's group opens on it, and the runs after it
-    # are still offered in that group
+    # it is the newest run offered, so its cohort's group opens on it, and the oldest run's
+    # arms are still offered in that group, which closes after them
     own = f'<optgroup label="task set {_HASH[7:15]} · prompt {_HASH[7:15]} · 5 arms">\n'
     assert own + f'<option value="{RUN}:{ARM_A}">' in page
-    assert f'<option value="{PAIR}:{ARM_A}">{PAIR}: {ARM_A} (m1)</option>\n' in page
+    assert (
+        f'<option value="{PAIR}:{ARM_A}">{PAIR}: {ARM_A} (m1)</option>\n'
+        f'<option value="{PAIR}:{ARM_B}">{PAIR}: {ARM_B} (m2)</option>\n</optgroup>\n' in page
+    )
 
 
 def test_with_two_arms_chosen_every_arm_is_offered_and_none_is_marked(other_tasks: Site) -> None:
