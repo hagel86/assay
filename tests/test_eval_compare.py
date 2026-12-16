@@ -538,6 +538,21 @@ def test_a_task_neither_arm_has_a_valid_trial_of_is_in_no_group(tmp_path: Path) 
     assert "t1" not in {one.task for _, group in flips.groups for one in group}
 
 
+def test_task_flips_names_the_trial_a_link_to_a_task_opens(tmp_path: Path) -> None:
+    # the first arm's trial of the task's lowest epoch, and the second arm's where the first
+    # arm has none of the task at all
+    cat_dir = _seed(tmp_path, {"run-1": {"a": [_P, [_F, _P]], "b": [[_P, _F], _F, _F]}})
+    flips = _flips(cat_dir, "run-1:a", "run-1:b")
+    with FileCatalog(cat_dir) as cat:
+        trials = {(t.arm_id, t.task_id): t for t in EvalStore(cat).trials("run-1") if t.epoch == 0}
+
+    assert [(one.task, one.opened) for _, group in flips.groups for one in group] == [
+        ("t0", trials[("a", "t0")]),
+        ("t1", trials[("a", "t1")]),
+        ("t2", trials[("b", "t2")]),
+    ]
+
+
 def test_task_flips_names_an_arm_that_is_none_as_compare_does(tmp_path: Path) -> None:
     cat_dir = _seed(tmp_path, {"run-1": {"a": [_P], "b": [_F]}})
     with pytest.raises(EvalStoreError, match="unknown run"):

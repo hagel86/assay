@@ -603,6 +603,7 @@ class ScoredTask:
     task: str
     a: Side | None
     b: Side | None
+    opened: EvalTrial | None = None
 
 
 @dataclass(frozen=True)
