@@ -37,15 +37,20 @@
   --radius: 6px;
   --gutter: 1.5rem;
 
-  /* what a chart draws: one hue a series, in a fixed order — blue, orange, aqua, yellow — and
-     the line of its grid. Each is the step of its hue that stands at least 3:1 out of the page,
-     as a mark must (WCAG 2, 1.4.11); no two beside each other in that order are alike under any
-     of the three kinds of colour-blindness. A chart writes no word in them: its words are
-     --ink and --muted. */
+  /* what a chart draws: one hue a series, in a fixed order — blue, orange, aqua, yellow, and
+     for a timeline's further series violet, pink, slate, brown — and the line of its grid.
+     Each is the step of its hue that stands at least 3:1 out of the page, as a mark must
+     (WCAG 2, 1.4.11); no two beside each other in that order are alike under any of the three
+     kinds of colour-blindness. A chart writes no word in them: its words are --ink and
+     --muted. */
   --chart-1: #1187fe;
   --chart-2: #ec6103;
   --chart-3: #0da081;
   --chart-4: #bc8002;
+  --chart-5: #6f42c1;
+  --chart-6: #bf3989;
+  --chart-7: #57606a;
+  --chart-8: #8a4b1e;
   --chart-grid: #848e98;
 }
 
@@ -78,6 +83,10 @@
     --chart-2: #ff6911;
     --chart-3: #1cb896;
     --chart-4: #d28f0f;
+    --chart-5: #b392f0;
+    --chart-6: #f778ba;
+    --chart-7: #8c959f;
+    --chart-8: #d4a373;
     --chart-grid: #5f6770;
   }
 }
@@ -750,6 +759,65 @@ section > h2:first-child {
 .series-4 {
   fill: var(--chart-4);
   stroke: var(--chart-4);
+}
+
+.series-5 {
+  fill: var(--chart-5);
+  stroke: var(--chart-5);
+}
+
+.series-6 {
+  fill: var(--chart-6);
+  stroke: var(--chart-6);
+}
+
+.series-7 {
+  fill: var(--chart-7);
+  stroke: var(--chart-7);
+}
+
+.series-8 {
+  fill: var(--chart-8);
+  stroke: var(--chart-8);
+}
+
+/* a timeline's mark: a shape of its series', filled in its colour, on a chart and in a legend;
+   a plus and a cross have no inside and are drawn in line alone. One that is hollow — a point
+   incomplete or unreliable — has the page's colour inside and its series' around, as a hollow
+   point does, and a mark in line is dashed, as it has no inside to show. */
+.chart .mark:not(.mark-line),
+.swatch-mark .mark:not(.mark-line) {
+  stroke: none;
+}
+
+.chart .mark-line,
+.swatch-mark .mark-line {
+  fill: none;
+  stroke-width: 2;
+}
+
+.swatch-mark .point-hollow {
+  fill: var(--page);
+  stroke-width: 2;
+}
+
+.chart .mark-line.point-hollow,
+.swatch-mark .mark-line.point-hollow {
+  fill: none;
+  stroke-dasharray: 3 2;
+}
+
+/* the line from a point to the one before it in its series */
+.chart .trend {
+  fill: none;
+  stroke-width: 1.5;
+}
+
+/* a legend's mark of a series' shape, in a small square of a view of its own */
+.swatch-mark {
+  display: inline-block;
+  margin-right: 0.35em;
+  vertical-align: -0.05em;
 }
 
 /* a bar chart's two series: the first solid, in the first colour; the second hatched — the

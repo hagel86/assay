@@ -707,7 +707,8 @@ def test_a_timeline_s_series_are_styled_in_the_style_sheet(evals: tuple[Site, Pa
         assert _value(rule(f".series-{number}"), "fill") == f"var(--chart-{number})"
         assert _value(rule(f".series-{number}"), "stroke") == f"var(--chart-{number})"
     for where in (".chart", ".swatch-mark"):
-        assert _value(rule(f"{where} .mark"), "stroke") == "none"
+        assert _value(rule(f"{where} .mark:not(.mark-line)"), "stroke") == "none"
+        assert _value(rule(f"{where} .mark"), "stroke") == "", "a plus and a cross are stroke"
         assert _value(rule(f"{where} .mark-line"), "fill") == "none"
         assert _value(rule(f"{where} .mark-line"), "stroke-width") == "2"
         assert _value(rule(f"{where} .point-hollow"), "fill") == "var(--page)"
