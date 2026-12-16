@@ -1502,6 +1502,33 @@ def test_each_section_s_chart_is_a_named_image_on_both_its_drawings(
     assert re.sub(r"<[^>]+>", "", bare).strip("\n") == ""
 
 
+_ABOVE_TIME = f'<p class="hint">{TIME_LABEL}</p>\n<p class="flag">{FEW_TRIALS}</p>\n'
+
+
+@pytest.mark.parametrize(
+    ("heading", "drawing", "name", "above"),
+    [
+        ("Time", "time", "Agent time per trial", _ABOVE_TIME),
+        ("Tokens", "tokens", "Tokens per trial", ""),
+    ],
+)
+def test_each_chart_is_titled_by_a_heading_of_its_own_above_it(
+    metered: Site, heading: str, drawing: str, name: str, above: str
+) -> None:
+    """Each chart is titled by a heading of the third level under its section's heading of the
+    second: its section's rule and its small-sample note stand above that heading and nothing
+    else does, the chart stands right under it, and the heading is the chart's title — the
+    words of its table's caption — written once on the page."""
+    page = metered.get(_compare_path(*METERED_ARMS)).text
+
+    assert page.count(f"<h3>{name}</h3>\n") == 1
+    over, chart = section(page, heading).split(f"<h3>{name}</h3>\n", 1)
+    assert over == f"<h2>{heading}</h2>\n{above}"
+    assert chart.startswith(
+        f'<svg role="img" aria-labelledby="{drawing}-title {drawing}-desc" class="chart '
+    )
+
+
 def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
     metered: Site, tmp_path: Path
 ) -> None:
