@@ -346,12 +346,12 @@ def test_without_an_eval_config_there_are_no_eval_pages(tmp_path: Path) -> None:
 
 
 def test_the_queue_links_to_the_eval_pages_and_they_list_the_runs(site: Site) -> None:
-    assert '<a href="/eval/">Eval runs</a>' in flat(site.get("/").text)
+    assert '<a href="/eval/">Evals</a>' in flat(site.get("/").text)
     page = site.get("/eval/")
 
     assert page.status == 200
     body = page.text
-    assert '<a href="/">Review queue</a>' in flat(body)
+    assert '<a href="/">Review</a>' in flat(body)
     assert '<a href="/eval/compare">Compare arms</a>' in flat(body)
     table = body[body.index("<tbody>") + len("<tbody>\n") :]
     rows = table[: table.index("</tbody>")].rstrip("\n")
@@ -474,8 +474,9 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
 
     assert page.status == 200
     for link in (
-        '<a href="/">Review queue</a>',
-        '<a href="/eval/">Eval runs</a>',
+        '<a href="/">Review</a>',
+        '<a href="/eval/">Evals</a>',
+        '<a href="/eval/compare">Compare</a>',
         '<a href="/eval/compare">Compare arms</a>',
     ):
         assert link in page.text

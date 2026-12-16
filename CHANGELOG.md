@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The review app's nav marks the page it is on with `aria-current="page"`, once per page and
+- The review app's nav names its links Review and, where eval pages are served, Evals and then
+  Compare, which opens the comparison of arms; their addresses are as they were. The nav marks
+  the page it is on with `aria-current="page"`, once per page and
   on no link of a page that refuses what was asked, so a screen reader says where you are.
   Every table has a caption that names it and sits in a region a keyboard enters, named by
   that caption. The statement editor's preview says what became of the asking in one status
