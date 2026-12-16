@@ -580,7 +580,7 @@ def test_nav_marks_the_current_page_with_aria_current(
     the only one on the page that says anything: a reader is told where they are, and is not
     told twice. A page that refuses what was asked — a 403, a 404, a 405 — is no page of the
     nav's and marks none, even where it was asked at a page's own path."""
-    evals_at = {"/": "/", "/eval": "/eval/", "/eval/": "/eval/"}
+    evals_at = {"/": "/", "/eval": "/eval/", "/eval/": "/eval/", "/eval/compare": "/eval/compare"}
     for site, catalog, destinations in (
         (evals[0], evals[1], evals_at),
         (plain[0], plain[1], {"/": "/"}),
