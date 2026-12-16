@@ -330,10 +330,13 @@ def _listed(bars: Sequence[Bar], said: Callable[[float], str], *, second: bool =
     )
 
 
+_NOT_MEASURED = "not measured"
+
+
 def _value(said: Callable[[float], str], value: float | None) -> str:
     """A value as ``said`` writes it; a series that was not measured says so, and is never a
     zero."""
-    return "not measured" if value is None else said(value)
+    return _NOT_MEASURED if value is None else said(value)
 
 
 def _tallest(bars: Sequence[Bar]) -> float:
@@ -466,8 +469,7 @@ def _bars_narrow(
             over = _n(base + 30 + 34 * number)  # the value's line, over its bar's top
             if value is None:  # said at the plot's left edge; no bar runs for it
                 out.append(
-                    f'<text class="chart-value" x="120" y="{over}">'
-                    f"{t(_value(said, value))}</text>\n"
+                    f'<text class="chart-value" x="120" y="{over}">{t(_NOT_MEASURED)}</text>\n'
                 )
                 continue
             reach = value / top
