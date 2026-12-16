@@ -365,8 +365,7 @@ def test_the_trends_page_offers_a_form_of_three_selects_and_nothing_else(tides: 
 
     assert page.status == 200
     assert (
-        '<a href="/eval/">Eval runs</a>\n<a href="/eval/compare">Compare arms</a>\n'
-        "<h1>Trends</h1>\n"
+        '<a href="/eval/compare">Compare arms</a>\n<h1>Trends</h1>\n'  # the way back is the nav's
     ) in page.text
     assert '<form method="get" action="/eval/trends">' in page.text
     assert re.findall(r'<select name="([^"]+)">', page.text) == ["cohort", "facet", "fixed"]

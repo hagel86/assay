@@ -46,6 +46,7 @@ from test_web_eval_pages import (
     ARM_A,
     ARM_B,
     DAY,
+    HASH,
     HOSTILE,
     RUN,
     eval_runs,
@@ -219,6 +220,10 @@ def pages(site: Site, catalog: Path) -> list[tuple[str, Reply]]:
         f"/eval/compare?arm={RUN}:{ARM_A}",
         f"/eval/compare?arm={RUN}:{ARM_A}&arm={RUN}:{ARM_B}",
         "/eval/compare?arm=garbage&arm=also-garbage",
+        "/eval/trends",
+        f"/eval/trends?cohort={HASH}:{HASH}",
+        "/eval/trends?cohort=garbage",
+        "/eval/trends?cohort=garbage&facet=bogus&fixed=%3Cscript%3E",
         "/eval/no-such-page",
     ):
         asked.append((path, site.get(path)))
@@ -452,6 +457,7 @@ KINDS = (
     "cost-rate",
     "tool-calls",
     "tokens",
+    "trends",
 )  # what a table's class names it by
 
 
