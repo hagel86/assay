@@ -1423,8 +1423,10 @@ def _trends_page(
     more series than a timeline draws, the table stands alone and says so above itself."""
     asked = _first(query, "cohort")
     cohorts = _trend_cohorts(store)
-    by_key = {_cohort_key(one[0]): one for one in cohorts}
-    chosen = by_key.get(asked) if asked else None
+    by_key: dict[str | None, tuple[tuple[str, str], tuple[EvalRun, ...]]] = {
+        _cohort_key(one[0]): one for one in cohorts
+    }
+    chosen = by_key.get(asked)  # None where no cohort is asked for, as where none is named
     facet = _first(query, "facet")
     if facet not in tuple(one[0] for one in _FACETS):
         facet = BY_MODEL
