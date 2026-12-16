@@ -774,10 +774,19 @@ def timeline(
         return nothing_to_draw()
     told = t(" ".join(f"{track.name}: {_rates(track)}." for track in tracks))
     between = (min(one.at for one in drawn), max(one.at for one in drawn))
+    # the first series with a hollow point drawn, whose mark the legend's hollow entry takes
+    hollow = next(
+        (
+            number
+            for number, track in enumerate(tracks)
+            if any(one.hollow for one in track.steps if one.rate is not None)
+        ),
+        None,
+    )
     return (
         _time_drawing(tracks, t, id, told, title, dated, timed, between, _TIME_WIDE)
         + _time_drawing(tracks, t, id, told, title, dated, timed, between, _TIME_NARROW)
-        + _time_legend(tracks, t, any(one.hollow for one in drawn))
+        + _time_legend(tracks, t, hollow)
         + _few_tasks(drawn)
         + f'<p class="summary">{told}</p>\n'
     )
@@ -899,14 +908,15 @@ def _shaped(index: int, hollow: bool = False, at: tuple[float, float] | None = N
     return f'<{tag} class="{classes}" {inside}{place}/>'
 
 
-def _time_legend(tracks: Sequence[Track], t: Pen, hollow: bool) -> str:
+def _time_legend(tracks: Sequence[Track], t: Pen, hollow: int | None) -> str:
     """A legend naming each series by a mark of its shape and colour, and then the hollow mark
-    where any step is drawn so."""
+    where any step is drawn so: the mark of ``hollow``, the first series with one, drawn as it
+    is on the plot — in its shape and its colour — and none where ``hollow`` is None."""
     out = ['<ul class="legend">\n']
     for index, track in enumerate(tracks):
         out.append(f"<li>{_MARK}{_shaped(index)}</svg> {t(_cut(track.name, 16))}</li>\n")
-    if hollow:
-        out.append(f"<li>{_MARK}{_shaped(0, True)}</svg> {HOLLOW}</li>\n")
+    if hollow is not None:
+        out.append(f"<li>{_MARK}{_shaped(hollow, True)}</svg> {HOLLOW}</li>\n")
     out.append("</ul>\n")
     return "".join(out)
 
