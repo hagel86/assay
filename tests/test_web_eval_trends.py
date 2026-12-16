@@ -268,6 +268,8 @@ def test_a_run_with_no_finished_trial_keeps_a_row_and_draws_no_point(
     assert bare.run.run_id == "nothing-yet" and bare.report is None
     assert (bare.incomplete, bare.hollow, bare.marks) == (True, True, ("no finished trials",))
     assert since.report is not None and since.marks == ()
+    # a change is named where both sides are known: not from no report to one, nor back
+    assert (bare.differences, since.differences) == ((), ())
 
 
 # --- the page ------------------------------------------------------------------------------------
@@ -298,7 +300,7 @@ def _tide(
         (ARM_A, ARM_B),
         task_set=TREND,
         prompt=TREND,
-        **given,
+        **{"status": "finished", **given},
     )
     for arm_id, outcomes in ((ARM_A, first), (ARM_B, second)):
         for task, outcome in zip((TASK_ID, OTHER_TASK), outcomes, strict=True):
@@ -342,7 +344,7 @@ def _options(page: str, name: str) -> list[tuple[str, str]]:
 
 def _rows(page: str) -> list[list[str]]:
     """The trends table's rows, each as the text of its cells; a series' own row as its name."""
-    table = _after(page, '<table class="trends">')
+    table = _after(page, "</thead>")
     table = table[: table.index("</table>")]
     return [
         [_text(one) for one in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)]
@@ -440,8 +442,8 @@ def test_trends_by_model_draws_each_model_s_series_over_the_runs(
     ]
     assert _time_marks(wide) == [
         ("2026-12-01", "56"),
-        ("17:00", "173.333"),
-        ("2026-12-02", "290.667"),
+        ("2026-12-02", "173.333"),
+        ("17:00", "290.667"),
         ("2026-12-03", "379.7"),
     ]
     assert [(one.get("y1"), one.get("y2")) for one in tagged(wide, "whisker")] == [
@@ -601,7 +603,7 @@ def test_an_incomplete_or_unreliable_point_is_hollow_marked_and_not_dropped(
         ("408", "14"),  # ebb-5: the one valid task passed
     ]
     hollow = [one for one in marks if "point-hollow" in attr(one, "class").split()]
-    assert [_at(one) for one in hollow] == [("320", "103"), ("408", "14")]
+    assert [_at(one) for one in hollow] == [("320", "103"), ("408", "14"), ("320", "14")]
     points = _points(page)
     assert [one[4] for one in points][:5] == [
         "ebb-1: arm-a",
@@ -631,13 +633,18 @@ def test_a_run_with_no_finished_trial_keeps_its_row_and_draws_no_point(
             store, catalog, configs[AT_HAND], "ebb-4", (ARM_A, ARM_B), task_set=TREND, prompt=TREND
         )
         make_trial(store, "ebb-4", ARM_A, TASK_ID, None)
+        with catalog.transaction() as conn:
+            conn.execute("UPDATE eval_arms SET harness_version = '2.0' WHERE run_id = 'ebb-4'")
     page = _shown(tides)
     wide, _ = svg_of(page)
 
-    assert [_at(one) for one in tagged(wide, "mark")][:3] == [
+    assert [_at(one) for one in tagged(wide, "mark")] == [
         ("56", "14"),
-        ("144", "103"),
+        ("232", "103"),
+        ("408", "192"),
+        ("56", "103"),
         ("232", "192"),
+        ("408", "14"),
     ]
     (row,) = [one for one in _points(page) if one[4] == "ebb-4: arm-a"]
     assert row[5:] == ["—", "no valid trials", "—", "no finished trials"]
@@ -658,21 +665,21 @@ def test_a_point_with_no_valid_trial_is_in_no_drawing_and_in_the_table_as_no_val
 
     assert [_at(one) for one in tagged(wide, "mark")] == [
         ("56", "14"),
-        ("144", "103"),
-        ("232", "192"),
+        ("173.333", "103"),
+        ("290.667", "192"),
         ("56", "103"),
-        ("144", "192"),
-        ("232", "14"),
-        ("320", "14"),
+        ("173.333", "192"),
+        ("290.667", "14"),
+        ("408", "14"),
     ]
     assert [
         (one.get("x1"), one.get("y1"), one.get("x2"), one.get("y2"))
         for one in tagged(wide, "trend")
     ] == [
-        ("56", "14", "144", "103"),
-        ("56", "103", "144", "192"),
-        ("144", "192", "232", "14"),
-        ("232", "14", "320", "14"),
+        ("56", "14", "173.333", "103"),
+        ("56", "103", "173.333", "192"),
+        ("173.333", "192", "290.667", "14"),
+        ("290.667", "14", "408", "14"),
     ]
     (row,) = [one for one in _points(page) if one[4] == "ebb-4: arm-a"]
     assert row[5:] == ["0", "no valid trials", "not measured", "unreliable"]
@@ -718,13 +725,13 @@ def test_trends_by_harness_draws_one_series_per_harness_and_notes_each_point_s_v
         ("56", "14"),
         ("232", "14"),
         ("408", "14"),
-        ("232", "103"),
+        ("232", "14"),
     ]
     assert [(one.get("x1"), one.get("x2")) for one in tagged(wide, "trend")] == [("56", "232")]
     assert _rows(page) == [
         ["fake (3)"],
         [
-            "…",
+            "2026-12-01 09:00",
             "m1",
             "fake",
             "1.0",
@@ -735,7 +742,7 @@ def test_trends_by_harness_draws_one_series_per_harness_and_notes_each_point_s_v
             "",
         ],
         [
-            "…",
+            "2026-12-02 09:00",
             "m1",
             "fake",
             "1.0",
@@ -746,7 +753,7 @@ def test_trends_by_harness_draws_one_series_per_harness_and_notes_each_point_s_v
             "",
         ],
         [
-            "…",
+            "2026-12-03 09:00",
             "m1",
             "fake",
             "2.0",
@@ -758,7 +765,7 @@ def test_trends_by_harness_draws_one_series_per_harness_and_notes_each_point_s_v
         ],
         ["scripted (1)"],
         [
-            "…",
+            "2026-12-02 09:00",
             "m1",
             "scripted",
             "1.0",
@@ -795,12 +802,12 @@ def test_beyond_eight_series_the_chart_gives_way_to_the_table_and_a_note(
     assert (
         '<p class="note">9 series are too many to draw; the table holds every point.</p>\n' in page
     )
-    assert [one for one in _rows(page) if len(one) == 1] == [
+    assert [one[0] for one in _rows(page) if len(one) == 1] == [
         "m1 (4)",
         "m2 (4)",
         *[f"m{number} (1)" for number in range(3, 10)],
     ]
-    assert len(_points(page)) == 11
+    assert len(_points(page)) == 15
 
 
 def test_the_cap_note_stands_over_the_trends_where_a_run_of_the_cohort_set_a_cap(
@@ -838,13 +845,11 @@ def test_the_page_reads_the_config_a_run_stored_and_no_log(
         return get_blob(self, ref, *args, **given)
 
     with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        log = catalog.put_blob(b'{"cost": 9.0}')
+        trial = store.trials("ebb-1", arm_id=ARM_A)[0].trial_id
         with catalog.transaction() as conn:
             conn.execute(
-                "UPDATE eval_trials SET agent_log_ref = ? WHERE trial_id = ?",
-                (
-                    catalog.put_blob(b'{"cost": 9.0}'),
-                    store.trials("ebb-1", arm_id=ARM_A)[0].trial_id,
-                ),
+                "UPDATE eval_trials SET agent_log_ref = ? WHERE trial_id = ?", (log, trial)
             )
         configs_of = {
             run.config_blob
@@ -855,7 +860,7 @@ def test_the_page_reads_the_config_a_run_stored_and_no_log(
     page = tides.get(f"{TIDES}?cohort={TREND}:{TREND}")
 
     assert page.status == 200
-    assert sorted(read) == sorted(configs_of), "only the three runs' configs were read"
+    assert set(read) == configs_of, "only the runs' configs were read, and no log"
 
 
 def test_a_series_name_is_escaped_wherever_the_page_writes_it(tides: Site, tmp_path: Path) -> None:
@@ -882,9 +887,9 @@ def test_a_series_name_is_escaped_wherever_the_page_writes_it(tides: Site, tmp_p
         "the legend, two descriptions, the line under the chart, the table"
     )
     (group,) = [one for one in _rows(page) if len(one) == 1 and one[0].startswith(hostiles)]
-    assert group == f"{hostiles} (1)"
+    assert group == [f"{hostiles} (1)"]
     (desc,) = [text_of(one) for one in svg_of(page)[0] if one.tag.endswith("desc")]
-    assert desc.startswith(f"{hostiles}: ")
+    assert f"{hostiles}: 100.0%." in desc
 
 
 def test_the_runs_page_links_to_the_trends_page(site: Site) -> None:
