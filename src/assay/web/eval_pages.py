@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from operator import attrgetter
 from urllib.parse import quote, unquote, urlencode
 
@@ -66,23 +67,24 @@ EDITED = "The task's statement was edited after this trial was planned."
 NOT_MEASURED = "not measured"
 DEGENERATE = " (degenerate)"  # said of an interval that is one point wide
 
-_RUNS = """<h1>Eval runs</h1>
+_RUNS = """<h1>Runs</h1>
 <p>Read-only: these pages read the catalog the eval config names and write nothing.</p>
 <p><a href="/eval/compare">Compare arms</a></p>
 {runs}
 """
 _RUNS_TABLE = """{table}<thead>
-<tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
+<tr><th>Run</th><th>Created</th><th>Status</th><th>Arms</th><th>Trials</th><th>Progress</th></tr>
+</thead>
 <tbody>
 {rows}</tbody>
 </table>
 </div>
 """
 _RUN_ROW = (
-    '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{status}</td><td>{arms}</td>'
-    "<td>{trials}</td></tr>\n"
+    '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{created}</td><td>{status}</td>'
+    '<td>{arms}</td><td class="num">{trials}</td><td>{progress}</td></tr>\n'
 )
-_NO_RUNS = "<p>No eval run is stored in the catalog.</p>"
+_NO_RUNS = '<p class="note">No runs yet.</p>'
 # a run's progress beside the words that say how far it got; the words are the bar's label
 _PROGRESS = (
     '<label class="progress"><progress value="{done}" max="{planned}"></progress>{words}</label>'
@@ -99,7 +101,8 @@ _RUN = """{head}<dl>
 </dl>
 {flags}<h2>Arms</h2>
 {arms_table}<thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
-<th>Planned / valid / finished / excluded</th><th>pass@1</th><th>Bootstrap CI</th>
+<th>Planned / valid / finished / excluded</th><th>Dropped tasks</th><th>pass@1</th>
+<th>Bootstrap CI</th>
 <th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th><th>Cost</th></tr></thead>
 <tbody>
 {arms}
@@ -129,8 +132,8 @@ _RATE_ROW = (
 )
 _ARM_ROW = (
     "<tr><td>{arm}</td><td>{harness}</td><td>{model}</td><td>{tasks}</td><td>{epochs}</td>"
-    "<td>{trials}</td><td>{passed}</td><td>{ci}</td><td>{outcomes}</td><td>{wall}</td>"
-    "<td>{tokens}</td><td>{denied}</td><td>{cost}</td></tr>\n"
+    '<td>{trials}</td><td class="num">{dropped}</td><td>{passed}</td><td>{ci}</td>'
+    "<td>{outcomes}</td><td>{wall}</td><td>{tokens}</td><td>{denied}</td><td>{cost}</td></tr>\n"
 )
 # the figure is the harness's, and the page says so wherever it stands
 _COST_NOTE = (
@@ -182,10 +185,10 @@ _COMPARE = """{head}<form method="get" action="/eval/compare">
 </form>
 {note}{result}"""
 _OPTION = '<option value="{arm}"{selected}{disabled}>{run}: {arm_id} ({model}){hint}</option>\n'
-_GROUP = '<optgroup label="{run}">\n{options}</optgroup>\n'
+_GROUP = '<optgroup label="{label}">\n{options}</optgroup>\n'
 _PAIRS = """<h2>Pairs</h2>
 {table}<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
-<th>CI</th><th>{p}</th><th>MDE</th><th>Status</th></tr></thead>
+<th>CI</th><th>{p}</th><th>MDE</th><th>Status</th><th>Dropped a/b</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
@@ -331,7 +334,8 @@ _TASK_ROW = (
 )
 _PAIR_ROW = (
     "<tr><td>{a}</td><td>{b}</td><td>{verdict}</td><td>{better}</td><td>{tasks}</td>"
-    "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td></tr>\n"
+    "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td>"
+    "<td>{dropped}</td></tr>\n"
 )
 _FACT = "<dt>{name}</dt><dd>{value}</dd>\n"
 _NO_FLAGS = "<h2>Flags</h2>\n<p>No flag is set on this trial.</p>\n"
@@ -584,7 +588,7 @@ def _compare_page(
     query: Mapping[str, tuple[str, ...]],
     t: Pen,
 ) -> Response:
-    """The compare page: every arm to choose from, under its run, and for two arms or more
+    """The compare page: every arm to choose from, under its cohort, and for two arms or more
     what ``assay eval compare --json`` prints with each pair laid out, then where the pair
     named by ``a`` and ``b`` — the first two chosen where neither is named — disagrees task
     by task. With one arm chosen, the arms that can be compared with it are offered as such,
@@ -599,6 +603,9 @@ def _compare_page(
     # The run of a reference is what stands before its last colon, as ``ArmRef.parse`` reads it.
     chosen = [run for run in runs if any(ref.rpartition(":")[0] == run.run_id for ref in arms)]
     against = chosen[0] if len(arms) == 1 and chosen else None
+    # each cohort's groups of options, a run's at a time with its arms counted, in the order
+    # of the cohort's newest run
+    offered: dict[tuple[str, str], list[tuple[str, int]]] = {}
     for run in runs:
         group = ""
         for arm in store.arms(run.run_id):
@@ -617,7 +624,17 @@ def _compare_page(
             )
         if not group:
             continue
-        options += _GROUP.format(run=t(run.run_id), options=group)
+        key = (run.task_set_hash, run.prompt_hash)
+        offered.setdefault(key, []).append((group, group.count("<option")))
+    for (task_set, prompt), members in offered.items():
+        counted = sum(number for _, number in members)
+        options += _GROUP.format(
+            label=t(
+                f"task set {task_set[7:15]} · prompt {prompt[7:15]} · {counted} "
+                + ("arm" if counted == 1 else "arms")
+            ),
+            options="".join(group for group, _ in members),
+        )
     note = result = ""
     if arms and len(arms) < 2:
         note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
@@ -721,6 +738,7 @@ def _pair_row(t: Pen, one: Comparison) -> str:
         p=t(_pvalue(one.p_adjusted)),
         mde=t(_pct(one.mde)),
         status=t("incomplete" if one.incomplete else "complete"),
+        dropped=t(f"{len(one.dropped_a)} / {len(one.dropped_b)}"),
     )
 
 
@@ -1423,11 +1441,12 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
         tasks=t(arm.n_tasks),
         epochs=t(arm.k_epochs),
         trials=t(trials),
-        passed=t(_pct(arm.pass_at_1)),
-        ci=t(_interval(arm.bootstrap_ci)),
+        dropped=t(len(arm.dropped_tasks)),
+        passed=t(_rate(arm.pass_at_1)),
+        ci=t(_rate_interval(arm.bootstrap_ci)),
         outcomes=outcomes,
-        wall=t(_seconds(arm.mean_wall_seconds)),
-        tokens=t(_count(arm.total_tokens)),
+        wall=t(_seconds(arm.mean_wall_seconds, NOT_MEASURED)),
+        tokens=t(_count(arm.total_tokens, NOT_MEASURED)),
         denied=t(arm.egress_denied),
         cost=t(_arm_cost(arm)),
     )
@@ -1608,12 +1627,14 @@ def _interval(bounds: tuple[float, float] | None) -> str:
     return "none" if bounds is None else "[" + ", ".join(_pct(one) for one in bounds) + "]"
 
 
-def _seconds(value: float | None) -> str:
-    return "none" if value is None else f"{value:.1f} s"
+def _seconds(value: float | None, none: str = "none") -> str:
+    """Seconds as they are written; ``none`` where there are none to write."""
+    return none if value is None else f"{value:.1f} s"
 
 
-def _count(value: int | None) -> str:
-    return "none" if value is None else str(value)
+def _count(value: int | None, none: str = "none") -> str:
+    """A count as it is written; ``none`` where there is none to write."""
+    return none if value is None else str(value)
 
 
 def _counted(value: float) -> str:
@@ -1622,14 +1643,33 @@ def _counted(value: float) -> str:
 
 
 def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
-    arms = ", ".join(f"{arm.arm_id} ({arm.model})" for arm in store.arms(run.run_id))
+    """One run of the runs table: when it was made, how it stands, each of its arms as a link
+    to the comparison page with that arm chosen, how many trials it holds, and how far they
+    got."""
+    arms = ", ".join(
+        f'<a href="{t(_chosen(f"{run.run_id}:{arm.arm_id}"))}">{t(arm.arm_id)} ({t(arm.model)})</a>'
+        for arm in store.arms(run.run_id)
+    )
+    status = store.run_status(run.run_id)
     return _RUN_ROW.format(
         href=t(quote(run.run_id, safe="")),
         run=t(run.run_id),
+        created=t(_stamped(run.created_at)),
         status=t(run.status),
-        arms=t(arms),
-        trials=_progress(t, store.run_status(run.run_id)),
+        arms=arms,
+        trials=t(sum(status.by_status.values())),
+        progress=_progress(t, status),
     )
+
+
+def _stamped(created: str) -> str:
+    """When a run was made, to the minute, in UTC as the store stamps it."""
+    return datetime.fromisoformat(created).strftime("%Y-%m-%d %H:%M")
+
+
+def _chosen(arm: str) -> str:
+    """The path of the comparison page with ``arm`` — a run's and an arm's id — chosen."""
+    return f"/eval/compare?{urlencode({'arm': arm})}"
 
 
 def _progress(t: Pen, status: RunStatus) -> str:
