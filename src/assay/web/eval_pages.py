@@ -680,11 +680,10 @@ def _dots_note(
     own, and the delta between the arms is over the tasks valid in both."""
     if comparison is None or not (comparison.dropped_a or comparison.dropped_b):
         return ""
-    own = []
-    for ref in pair:
-        arm = ArmRef.parse(ref)
-        one = said.get((arm.run_id, arm.arm_id))
-        own.append(0 if one is None else one.n_tasks)
+    # a comparison that dropped a task joins two arms of one cohort, each of a run the
+    # chart has a report of
+    arms = [ArmRef.parse(ref) for ref in pair]
+    own = [said[(arm.run_id, arm.arm_id)].n_tasks for arm in arms]
     return (
         f"dots are pass@1 on each arm's own valid tasks (a: {own[0]}, b: {own[1]}); "
         f"the pairwise delta is on the {comparison.n_tasks} tasks valid in both"
