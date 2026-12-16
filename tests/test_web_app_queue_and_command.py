@@ -379,7 +379,7 @@ def test_queue_chip_for_the_effective_status_has_aria_current_true(site: Site, s
     assert page.count('aria-current="true"') == 1
     # the one link current as a page is the nav's own, to the queue
     assert page.count('aria-current="page"') == 1
-    assert '<a href="/" aria-current="page">Review queue</a>' in page
+    assert '<a href="/" aria-current="page">Review</a>' in page
 
 
 def test_queue_chips_are_a_list_after_the_form_and_not_a_nav(site: Site) -> None:
