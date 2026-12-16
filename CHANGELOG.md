@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all of them that keeps the filters. In the arms table an arm's name is a link to its trials,
   and each outcome it counted a link to the trials that ended in it. A statement's ref is
   quoted as one path segment of the link to its text, whatever it holds.
-- The review app's nav marks the page it is on with `aria-current="page"`, once per page and
+- The review app's nav names its links Review and, where eval pages are served, Evals and then
+  Compare, which opens the comparison of arms; their addresses are as they were. The nav marks
+  the page it is on with `aria-current="page"`, once per page and
   on no link of a page that refuses what was asked, so a screen reader says where you are.
   Every table has a caption that names it and sits in a region a keyboard enters, named by
   that caption. The statement editor's preview says what became of the asking in one status
@@ -49,8 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped tasks — and, for the pair the task diff is of, its pass rate over the tasks valid in
   both. An arm chosen of another cohort is in the table as not charted and on no chart. Where a
   side of the pair dropped a task the chart says what its dots and the delta are over. The
-  picker says that adding arms changes adjusted p-values, and the pairs table's p column says
-  whether its values are raw or Holm-adjusted. A run with a per-trial token cap brings the note
+  picker groups the arms by cohort, each group named by the first eight hex digits of its task
+  set's hash and of its prompt's and by how many arms it holds, and says that adding arms
+  changes adjusted p-values; the pairs table's p column says whether its values are raw or
+  Holm-adjusted, and its last column, "Dropped a/b", says how many tasks each side dropped. A
+  run with a per-trial token cap brings the note
   that the rule a cap is counted by changed. `assay.eval.metrics.cohorts` gives the groups.
 - The review app's queue shows its statuses as chips between its filters and its table: one
   per status and one for every status at once, each a link to the queue read by it that says
