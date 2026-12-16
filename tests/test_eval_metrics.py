@@ -28,6 +28,7 @@ from assay.eval.metrics import (
     unmeasured_by,
 )
 from assay.eval.store import EvalArm, EvalStore, EvalTrial
+from assay.eval.types import EvalConfig
 from assay.types import Outcome
 
 
@@ -281,44 +282,67 @@ def test_called_of_an_arm_that_cannot_be_measured_says_why_and_figures_nothing(
     )
 
 
-def test_failed_only_replay_store_is_not_measured_and_says_why() -> None:
+@pytest.fixture
+def at_hand(tmp_path: Path) -> EvalConfig:
+    """The config the app is given for the same run: every transcript kept, its one harness
+    ``fake`` a cli adapter."""
+    return load_eval_config(write_eval_config(tmp_path))
+
+
+def test_failed_only_replay_store_is_not_measured_and_says_why(at_hand: EvalConfig) -> None:
     """A run that kept transcripts for failed trials only has no mean of tool calls: the
     passing trials', the most of them, were never kept."""
     arm = EvalArm(RUN, "a", "h", "fake", "1.0", None, None, "m", "{}")
 
-    assert unmeasured_by({"replay": {"store": "failed"}}, arm, None) == KEPT_FAILED_ONLY
+    assert unmeasured_by({"replay": {"store": "failed"}}, arm, at_hand) == KEPT_FAILED_ONLY
 
 
-def test_none_replay_store_is_not_measured_and_says_why() -> None:
+def test_none_replay_store_is_not_measured_and_says_why(at_hand: EvalConfig) -> None:
     arm = EvalArm(RUN, "a", "h", "fake", "1.0", None, None, "m", "{}")
 
-    assert unmeasured_by({"replay": {"store": "none"}}, arm, None) == KEPT_NONE
+    assert unmeasured_by({"replay": {"store": "none"}}, arm, at_hand) == KEPT_NONE
 
 
-def test_cli_adapter_arm_is_not_measured() -> None:
+def test_cli_adapter_arm_is_not_measured(at_hand: EvalConfig) -> None:
     """The cli adapter emits no events, so a transcript of its trials counts nothing."""
     arm = EvalArm(RUN, "a", "h", "scripted", "1.0", None, None, "m", "{}")
     config = {"harnesses": {"scripted": {"adapter": "cli"}}}
 
-    assert unmeasured_by(config, arm, None) == "the cli adapter emits no events"
+    assert unmeasured_by(config, arm, at_hand) == "the cli adapter emits no events"
 
 
-def test_an_arm_whose_run_kept_every_transcript_of_an_events_adapter_is_measured() -> None:
+def test_an_arm_whose_run_kept_every_transcript_of_an_events_adapter_is_measured(
+    at_hand: EvalConfig,
+) -> None:
+    """What the run stored is read before the config at hand, which keeps none here."""
     arm = EvalArm(RUN, "a", "h", "claude", "1.0", None, None, "m", "{}")
     config = {"replay": {"store": "all"}, "harnesses": {"claude": {"adapter": "claude_code"}}}
 
-    assert unmeasured_by(config, arm, None) is None
+    assert (
+        unmeasured_by(config, arm, replace(at_hand, replay=replace(at_hand.replay, store="none")))
+        is None
+    )
 
 
-def test_what_the_stored_config_does_not_say_the_config_at_hand_does(tmp_path: Path) -> None:
+def test_what_the_stored_config_does_not_say_the_config_at_hand_does(at_hand: EvalConfig) -> None:
     """A run's stored config that cannot be read, or that says nothing of the arm's harness, is
     stood in for by the config the app was given: by its rule of what was kept, read first,
     and by its adapter."""
     arm = EvalArm(RUN, "a", "h", "fake", "1.0", None, None, "m", "{}")
-    at_hand = load_eval_config(write_eval_config(tmp_path))  # its fake harness is a cli adapter
     keeping_none = replace(at_hand, replay=replace(at_hand.replay, store="none"))
 
     assert unmeasured_by({}, arm, at_hand) == "the cli adapter emits no events"
     assert unmeasured_by({}, arm, keeping_none) == KEPT_NONE
     said = {"replay": {"store": "all"}, "harnesses": {"fake": {"adapter": "claude_code"}}}
     assert unmeasured_by(said, arm, at_hand) is None
+
+
+def test_called_gives_the_median_of_an_even_count_as_the_mean_of_the_middle_two(
+    stored: tuple[EvalStore, FileCatalog],
+) -> None:
+    store, catalog = stored
+    _calls(store, [14, 2, 100, 6])
+
+    found = called(catalog, store, store.trials(RUN, arm_id="a"))
+
+    assert (found.mean, found.median) == (30.5, 10.0)
