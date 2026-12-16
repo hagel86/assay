@@ -137,7 +137,7 @@ _COST_NOTE = (
 _INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
 _UNRELIABLE = '<p class="warning">The report is unreliable.</p>\n'
 _TRIALS = """<h2>Trials</h2>
-{table}<thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
+{note}{table}<thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
 <th>Statement</th><th>Cost</th><th>Flags</th></tr></thead>
 <tbody>
 {rows}
@@ -146,6 +146,11 @@ _TRIALS = """<h2>Trials</h2>
 </div>
 """
 _NO_TRIALS = "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n"
+# the line over a table of trials that says what it lists, when it is not all of a run's
+_OF_ARM = " of arm {arm}"
+_WITH_OUTCOME = " with outcome {outcome}"
+_LISTING = '<p class="note">{count} {trials}{of}{with}.</p>\n'
+_NONE_OF = "<h2>Trials</h2>\n<p>No trial{of}{with} is stored for this run.</p>\n"
 _TRIAL_ROW = (
     '<tr><td>{arm}</td><td><a href="{href}">{task}</a></td><td>{epoch}</td>'
     "<td>{status}</td><td>{outcome}</td><td>{statement}</td><td>{cost}</td><td>{flags}</td></tr>\n"
@@ -270,7 +275,7 @@ def answer(
     if path in ("/eval", "/eval/"):
         return runs_page(store, t)
     if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
-        return _run_page(store, catalog, config, unquote(parts[3]), t)
+        return _run_page(store, catalog, config, unquote(parts[3]), asked[1], t)
     if path == "/eval/compare":
         return _compare_page(store, catalog, config, asked[1], t)
     if (
@@ -301,21 +306,31 @@ def _head(t: Pen, title: str, *crumbs: tuple[str, str]) -> str:
 
 
 def _run_page(
-    store: EvalStore, catalog: FileCatalog, config: EvalConfig, run_id: str, t: Pen
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    run_id: str,
+    query: Mapping[str, tuple[str, ...]],
+    t: Pen,
 ) -> Response:
     """One run: what ``assay eval report --json`` prints, the same numbers laid out, and its
-    trials with the statement each ran against."""
+    trials with the statement each ran against — only an arm's or an outcome's where the query
+    asks."""
     run = store.get_run(run_id)
     if run is None:
         return pages.said(t, 404, "Not found", f"No eval run is stored for {run_id}.")
+    try:
+        arm, outcome = _filter_of(store, run_id, query)
+    except ValueError as error:
+        return pages.said(t, 404, "Not found", str(error))
     title = f"Run {run_id}"
     head = _head(t, title, ("Compare arms", "/eval/compare"))
     stored = store.trials(run_id)
-    # each trial's log is read once: for its row, and for the report's sums
+    # Each trial's log is read once: for its row, and for the report's sums
     costs = trial_costs(catalog, stored)
-    trials = "".join(_trial_row(t, catalog, one, costs.get(one.trial_id)) for one in stored)
-    listed = _TRIALS.format(table=pages.table_box("trials", "Trials"), rows=trials)
-    listed = listed if trials else _NO_TRIALS
+    chosen = [one for one in stored if _under(one, arm, outcome)]
+    rows = "".join(_trial_row(t, catalog, one, costs.get(one.trial_id)) for one in chosen)
+    listed = _trials_of(t, rows, len(stored), len(chosen), arm, outcome)
     try:
         report = build_report(store, run_id, catalog=catalog, config=config, costs=costs)
     except EmptyReportError as error:
@@ -348,6 +363,49 @@ def _run_page(
             json=t(_as_printed(render_json(report))),
         ),
     )
+
+
+def _filter_of(
+    store: EvalStore, run_id: str, query: Mapping[str, tuple[str, ...]]
+) -> tuple[str | None, str | None]:
+    """The arm and the outcome the query asks the table of trials to list, either left out; a
+    value that is no arm of the run, or no outcome, is refused."""
+    arm, outcome = query.get("arm"), query.get("outcome")
+    if arm is not None and arm[0] not in {one.arm_id for one in store.arms(run_id)}:
+        raise ValueError(f"No arm {arm[0]!r} is stored for run {run_id}.")
+    if outcome is not None and outcome[0] not in {one.value for one in Outcome}:
+        raise ValueError(f"No such outcome: {outcome[0]!r}.")
+    return (arm[0] if arm is not None else None, outcome[0] if outcome is not None else None)
+
+
+def _under(trial: EvalTrial, arm: str | None, outcome: str | None) -> bool:
+    """Whether the trial is of the arm and ended in the outcome; a filter left out holds
+    every trial."""
+    return (arm is None or trial.arm_id == arm) and (outcome is None or trial.outcome == outcome)
+
+
+def _words(t: Pen, arm: str | None, outcome: str | None) -> dict[str, str]:
+    """What says which arm and which outcome a list of trials is cut down to: nothing for
+    either left out."""
+    return {
+        "of": t(_OF_ARM.format(arm=arm)) if arm is not None else "",
+        "with": t(_WITH_OUTCOME.format(outcome=outcome)) if outcome is not None else "",
+    }
+
+
+def _trials_of(
+    t: Pen, rows: str, stored: int, chosen: int, arm: str | None, outcome: str | None
+) -> str:
+    """A run's trials under their heading: the table, with the line over it that says what it
+    lists wherever that is not all of them; and where a filter leaves none, the words that say
+    so instead of a table."""
+    words = _words(t, arm, outcome)
+    if not rows:
+        return _NO_TRIALS if not stored else _NONE_OF.format(**words)
+    note = ""
+    if chosen != stored:
+        note = _LISTING.format(count=chosen, trials="trial" if chosen == 1 else "trials", **words)
+    return _TRIALS.format(note=note, table=pages.table_box("trials", "Trials"), rows=rows)
 
 
 def _trial_page(
