@@ -37,6 +37,7 @@ from assay.eval.config import load_eval_config
 from assay.eval.metrics import BY_HARNESS, BY_MODEL, trends
 from assay.eval.report import build_report
 from assay.eval.store import EvalStore
+from assay.eval.types import EvalConfig
 from assay.types import Outcome
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
@@ -270,6 +271,37 @@ def test_a_run_with_no_finished_trial_keeps_a_row_and_draws_no_point(
     assert since.report is not None and since.marks == ()
     # a change is named where both sides are known: not from no report to one, nor back
     assert (bare.differences, since.differences) == ((), ())
+
+
+def test_trends_reads_each_run_by_the_config_it_stored_and_by_the_one_at_hand(
+    site: Site, tmp_path: Path
+) -> None:
+    """Whether an arm is unreliable is read as a run's page reads it: by the exclusion
+    threshold of the config its run stored, and, where a run stored nothing usable, by the
+    config at hand; after that by the default. Three runs of one series exclude a tenth of
+    their trials: one made under a threshold of five percent, one that stored no config, and
+    one that stored the default."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        at_hand = configs[AT_HAND]
+        strict = replace(at_hand, stats=replace(at_hand.stats, max_excluded_share=0.05))
+        under = {**configs, "strict": strict}
+        for run_id in ("strict", "bare", "plain"):
+            made_under = "strict" if run_id == "strict" else AT_HAND
+            _wave(clock, store, catalog, under, run_id, {ARM_A: {}}, under=made_under, epochs=0)
+            for epoch in range(20):
+                kind = Outcome.INFRA_ERROR if epoch < 2 else Outcome.PASSED
+                make_trial(store, run_id, ARM_A, TASK_ID, kind, epoch=epoch)
+        with catalog.transaction() as conn:
+            conn.execute("UPDATE eval_runs SET config_blob = '' WHERE run_id = 'bare'")
+
+        def marks(config: EvalConfig) -> list[list[str]]:
+            (series,) = trends(store, catalog, config, (TREND, TREND), BY_MODEL, HARNESS).series
+            return [list(moment.marks) for moment in series.moments]
+
+        keen = replace(at_hand, stats=replace(at_hand.stats, max_excluded_share=0.05))
+        assert marks(at_hand) == [["unreliable"], [], []]
+        assert marks(keen) == [["unreliable"], ["unreliable"], []]
 
 
 # --- the page ------------------------------------------------------------------------------------

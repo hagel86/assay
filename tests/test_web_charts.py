@@ -1266,6 +1266,84 @@ def test_timeline_plots_each_series_points_by_time_and_rate_and_joins_them() -> 
     ]
 
 
+def test_a_timeline_s_lines_intervals_and_caps_take_their_series_colour() -> None:
+    """A series' line, the whisker of each of its points and the caps of that whisker take the
+    series' colour, as its marks do."""
+    wide, _ = svg_of(_timeline())
+
+    assert [attr(one, "class") for one in tagged(wide, "trend")] == [
+        "trend series-1",
+        "trend series-1",
+        "trend series-2",
+    ]
+    assert [attr(one, "class") for one in tagged(wide, "whisker")] == ["whisker series-1"] * 3 + [
+        "whisker series-2"
+    ] * 3
+    assert [attr(one, "class") for one in tagged(wide, "cap")] == ["cap series-1"] * 6 + [
+        "cap series-2"
+    ] * 6
+
+
+def test_a_timeline_s_caps_reach_as_far_either_side_of_their_whisker() -> None:
+    """Each end of a point's interval is capped by a line reaching six points either side of
+    the point."""
+    wide, _ = svg_of(_timeline())
+
+    assert [
+        (one.get("x1"), one.get("y1"), one.get("x2"), one.get("y2")) for one in tagged(wide, "cap")
+    ] == [
+        ("50", "85.2", "62", "85.2"),
+        ("50", "120.8", "62", "120.8"),
+        ("226", "40.7", "238", "40.7"),
+        ("226", "76.3", "238", "76.3"),
+        ("402", "14", "414", "14"),
+        ("402", "31.8", "414", "31.8"),
+        ("50", "129.7", "62", "129.7"),
+        ("50", "165.3", "62", "165.3"),
+        ("226", "129.7", "238", "129.7"),
+        ("226", "165.3", "238", "165.3"),
+        ("402", "85.2", "414", "85.2"),
+        ("402", "120.8", "414", "120.8"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "plot", "before"), [("wide", ("56", "408"), "50"), ("narrow", ("40", "344"), "34")]
+)
+def test_a_timeline_s_scale_stands_its_words_beside_their_grid_lines(
+    kind: str, plot: tuple[str, str], before: str
+) -> None:
+    """Up the left of the plot a grid line lies across it at each of the five rates, its words
+    ending six points before the plot's left edge and a little under its line; under the plot a
+    grid line stands from its top to its bottom at each mark of time, whose words stand a
+    little under it; on either drawing."""
+    root, _ = svg_of(_timeline(), kind)
+    lines = tagged(root, "grid")
+    said = tagged(root, "tick")
+
+    assert [
+        (one.get("x1"), one.get("y1"), one.get("x2"))
+        for one in lines
+        if one.get("y1") == one.get("y2")
+    ] == [(plot[0], y, plot[1]) for y in ("192", "147.5", "103", "58.5", "14")]
+    assert [(text_of(one), one.get("x"), one.get("y")) for one in said if "%" in text_of(one)] == [
+        ("0%", before, "196"),
+        ("25%", before, "151.5"),
+        ("50%", before, "107"),
+        ("75%", before, "62.5"),
+        ("100%", before, "18"),
+    ]
+    marks = _time_marks(root)
+    assert [
+        (one.get("x1"), one.get("y1"), one.get("y2"))
+        for one in lines
+        if one.get("y1") != one.get("y2")
+    ] == [(x, "14", "192") for _, x in marks[:3]] + [(plot[1], "14", "192")]
+    assert [(text_of(one), one.get("y")) for one in said if "%" not in text_of(one)] == [
+        (words, "208") for words, _ in marks
+    ]
+
+
 def test_timeline_gives_each_series_its_own_shape_and_colour() -> None:
     """One shape and one colour per series, the eight there are in order: a circle, a square, a
     triangle, a diamond, a plus, a cross, a down-pointing triangle and a star — the plus and
@@ -1400,6 +1478,27 @@ def test_timeline_has_a_legend_naming_each_series_and_the_hollow_mark() -> None:
             "incomplete or unreliable",
         ),
     ]
+
+
+def test_a_timeline_holds_no_words_outside_its_own_elements() -> None:
+    """Nothing is written in a timeline but what its own elements hold: its title, its
+    description, the words of its scale and its notes, the names of its legend and the lines
+    under it; no stray text within a drawing, nor between a drawing and the legend, which is a
+    list."""
+    root = ET.fromstring(f"<root>{_timeline()}</root>")
+    held = {"text", "title", "desc", "p"}  # the elements words are written in
+    strays = [
+        (one.tag, where, words.strip())
+        for one in root.iter()
+        for where, words in (("inside", one.text), ("after", one.tail))
+        if words
+        and words.strip()
+        and not (one.tag in held and where == "inside")
+        and not (one.get("class") == "swatch-mark" and where == "after")
+    ]
+
+    assert [one.get("class") for one in root.iter("ul")] == ["legend"]
+    assert strays == []
 
 
 def test_a_point_with_no_rate_is_not_plotted_and_the_summary_says_so() -> None:
