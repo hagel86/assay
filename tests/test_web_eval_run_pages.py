@@ -168,6 +168,20 @@ def test_a_run_that_is_not_stored_is_said_not_found_with_its_name(site: Site) ->
     assert "No eval run is stored for no-such-run." in reply.text
 
 
+def test_a_catalog_with_no_run_is_told_of_it_in_a_note_and_holds_no_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build(tmp_path / CATALOG)
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    eval_config = load_eval_config(write_eval_config(tmp_path))
+    with served(review_app(tmp_path, eval_config)) as empty:
+        reply = empty.get("/eval/")
+
+    assert reply.status == 200
+    assert '<p class="note">No runs yet.</p>' in reply.text
+    assert "<table" not in reply.text
+
+
 def test_a_run_page_is_titled_after_its_run_and_holds_its_flags(site: Site) -> None:
     page = site.get(f"/eval/run/{RUN}")
 
