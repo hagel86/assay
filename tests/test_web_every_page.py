@@ -713,8 +713,11 @@ def test_a_timeline_s_series_are_styled_in_the_style_sheet(evals: tuple[Site, Pa
         assert _value(rule(f".series-{number}"), "fill") == f"var(--chart-{number})"
         assert _value(rule(f".series-{number}"), "stroke") == f"var(--chart-{number})"
     for where in (".chart", ".swatch-mark"):
-        assert _value(rule(f"{where} .mark:not(.mark-line)"), "stroke") == "none"
-        assert _value(rule(f"{where} .mark"), "stroke") == "", "a plus and a cross are stroke"
+        assert _value(rule(f"{where} .mark:not(.mark-line):not(.point-hollow)"), "stroke") == "none"
+        # no rule turns a mark's stroke off wholesale: a plus and a cross are stroke alone,
+        # and a hollow mark's outline is its series' colour about the page's
+        for broader in ("mark", "mark:not(.mark-line)"):
+            assert _value(rule(f"{where} {broader}"), "stroke") == "", broader
         assert _value(rule(f"{where} .mark-line"), "fill") == "none"
         assert _value(rule(f"{where} .mark-line"), "stroke-width") == "2"
         assert _value(rule(f"{where} .point-hollow"), "fill") == "var(--page)"
@@ -722,6 +725,14 @@ def test_a_timeline_s_series_are_styled_in_the_style_sheet(evals: tuple[Site, Pa
         assert dashed.count(" ") == 1, "a line of dashes: how long, how far apart"
     assert _value(rule(".chart .trend"), "fill") == "none"
     assert _value(rule(".swatch-mark"), "display") == "inline-block"
+
+
+def test_a_trends_table_keeps_a_run_s_time_on_one_line(evals: tuple[Site, Path]) -> None:
+    """The time a run was made stands in its cell on one line, a date and a time, how narrow
+    the column is."""
+    css = evals[0].get("/static/app.css").text
+
+    assert _value(_declarations(css, ".trends time"), "white-space") == "nowrap"
 
 
 # --- where the nav says you are ------------------------------------------------------------------
