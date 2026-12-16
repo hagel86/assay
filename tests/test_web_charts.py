@@ -495,8 +495,9 @@ def _bars(bars: list[charts.Bar]) -> str:
 
 def test_bars_draw_two_bars_per_arm_and_name_their_two_series() -> None:
     """The whole of a two-arm bar chart: a solid bar and a hatched one per arm, each with its
-    value over it, the scale behind them, the arms named under them and the two series named
-    in a legend; and the same drawn narrow, a row of two bars per arm."""
+    value over it — the hatched one's a line above, so the two never touch — the scale behind
+    them, the arms named under them and the two series named in a legend; and the same drawn
+    narrow, a row of two bars per arm."""
     assert _bars(BARS) == (  # noqa: E501 — a chart is written on lines of its own
         '<svg role="img" aria-labelledby="p-title p-desc" class="chart chart-wide" '
         'viewBox="0 0 420 250" width="100%" font-size="13">\n'
@@ -516,13 +517,13 @@ def test_bars_draw_two_bars_per_arm_and_name_their_two_series() -> None:
         '<rect class="bar bar-solid" x="103" y="80.75" width="30" height="111.25"/>\n'
         '<text class="chart-value" x="118" y="74.75" text-anchor="middle">12.5 s</text>\n'
         '<rect class="bar bar-hatch" x="137" y="67.4" width="30" height="124.6"/>\n'
-        '<text class="chart-value" x="152" y="61.4" text-anchor="middle">14.0 s</text>\n'
+        '<text class="chart-value" x="152" y="45.4" text-anchor="middle">14.0 s</text>\n'
         '<text class="chart-label" x="135" y="204" text-anchor="end" '
         'transform="rotate(-45 135 204)">arm-a</text>\n'
         '<rect class="bar bar-solid" x="285" y="147.5" width="30" height="44.5"/>\n'
         '<text class="chart-value" x="300" y="141.5" text-anchor="middle">5.0 s</text>\n'
         '<rect class="bar bar-hatch" x="319" y="143.05" width="30" height="48.95"/>\n'
-        '<text class="chart-value" x="334" y="137.05" text-anchor="middle">5.5 s</text>\n'
+        '<text class="chart-value" x="334" y="121.05" text-anchor="middle">5.5 s</text>\n'
         '<text class="chart-label" x="317" y="204" text-anchor="end" '
         'transform="rotate(-45 317 204)">arm-b</text>\n'
         "</svg>\n"
@@ -617,6 +618,36 @@ def test_a_series_an_arm_did_not_measure_draws_no_bar_and_says_so() -> None:
             "All finished trials: arm-a 12.5 s, arm-b not measured. "
             "Passing trials: arm-a not measured, arm-b 7.0 s."
         )
+
+
+def test_where_an_arm_measured_neither_series_the_wide_drawing_says_so_once() -> None:
+    """On the wide drawing an arm that measured neither series has one not measured, over the
+    middle of its column, and never past the ends of the plot; the narrow drawing keeps one
+    for each series, each on its own row."""
+    none = [charts.Bar("arm-a", 12.5, 14.0), charts.Bar("arm-b", None, None)]
+    last = "arm-7"
+    seven = [charts.Bar(f"arm-{n}", 10.0, 11.0) for n in range(1, 7)]
+    seven.append(charts.Bar(last, None, None))
+
+    wide, _ = svg_of(_bars(none))
+    assert [
+        (text_of(one), attr(one, "x"), attr(one, "y")) for one in tagged(wide, "chart-value")
+    ] == [
+        ("12.5 s", "118", "74.75"),
+        ("14.0 s", "152", "45.4"),
+        ("not measured", "317", "186"),
+    ]
+    narrow, _ = svg_of(_bars(none), "narrow")
+    assert [text_of(one) for one in tagged(narrow, "chart-value")][-2:] == [
+        "not measured",
+        "not measured",
+    ]
+    # the last of seven columns: the words stay inside the plot, over their own column
+    edge, _ = svg_of(_bars(seven))
+    (said,) = [one for one in tagged(edge, "chart-value") if text_of(one) == "not measured"]
+    column = 44 + (408 - 44) / 7 * 6.5
+    assert column - 52 <= float(attr(said, "x")) <= column
+    assert float(attr(said, "x")) + 0.62 * 13 * len("not measured") / 2 <= 408
 
 
 def test_where_arms_are_crowded_a_value_is_turned_up_and_a_name_cut_shorter() -> None:
