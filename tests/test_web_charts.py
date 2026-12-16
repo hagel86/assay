@@ -541,7 +541,7 @@ def test_bars_draw_two_bars_per_arm_and_name_their_two_series() -> None:
         '<line class="grid" x1="288" y1="16" x2="288" y2="188"/>\n'
         '<text class="tick" x="288" y="208" text-anchor="middle">15.0 s</text>\n'
         '<line class="grid" x1="344" y1="16" x2="344" y2="188"/>\n'
-        '<text class="tick" x="344" y="208" text-anchor="middle">20.0 s</text>\n'
+        '<text class="tick" x="337.68" y="208" text-anchor="middle">20.0 s</text>\n'
         '<text class="chart-label" x="8" y="28">arm-a</text>\n'
         '<text class="chart-value" x="260" y="46" text-anchor="middle">12.5 s</text>\n'
         '<rect class="bar bar-solid" x="120" y="52" width="140" height="12"/>\n'
@@ -806,7 +806,7 @@ def test_on_the_narrow_drawing_a_row_holds_an_arm_s_name_and_a_value_and_a_bar_p
         '<line class="grid" x1="288" y1="16" x2="288" y2="188"/>\n'
         '<text class="tick" x="288" y="208" text-anchor="middle">18.8 s</text>\n'
         '<line class="grid" x1="344" y1="16" x2="344" y2="188"/>\n'
-        '<text class="tick" x="344" y="208" text-anchor="middle">25.0 s</text>\n'
+        '<text class="tick" x="337.68" y="208" text-anchor="middle">25.0 s</text>\n'
         '<text class="chart-label" x="8" y="28">arm-0123456789a…</text>\n'
         '<text class="chart-value" x="299.2" y="46" text-anchor="middle">20.0 s</text>\n'
         '<rect class="bar bar-solid" x="120" y="52" width="179.2" height="12"/>\n'
@@ -1007,3 +1007,20 @@ def test_a_scatter_tick_that_would_leave_the_view_stays_inside_it() -> None:
     assert costs(narrow) == {"0.0000": "64", "0.5000": "204", "1.0000": "337.68"}
     assert 395.82 + 0.62 * 13 * len("1.0000") / 2 <= 420
     assert 337.68 + 0.62 * 12 * len("1.0000") / 2 <= 360
+
+
+def test_on_the_narrow_drawing_a_tick_that_would_leave_the_view_stays_inside_it() -> None:
+    """The last tick of the narrow drawing stands at the plot's right edge, where a value of
+    six characters would be cut off by the edge of the view: it is kept inside, to the width
+    of half the value."""
+    narrow, _ = svg_of(_bars([charts.Bar("arm-a", 44.0, 44.0)]), "narrow")  # a scale of 50
+
+    said = {text_of(one): attr(one, "x") for one in tagged(narrow, "tick")}
+    assert said == {
+        "0.0 s": "120",
+        "12.5 s": "176",
+        "25.0 s": "232",
+        "37.5 s": "288",
+        "50.0 s": "337.68",
+    }
+    assert 337.68 + 0.62 * 12 * len("50.0 s") / 2 <= 360

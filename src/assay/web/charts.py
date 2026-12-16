@@ -434,6 +434,13 @@ def _kept(where: float, words: str) -> float:
     return min(max(where, _WIDE_LEFT + half), _WIDE_RIGHT - half)
 
 
+def _within(where: float, words: str) -> float:
+    """``where`` moved left, where it must be, for the ``words`` centred on it to stay inside
+    the narrow drawing's view, 360 wide, at its type's size."""
+    half = 12 * len(words) * _CHAR / 200
+    return min(where, 360.0 - half)
+
+
 def _bars_narrow(
     bars: Sequence[Bar],
     t: Pen,
@@ -455,10 +462,11 @@ def _bars_narrow(
     ]
     for step in _TICKS:
         x = _n(_x(step))
+        words = said(top * step)  # its tick kept inside the view where the value is a long one
         out.append(f'<line class="grid" x1="{x}" y1="16" x2="{x}" y2="{_n(rows)}"/>\n')
         out.append(
-            f'<text class="tick" x="{x}" y="{_n(rows + 20)}" text-anchor="middle">'
-            f"{t(said(top * step))}</text>\n"
+            f'<text class="tick" x="{_n(_within(_x(step), words))}" y="{_n(rows + 20)}" '
+            f'text-anchor="middle">{t(words)}</text>\n'
         )
     for index, one in enumerate(bars):
         base = 16.0 + _BLOCK * index
