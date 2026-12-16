@@ -664,6 +664,82 @@ def test_where_an_arm_measured_neither_series_the_wide_drawing_says_so_once() ->
     (said,) = [one for one in tagged(first, "chart-value") if text_of(one) == "not measured"]
     assert (attr(said, "x"), attr(said, "y")) == ("104.72", "186")
     assert 104.72 - 0.62 * 13 * len("not measured") / 2 >= left
+    # from eight arms on, where every value is turned to read along its bar, still once: the
+    # other arms keep both of theirs
+    eight = [charts.Bar(f"arm-{n}", 10.0, 11.0) for n in range(1, 8)]
+    eight.append(charts.Bar("arm-8", None, None))
+    turned, _ = svg_of(_bars(eight))
+    values = tagged(turned, "chart-value")
+    assert len(values) == 15
+    (said,) = [one for one in values if text_of(one) == "not measured"]
+    assert attr(said, "transform").startswith("rotate(-90 ")
+
+
+def _tokens(bars: list[charts.Bar]) -> str:
+    """A bar chart with the words a compare page's tokens section gives it."""
+    return charts.bars(
+        bars,
+        T,
+        legend=("Mean input", "Mean output"),
+        said=_counted,
+        title="Tokens per trial",
+        empty="No arm measured its tokens.",
+    )
+
+
+def _counted(value: float) -> str:
+    """A mean of token counts as the page writes it: a whole number, its thousands set off."""
+    return f"{value:,.0f}"
+
+
+def test_a_scale_whose_marks_would_read_alike_is_doubled_until_they_read_apart() -> None:
+    """A mean of tokens is written a whole number, and where the top of the scale is under five
+    two of its five marks read alike: an arm that measured only zeroes has three marks reading
+    0 and two reading 1. The top is then doubled until each reads apart, on both drawings, and
+    the bars keep their proportion to it. Where ``said`` writes every value alike the top is
+    doubled three times and no more, that the drawing ends."""
+    for kind in ("wide", "narrow"):
+        zero, _ = svg_of(_tokens([charts.Bar("arm-a", 0.0, 0.0)]), kind)
+        assert [text_of(one) for one in tagged(zero, "tick")] == ["0", "1", "2", "3", "4"]
+        small, _ = svg_of(_tokens([charts.Bar("arm-a", 2.0, 1.0)]), kind)
+        assert [text_of(one) for one in tagged(small, "tick")] == ["0", "1", "2", "4", "5"]
+    wide, _ = svg_of(_tokens([charts.Bar("arm-a", 2.0, 1.0)]))
+    assert [attr(one, "height") for one in tagged(wide, "bar")] == ["71.2", "35.6"]
+    # a time is written to its tenth, so a scale of one reads apart at once and stands
+    seconds, _ = svg_of(_bars([charts.Bar("arm-a", 0.0, 0.0)]))
+    assert [text_of(one) for one in tagged(seconds, "tick")] == [
+        "0.0 s",
+        "0.2 s",
+        "0.5 s",
+        "0.8 s",
+        "1.0 s",
+    ]
+    alike = charts.bars(
+        [charts.Bar("arm-a", 1.0, 0.5)],
+        T,
+        legend=("first", "second"),
+        said=lambda value: "x",
+        title="Alike",
+        empty="none",
+    )
+    wide, _ = svg_of(alike)
+    assert [text_of(one) for one in tagged(wide, "tick")] == ["x"] * 5
+    assert [attr(one, "height") for one in tagged(wide, "bar")] == ["11.125", "5.5625"]
+
+
+def test_a_time_chart_of_tenths_reads_its_marks_apart() -> None:
+    """A scale fine enough for tenths of a second is doubled where its marks would read alike:
+    over a tallest bar of 0.1 s the round scale is 0.2 s, whose middle marks 0.05 and 0.15 both
+    read 0.1 s, so it is 0.4 s, where the five read apart on both drawings."""
+    for kind in ("wide", "narrow"):
+        drawing, _ = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.05)]), kind)
+        assert [text_of(one) for one in tagged(drawing, "tick")] == [
+            "0.0 s",
+            "0.1 s",
+            "0.2 s",
+            "0.3 s",
+            "0.4 s",
+        ]
 
 
 def test_where_arms_are_crowded_each_bar_takes_half_its_column_less_the_gap() -> None:
@@ -700,8 +776,12 @@ def test_the_two_values_of_an_arm_never_stand_within_a_line_of_each_other() -> N
     # far apart, neither moves; and a line apart to the last bit is a line apart
     apart = svg_of(_bars([charts.Bar("arm-a", 20.0, 2.0)]))[0]
     assert lines(apart) == [("20.0 s", "43.6"), ("2.0 s", "171.76")]
-    a_line = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.08202247191011236)]))[0]
-    assert lines(a_line) == [("0.1 s", "97"), ("0.1 s", "113")]
+    # a line apart to the last bit is a line apart: on a scale of 0.4 s, 0.1 s over 0.064 s
+    a_line = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.06404494382022471)]))[0]
+    assert lines(a_line) == [("0.1 s", "141.5"), ("0.1 s", "157.5")]
+    # and a hair under it: the taller stands a line higher still
+    under = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.06404494382022571)]))[0]
+    assert lines(under) == [("0.1 s", "125.5"), ("0.1 s", "157.5")]
 
     for first in (0.5, 1, 3, 5, 9, 12, 19, 20, 30, 48):
         for second in (0.5, 2, 4, 9, 13.5, 18, 21, 33, 47):
@@ -751,6 +831,17 @@ def test_where_arms_are_crowded_a_value_is_turned_up_and_a_name_cut_shorter() ->
     assert [text_of(one) for one in tagged(svg_of(_bars(nine))[0], "chart-label")] == [
         "arm-numbe…"
     ] * 9
+    # a third over the tallest bar, exactly: the tallest 15 is 19.5 with it, so the scale is 20
+    fifteen = [charts.Bar("arm-1", 15.0, 9.0)] + [
+        charts.Bar(f"arm-{n}", 10.0, 9.0) for n in range(2, 9)
+    ]
+    assert [text_of(one) for one in tagged(svg_of(_bars(fifteen))[0], "tick")] == [
+        "0.0 s",
+        "5.0 s",
+        "10.0 s",
+        "15.0 s",
+        "20.0 s",
+    ]
     # a turned value reads up from the top of its bar and stays inside the plot
     for value in tagged(turned, "chart-value"):
         (x, y) = (

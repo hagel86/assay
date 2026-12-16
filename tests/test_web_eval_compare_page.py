@@ -1310,11 +1310,15 @@ def test_time_table_gives_mean_and_passing_mean_per_arm_with_both_measured_count
     assert caption(page, "time") == "Agent time per trial"
     assert head_of(section(page, "Time")) == [
         "Arm",
-        "All: mean",
-        "All: measured",
-        "Passing: mean",
-        "Passing: measured",
+        "All mean (s)",
+        "n of N",
+        "Passing mean (s)",
+        "p of P",
     ]
+    assert summary_in(section(page, "Time")) == (
+        f"All finished trials: {ARM_A} 20.0 s, {ARM_B} 50.0 s, {THIRD} 5.0 s. "
+        f"Passing trials: {ARM_A} 10.0 s, {ARM_B} {NOT_MEASURED}, {THIRD} 5.0 s."
+    )
     assert rows_of(section(page, "Time")) == [
         [ARM_A, "20.0 s", "2 of 2", "10.0 s", "1 of 1"],
         [ARM_B, "50.0 s", "1 of 2", NO_PASSING, "0 of 1"],
@@ -1391,6 +1395,26 @@ def test_the_page_holds_the_hatch_pattern_once_where_a_bar_is_hatched(
 
     assert page.count('<pattern id="hatch"') == 1
     assert page.endswith("</svg>\n\n</main>\n</body>\n</html>\n")  # the pattern, last of all
+    (held,) = [
+        ET.fromstring(one) for one in re.findall(r'<svg class="hatch-defs".*?</svg>', page, re.S)
+    ]
+    assert held.attrib == {
+        "class": "hatch-defs",
+        "width": "0",
+        "height": "0",
+        "aria-hidden": "true",
+        "focusable": "false",
+    }
+    (pattern,) = held.iter("pattern")
+    assert pattern.attrib == {
+        "id": "hatch",
+        "width": "6",
+        "height": "6",
+        "patternUnits": "userSpaceOnUse",
+        "patternTransform": "rotate(45)",
+    }
+    (line,) = held.iter("line")
+    assert line.attrib == {"class": "hatch-line", "x1": "0", "y1": "0", "x2": "0", "y2": "6"}
     assert '<pattern id="hatch"' not in bare  # nothing is hatched where nothing was measured
     assert bare.endswith("</pre>\n\n</main>\n</body>\n</html>\n")  # and nothing stands for it
 

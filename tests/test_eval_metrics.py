@@ -58,6 +58,21 @@ def test_timed_gives_each_mean_over_the_finished_trials_that_hold_a_value() -> N
     assert found == Timed(finished=4, n=3, all_mean=30.0, passed=3, p=2, passing_mean=20.0)
 
 
+def test_a_mean_that_does_not_divide_whole_keeps_its_fraction() -> None:
+    """A mean is a mean and not a count: three times of 10, 10 and 20 seconds make thirteen and
+    a third, and five tokens over three trials make one and two thirds."""
+    trials = [
+        _trial(1, agent_wall_seconds=10.0, input_tokens=1, output_tokens=1),
+        _trial(2, agent_wall_seconds=10.0, input_tokens=2, output_tokens=2),
+        _trial(3, agent_wall_seconds=20.0, input_tokens=2, output_tokens=2),
+    ]
+
+    found, spent = timed(trials), tokens(trials)
+
+    assert (found.all_mean, found.passing_mean) == (40 / 3, 40 / 3)
+    assert (spent.mean_input, spent.mean_output) == (5 / 3, 5 / 3)
+
+
 def test_timed_passing_mean_is_none_where_no_passing_trial_holds_a_value() -> None:
     found = timed([_trial(1, "failed_tests", agent_wall_seconds=10.0), _trial(2)])
 
