@@ -77,16 +77,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trials, excluded outcomes among them, and where a mean stands on fewer than ten trials.
   Its Tokens section holds the mean input and the mean output over the measured trials, each
   arm's count beside its finished trials and the state its run's report gives the counts; an
-  arm with no counted trial says not measured and draws no bar. `assay.eval.metrics.timed`
-  and `assay.eval.metrics.tokens` give the numbers.
+  arm with no counted trial says not measured and draws no bar, and where any arm that draws
+  one stands on fewer than ten tasks the section says so. Each chart is titled by a heading
+  of its own, right over it. `assay.eval.metrics.timed` and `assay.eval.metrics.tokens` give
+  the numbers.
 - A compare page shows what each arm charted cost, as its harness reported it in the log the
   run kept: a Cost section with a chart of two bars per arm — the mean cost per finished
   trial and per passing trial — and a table with each mean to four decimals and the trials it
   stands on beside the finished and the passed; the figures are the harness's own, at the
   model's list price, and an arm whose harness reported none says not measured. A Cost
-  against pass rate section scatters each arm that has a cost by it and its pass rate, with a
+  against pass rate section scatters each arm that has a cost and a pass rate by them, with a
   table of every arm's cost, rate and interval; it is not shown where the pair named is of
-  two cohorts. The cost section is the one place a compare page reads a trial's log, and only
+  two cohorts. Where a plotted arm's figures stand on fewer than ten tasks, each section says
+  so. The cost section is the one place a compare page reads a trial's log, and only
   the finished trials of the arms charted. `assay.web.charts.scatter` draws the plot, and its
   round-number scale now reaches below one, for costs in cents.
 - A compare page shows how many tools each arm charted's agent called per trial, counted off
