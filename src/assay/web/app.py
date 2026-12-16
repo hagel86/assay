@@ -429,7 +429,9 @@ class WebApp:
             )
         elif record.admission_status is AdmissionStatus.ADMITTED:
             actions = pages.RETIRE_HINT
-        body = pages.item_page(t, record, texts.__getitem__, verdicts, edits, note, actions, nxt)
+        body = pages.item_page(
+            t, record, texts.__getitem__, verdicts, edits, note, actions, nxt=nxt
+        )
         return pages.page(t, status, record.task_id, body)
 
 

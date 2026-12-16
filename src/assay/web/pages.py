@@ -412,12 +412,13 @@ def item_page(
     edits: Sequence[StatementEdit],
     note: tuple[str, str] | None = None,
     actions: str = "",
+    *,
     nxt: str | None = None,
 ) -> str:
     """One item of the queue or of the catalog: all a reviewer reads before a verdict, then
-    ``actions``. ``nxt`` is the task id of the next pending item, the way on from this one;
-    an empty string where none is left, which says so; and ``None``, where nothing is asked
-    about it, says nothing."""
+    ``actions``. ``nxt``, by keyword, is the task id of the next pending item, the way on
+    from this one; an empty string where none is left, which says so; and ``None``, where
+    nothing is asked about it, says nothing."""
     href = t(item_href(record.task_id))
     gates = record.gates
     leaks = ", ".join(f"{one.kind} ({one.detail})" for one in record.statement_leaks)
