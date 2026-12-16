@@ -1416,3 +1416,47 @@ def test_the_page_reads_a_run_that_stored_no_config_by_the_config_at_hand(
 
 def test_the_runs_page_links_to_the_trends_page(site: Site) -> None:
     assert '<a href="/eval/trends">Trends</a>' in site.get("/eval").text
+
+
+# --- the nav's link to the trends page -----------------------------------------------------------
+
+_LINK = re.compile(r'<a href="([^"]+)"( aria-current="page")?>([^<]+)</a>\n')
+
+
+def _nav_links(body: str) -> list[tuple[str, str, str]]:
+    """The nav's links in order: where each goes, whether it is marked the current page, and
+    its text."""
+    (nav,) = re.findall(r"<nav[^>]*>(.*?)</nav>", body, re.S)
+    return _LINK.findall(nav)
+
+
+def test_the_nav_links_the_trends_page_after_compare_and_marks_it_on_that_page(waves: Site) -> None:
+    """Where eval pages are served, the nav holds Review, Evals, Compare and then Trends, to
+    /eval/trends. On the trends page that link alone is marked current, whatever its query;
+    on any other page no link is marked but its own."""
+    page = ' aria-current="page"'
+    unmarked = [("/", "", "Review"), ("/eval/", "", "Evals"), ("/eval/compare", "", "Compare")]
+
+    assert _nav_links(waves.get(TIDES).text) == unmarked + [("/eval/trends", page, "Trends")]
+    assert _nav_links(
+        waves.get(f"{TIDES}?cohort={TREND}:{TREND}&facet=harness").text
+    ) == unmarked + [("/eval/trends", page, "Trends")]
+    assert _nav_links(waves.get("/eval/").text) == [
+        ("/", "", "Review"),
+        ("/eval/", page, "Evals"),
+        ("/eval/compare", "", "Compare"),
+        ("/eval/trends", "", "Trends"),
+    ]
+    assert _nav_links(waves.get("/").text)[0] == ("/", page, "Review")
+
+
+def test_without_an_eval_config_the_nav_holds_no_link_to_the_trends_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build(tmp_path / CATALOG)
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    with served(review_app(tmp_path, None)) as plain:
+        body = plain.get("/").text
+
+    assert "/eval/trends" not in body
+    assert _nav_links(body) == [("/", ' aria-current="page"', "Review")]
