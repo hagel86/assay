@@ -295,26 +295,30 @@ def with_pair(*arms: str, **pair: str) -> str:
     return _compare_path(*arms) + "&" + urlencode(pair)
 
 
-def test_a_and_b_select_the_pair_and_default_to_the_first_two_arms(paired: Site) -> None:
-    """The pair is the first two arms chosen, in the order they were chosen; ``a`` and ``b``
-    name another pair, and where they name one of the two, the other is the first arm chosen
-    that is not it."""
-    first, second, third = THREE
-    asked = {
-        (): paired.get(_compare_path(*THREE)),
-        ("a", "b"): paired.get(with_pair(*THREE, a=third, b=first)),
-        ("a",): paired.get(with_pair(*THREE, a=second)),
-        ("b",): paired.get(with_pair(*THREE, b=second)),
-    }
+_FIRST, _SECOND, _THIRD = THREE
 
-    for page in asked.values():
-        assert page.status == 200
-    assert {named: caption_of(page.text) for named, page in asked.items()} == {
-        (): f"Task diff: {first} against {second}",
-        ("a", "b"): f"Task diff: {third} against {first}",
-        ("a",): f"Task diff: {second} against {first}",
-        ("b",): f"Task diff: {first} against {second}",
-    }
+
+@pytest.mark.parametrize(
+    ("pair", "caption"),
+    [
+        ({}, f"Task diff: {_FIRST} against {_SECOND}"),
+        ({"a": _THIRD, "b": _FIRST}, f"Task diff: {_THIRD} against {_FIRST}"),
+        ({"a": _THIRD}, f"Task diff: {_THIRD} against {_FIRST}"),
+        ({"b": _THIRD}, f"Task diff: {_FIRST} against {_THIRD}"),
+        ({"a": _FIRST}, f"Task diff: {_FIRST} against {_SECOND}"),
+        ({"b": _FIRST}, f"Task diff: {_SECOND} against {_FIRST}"),
+    ],
+)
+def test_a_and_b_select_the_pair_and_default_to_the_first_two_arms(
+    paired: Site, pair: dict[str, str], caption: str
+) -> None:
+    """The pair is the first two arms chosen, in the order chosen; ``a`` and ``b`` name another
+    pair; and where they name one of it, the other is the first arm chosen that is not it —
+    the second where the first was named."""
+    page = paired.get(with_pair(*THREE, **pair))
+
+    assert page.status == 200
+    assert caption_of(page.text) == caption
 
 
 def test_compare_page_task_diff_table_names_both_arms_in_its_caption(paired: Site) -> None:
@@ -349,6 +353,46 @@ def test_compare_page_task_diff_opens_each_group_with_a_rowgroup_header_naming_i
         [["dropped on one side (0)"]],
     ]
     assert task_diff(page).count('<th scope="rowgroup" colspan="3">') == 6
+
+
+@pytest.fixture
+def split(paired: Site, tmp_path: Path) -> Site:
+    """``paired``, with two arms that share no task both have a valid trial for."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=1))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, SPLIT, (ARM_A, ARM_B), status="finished")
+        make_trial(store, SPLIT, ARM_A, TASK_ID, Outcome.PASSED)
+        make_trial(store, SPLIT, ARM_A, OTHER, Outcome.INFRA_ERROR)
+        make_trial(store, SPLIT, ARM_B, TASK_ID, Outcome.INFRA_ERROR)
+        make_trial(store, SPLIT, ARM_B, OTHER, Outcome.PASSED)
+    return paired
+
+
+def test_a_side_with_no_valid_trial_of_a_task_is_not_measured_on_it(split: Site) -> None:
+    """Where one arm has no valid trial of a task the other made valid, the task is dropped from
+    that side, which the table says by measuring nothing on it."""
+    page = split.get(_compare_path(f"{SPLIT}:{ARM_A}", f"{SPLIT}:{ARM_B}")).text
+
+    assert groups_of(task_diff(page)) == [
+        [[f"{SPLIT}:{ARM_B} scores higher (0)"]],
+        [[f"{SPLIT}:{ARM_A} scores higher (0)"]],
+        [["both 1.0 (0)"]],
+        [["both 0.0 (0)"]],
+        [["same score, between 0 and 1 (0)"]],
+        [
+            ["dropped on one side (2)"],
+            [TASK_ID, "1/1", "not measured"],
+            [OTHER, "not measured", "1/1"],
+        ],
+    ]
+
+
+def test_an_arm_chosen_twice_names_no_pair_and_is_refused(paired: Site) -> None:
+    reply = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_A}"))
+
+    assert reply.status == 404
+    assert shown("expected an arm as RUN:ARM, got ''") in reply.text
 
 
 def test_compare_page_task_diff_links_every_task_to_a_trial(paired: Site) -> None:
