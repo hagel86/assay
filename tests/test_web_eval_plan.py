@@ -62,13 +62,13 @@ def _said(page: str, term: str) -> str:
 def _command(page: str) -> str:
     """The command the page gives for the run it planned, as a browser reads it."""
     (found,) = [one for one in re.findall(r"<code>(.*?)</code>", page, re.S) if "eval run" in one]
-    return _text(found)
+    return str(_text(found))
 
 
 def _nav(page: str) -> str:
     """The page's nav alone."""
     (found,) = re.findall(r"<nav .*?</nav>", page, re.S)
-    return found
+    return str(found)
 
 
 FEW = 5  # too few tasks for any gap to reach the power asked for
@@ -86,6 +86,7 @@ def _admitted(tmp_path: Path, count: int) -> None:
                 CLEAN,
                 AdmissionStatus.ADMITTED,
                 test_patch=f"+# {number}\n",
+                visibility="public",  # the config's pages read public tasks alone
             )
 
 
@@ -100,6 +101,7 @@ def app_over(
     path = write_eval_config(tmp_path)
     document: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
     document.update(changed)
+    document["tasks"] = {"tenant": "payments", **document.get("tasks", {})}  # the records' tenant
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
     eval_config = load_eval_config(path)
     with served(review_app(tmp_path, eval_config)) as running:
@@ -325,4 +327,6 @@ def test_plan_shows_the_run_s_command_in_a_code_element(
 
     assert _command(page).startswith("assay eval run --config ")
     assert "<button" not in page and "clipboard" not in page.lower()
-    assert re.findall(r"<code>(.*?)</code>", page, re.S) == [_command(page)], "one command, once"
+    assert [str(_text(one)) for one in re.findall(r"<code>(.*?)</code>", page, re.S)] == [
+        _command(page)
+    ], "one command, once"
