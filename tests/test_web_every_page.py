@@ -220,6 +220,7 @@ def pages(site: Site, catalog: Path) -> list[tuple[str, Reply]]:
         f"/eval/compare?arm={RUN}:{ARM_A}",
         f"/eval/compare?arm={RUN}:{ARM_A}&arm={RUN}:{ARM_B}",
         "/eval/compare?arm=garbage&arm=also-garbage",
+        "/eval/plan",
         "/eval/trends",
         f"/eval/trends?cohort={HASH}:{HASH}",
         "/eval/trends?cohort=garbage",

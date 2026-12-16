@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A plan page in the review app, `/eval/plan`, says what the loaded eval config would run
+  without running it: the tasks it selects, its epochs and the trials they plan, each cap of
+  its budget, one row per arm, the smallest gap of pass rate the run could tell in points and
+  the power of a five-point gap — under an assumption that a fifth of the tasks split between
+  the arms, which the page names — and the command that would run it, naming the config by the
+  path `--eval-config` was given. The eval runs page links to it. Beyond five hundred tasks the
+  figures stand on five hundred and say so.
 - A trends page in the review app, `/eval/trends`, shows a cohort's runs over the time they were
   made — the runs of one task set and one prompt template — read by model with a harness held
   fixed, or by harness with a model held fixed. One series per model or harness: a point per
