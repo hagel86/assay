@@ -161,13 +161,14 @@ _COMPARE = """{head}<form method="get" action="/eval/compare">
 <p><label>Arms <select name="arm" multiple size="8">
 {options}
 </select></label> <button type="submit">Compare</button></p>
+<p class="hint">Adding arms changes adjusted p-values.</p>
 </form>
 {note}{result}"""
 _OPTION = '<option value="{arm}"{selected}{disabled}>{run}: {arm_id} ({model}){hint}</option>\n'
 _GROUP = '<optgroup label="{run}">\n{options}</optgroup>\n'
 _PAIRS = """<h2>Pairs</h2>
 {table}<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
-<th>CI</th><th>p (adjusted)</th><th>MDE</th><th>Status</th></tr></thead>
+<th>CI</th><th>{p}</th><th>MDE</th><th>Status</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
@@ -416,7 +417,11 @@ def _compare_page(
         else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
-                _PAIRS.format(table=pages.table_box("pairs", "Pairs"), rows=rows)
+                _PAIRS.format(
+                    table=pages.table_box("pairs", "Pairs"),
+                    rows=rows,
+                    p=_p_label(arms, compared.comparisons),
+                )
                 + diff
                 + _COMPARISON.format(json=t(_as_printed(render_compare_json(compared))))
             )
@@ -470,6 +475,14 @@ def _pair_row(t: Pen, one: Comparison) -> str:
         mde=t(_pct(one.mde)),
         status=t("incomplete" if one.incomplete else "complete"),
     )
+
+
+def _p_label(arms: Sequence[str], comparisons: Sequence[Comparison]) -> str:
+    """How the pairs table's p-values were adjusted: not at all with two arms, and across the
+    pairs Holm's rule with more."""
+    if len(arms) == 2:
+        return "p (raw)"
+    return f"p (Holm-adjusted, {len(comparisons)} pairs)"
 
 
 def _pair_of(arms: Sequence[str], a: Sequence[str], b: Sequence[str]) -> tuple[str, str]:

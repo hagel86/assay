@@ -445,6 +445,6 @@ def test_pairwise_p_is_labelled_holm_adjusted_with_more_than_two_arms_and_raw_wi
     two = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
     three = paired.get(_compare_path(*THREE)).text
 
-    assert "<th>p (raw)</th>" in pairs_head(two)
-    assert "<th>p (Holm-adjusted, 3 pairs)</th>" in pairs_head(three)
-    assert "adjusted)</th>" not in two and "adjusted)</th>" not in three
+    assert "p (raw)" in pairs_head(two)
+    assert "p (Holm-adjusted, 3 pairs)" in pairs_head(three)
+    assert not any(one.endswith("adjusted)") for one in pairs_head(two) + pairs_head(three))
