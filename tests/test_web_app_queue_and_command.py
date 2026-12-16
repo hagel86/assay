@@ -331,6 +331,9 @@ _WORDS = {  # each status, and every status at once, as a chip names it
 }
 
 
+CURRENT = ' aria-current="true"'
+
+
 def chips(page: str) -> list[tuple[str, str, bool]]:
     """Each chip of the queue's statuses: where it goes, what it says, and whether it is the
     one the queue is read by."""
@@ -349,10 +352,17 @@ def test_queue_shows_a_count_chip_per_status(site: Site, tmp_path: Path) -> None
     counts = Counter(one.admission_status.value for one in every)
 
     assert page.count('aria-label="Statuses"') == 1
-    assert chips(page) == [
+    expected = [
         (f"/?status={one}", f"{_WORDS[one]} ({counts[one]})", one == "pending_review")
         for one in _STATUSES
     ] + [(("/?status=all"), f"All ({len(every)})", False)]
+    assert chips(page) == expected
+    # and nothing else stands in the list: each chip its own item, one after the other
+    items = "".join(
+        f'<li><a href="{href}"{CURRENT if current else ""}>{said}</a></li>\n'
+        for href, said, current in expected
+    )
+    assert '<ul class="chips" aria-label="Statuses">\n' + items + "</ul>\n" in page
     assert sum(counts.values()) == len(every) == 3
 
 
