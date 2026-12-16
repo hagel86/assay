@@ -1554,16 +1554,20 @@ def _trends_of(
     )
 
 
+NO_POINT = charts.Step(at=0.0, rate=None)  # the step of an arm whose run finished no trial:
+# it has no rate, so a timeline draws nothing of it and says only that in its summary
+
+
 def _step_of(moment: Moment, facet: str) -> charts.Step:
     """One point of the timeline: its run's time and its pass@1, hollow where it is incomplete
     or unreliable, joined where nothing of it and the point before it differs, its harness's
     version noted where the series are harnesses, its interval where its arm has one, and the
     tasks its rate stands on."""
     report = moment.report
+    if report is None:
+        return NO_POINT
     at = _instant(moment.run.created_at)
     note = moment.arm.harness_version if facet == BY_HARNESS else ""
-    if report is None:
-        return charts.Step(at=at, rate=None, hollow=moment.hollow, joined=moment.joined, note=note)
     step = charts.Step(
         at=at,
         rate=report.pass_at_1,
