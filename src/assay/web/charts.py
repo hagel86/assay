@@ -262,7 +262,7 @@ def _mark(point: Point) -> str:
 
 _GAP = 4.0  # between the two bars of one arm, wide
 _BAR = 30.0  # how wide a bar is where there is room for it
-_ROOM = 52.0  # the width an upright value needs, the widest at the wide drawing's type
+_ROOM = 50.0  # the width an upright value needs: the widest, six characters, is 48.4
 _HEADROOM = 1.12  # how far the scale reaches over the tallest bar, for the value over it
 _TURNED_HEADROOM = 1.3  # the same where the values are turned to read along the bars
 _BLOCK = 86.0  # the height of one arm's row, narrow: its name, then a value and a bar, twice
@@ -270,6 +270,8 @@ _LINE = 16.0  # how far apart, at least, the two values of one arm stand, so the
 _WIDE_TYPE = 13  # the type's size on the wide drawing
 _CHAR = 62  # how wide a character is, in hundredths of the type's size: wider than most, so
 # a value kept inside the plot by it stays inside
+_TICK_GAP = 6.0  # between a tick's words and the plot's left edge, wide
+_TICK_ROOM = _TICK_GAP + 2  # what a tick's words take up before the plot: the gap, and two
 _NICE = (1.0, 2.0, 2.5, 5.0, 10.0)
 
 
@@ -369,11 +371,14 @@ def _bars_wide(
     past the ends of the plot, and where the two of an arm would be less than a line apart the
     value of the taller bar stands a line higher still; from eight arms on a value is turned to
     read along the bar. An arm that measured neither series is said so once, over the middle of
-    its column."""
-    slot = (_WIDE_RIGHT - _WIDE_LEFT) / len(bars)  # the width one arm's column has
+    its column. The plot starts far enough from the left for the ticks' widest words."""
+    scales = [_nice(_tallest(bars) * headroom) for headroom in (_HEADROOM, _TURNED_HEADROOM)]
+    left = _plot_left([said(scale * step) for scale in scales for step in _TICKS])
+    slot = (_WIDE_RIGHT - left) / len(bars)  # the width one arm's column has
     width = min(_BAR, (slot - _GAP) / 2)
     upright = slot >= _ROOM
-    top = _nice(_tallest(bars) * (_HEADROOM if upright else _TURNED_HEADROOM))
+    top = scales[0] if upright else scales[1]
+    edge, words_at = _n(left), _n(left - _TICK_GAP)
     out = [
         f'<svg role="img" aria-labelledby="{id}-title {id}-desc" class="chart chart-wide" '
         f'viewBox="{_WIDE_VIEW}" width="100%" font-size="13">\n'
@@ -382,14 +387,14 @@ def _bars_wide(
     ]
     for step in _TICKS:
         y = _n(_y(step))
-        out.append(f'<line class="grid" x1="44" y1="{y}" x2="408" y2="{y}"/>\n')
+        out.append(f'<line class="grid" x1="{edge}" y1="{y}" x2="408" y2="{y}"/>\n')
         out.append(
-            f'<text class="tick" x="38" y="{_n(_y(step) + 4)}" text-anchor="end">'
+            f'<text class="tick" x="{words_at}" y="{_n(_y(step) + 4)}" text-anchor="end">'
             f"{t(said(top * step))}</text>\n"
         )
     limit = 16 if len(bars) <= _CROWDED else 10
     for index, one in enumerate(bars):
-        center = _WIDE_LEFT + slot * (index + 0.5)
+        center = left + slot * (index + 0.5)
         unmeasured = one.first is None and one.second is None
         values = (one.first, one.second)
         heights = [0.0 if value is None else (_BOTTOM - _TOP) * value / top for value in values]
@@ -412,7 +417,7 @@ def _bars_wide(
             words = _value(said, value)
             over = _n(tops[number])
             if upright:
-                kept = _n(_kept(middle, words))
+                kept = _n(_kept(middle, words, left))
                 place = f'x="{kept}" y="{over}" text-anchor="middle"'
             else:
                 turned = _n(middle + 4.5)
@@ -427,11 +432,19 @@ def _bars_wide(
     return "".join(out)
 
 
-def _kept(where: float, words: str) -> float:
+def _plot_left(ticks: Sequence[str]) -> float:
+    """Where the wide drawing's plot starts: as far from the view's left edge as the widest of
+    the ``ticks`` words needs — its width by the chart's own reckoning, and the room before the
+    plot — where that is more than it always has, so that no tick's words are cut off."""
+    widest = _WIDE_TYPE * max(len(one) for one in ticks) * _CHAR / 100
+    return max(_WIDE_LEFT, widest + _TICK_ROOM)
+
+
+def _kept(where: float, words: str, left: float) -> float:
     """``where`` moved, where it must be, for the ``words`` centred on it to stay inside the
-    wide drawing's plot."""
+    wide drawing's plot, which starts at ``left``."""
     half = _WIDE_TYPE * len(words) * _CHAR / 200
-    return min(max(where, _WIDE_LEFT + half), _WIDE_RIGHT - half)
+    return min(max(where, left + half), _WIDE_RIGHT - half)
 
 
 def _within(where: float, words: str, font: int, width: float) -> float:
