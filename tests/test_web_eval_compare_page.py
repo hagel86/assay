@@ -1550,12 +1550,14 @@ def test_time_notes_a_small_sample_where_an_arm_measured_fewer_than_ten_trials(
     )
 
     assert few.count(f'<p class="flag">{FEW_TRIALS}</p>') == 1
-    assert few.startswith(  # the rule, then the note, then the chart
-        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<p class="flag">{FEW_TRIALS}</p>\n<svg '
+    assert few.startswith(  # the rule, then the note, then the chart's title, then the chart
+        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<p class="flag">{FEW_TRIALS}</p>\n'
+        "<h3>Agent time per trial</h3>\n<svg "
     )
     assert FEW_TRIALS not in many
-    assert many.startswith(  # the rule, then the chart
-        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<svg role="img" '
+    assert many.startswith(  # the rule, then the chart's title, then the chart
+        f'<h2>Time</h2>\n<p class="hint">{TIME_LABEL}</p>\n<h3>Agent time per trial</h3>\n'
+        '<svg role="img" '
     )
     assert rows_of(many)[0][1:3] == ["1.0 s", "10 of 10"]
 
