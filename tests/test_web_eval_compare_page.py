@@ -2222,7 +2222,14 @@ def calling(unlike: Site, tmp_path: Path) -> Site:
             cut=True,
         )
         gone = make_trial(store, UNREADABLE, ARM_B, TASK_ID, Outcome.PASSED)
-        _kept(store, gone, _events("tool_call"), cut=True)
+        # its own bytes: a blob is stored once for every trial that kept it, so one shared
+        # with a later-kept transcript would be written again
+        _kept(
+            store,
+            gone,
+            json.dumps({"seq": 1, "kind": "tool_call", "text": "of this trial alone"}) + "\n",
+            cut=True,
+        )
         (kept,) = [one for one in store.artifacts(gone.trial_id) if one.kind == TRANSCRIPT]
         digest = kept.blob_ref.removeprefix("sha256:")
         (catalog.root / "blobs" / digest[:2] / digest).unlink()
@@ -2342,9 +2349,9 @@ def test_an_arm_whose_kept_transcripts_cannot_be_read_is_not_measured_and_no_low
 
     assert reply.status == 200
     assert calls_rows(reply.text) == [
-        [f"{UNREADABLE}:{ARM_A}", "not measured", "not measured", "0 of 1", "1", "no"],
+        [ARM_A, "not measured", "not measured", "0 of 1", "1", "no"],
         [f"{UNREADABLE}:{ARM_B}", "not measured", "not measured", "0 of 1", "1", "no"],
-        [ARM_B, "2.5", "2.5", "2 of 2", "0", "no"],
+        [f"{CALLS}:{ARM_B}", "2.5", "2.5", "2 of 2", "0", "no"],  # arm-b is two arms here
     ]
 
 
