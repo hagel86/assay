@@ -864,3 +864,43 @@ def test_on_the_narrow_drawing_a_tick_that_would_leave_the_view_stays_inside_it(
         "50.0 s": "337.68",
     }
     assert 337.68 + 0.62 * 12 * len("50.0 s") / 2 <= 360
+
+
+def test_the_plot_stands_far_enough_from_the_left_for_its_widest_tick() -> None:
+    """A tick's words end a gap before the plot's left edge. Where the widest of them would not
+    fit between there and the view's left edge — six characters, as a cost in dollars to four
+    decimals is — the plot starts further right for them, and nothing of it is cut off; the view
+    is as wide as ever, so its type is as tall. Where they fit, the plot stands where it does."""
+    dollars = lambda value: f"{value:.4f}"  # noqa: E731 — the words a compare page's cost section gives
+    cost = charts.bars(
+        [charts.Bar("arm-a", 0.1933, 0.1933)],
+        T,
+        legend=("All finished trials", "Passing trials"),
+        said=dollars,
+        title="Cost per trial",
+        empty="No arm's harness reported a cost.",
+    )
+    wide, markup = svg_of(cost)
+    assert attr(wide, "viewBox") == "0 0 420 250"
+    assert smallest_text_px(markup) >= 11
+    (edge,) = {attr(one, "x1") for one in tagged(wide, "grid")}
+    for tick in tagged(wide, "tick"):
+        end, words = float(attr(tick, "x")), text_of(tick)
+        assert end - 0.62 * 13 * len(words) >= 2, (words, end)  # inside the view, by two
+        assert float(edge) - end >= 4, (words, edge)  # a gap before the plot
+    first = attr(tagged(wide, "bar")[0], "x")
+    assert float(first) >= float(edge)  # the bars stand in the plot
+
+    counted = lambda value: f"{value:.0f}"  # noqa: E731 — four characters at the most
+    plain = svg_of(
+        charts.bars(
+            [charts.Bar("arm-a", 12.0, 14.0)],
+            T,
+            legend=("All finished trials", "Passing trials"),
+            said=counted,
+            title="Tokens per trial",
+            empty="No arm measured its tokens.",
+        )
+    )[0]
+    assert {attr(one, "x1") for one in tagged(plain, "grid")} == {"44"}
+    assert {attr(one, "x") for one in tagged(plain, "tick")} == {"38"}
