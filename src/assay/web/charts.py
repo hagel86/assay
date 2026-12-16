@@ -17,7 +17,7 @@ of fixed proportions and scaled to the page they stand in, and no text of either
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from assay.web.pages import Pen
@@ -257,3 +257,27 @@ def _series(index: int) -> str:
 
 def _mark(point: Point) -> str:
     return "point-hollow" if point.hollow else "point"
+
+
+@dataclass(frozen=True)
+class Bar:
+    """One arm on a bar chart: what each of its two series measured, or ``None`` where that
+    series was not measured."""
+
+    label: str
+    first: float | None
+    second: float | None
+
+
+def bars(
+    bars: Sequence[Bar],
+    t: Pen,
+    id: str = "b",
+    *,
+    legend: tuple[str, str],
+    said: Callable[[float], str],
+    title: str,
+    empty: str,
+) -> str:
+    """Two bars per arm, the first of each pair solid and the second hatched."""
+    return ""

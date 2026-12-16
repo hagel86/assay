@@ -20,6 +20,10 @@ TWO = [  # one arm at 0.0, one at 1.0, each with an interval of a tenth wide, ov
     charts.Point("arm-b", 1.0, 0.9, 1.0, 12),
 ]
 NINE = [charts.Point(f"arm-{n}", n / 10, n / 10, n / 10, 3) for n in range(1, 10)]
+BARS = [  # one arm at 12.5 s over all its trials and 14.0 s over its passing ones, one lower
+    charts.Bar("arm-a", 12.5, 14.0),
+    charts.Bar("arm-b", 5.0, 5.5),
+]
 
 
 def svg_of(out: str, kind: str = "wide") -> tuple[ET.Element, str]:
@@ -468,3 +472,195 @@ def test_the_eleven_pixel_reading_refuses_a_chart_under_it(markup: str) -> None:
 def test_the_eleven_pixel_reading_reads_a_chart_at_the_floor() -> None:
     assert smallest_text_px('<svg viewBox="0 0 360 250" font-size="11"></svg>') == 11
     assert smallest_text_px('<svg viewBox="0 0 720 250" font-size="22"></svg>') == 11
+
+
+# --- two bars per arm -----------------------------------------------------------------------
+
+
+def _seconds(value: float) -> str:
+    return f"{value:.1f} s"
+
+
+def _bars(bars: list[charts.Bar]) -> str:
+    """A bar chart with the words a compare page's time section gives it."""
+    return charts.bars(
+        bars,
+        T,
+        legend=("All finished trials", "Passing trials"),
+        said=_seconds,
+        title="Agent time per trial",
+        empty="No arm measured its agent time.",
+    )
+
+
+def test_bars_draw_two_bars_per_arm_and_name_their_two_series() -> None:
+    """The whole of a two-arm bar chart: a solid bar and a hatched one per arm, each with its
+    value over it, the scale behind them, the arms named under them and the two series named
+    in a legend; and the same drawn narrow, a row of two bars per arm."""
+    assert _bars(BARS) == (  # noqa: E501 — a chart is written on lines of its own
+        '<svg role="img" aria-labelledby="p-title p-desc" class="chart chart-wide" '
+        'viewBox="0 0 420 250" width="100%" font-size="13">\n'
+        '<title id="p-title">Agent time per trial</title>\n'
+        '<desc id="p-desc">All finished trials: arm-a 12.5 s, arm-b 5.0 s. '
+        "Passing trials: arm-a 14.0 s, arm-b 5.5 s.</desc>\n"
+        '<line class="grid" x1="44" y1="192" x2="408" y2="192"/>\n'
+        '<text class="tick" x="38" y="196" text-anchor="end">0.0 s</text>\n'
+        '<line class="grid" x1="44" y1="147.5" x2="408" y2="147.5"/>\n'
+        '<text class="tick" x="38" y="151.5" text-anchor="end">5.0 s</text>\n'
+        '<line class="grid" x1="44" y1="103" x2="408" y2="103"/>\n'
+        '<text class="tick" x="38" y="107" text-anchor="end">10.0 s</text>\n'
+        '<line class="grid" x1="44" y1="58.5" x2="408" y2="58.5"/>\n'
+        '<text class="tick" x="38" y="62.5" text-anchor="end">15.0 s</text>\n'
+        '<line class="grid" x1="44" y1="14" x2="408" y2="14"/>\n'
+        '<text class="tick" x="38" y="18" text-anchor="end">20.0 s</text>\n'
+        '<rect class="bar bar-solid" x="103" y="80.75" width="30" height="111.25"/>\n'
+        '<rect class="bar bar-hatch" x="137" y="67.4" width="30" height="124.6"/>\n'
+        '<text class="chart-value" x="118" y="74.75" text-anchor="middle">12.5 s</text>\n'
+        '<text class="chart-value" x="152" y="61.4" text-anchor="middle">14.0 s</text>\n'
+        '<text class="chart-label" x="135" y="204" text-anchor="end" '
+        'transform="rotate(-45 135 204)">arm-a</text>\n'
+        '<rect class="bar bar-solid" x="285" y="147.5" width="30" height="44.5"/>\n'
+        '<rect class="bar bar-hatch" x="319" y="143.05" width="30" height="48.95"/>\n'
+        '<text class="chart-value" x="300" y="141.5" text-anchor="middle">5.0 s</text>\n'
+        '<text class="chart-value" x="334" y="137.05" text-anchor="middle">5.5 s</text>\n'
+        '<text class="chart-label" x="317" y="204" text-anchor="end" '
+        'transform="rotate(-45 317 204)">arm-b</text>\n'
+        "</svg>\n"
+        '<svg role="img" aria-labelledby="p-narrow-title p-narrow-desc" '
+        'class="chart chart-narrow" viewBox="0 0 360 214" width="100%" font-size="12">\n'
+        '<title id="p-narrow-title">Agent time per trial</title>\n'
+        '<desc id="p-narrow-desc">All finished trials: arm-a 12.5 s, arm-b 5.0 s. '
+        "Passing trials: arm-a 14.0 s, arm-b 5.5 s.</desc>\n"
+        '<line class="grid" x1="120" y1="16" x2="120" y2="188"/>\n'
+        '<text class="tick" x="120" y="208" text-anchor="middle">0.0 s</text>\n'
+        '<line class="grid" x1="176" y1="16" x2="176" y2="188"/>\n'
+        '<text class="tick" x="176" y="208" text-anchor="middle">5.0 s</text>\n'
+        '<line class="grid" x1="232" y1="16" x2="232" y2="188"/>\n'
+        '<text class="tick" x="232" y="208" text-anchor="middle">10.0 s</text>\n'
+        '<line class="grid" x1="288" y1="16" x2="288" y2="188"/>\n'
+        '<text class="tick" x="288" y="208" text-anchor="middle">15.0 s</text>\n'
+        '<line class="grid" x1="344" y1="16" x2="344" y2="188"/>\n'
+        '<text class="tick" x="344" y="208" text-anchor="middle">20.0 s</text>\n'
+        '<text class="chart-label" x="8" y="28">arm-a</text>\n'
+        '<text class="chart-value" x="260" y="46" text-anchor="middle">12.5 s</text>\n'
+        '<rect class="bar bar-solid" x="120" y="52" width="140" height="12"/>\n'
+        '<text class="chart-value" x="276.8" y="80" text-anchor="middle">14.0 s</text>\n'
+        '<rect class="bar bar-hatch" x="120" y="86" width="156.8" height="12"/>\n'
+        '<text class="chart-label" x="8" y="114">arm-b</text>\n'
+        '<text class="chart-value" x="176" y="132" text-anchor="middle">5.0 s</text>\n'
+        '<rect class="bar bar-solid" x="120" y="138" width="56" height="12"/>\n'
+        '<text class="chart-value" x="181.6" y="162" text-anchor="middle">5.5 s</text>\n'
+        '<rect class="bar bar-hatch" x="120" y="168" width="61.6" height="12"/>\n'
+        "</svg>\n"
+        '<ul class="legend">\n'
+        '<li><span class="swatch swatch-solid"></span> All finished trials</li>\n'
+        '<li><span class="swatch swatch-hatch"></span> Passing trials</li>\n'
+        "</ul>\n"
+        '<p class="summary">All finished trials: arm-a 12.5 s, arm-b 5.0 s. '
+        "Passing trials: arm-a 14.0 s, arm-b 5.5 s.</p>\n"
+    )
+
+
+def test_a_bar_chart_names_its_series_as_the_page_escapes_them() -> None:
+    """The legend's words and the arm's name are the page's raw text, escaped on the way out,
+    like every other word a chart is given."""
+    out = charts.bars(
+        [charts.Bar("<b>arm</b>", 1.0, None)],
+        T,
+        legend=("<i>all</i>", "pass & <u>done</u>"),
+        said=_seconds,
+        title="Time <s>here</s>",
+        empty="Nothing <em>measured</em>.",
+    )
+
+    assert "&lt;i&gt;all&lt;/i&gt;" in out and "&lt;u&gt;done&lt;/u&gt;" in out
+    assert "&lt;b&gt;arm&lt;/b&gt; 1.0 s" in out
+    assert '<title id="p-title">Time &lt;s&gt;here&lt;/s&gt;</title>' in out
+    assert "pass &amp; &lt;u&gt;done&lt;/u&gt;: &lt;b&gt;arm&lt;/b&gt; not measured." in out
+    assert "<b>" not in out and "<i>" not in out and "<u>" not in out
+
+
+def test_with_no_arm_measured_a_bar_chart_says_so_and_draws_nothing() -> None:
+    out = charts.bars(
+        [charts.Bar("arm-a", None, None), charts.Bar("arm-b", None, None)],
+        T,
+        legend=("All finished trials", "Passing trials"),
+        said=_seconds,
+        title="Agent time per trial",
+        empty="No arm measured its agent time.",
+    )
+
+    assert out == '<p class="summary">No arm measured its agent time.</p>\n'
+
+
+def test_a_series_an_arm_did_not_measure_draws_no_bar_and_says_so() -> None:
+    """Where an arm measured one series and not the other, it has one bar; where its value was
+    written over the other's place it says not measured, and the summary says the same."""
+    wide, _ = svg_of(_bars([charts.Bar("arm-a", 12.5, None), charts.Bar("arm-b", None, 7.0)]))
+    narrow, _ = svg_of(
+        _bars([charts.Bar("arm-a", 12.5, None), charts.Bar("arm-b", None, 7.0)]), "narrow"
+    )
+
+    assert [attr(one, "class") for one in tagged(wide, "bar")] == ["bar bar-solid", "bar bar-hatch"]
+    assert [text_of(one) for one in tagged(wide, "chart-value")] == [
+        "12.5 s",
+        "not measured",
+        "not measured",
+        "7.0 s",
+    ]
+    assert [attr(one, "class") for one in tagged(narrow, "bar")] == [
+        "bar bar-solid",
+        "bar bar-hatch",
+    ]
+    (desc,) = re.findall(
+        r"<desc[^>]*>(.*?)</desc>",
+        _bars([charts.Bar("arm-a", 12.5, None), charts.Bar("arm-b", None, 7.0)]),
+        re.S,
+    )
+    assert desc == (
+        "All finished trials: arm-a 12.5 s, arm-b not measured. "
+        "Passing trials: arm-a not measured, arm-b 7.0 s."
+    )
+
+
+def test_where_arms_are_crowded_a_value_is_turned_up_and_a_name_cut_shorter() -> None:
+    """With room, a value stands upright over its bar; where eight or more arms leave less, it is
+    turned up to read along the bar, and from five arms on each name is cut to ten characters."""
+    nine = [charts.Bar(f"arm-number-{n:02d}", 10.0 + n, 9.0 + n) for n in range(1, 10)]
+    seven = [charts.Bar(f"arm-number-{n:02d}", 10.0 + n, 9.0 + n) for n in range(1, 8)]
+    eight = nine[:8]
+
+    upright, _ = svg_of(_bars(seven))
+    turned, _ = svg_of(_bars(eight))
+    assert all("transform" not in one.attrib for one in tagged(upright, "chart-value"))
+    assert all(
+        attr(one, "transform").startswith("rotate(-90 ") for one in tagged(turned, "chart-value")
+    )
+    assert [text_of(one) for one in tagged(svg_of(_bars(nine))[0], "chart-label")] == [
+        "arm-numbe…"
+    ] * 9
+    # a turned value reads up from the top of its bar and stays inside the plot
+    for value in tagged(turned, "chart-value"):
+        (x, y) = (
+            float(one)
+            for one in attr(value, "transform")
+            .removeprefix("rotate(-90 ")
+            .removesuffix(")")
+            .split()
+        )
+        assert 44 <= x <= 408 and y >= 14
+
+
+def test_a_zero_is_drawn_as_no_bar_and_written_as_zero() -> None:
+    wide, _ = svg_of(_bars([charts.Bar("arm-a", 0.0, 0.0)]))
+
+    assert [(attr(one, "y"), attr(one, "height")) for one in tagged(wide, "bar")] == [
+        ("192", "0"),
+        ("192", "0"),
+    ]
+    assert [text_of(one) for one in tagged(wide, "chart-value")] == ["0.0 s", "0.0 s"]
+
+
+def test_no_bar_text_renders_under_11px_in_a_360px_window() -> None:
+    for markup in re.findall(r"<svg [^>]*>.*?</svg>", _bars(BARS), re.S):
+        assert smallest_text_px(markup) >= 11
