@@ -467,13 +467,13 @@ def _compare_page(
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
         pairs = compared.comparisons if compared is not None else ()
-        rates = _pass_rates(t, store, catalog, config, arms, groups, pair, pairs)
-        result = view + rates + diff
-        if compared is not None:
+        view += _pass_rates(t, store, catalog, config, arms, groups, pair, pairs)
+        if compared is None:  # nothing could be compared: the note says why
+            result = view + diff
+        else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
                 view
-                + rates
                 + _PAIRS.format(
                     table=pages.table_box("pairs", "Pairs"),
                     rows=rows,
