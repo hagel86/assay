@@ -8,6 +8,7 @@ what ``assay eval compare --json`` prints.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from operator import attrgetter
 from urllib.parse import quote, unquote
 
 from assay.catalog.blobs import BlobStoreError
@@ -722,16 +723,17 @@ def _warnings(t: Pen, members: Sequence[Member]) -> str:
     hold alike, naming every value there is and the first member that holds it; nothing where
     they agree on all three."""
     said = ""
-    for named, values in (
-        ("budget", [one.run.budget_json for one in members]),
-        ("sandbox backend", [one.run.sandbox_backend for one in members]),
-        ("assay version", [one.run.assay_version for one in members]),
+    for named, value_of in (
+        ("budget", attrgetter("run.budget_json")),
+        ("sandbox backend", attrgetter("run.sandbox_backend")),
+        ("assay version", attrgetter("run.assay_version")),
     ):
+        values = [value_of(one) for one in members]
         if _alike(values):
             continue
         firsts: dict[str, str] = {}
-        for member, value in zip(members, values, strict=True):
-            firsts.setdefault(value, str(member.ref))
+        for member in members:
+            firsts.setdefault(value_of(member), str(member.ref))
         listed = [f"{value} ({held_by})" for value, held_by in firsts.items()]
         said += _WARNING.format(said=t(f"The {named} differs: {_and(listed)}."))
     return _WARNINGS.format(items=said) if said else ""
