@@ -749,6 +749,23 @@ def test_cross_cohort_url_charts_no_arm_of_the_other_cohort(unlike_too: Site) ->
     assert "<td>unmatched" in page
 
 
+def test_cross_cohort_pair_renders_unmatched_verdict_and_no_charts(unlike_too: Site) -> None:
+    """A pair of two cohorts is not ranked, and where its task diff would stand the page says
+    why the two are not charted together; a pair of one cohort reads no such sentence."""
+    page = unlike_too.get(_compare_path(f"{PAIR}:{ARM_A}", f"{UNALIKE}:{ARM_A}")).text
+
+    assert "<td>unmatched" in page
+    assert (
+        '<p class="flag">These arms use different tasks or prompts, so they are not '
+        "charted together.</p>\n"
+    ) in page
+    assert "Task diff" not in page
+    assert "Cost against pass rate" not in page and "Tool calls" not in page
+    alike = unlike_too.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
+    assert "not charted together" not in alike
+    assert "<h2>Task diff</h2>" in alike
+
+
 def test_an_arm_of_a_run_with_no_finished_trial_is_listed_and_draws_no_point(
     charted: Site,
 ) -> None:
