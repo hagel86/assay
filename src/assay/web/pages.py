@@ -68,8 +68,9 @@ _TABLE = (
     '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="{name}-caption">\n'
     '<table class="{name}">\n<caption id="{name}-caption">{caption}</caption>\n'
 )
-_QUEUE_LINK = '<a href="/"{here}>Review queue</a>\n'
-_EVAL_LINK = '<a href="{href}"{here}>Eval runs</a>\n'
+_QUEUE_LINK = '<a href="/"{here}>Review</a>\n'
+_EVAL_LINK = '<a href="{href}"{here}>Evals</a>\n'
+_COMPARE_LINK = '<a href="/eval/compare"{here}>Compare</a>\n'
 _QUEUE = """<h1>Queue</h1>
 <form method="get" action="/">
 <p><label>Source <select name="source">
@@ -230,15 +231,17 @@ class Pen:
         return html.escape(scrub(str(value), self._secrets), quote=True)
 
     def nav(self, *, mark: bool) -> str:
-        """The nav every page opens with: the review queue, and the eval runs when there are
-        eval pages to go to. With ``mark``, a link that opens the page asked for says so with
-        ``aria-current="page"``, which is how a reader is told where they are; without it — the
-        nav of a page that refuses what was asked — no link says so, as no page was given."""
+        """The nav every page opens with: the review queue, and the eval runs with the
+        comparison of arms when there are eval pages to go to. With ``mark``, a link that
+        opens the page asked for says so with ``aria-current="page"``, which is how a reader
+        is told where they are; without it — the nav of a page that refuses what was asked —
+        no link says so, as no page was given."""
         links = _QUEUE_LINK.format(here=self._mark("/") if mark else "")
         if self._eval_runs is not None:
             links += _EVAL_LINK.format(
                 href=self(self._eval_runs), here=self._mark(self._eval_runs) if mark else ""
             )
+            links += _COMPARE_LINK.format(here=self._mark("/eval/compare") if mark else "")
         return _NAV.format(links=links)
 
     def _mark(self, href: str) -> str:
