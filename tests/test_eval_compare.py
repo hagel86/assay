@@ -621,6 +621,7 @@ def test_cohorts_names_an_arm_that_is_none_as_compare_does(tmp_path: Path) -> No
     cat_dir = _seed(tmp_path, {"run-1": {"a": [_P]}})
     with FileCatalog(cat_dir) as cat:
         store = EvalStore(cat)
+        assert cohorts(store, ArmRef("run-1", "a")) == cohorts(store, "run-1:a")
         with pytest.raises(EvalStoreError, match="unknown run: 'run-2'"):
             cohorts(store, "run-1:a", "run-2:b")
         with pytest.raises(ValueError, match="expected an arm as RUN:ARM, got 'a'"):
