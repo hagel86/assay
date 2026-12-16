@@ -857,7 +857,7 @@ def test_a_run_s_raw_report_stands_closed_under_a_summary_that_names_it(
         page,
         re.S,
     )
-    assert found == [
+    assert [(opened, said, html.unescape(held)) for opened, said, held in found] == [
         (
             "",
             "What <code>assay eval report --json</code> prints",
