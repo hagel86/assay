@@ -413,8 +413,9 @@ def _compare_page(
             diff = _task_diff(t, store, arms, _pair_of(arms, query))
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
-        result = diff
-        if compared is not None:
+        if compared is None:  # nothing could be compared: the note says why
+            result = diff
+        else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
                 _PAIRS.format(table=pages.table_box("pairs", "Pairs"), rows=rows)
