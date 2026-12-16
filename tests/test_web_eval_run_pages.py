@@ -627,3 +627,59 @@ def test_run_trial_filter_rejects_an_unknown_value_with_404(
     assert reply.status == 404
     assert shown(refusal) in reply.text
     assert TRIALS not in reply.text
+
+
+# --- one page of a run's trials at most, and the way to all of them ------------------------------
+
+MANY = "many-2026-12-11"  # 200 passed trials on one arm, eight trials of every kind on the other
+CAP = 200
+RATES = "github:acme/rates"
+
+
+@pytest.fixture
+def many(site: Site, tmp_path: Path) -> Site:
+    """The site with a run of more trials than its page lists at once."""
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        config = load_eval_config(tmp_path / "assay-eval.yaml")
+        make_run(store, catalog, config, MANY, (ARM_A, ARM_B), status="finished")
+        for number in range(CAP):
+            make_trial(store, MANY, ARM_A, f"{RATES}:{number}", Outcome.PASSED)
+        for number, outcome in enumerate(
+            (Outcome.PASSED, Outcome.FAILED_TESTS, Outcome.GRADER_ERROR, None)
+        ):
+            make_trial(store, MANY, ARM_B, f"{RATES}:b{number}", outcome)
+    return site
+
+
+def _tasks(page: str) -> list[str]:
+    return [row[1] for row in _trials(page)]
+
+
+def test_run_trials_are_capped_with_a_show_all_link(many: Site) -> None:
+    """A run's page lists at most two hundred trials, the first two hundred, and says how many
+    it left out with a link to all of them; asked for all, it lists every one and offers no
+    link. Two hundred exactly is a page whole, with nothing left out to link to."""
+    page = many.get(f"/eval/run/{MANY}")
+    whole = many.get(f"/eval/run/{MANY}?arm={ARM_A}")
+    one_over = many.get(f"/eval/run/{MANY}?outcome=passed")
+    every = many.get(f"/eval/run/{MANY}?all=1")
+
+    tasks = _tasks(page.text)
+    assert len(tasks) == CAP
+    assert (tasks[0], tasks[-1]) == (f"{RATES}:0", f"{RATES}:{CAP - 1}")
+    assert _over_trials(page.text).startswith(
+        f'<p class="note">Showing {CAP} of {CAP + 8} trials. '
+        f'<a href="/eval/run/{MANY}?all=1">Show all</a></p>\n{LISTED}'
+    )
+    assert len(_tasks(whole.text)) == CAP and "Show all" not in whole.text
+    assert _over_trials(whole.text).startswith(
+        f'<p class="note">{CAP} trials of arm {ARM_A}.</p>\n{LISTED}'
+    )
+    assert len(_tasks(one_over.text)) == CAP
+    assert _over_trials(one_over.text).startswith(
+        f'<p class="note">Showing {CAP} of {CAP + 1} trials with outcome passed. '
+        f'<a href="/eval/run/{MANY}?outcome=passed&amp;all=1">Show all</a></p>\n{LISTED}'
+    )
+    assert len(_tasks(every.text)) == CAP + 8
+    assert _over_trials(every.text).startswith(LISTED)
