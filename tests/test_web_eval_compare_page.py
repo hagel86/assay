@@ -647,6 +647,11 @@ def test_compare_prints_the_cap_rule_note_when_a_run_has_a_per_trial_cap(differi
 
     assert f'<p class="flag">{CAP_NOTE}</p>\n' in capped
     assert "PR #271" not in uncapped
+    # the note is all that stands between the picker and the cohort header; without it nothing
+    above, _, _ = capped.partition("<h2>Cohort</h2>")
+    assert above.endswith(f'<p class="flag">{CAP_NOTE}</p>\n')
+    above, _, _ = uncapped.partition("<h2>Cohort</h2>")
+    assert above.endswith("</form>\n")
 
 
 # --- the arms charted: a table of each, and a chart -------------------------------------------
@@ -829,6 +834,45 @@ def test_cross_cohort_url_charts_no_arm_of_the_other_cohort(unlike_too: Site) ->
     assert "<td>unmatched" in page
 
 
+def test_the_table_of_arms_and_its_chart_are_named_and_hold_nothing_else(stored: Site) -> None:
+    """The table of arms and the chart over it are named as a run's page names its own, once
+    each and on both drawings; and between the table's rows no text stands."""
+    page = stored.get(_compare_path(f"{STORED}:{ARM_A}", f"{STORED}:{ARM_B}")).text
+
+    assert page.count('<caption id="pass-rate-caption">Pass rate per arm</caption>') == 1
+    assert page.count('<svg role="img" aria-labelledby="compare-title compare-desc"') == 1
+    assert (
+        page.count('<svg role="img" aria-labelledby="compare-narrow-title compare-narrow-desc"')
+        == 1
+    )
+    for drawing in ("compare", "compare-narrow"):
+        assert page.count(f'<title id="{drawing}-title">Pass rate per arm</title>\n') == 1
+        assert page.count(f'<desc id="{drawing}-desc">') == 1
+    (table,) = re.findall(r'<table class="pass-rate">.*?</table>', rates(page), re.S)
+    words = r"<(?:t[hd][^>]*|caption[^>]*)>.*?</(?:t[hd]|caption)>"  # a cell, the caption
+    bare = re.sub(words, "", table, flags=re.S)
+    assert re.sub(r"<[^>]+>", "", bare).strip("\n") == ""
+
+
+def test_an_arm_the_report_calls_unreliable_is_marked_so_in_the_table_of_arms(
+    paired: Site, tmp_path: Path
+) -> None:
+    """The last cell of an arm's row says unreliable where its run's report says so of it, and
+    nothing where the report does not."""
+    page = paired.get(_compare_path(f"{RUN}:{ARM_A}", f"{PAIR}:{ARM_A}")).text
+    marks = [
+        "unreliable"
+        if json.loads(reported(tmp_path / "assay-eval.yaml", "report", run))["arms"][0][
+            "unreliable"
+        ]
+        else ""
+        for run in (RUN, PAIR)
+    ]
+
+    assert marks == ["unreliable", ""]
+    assert [one[-1] for one in arm_rows(page)] == marks
+
+
 def test_cross_cohort_pair_renders_unmatched_verdict_and_no_charts(unlike_too: Site) -> None:
     """A pair of two cohorts is not ranked, and where its task diff would stand the page says
     why the two are not charted together; a pair of one cohort reads no such sentence."""
@@ -841,6 +885,9 @@ def test_cross_cohort_pair_renders_unmatched_verdict_and_no_charts(unlike_too: S
     ) in page
     assert "Task diff" not in page
     assert "Cost against pass rate" not in page and "Tool calls" not in page
+    assert arm_head(page)[-2] == (
+        f"Pass@1 on the 0 tasks valid in both {PAIR}:{ARM_A} and {UNALIKE}:{ARM_A}"
+    )
     alike = unlike_too.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
     assert "not charted together" not in alike
     assert "<h2>Task diff</h2>" in alike
@@ -886,6 +933,8 @@ def test_an_arm_of_a_run_with_no_finished_trial_is_listed_and_draws_no_point(
 
     # named by its run too, as the arm not drawn is of the same id
     assert chart_labels(page) == ["pair-2026-12-07\u2026"]
+    after = charted.get(_compare_path(f"{PENDING}:{ARM_A}", f"{PAIR}:{ARM_A}")).text
+    assert chart_labels(after) == ["pair-2026-12-07\u2026"]  # named by run too, as above
     assert arm_rows(page)[1] == [
         f"{PENDING}:{ARM_A}",
         "m1",
@@ -935,6 +984,7 @@ def test_chart_desc_and_summary_say_the_delta_is_on_the_tasks_valid_in_both_when
     alike = charted.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
     assert "dots are pass@1" not in alike
     assert alike.count("has the highest pass rate") == len(descs(alike)) + 1
+    assert summary_of(alike) == "arm-a has the highest pass rate, 50.0%."
 
 
 def test_compare_chart_desc_equals_its_summary(charted: Site) -> None:
