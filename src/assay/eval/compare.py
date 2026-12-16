@@ -717,3 +717,8 @@ def _task_counts(trials: Sequence[EvalTrial]) -> dict[str, Side]:
         if trial.outcome == Outcome.PASSED.value:
             passed[trial.task_id] = passed.get(trial.task_id, 0) + 1
     return {task: Side(passed.get(task, 0), count) for task, count in valid.items()}
+
+
+def cohorts(store: EvalStore, *arms: ArmRef | str) -> tuple[()]:
+    """STUB"""
+    return ()
