@@ -847,3 +847,20 @@ def test_a_zero_is_drawn_as_no_bar_and_written_as_zero() -> None:
 def test_no_bar_text_renders_under_11px_in_a_360px_window() -> None:
     for markup in re.findall(r"<svg [^>]*>.*?</svg>", _bars(BARS), re.S):
         assert smallest_text_px(markup) >= 11
+
+
+def test_on_the_narrow_drawing_a_tick_that_would_leave_the_view_stays_inside_it() -> None:
+    """The last tick of the narrow drawing stands at the plot's right edge, where a value of
+    six characters would be cut off by the edge of the view: it is kept inside, to the width
+    of half the value."""
+    narrow, _ = svg_of(_bars([charts.Bar("arm-a", 44.0, 44.0)]), "narrow")  # a scale of 50
+
+    said = {text_of(one): attr(one, "x") for one in tagged(narrow, "tick")}
+    assert said == {
+        "0.0 s": "120",
+        "12.5 s": "176",
+        "25.0 s": "232",
+        "37.5 s": "288",
+        "50.0 s": "337.68",
+    }
+    assert 337.68 + 0.62 * 12 * len("50.0 s") / 2 <= 360
