@@ -13,18 +13,20 @@ them without asking, with the way back to all of them.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
 import pytest
 import yaml
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
-from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, served, shown
+from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, item, served, shown
 from test_web_charts import attr, by_id, smallest_text_px, tagged, text_of
 from test_web_eval_pages import (
     ARM_A,
@@ -640,6 +642,7 @@ def test_run_trial_filter_rejects_an_unknown_value_with_404(
 
 # --- one page of a run's trials at most, and the way to all of them ------------------------------
 
+REFS = "refs-2026-12-10"  # a run of one passed trial of a record, its statement ref replaced
 MANY = "many-2026-12-11"  # 200 passed trials on one arm, eight trials of every kind on the other
 CAP = 200
 RATES = "github:acme/rates"
@@ -691,3 +694,98 @@ def test_run_trials_are_capped_with_a_show_all_link(many: Site) -> None:
     )
     assert len(_tasks(every.text)) == CAP + 8
     assert _over_trials(every.text).startswith(LISTED)
+
+
+# --- the links a run's page makes: a statement's text, an arm's trials ---------------------------
+
+
+def test_statement_ref_is_quoted_in_its_path(site: Site, tmp_path: Path) -> None:
+    """A statement's ref is one segment of the path to its text, whatever it holds, and the page
+    that path names reads the segment back as the ref it was."""
+    odd = 'ref/one?two=3&four#five"six'
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, load_eval_config(tmp_path / "assay-eval.yaml"), REFS, (ARM_A,))
+        planned = make_trial(store, REFS, ARM_A, OTHER, Outcome.PASSED)
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_trials SET statement_ref = ? WHERE trial_id = ?",
+                (odd, planned.trial_id),
+            )
+    listing = site.get(f"/eval/run/{REFS}").text
+    trial_page = site.get(trial_path(REFS, ARM_A, OTHER)).text
+
+    href = f"{item(OTHER)}/statement/{quote(odd, safe='')}"
+    for page in (listing, trial_page):
+        assert f'<a href="{href}">' in page
+        assert f"/statement/{odd}" not in page
+    answer = site.get(href)
+    assert answer.status == 404
+    assert shown(f"No statement of {OTHER} is named {odd}.") in answer.text
+
+
+def _linked(text: str, pattern: str) -> str:
+    """The one link ``pattern`` finds in ``text``, as a browser reads it; none, or several,
+    fails the test."""
+    found = re.findall(pattern, text)
+    assert len(found) == 1, (len(found), pattern)
+    return html.unescape(found[0])
+
+
+def _rows(page: str, after: str) -> list[str]:
+    """The rows of the first table after ``after`` in ``page``, each as its markup."""
+    body = _after(_after(page, after), "<tbody>")
+    return re.findall(r"<tr>.*?</tr>\n", body[: body.index("</tbody>")], re.S)
+
+
+def test_an_arm_s_name_links_to_its_trials_and_its_outcomes_to_the_trials_that_ended_in_them(
+    site: Site,
+) -> None:
+    """In the arms table an arm's name is a link to its trials alone, and each outcome it
+    counted a link to the trials that ended in it: one failing trial of one arm is two pages
+    from the run, whatever the run's size."""
+    page = site.get(f"/eval/run/{RUN}").text
+    first, second = _rows(page, "<h2>Arms</h2>")
+
+    assert f'<td><a href="/eval/run/{RUN}?arm={ARM_A}">{ARM_A}</a></td>' in first
+    assert (
+        '<a href="/eval/run/night-2026-12-09?arm=arm-a&amp;outcome=infra_error">infra_error=1</a>, '
+        '<a href="/eval/run/night-2026-12-09?arm=arm-a&amp;outcome=passed">passed=1</a>'
+    ) in first
+    failed = _linked(second, r'href="([^"]+)">failed_tests=1</a>')
+    assert failed == f"/eval/run/{RUN}?arm={ARM_B}&outcome=failed_tests"
+    assert _trials(site.get(failed).text) == [[ARM_B, OTHER, "0", "done", "failed_tests"]]
+    arm = _linked(page, rf'<td><a href="([^"]+)">{ARM_A}</a></td>')
+    assert {row[0] for row in _trials(site.get(html.unescape(arm)).text)} == {ARM_A}
+
+
+def test_show_all_and_arm_links_survive_identifiers_with_query_characters(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run and an arm whose names hold every character a path or a query gives a meaning to.
+    The links built from them — to the arm's trials, to its failed ones, to all of a list cut
+    short — come back whole, and each leads to the page it names."""
+    odd_run, odd_arm = 'run&2026-12-11?x"y#z/1', 'arm&b?c"d#e'
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, odd_run, (odd_arm,), status="finished")
+        for number in range(CAP + 1):
+            make_trial(store, odd_run, odd_arm, f"{RATES}:{number}", Outcome.PASSED)
+        make_trial(store, odd_run, odd_arm, f"{RATES}:failed", Outcome.FAILED_TESTS)
+    base = f"/eval/run/{quote(odd_run, safe='')}"
+    page = site.get(base).text
+
+    assert len(_tasks(page)) == CAP
+    to_all = r'<a href="([^"]+)">Show all</a>'
+    every = _linked(page, to_all)
+    assert every == f"{base}?all=1"
+    assert len(_tasks(site.get(every).text)) == CAP + 2
+    arm = _linked(page, rf'<td><a href="([^"]+)">{re.escape(shown(odd_arm))}</a></td>')
+    assert arm == f"{base}?{urlencode({'arm': odd_arm})}"
+    failed = _linked(page, r'href="([^"]+)">failed_tests=1</a>')
+    assert failed == f"{base}?{urlencode({'arm': odd_arm, 'outcome': 'failed_tests'})}"
+    assert _tasks(site.get(failed).text) == [f"{RATES}:failed"]
+    cut = site.get(arm).text
+    assert _linked(cut, to_all) == f"{base}?{urlencode({'arm': odd_arm, 'all': '1'})}"
+    assert len(_tasks(site.get(_linked(cut, to_all)).text)) == CAP + 2
