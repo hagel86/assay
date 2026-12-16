@@ -749,7 +749,7 @@ def test_the_cap_rule_note_stands_where_only_an_arm_of_another_cohort_set_a_cap(
 
 DROPS = "drops-2026-12-04"  # two arms over two tasks: arm-a's trial of OTHER was an infra error
 EPOCHS = "epochs-2026-12-03"  # one arm whose one task has two epochs, one passed and one failed
-REPEATS = "repeats-2026-12-10"  # one arm whose one task passed at both its epochs, its other an error
+REPEATS = "repeats-2026-12-10"  # one arm: its one task passed at both epochs, its other an error
 PENDING = "pending-2026-12-02"  # one arm whose one trial never finished
 HALF = "half-2026-12-01"  # two arms with half their trials excluded, no config a report reads
 UNPLOTTED = "not charted: other cohort"
@@ -948,9 +948,7 @@ def test_an_arm_of_another_cohort_has_a_row_of_two_cells_the_second_spanning_the
     page = unlike_too.get(_compare_path(*chosen)).text
 
     assert len(arm_head(page)) == 10
-    assert (
-        f'<tr><th scope="row">{chosen[1]}</th><td colspan="9">{UNPLOTTED}</td></tr>\n' in page
-    )
+    assert f'<tr><th scope="row">{chosen[1]}</th><td colspan="9">{UNPLOTTED}</td></tr>\n' in page
     assert page.count(f'<th scope="row">{chosen[1]}</th>') == 1
 
 

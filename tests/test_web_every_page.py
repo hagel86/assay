@@ -786,8 +786,10 @@ def test_hostile_values_never_reach_a_page_as_markup(
     first, second = (f"{names['run']}:{names['arm']}", f"{names['again']}:{names['other']}")
     chosen = urlencode([("arm", first)])
     # the two arms chosen, and their pair named in the query the other way round
-    compared = urlencode([("arm", first), ("arm", second)]) + "&" + urlencode(
-        [("a", second), ("b", first)]
+    compared = (
+        urlencode([("arm", first), ("arm", second)])
+        + "&"
+        + urlencode([("a", second), ("b", first)])
     )
     asked: list[tuple[str, Reply]] = [
         (path, site.get(path))
@@ -812,11 +814,18 @@ def test_hostile_values_never_reach_a_page_as_markup(
     with served(review_app(root, config)) as unfit:
         asked.append(("a config whose catalog cannot be read", unfit.get("/eval/")))
 
-    assert [
-        reply.status for _, reply in asked
-    ] == [200, 200, 200, 404, 404, 200, 200, 200, 404, 500], [
-        (asked_by, reply.status) for asked_by, reply in asked
-    ]
+    assert [reply.status for _, reply in asked] == [
+        200,
+        200,
+        200,
+        404,
+        404,
+        200,
+        200,
+        200,
+        404,
+        500,
+    ], [(asked_by, reply.status) for asked_by, reply in asked]
     pages = [(asked_by, reply.text) for asked_by, reply in asked]
     for asked_by, page in pages:
         # what the policy forbids, a script tag of the page's own, and one end of a title: the
