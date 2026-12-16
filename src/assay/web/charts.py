@@ -261,7 +261,7 @@ def _mark(point: Point) -> str:
 
 _GAP = 4.0  # between the two bars of one arm, wide
 _BAR = 30.0  # how wide a bar is where there is room for it
-_ROOM = 50.0  # the width an upright value needs: the widest, six characters, is 48.4
+_TURNED_FROM = 8  # the arms from which a value is turned to read along its bar
 _HEADROOM = 1.12  # how far the scale reaches over the tallest bar, for the value over it
 _TURNED_HEADROOM = 1.3  # the same where the values are turned to read along the bars
 _BLOCK = 86.0  # the height of one arm's row, narrow: its name, then a value and a bar, twice
@@ -375,7 +375,7 @@ def _bars_wide(
     left = _plot_left([said(scale * step) for scale in scales for step in _TICKS])
     slot = (_WIDE_RIGHT - left) / len(bars)  # the width one arm's column has
     width = min(_BAR, (slot - _GAP) / 2)
-    upright = slot >= _ROOM
+    upright = len(bars) < _TURNED_FROM
     top = scales[0] if upright else scales[1]
     edge, words_at = _n(left), _n(left - _TICK_GAP)
     out = [
