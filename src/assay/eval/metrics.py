@@ -389,12 +389,30 @@ def unmeasured_by(stored: Mapping[str, Any], arm: EvalArm, at_hand: EvalConfig) 
         rule = at_hand.replay.store
     if rule != STORED_ALL:
         return KEPT_NONE if rule == STORED_NONE else KEPT_FAILED_ONLY
-    adapter = _said(stored, "harnesses", arm.harness, "adapter")
+    adapter = _stored_adapter(stored, arm.harness)
     if adapter is None:
         adapter = next((one.adapter for one in at_hand.harnesses if one.name == arm.harness), None)
     if adapter == _CLI:
         return f"the {_CLI} adapter emits no events"
     return None
+
+
+def _stored_adapter(stored: Mapping[str, Any], harness: str) -> str | None:
+    """The adapter of the ``harness`` the ``stored`` config names, None where it names no such
+    one: a run stores its harnesses as a list of specs, each with its name."""
+    named = _said(stored, "harnesses")
+    if not isinstance(named, list):
+        return None
+    return next(
+        (
+            one["adapter"]
+            for one in named
+            if isinstance(one, dict)
+            and one.get("name") == harness
+            and isinstance(one.get("adapter"), str)
+        ),
+        None,
+    )
 
 
 def _said(stored: Mapping[str, Any], *path: str) -> Any:
