@@ -524,7 +524,7 @@ def plan_page(catalog: FileCatalog, config: EvalConfig, t: Pen) -> Response:
         200,
         "Plan a run",
         _PLAN.format(
-            head=_head(t, "Plan a run", ("Compare arms", "/eval/compare")),
+            head=_head(t, "Plan a run"),  # no crumb: the page above is a destination of the nav
             tasks=t(str(len(selection.tasks))),
             epochs=t(str(planned.epochs)),
             trials=t(str(len(planned.items))),
