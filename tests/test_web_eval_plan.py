@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import http.client
 import re
+import shutil
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from socketserver import BaseServer
@@ -39,11 +41,11 @@ from test_web_eval_run_pages import rows_of
 from assay.catalog.records import AdmissionStatus
 from assay.catalog.store import FileCatalog
 from assay.config import load_config
-from assay.eval.config import load_eval_config
+from assay.eval.config import eval_config_hash, load_eval_config
 from assay.eval.paired import mde, power
 from assay.eval.run import plan
 from assay.eval.tasks import select_tasks
-from assay.eval.types import EvalConfig
+from assay.eval.types import EvalConfig, canonical_json
 from assay.web.app import run_web
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
@@ -116,7 +118,8 @@ def app_over(
         yield running, eval_config
 
 
-GIVEN = "configs/assay-eval.yaml"  # the path an app is given for its eval config
+GIVEN = "assay-eval.yaml"  # a config's path as it is typed on a command line
+MARKED_UP = "<configs>/assay-eval.yaml"  # one with markup in it, to be written as text
 
 
 # --- what the page is ----------------------------------------------------------------------------
@@ -328,35 +331,69 @@ def test_beyond_five_hundred_tasks_the_figures_stand_on_five_hundred_and_say_so(
 # --- the command ---------------------------------------------------------------------------------
 
 
+def _loaded_from(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str) -> EvalConfig:
+    """The site's eval config, loaded from the file at ``given``, a path relative to the
+    directory the command is typed in."""
+    written = write_eval_config(tmp_path)
+    path = tmp_path / given
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path != written:
+        shutil.copy(written, path)
+    monkeypatch.chdir(tmp_path)
+    return load_eval_config(given)
+
+
+def test_the_config_says_the_path_it_was_loaded_from_and_that_is_no_part_of_what_it_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config read from a file says the path it was read from, as it was given. That is no
+    part of what the config says: read from the one file by two paths, the two are one config
+    — equal, of one hash and of one stored form, neither naming a path."""
+    write_eval_config(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    typed = load_eval_config(GIVEN)
+    absolute = load_eval_config(tmp_path / GIVEN)
+
+    assert getattr(typed, "given_path", None) == GIVEN, "the path, as it was given"
+    assert getattr(absolute, "given_path", None) == str(tmp_path / GIVEN)
+    assert typed == absolute
+    assert canonical_json(typed) == canonical_json(absolute)
+    assert eval_config_hash(typed) == eval_config_hash(absolute)
+    assert GIVEN not in canonical_json(typed)
+
+
 def test_plan_shows_the_cli_command_with_the_config_path_in_a_code_element(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The command names the eval config by the path the app was given for it, as it was
-    given — not by where the file is found to be; a path with markup in it is written as
-    text; and where the app was given none, the command says so in place of a path."""
-    with app_over(tmp_path, monkeypatch, FEW) as (_, eval_config):
-        asked = [GIVEN, "<configs>/assay-eval.yaml", None]
-        pages = []
-        for given in asked:
-            with served(review_app(tmp_path, eval_config, path=given)) as running:
-                pages.append(running.get(PLAN).text)
+    """The command names the eval config by the path it was given by — the path the config was
+    loaded from, as it was given; a path with markup in it is written as text; and where the
+    config names no path, the command says so in its place."""
+    _admitted(tmp_path, FEW)
+    typed = _loaded_from(tmp_path, monkeypatch, GIVEN)
+    marked_up = _loaded_from(tmp_path, monkeypatch, MARKED_UP)
+    pages = []
+    for config in (typed, marked_up, replace(typed, given_path=None)):
+        with served(review_app(tmp_path, config)) as running:
+            pages.append(running.get(PLAN).text)
 
-    assert [_command(one) for one in pages[:2]] == [
+    assert [_command(one) for one in pages] == [
         f"assay eval run --config {GIVEN}",
-        "assay eval run --config <configs>/assay-eval.yaml",
+        f"assay eval run --config {MARKED_UP}",
+        "assay eval run --config <the path of the eval config>",
     ]
-    assert "&lt;configs&gt;/assay-eval.yaml" in pages[1] and "<configs>" not in pages[1]
-    assert _command(pages[2]) == "assay eval run --config <the path of the eval config>"
+    assert "&lt;configs&gt;/assay-eval.yaml" in pages[1] and MARKED_UP not in pages[1]
 
 
-def test_the_served_plan_page_names_the_config_by_the_path_the_app_was_given(
+def test_the_served_plan_page_names_the_config_by_its_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`assay web` builds its app with the path its eval config was given by, so the plan page
-    it serves names the config by that path."""
+    """`assay web` serves the plan page over the eval config it was given, and the page names
+    the config by the path that config was loaded from."""
     entry = source_entry("payments-core", "acme/payments-core")
     entry["auth"] = {"method": "token", "token_env": TOKEN_ENV}
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    _admitted(tmp_path, FEW)
+    eval_config = _loaded_from(tmp_path, monkeypatch, GIVEN)
     pages: list[tuple[int, str]] = []
 
     def one_plan_page(server: ThreadingHTTPServer) -> None:
@@ -377,10 +414,7 @@ def test_the_served_plan_page_names_the_config_by_the_path_the_app_was_given(
     monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", one_plan_page)
 
     served_ = run_web(
-        load_config(str(write_config(tmp_path, [entry]))),
-        port=0,
-        eval_config=load_eval_config(write_eval_config(tmp_path)),
-        eval_config_path=GIVEN,
+        load_config(str(write_config(tmp_path, [entry]))), port=0, eval_config=eval_config
     )
 
     assert served_ == 0

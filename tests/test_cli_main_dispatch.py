@@ -414,23 +414,6 @@ def test_web_hands_the_eval_config_it_is_given_to_run_web(monkeypatch: pytest.Mo
     assert handed is eval_config, handed
 
 
-def test_web_hands_the_path_of_the_eval_config_it_is_given_to_run_web(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With an eval config given, the web command hands its path on beside the config, as it
-    was given; the plan page writes the path into the command it shows."""
-    _fake_loaders(monkeypatch)
-    eval_config = _FakeConfig()
-    monkeypatch.setattr(cli, "load_eval_config", lambda _path: eval_config)
-    handled: _Handled = []
-    monkeypatch.setattr(cli, "run_web", _recorder(handled))
-
-    rc = cli.main(["web", "--config", "collector.yaml", "--eval-config", "configs/assay-eval.yaml"])
-
-    assert rc == 0
-    assert handled[0][1].get("eval_config_path") == "configs/assay-eval.yaml", handled
-
-
 def test_an_eval_config_the_web_command_cannot_read_is_said_by_its_own_file(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
