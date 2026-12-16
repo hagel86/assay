@@ -195,14 +195,13 @@ def test_dot_whisker_writes_one_chart_and_its_summary() -> None:
         '<line class="cap series-1" x1="120" y1="26" x2="120" y2="36"/>\n'
         '<line class="cap series-1" x1="142.4" y1="26" x2="142.4" y2="36"/>\n'
         '<circle class="point series-1" cx="120" cy="31" r="4.5"/>\n'
-        '<text class="chart-value" x="150.4" y="31" dominant-baseline="middle">0.0%</text>\n'
+        '<text class="chart-value" x="143" y="23" text-anchor="middle">0.0%</text>\n'
         '<text class="chart-label" x="8" y="61" dominant-baseline="middle">arm-b</text>\n'
         '<line class="whisker series-2" x1="321.6" y1="61" x2="344" y2="61"/>\n'
         '<line class="cap series-2" x1="321.6" y1="56" x2="321.6" y2="66"/>\n'
         '<line class="cap series-2" x1="344" y1="56" x2="344" y2="66"/>\n'
         '<circle class="point series-2" cx="344" cy="61" r="4.5"/>\n'
-        '<text class="chart-value" x="313.6" y="61" text-anchor="end" '
-        'dominant-baseline="middle">100.0%</text>\n'
+        '<text class="chart-value" x="321" y="53" text-anchor="middle">100.0%</text>\n'
         "</svg>\n"
         '<p class="summary">arm-b has the highest pass rate, 100.0%.</p>\n'
     )
@@ -261,6 +260,33 @@ def test_the_summary_is_the_description_and_takes_a_note() -> None:
     assert summary.endswith("100.0%. dots are each arm&#x27;s own")
 
 
+def test_where_arms_tie_for_the_highest_rate_the_summary_names_each_of_them() -> None:
+    """One arm ahead is named as the one with the highest rate; where two or more share the
+    highest rate each is named and the line says they share it, so none of them is read as
+    the one ahead."""
+    tied = [
+        charts.dot_whisker(
+            [
+                charts.Point("arm-a", 0.5, 0.4, 0.6, 12),
+                charts.Point("arm-b", 0.5, 0.3, 0.7, 12),
+            ],
+            T,
+        ),
+        charts.dot_whisker(
+            [
+                charts.Point("arm-a", 1.0, 1.0, 1.0, 12),
+                charts.Point("arm-b", 1.0, 1.0, 1.0, 12),
+                charts.Point("arm-c", 0.0, 0.0, 0.0, 12),
+                charts.Point("arm-d", 1.0, 1.0, 1.0, 12),
+            ],
+            T,
+        ),
+    ]
+
+    assert tied[0].count("arm-a and arm-b share the highest pass rate, 50.0%.") == 3
+    assert tied[1].count("arm-a, arm-b and arm-d share the highest pass rate, 100.0%.") == 3
+
+
 def test_a_series_takes_its_colour_from_the_first_four_in_order_and_round() -> None:
     six = [charts.Point(f"arm-{n}", n / 10, n / 10, n / 10, 12) for n in range(1, 7)]
 
@@ -296,12 +322,26 @@ def test_a_value_is_written_under_its_whisker_once_the_whisker_reaches_95() -> N
     assert attr(tagged(at_the_line, "chart-value")[0], "y") == "56.7"  # under the bottom end
 
 
-def test_a_value_goes_beside_its_point_where_its_whisker_runs_the_whole_plot() -> None:
+def _box(element: ET.Element, size: float) -> tuple[float, float, float, float]:
+    """Where the text of ``element`` stands, read widely: each of its characters 0.62 of the
+    type's size across — wider than any of ``100.0%`` is in a common face — and its line 0.75
+    of it tall over its baseline. Left, top, right and bottom."""
+    x, y = float(attr(element, "x")), float(attr(element, "y"))
+    half = len(text_of(element)) * 0.62 * size / 2
+    anchor = element.get("text-anchor")
+    left = x - half if anchor == "middle" else x - 2 * half if anchor == "end" else x
+    return left, y - 0.75 * size, left + 2 * half, y
+
+
+def test_a_value_goes_over_its_point_where_its_whisker_runs_the_whole_plot() -> None:
     """Under the whisker is where a value goes once the whisker reaches 95%, so long as the
-    whisker's bottom end leaves room there: below a tenth it runs the whole plot, and the value
-    is written beside the point instead, where no name of an arm stands."""
+    whisker's bottom end leaves room there: below a tenth it runs the whole plot and neither
+    end has room. The value then goes over the point, on its own column; where the point is
+    itself near the top, under it."""
     under = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.5, 0.1, 1.0, 12)], T))[0]
-    beside = svg_of(charts.dot_whisker([charts.Point("arm-b", 0.5, 0.09, 1.0, 12)], T))[0]
+    over = svg_of(charts.dot_whisker([charts.Point("arm-b", 0.5, 0.09, 1.0, 12)], T))[0]
+    near_top = svg_of(charts.dot_whisker([charts.Point("arm-c", 0.96, 0.05, 1.0, 12)], T))[0]
+    at_the_line = svg_of(charts.dot_whisker([charts.Point("arm-d", 0.95, 0.05, 1.0, 12)], T))[0]
 
     (value,) = tagged(under, "chart-value")
     assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
@@ -309,29 +349,85 @@ def test_a_value_goes_beside_its_point_where_its_whisker_runs_the_whole_plot() -
         "190.2",
         "middle",
     )
-    (value,) = tagged(beside, "chart-value")
-    assert (attr(value, "x"), attr(value, "y"), value.get("text-anchor")) == (
-        "234",
-        "107",
-        None,
+    (value,) = tagged(over, "chart-value")
+    assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
+        "226",
+        "95",
+        "middle",
     )
+    (value,) = tagged(near_top, "chart-value")
+    assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
+        "226",
+        "38.12",
+        "middle",
+    )
+    (value,) = tagged(at_the_line, "chart-value")
+    assert (attr(value, "y")) == "39.9"  # 95% itself is near the top: under the point
 
 
-def test_on_the_narrow_drawing_a_value_goes_behind_its_whisker_from_75() -> None:
-    """Beside the whisker's far end is where a value goes; where that end reaches the last
-    quarter of the plot there is no longer room, and from 75% up it goes behind the near end,
-    ending there."""
-    beside = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.7, 0.65, 0.74, 12)], T), "narrow")[
+def test_on_the_wide_drawing_no_value_leaves_the_plot_or_reaches_another_arm_s_marks() -> None:
+    """Nine arms, every interval running the whole plot and every rate the same: the most a
+    wide drawing is asked to hold. Each value stands over its own column's point, inside the
+    plot, clear of every other column's whisker, caps and point."""
+    crowded = [charts.Point(f"arm-{n}", 0.5, 0.0, 1.0, 2) for n in range(9)]
+    wide, _ = svg_of(charts.dot_whisker(crowded, T))
+
+    columns = [float(attr(one, "cx")) for one in tagged(wide, "point")]
+    assert columns[-1] > 380  # the last column stands this near the plot's right edge
+    for value, own in zip(tagged(wide, "chart-value"), columns, strict=True):
+        left, _, right, _ = _box(value, 13)
+        assert 44 <= left and right <= 408
+        for other in columns:
+            if other != own:
+                assert right < other - 6 or left > other + 6, (own, other, left, right)
+
+
+def test_on_the_narrow_drawing_a_value_stands_over_its_row() -> None:
+    """The narrow drawing gives its names a column of their own and its plot the rest. A value
+    stands over its row, on its point; where the point is at an end of the plot it is kept
+    inside the plot, beside the point, rather than over a name or off the drawing."""
+    middle = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.7, 0.65, 0.74, 12)], T), "narrow")[
         0
     ]
-    behind = svg_of(charts.dot_whisker([charts.Point("arm-b", 0.7, 0.65, 0.75, 12)], T), "narrow")[
-        0
-    ]
+    ends = svg_of(
+        charts.dot_whisker(
+            [
+                charts.Point("arm-b", 0.0, 0.0, 0.5, 12),
+                charts.Point("arm-c", 1.0, 0.5, 1.0, 12),
+            ],
+            T,
+        ),
+        "narrow",
+    )[0]
 
-    (value,) = tagged(beside, "chart-value")
-    assert (attr(value, "x"), value.get("text-anchor")) == ("293.76", None)
-    (value,) = tagged(behind, "chart-value")
-    assert (attr(value, "x"), attr(value, "text-anchor")) == ("257.6", "end")
+    (value,) = tagged(middle, "chart-value")
+    assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
+        "276.8",
+        "23",
+        "middle",
+    )
+    first, last = tagged(ends, "chart-value")
+    assert (attr(first, "x"), attr(first, "y")) == ("143", "23")
+    assert (attr(last, "x"), attr(last, "y")) == ("321", "53")
+
+
+def test_on_the_narrow_drawing_no_value_stands_over_a_name_or_off_the_plot() -> None:
+    """A name keeps sixteen characters in the column left of the plot, and a point may stand
+    at either end of the plot with its interval over the whole of it: wherever the value goes
+    it stays inside the plot, over its own row and clear of its caps."""
+    anywhere = [
+        charts.Point("abcdefghijklmnop", value, 0.0, 1.0, 2)
+        for value in (0.0, 0.03, 0.2, 0.5, 0.97, 1.0)
+    ]
+    narrow, _ = svg_of(charts.dot_whisker(anywhere, T), "narrow")
+
+    values = tagged(narrow, "chart-value")
+    assert [one.get("text-anchor") for one in values] == ["middle"] * 6
+    for number, value in enumerate(values):
+        left, top, right, bottom = _box(value, 12)
+        row = 31 + 30 * number  # where each row's whisker stands
+        assert 120 <= left and right <= 344
+        assert row - 25 <= top and bottom <= row - 5
 
 
 def test_a_name_of_sixteen_characters_is_whole_and_the_seventeenth_is_cut() -> None:

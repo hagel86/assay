@@ -669,8 +669,13 @@ section > h2:first-child {
   fill: var(--muted);
 }
 
+/* a value written over its own whisker hides the line behind its outline */
 .chart .chart-value {
   fill: var(--ink);
+  paint-order: stroke;
+  stroke: var(--page);
+  stroke-width: 3;
+  stroke-linejoin: round;
 }
 
 .chart .grid {

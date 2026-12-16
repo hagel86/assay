@@ -2,7 +2,8 @@
 
 A chart is a pure function of its points and of the page's :class:`~assay.web.pages.Pen`:
 it reads nothing and writes nothing. Every word it is given is raw text, cut to its length
-first and escaped after, never the other way round. Its colours are class names the style
+first and escaped after, never the other way round; its ``id`` alone is the page's own word,
+as a table's kind is, and is written as it is given. Its colours are class names the style
 sheet holds, so no chart carries a style attribute or a style sheet of its own, which the
 content security policy allows none of. To a reader a chart is one image — ``role="img"``,
 named by its title and told by its description — and its description says what the summary
@@ -31,17 +32,18 @@ _WIDE_LEFT, _WIDE_RIGHT = 44.0, 408.0
 _TOP, _BOTTOM = 14.0, 192.0
 # the narrow drawing: 360 wide, a column of 112 for the names, its plot from x 120 to 344
 _NARROW_LEFT, _NARROW_RIGHT = 120.0, 344.0
+# half the width of the widest value, 100.0%, in the wide drawing's type: wider than any
+# value in the narrow drawing's. A value written on a point is kept this far inside the plot
+_HALF = 23.0
 _ROW = 30.0  # the height of one arm's row
 _CAP = 6.0  # how far a whisker's cap reaches on either side of it, wide
 # the wide drawing's edges. A value goes over its whisker until the whisker's top end is
 # this near the top of the plot, and under it from there, so long as its bottom end is this
 # far from the bottom: between the two the whisker runs the whole plot, and the value goes
-# beside the point, where no name of an arm stands
+# over the point, on its own column — under it where the point is itself near the top — with
+# the whisker hidden behind the value's own outline
 _NEAR_TOP = 0.95
 _NEAR_BOTTOM = 0.1
-# the narrow drawing's edge: a value goes behind its whisker once the whisker's far end is
-# this far along the plot, as beside it there would be no room left for the value
-_NEAR_END = 0.75
 _CROWDED = 4  # the arms up to which a name keeps its sixteen characters, wide
 
 
@@ -61,13 +63,18 @@ def dot_whisker(
     points: Sequence[Point], t: Pen, id: str = "p", *, note: str = "", title: str = TITLE
 ) -> str:
     """A pass rate per arm: a point at each arm's value on a 0 to 100% scale, the whisker of
-    its interval through it and its value written beside it. The description, and the summary
-    line under the drawing, name the arm with the highest rate; ``note`` is said after that,
-    in both. No point to draw gives the summary line alone."""
+    its interval through it and its value written by it. The description, and the summary
+    line under the drawing, name the arm with the highest rate — each of them, where they tie
+    — and say ``note`` after that. No point to draw gives the summary line alone."""
     if not points:
         return nothing_to_draw()
-    highest = max(points, key=lambda one: one.value)
-    summary = f"{highest.label} has the highest pass rate, {_pct(highest.value)}."
+    top = max(one.value for one in points)
+    leaders = [one.label for one in points if one.value == top]
+    summary = (
+        f"{leaders[0]} has the highest pass rate, {_pct(top)}."
+        if len(leaders) == 1
+        else f"{_and(leaders)} share the highest pass rate, {_pct(top)}."
+    )
     if note:
         summary = f"{summary} {note}"
     said = t(summary)
@@ -108,19 +115,17 @@ def _wide(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> st
         series = _series(index)
         center = _WIDE_LEFT + slot * (index + 0.5)
         x = _n(center)
+        kept = _n(_inside(center, _WIDE_LEFT, _WIDE_RIGHT))
         near, far = _n(center - _CAP), _n(center + _CAP)
         top, bottom, at = (_n(_y(one)) for one in (point.high, point.low, point.value))
         out.append(f'<line class="whisker {series}" x1="{x}" y1="{top}" x2="{x}" y2="{bottom}"/>\n')
         for y in (top, bottom):  # a cap across each end, so one of no length is seen
             out.append(f'<line class="cap {series}" x1="{near}" y1="{y}" x2="{far}" y2="{y}"/>\n')
         out.append(f'<circle class="{_mark(point)} {series}" cx="{x}" cy="{at}" r="4.5"/>\n')
-        if point.high < _NEAR_TOP:
-            place = f'x="{x}" y="{_n(_y(point.high) - 8)}" text-anchor="middle"'
-        elif point.low >= _NEAR_BOTTOM:
-            place = f'x="{x}" y="{_n(_y(point.low) + 16)}" text-anchor="middle"'
-        else:
-            place = f'x="{_n(center + 8)}" y="{_n(_y(point.value) + 4)}"'
-        out.append(f'<text class="chart-value" {place}>{_pct(point.value)}</text>\n')
+        out.append(
+            f'<text class="chart-value" x="{kept}" y="{_n(_over(point))}" text-anchor="middle">'
+            f"{_pct(point.value)}</text>\n"
+        )
         out.append(
             f'<text class="chart-label" x="{x}" y="204" text-anchor="end" '
             f'transform="rotate(-45 {x} 204)">{t(_cut(point.label, limit))}</text>\n'
@@ -160,16 +165,29 @@ def _narrow(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> 
         for x in (left, right):  # a cap across each end, so one of no length is seen
             out.append(f'<line class="cap {series}" x1="{x}" y1="{up}" x2="{x}" y2="{down}"/>\n')
         out.append(f'<circle class="{_mark(point)} {series}" cx="{at}" cy="{y}" r="4.5"/>\n')
-        # the value beside the whisker's far end; where that end is near the plot's own,
-        # behind its near end
-        if point.high >= _NEAR_END:
-            label_x, anchor = _n(_x(point.low) - 8), ' text-anchor="end"'
-        else:
-            label_x, anchor = _n(_x(point.high) + 8), ""
-        out.append(f'<text class="chart-value" x="{label_x}" y="{y}"{anchor} ')
-        out.append(f'dominant-baseline="middle">{_pct(point.value)}</text>\n')
+        # the value over its row, on its point, and inside the plot: the names' column is
+        # never written on, and the row's whisker and caps stand clear below it
+        kept = _n(_inside(_x(point.value), _NARROW_LEFT, _NARROW_RIGHT))
+        out.append(
+            f'<text class="chart-value" x="{kept}" y="{_n(row - 8)}" text-anchor="middle">'
+            f"{_pct(point.value)}</text>\n"
+        )
     out.append("</svg>\n")
     return "".join(out)
+
+
+def _over(point: Point) -> float:
+    """How far down the wide drawing a value is written: over its whisker's top end until that
+    comes near the top of the plot, under its bottom end so long as that is off the bottom, and
+    where the whisker runs the whole plot, over the point — under it where the point is itself
+    near the top."""
+    if point.high < _NEAR_TOP:
+        return _y(point.high) - 8
+    if point.low >= _NEAR_BOTTOM:
+        return _y(point.low) + 16
+    if point.value < _NEAR_TOP:
+        return _y(point.value) - 8
+    return _y(point.value) + 17
 
 
 def _legend(points: Sequence[Point]) -> str:
@@ -199,6 +217,18 @@ def _y(value: float) -> float:
 def _x(value: float) -> float:
     """How far along the narrow drawing's plot a rate stands: none of it at the left."""
     return _NARROW_LEFT + (_NARROW_RIGHT - _NARROW_LEFT) * value
+
+
+def _inside(where: float, left: float, right: float) -> float:
+    """``where`` moved to the nearest place at which a value written on it, half of ``_HALF``
+    either side, stands inside a plot from ``left`` to ``right``."""
+    return min(max(where, left + _HALF), right - _HALF)
+
+
+def _and(listed: Sequence[str]) -> str:
+    """``listed`` as one line of prose joins them: two by ``and``, more by commas and a last
+    ``and``."""
+    return ", ".join(listed[:-1]) + " and " + listed[-1]
 
 
 def _n(value: float) -> str:
