@@ -1432,10 +1432,25 @@ def test_timeline_draws_an_incomplete_or_unreliable_point_hollow() -> None:
 
     hollow = [one for one in tagged(wide, "mark") if "point-hollow" in attr(one, "class").split()]
     assert [_at(one) for one in hollow] == [("232", "147.5")]
+    # drawn as the series of that point is, the second: a hollow square
     assert (
-        f'{MARK}<circle class="mark mark-circle point-hollow series-1" cx="0" cy="0" r="4"/>'
-        "</svg> incomplete or unreliable</li>\n" in _timeline()
+        f'{MARK}<rect class="mark mark-square point-hollow series-2" x="-4" y="-4" '
+        'width="8" height="8"/></svg> incomplete or unreliable</li>\n' in _timeline()
     )
+
+
+def test_the_legend_s_hollow_mark_is_drawn_as_its_series_is() -> None:
+    """The hollow mark of the legend takes the shape and the colour of the first series that
+    has a hollow point: a plus drawn in stroke alone where that series is the fifth, dashed
+    as a hollow mark in stroke alone is; and where no series has one, no hollow entry."""
+    fifth = charts.Track("m5", (_step(START, 0.5, hollow=True),))
+    four = tuple(charts.Track(f"m{number}", (_step(START, 0.5),)) for number in range(1, 5))
+
+    assert (
+        f'{MARK}<path class="mark mark-plus point-hollow mark-line series-5" '
+        'd="M-5 0H5M0 -5V5"/></svg> incomplete or unreliable</li>\n' in _timeline((*four, fifth))
+    )
+    assert "point-hollow" not in _timeline(four)
 
 
 def test_timeline_writes_four_marks_of_time_under_the_plot_on_either_drawing() -> None:
