@@ -565,7 +565,8 @@ def _differing(moments: Sequence[Moment]) -> tuple[Moment, ...]:
     moments before it, and whether a line joins it to the point before it."""
     told = []
     for number, moment in enumerate(moments):
-        said = () if number == 0 else _differences(moments[:number], moment)
+        # the first is compared with the none before it, and nothing comes of that
+        said = _differences(moments[:number], moment)
         told.append(
             replace(
                 moment,
