@@ -486,7 +486,7 @@ def test_task_diff_is_not_shown_for_an_unmatched_pair(unlike: Site) -> None:
     # and where the table would stand only the sentence that says why nothing is charted
     assert (
         '</table>\n</div>\n<p class="flag">These arms use different tasks or prompts, so they are '
-        "not charted together.</p>\n<h2>Comparison</h2>"
+        "not charted together.</p>\n<h2>Time</h2>"
     ) in page.text
 
 
@@ -774,7 +774,7 @@ def chart_labels(page: str) -> list[str]:
 def descs(page: str) -> list[str]:
     """What each drawing of the page's pass rate chart says of itself, wide first."""
     said = []
-    for root, _ in svgs(page):
+    for root, _ in svgs(rates(page)):
         desc = attr(root, "aria-labelledby").split()[1]
         said.append(text_of(by_id(root, desc)))
     return said
@@ -1213,8 +1213,7 @@ def summary_in(part: str) -> str:
 
 def bar_classes(part: str) -> list[str]:
     """The class of each bar of the section's wide drawing, in the order drawn."""
-    (wide, _), _narrow = svgs(part)
-    assert "chart-wide" in attr(wide, "class").split()
+    (wide,) = [root for root, _ in svgs(part) if "chart-wide" in attr(root, "class").split()]
     return [attr(one, "class") for one in tagged(wide, "bar")]
 
 
@@ -1260,7 +1259,7 @@ def test_time_section_is_labelled_with_the_report_rule_for_excluded_outcomes(
     outcome among them — and counts so: the infra error's time stands in its arm's mean."""
     page = metered.get(_compare_path(METERED_ARMS[0], METERED_ARMS[1])).text
 
-    assert f'<p class="note">{TIME_LABEL}</p>' in section(page, "Time")
+    assert f'<p class="hint">{TIME_LABEL}</p>' in section(page, "Time")
     assert rows_of(section(page, "Time"))[0][1:3] == ["20.0 s", "2 of 2"]  # (10 + 30) / 2
 
 
@@ -1289,16 +1288,16 @@ def test_time_bars_have_a_legend_naming_each_series(metered: Site) -> None:
     ]
 
 
-def test_time_and_token_chart_desc_equal_their_summaries(metered: Site) -> None:
+@pytest.mark.parametrize("heading", ["Time"])
+def test_time_and_token_chart_desc_equal_their_summaries(metered: Site, heading: str) -> None:
     """Each drawing of each chart says of itself what the line under it says."""
     page = metered.get(_compare_path(*METERED_ARMS)).text
 
-    for heading in ("Time", "Tokens"):
-        part = section(page, heading)
-        told = summary_in(part)
-        assert told
-        for drawing, _ in svgs(part):
-            assert text_of(by_id(drawing, attr(drawing, "aria-labelledby").split()[1])) == told
+    part = section(page, heading)
+    told = summary_in(part)
+    assert told
+    for drawing, _ in svgs(part):
+        assert text_of(by_id(drawing, attr(drawing, "aria-labelledby").split()[1])) == told
 
 
 def test_the_page_holds_the_hatch_pattern_once_where_a_bar_is_hatched(

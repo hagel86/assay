@@ -446,6 +446,7 @@ KINDS = (
     "trials",
     "pairs",
     "task-diff",
+    "time",
 )  # what a table's class names it by
 
 

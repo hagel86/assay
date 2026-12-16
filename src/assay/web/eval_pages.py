@@ -7,6 +7,7 @@ what ``assay eval compare --json`` prints.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from operator import attrgetter
 from urllib.parse import quote, unquote, urlencode
@@ -23,8 +24,10 @@ from assay.eval.metrics import (
     Member,
     ScoredTask,
     Side,
+    Timed,
     cohorts,
     task_flips,
+    timed,
 )
 from assay.eval.replay import (
     STDERR,
@@ -220,6 +223,28 @@ _CHART_ROW = (
     "<td>{mark}</td></tr>\n"
 )
 _OTHER_ROW = '<tr><th scope="row">{arm}</th><td colspan="9">{said}</td></tr>\n'
+_TIME = """<h2>Time</h2>
+<p class="hint">{rule}</p>
+{few}{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All: mean</th>"""
+_TIME += """<th scope="col">All: measured</th><th scope="col">Passing: mean</th>"""
+_TIME += """<th scope="col">Passing: measured</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+</div>
+"""
+_TIME_ROW = (
+    '<tr><th scope="row">{arm}</th><td class="num">{all_mean}</td><td class="num">{n}</td>'
+    '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
+)
+TIME_TITLE = "Agent time per trial"
+TIME_RULE = "agent time; finished trials incl. excluded outcomes"
+NO_PASSING = "no passing trials with a value"
+FEW_TRIALS = "Small sample: fewer than 10 trials measured."
+_FEW = 10  # the trials a mean of an arm's times stands on, under which the section says so
+_NO_TIME = "No arm measured its agent time."
+_HATCHED = re.compile(r'class="bar bar-hatch"')
 _NOT_DEFINED = "not defined"
 _NOT_CHARTED = (
     '<p class="flag">These arms use different tasks or prompts, so they are not charted'
@@ -555,12 +580,15 @@ def _compare_page(
             diff = _task_diff(t, store, arms, pair)
             groups = _charted_first(cohorts(store, *arms), pair)
             view = _cap_note(t, groups) + _cohort(t, groups[0])
+            reports = _reports(store, catalog, config, groups[0])
+            # what each arm charted cost in agent time
+            measures = _measures(t, store, groups[0])
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
         pairs = compared.comparisons if compared is not None else ()
-        view += _pass_rates(t, store, catalog, config, arms, groups, pair, pairs)
+        view += _pass_rates(t, store, reports, arms, groups, pair, pairs)
         if compared is None:  # nothing could be compared: the note says why
-            result = view + diff
+            result = view + diff + measures
         else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
@@ -571,8 +599,10 @@ def _compare_page(
                     p=_p_label(arms, compared.comparisons),
                 )
                 + diff
+                + measures
                 + _COMPARISON.format(json=t(_as_printed(render_compare_json(compared))))
             )
+        result += _hatch(measures)  # the hatching a hatched bar is filled with, held once
     return pages.page(
         t,
         200,
@@ -636,11 +666,24 @@ def _pair_row(t: Pen, one: Comparison) -> str:
     )
 
 
+def _reports(
+    store: EvalStore, catalog: FileCatalog, config: EvalConfig, cohort: Cohort
+) -> dict[str, Report | None]:
+    """The report of each run with an arm in the ``cohort``, built as a run's page builds it,
+    reading no log for a cost; a run with no finished trial has none."""
+    reports: dict[str, Report | None] = {}
+    for run_id in dict.fromkeys(member.run.run_id for member in cohort.members):
+        try:
+            reports[run_id] = build_report(store, run_id, catalog=catalog, config=config, costs={})
+        except EmptyReportError:
+            reports[run_id] = None
+    return reports
+
+
 def _pass_rates(
     t: Pen,
     store: EvalStore,
-    catalog: FileCatalog,
-    config: EvalConfig,
+    reports: Mapping[str, Report | None],
     chosen: Sequence[str],
     groups: Sequence[Cohort],
     pair: tuple[str, str],
@@ -649,15 +692,8 @@ def _pass_rates(
     """The pass rate per arm chosen: a chart over the arms of the first cohort — the pair's
     first arm's — that have a rate, and under it a table of every arm chosen, in the order
     chosen — each of that cohort with what its run's report says of it, and each of another
-    cohort as not charted. The report of a run is built as a run's page builds it, reading no
-    log for a cost."""
+    cohort as not charted."""
     charted = groups[0].members
-    reports: dict[str, Report | None] = {}
-    for run_id in dict.fromkeys(one.run.run_id for one in charted):
-        try:
-            reports[run_id] = build_report(store, run_id, catalog=catalog, config=config, costs={})
-        except EmptyReportError:
-            reports[run_id] = None
     said = {
         (report.run_id, arm.arm_id): arm
         for report in reports.values()
@@ -679,12 +715,7 @@ def _pass_rates(
         one = said.get(_key(member))
         if one is None:
             continue
-        # an arm is named by its own id where no other arm charted has it, and by its run too
-        # where one does
-        named = member.arm.arm_id
-        if [other.arm.arm_id for other in charted].count(named) > 1:
-            named = str(member.ref)
-        if (point := _point_named(named, one)) is not None:
+        if (point := _point_named(_arm_named(member, charted), one)) is not None:
             points.append(point)
     return _RATES.format(
         chart=charts.dot_whisker(points, t, id="compare", note=_dots_note(comparison, said, pair)),
@@ -695,6 +726,15 @@ def _pass_rates(
         ),
         rows=rows,
     )
+
+
+def _arm_named(member: Member, charted: Sequence[Member]) -> str:
+    """How a chart names an arm among the arms it draws: by its own id where no other drawn
+    has it, and by its run too where one does."""
+    named = member.arm.arm_id
+    if [other.arm.arm_id for other in charted].count(named) > 1:
+        return str(member.ref)
+    return named
 
 
 def _key(member: Member) -> tuple[str, str]:
@@ -865,6 +905,61 @@ def _another(arms: Sequence[str], not_this: str) -> str:
     if other is None:
         raise ValueError(f"a pair is two arms, got {not_this} twice")
     return other
+
+
+def _measures(t: Pen, store: EvalStore, cohort: Cohort) -> str:
+    """What each arm of the ``cohort`` charted cost in agent time."""
+    return _time_section(t, store, cohort)
+
+
+def _hatch(measures: str) -> str:
+    """The hatching a hatched bar is filled with, where the ``measures`` drew one: a pattern the
+    page holds once, at its end."""
+    return charts.HATCH if _HATCHED.search(measures) else ""
+
+
+def _time_section(t: Pen, store: EvalStore, cohort: Cohort) -> str:
+    """The agent time of each arm of the ``cohort`` charted: a chart over the arms that hold a
+    time, and a table of every arm with the mean of its finished trials that hold a value and
+    of those that passed, each with how many trials stand behind it beside how many could. A
+    mean that stands on fewer than a few trials is said to."""
+    found = {
+        member: timed(store.trials(member.run.run_id, arm_id=member.arm.arm_id))
+        for member in cohort.members
+    }
+    counted = [one.n for one in found.values() if one.n]
+    few = f'<p class="flag">{FEW_TRIALS}</p>\n' if any(one < _FEW for one in counted) else ""
+    return _TIME.format(
+        rule=t(TIME_RULE),
+        few=few,
+        chart=charts.bars(
+            [
+                charts.Bar(_arm_named(member, cohort.members), one.all_mean, one.passing_mean)
+                for member, one in found.items()
+            ],
+            t,
+            id="time",
+            legend=("All finished trials", "Passing trials"),
+            said=_seconds,
+            title=TIME_TITLE,
+            empty=_NO_TIME,
+        ),
+        table=pages.table_box("time", TIME_TITLE),
+        rows="".join(_time_row(t, member, cohort.members, one) for member, one in found.items()),
+    )
+
+
+def _time_row(t: Pen, member: Member, charted: Sequence[Member], one: Timed) -> str:
+    """One arm of the time table: each mean as the chart writes it or as not measured, and
+    how many trials stand behind it; where no passing trial holds a time, that in words."""
+    passing = NO_PASSING if one.p == 0 else _seconds(one.passing_mean)
+    return _TIME_ROW.format(
+        arm=t(_arm_named(member, charted)),
+        all_mean=t(NOT_MEASURED if one.all_mean is None else _seconds(one.all_mean)),
+        n=t(f"{one.n} of {one.finished}"),
+        passing=t(passing),
+        p=t(f"{one.p} of {one.passed}"),
+    )
 
 
 def _task_diff(t: Pen, store: EvalStore, chosen: Sequence[str], pair: tuple[str, str]) -> str:
