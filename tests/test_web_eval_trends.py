@@ -299,6 +299,70 @@ def test_a_run_with_no_finished_trial_keeps_a_row_and_draws_no_point(
     assert (bare.differences, since.differences) == ((), ())
 
 
+def test_a_change_of_epochs_is_named_and_cut_across_a_run_that_finished_no_trial(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run that finished no trial has no epochs of its own, and hides no change between
+    the runs on either side of it: the two points around it are not joined, on the page as
+    in the series, and the later one's row names the change."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        _wave(clock, store, catalog, configs, "once", {ARM_A: {}}, epochs=1)
+        _wave(clock, store, catalog, configs, "nothing-yet", {ARM_A: {}}, epochs=0)
+        store.plan_trials("nothing-yet", [(ARM_A, TASK_ID, 0)])
+        clock.advance(timedelta(days=1))
+        _wave(clock, store, catalog, configs, "twice", {ARM_A: {}}, epochs=2)
+        found = trends(store, catalog, configs[AT_HAND], (TREND, TREND), BY_MODEL, HARNESS)
+    reply = site.get(f"{TIDES}?cohort={TREND}:{TREND}")
+    wide, _ = svg_of(reply.text)
+
+    (once, bare, twice) = found.series[0].moments
+    assert (bare.differences, twice.differences) == ((), ("epochs 1 → 2",))
+    assert (once.joined, twice.joined) == (True, False)
+    assert tagged(wide, "trend") == [], "no line joins the points on either side of the cut"
+    assert [(row[4], row[-1]) for row in _points(reply.text)] == [
+        ("once: arm-a", ""),
+        ("nothing-yet: arm-a", "no finished trials"),
+        ("twice: arm-a", "epochs 1 → 2"),
+    ]
+
+
+def test_a_change_of_adapter_is_named_and_cut_across_a_run_whose_config_cannot_be_read(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run whose stored config cannot be read has no adapter of its own, and hides no
+    change between the runs on either side of it: its point is joined to the one before it,
+    and not to the one after, whose row names the change."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        _wave(clock, store, catalog, configs, "emitting", {ARM_A: {}}, under=EMITTING)
+        _wave(clock, store, catalog, configs, "unreadable", {ARM_A: {}})
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET config_blob = ? WHERE run_id = 'unreadable'",
+                ("neither-a-digest-nor-none",),
+            )
+        clock.advance(timedelta(days=1))
+        _wave(clock, store, catalog, configs, "scripted", {ARM_A: {}})
+        found = trends(store, catalog, configs[AT_HAND], (TREND, TREND), BY_MODEL, HARNESS)
+    reply = site.get(f"{TIDES}?cohort={TREND}:{TREND}")
+    wide, _ = svg_of(reply.text)
+
+    emitting, unreadable, scripted = found.series[0].moments
+    assert (emitting.adapter, unreadable.adapter, scripted.adapter) == (
+        "claude_code",
+        None,
+        "cli",
+    )
+    assert (unreadable.differences, scripted.differences) == (
+        (),
+        ("adapter claude_code → cli",),
+    )
+    assert (unreadable.joined, scripted.joined) == (True, False)
+    assert len(tagged(wide, "trend")) == 1, "the line before the unreadable run, and none after"
+    assert [row[-1] for row in _points(reply.text)] == ["", "", "adapter claude_code → cli"]
+
+
 def test_trends_reads_each_run_by_the_config_it_stored_and_by_the_one_at_hand(
     site: Site, tmp_path: Path
 ) -> None:
