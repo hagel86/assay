@@ -645,10 +645,9 @@ def many(site: Site, tmp_path: Path) -> Site:
         make_run(store, catalog, config, MANY, (ARM_A, ARM_B), status="finished")
         for number in range(CAP):
             make_trial(store, MANY, ARM_A, f"{RATES}:{number}", Outcome.PASSED)
-        for number, outcome in enumerate(
-            (Outcome.PASSED, Outcome.FAILED_TESTS, Outcome.GRADER_ERROR, None)
-        ):
-            make_trial(store, MANY, ARM_B, f"{RATES}:b{number}", outcome)
+        kinds = (Outcome.PASSED, Outcome.FAILED_TESTS, Outcome.GRADER_ERROR, None)
+        for number in range(8):
+            make_trial(store, MANY, ARM_B, f"{RATES}:b{number}", kinds[number % 4])
     return site
 
 
@@ -678,7 +677,7 @@ def test_run_trials_are_capped_with_a_show_all_link(many: Site) -> None:
     )
     assert len(_tasks(one_over.text)) == CAP
     assert _over_trials(one_over.text).startswith(
-        f'<p class="note">Showing {CAP} of {CAP + 1} trials with outcome passed. '
+        f'<p class="note">Showing {CAP} of {CAP + 2} trials with outcome passed. '
         f'<a href="/eval/run/{MANY}?outcome=passed&amp;all=1">Show all</a></p>\n{LISTED}'
     )
     assert len(_tasks(every.text)) == CAP + 8

@@ -8,7 +8,7 @@ what ``assay eval compare --json`` prints.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlencode
 
 from assay.catalog.blobs import BlobStoreError
 from assay.catalog.errors import CatalogError
@@ -146,10 +146,15 @@ _TRIALS = """<h2>Trials</h2>
 </div>
 """
 _NO_TRIALS = "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n"
-# the line over a table of trials that says what it lists, when it is not all of a run's
+TRIAL_CAP = 200  # the trials a run's page lists before it offers the rest
+# the line over a table of trials that is not all of a run's: what it lists cut down to,
+# and, past the cap, how many it shows and the way to the rest
 _OF_ARM = " of arm {arm}"
 _WITH_OUTCOME = " with outcome {outcome}"
-_LISTING = '<p class="note">{count} {trials}{of}{with}.</p>\n'
+_LISTING = '<p class="note">{said}{all}</p>\n'
+_COUNT = "{count} {trials}{of}{with}."
+_SHOWING = "Showing {shown} of {total} trials{of}{with}."
+_SHOW_ALL = ' <a href="{href}">Show all</a>'
 _NONE_OF = "<h2>Trials</h2>\n<p>No trial{of}{with} is stored for this run.</p>\n"
 _TRIAL_ROW = (
     '<tr><td>{arm}</td><td><a href="{href}">{task}</a></td><td>{epoch}</td>'
@@ -329,8 +334,9 @@ def _run_page(
     # Each trial's log is read once: for its row, and for the report's sums
     costs = trial_costs(catalog, stored)
     chosen = [one for one in stored if _under(one, arm, outcome)]
-    rows = "".join(_trial_row(t, catalog, one, costs.get(one.trial_id)) for one in chosen)
-    listed = _trials_of(t, rows, len(stored), len(chosen), arm, outcome)
+    shown = chosen if _first(query, "all") == "1" else chosen[:TRIAL_CAP]
+    rows = "".join(_trial_row(t, catalog, one, costs.get(one.trial_id)) for one in shown)
+    listed = _trials_of(t, rows, len(stored), len(chosen), len(shown), arm, outcome, run_id)
     try:
         report = build_report(store, run_id, catalog=catalog, config=config, costs=costs)
     except EmptyReportError as error:
@@ -370,12 +376,18 @@ def _filter_of(
 ) -> tuple[str | None, str | None]:
     """The arm and the outcome the query asks the table of trials to list, either left out; a
     value that is no arm of the run, or no outcome, is refused."""
-    arm, outcome = query.get("arm"), query.get("outcome")
-    if arm is not None and arm[0] not in {one.arm_id for one in store.arms(run_id)}:
-        raise ValueError(f"No arm {arm[0]!r} is stored for run {run_id}.")
-    if outcome is not None and outcome[0] not in {one.value for one in Outcome}:
-        raise ValueError(f"No such outcome: {outcome[0]!r}.")
-    return (arm[0] if arm is not None else None, outcome[0] if outcome is not None else None)
+    arm, outcome = _first(query, "arm"), _first(query, "outcome")
+    if arm is not None and arm not in {one.arm_id for one in store.arms(run_id)}:
+        raise ValueError(f"No arm {arm!r} is stored for run {run_id}.")
+    if outcome is not None and outcome not in {one.value for one in Outcome}:
+        raise ValueError(f"No such outcome: {outcome!r}.")
+    return arm, outcome
+
+
+def _first(query: Mapping[str, tuple[str, ...]], name: str) -> str | None:
+    """The first value the query gives ``name``, or ``None`` where it gives none."""
+    found = query.get(name)
+    return None if found is None else found[0]
 
 
 def _under(trial: EvalTrial, arm: str | None, outcome: str | None) -> bool:
@@ -394,17 +406,34 @@ def _words(t: Pen, arm: str | None, outcome: str | None) -> dict[str, str]:
 
 
 def _trials_of(
-    t: Pen, rows: str, stored: int, chosen: int, arm: str | None, outcome: str | None
+    t: Pen,
+    rows: str,
+    stored: int,
+    chosen: int,
+    shown: int,
+    arm: str | None,
+    outcome: str | None,
+    run_id: str,
 ) -> str:
     """A run's trials under their heading: the table, with the line over it that says what it
-    lists wherever that is not all of them; and where a filter leaves none, the words that say
-    so instead of a table."""
+    lists wherever that is not all of them — and where more are chosen than are shown, how many
+    of how many, with a link to all of them that keeps the filters. Where a filter leaves none,
+    the words that say so stand instead of a table."""
     words = _words(t, arm, outcome)
     if not rows:
         return _NO_TRIALS if not stored else _NONE_OF.format(**words)
-    note = ""
-    if chosen != stored:
-        note = _LISTING.format(count=chosen, trials="trial" if chosen == 1 else "trials", **words)
+    said = all_ = ""
+    if shown < chosen:
+        again = {
+            name: value for name, value in (("arm", arm), ("outcome", outcome)) if value is not None
+        }
+        again["all"] = "1"
+        said = _SHOWING.format(shown=shown, total=chosen, **words)
+        href = f"/eval/run/{quote(run_id, safe='')}?{urlencode(again)}"
+        all_ = _SHOW_ALL.format(href=t(href))
+    elif chosen != stored:
+        said = _COUNT.format(count=chosen, trials="trial" if chosen == 1 else "trials", **words)
+    note = _LISTING.format(said=said, all=all_) if said else ""
     return _TRIALS.format(note=note, table=pages.table_box("trials", "Trials"), rows=rows)
 
 
