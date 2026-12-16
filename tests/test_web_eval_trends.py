@@ -5,6 +5,7 @@ holds both — its form, what it refuses, and what it reads.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -16,11 +17,16 @@ import pytest
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import Site
-from test_web_eval_compare_page import THIRD
+from test_web_charts import _at, _time_marks, attr, by_id, svg_of, tagged, text_of
+from test_web_eval_compare_page import CAP_NOTE, THIRD, caption, head_of
 from test_web_eval_pages import (
     ARM_A,
     ARM_B,
     CATALOG,
+    HASH,
+    _after,
+    _pct,
+    _text,
     make_run,
     make_trial,
     site,
@@ -29,6 +35,7 @@ from test_web_eval_pages import (
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
 from assay.eval.metrics import BY_HARNESS, BY_MODEL, trends
+from assay.eval.report import build_report
 from assay.eval.store import EvalStore
 from assay.types import Outcome
 
@@ -261,3 +268,562 @@ def test_a_run_with_no_finished_trial_keeps_a_row_and_draws_no_point(
     assert bare.run.run_id == "nothing-yet" and bare.report is None
     assert (bare.incomplete, bare.hollow, bare.marks) == (True, True, ("no finished trials",))
     assert since.report is not None and since.marks == ()
+
+
+# --- the page ------------------------------------------------------------------------------------
+
+TIDES = "/eval/trends"  # the trends page
+OTHER_TASK = "github:acme/ledger:8"  # the cohort's second task
+PASSED, FAILED, EXCLUDED = Outcome.PASSED, Outcome.FAILED_TESTS, Outcome.INFRA_ERROR
+
+
+def _tide(
+    store: EvalStore,
+    catalog: FileCatalog,
+    configs: dict[str, Any],
+    run_id: str,
+    first: tuple[Outcome, Outcome],
+    second: tuple[Outcome, Outcome],
+    version: str | None = None,
+    **given: Any,
+) -> None:
+    """A finished run of the trend cohort of arm-a and arm-b over two tasks: ``first`` the
+    outcomes of arm-a's trials and ``second`` arm-b's; arm-a's harness is of ``version`` where
+    one is given."""
+    make_run(
+        store,
+        catalog,
+        configs[AT_HAND],
+        run_id,
+        (ARM_A, ARM_B),
+        task_set=TREND,
+        prompt=TREND,
+        **given,
+    )
+    for arm_id, outcomes in ((ARM_A, first), (ARM_B, second)):
+        for task, outcome in zip((TASK_ID, OTHER_TASK), outcomes, strict=True):
+            make_trial(store, run_id, arm_id, task, outcome)
+    if version is not None:
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_arms SET harness_version = ? WHERE run_id = ? AND arm_id = ?",
+                (version, run_id, ARM_A),
+            )
+
+
+@pytest.fixture
+def tides(site: Site, tmp_path: Path) -> Iterator[Site]:
+    """``site``, with a cohort of three finished runs a day apart — ``ebb-1``, ``ebb-2``,
+    ``ebb-3`` — each of arm-a on model m1 and arm-b on m2, both of ``HARNESS``, over two tasks:
+    arm-a passes both, one and none as the runs go by, and arm-b half, none and both; in
+    ``ebb-3`` arm-a's harness is a version on."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        _tide(store, catalog, configs, "ebb-1", (PASSED, PASSED), (PASSED, FAILED))
+        clock.advance(timedelta(days=1))
+        _tide(store, catalog, configs, "ebb-2", (PASSED, FAILED), (FAILED, FAILED))
+        clock.advance(timedelta(days=1))
+        _tide(store, catalog, configs, "ebb-3", (FAILED, FAILED), (PASSED, PASSED), version="2.0")
+    yield site
+
+
+def _shown(site: Site, facet: str = BY_MODEL, fixed: str = HARNESS, cohort: str = TREND) -> str:
+    """The trends page of the runs whose task set and prompt hash to ``cohort``, read by
+    ``facet`` with ``fixed`` held; its text."""
+    return site.get(f"{TIDES}?cohort={cohort}:{cohort}&facet={facet}&fixed={fixed}").text
+
+
+def _options(page: str, name: str) -> list[tuple[str, str]]:
+    """What the select named ``name`` offers: each option's value and its words."""
+    found = re.findall(rf'<select name="{name}"[^>]*>(.*?)</select>', page, re.S)
+    assert len(found) == 1, f"the page has one select named {name}, and has {len(found)}"
+    return re.findall(r'<option value="([^"]*)"[^>]*>(.*?)</option>', found[0], re.S)
+
+
+def _rows(page: str) -> list[list[str]]:
+    """The trends table's rows, each as the text of its cells; a series' own row as its name."""
+    table = _after(page, '<table class="trends">')
+    table = table[: table.index("</table>")]
+    return [
+        [_text(one) for one in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)]
+        for row in re.findall(r"<tr>.*?</tr>", table, re.S)
+    ]
+
+
+def _points(page: str) -> list[list[str]]:
+    """The trends table's rows that are a point's."""
+    return [one for one in _rows(page) if len(one) > 1]
+
+
+def test_the_trends_page_offers_a_form_of_three_selects_and_nothing_else(tides: Site) -> None:
+    """``/eval/trends`` with no cohort named is the form alone: a cohort to choose — each by its
+    task set and prompt, and its runs counted, the oldest first — the facet to read it by, and
+    the value to hold fixed, which asks for a cohort first. No chart and no table."""
+    page = tides.get(TIDES)
+
+    assert page.status == 200
+    assert (
+        '<a href="/eval/">Eval runs</a>\n<a href="/eval/compare">Compare arms</a>\n'
+        "<h1>Trends</h1>\n"
+    ) in page.text
+    assert '<form method="get" action="/eval/trends">' in page.text
+    assert re.findall(r'<select name="([^"]+)">', page.text) == ["cohort", "facet", "fixed"]
+    assert _options(page.text, "cohort") == [
+        (f"{TREND}:{TREND}", "cccccccc / cccccccc, 3 runs"),
+        (f"{HASH}:{HASH}", "aaaaaaaa / aaaaaaaa, 2 runs"),
+    ]
+    assert _options(page.text, "facet") == [("model", "by model"), ("harness", "by harness")]
+    assert _options(page.text, "fixed") == [("", "a cohort first")]
+    assert "<svg" not in page.text and "<table" not in page.text
+
+
+def test_a_cohort_alone_is_read_by_model_with_its_first_harness_fixed(tides: Site) -> None:
+    """A cohort named and nothing else is read by model, the first of its harnesses held fixed;
+    the fixed select offers each harness of the cohort, and the facet and the fixed value the
+    page read are the options shown selected."""
+    page = tides.get(f"{TIDES}?cohort={TREND}:{TREND}").text
+
+    assert _options(page, "fixed") == [(HARNESS, HARNESS)]
+    assert '<option value="model" selected>by model</option>' in page
+    assert f'<option value="{HARNESS}" selected>{HARNESS}</option>' in page
+    assert f'<option value="{TREND}:{TREND}" selected>' in page
+    assert 'aria-labelledby="trends-title trends-desc"' in page
+
+
+def test_trends_by_model_draws_each_model_s_series_over_the_runs(tides: Site) -> None:
+    """By model, with a harness fixed: one series per model, a point per run at the run's time
+    across the plot and its pass@1 up it, joined to the point before it in its series where
+    nothing of the two differs, and not where the harness is a version on; the scale of time
+    under the plot from the first run to the last."""
+    wide, _ = svg_of(_shown(tides))
+
+    assert text_of(by_id(wide, "trends-title")) == "Pass rate over time"
+    assert [_at(one) for one in tagged(wide, "mark")] == [
+        ("56", "14"),
+        ("232", "103"),
+        ("408", "192"),  # m1: all, half, none
+        ("56", "103"),
+        ("232", "192"),
+        ("408", "14"),  # m2: half, none, all
+    ]
+    assert [
+        (one.get("x1"), one.get("y1"), one.get("x2"), one.get("y2"))
+        for one in tagged(wide, "trend")
+    ] == [
+        ("56", "14", "232", "103"),  # m1: joined to its second run, and cut before its third
+        ("56", "103", "232", "192"),
+        ("232", "192", "408", "14"),  # m2: joined all the way
+    ]
+    assert _time_marks(wide) == [
+        ("2026-12-01", "56"),
+        ("17:00", "173.333"),
+        ("2026-12-02", "290.667"),
+        ("2026-12-03", "379.7"),
+    ]
+    assert tagged(wide, "chart-note") == [], "no version is noted by model"
+    assert re.findall(r'<li><svg class="swatch-mark".*?</svg> (.*?)</li>', _shown(tides)) == [
+        "m1",
+        "m2",
+    ]
+
+
+def test_the_trends_table_holds_one_row_per_point_as_its_run_s_report_gives_it(
+    tides: Site, tmp_path: Path
+) -> None:
+    """A table captioned as the chart is, one row per point under its series' name: when the
+    run was made, the model, the harness and its version, the run and the arm as a link to the
+    run's page, the tasks the rate stands on, the pass@1 and its interval as the run's report
+    gives them, and what tells the point: the change from the point before it in its series.
+    No cost and no tool-call figure stands on the page."""
+    reply = tides.get(f"{TIDES}?cohort={TREND}:{TREND}")
+    page = reply.text
+
+    assert reply.status == 200
+    assert caption(page, "trends") == "Pass rate over time"
+    assert head_of(_after(page, '<table class="trends">')) == [
+        "Created (UTC)",
+        "Model",
+        "Harness",
+        "Harness version",
+        "Run and arm",
+        "Tasks n",
+        "Pass@1",
+        "CI",
+        "Marks",
+    ]
+    with opened(tmp_path) as (store, catalog, configs):
+        reported = {
+            (run_id, arm_id): one
+            for run_id in ("ebb-1", "ebb-2", "ebb-3")
+            for one in build_report(
+                store, run_id, catalog=catalog, config=configs[AT_HAND], costs={}
+            ).arms
+            if (arm_id := one.arm_id) in (ARM_A, ARM_B)
+        }
+
+        def ci(run_id: str, arm_id: str) -> str:
+            bounds = reported[run_id, arm_id].bootstrap_ci
+            assert bounds is not None
+            said = f"[{_pct(bounds[0])}, {_pct(bounds[1])}]"
+            return said + (" (degenerate)" if bounds[0] == bounds[1] else "")
+
+    assert _rows(page) == [
+        ["m1 (3)"],
+        [
+            "2026-12-01 09:00",
+            "m1",
+            HARNESS,
+            "1.0",
+            "ebb-1: arm-a",
+            "2",
+            "100.0%",
+            ci("ebb-1", ARM_A),
+            "",
+        ],
+        [
+            "2026-12-02 09:00",
+            "m1",
+            HARNESS,
+            "1.0",
+            "ebb-2: arm-a",
+            "2",
+            "50.0%",
+            ci("ebb-2", ARM_A),
+            "",
+        ],
+        [
+            "2026-12-03 09:00",
+            "m1",
+            HARNESS,
+            "2.0",
+            "ebb-3: arm-a",
+            "2",
+            "0.0%",
+            ci("ebb-3", ARM_A),
+            "harness version 1.0 → 2.0",
+        ],
+        ["m2 (3)"],
+        [
+            "2026-12-01 09:00",
+            "m2",
+            HARNESS,
+            "1.0",
+            "ebb-1: arm-b",
+            "2",
+            "50.0%",
+            ci("ebb-1", ARM_B),
+            "",
+        ],
+        [
+            "2026-12-02 09:00",
+            "m2",
+            HARNESS,
+            "1.0",
+            "ebb-2: arm-b",
+            "2",
+            "0.0%",
+            ci("ebb-2", ARM_B),
+            "",
+        ],
+        [
+            "2026-12-03 09:00",
+            "m2",
+            HARNESS,
+            "1.0",
+            "ebb-3: arm-b",
+            "2",
+            "100.0%",
+            ci("ebb-3", ARM_B),
+            "",
+        ],
+    ]
+    assert '<a href="/eval/run/ebb-1">ebb-1: arm-a</a>' in page
+    assert '<time datetime="2026-12-01T09:00:00+00:00">2026-12-01 09:00</time>' in page
+    for absent in ("<h2>Cost</h2>", "<h2>Tool calls</h2>", "USD", "Tool calls per trial"):
+        assert absent not in page, absent
+
+
+def test_an_incomplete_or_unreliable_point_is_hollow_marked_and_not_dropped(
+    tides: Site, tmp_path: Path
+) -> None:
+    """A point whose run is not finished, or whose arm is unreliable, is drawn hollow with the
+    word in its row, and is not dropped: the series runs on through it."""
+    clock = FakeClock(FIRST + timedelta(days=3))
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        _tide(
+            store,
+            catalog,
+            configs,
+            "ebb-4",
+            (PASSED, FAILED),
+            (PASSED, PASSED),
+            version="2.0",
+            status="running",
+        )
+        clock.advance(timedelta(days=1))
+        _tide(store, catalog, configs, "ebb-5", (EXCLUDED, PASSED), (PASSED, FAILED), version="2.0")
+    page = _shown(tides)
+    wide, _ = svg_of(page)
+    marks = tagged(wide, "mark")
+
+    assert [_at(one) for one in marks][:5] == [
+        ("56", "14"),
+        ("144", "103"),
+        ("232", "192"),
+        ("320", "103"),  # ebb-4: one of two passed
+        ("408", "14"),  # ebb-5: the one valid task passed
+    ]
+    hollow = [one for one in marks if "point-hollow" in attr(one, "class").split()]
+    assert [_at(one) for one in hollow] == [("320", "103"), ("408", "14")]
+    points = _points(page)
+    assert [one[4] for one in points][:5] == [
+        "ebb-1: arm-a",
+        "ebb-2: arm-a",
+        "ebb-3: arm-a",
+        "ebb-4: arm-a",
+        "ebb-5: arm-a",
+    ]
+    assert [one[-1] for one in points][:5] == [
+        "",
+        "",
+        "harness version 1.0 → 2.0",
+        "incomplete",
+        "unreliable",
+    ]
+    assert [one[5:7] for one in points][3:5] == [["2", "50.0%"], ["1", "100.0%"]]
+
+
+def test_a_run_with_no_finished_trial_keeps_its_row_and_draws_no_point(
+    tides: Site, tmp_path: Path
+) -> None:
+    """An arm whose run finished no trial has its row — said to have no finished trials, with
+    no rate and no interval — and no point; its neighbours are joined as they would be
+    without it."""
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        make_run(
+            store, catalog, configs[AT_HAND], "ebb-4", (ARM_A, ARM_B), task_set=TREND, prompt=TREND
+        )
+        make_trial(store, "ebb-4", ARM_A, TASK_ID, None)
+    page = _shown(tides)
+    wide, _ = svg_of(page)
+
+    assert [_at(one) for one in tagged(wide, "mark")][:3] == [
+        ("56", "14"),
+        ("144", "103"),
+        ("232", "192"),
+    ]
+    (row,) = [one for one in _points(page) if one[4] == "ebb-4: arm-a"]
+    assert row[5:] == ["—", "no valid trials", "—", "no finished trials"]
+
+
+def test_with_no_points_the_chart_and_the_table_are_absent_and_the_page_says_so(
+    tides: Site,
+) -> None:
+    """A cohort that does not exist, or one read by a value no arm holds, is a page with the
+    form and the words that there are no points to plot: no chart and no table. A value asked
+    for that no arm holds stays among the options, shown selected."""
+    unknown = "sha256:" + "0" * 64
+    for asked in (
+        f"{TIDES}?cohort={unknown}:{unknown}",
+        f"{TIDES}?cohort=garbage",
+        f"{TIDES}?cohort={TREND}:{TREND}&facet=model&fixed=gpt",
+    ):
+        page = tides.get(asked)
+
+        assert page.status == 200
+        assert "No points to plot." in page.text
+        assert "<svg" not in page.text and "<table" not in page.text
+    kept = tides.get(f"{TIDES}?cohort={TREND}:{TREND}&facet=model&fixed=gpt").text
+    assert _options(kept, "fixed") == [(HARNESS, HARNESS), ("gpt", "gpt")]
+    assert '<option value="gpt" selected>gpt</option>' in kept
+
+
+def test_trends_by_harness_draws_one_series_per_harness_and_notes_each_point_s_version(
+    waves: Site,
+) -> None:
+    """By harness, with a model fixed: one series per harness — one named in a single run is a
+    series of one — and each point noted with its harness's version; a point is joined to the
+    one before it where the version is the same, and not where it is a version on."""
+    page = _shown(waves, BY_HARNESS, "m1")
+    wide, _ = svg_of(page)
+
+    assert re.findall(r'<li><svg class="swatch-mark".*?</svg> (.*?)</li>', page) == [
+        HARNESS,
+        OTHER_HARNESS,
+    ]
+    assert [text_of(one) for one in tagged(wide, "chart-note")] == ["1.0", "1.0", "2.0", "1.0"]
+    assert [_at(one) for one in tagged(wide, "mark")] == [
+        ("56", "14"),
+        ("232", "14"),
+        ("408", "14"),
+        ("232", "103"),
+    ]
+    assert [(one.get("x1"), one.get("x2")) for one in tagged(wide, "trend")] == [("56", "232")]
+    assert _rows(page) == [
+        ["fake (3)"],
+        [
+            "…",
+            "m1",
+            "fake",
+            "1.0",
+            "wave-1: arm-a",
+            "1",
+            "100.0%",
+            "[100.0%, 100.0%] (degenerate)",
+            "",
+        ],
+        [
+            "…",
+            "m1",
+            "fake",
+            "1.0",
+            "wave-2: arm-a",
+            "1",
+            "100.0%",
+            "[100.0%, 100.0%] (degenerate)",
+            "",
+        ],
+        [
+            "…",
+            "m1",
+            "fake",
+            "2.0",
+            "wave-3: arm-a",
+            "1",
+            "100.0%",
+            "[100.0%, 100.0%] (degenerate)",
+            "harness version 1.0 → 2.0",
+        ],
+        ["scripted (1)"],
+        [
+            "…",
+            "m1",
+            "scripted",
+            "1.0",
+            f"wave-2: {THIRD}",
+            "1",
+            "100.0%",
+            "[100.0%, 100.0%] (degenerate)",
+            "",
+        ],
+    ]
+
+
+def test_beyond_eight_series_the_chart_gives_way_to_the_table_and_a_note(
+    tides: Site, tmp_path: Path
+) -> None:
+    """At most eight series are drawn; where there are more the chart gives way to a note that
+    says how many there are, and the table holds every point."""
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        make_run(
+            store,
+            catalog,
+            configs[AT_HAND],
+            "many",
+            tuple(f"arm-{number}" for number in range(1, 10)),
+            task_set=TREND,
+            prompt=TREND,
+            status="finished",
+        )
+        for number in range(1, 10):
+            make_trial(store, "many", f"arm-{number}", TASK_ID, PASSED)
+    page = _shown(tides)
+
+    assert "<svg" not in page
+    assert (
+        '<p class="note">9 series are too many to draw; the table holds every point.</p>\n' in page
+    )
+    assert [one for one in _rows(page) if len(one) == 1] == [
+        "m1 (4)",
+        "m2 (4)",
+        *[f"m{number} (1)" for number in range(3, 10)],
+    ]
+    assert len(_points(page)) == 11
+
+
+def test_the_cap_note_stands_over_the_trends_where_a_run_of_the_cohort_set_a_cap(
+    tides: Site, tmp_path: Path
+) -> None:
+    """The note on the rule a per-trial token cap is counted by stands over the chart where any
+    run of the cohort set a cap, and nowhere where none did."""
+    assert f'<p class="flag">{CAP_NOTE}</p>' not in _shown(tides)
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        _tide(
+            store,
+            catalog,
+            configs,
+            "capped",
+            (PASSED, PASSED),
+            (PASSED, PASSED),
+            version="2.0",
+            budget_json='{"max_tokens_per_trial": 500}',
+        )
+    page = _shown(tides)
+
+    assert f'<p class="flag">{CAP_NOTE}</p>\n<svg role="img"' in page
+
+
+def test_the_page_reads_the_config_a_run_stored_and_no_log(
+    tides: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The trends page reads what a run stored as its config, to tell its arms' adapters
+    apart, and nothing else from the blobs: no trial's log, though one stands by."""
+    read: list[str] = []
+    get_blob = FileCatalog.get_blob
+
+    def counting(self: FileCatalog, ref: str, *args: Any, **given: Any) -> bytes:
+        read.append(ref)
+        return get_blob(self, ref, *args, **given)
+
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_trials SET agent_log_ref = ? WHERE trial_id = ?",
+                (
+                    catalog.put_blob(b'{"cost": 9.0}'),
+                    store.trials("ebb-1", arm_id=ARM_A)[0].trial_id,
+                ),
+            )
+        configs_of = {
+            run.config_blob
+            for run in store.list_runs()
+            if (run.task_set_hash, run.prompt_hash) == (TREND, TREND)
+        }
+    monkeypatch.setattr(FileCatalog, "get_blob", counting)
+    page = tides.get(f"{TIDES}?cohort={TREND}:{TREND}")
+
+    assert page.status == 200
+    assert sorted(read) == sorted(configs_of), "only the three runs' configs were read"
+
+
+def test_a_series_name_is_escaped_wherever_the_page_writes_it(tides: Site, tmp_path: Path) -> None:
+    """A model's name with markup in it is shown as text in the legend, in the line under the
+    chart, in the chart's description and in the table, and never read as markup."""
+    hostiles = '<b>&"m'
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        _tide(store, catalog, configs, "ebbing", (PASSED, PASSED), (PASSED, PASSED), version="2.0")
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_arms SET model = ? WHERE run_id = ? AND arm_id = ?",
+                (hostiles, "ebbing", ARM_A),
+            )
+    page = _shown(tides)
+
+    shown = "&lt;b&gt;&amp;&quot;m"
+    assert hostiles not in page and "<b>" not in page
+    assert re.findall(r'<li><svg class="swatch-mark".*?</svg> (.*?)</li>', page) == [
+        "m1",
+        "m2",
+        shown,
+    ]
+    assert page.count(shown) >= 5, (
+        "the legend, two descriptions, the line under the chart, the table"
+    )
+    (group,) = [one for one in _rows(page) if len(one) == 1 and one[0].startswith(hostiles)]
+    assert group == f"{hostiles} (1)"
+    (desc,) = [text_of(one) for one in svg_of(page)[0] if one.tag.endswith("desc")]
+    assert desc.startswith(f"{hostiles}: ")
+
+
+def test_the_runs_page_links_to_the_trends_page(site: Site) -> None:
+    assert '<a href="/eval/trends">Trends</a>' in site.get("/eval").text
