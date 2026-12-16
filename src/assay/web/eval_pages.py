@@ -1226,22 +1226,21 @@ def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | No
     spots: list[charts.Spot] = []
     for member, arm in found.items():
         if (
-            arm is None
-            or arm.mean_cost_usd is None
-            or arm.pass_at_1 is None
-            or arm.bootstrap_ci is None
+            arm is not None
+            and arm.mean_cost_usd is not None
+            and arm.pass_at_1 is not None
+            and arm.bootstrap_ci is not None
         ):
-            continue
-        plotted.append(member)
-        spots.append(
-            charts.Spot(
-                _arm_named(member, cohort.members),
-                arm.mean_cost_usd,
-                arm.pass_at_1,
-                arm.bootstrap_ci[0],
-                arm.bootstrap_ci[1],
+            plotted.append(member)
+            spots.append(
+                charts.Spot(
+                    _arm_named(member, cohort.members),
+                    arm.mean_cost_usd,
+                    arm.pass_at_1,
+                    arm.bootstrap_ci[0],
+                    arm.bootstrap_ci[1],
+                )
             )
-        )
     return _COST_RATE.format(
         few=_few_tasks(reports, plotted),
         title=t(COST_RATE_TITLE),
