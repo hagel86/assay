@@ -388,6 +388,8 @@ _NO_POINTS = '<p class="note">No points to plot.</p>\n'
 _TOO_MANY = (
     '<p class="note">{count} series are too many to draw; the table holds every point.</p>\n'
 )
+_TIMELINE = "<h2>Timeline</h2>\n"  # the section a cohort's timeline stands in, after the form
+_TITLED = f"<h3>{charts.TIMELINE_TITLE}</h3>\n"  # the timeline's title, right over what it holds
 
 _COHORT = """<h2>Cohort</h2>
 <dl>
@@ -1554,16 +1556,17 @@ def _trends_of(
     facet: str,
     held: str,
 ) -> str:
-    """What the page shows of a cohort read by a facet: the note on the token cap where one of
-    its runs set one, the timeline — or the note that there are more series than it draws —
-    and the table of every point. Where there is no such cohort, or no arm of it on the facet's
-    other side, the words that there are no points to plot."""
+    """What the page shows of a cohort read by a facet, in a section of its own: the note on
+    the token cap where one of its runs set one, the timeline — or the note that there are
+    more series than it draws — and the table of every point, under the timeline's title.
+    Where there is no such cohort, or no arm of it on the facet's other side, the section
+    holds the words that there are no points to plot."""
     if chosen is None:
-        return _NO_POINTS
+        return _TIMELINE + _NO_POINTS
     runs = chosen[1]
     found = trends(store, catalog, config, chosen[0], facet, held)
     if not found.series:
-        return _NO_POINTS
+        return _TIMELINE + _NO_POINTS
     drawn = [
         (one, charts.Track(one.name, tuple(_step_of(each, facet) for each in one.moments)))
         for one in found.series
@@ -1585,7 +1588,9 @@ def _trends_of(
         for one, track in drawn
     )
     return (
-        cap
+        _TIMELINE
+        + cap
+        + _TITLED
         + chart
         + _TREND_TABLE.format(table=pages.table_box("trends", charts.TIMELINE_TITLE), groups=groups)
     )

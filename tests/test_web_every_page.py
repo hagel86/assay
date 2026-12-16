@@ -541,7 +541,12 @@ def test_every_chart_is_titled_by_a_heading_right_over_it_and_no_level_is_skippe
                 assert met[at - 1] == ("heading", "", 3, words), (asked_by, met[at - 1 : at + 1])
                 titled.add(words)
 
-    assert {"Pass rate per arm", "Agent time per trial", "Tokens per trial"} <= titled, titled
+    assert {
+        "Pass rate per arm",
+        "Agent time per trial",
+        "Tokens per trial",
+        "Pass rate over time",
+    } <= titled, titled
 
 
 WORDS = {  # each status a queue can be read by, as its caption says it in words
