@@ -518,6 +518,7 @@ def test_task_flips_keeps_the_join_rule(tmp_path: Path) -> None:
     assert flips.unmatched_reason == cmp.unmatched_reason
     assert flips.unmatched_reason is not None
     assert "task-set hashes differ" in flips.unmatched_reason
+    assert (flips.a, flips.b) == (cmp.a, cmp.b) == (ArmRef("run-1", "a"), ArmRef("run-2", "b"))
     for group in (
         flips.a_higher,
         flips.b_higher,
@@ -542,6 +543,17 @@ def test_a_task_neither_arm_has_a_valid_trial_of_is_in_no_group(tmp_path: Path) 
         ("t2", Side(0, 1), None),
     ]
     assert "t1" not in {one.task for _, group in flips.groups for one in group}
+
+
+def test_task_flips_takes_each_arm_as_its_reference_or_as_written(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, {"run-1": _FLIPPED})
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        given = task_flips(store, ArmRef("run-1", "a"), ArmRef("run-1", "b"))
+        written = task_flips(store, "run-1:a", "run-1:b")
+
+    assert given == written
+    assert given.groups
 
 
 def test_task_flips_names_the_trial_a_link_to_a_task_opens(tmp_path: Path) -> None:
