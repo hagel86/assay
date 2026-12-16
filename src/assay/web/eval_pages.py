@@ -406,12 +406,6 @@ def _trial_page(
     )
 
 
-def _eight(hashed: str) -> str:
-    """The first eight hex digits of a stored hash, which names itself by its algorithm and a
-    colon before them."""
-    return hashed.partition(":")[2][:8]
-
-
 def _compare_page(
     store: EvalStore,
     catalog: FileCatalog,
@@ -461,7 +455,7 @@ def _compare_page(
         counted = sum(number for _, number in members)
         options += _GROUP.format(
             label=t(
-                f"task set {_eight(task_set)} · prompt {_eight(prompt)} · {counted} "
+                f"task set {task_set[7:15]} · prompt {prompt[7:15]} · {counted} "
                 + ("arm" if counted == 1 else "arms")
             ),
             options="".join(group for group, _ in members),
