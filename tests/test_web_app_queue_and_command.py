@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import make_task_record
@@ -375,7 +376,9 @@ def test_queue_chip_for_the_effective_status_has_aria_current_true(site: Site, s
 
     assert [one for one, _, current in chips(page) if current] == [f"/?status={status}"]
     assert page.count('aria-current="true"') == 1
+    # the one link current as a page is the nav's own, to the queue
     assert page.count('aria-current="page"') == 1
+    assert '<a href="/" aria-current="page">Review queue</a>' in page
 
 
 def test_queue_chips_are_a_list_after_the_form_and_not_a_nav(site: Site) -> None:
@@ -497,3 +500,56 @@ def test_a_status_that_is_no_status_is_refused_with_a_page_saying_not_found(site
 def test_the_queue_is_titled_Queue_however_it_is_read(site: Site) -> None:
     for path in ("/", "/?status=all", "/?status=pending_review", "/?source=ledger&status=all"):
         assert "<title>assay review – Queue</title>" in site.get(path).text, path
+
+
+def test_the_way_on_passes_over_an_item_that_is_not_pending_and_sorts_ids_as_text(
+    site: Site, tmp_path: Path
+) -> None:
+    """Task ids sort as text — ``:10`` before ``:2`` — and an item that is not pending is
+    passed over wherever it sorts: from ``zz:10`` the way on is ``zz:2``, over the admitted
+    ``zz:11``."""
+    first, middle, last = "github:acme/zz:1", "github:acme/zz:10", "github:acme/zz:2"
+    admitted = "github:acme/zz:11"
+    assert first < middle < admitted < last
+    with FileCatalog(tmp_path / SERVED, clock=FakeClock(NOW)) as catalog:
+        for task_id in (first, middle, last):
+            add(catalog, task_id, "ledger", "Fix it", AdmissionStatus.PENDING_REVIEW)
+        add(catalog, admitted, "ledger", "Fix it", AdmissionStatus.ADMITTED)
+
+    assert next_item(site.get(item(first)).text) == (item(middle), "Next pending item")
+    assert next_item(site.get(item(middle)).text) == (item(last), "Next pending item")
+    assert next_item(site.get(item(admitted)).text) == (item(last), "Next pending item")
+
+
+def test_the_queue_reads_every_record_once_for_its_chips_and_its_sources(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chips' counts and the list of sources come from one read of every record, beside
+    the one read of the rows the queue shows."""
+    reads: list[int] = []
+    listed = FileCatalog.list_records
+
+    def counting(self: FileCatalog, *wanted: Any) -> Any:
+        reads.append(len(wanted))
+        return listed(self, *wanted)
+
+    monkeypatch.setattr(FileCatalog, "list_records", counting)
+    page = site.get("/?source=ledger&status=all")
+
+    assert page.status == 200
+    assert 'aria-label="Statuses"' in page.text
+    assert reads == [1, 0], "the rows read with a filter, every record read without one"
+
+
+def test_under_a_source_filter_the_chips_are_of_the_whole_queue(site: Site, tmp_path: Path) -> None:
+    """The chips count every record of the catalog whatever source the queue is read by, and
+    each leads to the queue of every source read by its status."""
+    page = site.get("/?source=ledger&status=all").text
+    with FileCatalog(tmp_path / SERVED) as catalog:
+        every = catalog.list_records()
+    counts = Counter(one.admission_status.value for one in every)
+
+    assert any(one.source.source_id != "ledger" for one in every), "the filter leaves records out"
+    assert chips(page) == [
+        (f"/?status={one}", f"{_WORDS[one]} ({counts[one]})", False) for one in _STATUSES
+    ] + [("/?status=all", f"All ({len(every)})", True)]
