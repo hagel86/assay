@@ -7,6 +7,8 @@ behind a report, and the review config's own credential on the eval pages.
 
 And a run's pass rate per arm: the chart the page draws of it, one image to a reader, and
 the table beside it with the numbers the chart draws.
+And a run's trials as a reader looks for one: by arm, by outcome, never more than a page of
+them without asking, with the way back to all of them.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from test_web_eval_pages import (
     RUN,
     _after,
     _block,
+    _cells,
     _interval,
     _pct,
     _terms,
@@ -528,3 +531,83 @@ def test_chart_desc_equals_its_summary(site: Site) -> None:
         assert text_of(by_id(root, desc)) == summary, title
         descs.append(desc)
     assert descs == ["run-desc", "run-narrow-desc"] and summary
+
+
+# --- a run's trials by arm and by outcome ---------------------------------------------------------
+
+ARM_B_TRIALS = [
+    [ARM_B, TASK_ID, "0", "done", "grader_error (no_report)"],
+    [ARM_B, OTHER, "0", "done", "failed_tests"],
+]
+TRIALS = '<h2>Trials</h2>\n'
+LISTED = '<div class="table-wrap"'
+
+
+def _trials(page: str) -> list[list[str]]:
+    """What a run's table of trials says of each trial: its arm, task, epoch, status, outcome."""
+    return [row[:5] for row in _cells(page, TRIALS)]
+
+
+def test_run_trials_filter_by_arm(site: Site) -> None:
+    whole = site.get(f"/eval/run/{RUN}")
+    page = site.get(f"/eval/run/{RUN}?arm={ARM_B}")
+
+    assert page.status == 200
+    assert len(_trials(whole.text)) == 5
+    assert _trials(page.text) == ARM_B_TRIALS
+    # the page says what it lists, between its heading and its table, and says nothing when it
+    # lists all; everything else on it is the run's own, the filter's or not
+    assert _after(page.text, TRIALS).startswith(
+        f'<p class="note">2 trials of arm {ARM_B}.</p>\n{LISTED}'
+    )
+    assert _after(whole.text, TRIALS).startswith(LISTED)
+    assert _cells(page.text, "<h2>Arms</h2>") == _cells(whole.text, "<h2>Arms</h2>")
+    assert _terms(page.text) == _terms(whole.text)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "trials"),
+    [
+        ("passed", [[ARM_A, TASK_ID, "0", "done", "passed"]]),
+        ("failed_tests", [[ARM_B, OTHER, "0", "done", "failed_tests"]]),
+    ],
+)
+def test_run_trials_filter_by_outcome(site: Site, outcome: str, trials: list[list[str]]) -> None:
+    page = site.get(f"/eval/run/{RUN}?outcome={outcome}")
+
+    assert page.status == 200
+    assert _trials(page.text) == trials
+    assert _after(page.text, TRIALS).startswith(
+        f'<p class="note">1 trial with outcome {outcome}.</p>\n{LISTED}'
+    )
+
+
+def test_run_trials_filter_by_arm_and_outcome_together(site: Site) -> None:
+    page = site.get(f"/eval/run/{RUN}?arm={ARM_A}&outcome=infra_error")
+
+    assert page.status == 200
+    assert _trials(page.text) == [[ARM_A, OTHER, "0", "done", "infra_error (sandbox_unavailable)"]]
+    assert _after(page.text, TRIALS).startswith(
+        f'<p class="note">1 trial of arm {ARM_A} with outcome infra_error.</p>\n{LISTED}'
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "refusal"),
+    [
+        ("?arm=arm-c", "No arm 'arm-c' is stored for run night-2026-12-09."),
+        ("?arm=", "No arm '' is stored for run night-2026-12-09."),
+        (f"?arm={DAY}:{ARM_A}", f"No arm '{DAY}:{ARM_A}' is stored for run night-2026-12-09."),
+        ("?outcome=pass", "No such outcome: 'pass'."),
+        ("?outcome=pending", "No such outcome: 'pending'."),  # a status is no outcome
+        ("?outcome=", "No such outcome: ''."),
+    ],
+)
+def test_run_trial_filter_rejects_an_unknown_value_with_404(
+    site: Site, query: str, refusal: str
+) -> None:
+    reply = site.get(f"/eval/run/{RUN}{query}")
+
+    assert reply.status == 404
+    assert shown(refusal) in reply.text
+    assert _cells(reply.text, TRIALS) == []
