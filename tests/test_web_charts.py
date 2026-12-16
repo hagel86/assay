@@ -341,6 +341,7 @@ def test_a_value_goes_over_its_point_where_its_whisker_runs_the_whole_plot() -> 
     under = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.5, 0.1, 1.0, 12)], T))[0]
     over = svg_of(charts.dot_whisker([charts.Point("arm-b", 0.5, 0.09, 1.0, 12)], T))[0]
     near_top = svg_of(charts.dot_whisker([charts.Point("arm-c", 0.96, 0.05, 1.0, 12)], T))[0]
+    at_the_line = svg_of(charts.dot_whisker([charts.Point("arm-d", 0.95, 0.05, 1.0, 12)], T))[0]
 
     (value,) = tagged(under, "chart-value")
     assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
@@ -360,6 +361,8 @@ def test_a_value_goes_over_its_point_where_its_whisker_runs_the_whole_plot() -> 
         "38.12",
         "middle",
     )
+    (value,) = tagged(at_the_line, "chart-value")
+    assert (attr(value, "y")) == "39.9"  # 95% itself is near the top: under the point
 
 
 def test_on_the_wide_drawing_no_value_leaves_the_plot_or_reaches_another_arm_s_marks() -> None:
