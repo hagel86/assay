@@ -449,6 +449,7 @@ KINDS = (
     "time",
     "cost",
     "cost-rate",
+    "tool-calls",
     "tokens",
 )  # what a table's class names it by
 
