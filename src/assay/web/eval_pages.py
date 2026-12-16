@@ -276,6 +276,7 @@ _UNMEASURED = "unmeasured"
 _HATCHED = re.compile(r'class="bar bar-hatch"')
 _COST = """<h2>Cost</h2>
 <p class="hint">{rule}</p>
+<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (USD)</th>"""
 _COST += """<th scope="col">n of N</th><th scope="col">Passing mean (USD)</th>"""
 _COST += """<th scope="col">p of P</th></tr></thead>
@@ -290,6 +291,7 @@ _COST_ROW = (
     '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
 )
 _COST_RATE = """<h2>Cost against pass rate</h2>
+<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th>"""
 _COST_RATE += """<th scope="col">Mean cost USD</th><th scope="col">Pass</th>"""
 _COST_RATE += """<th scope="col">CI</th></tr></thead>
@@ -1145,6 +1147,7 @@ def _cost_section(
     }
     return _COST.format(
         rule=t(COST_RULE),
+        title=COST_TITLE,
         chart=charts.bars(
             [
                 charts.Bar(
@@ -1230,6 +1233,7 @@ def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | No
         and arm.bootstrap_ci is not None
     ]
     return _COST_RATE.format(
+        title=COST_RATE_TITLE,
         chart=charts.scatter(spots, t, id="cost-rate", x_said=_dollars, title=COST_RATE_TITLE),
         table=pages.table_box("cost-rate", COST_RATE_TITLE),
         rows="".join(
