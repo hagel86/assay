@@ -1417,7 +1417,9 @@ def test_the_page_holds_the_hatch_pattern_once_where_a_bar_is_hatched(
     (line,) = held.iter("line")
     assert line.attrib == {"class": "hatch-line", "x1": "0", "y1": "0", "x2": "0", "y2": "6"}
     assert '<pattern id="hatch"' not in bare  # nothing is hatched where nothing was measured
-    assert bare.endswith("</pre>\n\n</main>\n</body>\n</html>\n")  # and nothing stands for it
+    assert bare.endswith(
+        "</pre></details>\n\n</main>\n</body>\n</html>\n"
+    )  # and nothing stands for it
 
 
 def _named_image(page: str, heading: str, drawing: str, name: str) -> None:
@@ -2478,3 +2480,27 @@ def test_tool_call_chart_is_a_named_image_and_its_desc_equals_its_summary(callin
         assert text_of(by_id(drawing, named[0])) == CALLS_TITLE
         assert text_of(by_id(drawing, named[1])) == told
     _named_image(page, "Tool calls", "tool-calls", CALLS_TITLE)
+
+
+def test_the_raw_comparison_stands_closed_under_a_summary_that_names_it(
+    paired: Site, tmp_path: Path
+) -> None:
+    """The raw comparison is kept and folded away: a details that opens closed — it carries no
+    `open` — whose summary says what it holds, with the comparison itself inside it, whole."""
+    chosen = [f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}"]
+    page = paired.get(_compare_path(*chosen)).text
+    printed = reported(tmp_path / "assay-eval.yaml", "compare", *chosen)
+
+    found = re.findall(
+        r"<details([^>]*)><summary>(.*?)</summary>\s*(<pre id=\"compare-json\">.*?</pre>)"
+        r"</details>",
+        page,
+        re.S,
+    )
+    assert [(opened, said, html.unescape(held)) for opened, said, held in found] == [
+        (
+            "",
+            "What <code>assay eval compare --json</code> prints",
+            f'<pre id="compare-json">{printed}</pre>',
+        ),
+    ]

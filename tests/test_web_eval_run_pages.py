@@ -841,3 +841,26 @@ def test_an_arm_s_outcomes_are_written_through_the_pen_whatever_they_are_named(
     assert row.count("<b>") == 0, "the name's markup is escaped"
     (href,) = re.findall(r'href="([^"]+)">&lt;b&gt;passed&lt;/b&gt;=1</a>', row)
     assert html.unescape(href) == f"/eval/run/{RUN}?arm={ARM_A}&outcome=" + quote(hostile, safe="")
+
+
+def test_a_run_s_raw_report_stands_closed_under_a_summary_that_names_it(
+    judged: tuple[Site, Path],
+) -> None:
+    """The raw report is kept and folded away: a details that opens closed — it carries no
+    `open` — whose summary says what it holds, with the report itself inside it, whole."""
+    app, config_path = judged
+    page = app.get(f"/eval/run/{RUN}").text
+
+    found = re.findall(
+        r"<details([^>]*)><summary>(.*?)</summary>\s*(<pre id=\"report-json\">.*?</pre>)"
+        r"</details>",
+        page,
+        re.S,
+    )
+    assert [(opened, said, html.unescape(held)) for opened, said, held in found] == [
+        (
+            "",
+            "What <code>assay eval report --json</code> prints",
+            f'<pre id="report-json">{reported(config_path, "report", RUN)}</pre>',
+        ),
+    ]

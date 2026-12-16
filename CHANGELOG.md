@@ -240,6 +240,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The review app's raw report, on a run's page, and its raw comparison, on the compare page,
+  stand in a closed `<details>` under a summary that names them — "What `assay eval report
+  --json` prints" — where each stood open on the page.
 - An unmatched pair's reason in `assay eval compare` names what each run holds, where it named
   the field alone: `unmatched (task-set hashes differ: sha256:… in run-1, sha256:… in rerun)`,
   where it said `unmatched (task-set hashes differ)`. The JSON's `unmatched_reason` carries
