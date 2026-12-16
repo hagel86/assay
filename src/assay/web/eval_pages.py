@@ -263,7 +263,7 @@ _TIME_ROW = (
     '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
 )
 _TOKENS = """<h2>Tokens</h2>
-<h3>{title}</h3>
+{few}<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean input</th>"""
 _TOKENS += (
     """<th scope="col">Mean output</th><th scope="col">Measured</th><th scope="col">State</th>"""
@@ -284,6 +284,7 @@ TIME_RULE = "agent time; finished trials incl. excluded outcomes"
 NO_PASSING = "no passing trials with a value"
 FEW_TRIALS = "Small sample: fewer than 10 trials measured."
 _FEW = 10  # the trials a mean of an arm's times stands on, under which the section says so
+_TEN_TASKS = 10  # the tasks an arm's rate stands on, under which the arm is a small sample
 _NO_TIME = "No arm measured its agent time."
 TOKENS_TITLE = "Tokens per trial"
 _NO_TOKENS = "No arm measured its tokens."
@@ -291,7 +292,7 @@ _UNMEASURED = "unmeasured"
 _HATCHED = re.compile(r'class="bar bar-hatch"')
 _COST = """<h2>Cost</h2>
 <p class="hint">{rule}</p>
-<h3>{title}</h3>
+{few}<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (USD)</th>"""
 _COST += """<th scope="col">n of N</th><th scope="col">Passing mean (USD)</th>"""
 _COST += """<th scope="col">p of P</th></tr></thead>
@@ -306,7 +307,7 @@ _COST_ROW = (
     '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
 )
 _COST_RATE = """<h2>Cost against pass rate</h2>
-<h3>{title}</h3>
+{few}<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th>"""
 _COST_RATE += """<th scope="col">Mean cost USD</th><th scope="col">Pass</th>"""
 _COST_RATE += """<th scope="col">CI</th></tr></thead>
@@ -326,7 +327,7 @@ COST_RATE_TITLE = "Cost against pass rate"
 _NO_COST = "No arm's harness reported a cost."
 _CALLS = """<h2>Tool calls</h2>
 <p class="hint">{rule}</p>
-<h3>{title}</h3>
+{few}<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean</th>"""
 _CALLS += """<th scope="col">Median</th><th scope="col">Counted n of N</th>"""
 _CALLS += """<th scope="col">No transcript</th><th scope="col">Lower bound</th></tr></thead>
@@ -393,7 +394,6 @@ _TOO_MANY = (
     '<p class="note">{count} series are too many to draw; the table holds every point.</p>\n'
 )
 _TIMELINE = "<h2>Timeline</h2>\n"  # the section a cohort's timeline stands in, after the form
-_TITLED = f"<h3>{charts.TIMELINE_TITLE}</h3>\n"  # the timeline's title, right over what it holds
 
 _COHORT = """<h2>Cohort</h2>
 <dl>
@@ -851,7 +851,7 @@ def _compare_page(
             joined = _joins(cohort, pair)
             costs = _cost_sections(t, store, catalog, config, cohort, joined)
             # and how many tools its agent called per trial, where the pair is of one cohort
-            calls = _calls_section(t, store, catalog, config, cohort) if joined else ""
+            calls = _calls_section(t, store, catalog, config, cohort, reports) if joined else ""
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
         pairs = compared.comparisons if compared is not None else ()
@@ -1215,7 +1215,7 @@ def _time_section(t: Pen, store: EvalStore, cohort: Cohort) -> str:
     return _TIME.format(
         rule=t(TIME_RULE),
         few=few,
-        title=TIME_TITLE,
+        title=t(TIME_TITLE),
         chart=charts.bars(
             [
                 charts.Bar(_arm_named(member, cohort.members), one.all_mean, one.passing_mean)
@@ -1252,13 +1252,14 @@ def _tokens_section(
     """The tokens of each arm of the ``cohort`` charted: a chart over the arms that hold a
     count, and a table of every arm with the mean input and the mean output over its measured
     trials, how many that is beside how many were finished, and its run's report's state for
-    its counts."""
+    its counts. Where a plotted arm's rate stands on few tasks, the section says so."""
     found = {
         member: tokens(store.trials(member.run.run_id, arm_id=member.arm.arm_id))
         for member in cohort.members
     }
     return _TOKENS.format(
-        title=TOKENS_TITLE,
+        few=_few_tasks(reports, [member for member, one in found.items() if one.n > 0]),
+        title=t(TOKENS_TITLE),
         chart=charts.bars(
             [
                 charts.Bar(_arm_named(member, cohort.members), one.mean_input, one.mean_output)
@@ -1320,8 +1321,9 @@ def _cost_section(
     """What the harness reported for each arm of the ``cohort`` charted: a chart over the arms
     it reported a cost for, per trial and per passing trial, and a table of every arm with the
     mean of the trials it reported one for, and of those that passed, each with how many trials
-    stand behind it beside how many could."""
-    found = {member: _arm_reported(reports, member) for member in cohort.members}
+    stand behind it beside how many could. Where a plotted arm's report stands on fewer than
+    ten tasks, the section says so."""
+    found = {member: _arm_of(reports, member) for member in cohort.members}
     own = {
         member: [
             one
@@ -1332,7 +1334,15 @@ def _cost_section(
     }
     return _COST.format(
         rule=t(COST_RULE),
-        title=COST_TITLE,
+        few=_few_tasks(
+            reports,
+            [
+                member
+                for member, arm in found.items()
+                if arm is not None and arm.mean_cost_usd is not None
+            ],
+        ),
+        title=t(COST_TITLE),
         chart=charts.bars(
             [
                 charts.Bar(
@@ -1355,14 +1365,6 @@ def _cost_section(
             for member in cohort.members
         ),
     )
-
-
-def _arm_reported(reports: Mapping[str, Report | None], member: Member) -> ArmReport | None:
-    """What the ``reports`` say of the arm itself — nothing where its run has no report."""
-    report = reports[member.run.run_id]
-    if report is None:
-        return None
-    return next(one for one in report.arms if one.arm_id == member.arm.arm_id)
 
 
 def _cost_row(
@@ -1401,24 +1403,31 @@ def _cost_row(
 def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | None]) -> str:
     """Each arm of the ``cohort`` charted by what it cost per trial against its pass rate: a
     scatter of the arms that have both, and a table of every arm with its cost, its rate and
-    its interval — an arm without a cost says so and is not plotted."""
-    found = {member: _arm_reported(reports, member) for member in cohort.members}
-    spots = [
-        charts.Spot(
-            _arm_named(member, cohort.members),
-            arm.mean_cost_usd,
-            arm.pass_at_1,
-            arm.bootstrap_ci[0],
-            arm.bootstrap_ci[1],
-        )
-        for member, arm in found.items()
-        if arm is not None
-        and arm.mean_cost_usd is not None
-        and arm.pass_at_1 is not None
-        and arm.bootstrap_ci is not None
-    ]
+    its interval — an arm without a cost says so and is not plotted. Where a plotted arm's
+    report stands on fewer than ten tasks, the section says so."""
+    found = {member: _arm_of(reports, member) for member in cohort.members}
+    plotted: list[Member] = []
+    spots: list[charts.Spot] = []
+    for member, arm in found.items():
+        if (
+            arm is not None
+            and arm.mean_cost_usd is not None
+            and arm.pass_at_1 is not None
+            and arm.bootstrap_ci is not None
+        ):
+            plotted.append(member)
+            spots.append(
+                charts.Spot(
+                    _arm_named(member, cohort.members),
+                    arm.mean_cost_usd,
+                    arm.pass_at_1,
+                    arm.bootstrap_ci[0],
+                    arm.bootstrap_ci[1],
+                )
+            )
     return _COST_RATE.format(
-        title=COST_RATE_TITLE,
+        few=_few_tasks(reports, plotted),
+        title=t(COST_RATE_TITLE),
         chart=charts.scatter(spots, t, id="cost-rate", x_said=_dollars, title=COST_RATE_TITLE),
         table=pages.table_box("cost-rate", COST_RATE_TITLE),
         rows="".join(
@@ -1451,7 +1460,12 @@ def _dollars(value: float) -> str:
 
 
 def _calls_section(
-    t: Pen, store: EvalStore, catalog: FileCatalog, config: EvalConfig, cohort: Cohort
+    t: Pen,
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    cohort: Cohort,
+    reports: Mapping[str, Report | None],
 ) -> str:
     """The tool calls of each arm of the ``cohort`` charted, per trial: a chart over the arms
     that hold a count, and a table of every arm with the mean and the median over its finished
@@ -1459,7 +1473,8 @@ def _calls_section(
     trials hold none, and whether a cut transcript makes the figures a lower bound. An arm is
     not measured, and says why, where its run kept no transcript of its passing trials or its
     adapter emits no events. Only the finished trials of the arms charted have their
-    transcripts read; where the pair named is of two cohorts the section does not stand."""
+    transcripts read; where the pair named is of two cohorts the section does not stand.
+    Where a plotted arm's report stands on fewer than ten tasks, the section says so."""
     stored: dict[str, Mapping[str, Any]] = {}
     found = {}
     for member in cohort.members:
@@ -1472,7 +1487,8 @@ def _calls_section(
         )
     return _CALLS.format(
         rule=t(CALLS_RULE),
-        title=CALLS_TITLE,
+        few=_few_tasks(reports, [member for member, one in found.items() if one.n > 0]),
+        title=t(CALLS_TITLE),
         chart=charts.bars(
             [
                 charts.Bar(
@@ -1527,13 +1543,30 @@ def _calls(value: float) -> str:
     return f"{value:.0f}" if value == int(value) else f"{value:.1f}"
 
 
+def _arm_of(reports: Mapping[str, Report | None], member: Member) -> ArmReport | None:
+    """The ``member``'s arm as its run's ``reports`` give it; none where its run finished no
+    trial and has no report."""
+    report = reports[member.run.run_id]
+    if report is None:
+        return None
+    return next(one for one in report.arms if one.arm_id == member.arm.arm_id)
+
+
 def _token_state(reports: Mapping[str, Report | None], member: Member) -> str:
     """What the arm's run's ``reports`` say of its token counts — measured, partial or
     unmeasured; unmeasured where its run finished no trial and has no report."""
-    report = reports[member.run.run_id]
-    if report is None:
-        return _UNMEASURED
-    return next(one for one in report.arms if one.arm_id == member.arm.arm_id).tokens
+    arm = _arm_of(reports, member)
+    return _UNMEASURED if arm is None else arm.tokens
+
+
+def _few_tasks(reports: Mapping[str, Report | None], plotted: Sequence[Member]) -> str:
+    """The note that an arm's figures stand on a small sample, in the words the pass rate chart
+    uses: where any ``plotted`` arm's report stands on fewer than ten tasks, and nowhere
+    else."""
+    stood = [_arm_of(reports, member) for member in plotted]
+    if all(arm is None or arm.n_tasks >= _TEN_TASKS for arm in stood):
+        return ""
+    return f'<p class="flag">{charts.SMALL}</p>\n'
 
 
 def _token_row(t: Pen, member: Member, charted: Sequence[Member], one: Counted, state: str) -> str:
@@ -1583,7 +1616,7 @@ def _trends_page(
         200,
         "Trends",
         _TRENDS.format(
-            head=_head(t, "Trends", ("Compare arms", "/eval/compare")),
+            head=_head(t, "Trends"),  # no crumb: the page above is a destination of the nav
             cohorts="".join(
                 _CHOICE.format(
                     value=t(_cohort_key(pair)),
@@ -1695,7 +1728,7 @@ def _trends_of(
     return (
         _TIMELINE
         + cap
-        + _TITLED
+        + f"<h3>{t(charts.TIMELINE_TITLE)}</h3>\n"
         + chart
         + _TREND_TABLE.format(table=pages.table_box("trends", charts.TIMELINE_TITLE), groups=groups)
     )
