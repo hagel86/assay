@@ -435,6 +435,22 @@ def test_an_arm_chosen_twice_names_no_pair_and_is_refused(paired: Site) -> None:
     assert shown(f"a pair is two arms, got {PAIR}:{ARM_A} twice") in reply.text
 
 
+def test_an_arm_chosen_twice_among_others_is_refused_and_nothing_is_laid_out(
+    paired: Site,
+) -> None:
+    """An arm named twice among three chosen is no three arms: it would stand twice in the
+    table of arms and twice on the chart. The page refuses it as it refuses a pair of one arm,
+    before any comparison is made."""
+    a, b, _ = THREE
+    reply = paired.get(_compare_path(a, b, a))
+
+    assert reply.status == 404
+    assert "<title>assay review – Not found</title>" in reply.text
+    assert shown(f"a pair is two arms, got {a} twice") in reply.text
+    assert "<h2>Pass rate</h2>" not in reply.text
+    assert 'id="compare-json"' not in reply.text
+
+
 def test_compare_page_task_diff_links_every_task_to_a_trial(paired: Site) -> None:
     """A task is a link to the trial of it the first arm ran, and each link opens that trial."""
     page = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
@@ -704,10 +720,36 @@ def test_compare_prints_the_cap_rule_note_when_a_run_has_a_per_trial_cap(differi
     assert above.endswith("</form>\n")
 
 
+def test_the_cap_rule_note_stands_where_only_an_arm_of_another_cohort_set_a_cap(
+    unlike: Site, tmp_path: Path
+) -> None:
+    """The note on the cap rule stands wherever a run of an arm chosen set a cap — of the
+    cohort charted or of another, whose arms are not charted."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=2))) as catalog:
+        store = EvalStore(catalog)
+        make_run(
+            store,
+            catalog,
+            config,
+            CAPPED,
+            (ARM_A,),
+            status="finished",
+            task_set=OTHER_TASKS,
+            budget_json='{"max_tokens_per_trial": 500}',
+        )
+        make_trial(store, CAPPED, ARM_A, TASK_ID, Outcome.PASSED)
+    page = unlike.get(_compare_path(f"{PAIR}:{ARM_A}", f"{CAPPED}:{ARM_A}")).text
+
+    assert "not charted: other cohort" in page, "the capped run is of another cohort"
+    assert f'<p class="flag">{CAP_NOTE}</p>\n<h2>Cohort</h2>' in page
+
+
 # --- the arms charted: a table of each, and a chart -------------------------------------------
 
 DROPS = "drops-2026-12-04"  # two arms over two tasks: arm-a's trial of OTHER was an infra error
 EPOCHS = "epochs-2026-12-03"  # one arm whose one task has two epochs, one passed and one failed
+REPEATS = "repeats-2026-12-10"  # one arm: its one task passed at both epochs, its other an error
 PENDING = "pending-2026-12-02"  # one arm whose one trial never finished
 HALF = "half-2026-12-01"  # two arms with half their trials excluded, no config a report reads
 UNPLOTTED = "not charted: other cohort"
@@ -715,8 +757,8 @@ UNPLOTTED = "not charted: other cohort"
 
 @pytest.fixture
 def charted(paired: Site, tmp_path: Path) -> Site:
-    """``paired``, with ``DROPS``, ``EPOCHS`` and ``PENDING``, each over the same tasks as
-    ``PAIR``."""
+    """``paired``, with ``DROPS``, ``EPOCHS``, ``REPEATS`` and ``PENDING``, each over the same
+    tasks as ``PAIR``."""
     config = load_eval_config(tmp_path / "assay-eval.yaml")
     with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=4))) as catalog:
         store = EvalStore(catalog)
@@ -728,6 +770,10 @@ def charted(paired: Site, tmp_path: Path) -> Site:
         make_run(store, catalog, config, EPOCHS, (ARM_A,), status="finished")
         make_trial(store, EPOCHS, ARM_A, TASK_ID, Outcome.PASSED)
         make_trial(store, EPOCHS, ARM_A, TASK_ID, Outcome.FAILED_TESTS, epoch=1)
+        make_run(store, catalog, config, REPEATS, (ARM_A,), status="finished")
+        make_trial(store, REPEATS, ARM_A, TASK_ID, Outcome.PASSED)
+        make_trial(store, REPEATS, ARM_A, TASK_ID, Outcome.PASSED, epoch=1)
+        make_trial(store, REPEATS, ARM_A, OTHER, Outcome.INFRA_ERROR)
         make_run(store, catalog, config, PENDING, (ARM_A,), status="finished")
         make_trial(store, PENDING, ARM_A, TASK_ID, None)
     return paired
@@ -891,6 +937,54 @@ def test_the_arms_charted_are_of_arm_a_s_cohort_however_the_arms_are_chosen(
     of_drops = unlike_too.get(_compare_path(chosen[1], chosen[2])).text
     of_unlike = unlike_too.get(_compare_path(chosen[0], chosen[1])).text
     assert cohort_terms(page) == cohort_terms(of_drops) != cohort_terms(of_unlike)
+
+
+def test_an_arm_of_another_cohort_has_a_row_of_two_cells_the_second_spanning_the_rest(
+    unlike_too: Site,
+) -> None:
+    """An arm not charted has its name and one cell more, which spans every column the arms
+    charted fill one to a value; and it has the one row."""
+    chosen = [f"{PAIR}:{ARM_A}", f"{UNALIKE}:{ARM_A}", f"{PAIR}:{ARM_B}"]
+    page = unlike_too.get(_compare_path(*chosen)).text
+
+    assert len(arm_head(page)) == 10
+    assert f'<tr><th scope="row">{chosen[1]}</th><td colspan="9">{UNPLOTTED}</td></tr>\n' in page
+    assert page.count(f'<th scope="row">{chosen[1]}</th>') == 1
+
+
+@pytest.mark.parametrize("first", [0, 1], ids=["pair off the first arm", "pair off the second"])
+def test_an_arm_chosen_that_is_of_no_pair_says_so_in_the_paired_column(
+    charted: Site, tmp_path: Path, first: int
+) -> None:
+    """Of three arms charted the pair is two, whichever two the query names; the third's
+    paired cell says it is not of the pair, and the two of the pair keep their rates."""
+    chosen = [f"{PAIR}:{ARM_A}", f"{EPOCHS}:{ARM_A}", f"{DROPS}:{ARM_B}"]
+    a, b = chosen[first], chosen[2]
+    (pair,) = json.loads(reported(tmp_path / "assay-eval.yaml", "compare", a, b))["comparisons"]
+    page = charted.get(with_pair(*chosen, a=a, b=b)).text
+    rows = arm_rows(page)
+    rates = {a: _pct(pair["pass_at_1_a"]), b: _pct(pair["pass_at_1_b"])}
+
+    assert [one[0] for one in rows] == chosen
+    assert [one[8] for one in rows] == [rates.get(ref, "not of the pair") for ref in chosen]
+    assert arm_head(page)[8] == f"Pass@1 on the {pair['n_tasks']} tasks valid in both {a} and {b}"
+
+
+def test_a_pair_named_the_other_way_round_keeps_each_arm_s_own_rate(
+    stored: Site, tmp_path: Path
+) -> None:
+    """Where ``a`` and ``b`` name the pair in the order the comparison did not lay it out, the
+    paired column's head names them as asked, and each arm keeps the rate over the tasks valid
+    in both that is its own."""
+    a, b = f"{STORED}:{ARM_A}", f"{STORED}:{ARM_B}"
+    (pair,) = json.loads(reported(tmp_path / "assay-eval.yaml", "compare", a, b))["comparisons"]
+    assert pair["pass_at_1_a"] != pair["pass_at_1_b"], "the two rates tell one arm from the other"
+    page = stored.get(with_pair(a, b, a=b, b=a)).text
+    rows = arm_rows(page)
+
+    assert arm_head(page)[8] == f"Pass@1 on the {pair['n_tasks']} tasks valid in both {b} and {a}"
+    assert [one[8] for one in rows] == [_pct(pair["pass_at_1_a"]), _pct(pair["pass_at_1_b"])]
+    assert caption_of(page) == f"Task diff: {b} against {a}"
 
 
 def test_cross_cohort_url_charts_no_arm_of_the_other_cohort(unlike_too: Site) -> None:
@@ -1058,6 +1152,18 @@ def test_chart_desc_and_summary_say_the_delta_is_on_the_tasks_valid_in_both_when
     assert "dots are pass@1" not in alike
     assert alike.count("has the highest pass rate") == len(descs(alike)) + 1
     assert summary_of(alike) == "arm-a has the highest pass rate, 50.0%."
+
+
+def test_the_dots_note_counts_each_arm_s_tasks_not_its_trials(charted: Site) -> None:
+    """Where an arm's one task passed at both its epochs, it has one valid task and two valid
+    trials; the note counts the tasks, as the chart's dots are one to a task."""
+    a, b = f"{REPEATS}:{ARM_A}", f"{DROPS}:{ARM_B}"
+    page = charted.get(_compare_path(a, b)).text
+
+    assert summary_of(page).endswith(
+        "dots are pass@1 on each arm's own valid tasks (a: 1, b: 2); "
+        "the pairwise delta is on the 1 tasks valid in both"
+    ), summary_of(page)
 
 
 def test_compare_chart_desc_equals_its_summary(charted: Site) -> None:
