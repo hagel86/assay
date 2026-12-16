@@ -1080,8 +1080,13 @@ MARK = '<svg class="swatch-mark" viewBox="-6 -6 12 12" width="12" height="12" ar
 
 
 def _dated(when: float) -> str:
-    """A time as the trends page writes it on a timeline's scale."""
-    return datetime.fromtimestamp(when, UTC).strftime("%d %b")
+    """A time's date as the trends page writes it on a timeline's scale."""
+    return datetime.fromtimestamp(when, UTC).date().isoformat()
+
+
+def _timed(when: float) -> str:
+    """A time's time of day as the trends page writes it on a timeline's scale."""
+    return datetime.fromtimestamp(when, UTC).strftime("%H:%M")
 
 
 def _step(
@@ -1120,7 +1125,16 @@ TIMELINES = (RISEN, BROKEN)
 
 
 def _timeline(tracks: Any = TIMELINES, **given: Any) -> str:
-    return charts.timeline(tracks, T, dated=_dated, **given)
+    return charts.timeline(tracks, T, dated=_dated, timed=_timed, **given)
+
+
+def _time_marks(root: ET.Element) -> list[tuple[str, str]]:
+    """The marks of time under ``root``'s plot, each by its words and where it stands."""
+    return [
+        (text_of(one), attr(one, "x"))
+        for one in tagged(root, "tick")
+        if not text_of(one).endswith("%")
+    ]
 
 
 def _at(mark: ET.Element) -> tuple[str, str]:
@@ -1220,31 +1234,45 @@ def test_timeline_draws_an_incomplete_or_unreliable_point_hollow() -> None:
     )
 
 
-def test_timeline_writes_dates_under_the_plot_five_wide_and_four_narrow() -> None:
-    """The scale of time is written under the plot: five dates across a wide window and four
-    across a narrow one, each from the first run's day to the last's, each kept inside the
-    view; a single day is written once, under its point."""
+def test_timeline_writes_four_marks_of_time_under_the_plot_on_either_drawing() -> None:
+    """The scale of time is written under the plot: four marks across it on either drawing, from
+    the first run's instant to the last's, each a date and each kept inside the view; a mark
+    that falls on the day of the one before it is written by its time of day, so that no two
+    read alike; a single instant is written once, under its point."""
     wide, _ = svg_of(_timeline())
     narrow, _ = svg_of(_timeline(), "narrow")
 
-    assert [(text_of(one), attr(one, "x")) for one in tagged(wide, "tick")][-5:] == [
-        ("01 Dec", "56"),
-        ("01 Dec", "144"),
-        ("02 Dec", "232"),
-        ("02 Dec", "320"),
-        ("03 Dec", "408"),
+    assert _time_marks(wide) == [
+        ("2026-12-01", "56"),
+        ("16:00", "173.333"),
+        ("2026-12-02", "290.667"),
+        ("2026-12-03", "379.7"),
     ]
-    assert [(text_of(one), attr(one, "x")) for one in tagged(narrow, "tick")][-4:] == [
-        ("01 Dec", "40"),
-        ("01 Dec", "141.333"),
-        ("02 Dec", "242.667"),
-        ("03 Dec", "344"),
+    assert _time_marks(narrow) == [
+        ("2026-12-01", "40"),
+        ("16:00", "141.333"),
+        ("2026-12-02", "242.667"),
+        ("2026-12-03", "322.8"),
     ]
     one_day = charts.Track("m1", (_step(START, 0.5),))
-    drawn = tagged(svg_of(_timeline((one_day,)))[0], "tick")
-    assert [attr(one, "x") for one in drawn if "Dec" in text_of(one)] == ["232"]
+    assert _time_marks(svg_of(_timeline((one_day,)))[0]) == [("2026-12-01", "232")]
     assert [_at(one) for one in tagged(svg_of(_timeline((one_day,)))[0], "mark")] == [
         ("232", "103")
+    ]
+
+
+def test_a_cohort_made_in_one_day_is_written_by_its_date_once_and_by_its_times() -> None:
+    """Where every mark falls on one day, the first is written by the date and each after it by
+    its time of day."""
+    hour = 3_600.0
+    same_day = charts.Track("m1", (_step(START + 3 * hour, 0.5), _step(START + 9 * hour, 0.75)))
+    wide, _ = svg_of(_timeline((same_day,)))
+
+    assert _time_marks(wide) == [
+        ("2026-12-01", "56"),
+        ("05:00", "173.333"),
+        ("07:00", "290.667"),
+        ("09:00", "399.85"),
     ]
 
 
@@ -1263,8 +1291,9 @@ def test_timeline_is_a_named_image_on_both_drawings_and_its_desc_equals_its_summ
         assert smallest_text_px(markup) >= 11
 
 
-def test_timeline_has_a_legend_naming_each_series() -> None:
-    """A legend names each series with a mark of its own shape and colour."""
+def test_timeline_has_a_legend_naming_each_series_and_the_hollow_mark() -> None:
+    """A legend names each series with a mark of its own shape and colour, and then the hollow
+    mark by what it stands for."""
     found = re.findall(
         r'<li><svg class="swatch-mark"[^>]*>(<[^>]+>).*?</svg> (.*?)</li>', _timeline()
     )
@@ -1274,6 +1303,10 @@ def test_timeline_has_a_legend_naming_each_series() -> None:
         (
             '<rect class="mark mark-square series-2" x="-4" y="-4" width="8" height="8"/>',
             "m2",
+        ),
+        (
+            '<circle class="mark mark-circle point-hollow series-1" cx="0" cy="0" r="4"/>',
+            "incomplete or unreliable",
         ),
     ]
 
@@ -1302,11 +1335,35 @@ def test_timeline_writes_a_note_by_its_point_and_escapes_every_word() -> None:
     wide, _ = svg_of(out)
 
     (note,) = tagged(wide, "chart-note")
-    assert (text_of(note), attr(note, "x"), attr(note, "y")) == ("1.0 <", "56", "90")
+    assert (text_of(note), attr(note, "x"), attr(note, "y")) == ("1.0 <b>", "232", "90")
+    assert ">1.0 &lt;b&gt;</text>" in svg_of(out)[1], "the note is escaped as it is written"
     legend = re.findall(r'<li><svg class="swatch-mark".*?</svg> (.*?)</li>', out)
-    assert legend == ["&lt;b&gt;m9&lt;/b&gt;xxxxxxx…"]
+    assert legend == ["&lt;b&gt;m9&lt;/b&gt;xxxxxx…"]  # nine characters of markup and six of name
     assert "&lt;b&gt;m9&lt;/b&gt;" + "x" * 20 + ": 50.0%." in out
     assert out.count("<b>") == 0, "no markup of a name is read"
+
+
+def test_a_note_is_kept_inside_the_view_and_under_its_top() -> None:
+    """A long note by a point at either end of the plot is moved in, so that none of it is cut
+    off by the view's edge; a note by a point at the very top is written just under the top,
+    over its point, rather than beyond it."""
+    long = "claude_code 2.0 → 2.1"
+    noted = charts.Track(
+        "m1",
+        (_step(START, 1.0, low=0.9, high=1.0, note=long), _step(START + 2 * DAY, 0.5, note=long)),
+    )
+    out = _timeline((noted,))
+    wide, _ = svg_of(out)
+    narrow, _ = svg_of(out, "narrow")
+
+    assert [(attr(one, "x"), attr(one, "y")) for one in tagged(wide, "chart-note")] == [
+        ("84.63", "10"),
+        ("335.37", "90"),
+    ]
+    assert [(attr(one, "x"), attr(one, "y")) for one in tagged(narrow, "chart-note")] == [
+        ("78.12", "10"),
+        ("281.88", "90"),
+    ]
 
 
 def test_timeline_notes_a_small_sample_where_any_point_stands_on_fewer_than_ten_tasks() -> None:

@@ -689,6 +689,7 @@ def timeline(
     t: Pen,
     *,
     dated: Callable[[float], str],
+    timed: Callable[[float], str],
     id: str = "t",
     title: str = TIMELINE_TITLE,
 ) -> str:
