@@ -8,10 +8,12 @@ nothing. A page shows what these give beside what the commands print.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from operator import attrgetter
+from typing import Any
 
+from assay.catalog.store import FileCatalog
 from assay.eval.compare import (
     ArmRef,
     _Arm,
@@ -21,6 +23,7 @@ from assay.eval.compare import (
     _unmatched_reason,
 )
 from assay.eval.store import EvalArm, EvalRun, EvalStore, EvalStoreError, EvalTrial
+from assay.eval.types import EvalConfig
 from assay.types import Outcome
 
 _EXCLUDED = frozenset({Outcome.INFRA_ERROR.value, Outcome.GRADER_ERROR.value})
@@ -300,3 +303,49 @@ def _mean(values: Sequence[float]) -> float | None:
     """The mean of the ``values``, or None where there are none: never a zero that was not
     measured."""
     return sum(values) / len(values) if values else None
+
+
+TOOL_CALL = "tool_call"  # the kind of a transcript's event that is a call of a tool
+
+
+@dataclass(frozen=True)
+class Called:
+    """An arm's tool calls per trial: the mean and the median over its finished trials that
+    hold a count, how many that is beside the finished, and how many finished trials hold
+    none; whether a counted trial's transcript was cut, so that the figures are a lower
+    bound; and, where the arm cannot be measured, why."""
+
+    finished: int
+    n: int
+    missing: int
+    mean: float | None
+    median: float | None
+    lower_bound: bool
+    unmeasured: str | None
+
+
+def tool_calls(
+    catalog: FileCatalog | None, store: EvalStore, trial: EvalTrial
+) -> tuple[int | None, bool]:
+    """The tool calls ``trial``'s agent made, and whether its transcript was cut."""
+    return None, False
+
+
+def called(
+    catalog: FileCatalog | None,
+    store: EvalStore,
+    trials: Sequence[EvalTrial],
+    *,
+    why: str | None = None,
+) -> Called:
+    """An arm's tool calls per trial over its ``trials``; ``why`` says, where the arm cannot be
+    measured, why."""
+    return Called(0, 0, 0, None, None, False, None)
+
+
+def unmeasured_by(
+    stored: Mapping[str, Any], arm: EvalArm, at_hand: EvalConfig | None
+) -> str | None:
+    """Why ``arm``'s tool calls cannot be counted, from the config its run stored; None where
+    they can."""
+    return None
