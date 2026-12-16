@@ -636,8 +636,25 @@ def test_run_trial_filter_rejects_an_unknown_value_with_404(
     reply = site.get(f"/eval/run/{RUN}{query}")
 
     assert reply.status == 404
+    assert "<title>assay review – Not found</title>" in reply.text
     assert shown(refusal) in reply.text
     assert TRIALS not in reply.text
+
+
+def test_a_run_with_no_trial_says_so_however_it_is_asked_to_be_filtered(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run that stored no trial at all says so without naming a filter, whatever filter is
+    asked: there is nothing for the filter to leave out."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        make_run(EvalStore(catalog), catalog, config, "empty-2026-12-10", (ARM_A,))
+
+    for query in ("", "?arm=arm-a", "?outcome=passed", "?arm=arm-a&outcome=passed"):
+        page = site.get(f"/eval/run/empty-2026-12-10{query}")
+
+        assert page.status == 200, query
+        assert "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n" in page.text, query
 
 
 # --- one page of a run's trials at most, and the way to all of them ------------------------------

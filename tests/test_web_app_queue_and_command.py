@@ -464,3 +464,36 @@ def test_existing_redirects_are_unchanged(site: Site) -> None:
         303,
         f"{item()}?done=request_changes",
     )
+
+
+# --- what the gate found no test reading ----------------------------------------------------------
+
+BEFORE = "github:acme/aaa:1"  # a task id that sorts before every other of the site
+
+
+def test_the_way_on_passes_over_a_pending_item_that_sorts_before(
+    site: Site, tmp_path: Path
+) -> None:
+    """Where a pending item sorts before the one shown and another after it, the way on is the
+    one after: the first other pending item is taken only where none sorts after."""
+    assert BEFORE < TASK_ID < OTHER
+    with FileCatalog(tmp_path / SERVED, clock=FakeClock(NOW)) as catalog:
+        add(catalog, BEFORE, "ledger", "Fix it", AdmissionStatus.PENDING_REVIEW)
+
+    page = site.get(item(TASK_ID)).text
+    assert next_item(page) == (item(OTHER), "Next pending item")
+    page = site.get(item(OTHER)).text
+    assert next_item(page) == (item(BEFORE), "Next pending item")
+
+
+def test_a_status_that_is_no_status_is_refused_with_a_page_saying_not_found(site: Site) -> None:
+    reply = site.get("/?status=finished")
+
+    assert reply.status == 404
+    assert "<title>assay review – Not found</title>" in reply.text
+    assert "<h1>Not found</h1>" in reply.text
+
+
+def test_the_queue_is_titled_Queue_however_it_is_read(site: Site) -> None:
+    for path in ("/", "/?status=all", "/?status=pending_review", "/?source=ledger&status=all"):
+        assert "<title>assay review – Queue</title>" in site.get(path).text, path

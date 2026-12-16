@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   side of the pair dropped a task the chart says what its dots and the delta are over. The
   picker says that adding arms changes adjusted p-values, and the pairs table's p column says
   whether its values are raw or Holm-adjusted. A run with a per-trial token cap brings the note
-  that the rule a cap is counted by changed. `assay.eval.compare.cohorts` gives the groups.
+  that the rule a cap is counted by changed. `assay.eval.metrics.cohorts` gives the groups.
 - The review app's queue shows its statuses as chips between its filters and its table: one
   per status and one for every status at once, each a link to the queue read by it that says
   how many items stand under it, the one read by marked current. An item's page holds the way
