@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A trends page in the review app, `/eval/trends`, shows a cohort's runs over the time they were
+  made — the runs of one task set and one prompt template — read by model with a harness held
+  fixed, or by harness with a model held fixed. One series per model or harness: a point per
+  arm of a run at the run's time and its pass@1, the whisker of its interval through it, drawn
+  as SVG by the server in a shape and a colour of its own, the eight there are, and a line from
+  each point to the one before it, cut wherever the harness version, adapter, params, budget or
+  epochs change. A point whose run is incomplete, or whose arm is unreliable, is hollow and
+  never dropped; by harness each point is noted with its harness's version. Under the chart a
+  table, "Pass rate over time", holds one row per point — when the run was made, the model, the
+  harness and its version, a link to the run, the tasks the rate stands on, the rate, its
+  interval, and what tells the point. Beyond eight series the table stands alone and says so.
+  The style sheet defines four more chart colours, `--chart-5` to `--chart-8`, and the rules a
+  timeline's marks take.
 - A run's page in the review app lists its trials by arm and by outcome — `?arm=` and
   `?outcome=` in its query, with a line over the table that says what it lists — and no more
   than two hundred at a time: past that it says how many it shows of how many, with a link to
