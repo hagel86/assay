@@ -21,7 +21,6 @@ import os
 import secrets
 import socket
 import sys
-from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -251,7 +250,6 @@ class WebApp:
             records = catalog.list_records(wanted)
             every = catalog.list_records()
             sources = sorted({record.source.source_id for record in every})
-        counts = Counter(record.admission_status.value for record in every)
         return pages.page(
             t,
             200,
@@ -262,7 +260,9 @@ class WebApp:
                 sources,
                 source=source,
                 status=status,
-                chips=pages.status_chips(t, counts, status),
+                chips=pages.status_chips(
+                    t, [record.admission_status.value for record in every], status
+                ),
             ),
         )
 

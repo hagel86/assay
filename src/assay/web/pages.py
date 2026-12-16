@@ -381,10 +381,14 @@ def queue_page(
     )
 
 
-def status_chips(t: Pen, counts: Mapping[str, int], current: str) -> str:
+def status_chips(t: Pen, statuses: Sequence[str], current: str) -> str:
     """The statuses as chips, each a link to the queue read by it that says how many items
-    stand under it, and one more for every status at once; the chip of ``current`` — the status
-    the queue is read by — says it is current, as a chip may, and never as a page."""
+    stand under it — of the catalog's records, whose statuses are ``statuses``, one each — and
+    one more for every status at once; the chip of ``current`` — the status the queue is read
+    by — says it is current, as a chip may, and never as a page."""
+    counts = dict.fromkeys(STATUSES, 0)  # every status is counted, those with no item as zero
+    for one in statuses:
+        counts[one] += 1
     said = [(one, counts[one]) for one in STATUSES] + [
         ("all", sum(counts[one] for one in STATUSES))
     ]
