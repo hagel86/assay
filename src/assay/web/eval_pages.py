@@ -277,7 +277,7 @@ _UNMEASURED = "unmeasured"
 _HATCHED = re.compile(r'class="bar bar-hatch"')
 _COST = """<h2>Cost</h2>
 <p class="hint">{rule}</p>
-<h3>{title}</h3>
+{few}<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">All mean (USD)</th>"""
 _COST += """<th scope="col">n of N</th><th scope="col">Passing mean (USD)</th>"""
 _COST += """<th scope="col">p of P</th></tr></thead>
@@ -292,7 +292,7 @@ _COST_ROW = (
     '<td class="num">{passing}</td><td class="num">{p}</td></tr>\n'
 )
 _COST_RATE = """<h2>Cost against pass rate</h2>
-<h3>{title}</h3>
+{few}<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th>"""
 _COST_RATE += """<th scope="col">Mean cost USD</th><th scope="col">Pass</th>"""
 _COST_RATE += """<th scope="col">CI</th></tr></thead>
@@ -1137,7 +1137,8 @@ def _cost_section(
     """What the harness reported for each arm of the ``cohort`` charted: a chart over the arms
     it reported a cost for, per trial and per passing trial, and a table of every arm with the
     mean of the trials it reported one for, and of those that passed, each with how many trials
-    stand behind it beside how many could."""
+    stand behind it beside how many could. Where a plotted arm's report stands on fewer than
+    ten tasks, the section says so."""
     found = {member: _arm_of(reports, member) for member in cohort.members}
     own = {
         member: [
@@ -1149,6 +1150,14 @@ def _cost_section(
     }
     return _COST.format(
         rule=t(COST_RULE),
+        few=_few_tasks(
+            reports,
+            [
+                member
+                for member, arm in found.items()
+                if arm is not None and arm.mean_cost_usd is not None
+            ],
+        ),
         title=t(COST_TITLE),
         chart=charts.bars(
             [
@@ -1210,23 +1219,31 @@ def _cost_row(
 def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | None]) -> str:
     """Each arm of the ``cohort`` charted by what it cost per trial against its pass rate: a
     scatter of the arms that have both, and a table of every arm with its cost, its rate and
-    its interval — an arm without a cost says so and is not plotted."""
+    its interval — an arm without a cost says so and is not plotted. Where a plotted arm's
+    report stands on fewer than ten tasks, the section says so."""
     found = {member: _arm_of(reports, member) for member in cohort.members}
-    spots = [
-        charts.Spot(
-            _arm_named(member, cohort.members),
-            arm.mean_cost_usd,
-            arm.pass_at_1,
-            arm.bootstrap_ci[0],
-            arm.bootstrap_ci[1],
+    plotted: list[Member] = []
+    spots: list[charts.Spot] = []
+    for member, arm in found.items():
+        if (
+            arm is None
+            or arm.mean_cost_usd is None
+            or arm.pass_at_1 is None
+            or arm.bootstrap_ci is None
+        ):
+            continue
+        plotted.append(member)
+        spots.append(
+            charts.Spot(
+                _arm_named(member, cohort.members),
+                arm.mean_cost_usd,
+                arm.pass_at_1,
+                arm.bootstrap_ci[0],
+                arm.bootstrap_ci[1],
+            )
         )
-        for member, arm in found.items()
-        if arm is not None
-        and arm.mean_cost_usd is not None
-        and arm.pass_at_1 is not None
-        and arm.bootstrap_ci is not None
-    ]
     return _COST_RATE.format(
+        few=_few_tasks(reports, plotted),
         title=t(COST_RATE_TITLE),
         chart=charts.scatter(spots, t, id="cost-rate", x_said=_dollars, title=COST_RATE_TITLE),
         table=pages.table_box("cost-rate", COST_RATE_TITLE),
