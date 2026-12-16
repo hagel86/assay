@@ -549,8 +549,8 @@ def scatter(
     summary = "; ".join(f"{one.label} {x_said(one.cost)} at {_pct(one.rate)}" for one in spots)
     said = t(f"{summary}.")
     return (
-        _scatter(spots, t, id, x_said, said, title, _WIDE_FRAME, id, "wide")
-        + _scatter(spots, t, id, x_said, said, title, _SQUARE_FRAME, f"{id}-narrow", "narrow")
+        _scatter(spots, t, x_said, said, title, _WIDE_FRAME, id, "wide")
+        + _scatter(spots, t, x_said, said, title, _SQUARE_FRAME, f"{id}-narrow", "narrow")
         + f'<p class="summary">{said}</p>\n'
     )
 
@@ -558,7 +558,6 @@ def scatter(
 def _scatter(
     spots: Sequence[Spot],
     t: Pen,
-    id: str,
     x_said: Callable[[float], str],
     said: str,
     title: str,
