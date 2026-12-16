@@ -300,8 +300,7 @@ def bars(
     if all(one.first is None and one.second is None for one in bars):
         return f'<p class="summary">{t(empty)}</p>\n'
     summary = (
-        f"{legend[0]}: {_listed(bars, said, [one.first for one in bars])}. "
-        f"{legend[1]}: {_listed(bars, said, [one.second for one in bars])}."
+        f"{legend[0]}: {_listed(bars, said)}. {legend[1]}: {_listed(bars, said, second=True)}."
     )
     told = t(summary)
     return (
@@ -323,12 +322,11 @@ HATCH = (
 )
 
 
-def _listed(
-    bars: Sequence[Bar], said: Callable[[float], str], values: Sequence[float | None]
-) -> str:
-    """Each arm's name and its value of ``values``, written by ``said`` or as not measured."""
+def _listed(bars: Sequence[Bar], said: Callable[[float], str], *, second: bool = False) -> str:
+    """Each arm's name and its value of the first series, or of the ``second``, written by
+    ``said`` or as not measured."""
     return ", ".join(
-        f"{one.label} {_value(said, value)}" for one, value in zip(bars, values, strict=True)
+        f"{one.label} {_value(said, one.second if second else one.first)}" for one in bars
     )
 
 
@@ -339,9 +337,10 @@ def _value(said: Callable[[float], str], value: float | None) -> str:
 
 
 def _tallest(bars: Sequence[Bar]) -> float:
-    """The greatest value any arm measured, or zero where none did."""
+    """The greatest value any arm measured; a chart has one, as none is drawn where no arm
+    measured."""
     measured = [value for one in bars for value in (one.first, one.second) if value is not None]
-    return max(measured, default=0.0)
+    return max(measured)
 
 
 def _nice(least: float) -> float:
@@ -464,19 +463,24 @@ def _bars_narrow(
         )
         for number, value in enumerate((one.first, one.second)):
             kind = "bar-solid" if number == 0 else "bar-hatch"
-            reach = 0.0 if value is None else value / top
-            y = _n(base + 36 + 34 * number)  # the bar's top; its value stands on the line over it
-            if value is None:
-                place = f'x="120" y="{_n(base + 30 + 34 * number)}"'
-            else:
-                kept = _n(_inside(_x(reach), _NARROW_LEFT, _NARROW_RIGHT))
-                place = f'x="{kept}" y="{_n(base + 30 + 34 * number)}" text-anchor="middle"'
-            out.append(f'<text class="chart-value" {place}>{t(_value(said, value))}</text>\n')
-            if value is not None:
+            over = _n(base + 30 + 34 * number)  # the value's line, over its bar's top
+            if value is None:  # said at the plot's left edge; no bar runs for it
                 out.append(
-                    f'<rect class="bar {kind}" x="120" y="{y}" '
-                    f'width="{_n(_x(reach) - _NARROW_LEFT)}" height="12"/>\n'
+                    f'<text class="chart-value" x="120" y="{over}">'
+                    f"{t(_value(said, value))}</text>\n"
                 )
+                continue
+            reach = value / top
+            kept = _n(_inside(_x(reach), _NARROW_LEFT, _NARROW_RIGHT))
+            out.append(
+                f'<text class="chart-value" x="{kept}" y="{over}" text-anchor="middle">'
+                f"{t(_value(said, value))}</text>\n"
+            )
+            y = _n(base + 36 + 34 * number)
+            out.append(
+                f'<rect class="bar {kind}" x="120" y="{y}" '
+                f'width="{_n(_x(reach) - _NARROW_LEFT)}" height="12"/>\n'
+            )
     out.append("</svg>\n")
     return "".join(out)
 
