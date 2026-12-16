@@ -2712,6 +2712,7 @@ def test_where_no_arm_s_tool_calls_can_be_counted_the_section_says_so(paired: Si
     part = section(page, "Tool calls")
 
     assert "<svg" not in part
+    assert f"<h3>{CALLS_TITLE}</h3>\n" in part, "the title stands over an empty section too"
     assert summary_in(part) == NO_CALLS
     assert calls_rows(page) == [
         [one, f"not measured: {NO_EVENTS}", "not measured", "0 of 2", "—", "no"]
@@ -2739,14 +2740,99 @@ def test_tool_call_chart_is_a_named_image_and_its_desc_equals_its_summary(callin
 
 def test_tool_call_chart_is_titled_by_a_heading_of_its_own_above_it(calling: Site) -> None:
     """The chart is titled by a heading of the third level under its section's heading, with
-    the section's rule above that heading and nothing else, as the charts before it are; the
-    heading is the chart's title, the words of its table's caption, written once on the
-    page."""
+    the section's rule and its note of a small sample above that heading and nothing else, as
+    the charts before it are; the heading is the chart's title, the words of its table's
+    caption, written once on the page."""
     page = calling.get(_compare_path(*CALLS_ARMS)).text
 
     assert page.count(f"<h3>{CALLS_TITLE}</h3>\n") == 1
     over, chart = section(page, "Tool calls").split(f"<h3>{CALLS_TITLE}</h3>\n", 1)
-    assert over == f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n'
+    assert over == (
+        f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n'
+        f'<p class="flag">{charts.SMALL}</p>\n'  # the calling arms stand on few tasks
+    )
     assert chart.startswith(
         '<svg role="img" aria-labelledby="tool-calls-title tool-calls-desc" class="chart '
     )
+
+
+MANY_CALLS = "calls-many-2026-12-07"  # arm-a over ten tasks, each with a transcript; arm-b over one
+
+
+@pytest.fixture
+def calling_many(calling: Site, tmp_path: Path) -> Site:
+    """``calling``, with ``MANY_CALLS``: arm-a passed ten tasks, each trial keeping three calls;
+    arm-b passed its one task, its trial keeping two; arm-c passed its one task and kept
+    none."""
+    at_hand = load_eval_config(tmp_path / "assay-eval.yaml")
+    emitting = _emitting(at_hand)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=12))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, emitting, MANY_CALLS, (ARM_A, ARM_B, THIRD), status="finished")
+        for number in range(10):
+            trial = make_trial(
+                store, MANY_CALLS, ARM_A, f"github:acme/calls:{number}", Outcome.PASSED
+            )
+            _kept(store, trial, _events("tool_call", "tool_call", "tool_call"))
+        _kept(
+            store,
+            make_trial(store, MANY_CALLS, ARM_B, TASK_ID, Outcome.PASSED),
+            _events("tool_call", "tool_call"),
+        )
+        make_trial(store, MANY_CALLS, THIRD, TASK_ID, Outcome.PASSED)
+    return calling
+
+
+def test_the_tool_calls_chart_notes_a_small_sample_of_fewer_than_ten_tasks(
+    calling: Site, calling_many: Site
+) -> None:
+    """Where any arm the chart draws a bar for has a report that stands on fewer than ten tasks,
+    the section says so under its rule, above the chart's title — the one arm that does, beside
+    another that stands on ten; where every plotted arm stands on ten, it says nothing, and an
+    arm with no count of its own says nothing, on however few tasks."""
+
+    def page_of(*arms: str) -> str:
+        return calling_many.get(_compare_path(*(f"{MANY_CALLS}:{one}" for one in arms))).text
+
+    few = section(calling.get(_compare_path(*CALLS_ARMS[:3])).text, "Tool calls")
+    mixed, many = page_of(ARM_A, ARM_B, THIRD), page_of(ARM_A, THIRD)
+    noted = (
+        f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n'
+        f'<p class="flag">{charts.SMALL}</p>\n<h3>{CALLS_TITLE}</h3>\n<svg '
+    )
+
+    assert (
+        bar_classes(section(mixed, "Tool calls"))
+        == [
+            "bar bar-solid",
+            "bar bar-hatch",
+        ]
+        * 2
+    ), "arm-a's and arm-b's"
+    assert calls_rows(mixed)[1][3] == "1 of 1", "arm-b's figures stand on one trial, so one task"
+    assert few.startswith(noted), "the calling arms stand on two tasks"
+    assert section(mixed, "Tool calls").startswith(noted), "arm-b's figures stand on one task"
+    assert bar_classes(section(many, "Tool calls")) == [
+        "bar bar-solid",
+        "bar bar-hatch",
+    ], "arm-a alone is plotted"
+    assert calls_rows(many)[0][3] == "10 of 10", "arm-a's figures stand on ten trials"
+    assert charts.SMALL not in many, "the third arm's one task is not plotted: it has no count"
+    assert section(many, "Tool calls").startswith(
+        f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n<h3>{CALLS_TITLE}</h3>\n'
+        '<svg role="img" '
+    )
+
+
+def test_the_page_holds_the_hatch_pattern_where_only_the_tool_call_bars_are_hatched(
+    calling: Site,
+) -> None:
+    """The pattern a hatched bar is filled with stands on a page whose only hatched bars are
+    the tool calls chart's: no bar of the time, token or cost charts is hatched there, and the
+    pattern is on the page once all the same."""
+    page = calling.get(_compare_path(*CALLS_ARMS[:3])).text
+
+    assert bar_classes(section(page, "Tool calls")) == ["bar bar-solid", "bar bar-hatch"] * 2
+    for heading in ("Time", "Tokens", "Cost"):
+        assert section(page, heading).count("<svg") == 0, heading
+    assert page.count('<pattern id="hatch"') == 1
