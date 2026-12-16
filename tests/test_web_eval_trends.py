@@ -15,6 +15,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 import yaml
@@ -838,7 +839,22 @@ def test_a_run_with_no_finished_trial_keeps_its_row_and_draws_no_point(
         ("408", "14"),
     ]
     (row,) = [one for one in _points(page) if one[4] == "ebb-4: arm-a"]
-    assert row[5:] == ["—", "no valid trials", "—", "no finished trials"]
+    # its tasks and its interval are not measured, as a missing value is written
+    assert row[5:] == ["not measured", "no valid trials", "not measured", "no finished trials"]
+
+
+def test_trends_links_quote_their_identifiers(tides: Site, tmp_path: Path) -> None:
+    """A run's id holding an ampersand, a hash, a question mark, a quote, a slash and a space
+    is one path segment in each link to its page, and a link opens that run's page."""
+    late = 'ebb&late?"x"#1/ two'
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        _tide(store, catalog, configs, late, (PASSED, PASSED), (PASSED, FAILED))
+    page = _shown(tides)
+    href = f"/eval/run/{quote(late, safe='')}"
+
+    found = re.findall(rf'<a href="({re.escape(href)})">(.*?)</a>', page)
+    assert found and [_text(one) for _, one in found] == [f"{late}: arm-a", f"{late}: arm-b"]
+    assert tides.get(href).status == 200
 
 
 def test_a_point_with_no_valid_trial_is_in_no_drawing_and_in_the_table_as_no_valid_trials(
