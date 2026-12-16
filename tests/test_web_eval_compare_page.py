@@ -2817,8 +2817,9 @@ def test_the_tool_calls_chart_notes_a_small_sample_of_fewer_than_ten_tasks(
         "bar bar-hatch",
     ], "arm-a alone is plotted"
     assert calls_rows(many)[0][3] == "10 of 10", "arm-a's figures stand on ten trials"
-    assert charts.SMALL not in many, "the third arm's one task is not plotted: it has no count"
-    assert section(many, "Tool calls").startswith(
+    calls = section(many, "Tool calls")
+    assert charts.SMALL not in calls, "the third arm's one task is not plotted: it has no count"
+    assert calls.startswith(
         f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n<h3>{CALLS_TITLE}</h3>\n'
         '<svg role="img" '
     )

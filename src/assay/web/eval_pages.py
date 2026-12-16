@@ -317,7 +317,7 @@ COST_RATE_TITLE = "Cost against pass rate"
 _NO_COST = "No arm's harness reported a cost."
 _CALLS = """<h2>Tool calls</h2>
 <p class="hint">{rule}</p>
-<h3>{title}</h3>
+{few}<h3>{title}</h3>
 {chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Mean</th>"""
 _CALLS += """<th scope="col">Median</th><th scope="col">Counted n of N</th>"""
 _CALLS += """<th scope="col">No transcript</th><th scope="col">Lower bound</th></tr></thead>
@@ -698,7 +698,7 @@ def _compare_page(
             joined = _joins(cohort, pair)
             costs = _cost_sections(t, store, catalog, config, cohort, joined)
             # and how many tools its agent called per trial, where the pair is of one cohort
-            calls = _calls_section(t, store, catalog, config, cohort) if joined else ""
+            calls = _calls_section(t, store, catalog, config, cohort, reports) if joined else ""
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
         pairs = compared.comparisons if compared is not None else ()
@@ -1307,7 +1307,12 @@ def _dollars(value: float) -> str:
 
 
 def _calls_section(
-    t: Pen, store: EvalStore, catalog: FileCatalog, config: EvalConfig, cohort: Cohort
+    t: Pen,
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    cohort: Cohort,
+    reports: Mapping[str, Report | None],
 ) -> str:
     """The tool calls of each arm of the ``cohort`` charted, per trial: a chart over the arms
     that hold a count, and a table of every arm with the mean and the median over its finished
@@ -1315,7 +1320,8 @@ def _calls_section(
     trials hold none, and whether a cut transcript makes the figures a lower bound. An arm is
     not measured, and says why, where its run kept no transcript of its passing trials or its
     adapter emits no events. Only the finished trials of the arms charted have their
-    transcripts read; where the pair named is of two cohorts the section does not stand."""
+    transcripts read; where the pair named is of two cohorts the section does not stand.
+    Where a plotted arm's report stands on fewer than ten tasks, the section says so."""
     stored: dict[str, Mapping[str, Any]] = {}
     found = {}
     for member in cohort.members:
@@ -1328,7 +1334,8 @@ def _calls_section(
         )
     return _CALLS.format(
         rule=t(CALLS_RULE),
-        title=CALLS_TITLE,
+        few=_few_tasks(reports, [member for member, one in found.items() if one.n > 0]),
+        title=t(CALLS_TITLE),
         chart=charts.bars(
             [
                 charts.Bar(
