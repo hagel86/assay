@@ -509,8 +509,11 @@ def _compare_page(
     named by ``a`` and ``b`` — the first two chosen where neither is named — disagrees task
     by task. With one arm chosen, the arms that can be compared with it are offered as such,
     and the others are not, each saying why. A run with no arm is not listed: it has nothing
-    to choose from."""
+    to choose from. An arm chosen twice is refused: laid out once per naming, it would stand
+    twice in the table and on the chart."""
     arms = query.get("arm", ())
+    if (again := _twice(arms)) is not None:
+        return pages.said(t, 404, "Not found", f"a pair is two arms, got {again} twice")
     options = ""
     runs = store.list_runs()
     # The run of a reference is what stands before its last colon, as ``ArmRef.parse`` reads it.
@@ -553,12 +556,13 @@ def _compare_page(
             # and refuses a pair that is not two of the arms chosen
             pair = _pair_of(arms, query)
             diff = _task_diff(t, store, arms, pair)
-            groups = _charted_first(cohorts(store, *arms), pair)
-            view = _cap_note(t, groups) + _cohort(t, groups[0])
+            groups = cohorts(store, *arms)
+            cohort = _charted(groups, pair)
+            view = _cap_note(t, groups) + _cohort(t, cohort)
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
         pairs = compared.comparisons if compared is not None else ()
-        view += _pass_rates(t, store, catalog, config, arms, groups, pair, pairs)
+        view += _pass_rates(t, store, catalog, config, arms, groups, cohort, pair, pairs)
         if compared is None:  # nothing could be compared: the note says why
             result = view + diff
         else:
@@ -581,15 +585,10 @@ def _compare_page(
     )
 
 
-def _charted_first(groups: Sequence[Cohort], pair: tuple[str, str]) -> tuple[Cohort, ...]:
-    """The ``groups`` with the cohort of the pair's first arm — the cohort charted — first,
-    and the others after it in their order."""
-    first = next(
-        index
-        for index, group in enumerate(groups)
-        if any(str(member.ref) == pair[0] for member in group.members)
-    )
-    return (groups[first], *(one for index, one in enumerate(groups) if index != first))
+def _charted(groups: Sequence[Cohort], pair: tuple[str, str]) -> Cohort:
+    """The cohort of the ``pair``'s first arm: the one charted, whose arms the chart plots and
+    the table of arms reads each report of; an arm chosen of another cohort is not charted."""
+    return next(one for one in groups if any(str(member.ref) == pair[0] for member in one.members))
 
 
 def _pairs(a: EvalRun, b: EvalRun) -> bool:
@@ -643,15 +642,16 @@ def _pass_rates(
     config: EvalConfig,
     chosen: Sequence[str],
     groups: Sequence[Cohort],
+    cohort: Cohort,
     pair: tuple[str, str],
     comparisons: Sequence[Comparison],
 ) -> str:
-    """The pass rate per arm chosen: a chart over the arms of the first cohort — the pair's
-    first arm's — that have a rate, and under it a table of every arm chosen, in the order
-    chosen — each of that cohort with what its run's report says of it, and each of another
-    cohort as not charted. The report of a run is built as a run's page builds it, reading no
-    log for a cost."""
-    charted = groups[0].members
+    """The pass rate per arm chosen: a chart over the arms of the ``cohort`` — the pair's first
+    arm's — that have a rate, and under it a table of every arm chosen, in the order chosen —
+    each of that cohort with what its run's report says of it, and each of another cohort as
+    not charted. The report of a run is built as a run's page builds it, reading no log for a
+    cost."""
+    charted = cohort.members
     reports: dict[str, Report | None] = {}
     for run_id in dict.fromkeys(one.run.run_id for one in charted):
         try:
@@ -664,15 +664,13 @@ def _pass_rates(
         if report is not None
         for arm in report.arms
     }
-    members = {
-        str(member.ref): (member, index == 0)
-        for index, group in enumerate(groups)
-        for member in group.members
+    placed = {
+        str(member.ref): (member, member in charted) for group in groups for member in group.members
     }
     comparison = _comparison_of(comparisons, pair)
     rows = "".join(
         _chosen_row(t, store, reports, said, member, of_first, pair, comparison)
-        for member, of_first in (members[ref] for ref in chosen)
+        for member, of_first in (placed[ref] for ref in chosen)
     )
     points = []
     for member in charted:
@@ -795,12 +793,12 @@ def _cohort(t: Pen, cohort: Cohort) -> str:
     characters of each hash, the tasks planned among its arms and its budget — or that the
     arms' budgets differ — and a warning for each of budget, sandbox backend and assay
     version the arms do not hold alike."""
-    budgets = [one.run.budget_json for one in cohort.members]
+    budgets = {one.run.budget_json for one in cohort.members}
     return _COHORT.format(
         task_set=t(cohort.task_set_hash[7:15]),
         prompt=t(cohort.prompt_hash[7:15]),
         tasks=cohort.n_tasks,
-        budget=t(budgets[0] if _alike(budgets) else _BUDGET_DIFFERS),
+        budget=t(budgets.pop() if len(budgets) == 1 else _BUDGET_DIFFERS),
         warnings=_warnings(t, cohort.members),
     )
 
@@ -858,13 +856,20 @@ def _pair_of(arms: Sequence[str], query: Mapping[str, tuple[str, ...]]) -> tuple
     return arms[0], _another(arms, arms[0])
 
 
+def _twice(arms: Sequence[str]) -> str | None:
+    """The first of the ``arms`` that is chosen again after its first choosing, where one is."""
+    named: set[str] = set()
+    for one in arms:
+        if one in named:
+            return one
+        named.add(one)
+    return None
+
+
 def _another(arms: Sequence[str], not_this: str) -> str:
-    """The first of the ``arms`` that is not ``not_this``; where the arms chosen hold no other,
-    the pair is refused as one arm taken twice."""
-    other = next((one for one in arms if one != not_this), None)
-    if other is None:
-        raise ValueError(f"a pair is two arms, got {not_this} twice")
-    return other
+    """The first of the ``arms`` that is not ``not_this``. Among arms each chosen once there is
+    one, as the page refuses an arm chosen twice before it comes to a pair."""
+    return next(one for one in arms if one != not_this)
 
 
 def _task_diff(t: Pen, store: EvalStore, chosen: Sequence[str], pair: tuple[str, str]) -> str:
