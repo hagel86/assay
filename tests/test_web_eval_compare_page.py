@@ -1470,6 +1470,19 @@ def _named_image(page: str, heading: str, drawing: str, name: str) -> None:
     assert re.sub(r"<[^>]+>", "", bare).strip("\n") == ""
 
 
+def test_the_page_holds_the_hatch_pattern_where_only_the_cost_bars_are_hatched(
+    priced: Site,
+) -> None:
+    """The pattern a hatched bar is filled with stands on a page whose only hatched bars are
+    the cost chart's: no bar of its time and token charts is hatched there, and the pattern is
+    on the page once all the same."""
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+
+    assert bar_classes(section(page, "Cost")) == ["bar bar-solid", "bar bar-hatch"] * 2
+    assert section(page, "Time").count("<svg") == section(page, "Tokens").count("<svg") == 0
+    assert page.count('<pattern id="hatch"') == 1
+
+
 @pytest.mark.parametrize(
     ("heading", "drawing", "name"),
     [("Time", "time", "Agent time per trial"), ("Tokens", "tokens", "Tokens per trial")],
