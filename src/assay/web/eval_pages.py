@@ -389,7 +389,6 @@ _TOO_MANY = (
     '<p class="note">{count} series are too many to draw; the table holds every point.</p>\n'
 )
 _TIMELINE = "<h2>Timeline</h2>\n"  # the section a cohort's timeline stands in, after the form
-_TITLED = f"<h3>{charts.TIMELINE_TITLE}</h3>\n"  # the timeline's title, right over what it holds
 
 _COHORT = """<h2>Cohort</h2>
 <dl>
@@ -1590,7 +1589,7 @@ def _trends_of(
     return (
         _TIMELINE
         + cap
-        + _TITLED
+        + f"<h3>{t(charts.TIMELINE_TITLE)}</h3>\n"
         + chart
         + _TREND_TABLE.format(table=pages.table_box("trends", charts.TIMELINE_TITLE), groups=groups)
     )
