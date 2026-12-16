@@ -725,6 +725,21 @@ def test_a_scale_whose_marks_would_read_alike_is_doubled_until_they_read_apart()
     assert [attr(one, "height") for one in tagged(wide, "bar")] == ["11.125", "5.5625"]
 
 
+def test_a_time_chart_of_tenths_reads_its_marks_apart() -> None:
+    """A scale fine enough for tenths of a second is doubled where its marks would read alike:
+    over a tallest bar of 0.1 s the round scale is 0.2 s, whose middle marks 0.05 and 0.15 both
+    read 0.1 s, so it is 0.4 s, where the five read apart on both drawings."""
+    for kind in ("wide", "narrow"):
+        drawing, _ = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.05)]), kind)
+        assert [text_of(one) for one in tagged(drawing, "tick")] == [
+            "0.0 s",
+            "0.1 s",
+            "0.2 s",
+            "0.3 s",
+            "0.4 s",
+        ]
+
+
 def test_where_arms_are_crowded_each_bar_takes_half_its_column_less_the_gap() -> None:
     """With seven arms a column is 50 wide, and each of its two bars 23 with the 4 between them
     kept; with two, a bar keeps its 30."""
@@ -759,8 +774,12 @@ def test_the_two_values_of_an_arm_never_stand_within_a_line_of_each_other() -> N
     # far apart, neither moves; and a line apart to the last bit is a line apart
     apart = svg_of(_bars([charts.Bar("arm-a", 20.0, 2.0)]))[0]
     assert lines(apart) == [("20.0 s", "43.6"), ("2.0 s", "171.76")]
-    a_line = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.08202247191011236)]))[0]
-    assert lines(a_line) == [("0.1 s", "97"), ("0.1 s", "113")]
+    # a line apart to the last bit is a line apart: on a scale of 0.4 s, 0.1 s over 0.064 s
+    a_line = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.06404494382022471)]))[0]
+    assert lines(a_line) == [("0.1 s", "141.5"), ("0.1 s", "157.5")]
+    # and a hair under it: the taller stands a line higher still
+    under = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.06404494382022571)]))[0]
+    assert lines(under) == [("0.1 s", "125.5"), ("0.1 s", "157.5")]
 
     for first in (0.5, 1, 3, 5, 9, 12, 19, 20, 30, 48):
         for second in (0.5, 2, 4, 9, 13.5, 18, 21, 33, 47):
