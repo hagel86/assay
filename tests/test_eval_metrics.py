@@ -44,21 +44,23 @@ def test_timed_passing_mean_is_none_where_no_passing_trial_holds_a_value() -> No
 
 
 @pytest.mark.parametrize(
-    ("trials", "finished"),
+    ("trials", "finished", "passed"),
     [
-        ([], 0),
-        ([_trial(1)], 1),
-        ([_trial(1, status="running", agent_wall_seconds=1.0)], 0),
-        ([_trial(1, None, agent_wall_seconds=1.0)], 0),
+        ([], 0, 0),
+        ([_trial(1)], 1, 1),
+        ([_trial(1, status="running", agent_wall_seconds=1.0)], 0, 0),
+        ([_trial(1, None, agent_wall_seconds=1.0)], 0, 0),
     ],
     ids=["none", "no value", "unfinished", "no outcome"],
 )
 def test_timed_measures_nothing_where_no_finished_trial_holds_a_value(
-    trials: list[EvalTrial], finished: int
+    trials: list[EvalTrial], finished: int, passed: int
 ) -> None:
     found = timed(trials)
 
-    assert found == Timed(finished=finished, n=0, all_mean=None, passed=0, p=0, passing_mean=None)
+    assert found == Timed(
+        finished=finished, n=0, all_mean=None, passed=passed, p=0, passing_mean=None
+    )
 
 
 def test_a_time_of_zero_is_a_measurement() -> None:
