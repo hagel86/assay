@@ -1485,3 +1485,21 @@ def test_time_and_token_sections_state_empty_when_no_arm_has_a_value(stored: Sit
         [ARM_A, NOT_MEASURED, NOT_MEASURED, "0 of 3", "unmeasured"],
         [ARM_B, NOT_MEASURED, NOT_MEASURED, "0 of 3", "unmeasured"],
     ]
+
+
+def test_time_and_token_tables_hold_the_arms_charted_and_no_other(unlike_too: Site) -> None:
+    """An arm chosen of another cohort than arm a's stands in neither table nor chart: each
+    section is of the arms charted alone, in the order chosen."""
+    chosen = [f"{PAIR}:{ARM_A}", f"{UNALIKE}:{ARM_A}", f"{PAIR}:{ARM_B}"]
+    page = unlike_too.get(_compare_path(*chosen)).text
+
+    for heading in ("Time", "Tokens"):
+        part = section(page, heading)
+        assert [one[0] for one in rows_of(part)] == [ARM_A, ARM_B]  # charted: by their own ids
+        assert chosen[1] not in part
+    (wide,) = [
+        root
+        for root, _ in svgs(section(page, "Time"))
+        if "chart-wide" in attr(root, "class").split()
+    ]
+    assert [text_of(one) for one in tagged(wide, "chart-label")] == [ARM_A, ARM_B]
