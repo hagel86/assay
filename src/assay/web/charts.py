@@ -17,6 +17,7 @@ of fixed proportions and scaled to the page they stand in, and no text of either
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -348,11 +349,11 @@ def _tallest(bars: Sequence[Bar]) -> float:
 
 def _nice(least: float) -> float:
     """The smallest round number — one, two, two and a half, five or ten times a power of ten
-    — that is at least ``least``."""
-    for step in _NICE:
-        if step >= least:
-            return step
-    return 10 * _nice(least / 10)
+    — that is at least ``least``, of whatever size: a tenth of a dollar as a thousand seconds.
+    Where nothing is asked, one."""
+    least = least or 1.0
+    decade = 10.0 ** math.floor(math.log10(least))  # a power of ten no greater than it
+    return next(step * decade for step in _NICE if step * decade >= least)
 
 
 def _bars_wide(
@@ -498,6 +499,11 @@ def _bars_legend(t: Pen, legend: tuple[str, str]) -> str:
     )
 
 
+# where a scatter plot's plot stands: the wide drawing's from x 56, the cost written under it,
+# and the narrow one a square with no names
+_X_TICKS = (0.0, 0.5, 1.0)
+
+
 @dataclass(frozen=True)
 class Spot:
     """One arm on a scatter plot: what it cost per trial, and its pass rate with the interval
@@ -510,9 +516,116 @@ class Spot:
     high: float
 
 
+@dataclass(frozen=True)
+class _Frame:
+    """Where a drawing's plot stands — its left, right, top and bottom edges — with its view,
+    its type's size, whether it names its points, and where each of its two scales is written:
+    that of the rate at ``rate_x``, that of the cost at ``cost_y``."""
+
+    left: float
+    right: float
+    top: float
+    bottom: float
+    view: str
+    font: int
+    named: bool
+    rate_x: float
+    cost_y: float
+
+
+_WIDE_FRAME = _Frame(56.0, 408.0, _TOP, _BOTTOM, _WIDE_VIEW, 13, True, 38.0, 210.0)
+_SQUARE_FRAME = _Frame(64.0, 344.0, 16.0, 250.0, "0 0 360 300", 12, False, 50.0, 270.0)
+
+
 def scatter(
     spots: Sequence[Spot], t: Pen, id: str = "s", *, x_said: Callable[[float], str], title: str
 ) -> str:
-    """Cost against pass rate: one marker per arm. No spot to draw gives the summary line
-    alone."""
-    return nothing_to_draw()
+    """Cost against pass rate: one marker per arm, what it cost per trial across the plot and
+    its pass rate up it, with the whisker of its interval through it and its name beside it.
+    The description, and the summary line under the drawing, say of each arm what it cost and
+    its rate. No spot to draw gives the summary line alone."""
+    if not spots:
+        return nothing_to_draw()
+    summary = "; ".join(f"{one.label} {x_said(one.cost)} at {_pct(one.rate)}" for one in spots)
+    said = t(f"{summary}.")
+    return (
+        _scatter(spots, t, id, x_said, said, title, _WIDE_FRAME, id, "wide")
+        + _scatter(spots, t, id, x_said, said, title, _SQUARE_FRAME, f"{id}-narrow", "narrow")
+        + f'<p class="summary">{said}</p>\n'
+    )
+
+
+def _scatter(
+    spots: Sequence[Spot],
+    t: Pen,
+    id: str,
+    x_said: Callable[[float], str],
+    said: str,
+    title: str,
+    frame: _Frame,
+    named: str,
+    drawing: str,
+) -> str:
+    """One drawing of the scatter in the ``frame``: the scale of the rate up the plot and of
+    the cost across it, each marked, and a marker per arm where its cost and its rate meet."""
+    reach = _nice(max(one.cost for one in spots) * _HEADROOM)
+    left, right = _n(frame.left), _n(frame.right)
+    out = [
+        f'<svg role="img" aria-labelledby="{named}-title {named}-desc" '
+        f'class="chart chart-{drawing}" viewBox="{frame.view}" width="100%" '
+        f'font-size="{frame.font}">\n'
+        f'<title id="{named}-title">{t(title)}</title>\n'
+        f'<desc id="{named}-desc">{said}</desc>\n'
+    ]
+    for tick in _TICKS:
+        y = _n(_down(frame, tick))
+        out.append(f'<line class="grid" x1="{left}" y1="{y}" x2="{right}" y2="{y}"/>\n')
+        out.append(
+            f'<text class="tick" x="{_n(frame.rate_x)}" y="{_n(_down(frame, tick) + 4)}" '
+            f'text-anchor="end">{_tick(tick)}</text>\n'
+        )
+    for tick in _X_TICKS:
+        out.append(
+            f'<text class="tick" x="{_n(_across(frame, reach, reach * tick))}" '
+            f'y="{_n(frame.cost_y)}" text-anchor="middle">{t(x_said(reach * tick))}</text>\n'
+        )
+    for index, one in enumerate(spots):
+        series = _series(index)
+        where = _across(frame, reach, one.cost)
+        x = _n(where)
+        top, bottom, at = (_n(_down(frame, value)) for value in (one.high, one.low, one.rate))
+        near, far = _n(where - _CAP), _n(where + _CAP)
+        out.append(f'<line class="whisker {series}" x1="{x}" y1="{top}" x2="{x}" y2="{bottom}"/>\n')
+        for y in (top, bottom):  # a cap across each end, so one of no length is seen
+            out.append(f'<line class="cap {series}" x1="{near}" y1="{y}" x2="{far}" y2="{y}"/>\n')
+        out.append(f'<circle class="point {series}" cx="{x}" cy="{at}" r="4.5"/>\n')
+        if frame.named:  # the name on the point's line, as a line of text stands on its own
+            out.append(
+                _beside(frame, where, _n(_down(frame, one.rate) + 4), t(_cut(one.label, 16)))
+            )
+    out.append("</svg>\n")
+    return "".join(out)
+
+
+def _down(frame: _Frame, rate: float) -> float:
+    """How far down the ``frame``'s plot a rate stands: all of it at the top."""
+    return frame.bottom - (frame.bottom - frame.top) * rate
+
+
+def _across(frame: _Frame, reach: float, cost: float) -> float:
+    """How far along the ``frame``'s plot a cost stands on a scale from none to ``reach``."""
+    return frame.left + (frame.right - frame.left) * cost / reach
+
+
+def _beside(frame: _Frame, where: float, at: str, words: str) -> str:
+    """A point's name at the height of its point: to the right of it so long as the name stays
+    inside the plot, and to the left of it, ending there, where it would not."""
+    room = frame.right - _WIDE_TYPE * len(words) * _CHAR / 200
+    if where + 8 <= room:
+        return (
+            f'<text class="chart-label" x="{_n(where + 8)}" y="{at}" text-anchor="start">'
+            f"{words}</text>\n"
+        )
+    return (
+        f'<text class="chart-label" x="{_n(where - 8)}" y="{at}" text-anchor="end">{words}</text>\n'
+    )

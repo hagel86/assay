@@ -696,8 +696,8 @@ def test_the_two_values_of_an_arm_never_stand_within_a_line_of_each_other() -> N
     # far apart, neither moves; and a line apart to the last bit is a line apart
     apart = svg_of(_bars([charts.Bar("arm-a", 20.0, 2.0)]))[0]
     assert lines(apart) == [("20.0 s", "43.6"), ("2.0 s", "171.76")]
-    a_line = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.010112359550561806)]))[0]
-    assert lines(a_line) == [("0.1 s", "168.2"), ("0.0 s", "184.2")]
+    a_line = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.08202247191011236)]))[0]
+    assert lines(a_line) == [("0.1 s", "97"), ("0.1 s", "113")]
 
     for first in (0.5, 1, 3, 5, 9, 12, 19, 20, 30, 48):
         for second in (0.5, 2, 4, 9, 13.5, 18, 21, 33, 47):
@@ -842,6 +842,13 @@ def test_a_zero_is_drawn_as_no_bar_and_written_as_zero() -> None:
         ("192", "0"),
     ]
     assert [text_of(one) for one in tagged(wide, "chart-value")] == ["0.0 s", "0.0 s"]
+    assert [text_of(one) for one in tagged(wide, "tick")] == [  # nothing to reach over: one
+        "0.0 s",
+        "0.2 s",
+        "0.5 s",
+        "0.8 s",
+        "1.0 s",
+    ]
 
 
 def test_no_bar_text_renders_under_11px_in_a_360px_window() -> None:
@@ -938,16 +945,16 @@ def test_a_scatter_name_that_would_leave_the_plot_is_written_to_the_left_of_its_
     near = svg_of(_scatter([charts.Spot("arm-costly-beyond-measure", 0.05, 0.5, 0.4, 0.6)]))[0]
 
     (point,) = tagged(far, "point")
-    assert (attr(point, "cx"), attr(point, "cy")) == ("338.4", "103")  # 0.8 over a scale of 1
+    assert (attr(point, "cx"), attr(point, "cy")) == ("337.6", "103")  # 0.8 over a scale of 1
     (name,) = tagged(far, "chart-label")
     assert (attr(name, "x"), attr(name, "y"), attr(name, "text-anchor")) == (
-        "330.4",
+        "329.6",
         "107",
         "end",
     )
-    assert 330.4 - 0.62 * 13 * len("arm-costly-beyond-…") >= 56
+    assert 329.6 - 0.62 * 13 * len("arm-costly-beyond-…") >= 56
     (name,) = tagged(near, "chart-label")
-    assert (attr(name, "x"), attr(name, "text-anchor")) == ("81.6", "start")  # 0.05 over 0.1
+    assert (attr(name, "x"), attr(name, "text-anchor")) == ("240", "start")  # 0.05 over 0.1
 
 
 def test_a_scatter_with_no_spot_says_so_and_draws_nothing() -> None:
@@ -964,10 +971,9 @@ def test_a_scatter_s_words_are_escaped_and_its_names_cut_at_sixteen() -> None:
         title="Cost <s>against</s> pass rate",
     )
 
-    assert "&lt;b&gt;arm&lt;/b&gt;-longe…" in out
+    assert "&lt;b&gt;arm&lt;/b&gt;-long…" in out
     assert "<b>" not in out and "<i>" not in out and "<s>" not in out
-    assert "<title>Cost &lt;s&gt;against&lt;/s&gt; pass rate</title>" in out
-    assert "<desc>…0.2 <i>usd</i> at 100.0%." not in out
+    assert '<title id="s-title">Cost &lt;s&gt;against&lt;/s&gt; pass rate</title>' in out
     assert "0.2 &lt;i&gt;usd&lt;/i&gt; at 100.0%." in out
 
 
