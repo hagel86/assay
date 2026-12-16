@@ -16,9 +16,11 @@ from __future__ import annotations
 import html
 import json
 import re
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -180,6 +182,122 @@ def test_a_catalog_with_no_run_is_told_of_it_in_a_note_and_holds_no_table(
     assert reply.status == 200
     assert '<p class="note">No runs yet.</p>' in reply.text
     assert "<table" not in reply.text
+
+
+# --- the runs table: when each run was made, its trials counted, and each arm linked --------------
+
+NIGHT = "5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; 1 pending"
+
+
+def _bar(done: int, planned: int, words: str) -> str:
+    """A run's progress as its cell's text: the bar, then the words that name it."""
+    return _text(f'<progress value="{done}" max="{planned}"></progress>{words}')
+
+
+def test_the_runs_page_is_headed_runs_and_still_titled_eval_runs(site: Site) -> None:
+    page = site.get("/eval/")
+
+    assert "<h1>Runs</h1>" in page.text
+    assert "<h1>Eval runs</h1>" not in page.text
+
+
+def test_the_runs_table_has_a_column_for_when_a_run_was_made_its_trials_and_its_progress(
+    site: Site,
+) -> None:
+    """The columns are Run, Created, Status, Arms, Trials, Progress. Created is when the run
+    was made, to the minute and in UTC as it is stamped; Trials is how many trials it has,
+    counted whatever their status; Progress is the bar beside the words that say how far it
+    got, as it was."""
+    page = site.get("/eval/").text
+    (head,) = re.findall(r"<thead>(.*?)</thead>", _after(page, "<h1>Runs</h1>"), re.S)
+
+    assert [_text(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head)] == [
+        "Run",
+        "Created",
+        "Status",
+        "Arms",
+        "Trials",
+        "Progress",
+    ]
+    rows = {cells[0]: cells for cells in _cells(page, "<h1>Runs</h1>")}
+    assert rows == {
+        RUN: [RUN, "2026-12-10 21:00", "running", "arm-a (m1), arm-b (m2)", "5", _bar(4, 5, NIGHT)],
+        DAY: [
+            DAY,
+            "2026-12-10 09:00",
+            "finished",
+            "arm-a (m1)",
+            "1",
+            _bar(1, 1, "1 trial: 1 passed"),
+        ],
+    }
+
+
+def test_the_created_cell_is_the_stored_time_rendered_whatever_the_machine_s_zone(
+    site: Site, tmp_path: Path, ten_behind: None
+) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        stamped = {run.run_id: run.created_at for run in EvalStore(catalog).list_runs()}
+    rows = {cells[0]: cells for cells in _cells(site.get("/eval/").text, "<h1>Runs</h1>")}
+
+    assert stamped == {RUN: "2026-12-10T21:00:00+00:00", DAY: "2026-12-10T09:00:00+00:00"}
+    assert [rows[run][1] for run in stamped] == ["2026-12-10 21:00", "2026-12-10 09:00"]
+    assert [rows[run][1] for run in stamped] == [
+        datetime.fromisoformat(stamped[run]).strftime("%Y-%m-%d %H:%M") for run in stamped
+    ]
+
+
+def test_each_arm_in_the_runs_table_is_a_link_to_the_comparison_with_it_chosen(site: Site) -> None:
+    page = site.get("/eval/").text
+    chosen = {"arm": f"{RUN}:arm-a"}
+
+    assert urlencode(chosen) == "arm=night-2026-12-09%3Aarm-a"
+    assert (
+        '<td><a href="/eval/compare?arm=night-2026-12-09%3Aarm-a">arm-a (m1)</a>, '
+        '<a href="/eval/compare?arm=night-2026-12-09%3Aarm-b">arm-b (m2)</a></td>' in page
+    )
+    assert '<td><a href="/eval/compare?arm=day-2026-12-08%3Aarm-a">arm-a (m1)</a></td>' in page
+
+
+def test_an_arm_s_link_quotes_its_run_and_arm_and_escapes_its_names(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run and an arm named with what a query and a page read specially: the link quotes
+    both as a query writes them, and the names stand escaped, opening nothing."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    run_id, arm_id, model = 'run "one"&two', "arm/one?", '<img src=x onerror="alert(1)">'
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, run_id, ())
+        store.add_arm(EvalArm(run_id, arm_id, HASH, "fake", "1.0", None, None, model, "{}"))
+        stamped = next(run for run in store.list_runs() if run.run_id == run_id).created_at
+        made = datetime.fromisoformat(stamped).strftime("%Y-%m-%d %H:%M")
+    page = site.get("/eval/").text
+
+    assert _cells(page, "<h1>Runs</h1>")[0] == [
+        run_id,
+        made,
+        "running",
+        f"{arm_id} ({model})",
+        "0",
+        "0 trials",
+    ]
+    assert (
+        f'<td><a href="/eval/compare?{urlencode({"arm": f"{run_id}:{arm_id}"})}">'
+        + html.escape(f"{arm_id} ({model})", quote=True)
+        + "</a></td>"
+        in page
+    )
+    assert '<a href="/eval/run/run%20%22one%22%26two">' in page
+
+
+@pytest.fixture
+def ten_behind(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The machine ten hours behind UTC, as far as this process reads the time."""
+    monkeypatch.setenv("TZ", "HST10")
+    time.tzset()
+    yield
+    time.tzset()
 
 
 def test_a_run_page_is_titled_after_its_run_and_holds_its_flags(site: Site) -> None:
