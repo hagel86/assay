@@ -973,3 +973,45 @@ def test_an_arm_s_outcomes_are_written_through_the_pen_whatever_they_are_named(
     assert row.count("<b>") == 0, "the name's markup is escaped"
     (href,) = re.findall(r'href="([^"]+)">&lt;b&gt;passed&lt;/b&gt;=1</a>', row)
     assert html.unescape(href) == f"/eval/run/{RUN}?arm={ARM_A}&outcome=" + quote(hostile, safe="")
+
+
+# --- a run's table of arms: the tasks an arm dropped ----------------------------------------------
+
+ARMS_HEAD = [
+    "Arm",
+    "Harness",
+    "Model",
+    "Tasks",
+    "Epochs",
+    "Planned / valid / finished / excluded",
+    "Dropped tasks",
+    "pass@1",
+    "Bootstrap CI",
+    "Outcomes",
+    "Mean wall",
+    "Tokens",
+    "Egress denied",
+    "Cost",
+]
+
+
+def _arms_table(page: str) -> tuple[list[str], dict[str, list[str]]]:
+    """A run's table of arms: the text of its heading's cells, and its rows by arm."""
+    # the first table after the heading is the arms'; the pass rate's and the trials' follow
+    (head, *_) = re.findall(r"<thead>(.*?)</thead>", _after(page, "<h2>Arms</h2>"), re.S)
+    return [_text(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head)], {
+        cells[0]: cells for cells in _cells(page, "<h2>Arms</h2>")
+    }
+
+
+def test_the_arms_table_says_of_each_arm_how_many_tasks_it_dropped(
+    site: Site, tmp_path: Path
+) -> None:
+    """After the arm's trials stands "Dropped tasks": how many of the run's tasks the arm has
+    no valid trial of, as the report counts them."""
+    head, rows = _arms_table(site.get(f"/eval/run/{RUN}").text)
+    report = json.loads(reported(tmp_path / "assay-eval.yaml", "report", RUN))
+
+    assert head == ARMS_HEAD
+    assert [len(arm["dropped_tasks"]) for arm in report["arms"]] == [2, 1]
+    assert [rows[arm["arm_id"]][6] for arm in report["arms"]] == ["2", "1"]
