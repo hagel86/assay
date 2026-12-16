@@ -1050,15 +1050,6 @@ def _tokens_section(
     )
 
 
-def _token_state(reports: Mapping[str, Report | None], member: Member) -> str:
-    """What the arm's run's ``reports`` say of its token counts — measured, partial or
-    unmeasured; unmeasured where its run finished no trial and has no report."""
-    report = reports[member.run.run_id]
-    if report is None:
-        return _UNMEASURED
-    return next(one for one in report.arms if one.arm_id == member.arm.arm_id).tokens
-
-
 def _arm_of(reports: Mapping[str, Report | None], member: Member) -> ArmReport | None:
     """The ``member``'s arm as its run's ``reports`` give it; none where its run finished no
     trial and has no report."""
@@ -1066,6 +1057,13 @@ def _arm_of(reports: Mapping[str, Report | None], member: Member) -> ArmReport |
     if report is None:
         return None
     return next(one for one in report.arms if one.arm_id == member.arm.arm_id)
+
+
+def _token_state(reports: Mapping[str, Report | None], member: Member) -> str:
+    """What the arm's run's ``reports`` say of its token counts — measured, partial or
+    unmeasured; unmeasured where its run finished no trial and has no report."""
+    arm = _arm_of(reports, member)
+    return _UNMEASURED if arm is None else arm.tokens
 
 
 def _few_tasks(reports: Mapping[str, Report | None], plotted: Sequence[Member]) -> str:
