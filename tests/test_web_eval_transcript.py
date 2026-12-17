@@ -114,7 +114,7 @@ def test_a_run_page_s_head_names_the_run_and_the_way_back(site: Site) -> None:
         '<a href="/eval/">Evals</a>\n'
         '<a href="/eval/compare">Compare</a>\n'
         '<a href="/eval/trends">Trends</a>\n'
-        "</nav>\n<main>\n"
+        '</nav>\n<main id="main" tabindex="-1">\n'
         '<a href="/eval/compare">Compare arms</a>\n'
         f"<h1>Run {RUN}</h1>\n"
     ) in page.text
@@ -132,7 +132,7 @@ def test_a_trial_page_s_head_links_back_to_its_run(site: Site) -> None:
         '<a href="/eval/">Evals</a>\n'
         '<a href="/eval/compare">Compare</a>\n'
         '<a href="/eval/trends">Trends</a>\n'
-        "</nav>\n<main>\n"
+        '</nav>\n<main id="main" tabindex="-1">\n'
         f'<a href="/eval/run/{RUN}">{RUN}</a>\n'
         f"<h1>Trial {ARM_A} of {TASK_ID} at epoch 0</h1>\n"
     ) in page.text

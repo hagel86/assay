@@ -179,7 +179,7 @@ def test_the_plan_page_has_no_crumb(site: Site) -> None:
     page = site.get(PLAN).text
     _, rest = page.split("</nav>\n", 1)
 
-    assert page.count("</nav>\n<main>\n<h1>Plan a run</h1>\n") == 1
+    assert page.count('</nav>\n<main id="main" tabindex="-1">\n<h1>Plan a run</h1>\n') == 1
     assert "/eval/compare" not in rest and "Compare arms" not in rest
 
 
