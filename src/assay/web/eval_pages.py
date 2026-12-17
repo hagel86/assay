@@ -2078,6 +2078,7 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
     trials = (
         f"{arm.planned_trials} / {arm.valid_trials} / {arm.finished_trials} / {arm.excluded_trials}"
     )
+    note = _cut_note(cut, arm)
     its = f'<a href="{t(_run_path(run_id, {"arm": arm.arm_id}))}">{t(arm.arm_id)}</a>'
     outcomes = ", ".join(
         f'<a href="{t(_run_path(run_id, {"arm": arm.arm_id, "outcome": name}))}">'
@@ -2096,9 +2097,9 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
         ci=t(_rate_interval(arm.bootstrap_ci)),
         outcomes=outcomes,
         wall=t(_measured(_seconds(arm.mean_wall_seconds))),
-        tokens=_cell(t, _token_lines(arm, cut)),
+        tokens=_cell(t, _token_lines(arm, note)),
         denied=t(arm.egress_denied),
-        cost=_cell(t, _cost_lines(arm, cut)),
+        cost=_cell(t, _cost_lines(arm, note)),
     )
 
 
@@ -2108,34 +2109,32 @@ def _cell(t: Pen, lines: Sequence[str]) -> str:
     return _LINE.join(t(one) for one in lines)
 
 
-def _token_lines(arm: ArmReport, cut: int) -> list[str]:
-    """The lines of an arm's tokens cell: its tokens, or not measured; where ``cut`` of its
-    finished trials were cut off by the token cap, the note stands on a line of its own after
-    a figure, and not after not measured."""
-    return _with_note(
-        [NOT_MEASURED if arm.total_tokens is None else str(arm.total_tokens)], _cut_note(cut, arm)
-    )
+def _token_lines(arm: ArmReport, note: str) -> list[str]:
+    """The lines of an arm's tokens cell: its tokens, or not measured, and after them the
+    ``note`` of a cut-off where there is one."""
+    return _with_note([NOT_MEASURED if arm.total_tokens is None else str(arm.total_tokens)], note)
 
 
-def _cost_lines(arm: ArmReport, cut: int) -> list[str]:
+def _cost_lines(arm: ArmReport, note: str) -> list[str]:
     """The lines of an arm's cost cell: the sum, the two means, and over how many trials, each
     on a line of its own — ``not measured`` where none of its trials reported a cost, and for
-    the mean over its passing trials where none of those did — and the note of a cut-off as the
-    tokens carry it."""
+    the mean over its passing trials where none of those did — and then the ``note`` of a
+    cut-off as the tokens carry it."""
     if arm.cost == "unmeasured":
-        return _with_note([NOT_MEASURED], _cut_note(cut, arm))
-    passing = (
-        NOT_MEASURED if arm.mean_cost_usd_passing is None else f"{arm.mean_cost_usd_passing:.4f}"
-    )
-    return _with_note(
-        [
+        lines = [NOT_MEASURED]
+    else:
+        passing = (
+            NOT_MEASURED
+            if arm.mean_cost_usd_passing is None
+            else f"{arm.mean_cost_usd_passing:.4f}"
+        )
+        lines = [
             f"{arm.total_cost_usd:.4f} USD total,",
             f"{arm.mean_cost_usd:.4f} per trial,",
             f"{passing} per passing trial;",
             f"{arm.measured_cost_trials} of {arm.finished_trials} trials had a cost",
-        ],
-        _cut_note(cut, arm),
-    )
+        ]
+    return _with_note(lines, note)
 
 
 def _with_note(lines: list[str], note: str) -> list[str]:
