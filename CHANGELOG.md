@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None`; the default gives `None`, and the generic `cli` adapter keeps it. The `claude_code`
   adapter reads the `version` of the `package.json` at the bundle's root, as the npm package has
   it, cut of the space about it; where there is no such file, where it is no JSON object or
-  where it names no version, none is read, and nothing raises. A run asks once, when it is
+  where it names no version or no text a page could show — a lone surrogate, a null character,
+  a line break inside —, none is read, and nothing raises. A run asks for each arm, when it is
   planned, and records what it reads as the arm's `harness_version`; a `version` the config
   gives stands over it, and where nothing gives one "" is recorded as it was. An arm's
   fingerprint still hashes the configured version and none of the bundle's, so no fingerprint,

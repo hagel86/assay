@@ -78,8 +78,8 @@ class HarnessAdapter(ABC):
 
     def bundle_version(self, bundle: Path) -> str | None:
         """The version of the harness in ``bundle``, where the adapter knows where a bundle
-        keeps it; None where it does not, as this default does. A run asks once, when it is
-        planned, for a harness whose config gives no version."""
+        keeps it; None where it does not, as this default does. A run asks for it for each arm
+        of a harness whose config gives no version, when the run is planned."""
         return None
 
 
