@@ -40,6 +40,7 @@ from test_web_eval_trends import _rows
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
+from assay.eval.cost import trial_costs
 from assay.eval.metrics import cut_off
 from assay.eval.report import build_report
 from assay.eval.store import EvalStore
@@ -217,16 +218,21 @@ def test_cut_off_counts_the_finished_trials_that_carry_the_cap_s_flag() -> None:
 
 def test_an_arm_s_row_says_nothing_of_a_cap_where_it_is_told_of_none(tmp_path: Path) -> None:
     """An arm's row is written from its report and how many of its trials were cut off; where
-    that is left out none were, and no note stands in the row."""
+    that is left out none were, and no note stands in the row — beside figures that would
+    carry one, a count of tokens and a cost, as beside any others."""
     eval_config = load_eval_config(write_eval_config(tmp_path))
     with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as catalog:
         store = EvalStore(catalog)
         make_run(store, catalog, eval_config, CUT, (ARM_A,), status="finished")
-        make_trial(store, CUT, ARM_A, TASK_ID, Outcome.PASSED)
-        (arm,) = build_report(store, CUT, catalog=catalog, costs={}).arms
+        make_trial(store, CUT, ARM_A, TASK_ID, Outcome.PASSED, **_kept(catalog))
+        trials = store.trials(CUT)
+        (arm,) = build_report(store, CUT, catalog=catalog, costs=trial_costs(catalog, trials)).arms
     row = _arm_row(Pen(()), arm, CUT)
 
-    assert ">arm-a</a></td>" in row and "cut off" not in row
+    assert ">arm-a</a></td>" in row
+    assert "<td>1100</td>" in row, "its tokens, counted"
+    assert "0.1000 USD total," in row, "its cost, measured"
+    assert "cut off" not in row
 
 
 def test_the_arms_table_says_beside_tokens_and_cost_how_many_of_an_arm_s_trials_were_cut_off(
