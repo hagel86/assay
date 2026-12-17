@@ -55,6 +55,11 @@ TORN_ARM = "torn"  # the one arm of ``TORN``
 BARE = "bare-2026-12-17"
 BARE_ARM, BARE_OTHER = "bare", "bare-other"
 OTHERS = "sha256:" + "0123456789abcdef" * 4  # the task set and the prompt of ``BARE``'s cohort
+# still running: ten trials finished, four of them cut off and two excluded, and one more
+# planned that never finished
+WAITING = "waiting-2026-12-17"
+WAITING_ARM, WAITING_OTHER = "waiting", "waiting-other"  # the two arms of ``WAITING``
+THEIRS = "sha256:" + "fedcba9876543210" * 4  # the task set and the prompt of ``WAITING``'s cohort
 FLAG = "token_budget_exceeded"
 NINE = "3 of 9 cut off by the cap"
 TEN = "4 of 10 cut off by the cap"
@@ -114,7 +119,9 @@ def cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
     ended in an infra error, which is a fifth of them — over the share a report allows, so its
     arm is unreliable; its trials with a token count and no cost. ``BARE``, of another cohort:
     one arm over the same ten tasks, likewise cut off and unreliable, its trials with neither
-    a count nor a cost, and one arm with no trial."""
+    a count nor a cost, and one arm with no trial. ``WAITING``, of a cohort of its own and
+    still running: one arm over the same ten tasks with a count and a cost for each, and a
+    trial planned that never finished, and one arm with no trial."""
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     build(tmp_path / CATALOG)
     eval_config = load_eval_config(write_eval_config(tmp_path))
@@ -158,6 +165,28 @@ def cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
         )
         for task, (outcome, was_cut) in zip(TEN_TASKS, TEN_TRIALS, strict=True):
             make_trial(store, BARE, BARE_ARM, task, outcome, flags=(FLAG,) if was_cut else ())
+        clock.advance(timedelta(days=1))
+        make_run(
+            store,
+            catalog,
+            eval_config,
+            WAITING,
+            (WAITING_ARM, WAITING_OTHER),
+            status="running",
+            task_set=THEIRS,
+            prompt=THEIRS,
+        )
+        for task, (outcome, was_cut) in zip(TEN_TASKS, TEN_TRIALS, strict=True):
+            make_trial(
+                store,
+                WAITING,
+                WAITING_ARM,
+                task,
+                outcome,
+                flags=(FLAG,) if was_cut else (),
+                **_kept(catalog),
+            )
+        store.plan_trials(WAITING, [(WAITING_ARM, "github:acme/gone:11", 0)])
     with served(review_app(tmp_path, eval_config)) as running:
         yield running
 
@@ -284,4 +313,20 @@ def test_the_trends_page_marks_a_point_whose_arm_s_trials_were_cut_off(cut: Site
         (f"{CUT}: {ARM_A}", NINE),
         (f"{TORN}: {TORN_ARM}", f"unreliable; {TEN}"),
         (f"{CUT}: {ARM_B}", ""),
+    ]
+
+
+def test_the_count_is_of_an_arm_s_finished_trials_and_not_of_its_planned_ones(cut: Site) -> None:
+    """``WAITING``'s arm has ten trials finished and an eleventh planned that never finished:
+    the count says four of ten — of the finished — on a run's page, on the compare page and on
+    the trends page, and beside it that eleven were planned."""
+    cells = _arms(cut.get(f"/eval/run/{WAITING}").text)[WAITING_ARM]
+
+    assert (cells[5], cells[11]) == ("11 / 8 / 10 / 2", f"11000 ({TEN_NOTE})")
+    compared = cut.get(_compare_path(f"{WAITING}:{WAITING_ARM}", f"{WAITING}:{WAITING_OTHER}"))
+    assert [one[-1] for one in arm_rows(compared.text)] == [f"unreliable; {TEN}", ""]
+    trends = cut.get(f"/eval/trends?cohort={THEIRS}:{THEIRS}")
+    assert [(one[4], one[-1]) for one in _rows(trends.text) if len(one) > 1] == [
+        (f"{WAITING}: {WAITING_ARM}", f"incomplete; unreliable; {TEN}"),
+        (f"{WAITING}: {WAITING_OTHER}", "incomplete"),  # a run still running is incomplete
     ]
