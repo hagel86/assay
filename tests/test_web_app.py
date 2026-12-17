@@ -730,6 +730,20 @@ def test_the_skip_link_is_out_of_sight_but_not_out_of_reach_and_in_view_once_foc
     assert _value(shown, "clip-path") == "none" and _value(shown, "overflow") == "visible"
 
 
+def test_a_label_of_a_form_that_only_chooses_gives_way_to_the_width_of_its_row(
+    site: Site,
+) -> None:
+    """A select grows to the longest line its list shows, and the label around it grew with it,
+    past the edge of a narrow window. In a form that only chooses what to show the label now
+    gives way to the width of its row, and the select in it narrows inside the label."""
+    css = site.get("/static/app.css").text
+
+    label = _declarations(css, 'form[method="get"] label')
+    assert _value(label, "min-width") == "0"
+    assert _value(label, "max-width") == "100%"
+    assert _value(_declarations(css, 'form[method="get"] select'), "min-width") == "0"
+
+
 def test_a_rejected_pull_is_shown_by_its_decision_with_what_its_runs_printed(site: Site) -> None:
     page = flat(site.get(item(REFUSED)).text)
 
