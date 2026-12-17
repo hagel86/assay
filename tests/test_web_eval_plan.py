@@ -218,6 +218,10 @@ def test_plan_lists_every_configured_arm(tmp_path: Path, monkeypatch: pytest.Mon
 
     assert caption(page, "arms") == "Arms"
     assert head_of(_after(page, '<table class="arms">')) == ["Arm", "Harness", "Model"]
+    # each cell of the head heads a column, and says so
+    (head, *_) = re.findall(r"<thead>(.*?)</thead>", _after(page, '<table class="arms">'), re.S)
+    cells = [cell.strip() for cell in re.findall(r"<th([^>]*)>", head)]
+    assert cells == ['scope="col"'] * 3, cells
     assert rows_of(_after(page, '<table class="arms">')) == [
         [ARM_A, "fake", "m1"],
         [ARM_B, "fake", "m2"],
@@ -473,3 +477,12 @@ def test_plan_shows_the_run_s_command_in_a_code_element(
     assert [str(_text(one)) for one in re.findall(r"<code>(.*?)</code>", page, re.S)] == [
         _command(page)
     ], "one command, once"
+
+
+def test_the_line_that_gives_the_command_calls_it_that_and_no_more(site: Site) -> None:
+    """The line that gives the command calls it a command. It promises nothing of what a run of
+    it would do."""
+    page = site.get(PLAN).text
+
+    assert f"<p>Command: <code>{_command(page)}</code></p>" in page
+    assert "To run" not in page
