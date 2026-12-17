@@ -3190,21 +3190,22 @@ def test_where_no_split_task_is_found_the_note_names_none_and_the_page_stands(
 
 
 def test_the_note_escapes_the_run_and_the_arm_it_names(folded: Site, tmp_path: Path) -> None:
-    """A run is named as it was made, and a note is text on a page: a run whose id reads as
-    markup is written escaped where the note names it. Kills the mutants of the note that
-    write what it says unescaped."""
-    hostile = 'run"<x>&'
+    """A run and an arm are named as they were made, and a note is text on a page: a run whose
+    id and an arm whose id read as markup are written escaped where the note names them. Kills
+    the mutants of the note that write what it says unescaped, and the one that escapes the run
+    and not the arm."""
+    hostile, hostile_arm = 'run"<x>&', 'arm"<y>'
     config = load_eval_config(tmp_path / "assay-eval.yaml")
     with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=10))) as catalog:
         store = EvalStore(catalog)
-        make_run(store, catalog, config, hostile, (ARM_A,), status="finished")
-        make_trial(store, hostile, ARM_A, TASK_ID, Outcome.PASSED, epoch=0)
-        make_trial(store, hostile, ARM_A, TASK_ID, Outcome.FAILED_TESTS, epoch=1)
-    page = folded.get(_compare_path(f"{hostile}:{ARM_A}", f"{PAIR}:{ARM_A}"))
+        make_run(store, catalog, config, hostile, (hostile_arm,), status="finished")
+        make_trial(store, hostile, hostile_arm, TASK_ID, Outcome.PASSED, epoch=0)
+        make_trial(store, hostile, hostile_arm, TASK_ID, Outcome.FAILED_TESTS, epoch=1)
+    page = folded.get(_compare_path(f"{hostile}:{hostile_arm}", f"{PAIR}:{ARM_A}"))
 
     assert page.status == 200
     assert under_the_table(page.text) == (
         '<p class="note">'
-        f"{WILSON_RULE}, so it is not defined for run&quot;&lt;x&gt;&amp;:{ARM_A}: "
+        f"{WILSON_RULE}, so it is not defined for run&quot;&lt;x&gt;&amp;:arm&quot;&lt;y&gt;: "
         "one of its tasks scores 1 of 2.</p>"
     )
