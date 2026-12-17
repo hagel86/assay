@@ -157,7 +157,7 @@ def test_the_runs_page_is_titled_eval_runs(site: Site) -> None:
     page = site.get("/eval/")
 
     assert page.status == 200
-    assert "<title>assay review – Eval runs</title>" in page.text
+    assert "<title>assay review – Runs</title>" in page.text
     assert "<h1>Runs</h1>" in page.text
 
 

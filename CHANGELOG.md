@@ -388,6 +388,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The review app's eval runs page, `/eval/`, is titled Runs, as it is headed; before, the
+  title said "Eval runs" where the page's heading said Runs.
 - The review app's statement preview can reach its own origin. Its content security policy
   names `connect-src 'self'` and no other directive moves; before, a browser blocked the
   preview's fetch under `default-src 'none'` and the page said the preview could not be asked
