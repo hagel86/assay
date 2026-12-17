@@ -20,11 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Each arm in it is a link to the comparison page with that arm chosen. With no run stored it
   says "No runs yet." A run's table of arms says how many tasks each arm dropped, marks an
   interval that is one point wide "(degenerate)", and says "not measured" where the report has
-  nothing of an arm — no valid trial, no time, no tokens — where it said "none".
+  nothing of an arm — no valid trial, no time, no tokens — and where no trial of it reported
+  a cost, where it said "none" or "n/a"; the row of a trial whose harness reported no cost
+  says the same in its cost cell.
 - The review app's nav names its links Review and, where eval pages are served, Evals and then
   Compare, which opens the comparison of arms; their addresses are as they were. The nav marks
   the page it is on with `aria-current="page"`, once per page and
   on no link of a page that refuses what was asked, so a screen reader says where you are.
+  Every page, an error page too, opens with a skip link to its content that is out of sight
+  until a keyboard reaches it, and its content is a landmark a keyboard can land on. A
+  statement's text opens with a link to its item above its title, as an eval page opens with
+  its crumb, and keeps the way back at its end.
   Every table has a caption that names it and sits in a region a keyboard enters, named by
   that caption. The statement editor's preview says what became of the asking in one status
   line of its own — `Preview updated.`, or the error where the app refused the draft — and
@@ -60,9 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picker groups the arms by cohort, each group named by the first eight hex digits of its task
   set's hash and of its prompt's and by how many arms it holds, and says that adding arms
   changes adjusted p-values; the pairs table's p column says whether its values are raw or
-  Holm-adjusted, and its last column, "Dropped a/b", says how many tasks each side dropped. A
-  run with a per-trial token cap brings the note
-  that the rule a cap is counted by changed. `assay.eval.metrics.cohorts` gives the groups.
+  Holm-adjusted, and its last column, "Dropped a/b", says how many tasks each side dropped.
+  With fewer than two arms chosen the page is the picker and the note that it needs two arms
+  or more. In a narrow window the picker narrows inside its row, and the page does not scroll
+  sideways. A run with a per-trial token cap brings the note that the rule a cap is counted by
+  changed. `assay.eval.metrics.cohorts` gives the groups.
 - The review app's queue shows its statuses as chips between its filters and its table: one
   per status and one for every status at once, each a link to the queue read by it that says
   how many items stand under it, the one read by marked current. An item's page holds the way

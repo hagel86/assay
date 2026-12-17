@@ -609,7 +609,7 @@ def _compare_page(
             options="".join(group for group, _ in members),
         )
     note = result = ""
-    if arms and len(arms) < 2:
+    if len(arms) < 2:  # none chosen or one: the picker, and what it still needs
         note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
     if len(arms) >= 2:
         try:
@@ -1366,10 +1366,16 @@ def _rate_interval(bounds: tuple[float, float] | None) -> str:
 
 
 def _arm_cost(arm: ArmReport) -> str:
-    """An arm's cost as one cell says it: the sum, the two means, and over how many trials."""
+    """An arm's cost as one cell says it: the sum, the two means, and over how many trials —
+    ``not measured`` where none of its trials reported a cost, and for the mean over its passing
+    trials where none of those did."""
     if arm.cost == "unmeasured":
-        return "n/a"
-    passing = f"{arm.mean_cost_usd_passing:.4f}" if arm.mean_cost_usd_passing is not None else "n/a"
+        return NOT_MEASURED
+    passing = (
+        f"{arm.mean_cost_usd_passing:.4f}"
+        if arm.mean_cost_usd_passing is not None
+        else NOT_MEASURED
+    )
     return (
         f"{arm.total_cost_usd:.4f} USD total, {arm.mean_cost_usd:.4f} per trial, "
         f"{passing} per passing trial; {arm.measured_cost_trials} of {arm.finished_trials} "
@@ -1391,7 +1397,7 @@ def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial, cost: float | Non
         status=t(trial.status),
         outcome=t(ended),
         statement=_statement(t, catalog, trial),
-        cost=t("n/a" if cost is None else f"{cost:.4f} USD"),
+        cost=t(NOT_MEASURED if cost is None else f"{cost:.4f} USD"),
         flags=_flag_badges(t, trial),
     )
 
