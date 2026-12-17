@@ -111,25 +111,50 @@ def test_the_note_of_a_cut_off_stands_on_a_line_of_its_own_beside_an_arm_s_token
     assert _cells_of(page, 13)[ARM_B] == "not measured"
 
 
-def test_the_style_sheet_s_rules_for_the_eval_pages_layout(site: Site) -> None:
-    """A chart is drawn as wide as the page lets it, to a maximum; the headings of a compare
-    page's table of arms wrap as a run's do, and no other table's; a run's arms table stands
-    its cells closer together and keeps room for a figure of its cost on one line; and under a
-    narrow window that table's tokens and cost columns take the room their figures need."""
-    css = site.get("/static/app.css").text
+_MEDIA = re.compile(r"(@media [^{]+)\{((?:[^{}]+\{[^{}]*\})*[^{}]*)\}", re.S)
 
-    assert _value(_declarations(css, ".chart"), "max-width") == "40rem"
-    assert _value(_declarations(css, '.pass-rate th[scope="col"]'), "white-space") == "normal"
-    assert _value(_declarations(css, 'th[scope="col"]'), "white-space") == "nowrap"
-    assert re.findall(r"max-height:\s*([^;]+);", _declarations(css, ".table-wrap")) == [
-        "70vh",
-        "60vh",
-    ]
+
+def _sheets(css: str) -> tuple[str, dict[str, str]]:
+    """A style sheet in two: what stands outside every media query, and the body of each media
+    query by its condition — a rule is read where it stands, and a window picks the rules
+    that apply to it."""
+    found = _MEDIA.findall(re.sub(r"/\*.*?\*/", "", css, flags=re.S))
+    blocks = {condition.strip().removeprefix("@media "): body.strip() for condition, body in found}
+    return re.sub(_MEDIA, "", css), blocks
+
+
+def test_the_style_sheet_s_rules_for_the_eval_pages_layout(site: Site) -> None:
+    """A chart is drawn as wide as the page lets it, to a maximum. In a window of 30rem and
+    more the headings of a compare page's table of arms wrap, as a run's arms table's do, and
+    no other table's; under 30rem they do not, where the table scrolls sideways whatever they
+    do and a heading wrapped would take the room of the rows. A run's arms table stands its
+    cells closer together and keeps 11rem for its cost column; under 30rem its tokens and cost
+    columns take 14rem. A table's box is 70vh tall, and 60vh under 30rem."""
+    css = site.get("/static/app.css").text
+    wide, blocks = _sheets(css)
+    narrow = blocks["(max-width: 30rem)"]
+
+    assert _value(_declarations(wide, ".chart"), "max-width") == "40rem"
+    assert _declarations(wide, ".chart") == _declarations(css, ".chart"), "no rule but one"
+    assert _value(_declarations(wide, 'th[scope="col"]'), "white-space") == "nowrap"
+    assert _declarations(wide, '.pass-rate th[scope="col"]') == ""
+    assert (
+        _value(
+            _declarations(blocks["(min-width: 30rem)"], '.pass-rate th[scope="col"]'), "white-space"
+        )
+        == "normal"
+    )
+    assert _declarations(narrow, '.pass-rate th[scope="col"]') == ""
+    assert _value(_declarations(wide, ".table-wrap"), "max-height") == "70vh"
+    assert _value(_declarations(narrow, ".table-wrap"), "max-height") == "60vh"
     for cell in (".arms th", ".arms td"):
-        closer = _declarations(css, cell)
+        closer = _declarations(wide, cell)
         assert (_value(closer, "padding-left"), _value(closer, "padding-right")) == (
             "0.5rem",
             "0.5rem",
         )
-    assert _value(_declarations(css, ".arms tr > :nth-child(14)"), "min-width") == "14rem"
-    assert _value(_declarations(css, ".arms tr > :nth-child(12)"), "min-width") == "14rem"
+        assert _declarations(narrow, cell) == ""
+    assert _value(_declarations(wide, ".arms tr > :nth-child(14)"), "min-width") == "11rem"
+    assert _declarations(wide, ".arms tr > :nth-child(12)") == ""
+    for column in (".arms tr > :nth-child(12)", ".arms tr > :nth-child(14)"):
+        assert _value(_declarations(narrow, column), "min-width") == "14rem"
