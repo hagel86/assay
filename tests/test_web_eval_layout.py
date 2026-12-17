@@ -115,12 +115,14 @@ _MEDIA = re.compile(r"(@media [^{]+)\{((?:[^{}]+\{[^{}]*\})*[^{}]*)\}", re.S)
 
 
 def _sheets(css: str) -> tuple[str, dict[str, str]]:
-    """A style sheet in two: what stands outside every media query, and the body of each media
-    query by its condition — a rule is read where it stands, and a window picks the rules
-    that apply to it."""
+    """A style sheet in two: what stands outside every media query, and the rules of each media
+    query — every block of one condition read together, wherever in the sheet it stands — a
+    rule is read where it stands, and a window picks the rules that apply to it."""
     found = _MEDIA.findall(re.sub(r"/\*.*?\*/", "", css, flags=re.S))
-    blocks = {condition.strip().removeprefix("@media "): body.strip() for condition, body in found}
-    return re.sub(_MEDIA, "", css), blocks
+    bodies: dict[str, list[str]] = {}
+    for condition, body in found:
+        bodies.setdefault(condition.strip().removeprefix("@media "), []).append(body.strip())
+    return re.sub(_MEDIA, "", css), {named: "\n".join(each) for named, each in bodies.items()}
 
 
 def test_the_style_sheet_s_rules_for_the_eval_pages_layout(site: Site) -> None:
