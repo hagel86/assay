@@ -35,6 +35,8 @@ from test_web_app import (
     TOKEN,
     TOKEN_ENV,
     Site,
+    _declarations,
+    _value,
     add,
     badges,
     build,
@@ -422,6 +424,38 @@ def test_item_links_to_the_next_pending_item_by_task_id(site: Site) -> None:
         page = site.get(item(shown)).text
 
         assert next_item(page) == (item(way_on), "Next pending item")
+
+
+def test_the_way_on_stands_after_the_notice_and_before_the_statement(site: Site) -> None:
+    """On an item's page the way on is a line of its own: after the notice the page carries
+    where it was reached by a decision, and before the problem statement."""
+    page = site.get(f"{item(TASK_ID)}?done=request_changes").text
+    assert '<p class="notice">Changes requested; the item still waits.</p>' in page
+
+    notice = page.index('<p class="notice">')
+    way_on = page.index('<p class="next">')
+    statement = page.index('<section id="statement">')
+    assert notice < way_on < statement
+    for shown in (ADMITTED, OTHER):
+        page = site.get(item(shown)).text
+        assert '<p class="notice">' not in page
+        assert page.index('<p class="next">') < page.index('<section id="statement">')
+
+
+def test_the_queue_s_chips_wrap_and_the_current_one_is_filled_with_the_accent(
+    site: Site,
+) -> None:
+    """The chips are a list that wraps and carries no markers, so in a narrow window they take
+    as many lines as they need; the chip of the status the queue is read by is filled with the
+    accent, under its own ink."""
+    css = site.get("/static/app.css").text
+
+    chips = _declarations(css, ".chips")
+    assert _value(chips, "flex-wrap") == "wrap"
+    assert _value(chips, "list-style") == "none"
+    current = _declarations(css, '.chips a[aria-current="true"]')
+    assert _value(current, "background") == "var(--accent)"
+    assert _value(current, "color") == "var(--accent-ink)"
 
 
 def test_last_pending_item_links_to_the_first_other_pending_item(site: Site) -> None:
