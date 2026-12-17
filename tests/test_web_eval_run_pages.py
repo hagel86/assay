@@ -509,9 +509,11 @@ def test_run_page_has_pass_rate_chart_and_matching_table(site: Site, tmp_path: P
         ], row
         assert labels[index] == arm["arm_id"]
         assert text_of(tagged(wide, "chart-value")[index]) == row[2]
-        # drawn in the colour of its model: m1's is the palette's third and m2's its second
-        series = {"m1": "series-3", "m2": "series-2"}[arm["model"]]
-        (whisker,) = [one for one in tagged(wide, "whisker") if attr(one, "class").endswith(series)]
+        (whisker,) = [
+            one
+            for one in tagged(wide, "whisker")
+            if attr(one, "class").endswith(("series-3", "series-2")[index])
+        ]
         low, high = arm["bootstrap_ci"]
         assert (attr(whisker, "y1"), attr(whisker, "y2")) == (_y(high), _y(low))
 
