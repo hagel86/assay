@@ -750,7 +750,8 @@ class Step:
 
 @dataclass(frozen=True)
 class Track:
-    """One series on a timeline: the steps of one facet's value, in time order."""
+    """One series on a timeline: the steps of one facet's value, in time order, and the key
+    that gives it its shape and its colour — None, and they are those of its place."""
 
     name: str
     steps: tuple[Step, ...]
@@ -811,8 +812,9 @@ def timeline(
     """Each series' pass rate over the time its runs were made: a point per step at its time
     across the plot and its rate up it, the whisker of its interval through it, and a line from
     each point to the one before it in its series that it is joined to. A series has a shape
-    and a colour of its own, the eight there are, and is named in a legend by them; a hollow
-    step is drawn hollow and the legend names that too. Time is written under the plot by four
+    and a colour of its own, the eight there are — by its key where it has one, and by its
+    place where it has none — and is named in a legend by them; a hollow step is drawn hollow
+    and the legend names that too. Time is written under the plot by four
     marks from the first step's instant to the last's, a date each, or the time of day where a
     mark falls on the day of the one before it. A step with no rate is not drawn and is said so
     in the description, which says what the line under the drawings says. Where no step is
@@ -926,7 +928,7 @@ def _time_drawing(
                 out.append(
                     f'<line class="cap {series}" x1="{near}" y1="{y}" x2="{far}" y2="{y}"/>\n'
                 )
-            out.append(_shaped(classes[index] - 1, step.hollow, (x, _y(step.rate))) + "\n")
+            out.append(_shaped(classes[index], step.hollow, (x, _y(step.rate))) + "\n")
             if step.note:
                 over = _n(max(_y(step.rate) - _NOTE_ABOVE, _NOTE_TOP))
                 kept = _kept_in(x, step.note, frame, frame.left, frame.right)
@@ -938,12 +940,12 @@ def _time_drawing(
     return "".join(out)
 
 
-def _shaped(number: int, hollow: bool = False, at: tuple[float, float] | None = None) -> str:
-    """The mark of the series class ``number + 1`` — the shape that goes with that colour —
-    hollow where ``hollow`` and filled where not, standing at ``at`` where one is given, and
-    about the origin where none is, as in a legend."""
-    name, tag, inside = _SHAPES[number]
-    classes = f"mark mark-{name} {'point-hollow ' if hollow else ''}series-{number + 1}"
+def _shaped(series: int, hollow: bool = False, at: tuple[float, float] | None = None) -> str:
+    """The mark of the series class ``series`` — the shape that goes with its colour, the eighth
+    shape with the eighth colour — hollow where ``hollow`` and filled where not, standing at
+    ``at`` where one is given, and about the origin where none is, as in a legend."""
+    name, tag, inside = _SHAPES[series - 1]
+    classes = f"mark mark-{name} {'point-hollow ' if hollow else ''}series-{series}"
     if name in _LINES:
         classes += " mark-line"
     place = "" if at is None else f' transform="translate({_n(at[0])} {_n(at[1])})"'
@@ -957,11 +959,9 @@ def _time_legend(tracks: Sequence[Track], t: Pen, hollow: int | None) -> str:
     out = ['<ul class="legend">\n']
     classes = _classes([one.key for one in tracks], len(_SHAPES))
     for index, track in enumerate(tracks):
-        out.append(
-            f"<li>{_MARK}{_shaped(classes[index] - 1)}</svg> {t(_cut(track.name, 16))}</li>\n"
-        )
+        out.append(f"<li>{_MARK}{_shaped(classes[index])}</svg> {t(_cut(track.name, 16))}</li>\n")
     if hollow is not None:
-        out.append(f"<li>{_MARK}{_shaped(classes[hollow] - 1, True)}</svg> {HOLLOW}</li>\n")
+        out.append(f"<li>{_MARK}{_shaped(classes[hollow], True)}</svg> {HOLLOW}</li>\n")
     out.append("</ul>\n")
     return "".join(out)
 
