@@ -195,6 +195,17 @@ def _task_counts(trials: Sequence[EvalTrial]) -> dict[str, Side]:
     return {task: Side(passed.get(task, 0), count) for task, count in valid.items()}
 
 
+def split_tasks(trials: Sequence[EvalTrial]) -> dict[str, Side]:
+    """The tasks of an arm's ``trials`` that score between 0 and 1, by task id, each with its
+    passes over its valid trials as its report scores it: over the finished trials that are not
+    excluded. These are the tasks a Wilson interval is not defined for — it counts passes out of
+    tasks that are each one yes or one no — and a report gives an arm none exactly where it has
+    one."""
+    return {
+        task: side for task, side in _task_counts(trials).items() if side.score not in (0.0, 1.0)
+    }
+
+
 @dataclass(frozen=True)
 class Member:
     """An arm of a cohort: its reference, the run it is of and the arm's own record."""
@@ -462,11 +473,6 @@ def cut_off_mark(cut: int, finished: int) -> str:
     """How a page says of an arm that ``cut`` of its ``finished`` trials were cut off by the
     per-trial token cap — the same words wherever a page says it — and nothing where none were."""
     return _CUT_OFF.format(cut=cut, finished=finished) if cut else ""
-
-
-def split_tasks(trials: Sequence[EvalTrial]) -> dict[str, Side]:
-    """The tasks of an arm's ``trials`` that score between 0 and 1, by task id."""
-    return {}
 
 
 # --- a cohort over time --------------------------------------------------------------------------
