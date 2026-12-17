@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Compare, which opens the comparison of arms; their addresses are as they were. The nav marks
   the page it is on with `aria-current="page"`, once per page and
   on no link of a page that refuses what was asked, so a screen reader says where you are.
+  Every page, an error page too, opens with a skip link to its content that is out of sight
+  until a keyboard reaches it, and its content is a landmark a keyboard can land on. A
+  statement's text opens with a link to its item above its title, as an eval page opens with
+  its crumb, and keeps the way back at its end.
   Every table has a caption that names it and sits in a region a keyboard enters, named by
   that caption. The statement editor's preview says what became of the asking in one status
   line of its own — `Preview updated.`, or the error where the app refused the draft — and
