@@ -404,6 +404,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A run's page showed an arm's cost as one sentence in the narrowest column of its arms table:
+  97 pixels at 1280, where the table takes its whole box, for 139 characters once the note of a
+  cut-off stood in it. The cost cell says its total, its mean per trial, its mean per passing
+  trial and how many trials had a cost each on a line of its own, and the note of a cut-off
+  stands on a line of its own beside the tokens and beside the cost; read without the line
+  breaks, each cell says what it said. The arms table stands its cells half a rem from the
+  edges of their columns and keeps 11rem for its cost column, so that at 1280 it still stands
+  in its box with every column in view and a figure of the cost on one line: a row of the
+  table stood 289 pixels high there and stands 143. Under 30rem the table's tokens and cost
+  columns take 14rem, as the table scrolls sideways there whatever its columns take: a row
+  stood 478 pixels high in a window 400 wide, taller than the room under the heading that
+  stays, so that at the end of the table's scroll its last row had its first 121 pixels under
+  the heading. Every other rule of a table's box is as it was. A chart is drawn up to 40rem
+  wide, where it was 36rem: its text grows with it, and at 40rem it is the size of the heading
+  over the chart. The compare page's table of arms kept its column headings on one line and so
+  scrolled sideways in a window 1280 pixels wide, its last two columns out of view; its
+  headings wrap now, as a run's arms table's do, and every column is in view.
 - The compare page's table of arms prints "not defined" in an arm's Wilson CI column where its
   report gives it none, and said no more. A Wilson interval counts passes out of tasks that are
   each one yes or one no, so it is not defined for an arm with a task that scores between 0 and
