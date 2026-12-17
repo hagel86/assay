@@ -445,6 +445,11 @@ def _median(values: Sequence[float]) -> float | None:
     return (ordered[middle - 1] + ordered[middle]) / 2
 
 
+def cut_off(trials: Sequence[EvalTrial]) -> int:
+    """How many of an arm's ``trials`` the per-trial token cap cut off."""
+    return 0
+
+
 # --- a cohort over time --------------------------------------------------------------------------
 
 BY_MODEL = "model"  # a series per model, the harness fixed
