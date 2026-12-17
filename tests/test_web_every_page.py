@@ -1038,8 +1038,8 @@ def test_hostile_values_never_reach_a_page_as_markup(
     config, each holding a script tag, a quote, an ampersand, an event handler and the end of a
     title: no page holds any of it as markup, and where a page shows one of them it shows it
     escaped — the run's page, a trial's, the compare page's and the trends page's of their
-    cohort, read each way. The sandbox backend is left out: the store takes none but its two
-    own values."""
+    cohort, read each way, and the plan page's, by the path of the config. The sandbox backend
+    is left out: the store takes none but its two own values."""
     site, root, names = hostile
     run, arm, task, ref = (quote(names[one], safe="") for one in ("run", "arm", "task", "ref"))
     first, second = (f"{names['run']}:{names['arm']}", f"{names['again']}:{names['other']}")
@@ -1066,6 +1066,7 @@ def test_hostile_values_never_reach_a_page_as_markup(
             "/eval/compare",
             f"/eval/compare?{chosen}",
             f"/eval/compare?{compared}",
+            "/eval/plan",
             "/eval/trends",
             f"/eval/trends?{trends}",
             f"/eval/trends?{by_harness}",
@@ -1093,6 +1094,7 @@ def test_hostile_values_never_reach_a_page_as_markup(
         200,
         200,
         200,
+        200,
         404,
         500,
     ], [(asked_by, reply.status) for asked_by, reply in asked]
@@ -1113,6 +1115,11 @@ def test_hostile_values_never_reach_a_page_as_markup(
     assert shown_on == set(names), sorted(set(names) - shown_on)
     (said,) = [page for asked_by, page in pages if asked_by.startswith("a config")]
     assert shown(str(broken)) in said and str(broken) not in said
+    # the plan page names the config by the path it was loaded from, and the directory of that
+    # path holds the markup: written as text
+    (plan,) = [page for asked_by, page in pages if asked_by == "/eval/plan"]
+    config_path = str(root / "assay-eval.yaml")
+    assert shown(config_path) in plan and config_path not in plan
     # the compared page names each run and each arm it charts, escaped — in its table of arms,
     # in the head of the paired column and in the warning the two assay versions raise
     (compared_page,) = [page for asked_by, page in pages if asked_by == f"/eval/compare?{compared}"]
