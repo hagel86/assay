@@ -836,6 +836,20 @@ def test_compare_with_one_arm_is_the_form_and_says_it_needs_two(paired: Site) ->
     assert re.findall(r'<option value="([^"]*)" selected', page.text) == [f"{PAIR}:{ARM_A}"]
 
 
+def test_compare_with_no_arm_chosen_is_the_form_and_says_it_needs_two(paired: Site) -> None:
+    """The bare page is the picker and the note, as the page with one arm chosen is: the note
+    is the last thing on it."""
+    page = paired.get("/eval/compare")
+
+    assert page.status == 200
+    assert page.text.endswith(
+        "</form>\n"
+        '<p class="note">Compare needs two arms or more.</p>\n\n</main>\n</body>\n</html>\n'
+    ), page.text[-200:]
+    assert 'id="compare-json"' not in page.text
+    assert re.findall(r'<option value="([^"]*)" selected', page.text) == []
+
+
 @pytest.mark.parametrize(
     ("arm", "said"),
     [
