@@ -57,7 +57,8 @@ LAYOUT = """<!doctype html>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-{nav}<main>
+<a class="skip" href="#main">Skip to content</a>
+{nav}<main id="main" tabindex="-1">
 {body}
 </main>
 </body>
@@ -526,7 +527,8 @@ _EDITOR = """<section id="editor"><h2>Edit the statement</h2>
 <pre id="diff"></pre>
 </section>
 """
-_VERSION = """<h1>{task}</h1>
+_VERSION = """<a href="/item/{href}">{task}</a>
+<h1>{task}</h1>
 <p>{said}</p>
 <pre class="statement prose">{text}</pre>
 <p><a href="/item/{href}">Back to the item</a></p>
@@ -556,5 +558,5 @@ def editor_block(t: Pen, record: TaskRecord, token: str, statement: str, typed: 
 
 
 def version_page(t: Pen, task_id: str, said: str, text: str) -> str:
-    """One text of an item's statement: which it is, and the text."""
+    """One text of an item's statement: which it is — under a crumb to the item — and the text."""
     return _VERSION.format(task=t(task_id), said=t(said), text=t(text), href=t(item_href(task_id)))
