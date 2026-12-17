@@ -408,25 +408,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A run's page showed an arm's cost as one sentence in the narrowest column of its arms table:
   111 pixels at 1280, where the table takes its whole box, for 139 characters once the note of a
-  cut-off stood in it, and a row of the table stood 289 pixels high. The cost cell says its
+  cut-off stood in it, and a row of the table stood 289 pixels high — 97 and 332 under a classic
+  scrollbar's fifteen pixels, which leave the page that much narrower. The cost cell says its
   total, its mean per trial, its mean per passing trial and how many trials had a cost each on a
   line of its own, and the note of a cut-off stands on a line of its own beside the tokens and
   beside the cost; read without the line breaks, each cell says what it said. The cells of the
   arms tables, a plan's too, stand half a rem from the edges of their columns, and a run's
   keeps 11rem for its cost column, so that at 1280 it still stands in its box with every column
-  in view and a figure of the cost on one line: a row stands 143 pixels high there, and the
-  table no longer scrolls in its box. Under 30rem a run's arms table gives its tokens and cost
-  columns 14rem, as it scrolls sideways there whatever its columns take: a row stood 457 pixels
-  high in a window 400 by 800, taller than the room under the heading that stays, so that at
-  the end of the table's scroll its last row had its first 100 pixels under the heading — 76 in
-  a window 1280 by 450, and 280 in one 400 by 500. A row stands 143 pixels high there now, and
-  none stands under its heading. Every rule of a table's box is as it was. A chart is drawn up
-  to 40rem wide, where it was 36rem: its text grows with it, and at 40rem it is 20 pixels, the
-  size of a section's heading. The compare page's table of arms kept its column headings on one
-  line and so scrolled sideways in a window 1280 pixels wide, its last two columns out of view;
-  in a window of 30rem and more its headings wrap now, as a run's arms table's do, and every
-  column is in view; under 30rem they stay on one line, where the table scrolls sideways
-  whatever they do.
+  in view and a figure of the cost on one line: a row stands 143 pixels high there — 164 under a
+  classic scrollbar — and in a window 1280 by 900 the table no longer scrolls in its box. In one
+  1280 by 600 it scrolls by what its rows have over the box, and its last row stands clear of
+  the heading. Under 30rem a run's arms table gives its tokens and cost columns 14rem, as it
+  scrolls sideways there whatever its columns take: a row stood 457 pixels high in a window 400
+  by 800, taller than the room under the heading that stays, so that at the end of the table's
+  scroll its last row had its first 100 pixels under the heading — 76 in a window 1280 by 450,
+  and 280 in one 400 by 500. A row stands 143 pixels high there now, and none stands under its
+  heading, under either scrollbar. Every rule of a table's box is as it was. A chart is drawn
+  up to 40rem wide, where it was 36rem: its text grows with it, and at 40rem it is 20 pixels,
+  the size of a section's heading. The compare page's table of arms kept its column headings on
+  one line and so scrolled sideways in a window 1280 pixels wide, its last two columns out of
+  view; in a window of 30rem and more its headings wrap now, as a run's arms table's do, and
+  every column is in view; under 30rem they stay on one line, where the table scrolls sideways
+  whatever they do. The rule that lets them wrap reaches that table alone: it names it by an
+  eighth column, which a run's own table of pass rate per arm does not have, so that one keeps
+  its headings on one line in every window of 30rem and more.
 - The compare page's table of arms printed "not defined" in an arm's Wilson CI column where its
   report gave it none, and said no more. A Wilson interval counts passes out of tasks that are
   each one yes or one no, so it is not defined for an arm with a task that scores between 0 and
