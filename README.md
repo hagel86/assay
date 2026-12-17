@@ -207,7 +207,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `assay review request-changes TASK_ID --config FILE --reviewer ID --note TEXT` | Send a task back for changes. |
 | `assay review edit-statement TASK_ID --config FILE --reviewer ID --reason TEXT [--text TEXT \| --text-file F \| --stdin]` | Rewrite a pending task's problem statement: a new blob, the record's ref moved to it, one audit row naming who, why and both refs. The text's HTML comments are stripped and flagged; the leak flags and severity follow the new text. |
 | `assay review show-statement TASK_ID --config FILE [--original \| --ref REF]` | Print a task's problem statement: as it stands, as it first was, or by the ref of any version. |
-| `assay web --config FILE [--port N] [--eval-config FILE]` | Serve the review queue and each item in a browser at `http://127.0.0.1:8765`: record the three verdicts and edit a pending task's statement, with a hint of where the draft shows the fix. With `--eval-config`, serve the eval runs too, read-only. Binds to `127.0.0.1` only. |
+| `assay web --config FILE [--port N] [--eval-config FILE]` | Serve the review queue and each item in a browser at `http://127.0.0.1:8765`: record the three verdicts and edit a pending task's statement, with a hint of where the draft shows the fix. With `--eval-config`, serve the eval runs too, read-only: each run and trial, a comparison of any arms, the trends of a cohort, and what the config would run. Binds to `127.0.0.1` only. |
 | `assay catalog list --config FILE [--tenant T] [--status S] [--visibility V] [--source ID] [--json]` | List the catalog. `--status` and `--visibility` are repeatable (OR within a flag). |
 | `assay catalog show TASK_ID --config FILE [--json]` | Show one catalog record. |
 | `assay catalog show-decision TASK_ID --config FILE [--state A\|B\|C] [--run N] [--log] [--json]` | Show why a pull earned no record: the reason in one line, its test runs, and with `--log` what each printed. |
@@ -217,16 +217,38 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 
 ### The review app
 
-`assay web --config FILE [--port N] [--eval-config FILE]` serves the sign-off queue at `http://127.0.0.1:8765`. The queue page lists the pending items by source and status. An item's page shows the statement, the tests, the gates, the leak flags, the verdicts and the two patches, and carries the three verdicts and, for a pending item, the statement editor. Every verdict and every edit goes through the same code as the commands and writes the same rows. As a statement is typed, the page shows its diff against the current text and a hint of where the draft shows the fix — a hint, never a block. The app listens on `127.0.0.1` only, answers no other host, accepts a form only from its own pages, runs no agent, spends no token and starts no container. Stop it with Ctrl-C.
+`assay web --config FILE [--port N] [--eval-config FILE]` serves the sign-off queue at `http://127.0.0.1:8765`. The queue page counts the items by status — one chip each, as "Pending review (2)", with the one in use marked — and lists them by status and by source. An item's page shows the statement and its earlier versions, the tests, the gates, the leak flags, the verdicts and the two patches, and carries the three verdicts and, for a pending item, the statement editor; it offers the next pending item, so a queue can be cleared without going back to the list. Every verdict and every edit goes through the same code as the commands and writes the same rows. As a statement is typed, the page shows its diff against the current text and a hint of where the draft shows the fix — a hint, never a block. The app listens on `127.0.0.1` only, answers no other host, accepts a form only from its own pages, runs no agent, spends no token and starts no container. Stop it with Ctrl-C.
 
-With `--eval-config FILE` the app also serves the eval runs of that config's catalog at
-`/eval/`, read-only. Each run is a page holding what `assay eval report --json` prints, with
-the same numbers laid out and its trials — each shown with the statement it ran against and
-flagged when the statement was edited since. Each trial is a page with its patch, its logs
-and its transcript. `/eval/compare` compares any arms, of one run or of two, and holds what
-`assay eval compare --json` prints; with one arm chosen it offers the arms of other runs that
-ran the same tasks under the same prompt template, marking each with how its run differs or
-that it does not. These pages answer a GET and nothing else.
+With `--eval-config FILE` the app also serves the eval runs of that config's catalog under `/eval/`, read-only: these pages answer a GET and nothing else. Every page carries the same nav — Review, Evals, Compare and Trends — with one of them marked where the page is one of the four. Each chart is drawn by the server as SVG, titled by a heading of its own and described for a screen reader, and every chart has a table beside it with the same numbers.
+
+- **Eval runs** (`/eval/`) is headed "Runs" and lists every run with when it was made (UTC), its status, its arms as links into a comparison, how many trials it holds and how far they got; it leads on to comparing arms, to the trends of a cohort and to planning a run.
+- **A run** (`/eval/run/{id}`) holds what `assay eval report --json` prints, with the same numbers laid out: a chart of each arm's pass rate with its table, and the trials — each shown with the statement it ran against and flagged when the statement was edited since — filtered by arm and by outcome, at most two hundred rows with a link to the rest. The report's own JSON stands at the end, folded away.
+- **A trial** (`/eval/run/{id}/trial/{arm}/{task}/{epoch}`) shows its facts and flags, the statement it ran against, its patch, its grade log, its agent log and its transcript.
+- **Compare arms** (`/eval/compare`) compares any arms, of one run or of two, over the tasks and prompt they share: each arm's pass rate and interval, each pair's verdict, and for a chosen pair the tasks they disagree on; then the time, the tokens, the cost and the tool calls of each arm per trial, and cost against pass rate. An arm that cannot be measured says why, and nothing a run did not keep is read as zero. The comparison's own JSON stands at the end, folded away.
+- **Trends** (`/eval/trends`) follows one cohort run after run, by model or by harness: a point for each run's pass rate with its interval, hollow where the run is not finished or its result is unreliable, and a series cut where the harness version, the run's budget or its epochs changed.
+- **Plan a run** (`/eval/plan`) says what the loaded config would run — its tasks, epochs, trials, budget caps and arms — and the smallest gap of pass rate that many tasks could tell, with the command that would run it.
+
+![The compare page, light, 1280 pixels wide](docs/screenshots/compare.light.1280.png)
+
+<details>
+<summary><strong>Every screen, light and dark, at 1280 pixels and at 400</strong></summary>
+
+Each image opens full size. The pages are served over one sample catalog.
+
+| Screen | Light, 1280px | Dark, 1280px | Light, 400px | Dark, 400px |
+|---|---|---|---|---|
+| Queue | [1280](docs/screenshots/queue.light.1280.png) | [1280](docs/screenshots/queue.dark.1280.png) | [400](docs/screenshots/queue.light.400.png) | [400](docs/screenshots/queue.dark.400.png) |
+| Item | [1280](docs/screenshots/item.light.1280.png) | [1280](docs/screenshots/item.dark.1280.png) | [400](docs/screenshots/item.light.400.png) | [400](docs/screenshots/item.dark.400.png) |
+| Statement version | [1280](docs/screenshots/statement.light.1280.png) | [1280](docs/screenshots/statement.dark.1280.png) | [400](docs/screenshots/statement.light.400.png) | [400](docs/screenshots/statement.dark.400.png) |
+| Eval runs | [1280](docs/screenshots/runs.light.1280.png) | [1280](docs/screenshots/runs.dark.1280.png) | [400](docs/screenshots/runs.light.400.png) | [400](docs/screenshots/runs.dark.400.png) |
+| Run | [1280](docs/screenshots/run.light.1280.png) | [1280](docs/screenshots/run.dark.1280.png) | [400](docs/screenshots/run.light.400.png) | [400](docs/screenshots/run.dark.400.png) |
+| Trial | [1280](docs/screenshots/trial.light.1280.png) | [1280](docs/screenshots/trial.dark.1280.png) | [400](docs/screenshots/trial.light.400.png) | [400](docs/screenshots/trial.dark.400.png) |
+| Plan a run | [1280](docs/screenshots/plan.light.1280.png) | [1280](docs/screenshots/plan.dark.1280.png) | [400](docs/screenshots/plan.light.400.png) | [400](docs/screenshots/plan.dark.400.png) |
+| Compare arms | [1280](docs/screenshots/compare.light.1280.png) | [1280](docs/screenshots/compare.dark.1280.png) | [400](docs/screenshots/compare.light.400.png) | [400](docs/screenshots/compare.dark.400.png) |
+| Trends | [1280](docs/screenshots/trends.light.1280.png) | [1280](docs/screenshots/trends.dark.1280.png) | [400](docs/screenshots/trends.light.400.png) | [400](docs/screenshots/trends.dark.400.png) |
+| Not found | [1280](docs/screenshots/not-found.light.1280.png) | [1280](docs/screenshots/not-found.dark.1280.png) | [400](docs/screenshots/not-found.light.400.png) | [400](docs/screenshots/not-found.dark.400.png) |
+
+</details>
 
 ## Evaluating agents
 
