@@ -399,11 +399,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the arms charted are all of one model, and as the series' name on the trends page, where
   the shape goes with the colour. Where two keys fall on one colour of the eight, the first as
   text is sorted keeps it and each other takes the first colour no key on the chart falls on,
-  and shares only where the palette has none free; the charts of one page tell their keys
-  apart alike, so a run's page, the compare page's chart and its scatter of cost against pass
-  rate draw an arm in one colour. `assay.web.charts.colours` gives each key its colour. Where
-  every arm on a chart is of one model the arms are keyed by harness there, as the trends page
-  keys a series by its name, so an arm is not one colour across charts that key differently.
+  and shares only where the palette has none free. So a key alone on its colour has it on
+  every page, and one moved has the colour its chart gives it, which two charts keeping
+  different company may give differently; the charts of one page tell their keys apart alike,
+  so its chart and its scatter of cost against pass rate draw an arm in one colour.
+  `assay.web.charts.colours` gives each key its colour. Where every arm on a chart is of one
+  model the arms are keyed by harness there, as the trends page keys a series by its name, so
+  an arm is not one colour across charts that key differently.
   The fourth chart colour, `--chart-4`, is a crimson now, where it was an ochre a step from
   the orange: with any two colours able to share a chart, every two of the eight are told
   apart under each of the three kinds of colour-blindness, in both themes.
