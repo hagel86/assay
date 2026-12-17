@@ -17,6 +17,7 @@ import pytest
 import yaml
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
+from test_eval_metrics import KEPT_FAILED_ONLY, KEPT_NONE, _events, _kept
 from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, served, shown
 from test_web_charts import attr, by_id, tagged, text_of
 from test_web_eval_pages import (
@@ -48,6 +49,7 @@ from test_web_eval_run_pages import rows_of, svgs
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
+from assay.eval.replay import TRANSCRIPT
 from assay.eval.store import EvalStore
 from assay.types import Outcome
 from assay.web import charts
@@ -282,6 +284,7 @@ def test_a_trial_s_facts_follow_its_outcome_one_under_another(paired: Site) -> N
         "<dt>Wall</dt><dd>5.0 s</dd>\n"
         "<dt>Tokens</dt><dd>1500 (1200 in, 300 out)</dd>\n"
         "<dt>Egress denied</dt><dd>0</dd>\n"
+        "<dt>Tool calls</dt><dd>0</dd>\n"
     )
 
 
@@ -1895,6 +1898,12 @@ def wide_of(part: str) -> ET.Element:
     return wide
 
 
+def narrow_of(part: str) -> ET.Element:
+    """The narrow drawing of a section's chart, as a tree."""
+    (narrow,) = [root for root, _ in svgs(part) if "chart-narrow" in attr(root, "class").split()]
+    return narrow
+
+
 def test_cost_table_prints_four_decimals_and_says_harness_reported(priced: Site) -> None:
     """The cost section says its figures are the harness's own, in USD, and prints a cost to
     four decimals — the tenth of a cent."""
@@ -2176,6 +2185,7 @@ def test_the_cost_sections_stand_after_tokens_and_before_the_comparison(priced: 
         "Tokens",
         "Cost",
         "Cost against pass rate",
+        "Tool calls",
         "Comparison",
     ]
 
@@ -2429,3 +2439,529 @@ def test_the_interval_beside_a_cost_of_a_run_that_stored_no_config_is_the_config
 
     printed = _printed_intervals(path, ONCE)
     assert _intervals(page) == printed
+
+
+# --- tool calls: what each arm's agent called, off the kept transcripts -------------------------
+
+CALLS = (
+    "calls-2026-12-06"  # four arms: three of an adapter that emits events, the fourth of the cli
+)
+CLI = "arm-d"  # the arm of the cli adapter, which emits none
+CALLS_ARMS = [f"{CALLS}:{one}" for one in (ARM_A, ARM_B, THIRD, CLI)]
+FAILED_ONLY = "failed-only-2026-12-05"  # a run that kept the failed trials' transcripts only
+NONE_KEPT = "none-kept-2026-12-04"  # a run that kept no transcript at all
+UNREADABLE = "unreadable-2026-12-03"  # a run whose kept transcripts cannot be read
+CALLS_TITLE = "Tool calls per trial"
+CALLS_RULE = "tool-call events; finished trials incl. excluded outcomes"
+NO_CALLS = "No arm's tool calls were counted."
+NO_EVENTS = "the cli adapter emits no events"
+
+
+def _emitting(config: Any) -> Any:
+    """``config`` with its harness one that emits events, and a second, ``scripted``, of the
+    cli adapter beside it."""
+    (script,) = config.harnesses
+    return replace(
+        config,
+        harnesses=(replace(script, adapter="claude_code"), replace(script, name="scripted")),
+    )
+
+
+@pytest.fixture
+def calling(unlike: Site, tmp_path: Path) -> Site:
+    """``unlike``, with three finished runs whose harnesses emit events where they do. ``CALLS``
+    kept every trial's transcript: arm-a's first trial made 14 calls, on a transcript that was
+    cut, and its second has none kept; arm-b's made none, then 5, and it holds a trial that
+    never finished, of 9; arm-c's one trial has none kept; arm-d is the cli adapter's.
+    ``FAILED_ONLY`` kept the failed trials' transcripts only, ``NONE_KEPT`` none. In
+    ``UNREADABLE`` each arm's one trial keeps a cut transcript that cannot be read: arm-a's
+    is no event, and arm-b's blob is gone."""
+    at_hand = load_eval_config(tmp_path / "assay-eval.yaml")
+    emitting = _emitting(at_hand)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=10))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, emitting, CALLS, (ARM_A, ARM_B, THIRD, CLI), status="finished")
+        with catalog.transaction() as conn:  # the fourth arm runs the cli adapter's harness
+            conn.execute(
+                "UPDATE eval_arms SET harness = 'scripted' WHERE run_id = ? AND arm_id = ?",
+                (CALLS, CLI),
+            )
+        cut = make_trial(store, CALLS, ARM_A, TASK_ID, Outcome.PASSED)
+        _kept(store, cut, _events(*["tool_call"] * 14), cut=True)
+        make_trial(store, CALLS, ARM_A, OTHER, Outcome.PASSED)
+        _kept(
+            store,
+            make_trial(store, CALLS, ARM_B, TASK_ID, Outcome.PASSED),
+            _events("message", "tool_result"),
+        )
+        _kept(
+            store,
+            make_trial(store, CALLS, ARM_B, OTHER, Outcome.PASSED),
+            _events(*["tool_call"] * 5),
+        )
+        make_trial(store, CALLS, THIRD, TASK_ID, Outcome.PASSED)
+        make_trial(store, CALLS, CLI, TASK_ID, Outcome.PASSED)
+        pending = store.plan_trials(CALLS, [(ARM_B, "github:acme/gone:9", 0)])[0]
+        _kept(store, pending, _events(*["tool_call"] * 9))
+        make_run(store, catalog, emitting, UNREADABLE, (ARM_A, ARM_B), status="finished")
+        _kept(
+            store,
+            make_trial(store, UNREADABLE, ARM_A, TASK_ID, Outcome.PASSED),
+            "this line is no event\n",
+            cut=True,
+        )
+        gone = make_trial(store, UNREADABLE, ARM_B, TASK_ID, Outcome.PASSED)
+        # its own bytes: a blob is stored once for every trial that kept it, so one shared
+        # with a later-kept transcript would be written again
+        _kept(
+            store,
+            gone,
+            json.dumps({"seq": 1, "kind": "tool_call", "text": "of this trial alone"}) + "\n",
+            cut=True,
+        )
+        (kept,) = [one for one in store.artifacts(gone.trial_id) if one.kind == TRANSCRIPT]
+        digest = kept.blob_ref.removeprefix("sha256:")
+        (catalog.root / "blobs" / digest[:2] / digest).unlink()
+        for run_id, store_rule in ((FAILED_ONLY, "failed"), (NONE_KEPT, "none")):
+            kept = replace(emitting, replay=replace(emitting.replay, store=store_rule))
+            make_run(store, catalog, kept, run_id, (ARM_A,), status="finished")
+            # a transcript of a passing trial, which such a run would not have kept: were it
+            # read, the arm would show a count
+            _kept(
+                store,
+                make_trial(store, run_id, ARM_A, TASK_ID, Outcome.PASSED),
+                _events("tool_call"),
+            )
+    return unlike
+
+
+def calls_rows(page: str) -> list[list[str]]:
+    """The rows of a compare page's tool calls table, each as the text of its cells."""
+    return rows_of(section(page, "Tool calls"))
+
+
+def test_compare_tool_call_table_gives_mean_and_median_and_says_not_measured(
+    calling: Site,
+) -> None:
+    """One row per arm charted: the mean and the median of its finished trials that hold a
+    count, how many that is beside how many were finished, how many finished trials hold no
+    transcript, and whether a cut transcript makes the figures a lower bound. An arm of the
+    cli adapter is not measured and says why."""
+    page = calling.get(_compare_path(*CALLS_ARMS)).text
+    part = section(page, "Tool calls")
+
+    assert f'<p class="hint">{CALLS_RULE}</p>' in part
+    assert head_of(part) == [
+        "Arm",
+        "Mean",
+        "Median",
+        "Counted n of N",
+        "No transcript",
+        "Lower bound",
+    ]
+    assert calls_rows(page) == [
+        [ARM_A, "≥ 14", "≥ 14", "1 of 2", "1", "yes"],
+        [ARM_B, "2.5", "2.5", "2 of 2", "0", "no"],
+        [THIRD, "not measured", "not measured", "0 of 1", "1", "no"],
+        [CLI, f"not measured: {NO_EVENTS}", "not measured", "0 of 1", "—", "no"],
+    ]
+
+
+def test_tool_call_table_gives_no_transcript_count_against_finished_n(calling: Site) -> None:
+    """The trials with no count are counted beside the finished: a trial that never finished is
+    in neither, though its transcript says 9 calls, and one that finished with no transcript
+    kept is among the missing and never among the counted."""
+    page = calling.get(_compare_path(*CALLS_ARMS)).text
+
+    assert [one[3:5] for one in calls_rows(page)] == [
+        ["1 of 2", "1"],
+        ["2 of 2", "0"],
+        ["0 of 1", "1"],
+        ["0 of 1", "—"],
+    ]
+
+
+def test_ge_prefix_appears_when_any_trial_is_truncated(calling: Site) -> None:
+    """Where any of an arm's trials has a cut transcript its figures are a lower bound: each
+    is prefixed "≥" and the last column says so; where none was cut, neither."""
+    page = calling.get(_compare_path(*CALLS_ARMS)).text
+
+    assert [(one[1], one[2], one[5]) for one in calls_rows(page)] == [
+        ("≥ 14", "≥ 14", "yes"),
+        ("2.5", "2.5", "no"),
+        ("not measured", "not measured", "no"),
+        (f"not measured: {NO_EVENTS}", "not measured", "no"),
+    ]
+
+
+def test_events_adapter_trial_with_no_transcript_row_is_none_not_zero(calling: Site) -> None:
+    """An arm whose every finished trial has no transcript kept holds no count: not measured,
+    over no trial — never a mean of zero."""
+    page = calling.get(_compare_path(f"{CALLS}:{ARM_A}", f"{CALLS}:{THIRD}")).text
+
+    assert calls_rows(page)[1] == [THIRD, "not measured", "not measured", "0 of 1", "1", "no"]
+
+
+def test_an_arm_whose_run_kept_failed_trials_transcripts_only_is_not_measured(
+    calling: Site,
+) -> None:
+    """A run that kept the failed trials' transcripts only gives no mean — it would stand over
+    a failing few — and one that kept none gives none either; each arm says which, and no
+    transcript of theirs is read for a count."""
+    page = calling.get(
+        _compare_path(f"{FAILED_ONLY}:{ARM_A}", f"{NONE_KEPT}:{ARM_A}", f"{CALLS}:{ARM_B}")
+    ).text
+
+    assert calls_rows(page) == [
+        [
+            f"{FAILED_ONLY}:{ARM_A}",
+            f"not measured: {KEPT_FAILED_ONLY}",
+            "not measured",
+            "0 of 1",
+            "—",
+            "no",
+        ],
+        [f"{NONE_KEPT}:{ARM_A}", f"not measured: {KEPT_NONE}", "not measured", "0 of 1", "—", "no"],
+        [ARM_B, "2.5", "2.5", "2 of 2", "0", "no"],  # the one arm-b, bare as it stands alone
+    ]
+
+
+def test_an_arm_whose_kept_transcripts_cannot_be_read_is_not_measured_and_no_lower_bound(
+    calling: Site,
+) -> None:
+    """An arm whose finished trials' transcripts were kept and cannot be read holds no count:
+    not measured, its trials among those with no transcript, and — where such a transcript was
+    cut — no lower bound, as no figure stands to be one. The page itself stands."""
+    reply = calling.get(
+        _compare_path(f"{UNREADABLE}:{ARM_A}", f"{UNREADABLE}:{ARM_B}", f"{CALLS}:{ARM_B}")
+    )
+
+    assert reply.status == 200
+    assert calls_rows(reply.text) == [
+        [ARM_A, "not measured", "not measured", "0 of 1", "1", "no"],
+        [f"{UNREADABLE}:{ARM_B}", "not measured", "not measured", "0 of 1", "1", "no"],
+        [f"{CALLS}:{ARM_B}", "2.5", "2.5", "2 of 2", "0", "no"],  # arm-b is two arms here
+    ]
+
+
+# --- tool calls: what one trial's page says of its own ----------------------------------------
+
+
+def calls_fact(page: str) -> list[str]:
+    """The last fact of a trial's page, which is its tool calls; the fact before it is checked,
+    so that a fact slipped in under another name is seen."""
+    terms = _terms(page)
+    assert terms[-2][0] == "Egress denied", terms
+    return terms[-1]
+
+
+def test_a_trial_s_page_says_how_many_tool_calls_its_transcript_holds(calling: Site) -> None:
+    """The last fact of a trial's page is its tool calls: the tool-call events of the transcript
+    the run kept for it — a whole number, zero where the transcript holds none, and "≥" before
+    it where the transcript was cut."""
+
+    def fact(run: str, arm: str, task: str) -> list[str]:
+        return calls_fact(calling.get(trial_path(run, arm, task)).text)
+
+    assert fact(CALLS, ARM_A, TASK_ID) == ["Tool calls", "≥ 14"]
+    assert fact(CALLS, ARM_B, TASK_ID) == ["Tool calls", "0"]
+    assert fact(CALLS, ARM_B, OTHER) == ["Tool calls", "5"]
+
+
+def test_a_trial_whose_tool_calls_cannot_be_counted_says_so_and_why(
+    calling: Site, tmp_path: Path
+) -> None:
+    """Where no transcript of the trial can be read, the fact says not measured, and why as the
+    comparison of arms says it of the trial's arm: the run kept the failed trials' transcripts
+    only, or kept none, or the arm's adapter emits no events. Where the run keeps every
+    transcript and the adapter emits, it says that none is stored for the trial; where one is
+    stored and cannot be read, it says that."""
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        for run_id in (FAILED_ONLY, NONE_KEPT):  # a passing trial, of which such a run keeps none
+            make_trial(store, run_id, ARM_A, OTHER, Outcome.PASSED)
+
+    def fact(run: str, arm: str, task: str) -> list[str]:
+        return calls_fact(calling.get(trial_path(run, arm, task)).text)
+
+    assert fact(FAILED_ONLY, ARM_A, OTHER) == ["Tool calls", f"not measured: {KEPT_FAILED_ONLY}"]
+    assert fact(NONE_KEPT, ARM_A, OTHER) == ["Tool calls", f"not measured: {KEPT_NONE}"]
+    assert fact(CALLS, CLI, TASK_ID) == ["Tool calls", f"not measured: {NO_EVENTS}"]
+    assert fact(CALLS, ARM_A, OTHER) == [
+        "Tool calls",
+        "not measured: no transcript is stored for this trial",
+    ]
+    for arm in (ARM_A, ARM_B):
+        assert fact(UNREADABLE, arm, TASK_ID) == [
+            "Tool calls",
+            "not measured: the transcript stored for this trial cannot be read",
+        ]
+
+
+def test_a_trial_s_page_stands_where_the_config_its_run_stored_is_gone(
+    calling: Site, tmp_path: Path
+) -> None:
+    """A trial's page read no stored config before it said its tool calls, and a run whose stored
+    config cannot be read still had its trial pages. So it still does, both where the bytes of
+    that config were changed where they are stored and where its ref names nothing stored: a
+    trial whose transcript can be read is counted, and one with none stored says not measured for
+    the one reason that needs no config — no transcript is stored for it — whatever the config at
+    hand would say of its arm."""
+
+    def fact(arm: str, task: str) -> list[str]:
+        page = calling.get(trial_path(CALLS, arm, task))
+        assert page.status == 200
+        return calls_fact(page.text)
+
+    def standing() -> None:
+        assert fact(ARM_A, TASK_ID) == ["Tool calls", "≥ 14"]
+        for arm, task in ((ARM_A, OTHER), (CLI, TASK_ID)):
+            assert fact(arm, task) == [
+                "Tool calls",
+                "not measured: no transcript is stored for this trial",
+            ]
+
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        run = EvalStore(catalog).get_run(CALLS)
+        assert run is not None
+        digest = run.config_blob.removeprefix("sha256:")
+        path = catalog.root / "blobs" / digest[:2] / digest
+    held = path.read_bytes()
+    path.write_bytes(b"x" + held[1:])  # not what its ref names any more
+    standing()
+    path.write_bytes(held)
+
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET config_blob = ? WHERE run_id = ?",
+                ("sha256:" + "0" * 64, CALLS),
+            )
+    standing()
+
+
+def test_tool_call_bars_give_mean_and_median_per_arm_with_a_legend(calling: Site) -> None:
+    """A solid bar for what an arm called per trial on average and a hatched one for its
+    median, each with its value over it — "≥" before the values of an arm whose figures are a
+    lower bound, on both drawings and in the line under the chart, and before no other — an
+    arm with no count having neither and said so once; the two series named in a legend."""
+    part = section(calling.get(_compare_path(*CALLS_ARMS)).text, "Tool calls")
+
+    assert bar_classes(part) == ["bar bar-solid", "bar bar-hatch"] * 2
+    said = ["not measured"]  # what an arm with no count is said, once on the wide drawing
+    assert [text_of(one) for one in tagged(wide_of(part), "chart-value")] == [
+        "≥ 14",
+        "≥ 14",
+        "2.5",
+        "2.5",
+        *said,
+        *said,
+    ]
+    assert [text_of(one) for one in tagged(narrow_of(part), "chart-value")] == [
+        "≥ 14",
+        "≥ 14",
+        "2.5",
+        "2.5",
+        *said,
+        *said,
+        *said,
+        *said,  # once a series on the narrow drawing
+    ]
+    told = (
+        f"Mean: {ARM_A} ≥ 14, {ARM_B} 2.5, {THIRD} not measured, {CLI} not measured. "
+        f"Median: {ARM_A} ≥ 14, {ARM_B} 2.5, {THIRD} not measured, {CLI} not measured."
+    )
+    assert summary_in(part) == told
+    for drawing, _ in svgs(part):  # each drawing's description says what that line says
+        assert text_of(by_id(drawing, attr(drawing, "aria-labelledby").split()[1])) == told
+    assert re.findall(r'<li><span class="swatch (swatch-\w+)"></span> (.*?)</li>', part) == [
+        ("swatch-solid", "Mean"),
+        ("swatch-hatch", "Median"),
+    ]
+
+
+def test_tool_calls_are_not_shown_for_an_unmatched_pair(calling: Site) -> None:
+    """Where the pair named is of two cohorts no tool calls are shown; a pair that joins shows
+    them."""
+    page = calling.get(_compare_path(f"{CALLS}:{ARM_A}", f"{UNALIKE}:{ARM_A}")).text
+
+    assert "<h2>Tool calls</h2>" not in page
+    # nothing stands in its place: the cost table is the last thing before the comparison
+    assert page[: page.index("<h2>Comparison</h2>")].endswith("</table>\n</div>\n")
+    joined = calling.get(_compare_path(f"{CALLS}:{ARM_A}", f"{CALLS}:{ARM_B}")).text
+    assert "<h2>Tool calls</h2>" in joined
+
+
+def test_tool_calls_read_no_transcript_of_an_arm_of_another_cohort(
+    calling: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The transcripts read for tool calls are the finished trials' of the arms charted, and
+    no other: not an arm of another cohort's, though its trial keeps one, and not a trial
+    that never finished. That arm has no row of its own."""
+    read: list[str] = []
+    get_blob = FileCatalog.get_blob
+
+    def counting(self: FileCatalog, ref: str, *args: Any, **given: Any) -> bytes:
+        read.append(ref)
+        return get_blob(self, ref, *args, **given)
+
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as catalog:
+        store = EvalStore(catalog)
+        alien = make_trial(store, UNALIKE, ARM_A, OTHER, Outcome.PASSED)
+        _kept(store, alien, _events("tool_call"))
+        kept = {
+            trial.trial_id: one.blob_ref
+            for run_id in (CALLS, UNALIKE)
+            for trial in store.trials(run_id)
+            for one in store.artifacts(trial.trial_id)
+            if one.kind == TRANSCRIPT
+        }
+        charted = {
+            ref
+            for trial in store.trials(CALLS, arm_id=ARM_B) + store.trials(CALLS, arm_id=ARM_A)[:1]
+            if (ref := kept.get(trial.trial_id)) and trial.status == "done"
+        }
+    assert len(kept) == 5 and len(charted) == 3, "the transcripts the page could read"
+    monkeypatch.setattr(FileCatalog, "get_blob", counting)
+    page = calling.get(_compare_path(f"{CALLS}:{ARM_A}", f"{CALLS}:{ARM_B}", f"{UNALIKE}:{ARM_A}"))
+
+    assert page.status == 200
+    assert "<h2>Tool calls</h2>" in page.text
+    assert set(kept.values()) & set(read) == charted, sorted(
+        (set(kept.values()) & set(read)) ^ charted
+    )
+    assert [one[0] for one in calls_rows(page.text)] == [ARM_A, ARM_B]
+
+
+def test_where_no_arm_s_tool_calls_can_be_counted_the_section_says_so(paired: Site) -> None:
+    """Where no arm can be counted — here every arm's adapter emits no events — the section
+    says so and draws nothing, and each arm says why it is not measured."""
+    page = paired.get(_compare_path(f"{PAIR}:{ARM_A}", f"{PAIR}:{ARM_B}")).text
+    part = section(page, "Tool calls")
+
+    assert "<svg" not in part
+    assert f"<h3>{CALLS_TITLE}</h3>\n" in part, "the title stands over an empty section too"
+    assert summary_in(part) == NO_CALLS
+    assert calls_rows(page) == [
+        [one, f"not measured: {NO_EVENTS}", "not measured", "0 of 2", "—", "no"]
+        for one in (ARM_A, ARM_B)
+    ]
+
+
+def test_tool_call_chart_is_a_named_image_and_its_desc_equals_its_summary(calling: Site) -> None:
+    """The chart is an image on both its drawings, each named by its own title and
+    description, its title the words of its table's caption; each drawing's description says
+    what the line under the chart says."""
+    page = calling.get(_compare_path(*CALLS_ARMS)).text
+    part = section(page, "Tool calls")
+
+    assert caption(page, "tool-calls") == CALLS_TITLE
+    told = summary_in(part)
+    assert told, "the chart has a line under it"
+    assert len(svgs(part)) == 2, "a drawing for a wide window and one for a narrow"
+    for drawing, _ in svgs(part):
+        named = attr(drawing, "aria-labelledby").split()
+        assert text_of(by_id(drawing, named[0])) == CALLS_TITLE
+        assert text_of(by_id(drawing, named[1])) == told
+    _named_image(page, "Tool calls", "tool-calls", CALLS_TITLE)
+
+
+def test_tool_call_chart_is_titled_by_a_heading_of_its_own_above_it(calling: Site) -> None:
+    """The chart is titled by a heading of the third level under its section's heading, with
+    the section's rule and its note of a small sample above that heading and nothing else, as
+    the charts before it are; the heading is the chart's title, the words of its table's
+    caption, written once on the page."""
+    page = calling.get(_compare_path(*CALLS_ARMS)).text
+
+    assert page.count(f"<h3>{CALLS_TITLE}</h3>\n") == 1
+    over, chart = section(page, "Tool calls").split(f"<h3>{CALLS_TITLE}</h3>\n", 1)
+    assert over == (
+        f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n'
+        f'<p class="flag">{charts.SMALL}</p>\n'  # the calling arms stand on few tasks
+    )
+    assert chart.startswith(
+        '<svg role="img" aria-labelledby="tool-calls-title tool-calls-desc" class="chart '
+    )
+
+
+MANY_CALLS = "calls-many-2026-12-07"  # arm-a over ten tasks, each with a transcript; arm-b over one
+
+
+@pytest.fixture
+def calling_many(calling: Site, tmp_path: Path) -> Site:
+    """``calling``, with ``MANY_CALLS``: arm-a passed ten tasks, each trial keeping three calls;
+    arm-b passed its one task, its trial keeping two; arm-c passed its one task and kept
+    none."""
+    at_hand = load_eval_config(tmp_path / "assay-eval.yaml")
+    emitting = _emitting(at_hand)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=12))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, emitting, MANY_CALLS, (ARM_A, ARM_B, THIRD), status="finished")
+        for number in range(10):
+            trial = make_trial(
+                store, MANY_CALLS, ARM_A, f"github:acme/calls:{number}", Outcome.PASSED
+            )
+            _kept(store, trial, _events("tool_call", "tool_call", "tool_call"))
+        _kept(
+            store,
+            make_trial(store, MANY_CALLS, ARM_B, TASK_ID, Outcome.PASSED),
+            _events("tool_call", "tool_call"),
+        )
+        make_trial(store, MANY_CALLS, THIRD, TASK_ID, Outcome.PASSED)
+    return calling
+
+
+def test_the_tool_calls_chart_notes_a_small_sample_of_fewer_than_ten_tasks(
+    calling: Site, calling_many: Site
+) -> None:
+    """Where any arm the chart draws a bar for has a report that stands on fewer than ten tasks,
+    the section says so under its rule, above the chart's title — the one arm that does, beside
+    another that stands on ten; where every plotted arm stands on ten, it says nothing, and an
+    arm with no count of its own says nothing, on however few tasks."""
+
+    def page_of(*arms: str) -> str:
+        return calling_many.get(_compare_path(*(f"{MANY_CALLS}:{one}" for one in arms))).text
+
+    few = section(calling.get(_compare_path(*CALLS_ARMS[:3])).text, "Tool calls")
+    mixed, many = page_of(ARM_A, ARM_B, THIRD), page_of(ARM_A, THIRD)
+    noted = (
+        f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n'
+        f'<p class="flag">{charts.SMALL}</p>\n<h3>{CALLS_TITLE}</h3>\n<svg '
+    )
+
+    assert (
+        bar_classes(section(mixed, "Tool calls"))
+        == [
+            "bar bar-solid",
+            "bar bar-hatch",
+        ]
+        * 2
+    ), "arm-a's and arm-b's"
+    assert calls_rows(mixed)[1][3] == "1 of 1", "arm-b's figures stand on one trial, so one task"
+    assert few.startswith(noted), "the calling arms stand on two tasks"
+    assert section(mixed, "Tool calls").startswith(noted), "arm-b's figures stand on one task"
+    assert bar_classes(section(many, "Tool calls")) == [
+        "bar bar-solid",
+        "bar bar-hatch",
+    ], "arm-a alone is plotted"
+    assert calls_rows(many)[0][3] == "10 of 10", "arm-a's figures stand on ten trials"
+    calls = section(many, "Tool calls")
+    assert charts.SMALL not in calls, "the third arm's one task is not plotted: it has no count"
+    assert calls.startswith(
+        f'<h2>Tool calls</h2>\n<p class="hint">{CALLS_RULE}</p>\n<h3>{CALLS_TITLE}</h3>\n'
+        '<svg role="img" '
+    )
+
+
+def test_the_page_holds_the_hatch_pattern_where_only_the_tool_call_bars_are_hatched(
+    calling: Site,
+) -> None:
+    """The pattern a hatched bar is filled with stands on a page whose only hatched bars are
+    the tool calls chart's: no bar of the time, token or cost charts is hatched there, and the
+    pattern is on the page once all the same."""
+    page = calling.get(_compare_path(*CALLS_ARMS[:3])).text
+
+    assert bar_classes(section(page, "Tool calls")) == ["bar bar-solid", "bar bar-hatch"] * 2
+    for heading in ("Time", "Tokens", "Cost"):
+        assert section(page, heading).count("<svg") == 0, heading
+    assert page.count('<pattern id="hatch"') == 1

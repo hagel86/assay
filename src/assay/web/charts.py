@@ -279,11 +279,13 @@ _NICE = (1.0, 2.0, 2.5, 5.0, 10.0)
 @dataclass(frozen=True)
 class Bar:
     """One arm on a bar chart: what each of its two series measured, or ``None`` where that
-    series was not measured."""
+    series was not measured; and whether its figures are a lower bound, in which case each is
+    written with "≥" before it."""
 
     label: str
     first: float | None
     second: float | None
+    lower_bound: bool = False
 
 
 def bars(
@@ -297,10 +299,11 @@ def bars(
     empty: str,
 ) -> str:
     """Two bars per arm, the first of each pair solid and the second hatched, each with its
-    value over it; ``legend`` names the two series and ``said`` writes a value. The
-    description, and the summary line under the drawing, list what each arm measured in each
-    series, saying ``not measured`` where it measured nothing. Where no arm measured anything
-    ``empty`` stands alone, and nothing is drawn."""
+    value over it; ``legend`` names the two series and ``said`` writes a value, with "≥" before
+    the values of an arm whose figures are a lower bound. The description, and the summary line
+    under the drawing, list what each arm measured in each series, saying ``not measured``
+    where it measured nothing. Where no arm measured anything ``empty`` stands alone, and
+    nothing is drawn."""
     if all(one.first is None and one.second is None for one in bars):
         return f'<p class="summary">{t(empty)}</p>\n'
     summary = (
@@ -347,17 +350,22 @@ def _listed(bars: Sequence[Bar], said: Callable[[float], str], *, second: bool =
     """Each arm's name and its value of the first series, or of the ``second``, written by
     ``said`` or as not measured."""
     return ", ".join(
-        f"{one.label} {_value(said, one.second if second else one.first)}" for one in bars
+        f"{one.label} {_value(said, one.second if second else one.first, one.lower_bound)}"
+        for one in bars
     )
 
 
 _NOT_MEASURED = "not measured"
+_AT_LEAST = "≥ "  # before each figure of an arm whose figures are a lower bound
 
 
-def _value(said: Callable[[float], str], value: float | None) -> str:
-    """A value as ``said`` writes it; a series that was not measured says so, and is never a
+def _value(said: Callable[[float], str], value: float | None, lower_bound: bool) -> str:
+    """A value as ``said`` writes it, with "≥" before it where the arm's figures are a lower
+    bound; a series that was not measured says so — bare, as no figure stands — and is never a
     zero."""
-    return _NOT_MEASURED if value is None else said(value)
+    if value is None:
+        return _NOT_MEASURED
+    return _AT_LEAST + said(value) if lower_bound else said(value)
 
 
 def _tallest(bars: Sequence[Bar]) -> float:
@@ -432,7 +440,7 @@ def _bars_wide(
                     f'width="{_n(width)}" height="{_n(height)}"/>\n'
                 )
             middle = center if unmeasured else x + width / 2
-            words = _value(said, value)
+            words = _value(said, value, one.lower_bound)
             over = _n(tops[number])
             if upright:
                 kept = _n(_kept(middle, words, left))
@@ -517,7 +525,7 @@ def _bars_narrow(
             kept = _n(_inside(_x(reach), _NARROW_LEFT, _NARROW_RIGHT))
             out.append(
                 f'<text class="chart-value" x="{kept}" y="{over}" text-anchor="middle">'
-                f"{t(_value(said, value))}</text>\n"
+                f"{t(_value(said, value, one.lower_bound))}</text>\n"
             )
             y = _n(base + 36 + 34 * number)
             out.append(

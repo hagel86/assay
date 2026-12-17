@@ -8,10 +8,14 @@ nothing. A page shows what these give beside what the commands print.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from operator import attrgetter
+from typing import Any
 
+from assay.catalog.blobs import BlobStoreError
+from assay.catalog.errors import CatalogError
+from assay.catalog.store import FileCatalog
 from assay.eval.compare import (
     ArmRef,
     _Arm,
@@ -20,7 +24,14 @@ from assay.eval.compare import (
     _runs_stored,
     _unmatched_reason,
 )
+from assay.eval.replay import (
+    TRANSCRIPT,
+    BadTranscript,
+    decode_events,
+    load_transcript,
+)
 from assay.eval.store import EvalArm, EvalRun, EvalStore, EvalStoreError, EvalTrial
+from assay.eval.types import EvalConfig
 from assay.types import Outcome
 
 _EXCLUDED = frozenset({Outcome.INFRA_ERROR.value, Outcome.GRADER_ERROR.value})
@@ -300,3 +311,128 @@ def _mean(values: Sequence[float]) -> float | None:
     """The mean of the ``values``, or None where there are none: never a zero that was not
     measured."""
     return sum(values) / len(values) if values else None
+
+
+TOOL_CALL = "tool_call"  # the kind of a transcript's event that is a call of a tool
+KEPT_FAILED_ONLY = "transcripts kept for failed trials only"
+KEPT_NONE = "transcripts kept for none"
+_CLI = "cli"  # the adapter that emits no events
+STORED_ALL = "all"  # a run's rule that keeps every trial's transcript
+STORED_NONE = "none"  # and the one that keeps no transcript
+
+
+@dataclass(frozen=True)
+class Called:
+    """An arm's tool calls per trial: the mean and the median over its finished trials that
+    hold a count, how many that is beside the finished, and how many finished trials hold
+    none; whether a counted trial's transcript was cut, so that the figures are a lower
+    bound; and, where the arm cannot be measured, why."""
+
+    finished: int
+    n: int
+    missing: int
+    mean: float | None
+    median: float | None
+    lower_bound: bool
+    unmeasured: str | None
+
+
+def tool_calls(catalog: FileCatalog, store: EvalStore, trial: EvalTrial) -> tuple[int | None, bool]:
+    """The tool calls ``trial``'s agent made — the tool-call events of the transcript the run
+    kept for it — and whether that transcript was cut, so that the count is short of the whole;
+    no count where none was kept or where it does not read."""
+    kept = [one for one in store.artifacts(trial.trial_id) if one.kind == TRANSCRIPT]
+    if not kept:
+        return None, False
+    artifact = kept[0]
+    try:
+        events = decode_events(load_transcript(catalog, artifact))
+    except (BadTranscript, BlobStoreError, CatalogError, UnicodeDecodeError):
+        return None, artifact.truncated
+    return sum(one.kind == TOOL_CALL for one in events), artifact.truncated
+
+
+def called(
+    catalog: FileCatalog,
+    store: EvalStore,
+    trials: Sequence[EvalTrial],
+    *,
+    why: str | None = None,
+) -> Called:
+    """An arm's tool calls per trial over its ``trials``, as its report counts them: over the
+    finished trials — done, with an outcome — those that hold a count give the mean and the
+    median, counted beside the finished and beside those that hold none; where any counted
+    trial's transcript was cut the figures are a lower bound — a cut transcript that cannot be
+    read holds no count, and makes them none. Where the arm cannot be measured ``why`` stands
+    instead of every figure."""
+    finished = [one for one in trials if _finished(one)]
+    if why is not None:
+        return Called(len(finished), 0, len(finished), None, None, False, why)
+    found = [tool_calls(catalog, store, one) for one in finished]
+    counts = [count for count, _ in found if count is not None]
+    return Called(
+        finished=len(finished),
+        n=len(counts),
+        missing=len(finished) - len(counts),
+        mean=_mean(counts),
+        median=_median(counts),
+        lower_bound=any(cut for count, cut in found if count is not None),
+        unmeasured=None,
+    )
+
+
+def unmeasured_by(stored: Mapping[str, Any], arm: EvalArm, at_hand: EvalConfig) -> str | None:
+    """Why ``arm``'s tool calls cannot be counted, from the config its run stored — ``stored``,
+    as the dict it was written — with the config ``at_hand`` standing in for what it does not
+    say; None where the run kept every trial's transcript and the arm's adapter emits events."""
+    rule = _said(stored, "replay", "store")
+    if rule is None:
+        rule = at_hand.replay.store
+    if rule != STORED_ALL:
+        return KEPT_NONE if rule == STORED_NONE else KEPT_FAILED_ONLY
+    adapter = _stored_adapter(stored, arm.harness)
+    if adapter is None:
+        adapter = next((one.adapter for one in at_hand.harnesses if one.name == arm.harness), None)
+    if adapter == _CLI:
+        return f"the {_CLI} adapter emits no events"
+    return None
+
+
+def _stored_adapter(stored: Mapping[str, Any], harness: str) -> str | None:
+    """The adapter of the ``harness`` the ``stored`` config names, None where it names no such
+    one: a run stores its harnesses as a list of specs, each with its name."""
+    named = _said(stored, "harnesses")
+    if not isinstance(named, list):
+        return None
+    return next(
+        (
+            one["adapter"]
+            for one in named
+            if isinstance(one, dict)
+            and one.get("name") == harness
+            and isinstance(one.get("adapter"), str)
+        ),
+        None,
+    )
+
+
+def _said(stored: Mapping[str, Any], *path: str) -> Any:
+    """What the ``stored`` config says at ``path``, None where it says nothing there."""
+    found: Any = stored
+    for key in path:
+        if not isinstance(found, Mapping):
+            return None
+        found = found.get(key)
+    return found
+
+
+def _median(values: Sequence[float]) -> float | None:
+    """The median of the ``values`` — of an even count, the mean of the two in the middle — or
+    None where there are none."""
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
