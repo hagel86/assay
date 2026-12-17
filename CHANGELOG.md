@@ -427,11 +427,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up to 40rem wide, where it was 36rem: its text grows with it, and at 40rem it is 20 pixels,
   the size of a section's heading. The compare page's table of arms kept its column headings on
   one line and so scrolled sideways in a window 1280 pixels wide, its last two columns out of
-  view; in a window of 30rem and more its headings wrap now, as a run's arms table's do, and
-  every column is in view; under 30rem they stay on one line, where the table scrolls sideways
-  whatever they do. The rule that lets them wrap reaches that table alone: it names it by an
-  eighth column, which a run's own table of pass rate per arm does not have, so that one keeps
-  its headings on one line in every window of 30rem and more.
+  view; in a window of 30rem and more its headings wrap now, as a run's arms table's do: in one
+  1280 pixels wide every column is in view, and from 30rem up to a window that holds it the
+  table is 1124 pixels wide where it was 2035, and still scrolls sideways. Under 30rem the
+  headings stay on one line, where the table scrolls sideways whatever they do. The rule that
+  lets them wrap reaches that table alone: it names it by an eighth column, which a run's own
+  table of pass rate per arm does not have, so that one keeps its headings on one line in every
+  window of 30rem and more.
 - The compare page's table of arms printed "not defined" in an arm's Wilson CI column where its
   report gave it none, and said no more. A Wilson interval counts passes out of tasks that are
   each one yes or one no, so it is not defined for an arm with a task that scores between 0 and
