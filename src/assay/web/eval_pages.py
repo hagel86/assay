@@ -1868,7 +1868,7 @@ def _trend_row(t: Pen, moment: Moment) -> str:
         created=f'<time datetime="{t(made.isoformat())}">{t(made.strftime(_STAMP))}</time>',
         model=t(arm.model),
         harness=t(arm.harness),
-        version=t(_versioned("", arm.harness_version).strip()),
+        version=t(arm.harness_version or UNKNOWN_VERSION),
         href=t(quote(run.run_id, safe="")),
         run=t(run.run_id),
         arm=t(arm.arm_id),
