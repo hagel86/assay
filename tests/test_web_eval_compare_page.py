@@ -3174,9 +3174,11 @@ def test_where_arms_of_one_run_split_on_different_tasks_each_is_named_with_its_o
 def test_where_no_split_task_is_found_the_note_names_none_and_the_page_stands(
     charted: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A run may finish a trial between the reading its reports were built on and the reading
-    the note makes: the report gives an arm no interval and no task now scores between 0 and 1.
-    The page stands, and the note says a task of the arm scores between 0 and 1, naming none."""
+    """The report gives an arm no interval and, read again, no task of it scores between 0 and
+    1. None of the store's writes can bring that about — a finished trial only adds a valid
+    trial, and a requeue touches excluded outcomes alone — and a read-only page must not answer
+    500 on it: the page stands, and the note says a task of the arm scores between 0 and 1,
+    naming none. Kills the mutants of the reading that give up on no task found."""
     monkeypatch.setattr(eval_pages, "split_tasks", lambda trials: {})
     page = charted.get(_compare_path(f"{PAIR}:{ARM_A}", f"{EPOCHS}:{ARM_A}"))
 
