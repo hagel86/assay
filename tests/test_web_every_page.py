@@ -485,6 +485,8 @@ KINDS = (
     "pairs",
     "task-diff",
     "time",
+    "cost",
+    "cost-rate",
     "tokens",
 )  # what a table's class names it by
 
