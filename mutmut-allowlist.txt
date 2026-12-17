@@ -582,3 +582,6 @@ assay.eval.adapters.claude_code.x__objects__mutmut_3@779d1eca: whole is read onl
 assay.eval.adapters.claude_code.x__objects__mutmut_8@146385e2: held is read only by whether it is a dict once a line failed to parse, and "" is as little one as None
 # eval.run: a stream left out reaches print as file=None, which writes to sys.stdout as the default does
 assay.eval.run.x_run_compare__mutmut_4@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
+# eval.types: two defaults written out
+assay.eval.types.x_canonical_json__mutmut_8@5af07b97: ensure_ascii left out is json.dumps's own default, which is True, as it is set to here
+assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insensitive
