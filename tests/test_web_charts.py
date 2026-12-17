@@ -5,12 +5,15 @@ forbids."""
 from __future__ import annotations
 
 import html
+import random
 import re
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from test_web_every_page import forbidden
 
 from assay.web import charts
@@ -1632,3 +1635,174 @@ def test_timeline_notes_a_small_sample_where_any_point_stands_on_fewer_than_ten_
     assert _timeline().endswith(
         '</ul>\n<p class="summary">m1: 50.0%, 75.0%, 100.0%. m2: 25.0%, 25.0%, 50.0%.</p>\n'
     ), "nothing stands between the legend and the line"
+
+
+# --- a colour by its key -------------------------------------------------------------------------
+
+
+def _series_of(root: ET.Element, klass: str) -> list[str]:
+    """The series class of each element of ``klass`` under ``root``, in the order drawn."""
+    return [
+        one
+        for mark in tagged(root, klass)
+        for one in attr(mark, "class").split()
+        if one.startswith("series-")
+    ]
+
+
+def _falling_on(number: int, count: int) -> list[str]:
+    """``count`` keys, in the order of their text, that each fall on colour ``number`` when
+    they are alone."""
+    found = []
+    for n in range(400):
+        key = f"model-{number}-{n}"
+        if charts.colours([key]) == {key: number}:
+            found.append(key)
+    assert len(found) >= count, f"keys enough fall on colour {number}"
+    return sorted(found)[:count]
+
+
+def test_a_key_falls_on_one_colour_of_the_palette_and_always_on_that_one() -> None:
+    """Where a key falls is a digest of its characters: the same wherever it is named, and
+    from one running of the app to the next. These are where four names fall."""
+    assert charts.colours(["m1"]) == {"m1": 3}
+    assert charts.colours(["m2"]) == {"m2": 2}
+    assert charts.colours(["fake"]) == {"fake": 6}
+    assert charts.colours(["scripted"]) == {"scripted": 5}
+
+
+def test_keys_on_one_colour_are_told_apart_and_a_key_alone_on_its_colour_keeps_it() -> None:
+    """Keys that fall on one colour — opus, sonnet and claude_code all do — are told apart:
+    the first as text is sorted keeps the colour, and each other takes the first colour of the
+    palette that no key on the chart falls on. A key that is alone on its colour keeps it,
+    whatever other keys are drawn with it."""
+    assert charts.colours(["sonnet", "opus"]) == {"opus": 2, "sonnet": 1}
+    assert charts.colours(["opus", "sonnet", "claude_code"]) == {
+        "claude_code": 2,
+        "opus": 1,
+        "sonnet": 3,
+    }
+    assert charts.colours(["sonnet", "opus", "scripted"]) == {
+        "opus": 2,
+        "scripted": 5,
+        "sonnet": 1,
+    }
+    # a colour another key falls on is not gone to, though it would be the first one free
+    (on_one,) = _falling_on(1, 1)
+    assert charts.colours(["sonnet", "opus", on_one]) == {on_one: 1, "opus": 2, "sonnet": 3}
+
+
+@settings(max_examples=300)
+@given(
+    keys=st.lists(st.text(min_size=1, max_size=12), min_size=1, max_size=10, unique=True),
+    seed=st.integers(),
+)
+def test_colours_are_the_same_in_any_order_and_no_key_is_moved_that_shares_its_colour_with_none(
+    keys: list[str], seed: int
+) -> None:
+    """Laws of a chart's colours, apart from the code. Each key's colour is the same whatever
+    the order it is named in; it is one of the eight; where eight keys or fewer are named no
+    two share one; and a key that is alone on its colour keeps it whatever other keys are
+    named with it. Kills the mutants of ``colours`` that do not sort the keys sharing a
+    colour, that move a key which shares its colour with none, and that give one colour to
+    two keys while the palette has one free."""
+    alone = {key: charts.colours([key])[key] for key in keys}
+    jumbled = list(keys)
+    random.Random(seed).shuffle(jumbled)
+
+    found = charts.colours(keys)
+
+    assert found == charts.colours(jumbled)
+    assert set(found.values()) <= set(range(1, 9))
+    if len(keys) <= 8:
+        assert len(set(found.values())) == len(keys)
+    for key, number in alone.items():
+        if list(alone.values()).count(number) == 1:
+            assert found[key] == number, key
+
+
+def test_where_no_colour_of_the_palette_is_free_two_keys_share_one() -> None:
+    """With a key on every colour of the palette and two on one of them, the palette has no
+    colour to tell the two apart by: the second shares the first's, and every key has one."""
+    every = [key for number in range(1, 9) for key in _falling_on(number, 1)]
+    (other,) = _falling_on(4, 2)[1:]
+    assert other not in every
+
+    found = charts.colours([*every, other])
+
+    assert len(found) == 9
+    assert (found[other], found[_falling_on(4, 1)[0]]) == (4, 4)
+    assert set(found.values()) == set(range(1, 9))
+
+
+def test_a_point_with_a_key_takes_its_colour_from_it_whatever_its_place() -> None:
+    """A point given a key is drawn in the colour of that key, on both drawings, wherever it
+    stands among the points; one given none keeps the colour of its place."""
+    keyed = [
+        charts.Point("arm-a", 0.0, 0.0, 0.1, 10, key="m2"),
+        charts.Point("arm-b", 1.0, 0.9, 1.0, 12, key="m1"),
+    ]
+    bare = [charts.Point("arm-a", 0.0, 0.0, 0.1, 10), charts.Point("arm-b", 1.0, 0.9, 1.0, 12)]
+
+    for kind in ("wide", "narrow"):
+        assert _series_of(svg_of(charts.dot_whisker(keyed, T), kind)[0], "point") == [
+            "series-2",
+            "series-3",
+        ]
+        assert _series_of(svg_of(charts.dot_whisker(keyed[::-1], T), kind)[0], "point") == [
+            "series-3",
+            "series-2",
+        ]
+        assert _series_of(svg_of(charts.dot_whisker(bare, T), kind)[0], "point") == [
+            "series-1",
+            "series-2",
+        ]
+    # its whisker and its caps take its colour, as its mark does
+    wide, _ = svg_of(charts.dot_whisker(keyed, T))
+    assert _series_of(wide, "whisker") == ["series-2", "series-3"]
+    assert _series_of(wide, "cap") == ["series-2"] * 2 + ["series-3"] * 2
+
+
+def test_a_scatter_s_spot_with_a_key_takes_its_colour_from_it_whatever_its_place() -> None:
+    keyed = [
+        charts.Spot("arm-a", 0.2, 1.0, 0.4, 1.0, key="m2"),
+        charts.Spot("arm-b", 0.6, 0.5, 0.1, 0.9, key="m1"),
+    ]
+
+    for kind in ("wide", "narrow"):
+        assert _series_of(svg_of(_scatter(keyed), kind)[0], "point") == [
+            "series-2",
+            "series-3",
+        ]
+        assert _series_of(svg_of(_scatter(keyed[::-1]), kind)[0], "point") == [
+            "series-3",
+            "series-2",
+        ]
+    assert _series_of(svg_of(_scatter(SPOTS))[0], "point") == ["series-1", "series-2"]
+
+
+def test_a_timeline_s_series_with_a_key_takes_its_shape_and_its_colour_from_it() -> None:
+    """A series given a key takes its shape and its colour from it — the shape that goes with
+    that colour — wherever it stands among the series: in its marks, its lines, its interval
+    and the legend. One given no key keeps those of its place."""
+    keyed = (
+        charts.Track("m1", (_step(START, 0.5), _step(START + DAY, 0.75)), key="m1"),
+        charts.Track("m2", (_step(START, 0.25), _step(START + DAY, 0.5)), key="m2"),
+    )
+    colour = {"m1": "series-3", "m2": "series-2"}
+    mark = {"m1": "mark mark-triangle series-3", "m2": "mark mark-square series-2"}
+
+    for tracks in (keyed, keyed[::-1]):
+        wide, _ = svg_of(_timeline(tracks))
+        keys = [one.key for one in tracks]
+        assert [attr(one, "class") for one in tagged(wide, "mark")] == [mark[key] for key in keys]
+        assert _series_of(wide, "trend") == [colour[key] for key in keys]
+        assert _series_of(wide, "whisker") == [colour[key] for key in keys] * 2
+        assert _series_of(wide, "cap") == [colour[key] for key in keys for _ in (0, 1)] * 2
+    found = re.findall(
+        r'<li><svg class="swatch-mark"[^>]*>(<[^>]+>).*?</svg> (.*?)</li>', _timeline(keyed)
+    )
+    assert found == [
+        ('<polygon class="mark mark-triangle series-3" points="0,-5 4.8,3.5 -4.8,3.5"/>', "m1"),
+        ('<rect class="mark mark-square series-2" x="-4" y="-4" width="8" height="8"/>', "m2"),
+    ]

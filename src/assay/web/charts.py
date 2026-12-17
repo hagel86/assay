@@ -58,6 +58,7 @@ class Point:
     high: float
     n: int
     hollow: bool = False
+    key: str | None = None
 
 
 def dot_whisker(
@@ -258,6 +259,11 @@ def _series(index: int) -> str:
 
 def _mark(point: Point) -> str:
     return "point-hollow" if point.hollow else "point"
+
+
+def colours(keys: Sequence[str]) -> dict[str, int]:
+    """The series class of each of the ``keys``."""
+    return dict.fromkeys(keys, 1)
 
 
 _GAP = 4.0  # between the two bars of one arm, wide
@@ -562,6 +568,7 @@ class Spot:
     rate: float
     low: float
     high: float
+    key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -708,6 +715,7 @@ class Track:
 
     name: str
     steps: tuple[Step, ...]
+    key: str | None = None
 
 
 _SHAPES = (  # a series' mark by its number: its name, the tag drawn, and what places it
