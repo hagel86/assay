@@ -54,7 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes adjusted p-values; the pairs table's p column says whether its values are raw or
   Holm-adjusted, and its last column, "Dropped a/b", says how many tasks each side dropped.
   With fewer than two arms chosen the page is the picker and the note that it needs two arms
-  or more. A run with a per-trial token cap brings the note that the rule a cap is counted by
+  or more. In a narrow window the picker narrows inside its row, and the page does not scroll
+  sideways. A run with a per-trial token cap brings the note that the rule a cap is counted by
   changed. `assay.eval.metrics.cohorts` gives the groups.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
