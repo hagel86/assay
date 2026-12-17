@@ -203,7 +203,7 @@ def test_plan_gives_tasks_epochs_and_planned_trials(
 
 def test_plan_lists_every_configured_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An arms table, captioned "Arms", holds one row for each arm the config names, in its
-    order: the arm, its harness and its model."""
+    order: the arm as the heading of its row, its harness and its model."""
     with app_over(
         tmp_path,
         monkeypatch,
@@ -222,6 +222,9 @@ def test_plan_lists_every_configured_arm(tmp_path: Path, monkeypatch: pytest.Mon
     (head, *_) = re.findall(r"<thead>(.*?)</thead>", _after(page, '<table class="arms">'), re.S)
     cells = [cell.strip() for cell in re.findall(r"<th([^>]*)>", head)]
     assert cells == ['scope="col"'] * 3, cells
+    # and the first cell of each row is the row's heading, and says so
+    (body,) = re.findall(r"</thead>(.*?)</table>", _after(page, '<table class="arms">'), re.S)
+    assert re.findall(r"<tr>(<th[^>]*>)", body) == ['<th scope="row">'] * 3, body
     assert rows_of(_after(page, '<table class="arms">')) == [
         [ARM_A, "fake", "m1"],
         [ARM_B, "fake", "m2"],
