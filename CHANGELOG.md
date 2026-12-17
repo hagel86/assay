@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or more. In a narrow window the picker narrows inside its row, and the page does not scroll
   sideways. A run with a per-trial token cap brings the note that the rule a cap is counted by
   changed. `assay.eval.metrics.cohorts` gives the groups.
+- The review app's queue shows its statuses as chips between its filters and its table: one
+  per status and one for every status at once, each a link to the queue read by it that says
+  how many items stand under it, the one read by marked current. An item's page holds the way
+  on from it: a link to the next pending item — the first whose task id sorts after it, and
+  where there is none, the first other pending item — or, where none is left, the words "No
+  pending items."
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
   with the tool's result, and how it ended. `assay eval replay` prints it and a trial's page

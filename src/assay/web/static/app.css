@@ -295,6 +295,38 @@ code {
   background: var(--warning-bg);
 }
 
+/* --- chips -------------------------------------------------------------------------------------- */
+
+/* the queue's statuses, each a link that says its count: a list that wraps, and no nav. The
+   chip of the status the queue is read by is filled with the accent, under its own ink. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.chips a {
+  padding: 0.1rem 0.7rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.chips a[aria-current="true"] {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+
+/* the way on from an item to the next pending one */
+.next {
+  margin: 0 0 1rem;
+}
+
 /* --- badges ------------------------------------------------------------------------------------- */
 
 /* a severity, an admission status or a leak flag: each kind keeps one colour whatever it
