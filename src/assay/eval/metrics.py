@@ -446,7 +446,7 @@ def _median(values: Sequence[float]) -> float | None:
 
 
 CUT_FLAG = "token_budget_exceeded"  # the flag of a trial the per-trial token cap stopped
-CUT_OFF = "{cut} of {finished} cut off by the cap"  # how a page says of an arm what the cap did
+_CUT_OFF = "{cut} of {finished} cut off by the cap"  # how a page says of an arm what the cap did
 
 
 def cut_off(trials: Iterable[EvalTrial]) -> int:
@@ -456,6 +456,12 @@ def cut_off(trials: Iterable[EvalTrial]) -> int:
     arm's tokens and its cost are lower bounds; one that had written a patch is graded as any
     other trial, and nothing here moves a score."""
     return sum(1 for one in trials if _finished(one) and CUT_FLAG in one.flags)
+
+
+def cut_off_mark(cut: int, finished: int) -> str:
+    """How a page says of an arm that ``cut`` of its ``finished`` trials were cut off by the
+    per-trial token cap — the same words wherever a page says it — and nothing where none were."""
+    return _CUT_OFF.format(cut=cut, finished=finished) if cut else ""
 
 
 # --- a cohort over time --------------------------------------------------------------------------
@@ -509,8 +515,8 @@ class Moment:
             said += ("incomplete",)
         if self.report.unreliable:
             said += ("unreliable",)
-        if self.cut:
-            said += (CUT_OFF.format(cut=self.cut, finished=self.report.finished_trials),)
+        if mark := cut_off_mark(self.cut, self.report.finished_trials):
+            said += (mark,)
         return said
 
 

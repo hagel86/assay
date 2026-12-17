@@ -25,7 +25,6 @@ from assay.eval.flags import MEANINGS
 from assay.eval.metrics import (
     BY_HARNESS,
     BY_MODEL,
-    CUT_OFF,
     Called,
     Cohort,
     Counted,
@@ -37,6 +36,7 @@ from assay.eval.metrics import (
     called,
     cohorts,
     cut_off,
+    cut_off_mark,
     task_flips,
     timed,
     tokens,
@@ -1086,7 +1086,9 @@ def _chosen_row(
         trials=t(f"{one.valid_trials} / {one.finished_trials} / {one.planned_trials}"),
         dropped=t(str(len(one.dropped_tasks))),
         paired=t(_paired(comparison, pair, str(member.ref))),
-        mark=t(_marks("unreliable" if one.unreliable else "", _cut_mark(cut, one))),
+        mark=t(
+            _marks("unreliable" if one.unreliable else "", cut_off_mark(cut, one.finished_trials))
+        ),
     )
 
 
@@ -1094,12 +1096,6 @@ def _marks(*said: str) -> str:
     """What tells an arm, as the cell of its marks says it: each mark that stands, a semicolon
     and a space between, and nothing where none does."""
     return "; ".join(one for one in said if one)
-
-
-def _cut_mark(cut: int, report: ArmReport) -> str:
-    """How many of the arm's trials the token cap cut off, in the words every page uses, where
-    ``cut`` says any were; nothing where none were."""
-    return CUT_OFF.format(cut=cut, finished=report.finished_trials) if cut else ""
 
 
 def _paired(comparison: Comparison | None, pair: tuple[str, str], ref: str) -> str:
@@ -2040,9 +2036,8 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
 def _cut_note(cut: int, arm: ArmReport) -> str:
     """The note beside an arm's tokens and its cost where ``cut`` of its finished trials were
     cut off by the token cap, and nothing where none were."""
-    if not cut:
-        return ""
-    return f" ({_cut_mark(cut, arm)}{_LOWER_BOUNDS})"
+    said = cut_off_mark(cut, arm.finished_trials)
+    return f" ({said}{_LOWER_BOUNDS})" if said else ""
 
 
 def _pass_rate(t: Pen, arms: Sequence[ArmReport]) -> str:
