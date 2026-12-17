@@ -1024,48 +1024,40 @@ def _pass_rates(
             f" in both {pair[0]} and {pair[1]}"
         ),
         rows=rows,
-        note=_wilson_note(t, store, reports, said, charted),
+        note=_wilson_note(t, store, said, charted),
     )
 
 
 def _wilson_note(
     t: Pen,
     store: EvalStore,
-    reports: Mapping[str, Report | None],
     said: Mapping[tuple[str, str], ArmReport],
     charted: Sequence[Member],
 ) -> str:
     """The note under the table of arms, where an arm charted has no Wilson interval: the rule
-    such an interval goes by, and for each arm that has none why it has none — its run finished
-    no trial, it has no valid trial, or one of its tasks scores between 0 and 1. Nothing where
+    such an interval goes by, and for each arm that has none why it has none. Nothing where
     every arm charted has one."""
     why: list[str] = []
     for member in charted:
-        one = said.get(_key(member))
-        if one is not None and one.wilson_ci is not None:
+        if (one := said.get(_key(member))) is not None and one.wilson_ci is not None:
             continue
-        reason = (
-            "no finished trial"
-            if one is None
-            else _wilson_why(
-                one, split_tasks(store.trials(member.run.run_id, arm_id=member.arm.arm_id))
-            )
-        )
-        why.append(f"{member.ref}: {reason}")
+        trials = store.trials(member.run.run_id, arm_id=member.arm.arm_id)
+        why.append(f"{member.ref}: {_wilson_why(one, split_tasks(trials))}")
     if not why:
         return ""
-    return _WILSON_NOTE.format(
-        said=t(f"{_WILSON_RULE}, so it is not defined for {'; '.join(why)}.")
-    )
+    told = f"{_WILSON_RULE}, so it is not defined for {'; '.join(why)}."
+    return _WILSON_NOTE.format(said=t(told))
 
 
-def _wilson_why(one: ArmReport, split: Mapping[str, Side]) -> str:
-    """Why an arm whose report gives it no Wilson interval has none, its report being there:
-    it has no valid trial, or one of its tasks scores between 0 and 1 — the first of them as
-    task ids are sorted, by its passes over its valid trials."""
+def _wilson_why(one: ArmReport | None, split: Mapping[str, Side]) -> str:
+    """Why an arm charted has no Wilson interval: its run finished no trial, it has no valid
+    trial, or one of its tasks scores between 0 and 1 — the first of them as task ids are
+    sorted, by its passes over its valid trials."""
+    if one is None:
+        return "no finished trial"
     if one.pass_at_1 is None:
         return "no valid trial"
-    task, side = min(split.items())
+    _, side = min(split.items())
     return f"one of its tasks scores {side.passed} of {side.valid}"
 
 
