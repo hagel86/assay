@@ -511,6 +511,11 @@ def test_task_diff_links_quote_their_identifiers(paired: Site, tmp_path: Path) -
         task_diff(page)
     )
     assert (f'<th scope="col">{shown(a)}</th><th scope="col">{shown(b)}</th>') in task_diff(page)
+    # the name of a row and the name of its group are written through the pen, as the links are
+    assert f'<th scope="row"><a href="{href}">{shown(task)}</a></th>' in task_diff(page)
+    assert f'<th scope="rowgroup" colspan="3">{shown(a)} scores higher (1)</th>' in task_diff(page)
+    for raw in (run, arm, task):
+        assert raw not in task_diff(page)
     reply = paired.get(html.unescape(href))
     assert reply.status == 200
     assert f"<dt>Arm</dt><dd>{shown(arm)}</dd>" in reply.text
