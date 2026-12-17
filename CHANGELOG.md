@@ -418,8 +418,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stood 478 pixels high in a window 400 wide, taller than the room under the heading that
   stays, so that at the end of the table's scroll its last row had its first 121 pixels under
   the heading. Every other rule of a table's box is as it was. A chart is drawn up to 40rem
-  wide, where it was 36rem: its text grows with it, and at 40rem it is the size of the heading
-  over the chart. The compare page's table of arms kept its column headings on one line and so
+  wide, where it was 36rem: its text grows with it, and at 40rem it is 20 pixels, the size of
+  a section's heading. The compare page's table of arms kept its column headings on one line and so
   scrolled sideways in a window 1280 pixels wide, its last two columns out of view; its
   headings wrap now, as a run's arms table's do, and every column is in view.
 - The compare page's table of arms printed "not defined" in an arm's Wilson CI column where its

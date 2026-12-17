@@ -750,7 +750,7 @@ section > h2:first-child {
 /* A chart is SVG the server draws in a viewBox of fixed proportions, so it scales with the
    page and never overflows it; it is drawn twice — wide, and narrow for a small window — and
    the window's width says which is shown. It is never drawn wider than this: its text grows
-   with it, and at 40rem the chart's 13 units are the size of the heading over it. Its colours
+   with it, and at 40rem the chart's 13 units are 20 pixels, a section's heading. Its colours
    are the chart tokens by class; no chart holds
    a style of its own, as the policy allows none. */
 .chart {
