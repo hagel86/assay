@@ -20,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Each arm in it is a link to the comparison page with that arm chosen. With no run stored it
   says "No runs yet." A run's table of arms says how many tasks each arm dropped, marks an
   interval that is one point wide "(degenerate)", and says "not measured" where the report has
-  nothing of an arm — no valid trial, no time, no tokens — where it said "none".
+  nothing of an arm — no valid trial, no time, no tokens — and where no trial of it reported
+  a cost, where it said "none" or "n/a"; the row of a trial whose harness reported no cost
+  says the same in its cost cell.
 - The review app's nav names its links Review and, where eval pages are served, Evals and then
   Compare, which opens the comparison of arms; their addresses are as they were. The nav marks
   the page it is on with `aria-current="page"`, once per page and
