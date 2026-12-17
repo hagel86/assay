@@ -52,7 +52,7 @@ from assay.eval.config import load_eval_config
 from assay.eval.replay import TRANSCRIPT
 from assay.eval.store import EvalStore
 from assay.types import Outcome
-from assay.web import charts, eval_pages
+from assay.web import charts
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
 _FIXTURES = (paired, site)
@@ -3179,7 +3179,7 @@ def test_where_no_split_task_is_found_the_note_names_none_and_the_page_stands(
     trial, and a requeue touches excluded outcomes alone — and a read-only page must not answer
     500 on it: the page stands, and the note says a task of the arm scores between 0 and 1,
     naming none. Kills the mutants of the reading that give up on no task found."""
-    monkeypatch.setattr(eval_pages, "split_tasks", lambda trials: {})
+    monkeypatch.setattr("assay.web.eval_pages.split_tasks", lambda trials: {})
     page = charted.get(_compare_path(f"{PAIR}:{ARM_A}", f"{EPOCHS}:{ARM_A}"))
 
     assert page.status == 200
