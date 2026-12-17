@@ -814,3 +814,470 @@ def test_a_run_takes_its_trials_directories_away_unless_asked_to_keep_them(
     assert sorted(place.name for place in trials.iterdir()) == sorted(
         row.trial_id for row in _rows(cfg, kept.run_id)
     )
+
+
+# ---- The wall clock -------------------------------------------------------------------
+
+_AT_WALL_CAP = "stopped at budget.max_wall_hours"
+_AT_TOKEN_CAP = "stopped at budget.max_tokens"
+
+
+def test_the_wall_cap_is_reached_on_the_hour_it_names_not_a_second_past_it(tmp_path: Path) -> None:
+    # One hour, and a clock that has spent exactly that when the run looks: the cap is
+    # reached. Nothing more is started.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, max_wall_hours=1.0)
+    ticks = iter([0.0, 3600.0])
+    sandbox = _passes(2)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(2),
+        sandbox=sandbox,
+        trees=trees,
+        grader=_graded(2),
+        clock=lambda: next(ticks, 3600.0),
+    )
+    assert out == _said(2, out.run_id, "interrupted", 2, 0, message=_AT_WALL_CAP)
+    assert out.run_id is not None
+    assert sandbox.calls == []
+    assert _status(cfg, out.run_id) == "interrupted"
+
+
+@pytest.mark.parametrize(
+    ("workers", "ticks"), [(1, [0.0, 10.0, 20.0, 4000.0]), (2, [0.0, 10.0, 10.0])]
+)
+def test_the_cap_passing_as_the_last_trial_ends_leaves_the_run_finished(
+    tmp_path: Path, workers: int, ticks: list[float]
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, max_wall_hours=1.0)
+    seen = iter(ticks)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=workers,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=_passes(2),
+        trees=trees,
+        grader=_graded(2),
+        clock=lambda: next(seen, 4000.0),
+    )
+    assert out == _said(0, out.run_id, "finished", 2, 2)
+    assert out.run_id is not None
+    assert _status(cfg, out.run_id) == "finished"
+
+
+@pytest.mark.parametrize(
+    ("workers", "ticks", "started"), [(1, [0.0, 10.0, 4000.0], 1), (2, [0.0, 10.0, 10.0], 2)]
+)
+def test_the_cap_passing_with_trials_still_waiting_ends_the_run_once_they_started_finish(
+    tmp_path: Path, workers: int, ticks: list[float], started: int
+) -> None:
+    # Four trials. What was started finishes and is recorded; nothing more starts; the run is
+    # interrupted, so a resume goes on from there.
+    cfg, trees = _seed_env(tmp_path, n_tasks=2, max_wall_hours=1.0)
+    seen = iter(ticks)
+    sandbox = _passes(4)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=workers,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=sandbox,
+        trees=trees,
+        grader=_graded(4),
+        clock=lambda: next(seen, 4000.0),
+    )
+    assert out == _said(2, out.run_id, "interrupted", 4, started, message=_AT_WALL_CAP)
+    assert out.run_id is not None
+    assert len([call for call in sandbox.calls if call[0] == "create"]) == started
+    assert _status(cfg, out.run_id) == "interrupted"
+    assert sorted(row.status for row in _rows(cfg, out.run_id)) == ["done"] * started + [
+        "pending"
+    ] * (4 - started)
+
+
+def test_the_wall_cap_is_reached_on_the_hour_with_a_second_trial_about_to_start(
+    tmp_path: Path,
+) -> None:
+    # Two at once. The clock has spent the hour as the second trial is about to start: it is
+    # not started, the one running finishes and is recorded, and nothing more is.
+    cfg, trees = _seed_env(tmp_path, n_tasks=2, max_wall_hours=1.0)
+    ticks = iter([0.0, 10.0, 3600.0])
+    sandbox = _passes(4)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=2,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=sandbox,
+        trees=trees,
+        grader=_graded(4),
+        clock=lambda: next(ticks, 3600.0),
+    )
+    assert out == _said(2, out.run_id, "interrupted", 4, 1, message=_AT_WALL_CAP)
+    assert len([call for call in sandbox.calls if call[0] == "create"]) == 1
+
+
+def test_a_trial_is_recorded_as_soon_as_it_ends_while_another_still_runs(tmp_path: Path) -> None:
+    # Two at once, and one ends at once: its row is written while the other is still in its
+    # sandbox, where whoever reads the catalog sees the run move. The sandbox of the second
+    # ends only once a row is written.
+    recorded = threading.Event()
+
+    class _Recorded(EvalStore):
+        def finish_trial(self, *args: Any, **what: Any) -> Any:
+            finished = super().finish_trial(*args, **what)
+            recorded.set()
+            return finished
+
+    class _SecondWaits(FakeBackend):
+        def exec(self, handle: Any, argv: Sequence[str], **what: Any) -> ExecResult:
+            if handle.spec.allowed_models == ("m2",):
+                assert recorded.wait(timeout=5), "ended before any trial was recorded"
+            return ExecResult(0, False, "", "", False, 0.0)
+
+    cfg, trees = _seed_env(tmp_path, n_tasks=2)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=2,
+        store_factory=_Recorded,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=_SecondWaits(script=[]),
+        trees=trees,
+        grader=_graded(4),
+    )
+    assert out == _said(0, out.run_id, "finished", 4, 4)
+
+
+def test_as_many_trials_run_at_once_as_were_asked_whatever_the_machine_s_processors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Eight trials, eight at once, each waiting in its sandbox until all eight run together.
+    # The machine tells of one processor, where a pool asked for no size would hold five: the
+    # eight run together still, since the run asked for eight.
+    _machine_of(monkeypatch, cpus=1, memory_mb=None)
+    cfg, trees = _seed_env(tmp_path, n_tasks=4)
+    together = _Together(at_once=8)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=8,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=together,
+        trees=trees,
+        grader=_graded(8),
+    )
+    assert out == _said(0, out.run_id, "finished", 8, 8)
+    assert together.most_at_once == 8
+
+
+# ---- Interrupts and what a worker raised ----------------------------------------------
+
+
+_BYE = "interrupted by user"
+
+
+def test_an_interrupt_ends_the_run_and_leaves_what_was_not_finished_for_a_resume(
+    tmp_path: Path,
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=2)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(4),
+        sandbox=FakeBackend(script=[_OK, _CUT]),
+        trees=trees,
+        grader=_graded(4),
+    )
+    assert out == _said(3, out.run_id, "interrupted", 4, 1, message=_BYE)
+    assert out.run_id is not None
+    assert _status(cfg, out.run_id) == "interrupted"
+    # The trial that was cut off is put back with the two never started.
+    assert sorted(row.status for row in _rows(cfg, out.run_id)) == ["done"] + ["pending"] * 3
+
+
+def test_an_interrupt_heard_while_another_trial_runs_puts_that_one_back_and_records_none(
+    tmp_path: Path,
+) -> None:
+    # Two at once: the sandbox of one arm gives up to the interrupt, and the other trial is
+    # still running when the run hears of it. That one is put back to be run again, and is
+    # not recorded when it ends after the run.
+    freed = threading.Event()
+
+    class _Interrupted(EvalStore):
+        def set_run_status(self, run_id: str, status: str, **what: Any) -> None:
+            super().set_run_status(run_id, status, **what)
+            if status == "interrupted":
+                freed.set()
+
+    class _OneIsCut(FakeBackend):
+        def exec(self, handle: Any, argv: Sequence[str], **what: Any) -> ExecResult:
+            if handle.spec.allowed_models == ("m1",):
+                raise KeyboardInterrupt()
+            assert freed.wait(timeout=20), "this trial ended before the run was interrupted"
+            return ExecResult(0, False, "", "", False, 0.0)
+
+    cfg, trees = _seed_env(tmp_path, n_tasks=2)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=2,
+        store_factory=_Interrupted,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=_OneIsCut(script=[]),
+        trees=trees,
+        grader=_graded(4),
+    )
+    assert out == _said(3, out.run_id, "interrupted", 4, 0, message=_BYE)
+    assert out.run_id is not None
+    assert _status(cfg, out.run_id) == "interrupted"
+    rows = _rows(cfg, out.run_id)
+    assert [row.status for row in rows if row.status == "done"] == []
+    assert [row.status for row in rows if row.arm_id == "arm-b"] == ["pending", "pending"]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_sandbox_that_raises_something_else_ends_its_trial_in_an_infra_error_that_keeps_no_secret(
+    tmp_path: Path, workers: int
+) -> None:
+    class _GivesUp(FakeBackend):
+        def exec(self, handle: Any, argv: Sequence[str], **what: Any) -> ExecResult:
+            raise RuntimeError("the sandbox gave up on s3cret")
+
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=workers,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=_GivesUp(script=[]),
+        trees=trees,
+        grader=_graded(2),
+        secrets=("s3cret",),
+    )
+    assert out == _said(2, out.run_id, "finished", 2, 2)
+    assert out.run_id is not None
+    rows = _rows(cfg, out.run_id)
+    assert [(row.outcome, row.error_code) for row in rows] == [("infra_error", "worker_error")] * 2
+    with FileCatalog(cfg.catalog_path()) as cat:
+        assert [_blob_of(cat, row.agent_log_ref) for row in rows] == [
+            b"the sandbox gave up on ***"
+        ] * 2
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_what_a_trial_prints_is_kept_without_the_secrets_the_run_was_given(
+    tmp_path: Path, workers: int
+) -> None:
+    said = FakeExecStep(ExecResult(0, False, "the agent printed s3cret", "", False, 0.1))
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=workers,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=FakeBackend(script=[said, said]),
+        trees=trees,
+        grader=_graded(2),
+        secrets=("s3cret",),
+    )
+    assert out == _said(0, out.run_id, "finished", 2, 2)
+    assert out.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        kept = [_blob_of(cat, row.agent_log_ref) for row in _rows(cfg, out.run_id)]
+    assert kept == [b"the agent printed ***"] * 2
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_run_configured_to_keep_no_transcript_keeps_none(tmp_path: Path, workers: int) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    cfg = _read_again(cfg, lambda doc: doc.update(replay={"store": "none"}))
+    out = run_eval(
+        cfg,
+        epochs=1,
+        workers=workers,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=_passes(2),
+        trees=trees,
+        grader=_graded(2),
+    )
+    assert out == _said(0, out.run_id, "finished", 2, 2)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        store = EvalStore(cat)
+        assert [store.artifacts(row.trial_id) for row in store.trials(out.run_id or "")] == [
+            (),
+            (),
+        ]
+    # Asked for nothing, the same run keeps what each trial printed.
+    kept = run_eval(
+        replace(cfg, replay=replace(cfg.replay, store="all")),
+        epochs=1,
+        workers=workers,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=_passes(2),
+        trees=trees,
+        grader=_graded(2),
+    )
+    assert kept.exit_code == 0 and kept.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        kinds = [
+            sorted(art.kind for art in EvalStore(cat).artifacts(row.trial_id))
+            for row in EvalStore(cat).trials(kept.run_id)
+        ]
+    assert kinds == [["agent_stderr", "agent_stdout"]] * 2
+
+
+# ---- A run on the gateway -------------------------------------------------------------
+
+
+class _StopsAnswering(FakeOpenShell):
+    """The gateway answers the run's first asking — whether it is there — and to the next,
+    its sandboxes, says it cannot."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.askings = 0
+
+    def __call__(
+        self, argv: Sequence[str], *, stdin: bytes | None, timeout: float, max_output_bytes: int
+    ) -> CliResult:
+        if argv[:2] == ["sandbox", "list"]:
+            self.askings += 1
+            if self.askings > 1:
+                return CliResult(1, b"", b"the gateway is busy", False)
+        return super().__call__(
+            argv, stdin=stdin, timeout=timeout, max_output_bytes=max_output_bytes
+        )
+
+
+def test_a_run_on_the_gateway_that_cannot_sweep_what_was_left_is_failed_and_says_what(
+    tmp_path: Path,
+) -> None:
+    # The run's row was made before the backend was asked to start the run, so the run is
+    # marked failed where a reader of the catalog will see it.
+    repo, base_sha, test_patch, gold_patch = _repo(tmp_path)
+    cat_dir = tmp_path / "cat"
+    with FileCatalog(cat_dir) as cat:
+        _seed_gateway(cat, base_sha, test_patch, gold_patch)
+    config = _config(cat_dir, tmp_path / "work")
+    passed = tmp_path / "OPENSHELL.md"
+    passed.write_text(_PASSED, encoding="utf-8")
+    cli = _StopsAnswering()
+    out = _gateway_run(
+        config,
+        _gateway_trees(tmp_path, repo),
+        OpenShellBackend(cli=cli, docker=_Docker()),
+        passed,
+    )
+    assert out == _said(
+        1,
+        out.run_id,
+        "failed",
+        3,
+        0,
+        arms=("idle",),
+        backend="openshell",
+        message="cannot take away what the run left behind: "
+        "cannot list the gateway's sandboxes: the gateway is busy",
+    )
+    with FileCatalog(config.catalog_path()) as cat:
+        recorded = EvalStore(cat).get_run(out.run_id or "")
+    assert recorded is not None and recorded.status == "failed"
+    assert cli.sandboxes == {}
+
+
+# ---- The budgets a run is held to -----------------------------------------------------
+
+
+def test_a_resume_counts_what_the_run_spent_before_it_was_stopped(tmp_path: Path) -> None:
+    # Tokens cannot be unspent: the cap is reached by what the first trial used, and a
+    # resume sees the same and starts nothing.
+    spent = FakeAdapterStep(
+        invocation=Invocation(argv=("/bin/ok",), env={}, stdin=None, files={}),
+        report=AgentReport(
+            usage=Usage(input_tokens=600, output_tokens=400), events=(), crashed=False
+        ),
+    )
+    shared = FakeAdapter(script=[spent] * 8)
+    cfg, trees = _seed_env(tmp_path, n_tasks=2)
+    cfg = _read_again(cfg, lambda doc: doc["budget"].update(max_tokens=1_000))
+    stopped = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=lambda spec: shared,
+        sandbox=_passes(4),
+        trees=trees,
+        grader=_graded(4),
+    )
+    assert stopped == _said(2, stopped.run_id, "interrupted", 4, 1, message=_AT_TOKEN_CAP)
+    sandbox = FakeBackend()
+    resumed = run_eval(
+        cfg,
+        resume=stopped.run_id,
+        trees=trees,
+        sandbox=sandbox,
+        adapter_factory=_adapter_factory(0),
+        grader=_graded(0),
+        docker_process=lambda argv, env, timeout: (0, "", ""),
+    )
+    assert resumed == stopped
+    assert sandbox.calls == []
+
+
+_REJECTED = ExecResult(0, False, "", "", False, 0.0, provider_signal="credential_rejected")
+_AT_CREDENTIAL = "stopped at once: the provider rejected a credential (trial {})"
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_rejected_credential_on_the_run_s_last_trial_leaves_the_run_finished(
+    tmp_path: Path, workers: int
+) -> None:
+    # Nothing is left to start, so there is nothing to interrupt: the run finished, and
+    # badly — the platform's error is in its exit code.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        arms=["arm-a"],
+        workers=workers,
+        adapter_factory=_adapter_factory(2),
+        sandbox=FakeBackend(script=[FakeExecStep(_REJECTED)] * 2),
+        trees=trees,
+        grader=_graded(2),
+    )
+    assert out == _said(2, out.run_id, "finished", 1, 1, arms=("arm-a",))
+    assert out.run_id is not None
+    assert _status(cfg, out.run_id) == "finished"
+
+
+@pytest.mark.parametrize(("workers", "ended"), [(1, 1), (2, 2)])
+def test_a_rejected_credential_stops_the_run_at_once_and_names_the_trial(
+    tmp_path: Path, workers: int, ended: int
+) -> None:
+    # Every trial of the arm would end the same way. The ones started finish and are
+    # recorded; the rest are not started, and the run is interrupted for a resume.
+    cfg, trees = _seed_env(tmp_path, n_tasks=3)
+    sandbox = FakeBackend(script=[FakeExecStep(_REJECTED)] * 6)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        arms=["arm-a"],
+        workers=workers,
+        adapter_factory=_adapter_factory(6),
+        sandbox=sandbox,
+        trees=trees,
+        grader=_graded(6),
+    )
+    assert out.exit_code == 2 and out.run_id is not None
+    rows = _rows(cfg, out.run_id)
+    refused = [row for row in rows if row.outcome == "infra_error"]
+    assert [(row.status, row.error_code) for row in refused] == [
+        ("done", "credential_rejected")
+    ] * ended
+    assert replace(out, message="") == _said(
+        2, out.run_id, "interrupted", 3, ended, arms=("arm-a",)
+    )
+    assert out.message in {_AT_CREDENTIAL.format(row.trial_id) for row in refused}
+    assert _status(cfg, out.run_id) == "interrupted"
+    assert len([call for call in sandbox.calls if call[0] == "create"]) == ended
