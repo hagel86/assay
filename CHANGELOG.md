@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None`; the default gives `None`, and the generic `cli` adapter keeps it. The `claude_code`
   adapter reads the `version` of the `package.json` at the bundle's root, as the npm package has
   it, cut of the space about it; where there is no such file, where it is no JSON object or
-  where it names no version, none is read, and nothing raises. A run asks once, when it is
+  where it names no version or no text a page could show — a lone surrogate, a null character,
+  a line break inside —, none is read, and nothing raises. A run asks for each arm, when it is
   planned, and records what it reads as the arm's `harness_version`; a `version` the config
   gives stands over it, and where nothing gives one "" is recorded as it was. An arm's
   fingerprint still hashes the configured version and none of the bundle's, so no fingerprint,
@@ -421,13 +422,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over the chart. The compare page's table of arms kept its column headings on one line and so
   scrolled sideways in a window 1280 pixels wide, its last two columns out of view; its
   headings wrap now, as a run's arms table's do, and every column is in view.
-- The compare page's table of arms prints "not defined" in an arm's Wilson CI column where its
-  report gives it none, and said no more. A Wilson interval counts passes out of tasks that are
+- The compare page's table of arms printed "not defined" in an arm's Wilson CI column where its
+  report gave it none, and said no more. A Wilson interval counts passes out of tasks that are
   each one yes or one no, so it is not defined for an arm with a task that scores between 0 and
-  1 — one whose epochs split, two of three —, for an arm whose run finished no trial and for one
+  1 — one whose epochs split, two of three —, for an arm no trial of which finished and for one
   with no valid trial. A note under the table says the rule and names each arm charted that has
-  no interval, with which of these it is; where every arm charted has one, no note stands. The
-  cells say what they did. `assay.eval.metrics.split_tasks` gives the tasks of an arm that
+  no interval, with which of these it is and, for a task, the first as task ids are sorted with
+  its passes over its valid trials; where every arm charted has an interval, no note stands.
+  The cells say what they did. `assay.eval.metrics.split_tasks` gives the tasks of an arm that
   score between 0 and 1, each with its passes over its valid trials.
 - A chart's colour follows the series and not its place on the page. The compare page coloured
   an arm by the order it was chosen, so a model was one colour when its arm was chosen first

@@ -148,3 +148,5 @@ def test_an_adapter_that_cannot_read_its_bundle_s_version_takes_the_run_down_unr
             _made(*_harness(tmp_path)[:2])
     with FileCatalog(tmp_path / "cat") as catalog:
         assert EvalStore(catalog).list_runs() == ()
+        with catalog.transaction() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM eval_arms").fetchone()[0] == 0

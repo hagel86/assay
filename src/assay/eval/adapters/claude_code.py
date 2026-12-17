@@ -84,20 +84,24 @@ class ClaudeCodeAdapter(CliAdapter):
     def bundle_version(self, bundle: Path) -> str | None:
         """The version of Claude Code in ``bundle``: the ``version`` its ``package.json`` names,
         as the npm package has it at its root. None where there is none, where it cannot be
-        read, or where it names none."""
+        read, or where it names none a page could show."""
         return _version_in(bundle)
 
 
 def _version_in(bundle: Path) -> str | None:
     """The ``version`` of the ``package.json`` in ``bundle``, cut of the space about it; None
     where there is no such file, where it is no JSON object, or where its ``version`` is no
-    text or is blank. A bundle is whatever was put there: nothing of it raises."""
+    text a page could show — not text, blank, or holding a character that is none, as a lone
+    surrogate is. A bundle is whatever was put there: nothing of it raises."""
     try:
         held = json.loads((bundle / _MANIFEST).read_bytes())
     except (OSError, ValueError, RecursionError):
         return None
     version = held.get("version") if isinstance(held, dict) else None
-    return version.strip() if isinstance(version, str) and version.strip() else None
+    if not isinstance(version, str):
+        return None
+    version = version.strip()
+    return version if version and version.isprintable() else None
 
 
 def _written_format(argv: list[str]) -> str | None:

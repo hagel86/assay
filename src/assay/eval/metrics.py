@@ -199,8 +199,8 @@ def split_tasks(trials: Sequence[EvalTrial]) -> dict[str, Side]:
     """The tasks of an arm's ``trials`` that score between 0 and 1, by task id, each with its
     passes over its valid trials as its report scores it: over the finished trials that are not
     excluded. These are the tasks a Wilson interval is not defined for — it counts passes out of
-    tasks that are each one yes or one no — and a report gives an arm none exactly where it has
-    one."""
+    tasks that are each one yes or one no. A report gives an arm none where it has one of these
+    or no valid trial, and an interval where it has neither."""
     return {
         task: side for task, side in _task_counts(trials).items() if side.score not in (0.0, 1.0)
     }

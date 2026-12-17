@@ -831,6 +831,9 @@ def test_the_version_of_claude_code_is_read_off_its_bundle_s_package_json(
         (b'{"version": "  "}', "blank"),
         (b'{"version": "\xff\xfe"}', "no UTF-8"),
         (b'{"version": "1.0", "x": ' + b"[" * 10_000 + b"]" * 10_000 + b"}", "too deep"),
+        (b'{"version": "\\ud800"}', "a lone surrogate"),
+        (b'{"version": "2.1\\u00003"}', "a null character"),
+        (b'{"version": "2.1\\n3"}', "a line break inside"),
     ],
 )
 def test_a_package_json_that_names_no_version_gives_none(
@@ -852,17 +855,52 @@ def test_a_package_json_that_cannot_be_read_gives_none(tmp_path: Path) -> None:
     assert ClaudeCodeAdapter(_spec()).bundle_version(tmp_path) is None
 
 
-@settings(max_examples=200, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(held=st.binary(max_size=4096))
-def test_whatever_bytes_a_bundle_s_package_json_holds_a_version_is_read_or_none_is(
-    tmp_path: Path, held: bytes
+# a version as any JSON value has it: text of any character, with and without the space about
+# it, a number, nothing, a list — after anything at all, and before anything at all
+_spaced = st.one_of(
+    st.text(alphabet=st.characters(min_codepoint=0, max_codepoint=0x10FFFF), max_size=24),
+    st.text(max_size=24).map(lambda one: f" {one} "),
+    st.text(max_size=24).map(lambda one: f"\n{one}\t"),
+)
+_values = st.one_of(
+    _spaced,
+    st.integers(),
+    st.booleans(),
+    st.none(),
+    st.lists(st.text(max_size=4), max_size=3),
+)
+
+
+@settings(max_examples=300, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    value=_values,
+    before=st.binary(max_size=16),
+    after=st.one_of(st.just(b""), st.binary(max_size=16)),
+)
+def test_whatever_version_a_bundle_s_package_json_names_it_is_read_whole_or_none_is(
+    tmp_path: Path, value: object, before: bytes, after: bytes
 ) -> None:
-    """A bundle's package.json may hold any bytes: the hook reads a version or none, cuts the
-    space off one it reads, and raises at nothing. Kills the mutants of the reading that give a
-    version back with the space about it, that take a blank one for one, and that let an error
-    out of a file that is no text."""
-    (tmp_path / "package.json").write_bytes(held)
+    """A bundle's package.json may hold any bytes, and name any value as the version: the hook
+    reads a version that is text a page can show, cut of the space about it and holding no
+    character that is none, and none for any other value, and raises at nothing. Kills the
+    mutants of the reading that give a version back with the space about it, that take a blank
+    one for one, and that let a lone surrogate or a line break through; the examples kill those
+    that read one off a list and catch one error only."""
+    (tmp_path / "package.json").write_bytes(
+        before + b'{"version": ' + _written(value) + b"}" + after
+    )
 
     found = ClaudeCodeAdapter(_spec()).bundle_version(tmp_path)
 
-    assert found is None or (isinstance(found, str) and found == found.strip() and found)
+    assert found is None or (isinstance(found, str) and _whole(found))
+
+
+def _written(value: object) -> bytes:
+    """``value`` as JSON writes it."""
+    return json.dumps(value).encode("utf-8")
+
+
+def _whole(found: str) -> bool:
+    """Whether a version is one a page can show as it stands: not blank, cut of the space about
+    it, and holding no character that is none."""
+    return bool(found) and found == found.strip() and found.isprintable()
