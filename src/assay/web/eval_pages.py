@@ -1532,11 +1532,10 @@ def _tool_calls(
     if any(one.kind == TRANSCRIPT for one in store.artifacts(trial.trial_id)):
         return f"{NOT_MEASURED}: the transcript stored for this trial cannot be read"
     arm = next(one for one in store.arms(run.run_id) if one.arm_id == trial.arm_id)
-    why = None
     try:
         why = unmeasured_by(load_blob_config(catalog, run.config_blob), arm, config)
     except BlobStoreError:  # the config its run stored cannot be read: the trial itself says why
-        pass
+        return f"{NOT_MEASURED}: no transcript is stored for this trial"
     return f"{NOT_MEASURED}: {why or 'no transcript is stored for this trial'}"
 
 
