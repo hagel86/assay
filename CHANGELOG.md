@@ -102,7 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transcript is never read as zero. Only the finished trials of the arms charted have their
   transcripts read, and where the pair named is of two cohorts the section does not stand.
   Where a plotted arm's figures stand on fewer than ten tasks, the section says so.
-  `assay.eval.metrics.tool_calls`, `called` and `unmeasured_by` give the figures.
+  `assay.eval.metrics.tool_calls`, `called` and `unmeasured_by` give the figures. A trial's page
+  says its own as its last fact: the count, "≥" before it where its transcript was cut, or not
+  measured and why.
 - The `claude_code` harness adapter, which runs the command with `--output-format stream-json
   --verbose` and keeps what Claude Code printed as a transcript: what it said, each tool call
   with the tool's result, and how it ended. `assay eval replay` prints it and a trial's page

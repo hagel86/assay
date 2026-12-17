@@ -279,6 +279,7 @@ def test_a_trial_s_facts_follow_its_outcome_one_under_another(paired: Site) -> N
         "<dt>Wall</dt><dd>5.0 s</dd>\n"
         "<dt>Tokens</dt><dd>1500 (1200 in, 300 out)</dd>\n"
         "<dt>Egress denied</dt><dd>0</dd>\n"
+        "<dt>Tool calls</dt><dd>0</dd>\n"
     )
 
 

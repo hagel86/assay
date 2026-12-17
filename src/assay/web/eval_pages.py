@@ -34,6 +34,7 @@ from assay.eval.metrics import (
     task_flips,
     timed,
     tokens,
+    tool_calls,
     unmeasured_by,
 )
 from assay.eval.replay import (
@@ -406,7 +407,7 @@ def answer(
         and all(parts[3:])
     ):
         run_id, _, arm_id, task_id, epoch = (unquote(one) for one in parts[3:8])
-        return _trial_page(store, catalog, run_id, arm_id, task_id, epoch, t)
+        return _trial_page(store, catalog, config, run_id, arm_id, task_id, epoch, t)
     return pages.said(t, 404, "Not found", "No such page.")
 
 
@@ -562,13 +563,15 @@ def _trials_of(
 def _trial_page(
     store: EvalStore,
     catalog: FileCatalog,
+    config: EvalConfig,
     run_id: str,
     arm_id: str,
     task_id: str,
     epoch: str,
     t: Pen,
 ) -> Response:
-    """One trial: its facts, the statement it was planned against, and what the run kept."""
+    """One trial: its facts — its tool calls among them — the statement it was planned against,
+    and what the run kept."""
     if not _is_epoch(epoch):
         return pages.said(t, 404, "Not found", "No such page.")
     said = f"No such trial is stored for run {run_id}: arm {arm_id}, task {task_id}, epoch {epoch}."
@@ -608,7 +611,8 @@ def _trial_page(
             epoch=t(trial.epoch),
             status=t(trial.status),
             outcome=t(trial.outcome or trial.status),
-            facts=_facts(trial, t),
+            facts=_facts(trial, t)
+            + _FACT.format(name="Tool calls", value=t(_tool_calls(store, catalog, config, trial))),
             flags=_flag_notes(t, trial),
             statement=_statement(t, catalog, trial),
             kept="".join(kept),
@@ -1508,6 +1512,25 @@ def _facts(trial: EvalTrial, t: Pen) -> str:
         )
         facts += _FACT.format(name="Tokens", value=t(tokens))
     return facts + _FACT.format(name="Egress denied", value=t(trial.egress_denied))
+
+
+def _tool_calls(
+    store: EvalStore, catalog: FileCatalog, config: EvalConfig, trial: EvalTrial
+) -> str:
+    """The trial's tool calls as its facts say them: the tool-call events of the transcript the
+    run kept for it, "≥" before the count where that transcript was cut; and where none can be
+    read, not measured and why — the reason the comparison of arms gives the trial's arm where
+    no transcript is stored for the trial, or that the one stored cannot be read."""
+    count, cut = tool_calls(catalog, store, trial)
+    if count is not None:
+        return f"≥ {count}" if cut else str(count)
+    if any(one.kind == TRANSCRIPT for one in store.artifacts(trial.trial_id)):
+        return f"{NOT_MEASURED}: the transcript stored for this trial cannot be read"
+    run = store.get_run(trial.run_id)
+    arm = next((one for one in store.arms(trial.run_id) if one.arm_id == trial.arm_id), None)
+    kept = load_blob_config(catalog, run.config_blob) if run is not None else {}
+    why = unmeasured_by(kept, arm, config) if arm is not None else None
+    return f"{NOT_MEASURED}: {why or 'no transcript is stored for this trial'}"
 
 
 def _flag_badges(t: Pen, trial: EvalTrial) -> str:

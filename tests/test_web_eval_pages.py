@@ -676,6 +676,7 @@ def test_a_passed_trial_s_page_shows_its_patch_its_grade_log_and_what_replay_pri
         ["Wall", "5.0 s"],
         ["Tokens", "1500 (1200 in, 300 out)"],
         ["Egress denied", "0"],
+        ["Tool calls", "0"],
     ]
     assert f'<a href="/eval/run/{RUN}">{RUN}</a>' in page.text
     assert f'<a href="{item(TASK_ID)}">{TASK_ID}</a>' in page.text
@@ -1012,7 +1013,16 @@ def test_what_a_trial_did_not_measure_is_left_out_of_its_page_and_of_its_arm(
     page = site.get("/eval/run/half-2026-12-10").text
 
     names = [term for term, _ in _terms(site.get(trial_path("half-2026-12-10")).text)]
-    assert names == ["Run", "Arm", "Task", "Epoch", "Status", "Outcome", "Egress denied"]
+    assert names == [
+        "Run",
+        "Arm",
+        "Task",
+        "Epoch",
+        "Status",
+        "Outcome",
+        "Egress denied",
+        "Tool calls",
+    ]
     arms = {cells[0]: cells for cells in _cells(page, "<h2>Arms</h2>")}
     assert arms[ARM_A][11:13] == ["not measured", "0"]
     assert arms[ARM_B][10] == "not measured"
