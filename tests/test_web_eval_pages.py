@@ -503,11 +503,11 @@ def _count(value: int | None) -> str:
 def _cost(arm: dict[str, Any]) -> str:
     """An arm's cost as its cell says it, from what the report prints of it."""
     if arm["cost"] == "unmeasured":
-        return "n/a"
+        return "not measured"
     passing = arm["mean_cost_usd_passing"]
     return (
         f"{arm['total_cost_usd']:.4f} USD total, {arm['mean_cost_usd']:.4f} per trial, "
-        f"{'n/a' if passing is None else f'{passing:.4f}'} per passing trial; "
+        f"{'not measured' if passing is None else f'{passing:.4f}'} per passing trial; "
         f"{arm['measured_cost_trials']} of {arm['finished_trials']} trials had a cost"
     )
 
@@ -676,6 +676,7 @@ def test_a_passed_trial_s_page_shows_its_patch_its_grade_log_and_what_replay_pri
         ["Wall", "5.0 s"],
         ["Tokens", "1500 (1200 in, 300 out)"],
         ["Egress denied", "0"],
+        ["Tool calls", "0"],
     ]
     assert f'<a href="/eval/run/{RUN}">{RUN}</a>' in page.text
     assert f'<a href="{item(TASK_ID)}">{TASK_ID}</a>' in page.text
@@ -819,7 +820,7 @@ def test_the_compare_page_offers_every_arm_of_every_run(paired: Site) -> None:
         f"{PAIR}:{ARM_B}",
     ]
     assert 'id="compare-json"' not in page.text
-    assert "Compare needs two arms or more" not in page.text
+    assert "Compare needs two arms or more" in page.text
 
 
 @pytest.mark.parametrize(
@@ -864,6 +865,20 @@ def test_compare_with_one_arm_is_the_form_and_says_it_needs_two(paired: Site) ->
     assert "Compare needs two arms or more." in page.text
     assert 'id="compare-json"' not in page.text
     assert re.findall(r'<option value="([^"]*)" selected', page.text) == [f"{PAIR}:{ARM_A}"]
+
+
+def test_compare_with_no_arm_chosen_is_the_form_and_says_it_needs_two(paired: Site) -> None:
+    """The bare page is the picker and the note, as the page with one arm chosen is: the note
+    is the last thing on it."""
+    page = paired.get("/eval/compare")
+
+    assert page.status == 200
+    assert page.text.endswith(
+        "</form>\n"
+        '<p class="note">Compare needs two arms or more.</p>\n\n</main>\n</body>\n</html>\n'
+    ), page.text[-200:]
+    assert 'id="compare-json"' not in page.text
+    assert re.findall(r'<option value="([^"]*)" selected', page.text) == []
 
 
 @pytest.mark.parametrize(
@@ -1012,7 +1027,16 @@ def test_what_a_trial_did_not_measure_is_left_out_of_its_page_and_of_its_arm(
     page = site.get("/eval/run/half-2026-12-10").text
 
     names = [term for term, _ in _terms(site.get(trial_path("half-2026-12-10")).text)]
-    assert names == ["Run", "Arm", "Task", "Epoch", "Status", "Outcome", "Egress denied"]
+    assert names == [
+        "Run",
+        "Arm",
+        "Task",
+        "Epoch",
+        "Status",
+        "Outcome",
+        "Egress denied",
+        "Tool calls",
+    ]
     arms = {cells[0]: cells for cells in _cells(page, "<h2>Arms</h2>")}
     assert arms[ARM_A][11:13] == ["not measured", "0"]
     assert arms[ARM_B][10] == "not measured"

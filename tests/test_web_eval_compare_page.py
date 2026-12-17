@@ -138,8 +138,13 @@ def test_the_page_without_arms_holds_its_title_and_nothing_but_the_form(paired: 
     assert page.status == 200
     assert "<title>assay review – Compare arms</title>" in page.text
     assert "<h1>Compare arms</h1>" in page.text
-    assert page.text.endswith("</form>\n\n</main>\n</body>\n</html>\n")
-    assert '<p class="note">' not in page.text
+    assert page.text.endswith(
+        "</form>\n"
+        '<p class="note">Compare needs two arms or more.</p>\n\n</main>\n</body>\n</html>\n'
+    )
+    assert re.findall(r'<p class="note">(.*?)</p>', page.text) == [
+        "Compare needs two arms or more."
+    ]
     assert 'id="compare-json"' not in page.text
 
 
@@ -279,6 +284,7 @@ def test_a_trial_s_facts_follow_its_outcome_one_under_another(paired: Site) -> N
         "<dt>Wall</dt><dd>5.0 s</dd>\n"
         "<dt>Tokens</dt><dd>1500 (1200 in, 300 out)</dd>\n"
         "<dt>Egress denied</dt><dd>0</dd>\n"
+        "<dt>Tool calls</dt><dd>0</dd>\n"
     )
 
 
@@ -2633,6 +2639,60 @@ def test_an_arm_whose_kept_transcripts_cannot_be_read_is_not_measured_and_no_low
         [f"{UNREADABLE}:{ARM_B}", "not measured", "not measured", "0 of 1", "1", "no"],
         [f"{CALLS}:{ARM_B}", "2.5", "2.5", "2 of 2", "0", "no"],  # arm-b is two arms here
     ]
+
+
+# --- tool calls: what one trial's page says of its own ----------------------------------------
+
+
+def calls_fact(page: str) -> list[str]:
+    """The last fact of a trial's page, which is its tool calls; the fact before it is checked,
+    so that a fact slipped in under another name is seen."""
+    terms = _terms(page)
+    assert terms[-2][0] == "Egress denied", terms
+    return terms[-1]
+
+
+def test_a_trial_s_page_says_how_many_tool_calls_its_transcript_holds(calling: Site) -> None:
+    """The last fact of a trial's page is its tool calls: the tool-call events of the transcript
+    the run kept for it — a whole number, zero where the transcript holds none, and "≥" before
+    it where the transcript was cut."""
+
+    def fact(run: str, arm: str, task: str) -> list[str]:
+        return calls_fact(calling.get(trial_path(run, arm, task)).text)
+
+    assert fact(CALLS, ARM_A, TASK_ID) == ["Tool calls", "≥ 14"]
+    assert fact(CALLS, ARM_B, TASK_ID) == ["Tool calls", "0"]
+    assert fact(CALLS, ARM_B, OTHER) == ["Tool calls", "5"]
+
+
+def test_a_trial_whose_tool_calls_cannot_be_counted_says_so_and_why(
+    calling: Site, tmp_path: Path
+) -> None:
+    """Where no transcript of the trial can be read, the fact says not measured, and why as the
+    comparison of arms says it of the trial's arm: the run kept the failed trials' transcripts
+    only, or kept none, or the arm's adapter emits no events. Where the run keeps every
+    transcript and the adapter emits, it says that none is stored for the trial; where one is
+    stored and cannot be read, it says that."""
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        for run_id in (FAILED_ONLY, NONE_KEPT):  # a passing trial, of which such a run keeps none
+            make_trial(store, run_id, ARM_A, OTHER, Outcome.PASSED)
+
+    def fact(run: str, arm: str, task: str) -> list[str]:
+        return calls_fact(calling.get(trial_path(run, arm, task)).text)
+
+    assert fact(FAILED_ONLY, ARM_A, OTHER) == ["Tool calls", f"not measured: {KEPT_FAILED_ONLY}"]
+    assert fact(NONE_KEPT, ARM_A, OTHER) == ["Tool calls", f"not measured: {KEPT_NONE}"]
+    assert fact(CALLS, CLI, TASK_ID) == ["Tool calls", f"not measured: {NO_EVENTS}"]
+    assert fact(CALLS, ARM_A, OTHER) == [
+        "Tool calls",
+        "not measured: no transcript is stored for this trial",
+    ]
+    for arm in (ARM_A, ARM_B):
+        assert fact(UNREADABLE, arm, TASK_ID) == [
+            "Tool calls",
+            "not measured: the transcript stored for this trial cannot be read",
+        ]
 
 
 def test_tool_call_bars_give_mean_and_median_per_arm_with_a_legend(calling: Site) -> None:
