@@ -406,22 +406,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A run's page showed an arm's cost as one sentence in the narrowest column of its arms table:
-  97 pixels at 1280, where the table takes its whole box, for 139 characters once the note of a
-  cut-off stood in it. The cost cell says its total, its mean per trial, its mean per passing
-  trial and how many trials had a cost each on a line of its own, and the note of a cut-off
-  stands on a line of its own beside the tokens and beside the cost; read without the line
-  breaks, each cell says what it said. The arms table stands its cells half a rem from the
-  edges of their columns and keeps 11rem for its cost column, so that at 1280 it still stands
-  in its box with every column in view and a figure of the cost on one line: a row of the
-  table stood 289 pixels high there and stands 143. Under 30rem the table's tokens and cost
-  columns take 14rem, as the table scrolls sideways there whatever its columns take: a row
-  stood 478 pixels high in a window 400 wide, taller than the room under the heading that
-  stays, so that at the end of the table's scroll its last row had its first 121 pixels under
-  the heading. Every other rule of a table's box is as it was. A chart is drawn up to 40rem
-  wide, where it was 36rem: its text grows with it, and at 40rem it is 20 pixels, the size of
-  a section's heading. The compare page's table of arms kept its column headings on one line and so
-  scrolled sideways in a window 1280 pixels wide, its last two columns out of view; its
-  headings wrap now, as a run's arms table's do, and every column is in view.
+  111 pixels at 1280, where the table takes its whole box, for 139 characters once the note of a
+  cut-off stood in it, and a row of the table stood 289 pixels high. The cost cell says its
+  total, its mean per trial, its mean per passing trial and how many trials had a cost each on a
+  line of its own, and the note of a cut-off stands on a line of its own beside the tokens and
+  beside the cost; read without the line breaks, each cell says what it said. The cells of the
+  arms tables, a plan's too, stand half a rem from the edges of their columns, and a run's
+  keeps 11rem for its cost column, so that at 1280 it still stands in its box with every column
+  in view and a figure of the cost on one line: a row stands 143 pixels high there, and the
+  table no longer scrolls in its box. Under 30rem a run's arms table gives its tokens and cost
+  columns 14rem, as it scrolls sideways there whatever its columns take: a row stood 457 pixels
+  high in a window 400 wide, taller than the room under the heading that stays, so that at the
+  end of the table's scroll its last row had its first 100 pixels under the heading — 76 in a
+  window 1280 by 450, and 280 in one 400 by 500. A row stands 143 pixels high there now, and
+  none stands under its heading. Every rule of a table's box is as it was. A chart is drawn up
+  to 40rem wide, where it was 36rem: its text grows with it, and at 40rem it is 20 pixels, the
+  size of a section's heading. The compare page's table of arms kept its column headings on one
+  line and so scrolled sideways in a window 1280 pixels wide, its last two columns out of view;
+  in a window of 30rem and more its headings wrap now, as a run's arms table's do, and every
+  column is in view; under 30rem they stay on one line, where the table scrolls sideways
+  whatever they do.
 - The compare page's table of arms printed "not defined" in an arm's Wilson CI column where its
   report gave it none, and said no more. A Wilson interval counts passes out of tasks that are
   each one yes or one no, so it is not defined for an arm with a task that scores between 0 and
