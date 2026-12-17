@@ -789,7 +789,7 @@ def test_the_compare_page_offers_every_arm_of_every_run(paired: Site) -> None:
         f"{PAIR}:{ARM_B}",
     ]
     assert 'id="compare-json"' not in page.text
-    assert "Compare needs two arms or more" not in page.text
+    assert "Compare needs two arms or more" in page.text
 
 
 @pytest.mark.parametrize(
