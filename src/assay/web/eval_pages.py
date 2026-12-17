@@ -2017,8 +2017,8 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
     """One arm of the arms table. Its name is a link to the page of the run's trials that are
     this arm's, and each outcome it counted a link to the ones that ended in it. Where ``cut``
     of its finished trials were cut off by the token cap, its tokens and its cost say so, and
-    that the totals are lower bounds: a trial the cap stopped had spent only what it had spent
-    when it stopped."""
+    that the totals are lower bounds — beside a figure, and not beside not measured: a trial
+    the cap stopped had spent only what it had spent when it stopped."""
     trials = (
         f"{arm.planned_trials} / {arm.valid_trials} / {arm.finished_trials} / {arm.excluded_trials}"
     )
@@ -2040,10 +2040,16 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
         ci=t(_rate_interval(arm.bootstrap_ci)),
         outcomes=outcomes,
         wall=t(_measured(_seconds(arm.mean_wall_seconds))),
-        tokens=t(_measured(_count(arm.total_tokens)) + _cut_note(cut, arm)),
+        tokens=t(_with_note(_measured(_count(arm.total_tokens)), _cut_note(cut, arm))),
         denied=t(arm.egress_denied),
-        cost=t(_arm_cost(arm) + _cut_note(cut, arm)),
+        cost=t(_with_note(_arm_cost(arm), _cut_note(cut, arm))),
     )
+
+
+def _with_note(written: str, note: str) -> str:
+    """An arm's figures with the ``note`` after them, where there are figures. Beside not
+    measured nothing stands: there is no total there to be a lower bound."""
+    return written if written == NOT_MEASURED else written + note
 
 
 def _cut_note(cut: int, arm: ArmReport) -> str:

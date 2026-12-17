@@ -13,11 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the cap stopped carries the flag `token_budget_exceeded`; one that had written a patch is
   graded all the same, so it can pass, and its tokens and its cost are what it had spent when
   the cap stopped it, so what its arm spent stands lower than an uncut run's would. A run's
-  page says it beside the arm's tokens and beside its cost — "3 of 9 cut off by the cap;
-  totals are lower bounds"; the compare page says it in the Mark column of its table of arms,
-  after "unreliable" where the report says so; and the trends page in the Marks of its row. An
-  arm with no trial cut off says nothing of the cap. Grading and the pass counts are as they
-  were. `assay.eval.metrics.cut_off` gives the count.
+  page says it beside the arm's tokens and beside its cost, where each was measured — "3 of 9
+  cut off by the cap; totals are lower bounds" — and nothing beside not measured, where there
+  is no total; the compare page says it in the Mark column of its table of arms, after
+  "unreliable" where the report says so; and the trends page in the Marks of its row. The count
+  is of an arm's finished trials, and an arm with none cut off says nothing of the cap. Grading
+  and the pass counts are as they were. `assay.eval.metrics.cut_off` gives the count of an
+  arm's trials and `cut_off_mark` the words every page says it in.
 - A plan page in the review app, `/eval/plan`, says what the loaded eval config would run
   without running it: the tasks it selects, its epochs and the trials they plan, each cap of
   its budget, one row per arm, the smallest gap of pass rate the run could tell in points and
