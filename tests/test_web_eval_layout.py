@@ -170,37 +170,46 @@ def test_the_sheet_is_read_as_a_browser_reads_it() -> None:
 
 
 def test_the_style_sheet_s_rules_for_the_eval_pages_layout(site: Site) -> None:
-    """A chart is drawn as wide as the page lets it, to a maximum. In a window of 30rem and
-    more the headings of a compare page's table of arms wrap, as a run's arms table's do; the
-    rule names that table by its eighth column, and nothing is said of any other table of its
-    class, so a run's table of pass rate per arm keeps its headings on one line. Under 30rem no
-    pass-rate table's headings wrap, where the table scrolls sideways whatever they do and a
-    heading wrapped would take the room of the rows. A run's arms table stands its cells closer
-    together and keeps 11rem for its cost column; under 30rem its tokens and cost columns take
-    14rem, and a table's box is 60vh tall where in a wider window it is 70vh."""
+    """A chart is drawn as wide as the page lets it, to a maximum. The headings of a run's arms
+    table wrap in every window, and a scoped heading alone does not. From 30rem up the headings
+    of a compare page's table of arms wrap too; the rule names that table by its eighth column,
+    and nothing is said of any other table of its class, so a run's table of pass rate per arm
+    keeps its headings on one line. Under 30rem no pass-rate table's headings wrap, where the
+    table scrolls sideways whatever they do and a heading wrapped would take the room of the
+    rows. A run's arms table stands its cells closer together in every window and keeps 11rem
+    for its cost column; up to 30rem its tokens and cost columns take 14rem and a table's box is
+    60vh tall, where above it the box is 70vh. The sheet is read in windows either side of each
+    edge of 30rem, so that a rule moved to another edge is seen."""
     css = site.get("/static/app.css").text
-    wide, narrow = _served(css, 1280), _served(css, 400)
+    # 30rem is 480 pixels: the narrow rules hold up to it and the wide ones from it
+    narrow = [_served(css, width) for width in (400, 470)]
+    edge = _served(css, 480)
+    wide = [_served(css, width) for width in (490, 1280)]
 
-    assert _value(_declarations(wide, ".chart"), "max-width") == "40rem"
-    assert _declarations(wide, ".chart") == _declarations(css, ".chart"), "no rule but one"
-    assert _value(_declarations(wide, 'th[scope="col"]'), "white-space") == "nowrap"
-    assert _value(_declarations(wide, _COMPARED), "white-space") == "normal"
-    assert _declarations(narrow, _COMPARED) == ""
-    for sheet in (wide, narrow):
+    assert _declarations(wide[-1], ".chart") == _declarations(css, ".chart"), "no rule but one"
+    for sheet in (*narrow, edge, *wide):
+        assert _value(_declarations(sheet, ".chart"), "max-width") == "40rem"
+        assert _value(_declarations(sheet, 'th[scope="col"]'), "white-space") == "nowrap"
+        assert _value(_declarations(sheet, '.arms th[scope="col"]'), "white-space") == "normal"
         assert _declarations(sheet, '.pass-rate th[scope="col"]') == ""
-    assert _value(_declarations(wide, ".table-wrap"), "max-height") == "70vh"
-    assert _value(_declarations(narrow, ".table-wrap"), "max-height") == "60vh"
-    for cell in (".arms th", ".arms td"):
-        for sheet in (wide, narrow):
+        for cell in (".arms th", ".arms td"):
             closer = _declarations(sheet, cell)
             assert (_value(closer, "padding-left"), _value(closer, "padding-right")) == (
                 "0.5rem",
                 "0.5rem",
-            ), "in every window"
-    assert _value(_declarations(wide, ".arms tr > :nth-child(14)"), "min-width") == "11rem"
-    assert _declarations(wide, ".arms tr > :nth-child(12)") == ""
-    for column in (".arms tr > :nth-child(12)", ".arms tr > :nth-child(14)"):
-        assert _value(_declarations(narrow, column), "min-width") == "14rem"
+            )
+    for sheet in (edge, *wide):
+        assert _value(_declarations(sheet, _COMPARED), "white-space") == "normal"
+    for sheet in (*narrow, edge):
+        assert _value(_declarations(sheet, ".table-wrap"), "max-height") == "60vh"
+        for column in (".arms tr > :nth-child(12)", ".arms tr > :nth-child(14)"):
+            assert _value(_declarations(sheet, column), "min-width") == "14rem"
+    for sheet in narrow:
+        assert _declarations(sheet, _COMPARED) == ""
+    for sheet in wide:
+        assert _value(_declarations(sheet, ".table-wrap"), "max-height") == "70vh"
+        assert _value(_declarations(sheet, ".arms tr > :nth-child(14)"), "min-width") == "11rem"
+        assert _declarations(sheet, ".arms tr > :nth-child(12)") == ""
 
 
 def test_a_compare_page_s_table_of_arms_has_an_eighth_column_and_a_run_s_has_not(
