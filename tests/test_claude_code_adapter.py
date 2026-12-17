@@ -907,3 +907,15 @@ def _whole(found: str) -> bool:
     """Whether a version is one a page can show as it stands: not blank, cut of the space about
     it, and holding no character that is none."""
     return bool(found) and found == found.strip() and found.isprintable()
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
+def test_a_package_json_written_in_another_of_json_s_encodings_is_read_as_well(
+    tmp_path: Path, encoding: str
+) -> None:
+    """JSON tells the encoding of its text by its bytes — UTF-8, and UTF-16 and UTF-32 with or
+    without a byte order — so the manifest is read as bytes, and one written in any of them is
+    read. Kills the mutant that reads it as text in the locale's encoding."""
+    (tmp_path / "package.json").write_bytes(json.dumps({"version": "2.1.3"}).encode(encoding))
+
+    assert ClaudeCodeAdapter(_spec()).bundle_version(str(tmp_path)) == "2.1.3"
