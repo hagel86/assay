@@ -1,7 +1,7 @@
 """The plan page: what the loaded eval config would run, without running it — its tasks, its
 epochs and the trials it plans, its arms, its budget caps, the smallest gap of pass rate it
 could tell from its tasks and the power it would have for a five-point one, and the command
-that would run it. Read-only, and reached from the eval runs page, not the nav."""
+with the config's path. Read-only, and reached from the eval runs page, not the nav."""
 
 from __future__ import annotations
 
@@ -470,8 +470,8 @@ def test_the_served_plan_page_names_the_config_by_its_path(
 def test_plan_shows_the_run_s_command_in_a_code_element(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The page gives the command that would run what it planned, in a code element to select
-    and copy: ``assay eval run`` with the eval config's flag, and nothing it would not run."""
+    """The page gives the command, in a code element to select and copy: ``assay eval run``
+    with the eval config's flag, once."""
     with app_over(tmp_path, monkeypatch, FEW, epochs=3) as (site, _):
         page = site.get(PLAN).text
 
