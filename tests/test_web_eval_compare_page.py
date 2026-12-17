@@ -2702,27 +2702,42 @@ def test_a_trial_s_page_stands_where_the_config_its_run_stored_is_gone(
     calling: Site, tmp_path: Path
 ) -> None:
     """A trial's page read no stored config before it said its tool calls, and a run whose stored
-    config is gone still had its trial pages. So it still does: a trial whose transcript can be
-    read is counted, and one whose cannot says not measured for the one reason that needs no
-    config — no transcript is stored for it — whatever the config at hand would say of its arm."""
-    with FileCatalog(tmp_path / CATALOG) as catalog:
-        with catalog.transaction() as conn:
-            conn.execute(
-                "UPDATE eval_runs SET config_blob = ? WHERE run_id = ?",
-                ("sha256:" + "0" * 64, CALLS),
-            )
+    config cannot be read still had its trial pages. So it still does, both where the bytes of
+    that config were changed where they are stored and where its ref names nothing stored: a
+    trial whose transcript can be read is counted, and one with none stored says not measured for
+    the one reason that needs no config — no transcript is stored for it — whatever the config at
+    hand would say of its arm."""
 
     def fact(arm: str, task: str) -> list[str]:
         page = calling.get(trial_path(CALLS, arm, task))
         assert page.status == 200
         return calls_fact(page.text)
 
-    assert fact(ARM_A, TASK_ID) == ["Tool calls", "≥ 14"]
-    for arm, task in ((ARM_A, OTHER), (CLI, TASK_ID)):
-        assert fact(arm, task) == [
-            "Tool calls",
-            "not measured: no transcript is stored for this trial",
-        ]
+    def standing() -> None:
+        assert fact(ARM_A, TASK_ID) == ["Tool calls", "≥ 14"]
+        for arm, task in ((ARM_A, OTHER), (CLI, TASK_ID)):
+            assert fact(arm, task) == [
+                "Tool calls",
+                "not measured: no transcript is stored for this trial",
+            ]
+
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        run = EvalStore(catalog).get_run(CALLS)
+        assert run is not None
+        digest = run.config_blob.removeprefix("sha256:")
+        path = catalog.root / "blobs" / digest[:2] / digest
+    held = path.read_bytes()
+    path.write_bytes(b"x" + held[1:])  # not what its ref names any more
+    standing()
+    path.write_bytes(held)
+
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET config_blob = ? WHERE run_id = ?",
+                ("sha256:" + "0" * 64, CALLS),
+            )
+    standing()
 
 
 def test_tool_call_bars_give_mean_and_median_per_arm_with_a_legend(calling: Site) -> None:
