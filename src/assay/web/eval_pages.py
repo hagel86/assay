@@ -989,7 +989,7 @@ def _pass_rates(
     comparisons: Sequence[Comparison],
 ) -> str:
     """The pass rate per arm chosen: a chart over the arms of the ``cohort`` — the pair's first
-    arm's — that have a rate, each in the colour of its model, and under it a table of every
+    arm's — that have a rate, each in the colour of its key, and under it a table of every
     arm chosen, in the order chosen — each of that cohort with what its run's report says of
     it, and each of another cohort as not charted."""
     charted = cohort.members
@@ -1008,6 +1008,7 @@ def _pass_rates(
         for member, of_first in (placed[ref] for ref in chosen)
     )
     keyed = _key_by([member.arm for member in charted])
+    keys = [keyed(member.arm) for member in charted]
     points = []
     for member in charted:
         one = said.get(_key(member))
@@ -1017,7 +1018,10 @@ def _pass_rates(
         if (point := _point_named(named, one, keyed(member.arm))) is not None:
             points.append(point)
     return _RATES.format(
-        chart=charts.dot_whisker(points, t, id="compare", note=_dots_note(comparison, said, pair)),
+        # the scatter below is told these keys, that it give each arm the colour it has here
+        chart=charts.dot_whisker(
+            points, t, id="compare", note=_dots_note(comparison, said, pair), beside=keys
+        ),
         table=pages.table_box("pass-rate", "Pass rate per arm"),
         paired=t(
             f"Pass@1 on the {comparison.n_tasks if comparison is not None else 0} tasks valid"
@@ -1501,7 +1505,15 @@ def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | No
     return _COST_RATE.format(
         few=_few_tasks(reports, plotted),
         title=t(COST_RATE_TITLE),
-        chart=charts.scatter(spots, t, id="cost-rate", x_said=_dollars, title=COST_RATE_TITLE),
+        chart=charts.scatter(
+            spots,
+            t,
+            id="cost-rate",
+            x_said=_dollars,
+            title=COST_RATE_TITLE,
+            # told apart from every key the chart above draws, it gives each arm its colour
+            beside=[keyed(member.arm) for member in cohort.members],
+        ),
         table=pages.table_box("cost-rate", COST_RATE_TITLE),
         rows="".join(
             _cost_rate_row(t, member, cohort.members, found[member]) for member in cohort.members
@@ -2056,8 +2068,8 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
     """One arm of the arms table. Its name is a link to the page of the run's trials that are
     this arm's, and each outcome it counted a link to the ones that ended in it. Where ``cut``
     of its finished trials were cut off by the token cap, its tokens and its cost say so, and
-    that the totals are lower bounds: a trial the cap stopped had spent only what it had spent
-    when it stopped."""
+    that the totals are lower bounds — beside a figure, and not beside not measured: a trial
+    the cap stopped had spent only what it had spent when it stopped."""
     trials = (
         f"{arm.planned_trials} / {arm.valid_trials} / {arm.finished_trials} / {arm.excluded_trials}"
     )
@@ -2079,10 +2091,16 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
         ci=t(_rate_interval(arm.bootstrap_ci)),
         outcomes=outcomes,
         wall=t(_measured(_seconds(arm.mean_wall_seconds))),
-        tokens=t(_measured(_count(arm.total_tokens)) + _cut_note(cut, arm)),
+        tokens=t(_with_note(_measured(_count(arm.total_tokens)), _cut_note(cut, arm))),
         denied=t(arm.egress_denied),
-        cost=t(_arm_cost(arm) + _cut_note(cut, arm)),
+        cost=t(_with_note(_arm_cost(arm), _cut_note(cut, arm))),
     )
+
+
+def _with_note(written: str, note: str) -> str:
+    """An arm's figures with the ``note`` after them, where there are figures. Beside not
+    measured nothing stands: there is no total there to be a lower bound."""
+    return written if written == NOT_MEASURED else written + note
 
 
 def _cut_note(cut: int, arm: ArmReport) -> str:
@@ -2094,7 +2112,7 @@ def _cut_note(cut: int, arm: ArmReport) -> str:
 
 def _pass_rate(t: Pen, arms: Sequence[ArmReport]) -> str:
     """A run's pass rate per arm: the chart over the arms that have a rate, each in the colour
-    of its model, and under it the table of every arm with what the report says of it."""
+    of its key, and under it the table of every arm with what the report says of it."""
     keyed = _key_by(arms)
     points = [one for arm in arms if (one := _point(arm, keyed(arm))) is not None]
     rows = [
@@ -2153,8 +2171,10 @@ def _point_named(named: str, arm: ArmReport, key: str) -> charts.Point | None:
 
 def _key_by(arms: Sequence[ArmReport | EvalArm]) -> Callable[[ArmReport | EvalArm], str]:
     """What gives each of the ``arms`` of one chart its colour: its model, or its harness where
-    the arms are all of one model — so that a model, or a harness, is the same colour on every
-    page, whatever the order of the arms."""
+    the arms are all of one model. A key's colour is the same wherever it is named — on every
+    page and whatever the order of the arms — so long as no other key on the chart falls on it,
+    and so long as the arms beside it are keyed alike: a chart whose arms are all of one model
+    keys them by harness, where another chart of some of them keys them by model."""
     return attrgetter("model" if len({one.model for one in arms}) > 1 else "harness")
 
 

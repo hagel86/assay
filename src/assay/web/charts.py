@@ -67,12 +67,21 @@ class Point:
 
 
 def dot_whisker(
-    points: Sequence[Point], t: Pen, id: str = "p", *, note: str = "", title: str = TITLE
+    points: Sequence[Point],
+    t: Pen,
+    id: str = "p",
+    *,
+    note: str = "",
+    title: str = TITLE,
+    beside: Sequence[str] = (),
 ) -> str:
     """A pass rate per arm: a point at each arm's value on a 0 to 100% scale, the whisker of
     its interval through it and its value written by it. The description, and the summary
     line under the drawing, name the arm with the highest rate — each of them, where they tie
-    — and say ``note`` after that. No point to draw gives the summary line alone."""
+    — and say ``note`` after that. No point to draw gives the summary line alone. ``beside``
+    names the keys of the marks another chart on the page draws and this one does not: a
+    point's colour is told apart from them as from the other points', so that the charts of one
+    page give one key one colour."""
     if not points:
         return nothing_to_draw()
     top = max(one.value for one in points)
@@ -85,9 +94,10 @@ def dot_whisker(
     if note:
         summary = f"{summary} {note}"
     said = t(summary)
+    classes = _classes([one.key for one in points], _PLACES, beside)
     return (
-        _wide(points, t, id, said, title)
-        + _narrow(points, t, id, said, title)
+        _wide(points, t, id, said, title, classes)
+        + _narrow(points, t, id, said, title, classes)
         + _legend(points)
         + _small_sample(points)
         + f'<p class="summary">{said}</p>\n'
@@ -99,7 +109,9 @@ def nothing_to_draw() -> str:
     return f'<p class="summary">{EMPTY}</p>\n'
 
 
-def _wide(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> str:
+def _wide(
+    points: Sequence[Point], t: Pen, id: str, said: str, title: str, classes: Sequence[int]
+) -> str:
     """The drawing for a wide window: one column per arm, the rate running up the page."""
     out = [
         f'<svg role="img" aria-labelledby="{id}-title {id}-desc" class="chart chart-wide" '
@@ -118,7 +130,6 @@ def _wide(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> st
     slot = (_WIDE_RIGHT - _WIDE_LEFT) / len(points)  # the width one arm's column has
     # a name under its point is turned to fit; where the arms are crowded it is cut shorter
     limit = 16 if len(points) <= _CROWDED else 10
-    classes = _classes([one.key for one in points], _PLACES)
     for index, point in enumerate(points):
         series = f"series-{classes[index]}"
         center = _WIDE_LEFT + slot * (index + 0.5)
@@ -142,7 +153,9 @@ def _wide(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> st
     return "".join(out)
 
 
-def _narrow(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> str:
+def _narrow(
+    points: Sequence[Point], t: Pen, id: str, said: str, title: str, classes: Sequence[int]
+) -> str:
     """The drawing for a narrow window: one row per arm, the rate running across it."""
     rows = 16.0 + _ROW * len(points)  # where the last row ends
     out = [
@@ -159,7 +172,6 @@ def _narrow(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> 
             f'<text class="tick" x="{x}" y="{_n(rows + 20)}" text-anchor="middle">'
             f"{_tick(tick)}</text>\n"
         )
-    classes = _classes([one.key for one in points], _PLACES)
     for index, point in enumerate(points):
         series = f"series-{classes[index]}"
         row = 16.0 + _ROW * index + _ROW / 2
@@ -289,11 +301,12 @@ def _falls_on(key: str) -> int:
     return hashlib.sha256(key.encode("utf-8")).digest()[0] % PALETTE + 1
 
 
-def _classes(keys: Sequence[str | None], places: int) -> list[int]:
+def _classes(keys: Sequence[str | None], places: int, beside: Sequence[str] = ()) -> list[int]:
     """The series class of each mark: by its key where it has one — one colour to a key among
-    the ``keys``, so that each two are told apart where the palette allows — and by its place
-    among the ``places`` where it has none."""
-    by_key = colours([key for key in keys if key is not None])
+    the ``keys``, told apart from the keys in ``beside`` as from each other where the palette
+    allows, so that two charts of one page give one key one colour — and by its place among
+    the ``places`` where it has none."""
+    by_key = colours([*beside, *(key for key in keys if key is not None)])
     return [
         by_key[key] if key is not None else index % places + 1 for index, key in enumerate(keys)
     ]
@@ -632,19 +645,27 @@ _SQUARE_FRAME = _Frame(64.0, 344.0, 16.0, 250.0, "0 0 360 300", 360.0, 12, False
 
 
 def scatter(
-    spots: Sequence[Spot], t: Pen, id: str = "s", *, x_said: Callable[[float], str], title: str
+    spots: Sequence[Spot],
+    t: Pen,
+    id: str = "s",
+    *,
+    x_said: Callable[[float], str],
+    title: str,
+    beside: Sequence[str] = (),
 ) -> str:
     """Cost against pass rate: one marker per arm, what it cost per trial across the plot and
     its pass rate up it, with the whisker of its interval through it and its name beside it.
     The description, and the summary line under the drawing, say of each arm what it cost and
-    its rate. No spot to draw gives the summary line alone."""
+    its rate. No spot to draw gives the summary line alone. ``beside`` is as a pass rate
+    chart's: the keys of the marks another chart on the page draws and this one does not."""
     if not spots:
         return nothing_to_draw()
     summary = "; ".join(f"{one.label} {x_said(one.cost)} at {_pct(one.rate)}" for one in spots)
     said = t(f"{summary}.")
+    classes = _classes([one.key for one in spots], _PLACES, beside)
     return (
-        _scatter(spots, t, x_said, said, title, _WIDE_FRAME, id, "wide")
-        + _scatter(spots, t, x_said, said, title, _SQUARE_FRAME, f"{id}-narrow", "narrow")
+        _scatter(spots, t, x_said, said, title, _WIDE_FRAME, id, "wide", classes)
+        + _scatter(spots, t, x_said, said, title, _SQUARE_FRAME, f"{id}-narrow", "narrow", classes)
         + f'<p class="summary">{said}</p>\n'
     )
 
@@ -658,6 +679,7 @@ def _scatter(
     frame: _Frame,
     named: str,
     drawing: str,
+    classes: Sequence[int],
 ) -> str:
     """One drawing of the scatter in the ``frame``: the scale of the rate up the plot and of
     the cost across it, each marked, and a marker per arm where its cost and its rate meet."""
@@ -684,7 +706,6 @@ def _scatter(
             f'<text class="tick" x="{kept}" y="{_n(frame.cost_y)}" text-anchor="middle">'
             f"{t(words)}</text>\n"
         )
-    classes = _classes([one.key for one in spots], _PLACES)
     for index, one in enumerate(spots):
         series = f"series-{classes[index]}"
         where = _across(frame, reach, one.cost)

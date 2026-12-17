@@ -1190,3 +1190,27 @@ def test_hostile_values_never_reach_a_page_as_markup(
     for name in ("run", "again", "arm", "other", "model", "harness", "version"):
         assert shown(names[name]) in trends_page, name
     assert f'<option value="{shown(names["harness"])}" selected>' in trends_page
+
+
+def test_every_two_series_are_told_apart_by_every_eye(evals: tuple[Site, Path]) -> None:
+    """Any two of the eight colours — and not only neighbours in the order and the four a
+    timeline adds — are told apart by colour alone under each of the three kinds of
+    colour-blindness and in full colour, in both themes. A series' colour follows its key, so
+    any two can stand on one chart: no two nearer in Lab space than eight units."""
+    site, _ = evals
+    for theme, tokens in themes(site.get("/static/app.css").text).items():
+        colours = [tokens[token] for token in SERIES]
+        for blind in (None, *_BLIND):
+            for one, other in itertools.combinations(range(8), 2):
+                apart = (
+                    sum(
+                        (a - b) ** 2
+                        for a, b in zip(
+                            _as_seen(colours[one], blind),
+                            _as_seen(colours[other], blind),
+                            strict=True,
+                        )
+                    )
+                    ** 0.5
+                )
+                assert apart >= 8, (theme, one + 1, other + 1, apart)

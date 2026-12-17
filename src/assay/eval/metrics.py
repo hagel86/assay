@@ -493,7 +493,7 @@ class Moment:
     report: ArmReport | None
     adapter: str | None
     # How many of the arm's finished trials the per-trial token cap cut off.
-    cut: int = 0
+    cut: int
     differences: tuple[str, ...] = ()
     joined: bool = True
 

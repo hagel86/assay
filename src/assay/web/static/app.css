@@ -37,16 +37,16 @@
   --radius: 6px;
   --gutter: 1.5rem;
 
-  /* what a chart draws: one hue a series, in a fixed order — blue, orange, aqua, yellow, and
-     for a timeline's further series violet, pink, slate, brown — and the line of its grid.
-     Each is the step of its hue that stands at least 3:1 out of the page, as a mark must
-     (WCAG 2, 1.4.11); no two beside each other in that order are alike under any of the three
-     kinds of colour-blindness. A chart writes no word in them: its words are --ink and
+  /* what a chart draws: one hue a series — blue, orange, aqua, crimson, violet, pink, slate
+     and brown — and the line of its grid. Each is the step of its hue that stands at least 3:1
+     out of the page, as a mark must (WCAG 2, 1.4.11), and no two are alike under any of the
+     three kinds of colour-blindness, whichever stand together: a series' colour follows its
+     key, so any two can share a chart. A chart writes no word in them: its words are --ink and
      --muted. */
   --chart-1: #1187fe;
   --chart-2: #ec6103;
   --chart-3: #0da081;
-  --chart-4: #bc8002;
+  --chart-4: #a3153f;
   --chart-5: #6f42c1;
   --chart-6: #bf3989;
   --chart-7: #57606a;
@@ -82,7 +82,7 @@
     --chart-1: #0089ff;
     --chart-2: #ff6911;
     --chart-3: #1cb896;
-    --chart-4: #d28f0f;
+    --chart-4: #d81b60;
     --chart-5: #b392f0;
     --chart-6: #f778ba;
     --chart-7: #8c959f;
