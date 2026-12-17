@@ -1091,6 +1091,8 @@ def test_what_a_trial_prints_is_kept_without_the_secrets_the_run_was_given(
 
 @pytest.mark.parametrize("workers", [1, 2])
 def test_a_run_configured_to_keep_no_transcript_keeps_none(tmp_path: Path, workers: int) -> None:
+    """A run keeps what each trial printed and said as its ``replay`` block says: asked for
+    none it keeps none, and asked for all it keeps the output and the error of each trial."""
     cfg, trees = _seed_env(tmp_path, n_tasks=1)
     cfg = _read_again(cfg, lambda doc: doc.update(replay={"store": "none"}))
     out = run_eval(
@@ -1103,13 +1105,11 @@ def test_a_run_configured_to_keep_no_transcript_keeps_none(tmp_path: Path, worke
         grader=_graded(2),
     )
     assert out == _said(0, out.run_id, "finished", 2, 2)
+    assert out.run_id is not None
     with FileCatalog(cfg.catalog_path()) as cat:
         store = EvalStore(cat)
-        assert [store.artifacts(row.trial_id) for row in store.trials(out.run_id or "")] == [
-            (),
-            (),
-        ]
-    # Asked for nothing, the same run keeps what each trial printed.
+        assert [store.artifacts(row.trial_id) for row in store.trials(out.run_id)] == [(), ()]
+    # Asked to keep every transcript, a run keeps what each trial printed.
     kept = run_eval(
         replace(cfg, replay=replace(cfg.replay, store="all")),
         epochs=1,
@@ -1181,8 +1181,9 @@ def test_a_run_on_the_gateway_that_cannot_sweep_what_was_left_is_failed_and_says
         message="cannot take away what the run left behind: "
         "cannot list the gateway's sandboxes: the gateway is busy",
     )
+    assert out.run_id is not None
     with FileCatalog(config.catalog_path()) as cat:
-        recorded = EvalStore(cat).get_run(out.run_id or "")
+        recorded = EvalStore(cat).get_run(out.run_id)
     assert recorded is not None and recorded.status == "failed"
     assert cli.sandboxes == {}
 
