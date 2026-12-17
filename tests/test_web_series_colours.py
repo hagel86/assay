@@ -16,10 +16,22 @@ from pathlib import Path
 from test_catalog_store import FakeClock
 from test_web_app import Site
 from test_web_charts import attr, tagged, text_of
-from test_web_eval_compare_page import PRICED_ARMS, THIRD, priced
-from test_web_eval_pages import ARM_A, ARM_B, DAY, RUN, _after, _compare_path, paired, site
+from test_web_eval_compare_page import PRICED, PRICED_ARMS, THIRD, priced
+from test_web_eval_pages import (
+    ARM_A,
+    ARM_B,
+    CATALOG,
+    DAY,
+    RUN,
+    _after,
+    _compare_path,
+    paired,
+    site,
+)
 from test_web_eval_run_pages import svgs
 from test_web_eval_trends import FIRST, HARNESS, OTHER_HARNESS, _shown, _wave, opened, waves
+
+from assay.catalog.store import FileCatalog
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
 _FIXTURES = (paired, priced, site, waves)
@@ -184,3 +196,27 @@ def test_two_models_on_one_colour_of_the_palette_are_told_apart_on_every_page(
 
     assert own == compared == {ARM_A: "series-2", ARM_B: "series-1"}
     assert _legend(trends) == {OPUS: "series-2", SONNET: "series-1"}
+
+
+def test_the_scatter_draws_each_arm_in_the_colour_the_chart_above_gives_it_where_two_keys_share_one(
+    priced: Site, tmp_path: Path
+) -> None:
+    """Two of the arms charted fall on one colour of the palette — opus and sonnet — and the
+    third on another, and has no cost to be scattered by. The arm the chart above moves off
+    the colour it falls on is that same colour in the scatter, though the scatter draws no
+    mark for the third."""
+    with FileCatalog(tmp_path / CATALOG) as catalog, catalog.transaction() as conn:
+        for arm, model in ((ARM_A, "opus"), (ARM_B, "sonnet"), (THIRD, "gpt-5")):
+            conn.execute(
+                "UPDATE eval_arms SET model = ? WHERE run_id = ? AND arm_id = ?",
+                (model, PRICED, arm),
+            )
+    page = priced.get(_compare_path(*PRICED_ARMS)).text
+
+    # opus is first as text is sorted and keeps the colour; sonnet is moved to the first free
+    assert _drawn(page, "<h2>Pass rate</h2>") == {
+        ARM_A: "series-2",
+        ARM_B: "series-3",
+        THIRD: "series-1",
+    }
+    assert _drawn(page, "<h2>Cost against pass rate</h2>") == {ARM_A: "series-2", ARM_B: "series-3"}
