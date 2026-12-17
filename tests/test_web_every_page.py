@@ -481,6 +481,7 @@ KINDS = (
     "pass-rate",
     "trials",
     "pairs",
+    "task-diff",
 )  # what a table's class names it by
 
 
