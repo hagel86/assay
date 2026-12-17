@@ -20,7 +20,13 @@ from assay.eval.compare import (
     decide_verdict,
 )
 from assay.eval.config import parse_eval_config
-from assay.eval.metrics import ScoredTask, Side, TaskFlips, task_flips
+from assay.eval.metrics import (
+    ScoredTask,
+    Side,
+    TaskFlips,
+    cohorts,
+    task_flips,
+)
 from assay.eval.paired import mde, sign_flip_test
 from assay.eval.stats import task_scores
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
@@ -588,3 +594,47 @@ def test_task_flips_names_an_arm_that_is_none_as_compare_does(tmp_path: Path) ->
         _flips(cat_dir, "a", "run-1:b")
     with pytest.raises(ValueError, match="two arms"):
         _flips(cat_dir, "run-1:a", "run-1:a")
+
+
+# --- the cohorts of the arms chosen ---------------------------------------------------------------
+
+
+def test_cohorts_groups_the_arms_by_their_runs_task_set_and_prompt(tmp_path: Path) -> None:
+    # the groups come in the order of the first arm in each, and a group's arms as named
+    cat_dir = _seed(
+        tmp_path,
+        {
+            "same-1": {"a": [_P, _F], "b": [_F]},
+            "same-2": {"x": [_P, _F]},
+            "other": ({"y": [_P]}, {"task_set_hash": _OTHER_HASH}),
+        },
+    )
+    with FileCatalog(cat_dir) as cat:
+        groups = cohorts(EvalStore(cat), "same-2:x", "other:y", "same-1:b", "same-1:a")
+
+    assert [
+        (one.task_set_hash, one.prompt_hash, [str(member.ref) for member in one.members])
+        for one in groups
+    ] == [
+        (_HASH, _HASH, ["same-2:x", "same-1:b", "same-1:a"]),
+        (_OTHER_HASH, _HASH, ["other:y"]),
+    ]
+    first = groups[0]
+    assert [(one.run.run_id, one.arm.model) for one in first.members] == [
+        ("same-2", "m-x"),
+        ("same-1", "m-b"),
+        ("same-1", "m-a"),
+    ]
+    # the tasks planned among a group's arms, each counted once whatever its epochs
+    assert [one.n_tasks for one in groups] == [2, 1]
+
+
+def test_cohorts_names_an_arm_that_is_none_as_compare_does(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, {"run-1": {"a": [_P]}})
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        assert cohorts(store, ArmRef("run-1", "a")) == cohorts(store, "run-1:a")
+        with pytest.raises(EvalStoreError, match="unknown run: 'run-2'"):
+            cohorts(store, "run-1:a", "run-2:b")
+        with pytest.raises(ValueError, match="expected an arm as RUN:ARM, got 'a'"):
+            cohorts(store, "run-1:a", "a")

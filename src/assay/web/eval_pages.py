@@ -8,6 +8,7 @@ what ``assay eval compare --json`` prints.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from operator import attrgetter
 from urllib.parse import quote, unquote
 
 from assay.catalog.blobs import BlobStoreError
@@ -17,7 +18,14 @@ from assay.eval.compare import ArmRef, Comparison, EmptyComparisonError, compare
 from assay.eval.compare import render_json as render_compare_json
 from assay.eval.cost import trial_costs
 from assay.eval.flags import MEANINGS
-from assay.eval.metrics import ScoredTask, Side, task_flips
+from assay.eval.metrics import (
+    Cohort,
+    Member,
+    ScoredTask,
+    Side,
+    cohorts,
+    task_flips,
+)
 from assay.eval.replay import (
     STDERR,
     STDOUT,
@@ -30,6 +38,7 @@ from assay.eval.replay import (
 from assay.eval.report import (
     ArmReport,
     EmptyReportError,
+    Report,
     build_report,
     per_trial_cap,
     render_json,
@@ -154,13 +163,14 @@ _COMPARE = """{head}<form method="get" action="/eval/compare">
 <p><label>Arms <select name="arm" multiple size="8">
 {options}
 </select></label> <button type="submit">Compare</button></p>
+<p class="hint">Adding arms changes adjusted p-values.</p>
 </form>
 {note}{result}"""
 _OPTION = '<option value="{arm}"{selected}{disabled}>{run}: {arm_id} ({model}){hint}</option>\n'
-_GROUP = '<optgroup label="{run}">\n{options}</optgroup>\n'
+_GROUP = '<optgroup label="{label}">\n{options}</optgroup>\n'
 _PAIRS = """<h2>Pairs</h2>
 {table}<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
-<th>CI</th><th>p (adjusted)</th><th>MDE</th><th>Status</th></tr></thead>
+<th>CI</th><th>{p}</th><th>MDE</th><th>Status</th><th>Dropped a/b</th></tr></thead>
 <tbody>
 {rows}
 </tbody>
@@ -179,6 +189,51 @@ _TASK_DIFF = (
 </div>
 """
 )
+_RATES = """<h2>Pass rate</h2>
+<h3>Pass rate per arm</h3>
+{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Model</th>"""
+_RATES += """<th scope="col">Harness</th>
+<th scope="col">Pass@1 on its own valid tasks</th><th scope="col">Bootstrap CI</th>"""
+_RATES += """<th scope="col">Wilson CI</th>
+<th scope="col">Valid / finished / planned</th><th scope="col">Dropped tasks</th>"""
+_RATES += """<th scope="col">{paired}</th><th scope="col">Mark</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+</div>
+"""
+_CHART_ROW = (
+    '<tr><th scope="row">{arm}</th><td>{model}</td><td>{harness}</td>'
+    '<td class="num">{own}</td><td class="num">{ci}</td><td class="num">{wilson}</td>'
+    '<td class="num">{trials}</td><td class="num">{dropped}</td><td class="num">{paired}</td>'
+    "<td>{mark}</td></tr>\n"
+)
+_OTHER_ROW = '<tr><th scope="row">{arm}</th><td colspan="9">{said}</td></tr>\n'
+_NOT_DEFINED = "not defined"
+_NOT_CHARTED = (
+    '<p class="flag">These arms use different tasks or prompts, so they are not charted'
+    " together.</p>\n"
+)
+_NOT_OF_PAIR = "not of the pair"
+_NO_FINISHED = "no finished trials"
+_OTHER_COHORT = "not charted: other cohort"
+_COHORT = """<h2>Cohort</h2>
+<dl>
+<dt>Task set</dt><dd><code>{task_set}</code></dd>
+<dt>Prompt</dt><dd><code>{prompt}</code></dd>
+<dt>Tasks</dt><dd>{tasks}</dd>
+<dt>Budget per arm</dt><dd>{budget}</dd>
+</dl>
+{warnings}"""
+_WARNINGS = '<ul class="warnings">\n{items}</ul>\n'
+_WARNING = "<li>{said}</li>\n"
+_BUDGET_DIFFERS = "differs among these arms"
+_CAP_RULE = (
+    "Token-cap counting changed in PR #271 (cache reads now count a tenth); "
+    "runs are not marked with the rule they used."
+)
+_CAP_NOTE = '<p class="flag">{said}</p>\n'
 _ROWGROUP = '<tr><th scope="rowgroup" colspan="3">{name} ({count})</th></tr>\n'
 _TASK_GROUP = "<tbody>\n" + _ROWGROUP + "{rows}</tbody>\n"
 _TASK_ROW = (
@@ -187,7 +242,8 @@ _TASK_ROW = (
 )
 _PAIR_ROW = (
     "<tr><td>{a}</td><td>{b}</td><td>{verdict}</td><td>{better}</td><td>{tasks}</td>"
-    "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td></tr>\n"
+    "<td>{delta}</td><td>{ci}</td><td>{p}</td><td>{mde}</td><td>{status}</td>"
+    "<td>{dropped}</td></tr>\n"
 )
 _FACT = "<dt>{name}</dt><dd>{value}</dd>\n"
 _NO_FLAGS = "<h2>Flags</h2>\n<p>No flag is set on this trial.</p>\n"
@@ -357,18 +413,24 @@ def _compare_page(
     query: Mapping[str, tuple[str, ...]],
     t: Pen,
 ) -> Response:
-    """The compare page: every arm to choose from, under its run, and for two arms or more
+    """The compare page: every arm to choose from, under its cohort, and for two arms or more
     what ``assay eval compare --json`` prints with each pair laid out, then where the pair
     named by ``a`` and ``b`` — the first two chosen where neither is named — disagrees task
     by task. With one arm chosen, the arms that can be compared with it are offered as such,
     and the others are not, each saying why. A run with no arm is not listed: it has nothing
-    to choose from."""
+    to choose from. An arm chosen twice is refused: laid out once per naming, it would stand
+    twice in the table and on the chart."""
     arms = query.get("arm", ())
+    if (again := _twice(arms)) is not None:
+        return pages.said(t, 404, "Not found", f"a pair is two arms, got {again} twice")
     options = ""
     runs = store.list_runs()
     # The run of a reference is what stands before its last colon, as ``ArmRef.parse`` reads it.
     chosen = [run for run in runs if any(ref.rpartition(":")[0] == run.run_id for ref in arms)]
     against = chosen[0] if len(arms) == 1 and chosen else None
+    # each cohort's groups of options, a run's at a time with its arms counted, in the order
+    # of the cohort's newest run
+    offered: dict[tuple[str, str], list[tuple[str, int]]] = {}
     for run in runs:
         group = ""
         for arm in store.arms(run.run_id):
@@ -387,9 +449,19 @@ def _compare_page(
             )
         if not group:
             continue
-        options += _GROUP.format(run=t(run.run_id), options=group)
+        key = (run.task_set_hash, run.prompt_hash)
+        offered.setdefault(key, []).append((group, group.count("<option")))
+    for (task_set, prompt), members in offered.items():
+        counted = sum(number for _, number in members)
+        options += _GROUP.format(
+            label=t(
+                f"task set {task_set[7:15]} · prompt {prompt[7:15]} · {counted} "
+                + ("arm" if counted == 1 else "arms")
+            ),
+            options="".join(group for group, _ in members),
+        )
     note = result = ""
-    if arms and len(arms) < 2:
+    if len(arms) < 2:  # none chosen or one: the picker, and what it still needs
         note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
     if len(arms) >= 2:
         try:
@@ -403,15 +475,27 @@ def _compare_page(
             return pages.said(t, 404, "Not found", str(error))
         try:
             # the task diff of the pair, which says what was dropped where nothing was compared
-            diff = _task_diff(t, store, arms, _pair_of(arms, query))
+            # and refuses a pair that is not two of the arms chosen
+            pair = _pair_of(arms, query)
+            diff = _task_diff(t, store, arms, pair)
+            groups = cohorts(store, *arms)
+            cohort = _charted(groups, pair)
+            view = _cap_note(t, groups) + _cohort(t, cohort)
         except (EvalStoreError, ValueError) as error:  # the pair names no arm chosen
             return pages.said(t, 404, "Not found", str(error))
+        pairs = compared.comparisons if compared is not None else ()
+        view += _pass_rates(t, store, catalog, config, arms, groups, cohort, pair, pairs)
         if compared is None:  # nothing could be compared: the note says why
-            result = diff
+            result = view + diff
         else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
             result = (
-                _PAIRS.format(table=pages.table_box("pairs", "Pairs"), rows=rows)
+                view
+                + _PAIRS.format(
+                    table=pages.table_box("pairs", "Pairs"),
+                    rows=rows,
+                    p=_p_label(arms, compared.comparisons),
+                )
                 + diff
                 + _COMPARISON.format(json=t(_as_printed(render_compare_json(compared))))
             )
@@ -421,6 +505,12 @@ def _compare_page(
         "Compare arms",
         _COMPARE.format(head=_head(t, "Compare arms"), options=options, note=note, result=result),
     )
+
+
+def _charted(groups: Sequence[Cohort], pair: tuple[str, str]) -> Cohort:
+    """The cohort of the ``pair``'s first arm: the one charted, whose arms the chart plots and
+    the table of arms reads each report of; an arm chosen of another cohort is not charted."""
+    return next(one for one in groups if any(str(member.ref) == pair[0] for member in one.members))
 
 
 def _pairs(a: EvalRun, b: EvalRun) -> bool:
@@ -464,7 +554,215 @@ def _pair_row(t: Pen, one: Comparison) -> str:
         p=t(_pvalue(one.p_adjusted)),
         mde=t(_pct(one.mde)),
         status=t("incomplete" if one.incomplete else "complete"),
+        dropped=t(f"{len(one.dropped_a)} / {len(one.dropped_b)}"),
     )
+
+
+def _pass_rates(
+    t: Pen,
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    chosen: Sequence[str],
+    groups: Sequence[Cohort],
+    cohort: Cohort,
+    pair: tuple[str, str],
+    comparisons: Sequence[Comparison],
+) -> str:
+    """The pass rate per arm chosen: a chart over the arms of the ``cohort`` — the pair's first
+    arm's — that have a rate, and under it a table of every arm chosen, in the order chosen —
+    each of that cohort with what its run's report says of it, and each of another cohort as
+    not charted. The report of a run is built as a run's page builds it, reading no log for a
+    cost."""
+    charted = cohort.members
+    reports: dict[str, Report | None] = {}
+    for run_id in dict.fromkeys(one.run.run_id for one in charted):
+        try:
+            reports[run_id] = build_report(store, run_id, catalog=catalog, config=config, costs={})
+        except EmptyReportError:
+            reports[run_id] = None
+    said = {
+        (report.run_id, arm.arm_id): arm
+        for report in reports.values()
+        if report is not None
+        for arm in report.arms
+    }
+    placed = {
+        str(member.ref): (member, member in charted) for group in groups for member in group.members
+    }
+    comparison = _comparison_of(comparisons, pair)
+    rows = "".join(
+        _chosen_row(t, store, reports, said, member, of_first, pair, comparison)
+        for member, of_first in (placed[ref] for ref in chosen)
+    )
+    points = []
+    for member in charted:
+        one = said.get(_key(member))
+        if one is None:
+            continue
+        # an arm is named by its own id where no other arm charted has it, and by its run too
+        # where one does
+        named = member.arm.arm_id
+        if [other.arm.arm_id for other in charted].count(named) > 1:
+            named = str(member.ref)
+        if (point := _point_named(named, one)) is not None:
+            points.append(point)
+    return _RATES.format(
+        chart=charts.dot_whisker(points, t, id="compare", note=_dots_note(comparison, said, pair)),
+        table=pages.table_box("pass-rate", "Pass rate per arm"),
+        paired=t(
+            f"Pass@1 on the {comparison.n_tasks if comparison is not None else 0} tasks valid"
+            f" in both {pair[0]} and {pair[1]}"
+        ),
+        rows=rows,
+    )
+
+
+def _key(member: Member) -> tuple[str, str]:
+    """Where an arm's report is looked up by: its run and its own id."""
+    return member.run.run_id, member.arm.arm_id
+
+
+def _comparison_of(comparisons: Sequence[Comparison], pair: tuple[str, str]) -> Comparison | None:
+    """The comparison of the ``pair``, where ``comparisons`` holds one; either order of the
+    two arms is the pair."""
+    named = set(pair)
+    return next((one for one in comparisons if {str(one.a), str(one.b)} == named), None)
+
+
+def _chosen_row(
+    t: Pen,
+    store: EvalStore,
+    reports: Mapping[str, Report | None],
+    said: Mapping[tuple[str, str], ArmReport],
+    member: Member,
+    of_first: bool,
+    pair: tuple[str, str],
+    comparison: Comparison | None,
+) -> str:
+    """One arm chosen, as the table of arms holds it: of another cohort than the first group's,
+    it is said not charted and nothing more; of that cohort, with what its run's report says
+    of it — or, where no report could be built, that it has no finished trial."""
+    arm = member.arm
+    named = t(f"{arm.harness} {arm.harness_version}")
+    if not of_first:
+        return _OTHER_ROW.format(arm=t(member.ref), said=_OTHER_COHORT)
+    report = reports[member.run.run_id]
+    if report is None:
+        planned = len(store.trials(member.run.run_id, arm_id=arm.arm_id))
+        return _CHART_ROW.format(
+            arm=t(member.ref),
+            model=t(arm.model),
+            harness=named,
+            own=NOT_MEASURED,
+            ci=NOT_MEASURED,
+            wilson=_NOT_DEFINED,
+            trials=t(f"0 / 0 / {planned}"),
+            dropped="0",
+            paired=NOT_MEASURED,
+            mark=_NO_FINISHED,
+        )
+    one = said[_key(member)]
+    return _CHART_ROW.format(
+        arm=t(member.ref),
+        model=t(arm.model),
+        harness=named,
+        own=t(_rate(one.pass_at_1)),
+        ci=t(_rate_interval(one.bootstrap_ci)),
+        wilson=t(_NOT_DEFINED if one.wilson_ci is None else _rate_interval(one.wilson_ci)),
+        trials=t(f"{one.valid_trials} / {one.finished_trials} / {one.planned_trials}"),
+        dropped=t(str(len(one.dropped_tasks))),
+        paired=t(_paired(comparison, pair, str(member.ref))),
+        mark=t("unreliable" if one.unreliable else ""),
+    )
+
+
+def _paired(comparison: Comparison | None, pair: tuple[str, str], ref: str) -> str:
+    """An arm's pass rate over the tasks valid in both it and the other of the ``pair``: not
+    measured where the pair was compared to nothing, and not of the pair for any other arm."""
+    if ref not in pair:
+        return _NOT_OF_PAIR
+    if comparison is None:
+        return NOT_MEASURED
+    return _rate(comparison.pass_at_1_a if ref == str(comparison.a) else comparison.pass_at_1_b)
+
+
+def _dots_note(
+    comparison: Comparison | None, said: Mapping[tuple[str, str], ArmReport], pair: tuple[str, str]
+) -> str:
+    """What the chart says where a side of the pair dropped a task: its dots are each arm's
+    own, and the delta between the arms is over the tasks valid in both."""
+    if comparison is None or not (comparison.dropped_a or comparison.dropped_b):
+        return ""
+    # a comparison that dropped a task joins two arms of one cohort, each of a run the
+    # chart has a report of
+    arms = [ArmRef.parse(ref) for ref in pair]
+    own = [said[(arm.run_id, arm.arm_id)].n_tasks for arm in arms]
+    return (
+        f"dots are pass@1 on each arm's own valid tasks (a: {own[0]}, b: {own[1]}); "
+        f"the pairwise delta is on the {comparison.n_tasks} tasks valid in both"
+    )
+
+
+def _cap_note(t: Pen, groups: Sequence[Cohort]) -> str:
+    """The note on the rule a per-trial token cap is counted by, where a run of any arm
+    chosen set a cap; no rule is recorded with a run, so the note is the page's."""
+    capped = any(per_trial_cap(member.run.budget_json) for one in groups for member in one.members)
+    return _CAP_NOTE.format(said=t(_CAP_RULE)) if capped else ""
+
+
+def _cohort(t: Pen, cohort: Cohort) -> str:
+    """The header of the cohort charted: its task set and prompt template by the first eight
+    characters of each hash, the tasks planned among its arms and its budget — or that the
+    arms' budgets differ — and a warning for each of budget, sandbox backend and assay
+    version the arms do not hold alike."""
+    budgets = {one.run.budget_json for one in cohort.members}
+    return _COHORT.format(
+        task_set=t(cohort.task_set_hash[7:15]),
+        prompt=t(cohort.prompt_hash[7:15]),
+        tasks=cohort.n_tasks,
+        budget=t(budgets.pop() if len(budgets) == 1 else _BUDGET_DIFFERS),
+        warnings=_warnings(t, cohort.members),
+    )
+
+
+def _alike(values: Sequence[str]) -> bool:
+    """Whether every one of the ``values`` is the same."""
+    return len(set(values)) == 1
+
+
+def _warnings(t: Pen, members: Sequence[Member]) -> str:
+    """A warning for each of budget, sandbox backend and assay version the ``members`` do not
+    hold alike, naming every value there is and the first member that holds it; nothing where
+    they agree on all three."""
+    said = ""
+    for named, value_of in (
+        ("budget", attrgetter("run.budget_json")),
+        ("sandbox backend", attrgetter("run.sandbox_backend")),
+        ("assay version", attrgetter("run.assay_version")),
+    ):
+        values = [value_of(one) for one in members]
+        if _alike(values):
+            continue
+        firsts: dict[str, str] = {}
+        for member in members:
+            firsts.setdefault(value_of(member), str(member.ref))
+        listed = [f"{value} ({held_by})" for value, held_by in firsts.items()]
+        said += _WARNING.format(said=t(f"The {named} differs: {_and(listed)}."))
+    return _WARNINGS.format(items=said) if said else ""
+
+
+def _and(listed: Sequence[str]) -> str:
+    """``listed`` as a sentence joins them: commas, and ``and`` before the last."""
+    return ", ".join(listed[:-1]) + " and " + listed[-1]
+
+
+def _p_label(arms: Sequence[str], comparisons: Sequence[Comparison]) -> str:
+    """How the pairs table's p-values were adjusted: not at all with two arms, and across the
+    pairs Holm's rule with more."""
+    if len(arms) == 2:
+        return "p (raw)"
+    return f"p (Holm-adjusted, {len(comparisons)} pairs)"
 
 
 def _pair_of(arms: Sequence[str], query: Mapping[str, tuple[str, ...]]) -> tuple[str, str]:
@@ -481,26 +779,34 @@ def _pair_of(arms: Sequence[str], query: Mapping[str, tuple[str, ...]]) -> tuple
     return arms[0], _another(arms, arms[0])
 
 
+def _twice(arms: Sequence[str]) -> str | None:
+    """The first of the ``arms`` that is chosen again after its first choosing, where one is."""
+    named: set[str] = set()
+    for one in arms:
+        if one in named:
+            return one
+        named.add(one)
+    return None
+
+
 def _another(arms: Sequence[str], not_this: str) -> str:
-    """The first of the ``arms`` that is not ``not_this``; where the arms chosen hold no other,
-    the pair is refused as one arm taken twice."""
-    other = next((one for one in arms if one != not_this), None)
-    if other is None:
-        raise ValueError(f"a pair is two arms, got {not_this} twice")
-    return other
+    """The first of the ``arms`` that is not ``not_this``. Among arms each chosen once there is
+    one, as the page refuses an arm chosen twice before it comes to a pair."""
+    return next(one for one in arms if one != not_this)
 
 
 def _task_diff(t: Pen, store: EvalStore, chosen: Sequence[str], pair: tuple[str, str]) -> str:
     """Where the ``pair`` disagrees, task by task: a table of six groups, each opened by its
     name and count. The pair must be two of the ``chosen`` arms and is refused as a comparison
-    refuses an arm that is none; a pair whose runs do not join has none of it to show."""
+    refuses an arm that is none; a pair whose runs do not join is said not to be charted
+    together instead."""
     flips = task_flips(store, *pair)  # refused as a comparison refuses an arm that is none
     chosen_refs = {ArmRef.parse(one) for one in chosen}
     for named in (flips.a, flips.b):
         if named not in chosen_refs:
             raise ValueError(f"{named} is not among the arms chosen.")
     if flips.unmatched_reason is not None:
-        return ""
+        return _NOT_CHARTED
     said = str(flips.a), str(flips.b)
     return _TASK_DIFF.format(
         table=pages.table_box("task-diff", t(f"Task diff: {said[0]} against {said[1]}")),
@@ -700,13 +1006,19 @@ def _unreported_pass_rate(t: Pen, store: EvalStore, run_id: str) -> str:
 
 
 def _point(arm: ArmReport) -> charts.Point | None:
-    """The arm as a point to draw, or ``None`` where the report gave it no rate: the report
-    gives an arm its rate and its interval together or neither."""
+    """The arm as a point to draw, named by its id, or ``None`` where the report gave it no
+    rate."""
+    return _point_named(arm.arm_id, arm)
+
+
+def _point_named(named: str, arm: ArmReport) -> charts.Point | None:
+    """The arm as a point to draw under the name ``named``, or ``None`` where the report gave
+    it no rate: the report gives an arm its rate and its interval together or neither."""
     if arm.pass_at_1 is None:
         return None
     assert arm.bootstrap_ci is not None  # given with the rate
     low, high = arm.bootstrap_ci
-    return charts.Point(arm.arm_id, arm.pass_at_1, low, high, arm.n_tasks, arm.unreliable)
+    return charts.Point(named, arm.pass_at_1, low, high, arm.n_tasks, arm.unreliable)
 
 
 def _rate_section(chart: str, rows: Sequence[str]) -> str:

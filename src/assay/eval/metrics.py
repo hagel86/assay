@@ -20,7 +20,7 @@ from assay.eval.compare import (
     _runs_stored,
     _unmatched_reason,
 )
-from assay.eval.store import EvalRun, EvalStore, EvalStoreError, EvalTrial
+from assay.eval.store import EvalArm, EvalRun, EvalStore, EvalStoreError, EvalTrial
 from assay.types import Outcome
 
 _EXCLUDED = frozenset({Outcome.INFRA_ERROR.value, Outcome.GRADER_ERROR.value})
@@ -175,3 +175,53 @@ def _task_counts(trials: Sequence[EvalTrial]) -> dict[str, Side]:
         if trial.outcome == Outcome.PASSED.value:
             passed[trial.task_id] = passed.get(trial.task_id, 0) + 1
     return {task: Side(passed.get(task, 0), count) for task, count in valid.items()}
+
+
+@dataclass(frozen=True)
+class Member:
+    """An arm of a cohort: its reference, the run it is of and the arm's own record."""
+
+    ref: ArmRef
+    run: EvalRun
+    arm: EvalArm
+
+
+@dataclass(frozen=True)
+class Cohort:
+    """The arms chosen that compare joins — of runs with one task set and one prompt template
+    — with the tasks planned among them, each counted once."""
+
+    task_set_hash: str
+    prompt_hash: str
+    members: tuple[Member, ...]
+    n_tasks: int
+
+
+def cohorts(store: EvalStore, *arms: ArmRef | str) -> tuple[Cohort, ...]:
+    """``arms`` grouped by the rule of :func:`compare`, a run's task-set and prompt hashes: a
+    group's arms in the order they were named, and the groups in the order of the first arm in
+    each. An arm that is no run's, that a run does not have, or that is written some other way
+    than ``RUN:ARM``, is refused as compare refuses it."""
+    try:
+        refs = tuple(one if isinstance(one, ArmRef) else ArmRef.parse(one) for one in arms)
+    except ValueError as error:
+        raise ValueError(f"{error}. {ArmRef.stored(store)}") from None
+    loaded = _loaded(store, refs)
+    by_run: dict[tuple[str, str], list[ArmRef]] = {}
+    for ref in refs:
+        run = loaded[ref].run
+        by_run.setdefault((run.task_set_hash, run.prompt_hash), []).append(ref)
+    return tuple(
+        Cohort(
+            task_set_hash=task_set,
+            prompt_hash=prompt,
+            members=tuple(Member(ref, loaded[ref].run, _record(store, ref)) for ref in named),
+            n_tasks=len({one.task_id for ref in named for one in loaded[ref].trials}),
+        )
+        for (task_set, prompt), named in by_run.items()
+    )
+
+
+def _record(store: EvalStore, ref: ArmRef) -> EvalArm:
+    """The arm's own record, which ``_loaded`` has made sure is there."""
+    return next(one for one in store.arms(ref.run_id) if one.arm_id == ref.arm_id)

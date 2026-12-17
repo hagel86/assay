@@ -845,7 +845,14 @@ def test_hostile_values_never_reach_a_page_as_markup(
     escaped. The sandbox backend is left out: the store takes none but its two own values."""
     site, root, names = hostile
     run, arm, task, ref = (quote(names[one], safe="") for one in ("run", "arm", "task", "ref"))
-    chosen = urlencode([("arm", f"{names['run']}:{names['arm']}")])
+    first, second = (f"{names['run']}:{names['arm']}", f"{names['again']}:{names['other']}")
+    chosen = urlencode([("arm", first)])
+    # the two arms chosen, and their pair named in the query the other way round
+    compared = (
+        urlencode([("arm", first), ("arm", second)])
+        + "&"
+        + urlencode([("a", second), ("b", first)])
+    )
     asked: list[tuple[str, Reply]] = [
         (path, site.get(path))
         for path in (
@@ -856,6 +863,7 @@ def test_hostile_values_never_reach_a_page_as_markup(
             f"/item/{task}",
             "/eval/compare",
             f"/eval/compare?{chosen}",
+            f"/eval/compare?{compared}",
             f"/eval/run/{quote('gone' + HOSTILE, safe='')}",
         )
     ]
@@ -868,9 +876,18 @@ def test_hostile_values_never_reach_a_page_as_markup(
     with served(review_app(root, config)) as unfit:
         asked.append(("a config whose catalog cannot be read", unfit.get("/eval/")))
 
-    assert [reply.status for _, reply in asked] == [200, 200, 200, 404, 404, 200, 200, 404, 500], [
-        (asked_by, reply.status) for asked_by, reply in asked
-    ]
+    assert [reply.status for _, reply in asked] == [
+        200,
+        200,
+        200,
+        404,
+        404,
+        200,
+        200,
+        200,
+        404,
+        500,
+    ], [(asked_by, reply.status) for asked_by, reply in asked]
     pages = [(asked_by, reply.text) for asked_by, reply in asked]
     for asked_by, page in pages:
         # what the policy forbids, a script tag of the page's own, and one end of a title: the
@@ -888,3 +905,8 @@ def test_hostile_values_never_reach_a_page_as_markup(
     assert shown_on == set(names), sorted(set(names) - shown_on)
     (said,) = [page for asked_by, page in pages if asked_by.startswith("a config")]
     assert shown(str(broken)) in said and str(broken) not in said
+    # the compared page names each run and each arm it charts, escaped — in its table of arms,
+    # in the head of the paired column and in the warning the two assay versions raise
+    (compared_page,) = [page for asked_by, page in pages if asked_by == f"/eval/compare?{compared}"]
+    for name in ("run", "again", "arm", "other"):
+        assert shown(names[name]) in compared_page, name

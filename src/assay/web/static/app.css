@@ -502,7 +502,9 @@ label {
   font-weight: 500;
 }
 
-/* the two forms that only choose what to show: their controls in a row */
+/* the two forms that only choose what to show: their controls in a row. A label with a
+   control wider than the row — a picker whose longest entry is long — gives way to the
+   window's width: the control narrows inside it, and the page does not scroll sideways */
 form[method="get"] > p {
   display: flex;
   flex-wrap: wrap;
@@ -514,6 +516,12 @@ form[method="get"] label {
   display: inline-flex;
   gap: 0.45rem;
   align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
+}
+
+form[method="get"] select {
+  min-width: 0;
 }
 
 input:not([type="checkbox"]),
