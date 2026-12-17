@@ -14,6 +14,7 @@ import json
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_catalog_store import FakeClock
@@ -90,7 +91,7 @@ NINE_TASKS = tuple(f"github:acme/gone:{number}" for number in range(1, 10))
 TEN_TASKS = (*NINE_TASKS, "github:acme/gone:10")
 
 
-def _kept(catalog: FileCatalog) -> dict[str, object]:
+def _kept(catalog: FileCatalog) -> dict[str, Any]:
     """What each trial of the runs holds: a thousand tokens in and a hundred out, and a log
     whose line of result says the trial cost 0.10 USD."""
     return {

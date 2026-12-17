@@ -8,7 +8,7 @@ nothing. A page shows what these give beside what the commands print.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from operator import attrgetter
 from typing import Any
@@ -445,9 +445,17 @@ def _median(values: Sequence[float]) -> float | None:
     return (ordered[middle - 1] + ordered[middle]) / 2
 
 
-def cut_off(trials: Sequence[EvalTrial]) -> int:
-    """How many of an arm's ``trials`` the per-trial token cap cut off."""
-    return 0
+CUT_FLAG = "token_budget_exceeded"  # the flag of a trial the per-trial token cap stopped
+CUT_OFF = "{cut} of {finished} cut off by the cap"  # how a page says of an arm what the cap did
+
+
+def cut_off(trials: Iterable[EvalTrial]) -> int:
+    """How many of an arm's ``trials`` the per-trial token cap cut off: the finished ones — done,
+    with an outcome, whatever it is — that carry the flag ``token_budget_exceeded``. A trial the
+    cap stopped had spent only what it had spent when it stopped, so over the cut-off trials an
+    arm's tokens and its cost are lower bounds; one that had written a patch is graded as any
+    other trial, and nothing here moves a score."""
+    return sum(1 for one in trials if _finished(one) and CUT_FLAG in one.flags)
 
 
 # --- a cohort over time --------------------------------------------------------------------------
@@ -467,6 +475,8 @@ class Moment:
     arm: EvalArm
     report: ArmReport | None
     adapter: str | None
+    # How many of the arm's finished trials the per-trial token cap cut off.
+    cut: int = 0
     differences: tuple[str, ...] = ()
     joined: bool = True
 
@@ -494,8 +504,14 @@ class Moment:
         """What the point is said to be, in words, for the table beside the chart."""
         if self.report is None:
             return ("no finished trials",)
-        said = ("incomplete",) if self.unfinished else ()
-        return said + (("unreliable",) if self.report.unreliable else ())
+        said: tuple[str, ...] = ()
+        if self.unfinished:
+            said += ("incomplete",)
+        if self.report.unreliable:
+            said += ("unreliable",)
+        if self.cut:
+            said += (CUT_OFF.format(cut=self.cut, finished=self.report.finished_trials),)
+        return said
 
 
 @dataclass(frozen=True)
@@ -528,10 +544,10 @@ def trends(
     ``facet``: by model with the harness ``fixed``, or by harness with the model fixed. One
     series per facet value, holding that value's arm from every run that has one, in the order
     the runs were made; each arm with its run's report — built as a run's page builds it, over
-    no costs — or with none where its run finished no trial. Each arm after the first of its
-    series says how it differs from those before it, and whether a line joins it to the point
-    before it: nothing joins two whose harness version, adapter, params, budget or epochs
-    differ. No point is dropped."""
+    no costs — or with none where its run finished no trial, and with how many of its finished
+    trials the token cap cut off. Each arm after the first of its series says how it differs
+    from those before it, and whether a line joins it to the point before it: nothing joins two
+    whose harness version, adapter, params, budget or epochs differ. No point is dropped."""
     runs = sorted(
         (one for one in store.list_runs() if (one.task_set_hash, one.prompt_hash) == cohort),
         key=lambda one: (one.created_at, one.run_id),
@@ -546,11 +562,18 @@ def trends(
             report = None
         stored = load_blob_config(catalog, run.config_blob)
         reported = {one.arm_id: one for one in report.arms} if report is not None else {}
+        trials = store.trials(run.run_id)
         for arm in store.arms(run.run_id):
             if (value := _faceted(arm, facet, fixed)) is None:
                 continue
             series.setdefault(value, []).append(
-                Moment(run, arm, reported.get(arm.arm_id), _stored_adapter(stored, arm.harness))
+                Moment(
+                    run,
+                    arm,
+                    reported.get(arm.arm_id),
+                    _stored_adapter(stored, arm.harness),
+                    cut_off(one for one in trials if one.arm_id == arm.arm_id),
+                )
             )
     return Trends(
         facet, fixed, tuple(Trend(value, _differing(moments)) for value, moments in series.items())
