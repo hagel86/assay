@@ -490,9 +490,9 @@ the figures below assume q = 0.2.</p>
 <dt>MDE</dt><dd>{mde}</dd>
 <dt>Power</dt><dd>{power}</dd>
 </dl>
-<p>To run exactly this: <code>assay eval run --config {path}</code></p>
+<p>Command: <code>assay eval run --config {path}</code></p>
 """
-_PLAN_ARMS_TABLE = """{table}<thead><tr><th>Arm</th><th>Harness</th><th>Model</th></tr></thead>
+_PLAN_ARMS_TABLE = """{table}<thead><tr><th scope="col">Arm</th><th scope="col">Harness</th><th scope="col">Model</th></tr></thead>
 <tbody>
 {rows}</tbody>
 </table>
