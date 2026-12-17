@@ -225,7 +225,7 @@ With `--eval-config FILE` the app also serves the eval runs of that config's cat
 - **A run** (`/eval/run/{id}`) holds what `assay eval report --json` prints, with the same numbers laid out: a chart of each arm's pass rate with its table, and the trials — each shown with the statement it ran against and flagged when the statement was edited since — filtered by arm and by outcome, at most two hundred rows with a link to the rest. Where the token cap cut off some of an arm's trials, its tokens and its cost say how many and that the totals are lower bounds. The report's own JSON stands at the end, folded away.
 - **A trial** (`/eval/run/{id}/trial/{arm}/{task}/{epoch}`) shows its facts and flags, the statement it ran against, its patch, its grade log, its agent log and its transcript.
 - **Compare arms** (`/eval/compare`) compares any arms, of one run or of two, over the tasks and prompt they share: each arm's pass rate and interval, each pair's verdict, and for a chosen pair the tasks they disagree on; then the time, the tokens, the cost and the tool calls of each arm per trial, and cost against pass rate. An arm that cannot be measured says why — and so does a Wilson interval that is not defined —, nothing a run did not keep is read as zero, and an arm whose trials the token cap cut off is marked with how many. The comparison's own JSON stands at the end, folded away.
-- **Trends** (`/eval/trends`) follows one cohort run after run, by model or by harness: a point for each run's pass rate with its interval, hollow where the run is not finished or its result is unreliable, marked where the token cap cut off some of its arm's trials, and a series cut where the harness version, the run's budget or its epochs changed. A series is drawn in its model's colour, with the shape that goes with it.
+- **Trends** (`/eval/trends`) follows one cohort run after run, by model or by harness: a point for each run's pass rate with its interval, hollow where the run is not finished or its result is unreliable, marked where the token cap cut off some of its arm's trials, and a series cut where the harness version, the run's budget or its epochs changed or the version is unknown. A series is drawn in its model's colour, with the shape that goes with it.
 - **Plan a run** (`/eval/plan`) says what the loaded config would run — its tasks, epochs, trials, budget caps and arms — and the smallest gap of pass rate that many tasks could tell, with the command that would run it.
 
 ![The compare page, light, 1280 pixels wide](docs/screenshots/compare.light.1280.png)
@@ -300,6 +300,11 @@ assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals,
 assay eval compare --config assay-eval.yaml --a RUN_ID:cc-sonnet --b RUN_ID:cc-opus
 assay eval replay  --config assay-eval.yaml RUN_ID TASK_ID --arm cc-sonnet
 ```
+
+A harness's `version` is optional. Left out, its adapter may read one off the harness's bundle
+when a run is planned: the `claude_code` adapter reads the `version` of the `package.json` at
+the bundle's root, as the npm package has it. Where nothing gives a version the arm is recorded
+with none, and the eval pages say the version is unknown.
 
 `adapter: claude_code` runs the command with `--output-format stream-json --verbose` and keeps
 what Claude Code printed as a transcript: what it said, each tool call with the tool's result,

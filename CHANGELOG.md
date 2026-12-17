@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A harness's version is read off its bundle where the config gives none. `HarnessAdapter` takes
+  an optional hook, `bundle_version`, which gives the version of the harness in a bundle or
+  `None`; the default gives `None`, and the generic `cli` adapter keeps it. The `claude_code`
+  adapter reads the `version` of the `package.json` at the bundle's root, as the npm package has
+  it, cut of the space about it; where there is no such file, where it is no JSON object or
+  where it names no version, none is read, and nothing raises. A run asks once, when it is
+  planned, and records what it reads as the arm's `harness_version`; a `version` the config
+  gives stands over it, and where nothing gives one "" is recorded as it was. An arm's
+  fingerprint still hashes the configured version and none of the bundle's, so no fingerprint,
+  `config_hash`, `prompt_hash` or `task_set_hash` moves. A hook that raises takes the run down
+  before a run or an arm is recorded. The eval pages say "version unknown" for a harness
+  recorded with no version, where they wrote its name with a space after it, and the trends
+  page joins no line across a point whose version is unknown: into one, between two, and out of
+  one the change is named and the series cut.
 - The eval pages say of an arm how many of its trials the per-trial token cap cut off. A trial
   the cap stopped carries the flag `token_budget_exceeded`; one that had written a patch is
   graded all the same, so it can pass, and its tokens and its cost are what it had spent when
