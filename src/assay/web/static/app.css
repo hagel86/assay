@@ -520,10 +520,11 @@ th[scope="row"] {
 /* the table of arms of a compare page carries more columns than a wide window holds with every
    heading on one line too, and its headings wrap in a window of 30rem and more. Under that
    the table scrolls sideways whatever its headings do, and a heading wrapped would take the
-   room of the rows under the heading that stays; the run page's table of the same class
-   keeps its headings on one line there for the same reason */
+   room of the rows under the heading that stays. The rule names that table by its eighth
+   column, which it has and a run's own table of pass rate per arm does not: that one fits a
+   window with its headings on one line, and keeps them so */
 @media (min-width: 30rem) {
-  .pass-rate th[scope="col"] {
+  .pass-rate:has(th:nth-child(8)) th[scope="col"] {
     white-space: normal;
   }
 }
