@@ -716,7 +716,7 @@ def test_the_statement_is_prose_and_a_patch_is_not(site: Site, tmp_path: Path) -
 def test_a_rejected_pull_is_shown_by_its_decision_with_what_its_runs_printed(site: Site) -> None:
     page = flat(site.get(item(REFUSED)).text)
 
-    assert f"<main><h1>{REFUSED}</h1><p>source ledger</p>" in page
+    assert f'<main id="main" tabindex="-1"><h1>{REFUSED}</h1><p>source ledger</p>' in page
     assert (
         '<section id="decision"><h2>Decision</h2>'
         "<p>rejected, setup_failed, at validate</p>"
@@ -1369,14 +1369,23 @@ def test_every_text_of_the_history_is_readable_and_no_other_blob_is(
     assert (one.new_ref, two.old_ref, two.reviewer) == (one.new_ref, one.new_ref, "mio")
 
     original = flat(site.get(f"{item()}/statement/{one.old_ref}").text)
-    assert f"<main><h1>{TASK_ID}</h1><p>the text before edit 1</p>" in original
+    assert (
+        f'<main id="main" tabindex="-1"><a href="{item()}">{TASK_ID}</a>'
+        f"<h1>{TASK_ID}</h1><p>the text before edit 1</p>"
+    ) in original
     assert f'<pre class="statement prose">{shown(first)}</pre>' in original
     middle = flat(site.get(f"{item()}/statement/{one.new_ref}").text)
-    assert f"<main><h1>{TASK_ID}</h1><p>the text after edit 1, before edit 2</p>" in middle
+    assert (
+        f'<main id="main" tabindex="-1"><a href="{item()}">{TASK_ID}</a>'
+        f"<h1>{TASK_ID}</h1><p>the text after edit 1, before edit 2</p>"
+    ) in middle
     cleaned = shown(build_statement(CLEAN, "", canary))
     assert f'<pre class="statement prose">{cleaned}</pre>' in middle
     last = flat(site.get(f"{item()}/statement/{two.new_ref}").text)
-    assert f"<main><h1>{TASK_ID}</h1><p>the statement as it stands, after edit 2</p>" in last
+    assert (
+        f'<main id="main" tabindex="-1"><a href="{item()}">{TASK_ID}</a>'
+        f"<h1>{TASK_ID}</h1><p>the statement as it stands, after edit 2</p>"
+    ) in last
     later = shown(build_statement(LATER_TEXT, "", canary))
     assert f'<pre class="statement prose">{later}</pre>' in last
     assert f'<p><a href="{item()}">Back to the item</a></p>' in last
