@@ -138,8 +138,13 @@ def test_the_page_without_arms_holds_its_title_and_nothing_but_the_form(paired: 
     assert page.status == 200
     assert "<title>assay review – Compare arms</title>" in page.text
     assert "<h1>Compare arms</h1>" in page.text
-    assert page.text.endswith("</form>\n\n</main>\n</body>\n</html>\n")
-    assert '<p class="note">' not in page.text
+    assert page.text.endswith(
+        "</form>\n"
+        '<p class="note">Compare needs two arms or more.</p>\n\n</main>\n</body>\n</html>\n'
+    )
+    assert re.findall(r'<p class="note">(.*?)</p>', page.text) == [
+        "Compare needs two arms or more."
+    ]
     assert 'id="compare-json"' not in page.text
 
 

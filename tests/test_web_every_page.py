@@ -345,7 +345,7 @@ def test_every_page_carries_the_same_way_back_and_writes_none_of_its_own(
     for asked_by, page in html_pages(*evals):
         assert nav_links(page) == WITH_EVALS, asked_by
         # it opens the page, above the page's own body ...
-        assert "</nav>\n<main>\n" in page, asked_by
+        assert '</nav>\n<main id="main" tabindex="-1">\n' in page, asked_by
         # ... and is the one place a page says them: no page writes its own link beside it
         assert page.count('href="/eval/"') == 1, asked_by
         assert page.count('href="/"') == 1, asked_by
@@ -357,6 +357,44 @@ def test_without_an_eval_config_the_way_back_leads_to_the_queue_alone(
     for asked_by, page in html_pages(*plain):
         assert nav_links(page) == NAV, asked_by
         assert 'href="/eval/"' not in page, asked_by
+
+
+# --- what a page opens with -----------------------------------------------------------------------
+
+SKIP = '<a class="skip" href="#main">Skip to content</a>\n'  # the first element of a body
+MAIN = '<main id="main" tabindex="-1">\n'  # and where its link leads
+
+
+def test_every_page_opens_with_skip_link(
+    evals: tuple[Site, Path], plain: tuple[Site, Path]
+) -> None:
+    """The first element of every page's body is the skip link, before the nav and outside it:
+    one press of Tab offers a reader the content. The link leads to the page's one ``main``,
+    which a keyboard can land on. A page that refuses what was asked, and one the app could not
+    build, open the same way."""
+    asked = [
+        (asked_by, reply)
+        for site, catalog in (evals, plain)
+        for asked_by, reply in pages(site, catalog)
+    ]
+    # the one page no walk asks for: an app that could not read its catalog
+    root = evals[1].parent
+    broken = root / "unreadable"
+    broken.mkdir()
+    (broken / "catalog.sqlite").write_bytes(b"not a database" * 100)
+    config = load_eval_config(write_eval_config(root, catalog=broken))
+    with served(review_app(root, config)) as unfit:
+        asked.append(("a config whose catalog cannot be read", unfit.get("/eval/")))
+    assert asked[-1][1].status == 500
+
+    for asked_by, reply in asked:
+        if not reply.headers.get("content-type", "").startswith("text/html"):
+            continue
+        body = reply.text.partition("<body>\n")[2]
+        assert body.startswith(SKIP), asked_by
+        assert body.count(MAIN) == 1, asked_by
+        assert reply.text.count('id="main"') == 1, asked_by
+        assert read(reply.text).outside[0] == "#main", asked_by  # no link of the nav
 
 
 # --- nothing inline -------------------------------------------------------------------------------
@@ -839,6 +877,26 @@ def test_crumbs_never_point_at_the_queue_or_the_evals_list(evals: tuple[Site, Pa
         assert "/" not in outside and "/eval/" not in outside, (path, outside)
     for version in versions:
         assert item() in read(site.get(version).text).outside, version
+
+
+def test_a_statement_s_text_opens_with_a_crumb_to_its_item(evals: tuple[Site, Path]) -> None:
+    """A statement's text sits under its item and says so before its title, as an eval page
+    does: a plain link to the item on the line above the ``h1``, in no nav of its own. The way
+    back at the end of the page stays."""
+    site, catalog = evals
+    versions = re.findall(r'href="(/item/[^"]+/statement/[^"]+)"', site.get(item()).text)
+    assert len(versions) >= 2, versions
+    versions.append(f"{item()}/statement/{stored(catalog, TASK_ID).problem_statement_ref}")
+    for version in versions:
+        page = site.get(version)
+        assert page.status == 200, version
+        body = page.text.partition("</nav>\n")[2]
+        assert body.startswith(
+            f'<main id="main" tabindex="-1">\n<a href="{item()}">{shown(TASK_ID)}</a>\n'
+            f"<h1>{shown(TASK_ID)}</h1>\n"
+        ), version
+        assert f'<p><a href="{item()}">Back to the item</a></p>' in page.text, version
+        assert [tag for tag, _ in read(page.text).tags if tag == "nav"] == ["nav"], version
 
 
 def test_the_reading_sees_a_table_s_box_its_caption_and_what_a_link_says_is_current() -> None:
