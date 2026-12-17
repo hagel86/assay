@@ -171,7 +171,10 @@ def test_a_statement_page_is_the_task_page_titled_with_the_task(site: Site, tmp_
     assert reply.status == 200, reply.text
     assert f"<title>assay review – {TASK_ID}</title>" in reply.text, reply.text
     body = flat(reply.text)
-    assert f"<main><h1>{TASK_ID}</h1><p>the statement as it stands</p>" in body, body
+    assert (
+        f'<main id="main" tabindex="-1"><a href="{item()}">{TASK_ID}</a>'
+        f"<h1>{TASK_ID}</h1><p>the statement as it stands</p>"
+    ) in body, body
     assert f'<p><a href="{item()}">Back to the item</a></p>' in body, body
 
 
