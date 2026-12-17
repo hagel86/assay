@@ -369,3 +369,448 @@ def test_each_arm_s_record_holds_what_the_config_says_of_it(tmp_path: Path) -> N
                 params_json="{}",
             ),
         )
+
+
+# ---- A resume -------------------------------------------------------------------------
+
+
+def _resume(
+    cfg: EvalConfig,
+    trees: TreeCache,
+    run_id: str,
+    *,
+    sandbox: FakeBackend | None = None,
+    **what: Any,
+) -> RunOutcome:
+    """Resume ``run_id`` with an adapter and a grader that can serve every trial of the runs
+    here, on ``sandbox`` — one that can, where none is given."""
+    return run_eval(
+        cfg,
+        resume=run_id,
+        trees=trees,
+        adapter_factory=_adapter_factory(16),
+        sandbox=_passes(16) if sandbox is None else sandbox,
+        grader=_graded(16),
+        docker_process=lambda argv, env, timeout: (0, "", ""),
+        **what,
+    )
+
+
+_OK = FakeExecStep(ExecResult(0, False, "", "", False, 0.1))
+_CUT = FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=KeyboardInterrupt())
+
+
+def _ran(cfg: EvalConfig, trees: TreeCache, steps: Sequence[FakeExecStep], **what: Any) -> str:
+    """A run of one epoch over a sandbox scripted with ``steps``. Its id."""
+    out = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(16),
+        sandbox=FakeBackend(script=list(steps)),
+        trees=trees,
+        grader=_graded(16),
+        **what,
+    )
+    assert out.run_id is not None
+    return out.run_id
+
+
+def _blob_of(catalog: FileCatalog, ref: str | None) -> bytes:
+    """The blob a row's ref names; a row that kept none is not one."""
+    assert ref is not None
+    return catalog.get_blob(ref)
+
+
+def _rows(cfg: EvalConfig, run_id: str) -> tuple[EvalTrial, ...]:
+    with FileCatalog(cfg.catalog_path()) as cat:
+        return EvalStore(cat).trials(run_id)
+
+
+def _status(cfg: EvalConfig, run_id: str) -> str:
+    with FileCatalog(cfg.catalog_path()) as cat:
+        recorded = EvalStore(cat).get_run(run_id)
+        assert recorded is not None
+        return recorded.status
+
+
+def _retire(cfg: EvalConfig, task_id: str) -> None:
+    with FileCatalog(cfg.catalog_path()) as cat:
+        record = cat.get_record(task_id)
+        assert record is not None
+        cat.upsert_record(
+            replace(
+                record,
+                admission_status=AdmissionStatus.RETIRED,
+                retire_reason="dup",
+                retired_at=datetime(2026, 12, 2, tzinfo=UTC),
+            )
+        )
+
+
+def test_a_resume_that_finishes_answers_the_run_s_count(tmp_path: Path) -> None:
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=2)
+    out = _resume(cfg, trees, run_id)
+    assert out == _said(0, run_id, "finished", 4, 4)
+    assert _status(cfg, run_id) == "finished"
+    assert [row.status for row in _rows(cfg, run_id)] == ["done"] * 4
+
+
+def test_a_resume_whose_config_would_decide_the_run_differently_is_refused_and_says_so(
+    tmp_path: Path,
+) -> None:
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=2)
+    sandbox = FakeBackend()
+    out = _resume(replace(cfg, epochs=cfg.epochs + 1), trees, run_id, sandbox=sandbox)
+    assert out == _said(
+        1,
+        run_id,
+        "failed",
+        4,
+        1,
+        message=(
+            "cannot resume: the config no longer matches the one the run started with, "
+            "so it would decide the run differently"
+        ),
+    )
+    assert sandbox.calls == []
+    # Nothing was written: the run and its rows are as the interrupt left them.
+    assert _status(cfg, run_id) == "interrupted"
+    assert sorted(row.status for row in _rows(cfg, run_id)) == ["done"] + ["pending"] * 3
+
+
+def test_a_resume_under_a_lower_budget_is_refused_and_names_the_cap(tmp_path: Path) -> None:
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=2)
+    lowered = replace(cfg, budget=replace(cfg.budget, max_wall_hours=cfg.budget.max_wall_hours / 2))
+    sandbox = FakeBackend()
+    out = _resume(lowered, trees, run_id, sandbox=sandbox)
+    assert out == _said(
+        1,
+        run_id,
+        "failed",
+        4,
+        1,
+        message="cannot resume: the budget lowers max_wall_hours below the run's",
+    )
+    assert sandbox.calls == []
+
+
+def _no_longer_selected(task_id: str) -> str:
+    """Why a resume is refused over a task the catalog no longer selects."""
+    return (
+        f"cannot resume: task {task_id!r} is no longer selected "
+        "(retired, removed or excluded); the run's remaining trials name it"
+    )
+
+
+def test_a_resume_whose_pending_trials_name_a_retired_task_is_refused_and_names_it(
+    tmp_path: Path,
+) -> None:
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=3)
+    rows = _rows(cfg, run_id)
+    finished = {row.task_id for row in rows if row.status == "done"}
+    doomed = sorted({row.task_id for row in rows if row.status != "done"} - finished)
+    assert doomed, "a task that only trials still owed name"
+    _retire(cfg, doomed[0])
+    sandbox = FakeBackend()
+    out = _resume(cfg, trees, run_id, sandbox=sandbox)
+    assert out == _said(1, run_id, "failed", 6, 1, message=_no_longer_selected(doomed[0]))
+    assert sandbox.calls == []
+    assert _status(cfg, run_id) == "interrupted"
+
+
+def test_a_resume_goes_on_though_the_task_of_a_finished_trial_was_retired_since(
+    tmp_path: Path,
+) -> None:
+    # What a resume owes is what it will run again. A trial that finished is not owed, so its
+    # task need not be selected any more.
+    cfg, trees = _seed_env(tmp_path, n_tasks=2)
+    run_id = _ran(cfg, trees, [_OK, _CUT], arms=["arm-a"])
+    passed = next(row.task_id for row in _rows(cfg, run_id) if row.status == "done")
+    _retire(cfg, passed)
+    assert _resume(cfg, trees, run_id) == _said(0, run_id, "finished", 2, 2, arms=("arm-a",))
+
+
+def test_a_resume_whose_trial_to_run_again_names_a_retired_task_is_refused(
+    tmp_path: Path,
+) -> None:
+    # An infra error is run again by a resume, so its task has to be one the catalog selects.
+    down = FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("down"))
+    cfg, trees = _seed_env(tmp_path, n_tasks=2)
+    run_id = _ran(cfg, trees, [down] * 3 + [_OK], arms=["arm-a"])
+    rows = _rows(cfg, run_id)
+    assert [(row.status, row.outcome) for row in rows] == [
+        ("done", "infra_error"),
+        ("done", "passed"),
+    ]
+    _retire(cfg, rows[0].task_id)
+    sandbox = FakeBackend()
+    out = _resume(cfg, trees, run_id, sandbox=sandbox)
+    assert out == _said(
+        1,
+        run_id,
+        "failed",
+        2,
+        2,
+        arms=("arm-a",),
+        message=_no_longer_selected(rows[0].task_id),
+    )
+    assert sandbox.calls == []
+
+
+def test_a_resume_runs_again_a_trial_a_killed_run_left_running(tmp_path: Path) -> None:
+    # A run killed outright — not interrupted — leaves the trial it was on claimed. Nothing
+    # will finish it, so the resume puts it back with the ones not yet started.
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=2)
+    left = next(row for row in _rows(cfg, run_id) if row.status == "pending")
+    with FileCatalog(cfg.catalog_path()) as cat:
+        with cat.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_trials SET status = 'running' WHERE trial_id = ?", (left.trial_id,)
+            )
+    assert _resume(cfg, trees, run_id) == _said(0, run_id, "finished", 4, 4)
+    assert [row.status for row in _rows(cfg, run_id)] == ["done"] * 4
+
+
+# ---- A run with egress ----------------------------------------------------------------
+
+_NO_PROBE = (
+    "egress needs the host firewall checked before any trial starts, and no preflight probe is set"
+)
+
+
+def _credentialed(*arm_ids: str) -> Callable[[dict[str, Any]], None]:
+    """An edit that gives the config one credential and each of ``arm_ids`` a use of it. The
+    gateway a credentialed trial talks through runs in a container, and only the config can
+    say which."""
+
+    def said(doc: dict[str, Any]) -> None:
+        doc["budget"].update(max_tokens=1_000_000, max_tokens_per_trial=100_000)
+        doc["credentials"] = {
+            "sub": {
+                "env_var": "AGENT_TOKEN",
+                "hosts": ["api.example.com"],
+                "source_env": "ASSAY_AGENT_TOKEN",
+            }
+        }
+        for arm in doc["arms"]:
+            if arm["id"] in arm_ids:
+                arm["credential"] = "sub"
+        doc["sandbox"] = {"gateway_image": GATEWAY_IMAGE}
+
+    return said
+
+
+def _to_the_gateway(doc: dict[str, Any]) -> None:
+    doc["sandbox"] = {"backend": "openshell"}
+    doc["credentials"]["sub"]["openshell_provider"] = "example"
+
+
+def test_a_credentialed_run_with_no_probe_to_check_the_firewall_is_refused_before_a_run_is_made(
+    tmp_path: Path,
+) -> None:
+    # Every arm credentialed: the probe cannot be left out for want of one that is not.
+    cfg, trees = _seed_env(tmp_path, n_tasks=2, with_cred=True)
+    cfg = _read_again(cfg, _credentialed(*_ARMS))
+    with FileCatalog(cfg.catalog_path()) as cat:
+        planned = plan(cfg, select_tasks(cat, cfg), epochs=1)
+    assert {arm.credential for arm in planned.arms} == {"sub"}
+    sandbox = FakeBackend()
+    out = run_eval(
+        cfg,
+        epochs=1,
+        trees=trees,
+        sandbox=sandbox,
+        adapter_factory=_adapter_factory(0),
+        grader=_graded(0),
+    )
+    assert out == _said(1, None, "failed", 4, 0, message=_NO_PROBE)
+    assert sandbox.calls == []
+    with FileCatalog(cfg.catalog_path()) as cat:
+        assert EvalStore(cat).list_runs() == ()
+
+
+def test_a_credentialed_resume_with_no_probe_is_refused_and_names_the_run(tmp_path: Path) -> None:
+    cfg, trees, run_id = _interrupted_run(tmp_path, n_tasks=2)
+    credentialed = _read_again(cfg, _credentialed("arm-a"))
+    sandbox = FakeBackend()
+    out = run_eval(
+        credentialed,
+        resume=run_id,
+        trees=trees,
+        sandbox=sandbox,
+        adapter_factory=_adapter_factory(0),
+        grader=_graded(0),
+    )
+    assert out == _said(1, run_id, "failed", 8, 0, message=_NO_PROBE)
+    assert sandbox.calls == []
+    assert _status(cfg, run_id) == "interrupted"
+
+
+def test_a_credentialed_run_on_another_backend_than_docker_asks_for_no_probe(
+    tmp_path: Path,
+) -> None:
+    # The probe is a throwaway container on the host's own Docker, so it is Docker's alone.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, with_cred=True)
+    cfg = _read_again(cfg, _to_the_gateway)
+    out = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(2),
+        sandbox=_passes(2),
+        trees=trees,
+        grader=_graded(2),
+    )
+    assert out == _said(0, out.run_id, "finished", 2, 2, backend="openshell")
+
+
+def test_a_resume_of_a_credentialed_run_whose_config_now_selects_nothing_is_refused_as_changed(
+    tmp_path: Path,
+) -> None:
+    # No task selected leaves the plan with no trial for a probe to be asked about. The resume
+    # is not stopped there: it goes on to be refused for what is so, the changed config.
+    cfg, trees = _seed_env(tmp_path, n_tasks=2, with_cred=True)
+    run_id = _ran(cfg, trees, [_OK, _CUT], egress_preflight=lambda image: True)
+    moved = replace(cfg, tasks=replace(cfg.tasks, ids=("github:org/repo:none",)))
+    with FileCatalog(cfg.catalog_path()) as cat:
+        assert plan(moved, select_tasks(cat, moved), epochs=1).items == ()
+    sandbox = FakeBackend()
+    out = run_eval(
+        moved,
+        resume=run_id,
+        trees=trees,
+        sandbox=sandbox,
+        adapter_factory=_adapter_factory(0),
+        grader=_graded(0),
+    )
+    assert out == _said(
+        1,
+        run_id,
+        "failed",
+        4,
+        1,
+        message=(
+            "cannot resume: the config no longer matches the one the run started with, "
+            "so it would decide the run differently"
+        ),
+    )
+    assert sandbox.calls == []
+
+
+# ---- What a run makes for itself when none is given ------------------------------------
+
+
+def test_a_run_asks_for_an_adapter_by_its_harness_once_for_each_harness_the_arms_use(
+    tmp_path: Path,
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    given: list[Any] = []
+
+    def factory(spec: Any) -> Any:
+        given.append(spec)
+        return _AnsweringAdapter(script=[])
+
+    out = run_eval(
+        cfg, epochs=1, adapter_factory=factory, sandbox=_passes(2), trees=trees, grader=_graded(2)
+    )
+    assert given == [cfg.harness_by_name("fake")]  # both arms run on the one harness
+    assert out == _said(0, out.run_id, "finished", 2, 2)
+
+
+def test_a_run_given_no_sandbox_builds_the_one_its_config_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    built: list[tuple[Any, Any]] = []
+
+    def backend_for(name: str, config: EvalConfig) -> FakeBackend:
+        built.append((name, config))
+        return _passes(2)
+
+    monkeypatch.setattr(run_module, "backend_for", backend_for)
+    out = run_eval(
+        cfg, epochs=1, adapter_factory=_adapter_factory(2), trees=trees, grader=_graded(2)
+    )
+    assert built == [("docker", cfg)]
+    assert out == _said(0, out.run_id, "finished", 2, 2)
+
+
+def test_a_run_given_no_grader_grades_by_its_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    built: list[Any] = []
+
+    def grader_for(config: EvalConfig) -> Grader:
+        built.append(config)
+        return _graded(2)
+
+    monkeypatch.setattr(run_module, "_default_grader", grader_for)
+    out = run_eval(
+        cfg, epochs=1, adapter_factory=_adapter_factory(2), sandbox=_passes(2), trees=trees
+    )
+    assert built == [cfg]
+    assert out == _said(0, out.run_id, "finished", 2, 2)
+
+
+def test_a_run_given_no_trees_needs_the_collector_s_config_and_says_so(tmp_path: Path) -> None:
+    cfg, _ = _seed_env(tmp_path, n_tasks=1)
+    assert cfg.collector_config is None
+    with pytest.raises(ConfigError) as raised:
+        run_eval(
+            cfg,
+            epochs=1,
+            adapter_factory=_adapter_factory(2),
+            sandbox=_passes(2),
+            grader=_graded(2),
+        )
+    assert raised.value.problems == (
+        "collector_config: required to clone repositories when trees not supplied",
+    )
+    with FileCatalog(cfg.catalog_path()) as cat:
+        assert EvalStore(cat).list_runs() == ()  # refused before a run was made
+
+
+# ---- What a run is asked to keep and to leave out --------------------------------------
+
+
+def test_held_out_tasks_are_left_out_unless_a_run_is_asked_for_them(tmp_path: Path) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=4)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        held = cat.list_records()[0]
+        cat.upsert_record(replace(held, visibility="held_out"))
+    # Three tasks, two arms and two epochs: the held-out task is not run.
+    assert run_eval(cfg, dry_run=True, trees=trees) == _said(0, None, "dry_run", 12, 0)
+    assert run_eval(cfg, dry_run=True, include_held_out=True, trees=trees) == _said(
+        0, None, "dry_run", 16, 0
+    )
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_run_takes_its_trials_directories_away_unless_asked_to_keep_them(
+    tmp_path: Path, workers: int
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=2)
+    trials = Path(cfg.workdir) / "trials"
+
+    def run(**what: Any) -> RunOutcome:
+        return run_eval(
+            cfg,
+            epochs=1,
+            workers=workers,
+            adapter_factory=lambda spec: _AnsweringAdapter(spec),
+            sandbox=_passes(4),
+            trees=trees,
+            grader=_graded(4),
+            **what,
+        )
+
+    out = run()
+    assert out == _said(0, out.run_id, "finished", 4, 4)
+    assert list(trials.iterdir()) == []
+
+    kept = run(keep_workdirs=True)
+    assert kept == _said(0, kept.run_id, "finished", 4, 4)
+    assert kept.run_id is not None
+    assert sorted(place.name for place in trials.iterdir()) == sorted(
+        row.trial_id for row in _rows(cfg, kept.run_id)
+    )
