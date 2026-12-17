@@ -86,23 +86,6 @@ class ClaudeCodeAdapter(CliAdapter):
         return _version_in(bundle)
 
 
-def _version_in(bundle: str) -> str | None:
-    """The ``version`` of the ``package.json`` in ``bundle``, cut of the space about it; None
-    where there is no such file, where it is no JSON object, or where its ``version`` is no
-    text a page could show — not text, blank, or holding a character that is none, as a lone
-    surrogate is. A bundle is whatever was put there: nothing of it raises."""
-    try:
-        with open(f"{bundle}/package.json", "rb") as kept:
-            held = json.loads(kept.read())
-    except (OSError, ValueError, RecursionError):
-        return None
-    version = held.get("version") if isinstance(held, dict) else None
-    if not isinstance(version, str):
-        return None
-    version = version.strip()
-    return version if version and version.isprintable() else None
-
-
 def _written_format(argv: list[str]) -> str | None:
     """The output format ``argv`` asks for, as ``--output-format X`` or ``--output-format=X``
     spells it: None when it asks for none, and "" for the flag with no value after it."""
@@ -325,3 +308,20 @@ def _each(value: object) -> Iterator[dict[str, Any]]:
     """Each object of ``value`` when it is a list; nothing otherwise."""
     if isinstance(value, list):
         yield from (one for one in value if isinstance(one, dict))
+
+
+def _version_in(bundle: str) -> str | None:
+    """The ``version`` of the ``package.json`` in ``bundle``, cut of the space about it; None
+    where there is no such file, where it is no JSON object, or where its ``version`` is no
+    text a page could show — not text, blank, or holding a character that is none, as a lone
+    surrogate is. A bundle is whatever was put there: nothing of it raises."""
+    try:
+        with open(f"{bundle}/package.json", "rb") as kept:
+            held = json.loads(kept.read())
+    except (OSError, ValueError, RecursionError):
+        return None
+    version = held.get("version") if isinstance(held, dict) else None
+    if not isinstance(version, str):
+        return None
+    version = version.strip()
+    return version if version and version.isprintable() else None
