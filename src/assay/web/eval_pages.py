@@ -575,7 +575,8 @@ def _trial_page(
     if not _is_epoch(epoch):
         return pages.said(t, 404, "Not found", "No such page.")
     said = f"No such trial is stored for run {run_id}: arm {arm_id}, task {task_id}, epoch {epoch}."
-    if store.get_run(run_id) is None:
+    run = store.get_run(run_id)
+    if run is None:
         return pages.said(t, 404, "Not found", said)
     wanted = int(epoch)
     stored = [
@@ -612,7 +613,9 @@ def _trial_page(
             status=t(trial.status),
             outcome=t(trial.outcome or trial.status),
             facts=_facts(trial, t)
-            + _FACT.format(name="Tool calls", value=t(_tool_calls(store, catalog, config, trial))),
+            + _FACT.format(
+                name="Tool calls", value=t(_tool_calls(store, catalog, config, run, trial))
+            ),
             flags=_flag_notes(t, trial),
             statement=_statement(t, catalog, trial),
             kept="".join(kept),
@@ -1515,21 +1518,20 @@ def _facts(trial: EvalTrial, t: Pen) -> str:
 
 
 def _tool_calls(
-    store: EvalStore, catalog: FileCatalog, config: EvalConfig, trial: EvalTrial
+    store: EvalStore, catalog: FileCatalog, config: EvalConfig, run: EvalRun, trial: EvalTrial
 ) -> str:
     """The trial's tool calls as its facts say them: the tool-call events of the transcript the
     run kept for it, "≥" before the count where that transcript was cut; and where none can be
     read, not measured and why — the reason the comparison of arms gives the trial's arm where
-    no transcript is stored for the trial, or that the one stored cannot be read."""
+    no transcript is stored for the trial, or that the one stored cannot be read. The trial's
+    arm is among the run's: the store plans a trial under no other."""
     count, cut = tool_calls(catalog, store, trial)
     if count is not None:
         return f"≥ {count}" if cut else str(count)
     if any(one.kind == TRANSCRIPT for one in store.artifacts(trial.trial_id)):
         return f"{NOT_MEASURED}: the transcript stored for this trial cannot be read"
-    run = store.get_run(trial.run_id)
-    arm = next((one for one in store.arms(trial.run_id) if one.arm_id == trial.arm_id), None)
-    kept = load_blob_config(catalog, run.config_blob) if run is not None else {}
-    why = unmeasured_by(kept, arm, config) if arm is not None else None
+    arm = next(one for one in store.arms(run.run_id) if one.arm_id == trial.arm_id)
+    why = unmeasured_by(load_blob_config(catalog, run.config_blob), arm, config)
     return f"{NOT_MEASURED}: {why or 'no transcript is stored for this trial'}"
 
 
