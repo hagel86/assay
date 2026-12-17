@@ -316,12 +316,13 @@ def _version_in(bundle: str) -> str | None:
     where there is no such file, where it is no regular file — a pipe in its place has nothing
     to read until something writes to it, and is not waited for —, where it is no JSON object,
     or where its ``version`` is no text a page could show — not text, blank, or holding a
-    character that is none, as a lone surrogate is. A bundle is whatever was put there:
-    nothing of it raises."""
-    kept = Path(bundle, "package.json")
-    if not kept.is_file():
-        return None
+    character that is none, as a lone surrogate is. A bundle is whatever was put there, under
+    whatever path: nothing of it raises, not the system's own error over a path it will not
+    name."""
     try:
+        kept = Path(f"{bundle}/package.json")
+        if not kept.is_file():
+            return None
         with kept.open("rb") as held:
             read = json.loads(held.read())
     except (OSError, ValueError, RecursionError):

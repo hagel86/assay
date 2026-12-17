@@ -696,6 +696,35 @@ def test_a_resume_of_a_credentialed_run_whose_config_now_selects_nothing_is_refu
     assert sandbox.calls == []
 
 
+def test_the_probe_is_asked_about_the_image_of_a_credentialed_arm_s_first_trial(
+    tmp_path: Path,
+) -> None:
+    """The probe is a throwaway container, and runs in an image a credentialed trial will run
+    in: the image of the task of the credentialed arm's first trial. Kills the mutant that asks
+    the probe about no image."""
+    cfg, trees = _seed_env(tmp_path, n_tasks=1, with_cred=True)
+    with FileCatalog(cfg.catalog_path()) as cat:
+        image = select_tasks(cat, cfg).tasks[0].image
+    asked: list[str | None] = []
+
+    def passes(asked_for: str) -> bool:
+        asked.append(asked_for)
+        return True
+
+    out = run_eval(
+        cfg,
+        epochs=1,
+        adapter_factory=_adapter_factory(2),
+        sandbox=_passes(2),
+        trees=trees,
+        grader=_graded(2),
+        egress_preflight=passes,
+    )
+
+    assert out == _said(0, out.run_id, "finished", 2, 2)
+    assert asked == [image]
+
+
 # ---- What a run makes for itself when none is given ------------------------------------
 
 

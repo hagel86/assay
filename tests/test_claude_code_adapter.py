@@ -937,3 +937,19 @@ def test_a_package_json_that_is_a_pipe_is_not_waited_on(tmp_path: Path) -> None:
     asking.join(timeout=5)
 
     assert answered == [None]
+
+
+def test_a_bundle_path_the_system_will_not_name_gives_none(tmp_path: Path) -> None:
+    """A path is not always one the system will look up: a part of it longer than it names
+    raises its own error, before any file is opened. None is read there, as where no file is,
+    and nothing raises — the error is the system's, as one of a file that cannot be opened
+    is. Kills the reading that asks whether it is a file outside the guard."""
+    bundle = tmp_path / ("long" * 100)
+    assert len(bundle.name) > 255
+
+    try:
+        found: object = ClaudeCodeAdapter(_spec()).bundle_version(str(bundle))
+    except OSError as error:
+        found = f"it raised {type(error).__name__}"
+
+    assert found is None
