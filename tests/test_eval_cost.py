@@ -522,6 +522,53 @@ def test_an_arm_whose_trials_with_a_cost_none_passed_says_no_cost_per_passing_tr
     )
 
 
+def test_the_run_page_says_not_measured_where_no_cost_was_reported_and_a_zero_where_zero_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A trial whose harness reported no cost, and an arm none of whose trials did, have ``not
+    measured`` in their cost cells — never ``n/a`` and never a zero. A harness that reported a
+    cost of zero is shown a zero, in its trial's row and in its arm's sum."""
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    build(tmp_path / CATALOG)
+    eval_config = load_eval_config(write_eval_config(tmp_path))
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, eval_config, "zeroed", (ARM_A, ARM_B), status="finished")
+        make_trial(
+            store,
+            "zeroed",
+            ARM_A,
+            TASK_ID,
+            Outcome.PASSED,
+            agent_log_ref=catalog.put_blob(_stream(_result(0.0))),
+        )
+        make_trial(
+            store,
+            "zeroed",
+            ARM_A,
+            OTHER,
+            Outcome.FAILED_TESTS,
+            agent_log_ref=catalog.put_blob(b"no harness said a cost\n"),
+        )
+        make_trial(store, "zeroed", ARM_B, TASK_ID, Outcome.PASSED)
+    with served(review_app(tmp_path, eval_config)) as running:
+        page = running.get("/eval/run/zeroed")
+
+    assert page.status == 200
+    rows = {cells[0]: cells for cells in _cells(page.text, "<h2>Arms</h2>")}
+    assert rows[ARM_A][-1] == (
+        "0.0000 USD total, 0.0000 per trial, 0.0000 per passing trial; 1 of 2 trials had a cost"
+    )
+    assert rows[ARM_B][-1] == "not measured"
+    trials = {(row[0], row[1]): row[-2] for row in _cells(page.text, "<h2>Trials</h2>")}
+    assert trials == {
+        (ARM_A, TASK_ID): "0.0000 USD",
+        (ARM_A, OTHER): "not measured",
+        (ARM_B, TASK_ID): "not measured",
+    }
+    assert "n/a" not in page.text
+
+
 def test_the_run_page_reads_each_trial_s_log_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
