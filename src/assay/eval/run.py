@@ -505,6 +505,26 @@ def run_eval(
             planned_total = len(existing_trials)
         else:
             run_id = str(uuid.uuid4())
+            # Each arm's record is made before the run's row is: an adapter that cannot read
+            # its bundle's version takes the run down here, with nothing half recorded.
+            records: list[EvalArm] = []
+            for arm in planned.arms:
+                harness = config.harness_by_name(arm.harness)
+                bundle = _bundle_of(harness)
+                b_digest = bundle_digest(bundle) if bundle is not None else None
+                records.append(
+                    EvalArm(
+                        run_id=run_id,
+                        arm_id=arm.id,
+                        fingerprint=arm_fingerprint(config, arm, bundle_digest=b_digest),
+                        harness=harness.name,
+                        harness_version=_harness_version(adapters[harness.name], harness, bundle),
+                        bundle_digest=b_digest,
+                        credential=arm.credential,
+                        model=arm.model,
+                        params_json=json.dumps(dict(arm.params), sort_keys=True),
+                    )
+                )
             config_blob = cat.put_blob(canonical_json(config).encode("utf-8"))
             store.create_run(
                 run_id=run_id,
@@ -518,26 +538,8 @@ def run_eval(
                 budget_json=canonical_json(config.budget),
                 assay_version=__version__,
             )
-            for arm in planned.arms:
-                harness = config.harness_by_name(arm.harness)
-                b_digest = (
-                    bundle_digest(Path(harness.bundle))
-                    if harness.bundle is not None and Path(harness.bundle).is_dir()
-                    else None
-                )
-                store.add_arm(
-                    EvalArm(
-                        run_id=run_id,
-                        arm_id=arm.id,
-                        fingerprint=arm_fingerprint(config, arm, bundle_digest=b_digest),
-                        harness=harness.name,
-                        harness_version=harness.version,
-                        bundle_digest=b_digest,
-                        credential=arm.credential,
-                        model=arm.model,
-                        params_json=json.dumps(dict(arm.params), sort_keys=True),
-                    )
-                )
+            for record in records:
+                store.add_arm(record)
             store.plan_trials(
                 run_id, [(item.arm_id, item.task_id, item.epoch) for item in planned.items]
             )
@@ -733,6 +735,23 @@ def run_eval(
             arms=arm_ids,
             backend=config.sandbox.backend,
         )
+
+
+def _bundle_of(harness: HarnessSpec) -> Path | None:
+    """The harness's bundle where the config names a directory; None where it names none, or
+    what is not there."""
+    if harness.bundle is None or not Path(harness.bundle).is_dir():
+        return None
+    return Path(harness.bundle)
+
+
+def _harness_version(adapter: HarnessAdapter, harness: HarnessSpec, bundle: Path | None) -> str:
+    """The version of ``harness`` an arm's record keeps: the one its config gives and, where it
+    gives none, the one its adapter reads off its bundle; "" where neither says. An arm's
+    fingerprint is another matter: it hashes the configured version, whatever a bundle said."""
+    if harness.version:
+        return harness.version
+    return (adapter.bundle_version(bundle) or "") if bundle is not None else ""
 
 
 def _openshell_refusal(sandbox: OpenShellBackend, findings: Path) -> str | None:

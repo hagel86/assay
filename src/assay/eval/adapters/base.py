@@ -62,7 +62,8 @@ class AgentReport:
 
 
 class HarnessAdapter(ABC):
-    """Pure adapter: builds the command and parses process output without I/O."""
+    """Builds the command and parses the agent's output without I/O — saving one read,
+    ``bundle_version``, which a run makes once when it is planned."""
 
     kind: ClassVar[str]
 
@@ -77,7 +78,8 @@ class HarnessAdapter(ABC):
 
     def bundle_version(self, bundle: Path) -> str | None:
         """The version of the harness in ``bundle``, where the adapter knows where a bundle
-        keeps it; None where it does not, as this default does."""
+        keeps it; None where it does not, as this default does. A run asks once, when it is
+        planned, for a harness whose config gives no version."""
         return None
 
 

@@ -25,6 +25,8 @@ from assay.eval.flags import MEANINGS
 from assay.eval.metrics import (
     BY_HARNESS,
     BY_MODEL,
+    UNKNOWN,
+    UNKNOWN_VERSION,
     Called,
     Cohort,
     Counted,
@@ -1102,7 +1104,7 @@ def _chosen_row(
     it is unreliable where the report does, and how many of its trials the token cap cut off
     where any were."""
     arm = member.arm
-    named = t(f"{arm.harness} {arm.harness_version}")
+    named = t(_versioned(arm.harness, arm.harness_version))
     if not of_first:
         return _OTHER_ROW.format(arm=t(member.ref), said=_OTHER_COHORT)
     report = reports[member.run.run_id]
@@ -1839,7 +1841,8 @@ def _step_of(moment: Moment, facet: str) -> charts.Step:
     if report is None:
         return NO_POINT
     at = _instant(moment.run.created_at)
-    note = moment.arm.harness_version if facet == BY_HARNESS else ""
+    # by harness a point is noted with its version, said unknown where none was recorded
+    note = (moment.arm.harness_version or UNKNOWN) if facet == BY_HARNESS else ""
     step = charts.Step(
         at=at,
         rate=report.pass_at_1,
@@ -1865,7 +1868,7 @@ def _trend_row(t: Pen, moment: Moment) -> str:
         created=f'<time datetime="{t(made.isoformat())}">{t(made.strftime(_STAMP))}</time>',
         model=t(arm.model),
         harness=t(arm.harness),
-        version=t(arm.harness_version),
+        version=t(_versioned("", arm.harness_version).strip()),
         href=t(quote(run.run_id, safe="")),
         run=t(run.run_id),
         arm=t(arm.arm_id),
@@ -2081,7 +2084,7 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
     )
     return _ARM_ROW.format(
         arm=its,
-        harness=t(f"{arm.harness} {arm.harness_version}"),
+        harness=t(_versioned(arm.harness, arm.harness_version)),
         model=t(arm.model),
         tasks=t(arm.n_tasks),
         epochs=t(arm.k_epochs),
@@ -2108,6 +2111,12 @@ def _cut_note(cut: int, arm: ArmReport) -> str:
     cut off by the token cap, and nothing where none were."""
     said = cut_off_mark(cut, arm.finished_trials)
     return f" ({said}{_LOWER_BOUNDS})" if said else ""
+
+
+def _versioned(harness: str, version: str) -> str:
+    """A harness and its version as a cell names them, and "version unknown" where none was
+    recorded."""
+    return f"{harness} {version or UNKNOWN_VERSION}"
 
 
 def _pass_rate(t: Pen, arms: Sequence[ArmReport]) -> str:
