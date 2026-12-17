@@ -139,7 +139,7 @@ def test_an_adapter_that_cannot_read_its_bundle_s_version_takes_the_run_down_unr
     """A hook that raises is a broken adapter, and is not passed over as a version unknown: the
     run does not start, and no run and no arm are recorded."""
 
-    def broken(self: ClaudeCodeAdapter, bundle: Path) -> str | None:
+    def broken(self: ClaudeCodeAdapter, bundle: str) -> str | None:
         raise RuntimeError("the bundle cannot be read")
 
     with monkeypatch.context() as patched:
