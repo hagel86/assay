@@ -492,12 +492,15 @@ the figures below assume q = 0.2.</p>
 </dl>
 <p>Command: <code>assay eval run --config {path}</code></p>
 """
-_PLAN_ARMS_TABLE = """{table}<thead><tr><th scope="col">Arm</th><th scope="col">Harness</th><th scope="col">Model</th></tr></thead>
+_PLAN_ARMS_TABLE = (
+    """{table}<thead><tr><th scope="col">Arm</th><th scope="col">Harness</th>"""
+    """<th scope="col">Model</th></tr></thead>
 <tbody>
 {rows}</tbody>
 </table>
 </div>
 """
+)
 _PLAN_ARM_ROW = '<tr><th scope="row">{arm}</th><td>{harness}</td><td>{model}</td></tr>\n'
 _Q = 0.2  # the discordance the page assumes, as its note says: how many tasks the arms split on
 _GAP = 0.05  # the gap of pass rate the page gives the power of: five points
