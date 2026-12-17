@@ -59,6 +59,7 @@ from assay.eval.config import load_eval_config
 from assay.eval.report import build_report
 from assay.eval.store import EvalArm, EvalStore
 from assay.types import Outcome
+from assay.web import charts
 from assay.web.eval_pages import _arm_row
 from assay.web.pages import Pen
 
@@ -509,11 +510,9 @@ def test_run_page_has_pass_rate_chart_and_matching_table(site: Site, tmp_path: P
         ], row
         assert labels[index] == arm["arm_id"]
         assert text_of(tagged(wide, "chart-value")[index]) == row[2]
-        (whisker,) = [
-            one
-            for one in tagged(wide, "whisker")
-            if attr(one, "class").endswith(f"series-{index % 4 + 1}")
-        ]
+        # drawn in the colour of its model
+        series = f"series-{charts.colours([arm['model']])[arm['model']]}"
+        (whisker,) = [one for one in tagged(wide, "whisker") if attr(one, "class").endswith(series)]
         low, high = arm["bootstrap_ci"]
         assert (attr(whisker, "y1"), attr(whisker, "y2")) == (_y(high), _y(low))
 
@@ -526,8 +525,9 @@ def test_the_chart_says_which_arm_is_highest_and_draws_an_unreliable_arm_hollow(
     (summary,) = re.findall(r'<p class="summary">(.*?)</p>', section(page), re.S)
     assert summary == "arm-a has the highest pass rate, 100.0%."
     wide, _ = svgs(page)[0]
+    # each in the colour of its model, m1 and m2
     assert [attr(one, "class") for one in tagged(wide, "point-hollow")] == [
-        "point-hollow series-1",
+        "point-hollow series-3",
         "point-hollow series-2",
     ]
     assert not tagged(wide, "point")

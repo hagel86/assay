@@ -8,7 +8,7 @@ what ``assay eval compare --json`` prints.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from operator import attrgetter
@@ -66,6 +66,7 @@ from assay.eval.report import (
 from assay.eval.run import plan
 from assay.eval.stats import dropped_tasks
 from assay.eval.store import (
+    EvalArm,
     EvalArtifact,
     EvalRun,
     EvalStore,
@@ -983,9 +984,9 @@ def _pass_rates(
     comparisons: Sequence[Comparison],
 ) -> str:
     """The pass rate per arm chosen: a chart over the arms of the ``cohort`` — the pair's first
-    arm's — that have a rate, and under it a table of every arm chosen, in the order chosen —
-    each of that cohort with what its run's report says of it, and each of another cohort as
-    not charted."""
+    arm's — that have a rate, each in the colour of its model, and under it a table of every
+    arm chosen, in the order chosen — each of that cohort with what its run's report says of
+    it, and each of another cohort as not charted."""
     charted = cohort.members
     said = {
         (report.run_id, arm.arm_id): arm
@@ -1001,12 +1002,14 @@ def _pass_rates(
         _chosen_row(t, store, reports, said, member, of_first, pair, comparison)
         for member, of_first in (placed[ref] for ref in chosen)
     )
+    keyed = _key_by([member.arm for member in charted])
     points = []
     for member in charted:
         one = said.get(_key(member))
         if one is None:
             continue
-        if (point := _point_named(_arm_named(member, charted), one)) is not None:
+        named = _arm_named(member, charted)
+        if (point := _point_named(named, one, keyed(member.arm))) is not None:
             points.append(point)
     return _RATES.format(
         chart=charts.dot_whisker(points, t, id="compare", note=_dots_note(comparison, said, pair)),
@@ -1430,10 +1433,12 @@ def _cost_row(
 
 def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | None]) -> str:
     """Each arm of the ``cohort`` charted by what it cost per trial against its pass rate: a
-    scatter of the arms that have both, and a table of every arm with its cost, its rate and
-    its interval — an arm without a cost says so and is not plotted. Where a plotted arm's
-    report stands on fewer than ten tasks, the section says so."""
+    scatter of the arms that have both, each in the colour the chart above gives it, and a
+    table of every arm with its cost, its rate and its interval — an arm without a cost says
+    so and is not plotted. Where a plotted arm's report stands on fewer than ten tasks, the
+    section says so."""
     found = {member: _arm_of(reports, member) for member in cohort.members}
+    keyed = _key_by([member.arm for member in cohort.members])
     plotted: list[Member] = []
     spots: list[charts.Spot] = []
     for member, arm in found.items():
@@ -1451,6 +1456,7 @@ def _cost_against_rate(t: Pen, cohort: Cohort, reports: Mapping[str, Report | No
                     arm.pass_at_1,
                     arm.bootstrap_ci[0],
                     arm.bootstrap_ci[1],
+                    key=keyed(member.arm),
                 )
             )
     return _COST_RATE.format(
@@ -1734,7 +1740,14 @@ def _trends_of(
     if not found.series:
         return _TIMELINE + _NO_POINTS
     drawn = [
-        (one, charts.Track(one.name, tuple(_step_of(each, facet) for each in one.moments)))
+        (
+            one,
+            charts.Track(
+                one.name,
+                tuple(_step_of(each, facet) for each in one.moments),
+                key=one.name,
+            ),
+        )
         for one in found.series
     ]
     tracks = tuple(track for _, track in drawn)
@@ -2041,9 +2054,10 @@ def _cut_note(cut: int, arm: ArmReport) -> str:
 
 
 def _pass_rate(t: Pen, arms: Sequence[ArmReport]) -> str:
-    """A run's pass rate per arm: the chart over the arms that have a rate, and under it the
-    table of every arm with what the report says of it."""
-    points = [one for arm in arms if (one := _point(arm)) is not None]
+    """A run's pass rate per arm: the chart over the arms that have a rate, each in the colour
+    of its model, and under it the table of every arm with what the report says of it."""
+    keyed = _key_by(arms)
+    points = [one for arm in arms if (one := _point(arm, keyed(arm))) is not None]
     rows = [
         _rate_row(
             t,
@@ -2081,20 +2095,28 @@ def _unreported_pass_rate(t: Pen, store: EvalStore, run_id: str) -> str:
     return _rate_section(charts.nothing_to_draw(), rows)
 
 
-def _point(arm: ArmReport) -> charts.Point | None:
-    """The arm as a point to draw, named by its id, or ``None`` where the report gave it no
-    rate."""
-    return _point_named(arm.arm_id, arm)
+def _point(arm: ArmReport, key: str) -> charts.Point | None:
+    """The arm as a point to draw, named by its id and coloured by ``key``, or ``None`` where
+    the report gave it no rate."""
+    return _point_named(arm.arm_id, arm, key)
 
 
-def _point_named(named: str, arm: ArmReport) -> charts.Point | None:
-    """The arm as a point to draw under the name ``named``, or ``None`` where the report gave
-    it no rate: the report gives an arm its rate and its interval together or neither."""
+def _point_named(named: str, arm: ArmReport, key: str) -> charts.Point | None:
+    """The arm as a point to draw under the name ``named``, in the colour of ``key``, or
+    ``None`` where the report gave it no rate: the report gives an arm its rate and its
+    interval together or neither."""
     if arm.pass_at_1 is None:
         return None
     assert arm.bootstrap_ci is not None  # given with the rate
     low, high = arm.bootstrap_ci
-    return charts.Point(named, arm.pass_at_1, low, high, arm.n_tasks, arm.unreliable)
+    return charts.Point(named, arm.pass_at_1, low, high, arm.n_tasks, arm.unreliable, key)
+
+
+def _key_by(arms: Sequence[ArmReport | EvalArm]) -> Callable[[ArmReport | EvalArm], str]:
+    """What gives each of the ``arms`` of one chart its colour: its model, or its harness where
+    the arms are all of one model — so that a model, or a harness, is the same colour on every
+    page, whatever the order of the arms."""
+    return attrgetter("model" if len({one.model for one in arms}) > 1 else "harness")
 
 
 def _rate_section(chart: str, rows: Sequence[str]) -> str:

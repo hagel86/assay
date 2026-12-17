@@ -5,9 +5,10 @@ it reads nothing and writes nothing. Every word it is given is raw text, cut to 
 first and escaped after, never the other way round; its ``id`` alone is the page's own word,
 as a table's kind is, and is written as it is given. Its colours are class names the style
 sheet holds, so no chart carries a style attribute or a style sheet of its own, which the
-content security policy allows none of. To a reader a chart is one image — ``role="img"``,
-named by its title and told by its description — and its description says what the summary
-line under it says.
+content security policy allows none of. A mark given a key takes its colour from the key, so
+that a series is one colour on every page; one given no key takes it from its place. To a
+reader a chart is one image — ``role="img"``, named by its title and told by its description
+— and its description says what the summary line under it says.
 
 Each chart is drawn twice: wide, for a window of 30rem and more, and narrow for one under
 that; the style sheet shows one drawing and hides the other. Both are drawn in a ``viewBox``
@@ -17,7 +18,9 @@ of fixed proportions and scaled to the page they stand in, and no text of either
 
 from __future__ import annotations
 
+import hashlib
 import math
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -58,6 +61,8 @@ class Point:
     high: float
     n: int
     hollow: bool = False
+    # What gives the point its colour: the same key, the same colour on every page. None, and
+    # it takes the colour of its place.
     key: str | None = None
 
 
@@ -113,8 +118,9 @@ def _wide(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> st
     slot = (_WIDE_RIGHT - _WIDE_LEFT) / len(points)  # the width one arm's column has
     # a name under its point is turned to fit; where the arms are crowded it is cut shorter
     limit = 16 if len(points) <= _CROWDED else 10
+    classes = _classes([one.key for one in points], _PLACES)
     for index, point in enumerate(points):
-        series = _series(index)
+        series = f"series-{classes[index]}"
         center = _WIDE_LEFT + slot * (index + 0.5)
         x = _n(center)
         kept = _n(_inside(center, _WIDE_LEFT, _WIDE_RIGHT))
@@ -153,8 +159,9 @@ def _narrow(points: Sequence[Point], t: Pen, id: str, said: str, title: str) -> 
             f'<text class="tick" x="{x}" y="{_n(rows + 20)}" text-anchor="middle">'
             f"{_tick(tick)}</text>\n"
         )
+    classes = _classes([one.key for one in points], _PLACES)
     for index, point in enumerate(points):
-        series = _series(index)
+        series = f"series-{classes[index]}"
         row = 16.0 + _ROW * index + _ROW / 2
         y = _n(row)
         up, down = _n(row - 5), _n(row + 5)
@@ -252,18 +259,48 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _series(index: int) -> str:
-    """The class of the colour an arm's mark takes: the four there are, in order and round."""
-    return f"series-{index % 4 + 1}"
+PALETTE = 8  # the colours the style sheet gives a chart's series, the classes series-1 to -8
+_PLACES = 4  # the colours a mark given no key takes by its place, in order and round
+
+
+def colours(keys: Sequence[str]) -> dict[str, int]:
+    """The series class of each of the ``keys``: the colour of the palette its key falls on —
+    the same on every page, in every process and whatever the order it is named in — so long
+    as no other key falls on it. Where more do, the first of them as text is sorted keeps the
+    colour and each other takes the first colour of the palette that no key falls on; where
+    the palette has none left, it shares the one it falls on."""
+    fallen = {key: _falls_on(key) for key in keys}
+    on = Counter(fallen.values())
+    free = [number for number in range(1, PALETTE + 1) if number not in on]
+    kept: set[int] = set()
+    classes: dict[str, int] = {}
+    for number, key in sorted((number, key) for key, number in fallen.items()):
+        if on[number] == 1 or number not in kept:
+            kept.add(number)
+            classes[key] = number
+        else:
+            classes[key] = free.pop(0) if free else number
+    return classes
+
+
+def _falls_on(key: str) -> int:
+    """Where ``key`` falls in the palette: the number of its series class, a digest of its
+    characters."""
+    return hashlib.sha256(key.encode("utf-8")).digest()[0] % PALETTE + 1
+
+
+def _classes(keys: Sequence[str | None], places: int) -> list[int]:
+    """The series class of each mark: by its key where it has one — one colour to a key among
+    the ``keys``, so that each two are told apart where the palette allows — and by its place
+    among the ``places`` where it has none."""
+    by_key = colours([key for key in keys if key is not None])
+    return [
+        by_key[key] if key is not None else index % places + 1 for index, key in enumerate(keys)
+    ]
 
 
 def _mark(point: Point) -> str:
     return "point-hollow" if point.hollow else "point"
-
-
-def colours(keys: Sequence[str]) -> dict[str, int]:
-    """The series class of each of the ``keys``."""
-    return dict.fromkeys(keys, 1)
 
 
 _GAP = 4.0  # between the two bars of one arm, wide
@@ -568,6 +605,7 @@ class Spot:
     rate: float
     low: float
     high: float
+    # As a point's: what gives the spot its colour, and None for the colour of its place.
     key: str | None = None
 
 
@@ -646,8 +684,9 @@ def _scatter(
             f'<text class="tick" x="{kept}" y="{_n(frame.cost_y)}" text-anchor="middle">'
             f"{t(words)}</text>\n"
         )
+    classes = _classes([one.key for one in spots], _PLACES)
     for index, one in enumerate(spots):
-        series = _series(index)
+        series = f"series-{classes[index]}"
         where = _across(frame, reach, one.cost)
         x = _n(where)
         top, bottom, at = (_n(_down(frame, value)) for value in (one.high, one.low, one.rate))
@@ -715,6 +754,7 @@ class Track:
 
     name: str
     steps: tuple[Step, ...]
+    # What gives the series its shape and its colour, and None for those of its place.
     key: str | None = None
 
 
@@ -845,6 +885,7 @@ def _time_drawing(
             f'text-anchor="end">{_tick(tick)}</text>\n'
         )
     earlier: float | None = None  # the instant of the mark before this one
+    classes = _classes([one.key for one in tracks], len(_SHAPES))
     for share in (0.5,) if first == last else _FOURTHS:
         x = frame.left + (frame.right - frame.left) * share
         when = first + (last - first) * share
@@ -857,7 +898,7 @@ def _time_drawing(
         )
         earlier = when
     for index, track in enumerate(tracks):
-        series = f"series-{_shape_of(index) + 1}"
+        series = f"series-{classes[index]}"
         before: tuple[str, str] | None = None  # the point before this one in the series
         for step in track.steps:
             if step.rate is None:
@@ -870,7 +911,7 @@ def _time_drawing(
                 )
             before = place
     for index, track in enumerate(tracks):
-        series = f"series-{_shape_of(index) + 1}"
+        series = f"series-{classes[index]}"
         for step in track.steps:
             if step.rate is None:
                 continue
@@ -885,7 +926,7 @@ def _time_drawing(
                 out.append(
                     f'<line class="cap {series}" x1="{near}" y1="{y}" x2="{far}" y2="{y}"/>\n'
                 )
-            out.append(_shaped(index, step.hollow, (x, _y(step.rate))) + "\n")
+            out.append(_shaped(classes[index] - 1, step.hollow, (x, _y(step.rate))) + "\n")
             if step.note:
                 over = _n(max(_y(step.rate) - _NOTE_ABOVE, _NOTE_TOP))
                 kept = _kept_in(x, step.note, frame, frame.left, frame.right)
@@ -897,17 +938,10 @@ def _time_drawing(
     return "".join(out)
 
 
-def _shape_of(index: int) -> int:
-    """The shape and the colour a series takes by its number: the eight there are, in order
-    and round."""
-    return index % len(_SHAPES)
-
-
-def _shaped(index: int, hollow: bool = False, at: tuple[float, float] | None = None) -> str:
-    """The mark of the series ``index`` — its shape and its colour — hollow where ``hollow``
-    and filled where not, standing at ``at`` where one is given, and about the origin where
-    none is, as in a legend."""
-    number = _shape_of(index)
+def _shaped(number: int, hollow: bool = False, at: tuple[float, float] | None = None) -> str:
+    """The mark of the series class ``number + 1`` — the shape that goes with that colour —
+    hollow where ``hollow`` and filled where not, standing at ``at`` where one is given, and
+    about the origin where none is, as in a legend."""
     name, tag, inside = _SHAPES[number]
     classes = f"mark mark-{name} {'point-hollow ' if hollow else ''}series-{number + 1}"
     if name in _LINES:
@@ -921,10 +955,13 @@ def _time_legend(tracks: Sequence[Track], t: Pen, hollow: int | None) -> str:
     where any step is drawn so: the mark of ``hollow``, the first series with one, drawn as it
     is on the plot — in its shape and its colour — and none where ``hollow`` is None."""
     out = ['<ul class="legend">\n']
+    classes = _classes([one.key for one in tracks], len(_SHAPES))
     for index, track in enumerate(tracks):
-        out.append(f"<li>{_MARK}{_shaped(index)}</svg> {t(_cut(track.name, 16))}</li>\n")
+        out.append(
+            f"<li>{_MARK}{_shaped(classes[index] - 1)}</svg> {t(_cut(track.name, 16))}</li>\n"
+        )
     if hollow is not None:
-        out.append(f"<li>{_MARK}{_shaped(hollow, True)}</svg> {HOLLOW}</li>\n")
+        out.append(f"<li>{_MARK}{_shaped(classes[hollow] - 1, True)}</svg> {HOLLOW}</li>\n")
     out.append("</ul>\n")
     return "".join(out)
 

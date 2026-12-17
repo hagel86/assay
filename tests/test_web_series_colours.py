@@ -59,7 +59,7 @@ def _legend(page: str) -> dict[str, str]:
     """A timeline's legend: each series' name and the class of the series its mark is drawn
     in."""
     return {
-        name: re.search(r"series-\d+", mark).group()
+        name: re.findall(r"series-\d+", mark)[0]
         for mark, name in re.findall(
             r'<li><svg class="swatch-mark"[^>]*>(<[^>]+>).*?</svg> (.*?)</li>', page
         )

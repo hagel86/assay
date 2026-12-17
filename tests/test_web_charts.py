@@ -1794,11 +1794,15 @@ def test_a_timeline_s_series_with_a_key_takes_its_shape_and_its_colour_from_it()
 
     for tracks in (keyed, keyed[::-1]):
         wide, _ = svg_of(_timeline(tracks))
-        keys = [one.key for one in tracks]
-        assert [attr(one, "class") for one in tagged(wide, "mark")] == [mark[key] for key in keys]
+        keys = [one.name for one in tracks]  # each series is keyed by its name
+        # each series has two points: a mark and an interval for each, a cap at each end, and
+        # one line between them
+        assert [attr(one, "class") for one in tagged(wide, "mark")] == [
+            mark[key] for key in keys for _ in (0, 1)
+        ]
         assert _series_of(wide, "trend") == [colour[key] for key in keys]
-        assert _series_of(wide, "whisker") == [colour[key] for key in keys] * 2
-        assert _series_of(wide, "cap") == [colour[key] for key in keys for _ in (0, 1)] * 2
+        assert _series_of(wide, "whisker") == [colour[key] for key in keys for _ in (0, 1)]
+        assert _series_of(wide, "cap") == [colour[key] for key in keys for _ in range(4)]
     found = re.findall(
         r'<li><svg class="swatch-mark"[^>]*>(<[^>]+>).*?</svg> (.*?)</li>', _timeline(keyed)
     )
