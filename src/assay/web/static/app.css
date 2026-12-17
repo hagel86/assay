@@ -510,19 +510,28 @@ th[scope="row"] {
   white-space: nowrap;
 }
 
-/* the arms table of a run's page and the table of arms of a compare page carry more columns
-   than a wide window holds with every heading on one line: their column headings wrap where
-   they must, so that their last columns are not kept behind the scroll of the box around
-   them */
-.arms th[scope="col"],
-.pass-rate th[scope="col"] {
+/* the arms table of a run's page carries more columns than a wide window holds with every
+   heading on one line: its column headings wrap where they must, so that its last columns are
+   not kept behind the scroll of the box around it */
+.arms th[scope="col"] {
   white-space: normal;
+}
+
+/* the table of arms of a compare page carries more columns than a wide window holds with every
+   heading on one line too, and its headings wrap in a window of 30rem and more. Under that
+   the table scrolls sideways whatever its headings do, and a heading wrapped would take the
+   room of the rows under the heading that stays; the run page's table of the same class
+   keeps its headings on one line there for the same reason */
+@media (min-width: 30rem) {
+  .pass-rate th[scope="col"] {
+    white-space: normal;
+  }
 }
 
 /* a run's arms table carries fourteen columns in the width of a wide window, and the last,
    an arm's cost, came shortest: one sentence in the narrowest column of all, a line to two
-   words. Its cells stand closer together, and the cost column keeps the room a figure of that
-   cost needs to stand on one line */
+   words. The cells of the arms tables, a plan's three-column one too, stand closer together,
+   and a run's keeps the room a figure of its cost needs to stand on one line */
 .arms th,
 .arms td {
   padding-left: 0.5rem;
