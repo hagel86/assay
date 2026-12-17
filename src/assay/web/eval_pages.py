@@ -471,7 +471,7 @@ def runs_page(store: EvalStore, t: Pen) -> Response:
     shown = (
         _RUNS_TABLE.format(table=pages.table_box("runs", "Runs"), rows=rows) if rows else _NO_RUNS
     )
-    return pages.page(t, 200, "Eval runs", _RUNS.format(runs=shown))
+    return pages.page(t, 200, "Runs", _RUNS.format(runs=shown))
 
 
 _PLAN = """{head}<p>What the loaded eval config would run, without running it.</p>
