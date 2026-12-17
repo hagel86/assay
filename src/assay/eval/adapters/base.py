@@ -5,7 +5,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import ClassVar
 
 from assay.config.redact import looks_like_credential
@@ -62,8 +61,7 @@ class AgentReport:
 
 
 class HarnessAdapter(ABC):
-    """Builds the command and parses the agent's output without I/O — saving one read,
-    ``bundle_version``, which a run makes once when it is planned."""
+    """Pure adapter: builds the command and parses process output without I/O."""
 
     kind: ClassVar[str]
 
@@ -76,10 +74,12 @@ class HarnessAdapter(ABC):
     @abstractmethod
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport: ...
 
-    def bundle_version(self, bundle: Path) -> str | None:
-        """The version of the harness in ``bundle``, where the adapter knows where a bundle
-        keeps it; None where it does not, as this default does. A run asks for it for each arm
-        of a harness whose config gives no version, when the run is planned."""
+    def bundle_version(self, bundle: str) -> str | None:
+        """The version of the harness in ``bundle``, the path of its bundle directory, where the
+        adapter knows where a bundle keeps it; None where it does not, as this default does.
+
+        The one read an adapter makes, and not of a trial: a run asks for it for each arm of a
+        harness whose config gives no version, when the run is planned."""
         return None
 
 

@@ -3000,6 +3000,7 @@ THREEFOLD = "threefold-2026-12-11"  # one arm, one task at three epochs: passed,
 ERRORS = "errors-2026-12-11"  # one arm whose two finished trials were an infra and a grader error
 UNWAITING = "unwaiting-2026-12-11"  # an arm of another cohort, its one trial never finished
 SPLIT_TWICE = "split-twice-2026-12-12"  # one arm, two tasks that each score between 0 and 1
+TWO_SPLIT_ARMS = "two-split-arms-2026-12-13"  # two arms, each with a task scoring between 0 and 1
 UNFINISHED = "unfinished-2026-12-12"  # two arms: one passed its task, the other's never finished
 EARLY = "github:acme/gone:zzz"  # of SPLIT_TWICE, planned first and sorting after LATE
 LATE = "github:acme/gone:aaa"
@@ -3011,6 +3012,14 @@ def wilson_note(page: str) -> str:
     found = re.findall(r'<p class="note">(Wilson CI.*?)</p>', rates(page), re.S)
     assert len(found) <= 1, "the page says why once"
     return _text(found[0]) if found else ""
+
+
+def under_the_table(page: str) -> str:
+    """What stands between the end of the table of arms' box and the next heading, as the page
+    holds it: a note, or nothing."""
+    closed = "</table>\n</div>"
+    tail = _after(_after(page, '<table class="pass-rate">'), closed)
+    return tail[len(closed) : tail.index("<h2>")].strip()
 
 
 @pytest.fixture
@@ -3079,7 +3088,7 @@ def test_no_note_stands_where_every_arm_s_task_scores_0_or_1(stored: Site) -> No
     assert all(re.fullmatch(r"\[[0-9.]+%, [0-9.]+%\]", one[5]) for one in arm_rows(page))
     assert wilson_note(page) == ""
     assert page.count("Wilson CI") == 1
-    assert rates(page).endswith("</table>\n</div>")
+    assert under_the_table(page) == ""
 
 
 def test_an_arm_that_is_not_charted_is_in_no_note(folded: Site, tmp_path: Path) -> None:
@@ -3135,6 +3144,31 @@ def test_an_arm_whose_own_trials_never_finished_is_said_to_have_no_finished_tria
     assert wilson_note(errors) == (
         f"{WILSON_RULE}, so it is not defined for {ERRORS}:{ARM_A}: no valid trial."
     )
+
+
+def test_where_arms_of_one_run_split_on_different_tasks_each_is_named_with_its_own(
+    folded: Site, tmp_path: Path
+) -> None:
+    """Two arms of one run, each with a task that scores between 0 and 1, and the tasks not the
+    same: each is named with its own task's count, read off its own trials and not off the
+    run's."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=9))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, TWO_SPLIT_ARMS, (ARM_A, ARM_B), status="finished")
+        for arm, task, epochs in (
+            (ARM_A, "github:acme/gone:aaa", (Outcome.PASSED, Outcome.FAILED_TESTS)),
+            (ARM_B, "github:acme/gone:bbb", (Outcome.PASSED, Outcome.PASSED, Outcome.FAILED_TESTS)),
+        ):
+            for epoch, outcome in enumerate(epochs):
+                make_trial(store, TWO_SPLIT_ARMS, arm, task, outcome, epoch=epoch)
+    page = folded.get(_compare_path(f"{TWO_SPLIT_ARMS}:{ARM_A}", f"{TWO_SPLIT_ARMS}:{ARM_B}")).text
+
+    said = (
+        f"{WILSON_RULE}, so it is not defined for {TWO_SPLIT_ARMS}:{ARM_A}: one of its tasks "
+        f"scores 1 of 2; {TWO_SPLIT_ARMS}:{ARM_B}: one of its tasks scores 2 of 3."
+    )
+    assert under_the_table(page) == f'<p class="note">{said}</p>'
 
 
 def test_where_no_split_task_is_found_the_note_names_none_and_the_page_stands(

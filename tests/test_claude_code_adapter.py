@@ -811,13 +811,13 @@ def test_the_version_of_claude_code_is_read_off_its_bundle_s_package_json(
     bundle = tmp_path / "claude-code"
     adapter = ClaudeCodeAdapter(_spec())
 
-    assert adapter.bundle_version(bundle) is None, "no bundle there"
+    assert adapter.bundle_version(str(bundle)) is None, "no bundle there"
     bundle.mkdir()
-    assert adapter.bundle_version(bundle) is None, "no package.json there"
+    assert adapter.bundle_version(str(bundle)) is None, "no package.json there"
     (bundle / "package.json").write_text(
         json.dumps({"name": "@anthropic-ai/claude-code", "version": version}), encoding="utf-8"
     )
-    assert adapter.bundle_version(bundle) == version.strip()
+    assert adapter.bundle_version(str(bundle)) == version.strip()
 
 
 @pytest.mark.parametrize(
@@ -844,7 +844,7 @@ def test_a_package_json_that_names_no_version_gives_none(
     read, and nothing raises."""
     (tmp_path / "package.json").write_bytes(held)
 
-    assert ClaudeCodeAdapter(_spec()).bundle_version(tmp_path) is None, how
+    assert ClaudeCodeAdapter(_spec()).bundle_version(str(tmp_path)) is None, how
 
 
 def test_a_package_json_that_cannot_be_read_gives_none(tmp_path: Path) -> None:
@@ -852,7 +852,7 @@ def test_a_package_json_that_cannot_be_read_gives_none(tmp_path: Path) -> None:
     one: none is read, and nothing raises."""
     (tmp_path / "package.json").mkdir()
 
-    assert ClaudeCodeAdapter(_spec()).bundle_version(tmp_path) is None
+    assert ClaudeCodeAdapter(_spec()).bundle_version(str(tmp_path)) is None
 
 
 # a version as any JSON value has it: text of any character, with and without the space about
@@ -890,7 +890,7 @@ def test_whatever_version_a_bundle_s_package_json_names_it_is_read_whole_or_none
         before + b'{"version": ' + _written(value) + b"}" + after
     )
 
-    found = ClaudeCodeAdapter(_spec()).bundle_version(tmp_path)
+    found = ClaudeCodeAdapter(_spec()).bundle_version(str(tmp_path))
 
     assert found is None or (isinstance(found, str) and _whole(found))
 
