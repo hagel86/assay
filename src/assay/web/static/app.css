@@ -510,6 +510,13 @@ th[scope="row"] {
   white-space: nowrap;
 }
 
+/* the arms table of a run's page carries more columns than a wide window holds with every
+   heading on one line: its column headings wrap where they must, so that its last columns are
+   not kept behind the scroll of the box around it */
+.arms th[scope="col"] {
+  white-space: normal;
+}
+
 /* --- a run's progress ---------------------------------------------------------------------------- */
 
 /* the bar beside the words that name it; where the two do not fit beside each other, in a
