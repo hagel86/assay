@@ -83,11 +83,12 @@ def load_eval_config(path: Path | str) -> EvalConfig:
     is 0 where the file says nothing of how many trials run at once, and on the OpenShell
     backend its limit is 8 where the file says nothing of that — the most that was measured
     at once on one gateway. A document handed to :func:`parse_eval_config` in code keeps
-    the defaults of the types.
+    the defaults of the types. The config says the path it was read from, as it was given,
+    and that is all the path is to it: no part of what the config says.
     """
     p = Path(path)
     doc = parse_yaml(read_config_text(p), p.name)
-    config = parse_eval_config(doc)
+    config = replace(parse_eval_config(doc), given_path=str(path))
     if not isinstance(doc, Mapping):
         return config
     if "max_parallel" not in doc:

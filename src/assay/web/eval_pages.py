@@ -42,6 +42,7 @@ from assay.eval.metrics import (
     trends,
     unmeasured_by,
 )
+from assay.eval.paired import mde, power
 from assay.eval.replay import (
     STDERR,
     STDOUT,
@@ -60,6 +61,7 @@ from assay.eval.report import (
     per_trial_cap,
     render_json,
 )
+from assay.eval.run import plan
 from assay.eval.stats import dropped_tasks
 from assay.eval.store import (
     EvalArtifact,
@@ -69,6 +71,7 @@ from assay.eval.store import (
     EvalTrial,
     RunStatus,
 )
+from assay.eval.tasks import select_tasks
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
 from assay.web import charts, pages
@@ -80,6 +83,7 @@ DEGENERATE = " (degenerate)"  # said of an interval that is one point wide
 
 _RUNS = """<h1>Runs</h1>
 <p>Read-only: these pages read the catalog the eval config names and write nothing.</p>
+<p><a href="/eval/plan">Plan a run</a></p>
 <p><a href="/eval/compare">Compare arms</a></p>
 <p><a href="/eval/trends">Trends</a></p>
 {runs}
@@ -442,6 +446,8 @@ def answer(
     parts = path.split("/")
     if path in ("/eval", "/eval/"):
         return runs_page(store, t)
+    if path == "/eval/plan":
+        return plan_page(catalog, config, t)
     if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
         return _run_page(store, catalog, config, unquote(parts[3]), asked[1], t)
     if path == "/eval/compare":
@@ -466,6 +472,108 @@ def runs_page(store: EvalStore, t: Pen) -> Response:
         _RUNS_TABLE.format(table=pages.table_box("runs", "Runs"), rows=rows) if rows else _NO_RUNS
     )
     return pages.page(t, 200, "Eval runs", _RUNS.format(runs=shown))
+
+
+_PLAN = """{head}<p>What the loaded eval config would run, without running it.</p>
+<dl>
+<dt>Tasks</dt><dd>{tasks}</dd>
+<dt>Epochs</dt><dd>{epochs}</dd>
+<dt>Planned trials</dt><dd>{trials}</dd>
+<dt>Max trials</dt><dd>{max_trials}</dd>
+<dt>Max wall hours</dt><dd>{max_wall_hours}</dd>
+<dt>Max tokens</dt><dd>{max_tokens}</dd>
+<dt>Max tokens per trial</dt><dd>{max_tokens_per_trial}</dd>
+</dl>
+{arms}<h2>What the run could tell</h2>
+<p>How many tasks the arms split on — the discordance, q — is not known before the run, so
+the figures below assume q = 0.2.</p>
+<dl>
+<dt>MDE</dt><dd>{mde}</dd>
+<dt>Power</dt><dd>{power}</dd>
+</dl>
+<p>Command: <code>assay eval run --config {path}</code></p>
+"""
+_PLAN_ARMS_TABLE = (
+    """{table}<thead><tr><th scope="col">Arm</th><th scope="col">Harness</th>"""
+    """<th scope="col">Model</th></tr></thead>
+<tbody>
+{rows}</tbody>
+</table>
+</div>
+"""
+)
+_PLAN_ARM_ROW = '<tr><th scope="row">{arm}</th><td>{harness}</td><td>{model}</td></tr>\n'
+_Q = 0.2  # the discordance the page assumes, as its note says: how many tasks the arms split on
+_GAP = 0.05  # the gap of pass rate the page gives the power of: five points
+_POWER = 0.8  # the power the smallest gap a run could tell is asked for
+_WORKED_OUT = 500  # the tasks up to which the figures are counted exactly: the counting grows
+# past bearing with the tasks, so beyond them the figures stand on this many and say so
+_NOT_COMPUTABLE_N = "Not computable at this n"
+_NO_TASKS = "Not computable: no tasks."
+_NOT_SET = "not set"
+_NO_PATH = "<the path of the eval config>"
+
+
+def plan_page(catalog: FileCatalog, config: EvalConfig, t: Pen) -> Response:
+    """What ``config`` would run, without running it: the tasks it selects over the catalog,
+    its epochs and the trials they plan, each cap of its budget, an arm per row, the smallest
+    gap of pass rate the run could tell and the power of a five-point one, and the command,
+    naming the config by the path it was read from where it says one."""
+    selection = select_tasks(catalog, config)
+    path = config.given_path
+    planned = plan(config, selection)
+    smallest, at_gap = _figures(len(selection.tasks))
+    return pages.page(
+        t,
+        200,
+        "Plan a run",
+        _PLAN.format(
+            head=_head(t, "Plan a run"),  # no crumb: the page above is a destination of the nav
+            tasks=t(str(len(selection.tasks))),
+            epochs=t(str(planned.epochs)),
+            trials=t(str(len(planned.items))),
+            max_trials=t(str(config.budget.max_trials)),
+            max_wall_hours=t(f"{config.budget.max_wall_hours:g}"),
+            max_tokens=t(_cap(config.budget.max_tokens)),
+            max_tokens_per_trial=t(_cap(config.budget.max_tokens_per_trial)),
+            arms=_PLAN_ARMS_TABLE.format(
+                table=pages.table_box("arms", "Arms"),
+                rows="".join(
+                    _PLAN_ARM_ROW.format(arm=t(arm.id), harness=t(arm.harness), model=t(arm.model))
+                    for arm in config.arms
+                ),
+            ),
+            mde=t(smallest),
+            power=t(at_gap),
+            path=t(path if path is not None else _NO_PATH),
+        ),
+    )
+
+
+def _figures(tasks: int) -> tuple[str, str]:
+    """For a run over ``tasks`` tasks: the smallest gap of pass rate it could tell, in points
+    (dp) at the power asked for, and the power it would have for a five-point gap — each in
+    words with what it stands on. Where no gap reaches the power, the first says so rather
+    than a figure; where there are no tasks, both do. Beyond ``_WORKED_OUT`` tasks the figures
+    stand on that many and the first says so."""
+    if tasks == 0:
+        return _NO_TASKS, _NO_TASKS
+    count = min(tasks, _WORKED_OUT)
+    on = f"{count} tasks" if count == tasks else f"{count} of the {tasks} tasks"
+    smallest = mde(count, _Q)  # at the power mde asks for, 0.80, as the words below say
+    told = f"{100 * _GAP:g}-point gap"
+    at_gap = f"{power(count, _Q, _GAP):.2f} at {on}, q = {_Q}, for a {told}"
+    if smallest == _Q:
+        return _NOT_COMPUTABLE_N, at_gap
+    beyond = (
+        "" if count == tasks else f"; beyond {_WORKED_OUT} tasks the figure is not worked out here"
+    )
+    return f"{100 * smallest:.1f} dp at {on}, q = {_Q}, power {_POWER:.2f}{beyond}", at_gap
+
+
+def _cap(value: int | None) -> str:
+    """A budget's cap in words: its number where the config sets one, and that it sets none."""
+    return _NOT_SET if value is None else f"{value:,}"
 
 
 def _head(t: Pen, title: str, *crumbs: tuple[str, str]) -> str:

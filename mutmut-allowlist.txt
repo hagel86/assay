@@ -555,7 +555,7 @@ assay.web.pages.xǁPenǁ_mark__mutmut_9@95dc0eb2: rstrip reads its argument as a
 assay.web.pages.x_said__mutmut_13@fb1abf46: a refusal's nav marks no link, and the nav reads its mark by truth alone, so False and None say the same
 
 # web.eval_pages
-assay.web.eval_pages.x_answer__mutmut_90@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
+assay.web.eval_pages.x_answer__mutmut_99@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
 assay.web.eval_pages.x__facts__mutmut_3@36856edf: facts is "" when the line first runs, so adding to it and setting it are one
 assay.web.eval_pages.x__stored__mutmut_7@43771d11: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.eval_pages.x__trial_href__mutmut_5@7d85c7af: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
@@ -582,3 +582,6 @@ assay.eval.adapters.claude_code.x__objects__mutmut_3@779d1eca: whole is read onl
 assay.eval.adapters.claude_code.x__objects__mutmut_8@146385e2: held is read only by whether it is a dict once a line failed to parse, and "" is as little one as None
 # eval.run: a stream left out reaches print as file=None, which writes to sys.stdout as the default does
 assay.eval.run.x_run_compare__mutmut_4@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
+# eval.types: two defaults written out
+assay.eval.types.x_canonical_json__mutmut_8@5af07b97: ensure_ascii left out is json.dumps's own default, which is True, as it is set to here
+assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insensitive

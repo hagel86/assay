@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -189,6 +189,10 @@ class EvalConfig:
     gateway: GatewayConfig = GatewayConfig()
     stats: StatsSpec = StatsSpec()
     replay: ReplaySpec = ReplaySpec()
+    # Where the config was read from, where it was read from a file, as the path was given. It
+    # is no part of what the config says: it takes part in neither equality nor the canonical
+    # form, so neither in a config's hash nor in what a run stores of it.
+    given_path: str | None = field(default=None, compare=False)
 
     def catalog_path(self) -> Path:
         return Path(urlsplit(self.catalog).path)

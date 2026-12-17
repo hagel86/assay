@@ -1127,3 +1127,16 @@ def test_the_heading_cells_of_the_runs_table_and_of_the_arms_table_say_they_head
         (head, *_) = re.findall(r"<thead>(.*?)</thead>", table, re.S)
         cells = [cell.strip() for cell in re.findall(r"<th([^>]*)>", head)]
         assert cells and cells == ['scope="col"'] * len(cells), (table[:80], cells)
+
+
+def test_the_arms_table_of_a_run_page_opens_with_its_name_and_its_caption(site: Site) -> None:
+    """Under its heading the table of a run's arms opens as a table of its own: in the box a
+    keyboard enters, named for the page's tables, captioned "Arms" — not a heading over bare
+    rows."""
+    page = site.get(f"/eval/run/{RUN}").text
+
+    assert (
+        '<h2>Arms</h2>\n<div class="table-wrap" tabindex="0" role="region" '
+        'aria-labelledby="arms-caption">\n<table class="arms">\n'
+        '<caption id="arms-caption">Arms</caption>' in page
+    )
