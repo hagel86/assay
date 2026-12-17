@@ -7,22 +7,29 @@ behind a report, and the review config's own credential on the eval pages.
 
 And a run's pass rate per arm: the chart the page draws of it, one image to a reader, and
 the table beside it with the numbers the chart draws.
+And a run's trials as a reader looks for one: by arm, by outcome, never more than a page of
+them without asking, with the way back to all of them.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import re
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
 import pytest
 import yaml
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
-from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, served, shown
+from test_web_app import OTHER, TOKEN, TOKEN_ENV, Site, build, item, served, shown
 from test_web_charts import attr, by_id, smallest_text_px, tagged, text_of
 from test_web_eval_pages import (
     ARM_A,
@@ -33,6 +40,7 @@ from test_web_eval_pages import (
     RUN,
     _after,
     _block,
+    _cells,
     _interval,
     _pct,
     _terms,
@@ -48,8 +56,11 @@ from test_web_eval_pages import (
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
+from assay.eval.report import build_report
 from assay.eval.store import EvalArm, EvalStore
 from assay.types import Outcome
+from assay.web.eval_pages import _arm_row
+from assay.web.pages import Pen
 
 TORN = b"\xff\xfe <not text>"  # bytes that are no UTF-8 text, as a run may keep a patch
 _INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
@@ -147,7 +158,7 @@ def test_the_runs_page_is_titled_eval_runs(site: Site) -> None:
 
     assert page.status == 200
     assert "<title>assay review – Eval runs</title>" in page.text
-    assert "<h1>Eval runs</h1>" in page.text
+    assert "<h1>Runs</h1>" in page.text
 
 
 def test_a_run_that_is_not_stored_is_said_not_found_with_its_name(site: Site) -> None:
@@ -157,6 +168,136 @@ def test_a_run_that_is_not_stored_is_said_not_found_with_its_name(site: Site) ->
     assert "<title>assay review – Not found</title>" in reply.text
     assert "<h1>Not found</h1>" in reply.text
     assert "No eval run is stored for no-such-run." in reply.text
+
+
+def test_a_catalog_with_no_run_is_told_of_it_in_a_note_and_holds_no_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build(tmp_path / CATALOG)
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    eval_config = load_eval_config(write_eval_config(tmp_path))
+    with served(review_app(tmp_path, eval_config)) as empty:
+        reply = empty.get("/eval/")
+
+    assert reply.status == 200
+    assert '<p class="note">No runs yet.</p>' in reply.text
+    assert "<table" not in reply.text
+
+
+# --- the runs table: when each run was made, its trials counted, and each arm linked --------------
+
+NIGHT = "5 trials: 1 failed_tests, 1 grader_error, 1 infra_error, 1 passed; 1 pending"
+
+
+def _bar(done: int, planned: int, words: str) -> str:
+    """A run's progress as its cell's text: the bar, then the words that name it."""
+    return _text(f'<progress value="{done}" max="{planned}"></progress>{words}')
+
+
+def test_the_runs_page_is_headed_runs_and_still_titled_eval_runs(site: Site) -> None:
+    page = site.get("/eval/")
+
+    assert "<h1>Runs</h1>" in page.text
+    assert "<h1>Eval runs</h1>" not in page.text
+
+
+def test_the_runs_table_has_a_column_for_when_a_run_was_made_its_trials_and_its_progress(
+    site: Site,
+) -> None:
+    """The columns are Run, Created, Status, Arms, Trials, Progress. Created is when the run
+    was made, to the minute and in UTC as it is stamped; Trials is how many trials it has,
+    counted whatever their status; Progress is the bar beside the words that say how far it
+    got, as it was."""
+    page = site.get("/eval/").text
+    (head,) = re.findall(r"<thead>(.*?)</thead>", _after(page, "<h1>Runs</h1>"), re.S)
+
+    assert [_text(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head)] == [
+        "Run",
+        "Created",
+        "Status",
+        "Arms",
+        "Trials",
+        "Progress",
+    ]
+    rows = {cells[0]: cells for cells in _cells(page, "<h1>Runs</h1>")}
+    assert rows == {
+        RUN: [RUN, "2026-12-10 21:00", "running", "arm-a (m1), arm-b (m2)", "5", _bar(4, 5, NIGHT)],
+        DAY: [
+            DAY,
+            "2026-12-10 09:00",
+            "finished",
+            "arm-a (m1)",
+            "1",
+            _bar(1, 1, "1 trial: 1 passed"),
+        ],
+    }
+
+
+def test_the_created_cell_is_the_stored_time_rendered_whatever_the_machine_s_zone(
+    site: Site, tmp_path: Path, ten_behind: None
+) -> None:
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        stamped = {run.run_id: run.created_at for run in EvalStore(catalog).list_runs()}
+    rows = {cells[0]: cells for cells in _cells(site.get("/eval/").text, "<h1>Runs</h1>")}
+
+    assert stamped == {RUN: "2026-12-10T21:00:00+00:00", DAY: "2026-12-10T09:00:00+00:00"}
+    assert [rows[run][1] for run in stamped] == ["2026-12-10 21:00", "2026-12-10 09:00"]
+    assert [rows[run][1] for run in stamped] == [
+        datetime.fromisoformat(stamped[run]).strftime("%Y-%m-%d %H:%M") for run in stamped
+    ]
+
+
+def test_each_arm_in_the_runs_table_is_a_link_to_the_comparison_with_it_chosen(site: Site) -> None:
+    page = site.get("/eval/").text
+    chosen = {"arm": f"{RUN}:arm-a"}
+
+    assert urlencode(chosen) == "arm=night-2026-12-09%3Aarm-a"
+    assert (
+        '<td><a href="/eval/compare?arm=night-2026-12-09%3Aarm-a">arm-a (m1)</a>, '
+        '<a href="/eval/compare?arm=night-2026-12-09%3Aarm-b">arm-b (m2)</a></td>' in page
+    )
+    assert '<td><a href="/eval/compare?arm=day-2026-12-08%3Aarm-a">arm-a (m1)</a></td>' in page
+
+
+def test_an_arm_s_link_quotes_its_run_and_arm_and_escapes_its_names(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run and an arm named with what a query and a page read specially: the link quotes
+    both as a query writes them, and the names stand escaped, opening nothing."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    run_id, arm_id, model = 'run "one"&two', "arm/one?", '<img src=x onerror="alert(1)">'
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, run_id, ())
+        store.add_arm(EvalArm(run_id, arm_id, HASH, "fake", "1.0", None, None, model, "{}"))
+        stamped = next(run for run in store.list_runs() if run.run_id == run_id).created_at
+        made = datetime.fromisoformat(stamped).strftime("%Y-%m-%d %H:%M")
+    page = site.get("/eval/").text
+
+    assert _cells(page, "<h1>Runs</h1>")[0] == [
+        run_id,
+        made,
+        "running",
+        f"{arm_id} ({model})",
+        "0",
+        "0 trials",
+    ]
+    assert (
+        f'<td><a href="/eval/compare?{urlencode({"arm": f"{run_id}:{arm_id}"})}">'
+        + html.escape(f"{arm_id} ({model})", quote=True)
+        + "</a></td>"
+        in page
+    )
+    assert '<a href="/eval/run/run%20%22one%22%26two">' in page
+
+
+@pytest.fixture
+def ten_behind(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The machine ten hours behind UTC, as far as this process reads the time."""
+    monkeypatch.setenv("TZ", "HST10")
+    time.tzset()
+    yield
+    time.tzset()
 
 
 def test_a_run_page_is_titled_after_its_run_and_holds_its_flags(site: Site) -> None:
@@ -537,3 +678,429 @@ def test_chart_desc_equals_its_summary(site: Site) -> None:
         assert text_of(by_id(root, desc)) == summary, title
         descs.append(desc)
     assert descs == ["run-desc", "run-narrow-desc"] and summary
+
+
+# --- a run's trials by arm and by outcome ---------------------------------------------------------
+
+ARM_B_TRIALS = [
+    [ARM_B, TASK_ID, "0", "done", "grader_error (no_report)"],
+    [ARM_B, OTHER, "0", "done", "failed_tests"],
+]
+TRIALS = "<h2>Trials</h2>\n"
+LISTED = '<div class="table-wrap"'
+
+
+def _trials(page: str) -> list[list[str]]:
+    """What a run's table of trials says of each trial: its arm, task, epoch, status, outcome."""
+    return [row[:5] for row in _cells(page, TRIALS)]
+
+
+def _over_trials(page: str) -> str:
+    """What the run's page holds from the heading of its trials on."""
+    assert TRIALS in page, "the page has no heading for its trials"
+    return _after(page, TRIALS)[len(TRIALS) :]
+
+
+def test_run_trials_filter_by_arm(site: Site) -> None:
+    whole = site.get(f"/eval/run/{RUN}")
+    page = site.get(f"/eval/run/{RUN}?arm={ARM_B}")
+
+    assert page.status == 200
+    assert len(_trials(whole.text)) == 5
+    assert _trials(page.text) == ARM_B_TRIALS
+    # the page says what it lists, between its heading and its table, and says nothing when it
+    # lists all; everything else on it is the run's own, the filter's or not
+    assert _over_trials(page.text).startswith(
+        f'<p class="note">2 trials of arm {ARM_B}.</p>\n{LISTED}'
+    )
+    assert _over_trials(whole.text).startswith(LISTED)
+    assert _cells(page.text, "<h2>Arms</h2>") == _cells(whole.text, "<h2>Arms</h2>")
+    assert _terms(page.text) == _terms(whole.text)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "trials"),
+    [
+        ("passed", [[ARM_A, TASK_ID, "0", "done", "passed"]]),
+        ("failed_tests", [[ARM_B, OTHER, "0", "done", "failed_tests"]]),
+    ],
+)
+def test_run_trials_filter_by_outcome(site: Site, outcome: str, trials: list[list[str]]) -> None:
+    page = site.get(f"/eval/run/{RUN}?outcome={outcome}")
+
+    assert page.status == 200
+    assert _trials(page.text) == trials
+    assert _over_trials(page.text).startswith(
+        f'<p class="note">1 trial with outcome {outcome}.</p>\n{LISTED}'
+    )
+
+
+def test_a_filter_given_twice_is_read_once_by_its_first_value(site: Site) -> None:
+    """A filter's parameter given more than once in a query is read once, by its first value, as
+    the page's other parameters are."""
+    page = site.get(f"/eval/run/{RUN}?arm={ARM_A}&arm={ARM_B}")
+
+    assert page.status == 200
+    assert {row[0] for row in _trials(page.text)} == {ARM_A}
+    assert _over_trials(page.text).startswith(
+        f'<p class="note">3 trials of arm {ARM_A}.</p>\n{LISTED}'
+    )
+
+
+def test_run_trials_filter_by_arm_and_outcome_together(site: Site) -> None:
+    page = site.get(f"/eval/run/{RUN}?arm={ARM_A}&outcome=infra_error")
+
+    assert page.status == 200
+    assert _trials(page.text) == [[ARM_A, OTHER, "0", "done", "infra_error (sandbox_unavailable)"]]
+    assert _over_trials(page.text).startswith(
+        f'<p class="note">1 trial of arm {ARM_A} with outcome infra_error.</p>\n{LISTED}'
+    )
+
+
+def test_a_filter_that_leaves_no_trial_out_says_so_and_shows_no_table(site: Site) -> None:
+    page = site.get(f"/eval/run/{RUN}?arm={ARM_A}&outcome=failed_tests")
+
+    assert page.status == 200
+    assert _over_trials(page.text).startswith(
+        f"<p>No trial of arm {ARM_A} with outcome failed_tests is stored for this run.</p>\n"
+    )
+    assert '<table class="trials">' not in page.text
+
+
+@pytest.mark.parametrize(
+    ("query", "refusal"),
+    [
+        ("?arm=arm-c", "No arm 'arm-c' is stored for run night-2026-12-09."),
+        ("?arm=", "No arm '' is stored for run night-2026-12-09."),
+        (f"?arm={DAY}:{ARM_A}", f"No arm '{DAY}:{ARM_A}' is stored for run night-2026-12-09."),
+        ("?outcome=pass", "No such outcome: 'pass'."),
+        ("?outcome=pending", "No such outcome: 'pending'."),  # a status is no outcome
+        ("?outcome=", "No such outcome: ''."),
+    ],
+)
+def test_run_trial_filter_rejects_an_unknown_value_with_404(
+    site: Site, query: str, refusal: str
+) -> None:
+    reply = site.get(f"/eval/run/{RUN}{query}")
+
+    assert reply.status == 404
+    assert "<title>assay review – Not found</title>" in reply.text
+    assert shown(refusal) in reply.text
+    assert TRIALS not in reply.text
+
+
+def test_a_run_with_no_trial_says_so_however_it_is_asked_to_be_filtered(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run that stored no trial at all says so without naming a filter, whatever filter is
+    asked: there is nothing for the filter to leave out."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        make_run(EvalStore(catalog), catalog, config, "empty-2026-12-10", (ARM_A,))
+
+    for query in ("", "?arm=arm-a", "?outcome=passed", "?arm=arm-a&outcome=passed"):
+        page = site.get(f"/eval/run/empty-2026-12-10{query}")
+
+        assert page.status == 200, query
+        assert "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n" in page.text, query
+
+
+# --- one page of a run's trials at most, and the way to all of them ------------------------------
+
+REFS = "refs-2026-12-10"  # a run of one passed trial of a record, its statement ref replaced
+MANY = "many-2026-12-11"  # 200 passed trials on one arm, eight trials of every kind on the other
+CAP = 200
+RATES = "github:acme/rates"
+
+
+@pytest.fixture
+def many(site: Site, tmp_path: Path) -> Site:
+    """The site with a run of more trials than its page lists at once."""
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        config = load_eval_config(tmp_path / "assay-eval.yaml")
+        make_run(store, catalog, config, MANY, (ARM_A, ARM_B), status="finished")
+        for number in range(CAP):
+            make_trial(store, MANY, ARM_A, f"{RATES}:{number}", Outcome.PASSED)
+        kinds = (Outcome.PASSED, Outcome.FAILED_TESTS, Outcome.GRADER_ERROR, None)
+        for number in range(8):
+            make_trial(store, MANY, ARM_B, f"{RATES}:b{number}", kinds[number % 4])
+    return site
+
+
+def _tasks(page: str) -> list[str]:
+    return [row[1] for row in _trials(page)]
+
+
+def test_run_trials_are_capped_with_a_show_all_link(many: Site) -> None:
+    """A run's page lists at most two hundred trials, the first two hundred, and says how many
+    it left out with a link to all of them; asked for all, it lists every one and offers no
+    link. Two hundred exactly is a page whole, with nothing left out to link to."""
+    page = many.get(f"/eval/run/{MANY}")
+    whole = many.get(f"/eval/run/{MANY}?arm={ARM_A}")
+    one_over = many.get(f"/eval/run/{MANY}?outcome=passed")
+    every = many.get(f"/eval/run/{MANY}?all=1")
+
+    tasks = _tasks(page.text)
+    assert len(tasks) == CAP
+    assert (tasks[0], tasks[-1]) == (f"{RATES}:0", f"{RATES}:{CAP - 1}")
+    assert _over_trials(page.text).startswith(
+        f'<p class="note">Showing {CAP} of {CAP + 8} trials. '
+        f'<a href="/eval/run/{MANY}?all=1">Show all</a></p>\n{LISTED}'
+    )
+    assert len(_tasks(whole.text)) == CAP and "Show all" not in whole.text
+    assert _over_trials(whole.text).startswith(
+        f'<p class="note">{CAP} trials of arm {ARM_A}.</p>\n{LISTED}'
+    )
+    assert len(_tasks(one_over.text)) == CAP
+    assert _over_trials(one_over.text).startswith(
+        f'<p class="note">Showing {CAP} of {CAP + 2} trials with outcome passed. '
+        f'<a href="/eval/run/{MANY}?outcome=passed&amp;all=1">Show all</a></p>\n{LISTED}'
+    )
+    assert len(_tasks(every.text)) == CAP + 8
+    assert _over_trials(every.text).startswith(LISTED)
+
+
+# --- the links a run's page makes: a statement's text, an arm's trials ---------------------------
+
+
+def test_statement_ref_is_quoted_in_its_path(site: Site, tmp_path: Path) -> None:
+    """A statement's ref is one segment of the path to its text, whatever it holds, and the page
+    that path names reads the segment back as the ref it was."""
+    odd = 'ref/one?two=3&four#five"six'
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, load_eval_config(tmp_path / "assay-eval.yaml"), REFS, (ARM_A,))
+        planned = make_trial(store, REFS, ARM_A, OTHER, Outcome.PASSED)
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_trials SET statement_ref = ? WHERE trial_id = ?",
+                (odd, planned.trial_id),
+            )
+    listing = site.get(f"/eval/run/{REFS}").text
+    trial_page = site.get(trial_path(REFS, ARM_A, OTHER)).text
+
+    href = f"{item(OTHER)}/statement/{quote(odd, safe='')}"
+    for page in (listing, trial_page):
+        assert f'<a href="{href}">' in page
+        assert f"/statement/{odd}" not in page
+    answer = site.get(href)
+    assert answer.status == 404
+    assert shown(f"No statement of {OTHER} is named {odd}.") in answer.text
+
+
+def _linked(text: str, pattern: str) -> str:
+    """The one link ``pattern`` finds in ``text``, as a browser reads it; none, or several,
+    fails the test."""
+    found = re.findall(pattern, text)
+    assert len(found) == 1, (len(found), pattern)
+    return html.unescape(found[0])
+
+
+def _rows(page: str, after: str) -> list[str]:
+    """The rows of the first table after ``after`` in ``page``, each as its markup."""
+    body = _after(_after(page, after), "<tbody>")
+    return re.findall(r"<tr>.*?</tr>\n", body[: body.index("</tbody>")], re.S)
+
+
+def test_an_arm_s_name_links_to_its_trials_and_its_outcomes_to_the_trials_that_ended_in_them(
+    site: Site,
+) -> None:
+    """In the arms table an arm's name is a link to its trials alone, and each outcome it
+    counted a link to the trials that ended in it: one failing trial of one arm is two pages
+    from the run, whatever the run's size."""
+    page = site.get(f"/eval/run/{RUN}").text
+    first, second = _rows(page, "<h2>Arms</h2>")
+
+    assert f'<td><a href="/eval/run/{RUN}?arm={ARM_A}">{ARM_A}</a></td>' in first
+    assert (
+        '<a href="/eval/run/night-2026-12-09?arm=arm-a&amp;outcome=infra_error">infra_error=1</a>, '
+        '<a href="/eval/run/night-2026-12-09?arm=arm-a&amp;outcome=passed">passed=1</a>'
+    ) in first
+    failed = _linked(second, r'href="([^"]+)">failed_tests=1</a>')
+    assert failed == f"/eval/run/{RUN}?arm={ARM_B}&outcome=failed_tests"
+    assert _trials(site.get(failed).text) == [[ARM_B, OTHER, "0", "done", "failed_tests"]]
+    arm = _linked(page, rf'<td><a href="([^"]+)">{ARM_A}</a></td>')
+    assert {row[0] for row in _trials(site.get(html.unescape(arm)).text)} == {ARM_A}
+
+
+def test_show_all_and_arm_links_survive_identifiers_with_query_characters(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run and an arm whose names hold every character a path or a query gives a meaning to.
+    The links built from them — to the arm's trials, to its failed ones, to all of a list cut
+    short — come back whole, and each leads to the page it names."""
+    odd_run, odd_arm = 'run&2026-12-11?x"y#z/1', 'arm&b?c"d#e'
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, odd_run, (odd_arm,), status="finished")
+        for number in range(CAP + 1):
+            make_trial(store, odd_run, odd_arm, f"{RATES}:{number}", Outcome.PASSED)
+        make_trial(store, odd_run, odd_arm, f"{RATES}:failed", Outcome.FAILED_TESTS)
+    base = f"/eval/run/{quote(odd_run, safe='')}"
+    page = site.get(base).text
+
+    assert len(_tasks(page)) == CAP
+    to_all = r'<a href="([^"]+)">Show all</a>'
+    every = _linked(page, to_all)
+    assert every == f"{base}?all=1"
+    assert len(_tasks(site.get(every).text)) == CAP + 2
+    arm = _linked(page, rf'<td><a href="([^"]+)">{re.escape(shown(odd_arm))}</a></td>')
+    assert arm == f"{base}?{urlencode({'arm': odd_arm})}"
+    failed = _linked(page, r'href="([^"]+)">failed_tests=1</a>')
+    assert failed == f"{base}?{urlencode({'arm': odd_arm, 'outcome': 'failed_tests'})}"
+    assert _tasks(site.get(failed).text) == [f"{RATES}:failed"]
+    cut = site.get(arm).text
+    assert _linked(cut, to_all) == f"{base}?{urlencode({'arm': odd_arm, 'all': '1'})}"
+    assert len(_tasks(site.get(_linked(cut, to_all)).text)) == CAP + 2
+
+
+def test_an_arm_s_outcomes_are_written_through_the_pen_whatever_they_are_named(
+    site: Site, tmp_path: Path
+) -> None:
+    """Each outcome's name and count in an arm's row are written as everything else a body
+    holds, through the pen: markup in a name is shown and never read, and the link beside it
+    carries the name encoded."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        report = build_report(EvalStore(catalog), RUN, catalog=catalog, config=config, costs={})
+    (arm,) = [one for one in report.arms if one.arm_id == ARM_A]
+    hostile = "<b>passed</b>"
+
+    row = _arm_row(Pen(()), replace(arm, outcome_counts={hostile: 1}), RUN)
+
+    assert row.count("<b>") == 0, "the name's markup is escaped"
+    (href,) = re.findall(r'href="([^"]+)">&lt;b&gt;passed&lt;/b&gt;=1</a>', row)
+    assert html.unescape(href) == f"/eval/run/{RUN}?arm={ARM_A}&outcome=" + quote(hostile, safe="")
+
+
+# --- a run's table of arms: the tasks an arm dropped ----------------------------------------------
+
+ARMS_HEAD = [
+    "Arm",
+    "Harness",
+    "Model",
+    "Tasks",
+    "Epochs",
+    "Planned / valid / finished / excluded",
+    "Dropped tasks",
+    "pass@1",
+    "Bootstrap CI",
+    "Outcomes",
+    "Mean wall",
+    "Tokens",
+    "Egress denied",
+    "Cost",
+]
+
+
+def _arms_table(page: str) -> tuple[list[str], dict[str, list[str]]]:
+    """A run's table of arms: the text of its heading's cells, and its rows by arm."""
+    # the first table after the heading is the arms'; the pass rate's and the trials' follow
+    (head, *_) = re.findall(r"<thead>(.*?)</thead>", _after(page, "<h2>Arms</h2>"), re.S)
+    return [_text(one) for one in re.findall(r"<th[^>]*>(.*?)</th>", head)], {
+        cells[0]: cells for cells in _cells(page, "<h2>Arms</h2>")
+    }
+
+
+def test_the_arms_table_says_of_each_arm_how_many_tasks_it_dropped(
+    site: Site, tmp_path: Path
+) -> None:
+    """After the arm's trials stands "Dropped tasks": how many of the run's tasks the arm has
+    no valid trial of, as the report counts them."""
+    head, rows = _arms_table(site.get(f"/eval/run/{RUN}").text)
+    report = json.loads(reported(tmp_path / "assay-eval.yaml", "report", RUN))
+
+    assert head == ARMS_HEAD
+    assert [len(arm["dropped_tasks"]) for arm in report["arms"]] == [2, 1]
+    assert [rows[arm["arm_id"]][6] for arm in report["arms"]] == ["2", "1"]
+
+
+def test_an_interval_that_is_one_point_wide_is_said_to_be_degenerate(
+    site: Site, tmp_path: Path
+) -> None:
+    """An arm's bootstrap interval that is one point wide — what one task or all-equal scores
+    give — is written "[x, x] (degenerate)"; one with two ends is written without the word."""
+    (_, all_alike) = _arms_table(site.get(f"/eval/run/{RUN}").text)
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, "mixed-2026-12-10", (ARM_A,))
+        make_trial(store, "mixed-2026-12-10", ARM_A, TASK_ID, Outcome.PASSED)
+        make_trial(store, "mixed-2026-12-10", ARM_A, OTHER, Outcome.FAILED_TESTS)
+    (arm, *_) = json.loads(reported(tmp_path / "assay-eval.yaml", "report", "mixed-2026-12-10"))[
+        "arms"
+    ]
+    (_, of_two_ends) = _arms_table(site.get("/eval/run/mixed-2026-12-10").text)
+
+    assert [all_alike[ARM_A][8], all_alike[ARM_B][8]] == [
+        "[100.0%, 100.0%] (degenerate)",
+        "[0.0%, 0.0%] (degenerate)",
+    ]
+    assert arm["bootstrap_ci"][0] != arm["bootstrap_ci"][1]
+    assert of_two_ends[ARM_A][8] == "[" + ", ".join(_pct(one) for one in arm["bootstrap_ci"]) + "]"
+    assert "(degenerate)" not in of_two_ends[ARM_A][8]
+
+
+def test_what_an_arm_did_not_measure_is_said_so_and_a_stored_zero_is_written_zero(
+    site: Site, tmp_path: Path
+) -> None:
+    """Where the report has nothing of an arm — no valid trial, no time, no tokens — the table
+    of arms says "not measured", never a zero or a dash; what was stored as zero is written 0.
+    The arm's cost is said as the cost tests have it, and is not read here."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, "unmeasured-2026-12-10", (ARM_A, ARM_B))
+        make_trial(store, "unmeasured-2026-12-10", ARM_A, TASK_ID, Outcome.INFRA_ERROR)
+        make_trial(
+            store,
+            "unmeasured-2026-12-10",
+            ARM_B,
+            TASK_ID,
+            Outcome.PASSED,
+            agent_wall_seconds=0.0,
+            input_tokens=0,
+            output_tokens=0,
+        )
+    (_, unmeasured) = _arms_table(site.get("/eval/run/unmeasured-2026-12-10").text)
+    (_, stored) = _arms_table(site.get(f"/eval/run/{RUN}").text)
+
+    # arm-a: its one trial is no valid trial, and nothing of it was timed or counted
+    assert unmeasured[ARM_A][5:13] == [
+        "1 / 0 / 1 / 1",
+        "1",
+        "not measured",
+        "not measured",
+        "infra_error=1",
+        "not measured",
+        "not measured",
+        "0",
+    ]
+    # arm-b: a zero stored is a zero written
+    assert unmeasured[ARM_B][5:13] == [
+        "1 / 1 / 1 / 0",
+        "0",
+        "100.0%",
+        "[100.0%, 100.0%] (degenerate)",
+        "passed=1",
+        "0.0 s",
+        "0",
+        "0",
+    ]
+    # the site's own run: an arm whose tokens no harness counted
+    assert stored[ARM_B][11] == "not measured"
+
+
+def test_the_heading_cells_of_the_runs_table_and_of_the_arms_table_say_they_head_columns(
+    site: Site,
+) -> None:
+    """Every cell of each table's heading row says it heads a column, as a screen reader reads
+    a table by."""
+    runs = _after(site.get("/eval/").text, "<h1>Runs</h1>")
+    arms = _after(site.get(f"/eval/run/{RUN}").text, "<h2>Arms</h2>")
+    for table in (runs, arms):
+        (head, *_) = re.findall(r"<thead>(.*?)</thead>", table, re.S)
+        cells = [cell.strip() for cell in re.findall(r"<th([^>]*)>", head)]
+        assert cells and cells == ['scope="col"'] * len(cells), (table[:80], cells)

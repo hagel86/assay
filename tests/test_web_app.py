@@ -744,6 +744,18 @@ def test_a_label_of_a_form_that_only_chooses_gives_way_to_the_width_of_its_row(
     assert _value(_declarations(css, 'form[method="get"] select'), "min-width") == "0"
 
 
+def test_the_headings_of_a_run_s_arms_table_wrap_so_no_column_stands_behind_the_scroll(
+    site: Site,
+) -> None:
+    """A scoped heading stays on one line, and a table whose columns do not fit scrolls to its
+    last ones. The arms table of a run's page has more columns than a wide window holds that way,
+    and its cost and egress columns stood behind the scroll: its column headings wrap instead."""
+    css = site.get("/static/app.css").text
+
+    assert _value(_declarations(css, 'th[scope="col"]'), "white-space") == "nowrap"
+    assert _value(_declarations(css, '.arms th[scope="col"]'), "white-space") == "normal"
+
+
 def test_a_rejected_pull_is_shown_by_its_decision_with_what_its_runs_printed(site: Site) -> None:
     page = flat(site.get(item(REFUSED)).text)
 

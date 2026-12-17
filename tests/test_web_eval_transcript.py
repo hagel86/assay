@@ -77,7 +77,7 @@ def test_the_runs_page_answers_eval_without_the_trailing_slash(site: Site) -> No
     reply = site.get("/eval")
 
     assert reply.status == 200
-    assert "<h1>Eval runs</h1>" in reply.text
+    assert "<h1>Runs</h1>" in reply.text
     assert '<a href="/eval/compare">Compare arms</a>' in reply.text
     assert "No such page." not in reply.text
 

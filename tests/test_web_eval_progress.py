@@ -12,12 +12,13 @@ from __future__ import annotations
 import html
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlencode
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from test_edit_statement import TASK_ID
 from test_web_app import OTHER, Site
-from test_web_eval_pages import ARM_A, CATALOG, RUN, make_run, make_trial
+from test_web_eval_pages import ARM_A, CATALOG, RUN, _made, make_run, make_trial
 from test_web_eval_pages import site as site  # the fixture: pytest resolves it from this module
 from test_web_every_page import forbidden
 
@@ -75,6 +76,7 @@ def test_an_empty_run_a_partial_one_and_one_whose_trials_errored_are_each_shown_
         make_trial(
             store, "errored-run", ARM_A, "github:acme/gone:1", Outcome.GRADER_ERROR, error_code="x"
         )
+        made = {run.run_id: _made(run) for run in store.list_runs()}
 
     page = site.get("/eval/").text
 
@@ -85,8 +87,11 @@ def test_an_empty_run_a_partial_one_and_one_whose_trials_errored_are_each_shown_
         ("errored-run", "finished", 3, 3, "3 trials: 1 grader_error, 1 infra_error, 1 passed"),
     ):
         row = (
-            f'<tr><td><a href="/eval/run/{run_id}">{run_id}</a></td><td>{status}</td>'
-            f"<td>arm-a (m1)</td><td>{bar(done, planned, words)}</td></tr>"
+            f'<tr><td><a href="/eval/run/{run_id}">{run_id}</a></td><td>{made[run_id]}</td>'
+            f"<td>{status}</td>"
+            f'<td><a href="/eval/compare?{urlencode({"arm": f"{run_id}:arm-a"})}">'
+            "arm-a (m1)</a></td>"
+            f'<td class="num">{planned}</td><td>{bar(done, planned, words)}</td></tr>'
         )
         assert row in page, page[:900]
 

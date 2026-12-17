@@ -8,8 +8,9 @@ what ``assay eval compare --json`` prints.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from operator import attrgetter
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlencode
 
 from assay.catalog.blobs import BlobStoreError
 from assay.catalog.errors import CatalogError
@@ -61,23 +62,25 @@ EDITED = "The task's statement was edited after this trial was planned."
 NOT_MEASURED = "not measured"
 DEGENERATE = " (degenerate)"  # said of an interval that is one point wide
 
-_RUNS = """<h1>Eval runs</h1>
+_RUNS = """<h1>Runs</h1>
 <p>Read-only: these pages read the catalog the eval config names and write nothing.</p>
 <p><a href="/eval/compare">Compare arms</a></p>
 {runs}
 """
 _RUNS_TABLE = """{table}<thead>
-<tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
+<tr><th scope="col">Run</th><th scope="col">Created</th><th scope="col">Status</th>
+<th scope="col">Arms</th><th scope="col">Trials</th><th scope="col">Progress</th></tr>
+</thead>
 <tbody>
 {rows}</tbody>
 </table>
 </div>
 """
 _RUN_ROW = (
-    '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{status}</td><td>{arms}</td>'
-    "<td>{trials}</td></tr>\n"
+    '<tr><td><a href="/eval/run/{href}">{run}</a></td><td>{created}</td><td>{status}</td>'
+    '<td>{arms}</td><td class="num">{trials}</td><td>{progress}</td></tr>\n'
 )
-_NO_RUNS = "<p>No eval run is stored in the catalog.</p>"
+_NO_RUNS = '<p class="note">No runs yet.</p>'
 # a run's progress beside the words that say how far it got; the words are the bar's label
 _PROGRESS = (
     '<label class="progress"><progress value="{done}" max="{planned}"></progress>{words}</label>'
@@ -93,9 +96,12 @@ _RUN = """{head}<dl>
 <dt>Max excluded share</dt><dd>{share}</dd>
 </dl>
 {flags}<h2>Arms</h2>
-{arms_table}<thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
-<th>Planned / valid / finished / excluded</th><th>pass@1</th><th>Bootstrap CI</th>
-<th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th><th>Cost</th></tr></thead>
+{arms_table}<thead><tr><th scope="col">Arm</th><th scope="col">Harness</th>
+<th scope="col">Model</th><th scope="col">Tasks</th><th scope="col">Epochs</th>
+<th scope="col">Planned / valid / finished / excluded</th><th scope="col">Dropped tasks</th>
+<th scope="col">pass@1</th><th scope="col">Bootstrap CI</th>
+<th scope="col">Outcomes</th><th scope="col">Mean wall</th><th scope="col">Tokens</th>
+<th scope="col">Egress denied</th><th scope="col">Cost</th></tr></thead>
 <tbody>
 {arms}
 </tbody>
@@ -124,8 +130,8 @@ _RATE_ROW = (
 )
 _ARM_ROW = (
     "<tr><td>{arm}</td><td>{harness}</td><td>{model}</td><td>{tasks}</td><td>{epochs}</td>"
-    "<td>{trials}</td><td>{passed}</td><td>{ci}</td><td>{outcomes}</td><td>{wall}</td>"
-    "<td>{tokens}</td><td>{denied}</td><td>{cost}</td></tr>\n"
+    '<td>{trials}</td><td class="num">{dropped}</td><td>{passed}</td><td>{ci}</td>'
+    "<td>{outcomes}</td><td>{wall}</td><td>{tokens}</td><td>{denied}</td><td>{cost}</td></tr>\n"
 )
 # the figure is the harness's, and the page says so wherever it stands
 _COST_NOTE = (
@@ -135,7 +141,7 @@ _COST_NOTE = (
 _INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
 _UNRELIABLE = '<p class="warning">The report is unreliable.</p>\n'
 _TRIALS = """<h2>Trials</h2>
-{table}<thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
+{note}{table}<thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
 <th>Statement</th><th>Cost</th><th>Flags</th></tr></thead>
 <tbody>
 {rows}
@@ -144,6 +150,16 @@ _TRIALS = """<h2>Trials</h2>
 </div>
 """
 _NO_TRIALS = "<h2>Trials</h2>\n<p>No trial is stored for this run.</p>\n"
+TRIAL_CAP = 200  # the trials a run's page lists before it offers the rest
+# the line over a table of trials that is not all of a run's: what it lists cut down to,
+# and, past the cap, how many it shows and the way to the rest
+_OF_ARM = " of arm {arm}"
+_WITH_OUTCOME = " with outcome {outcome}"
+_LISTING = '<p class="note">{said}{all}</p>\n'
+_COUNT = "{count} {trials}{of}{with}."
+_SHOWING = "Showing {shown} of {total} trials{of}{with}."
+_SHOW_ALL = ' <a href="{href}">Show all</a>'
+_NONE_OF = "<h2>Trials</h2>\n<p>No trial{of}{with} is stored for this run.</p>\n"
 _TRIAL_ROW = (
     '<tr><td>{arm}</td><td><a href="{href}">{task}</a></td><td>{epoch}</td>'
     "<td>{status}</td><td>{outcome}</td><td>{statement}</td><td>{cost}</td><td>{flags}</td></tr>\n"
@@ -269,7 +285,7 @@ def answer(
     if path in ("/eval", "/eval/"):
         return runs_page(store, t)
     if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
-        return _run_page(store, catalog, config, unquote(parts[3]), t)
+        return _run_page(store, catalog, config, unquote(parts[3]), asked[1], t)
     if path == "/eval/compare":
         return _compare_page(store, catalog, config, asked[1], t)
     if (
@@ -300,21 +316,32 @@ def _head(t: Pen, title: str, *crumbs: tuple[str, str]) -> str:
 
 
 def _run_page(
-    store: EvalStore, catalog: FileCatalog, config: EvalConfig, run_id: str, t: Pen
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    run_id: str,
+    query: Mapping[str, tuple[str, ...]],
+    t: Pen,
 ) -> Response:
     """One run: what ``assay eval report --json`` prints, the same numbers laid out, and its
-    trials with the statement each ran against."""
+    trials with the statement each ran against — only an arm's or an outcome's where the query
+    asks."""
     run = store.get_run(run_id)
     if run is None:
         return pages.said(t, 404, "Not found", f"No eval run is stored for {run_id}.")
+    try:
+        arm, outcome = _filter_of(store, run_id, query)
+    except ValueError as error:
+        return pages.said(t, 404, "Not found", str(error))
     title = f"Run {run_id}"
     head = _head(t, title, ("Compare arms", "/eval/compare"))
     stored = store.trials(run_id)
-    # each trial's log is read once: for its row, and for the report's sums
+    # Each trial's log is read once: for its row, and for the report's sums
     costs = trial_costs(catalog, stored)
-    trials = "".join(_trial_row(t, catalog, one, costs.get(one.trial_id)) for one in stored)
-    listed = _TRIALS.format(table=pages.table_box("trials", "Trials"), rows=trials)
-    listed = listed if trials else _NO_TRIALS
+    chosen = [one for one in stored if _under(one, arm, outcome)]
+    shown = chosen if _first(query, "all") == "1" else chosen[:TRIAL_CAP]
+    rows = "".join(_trial_row(t, catalog, one, costs.get(one.trial_id)) for one in shown)
+    listed = _trials_of(t, rows, len(stored), len(chosen), len(shown), arm, outcome, run_id)
     try:
         report = build_report(store, run_id, catalog=catalog, config=config, costs=costs)
     except EmptyReportError as error:
@@ -340,13 +367,85 @@ def _run_page(
             share=t(_pct(report.max_excluded_share)),
             flags=flags,
             arms_table=pages.table_box("arms", "Arms"),
-            arms="".join(_arm_row(t, one) for one in report.arms),
+            arms="".join(_arm_row(t, one, run_id) for one in report.arms),
             pass_rate=_pass_rate(t, report.arms),
             trials=listed,
             cost_note=t(_COST_NOTE),
             json=t(_as_printed(render_json(report))),
         ),
     )
+
+
+def _filter_of(
+    store: EvalStore, run_id: str, query: Mapping[str, tuple[str, ...]]
+) -> tuple[str | None, str | None]:
+    """The arm and the outcome the query asks the table of trials to list, either left out; a
+    value that is no arm of the run, or no outcome, is refused."""
+    arm, outcome = _first(query, "arm"), _first(query, "outcome")
+    if arm is not None and arm not in {one.arm_id for one in store.arms(run_id)}:
+        raise ValueError(f"No arm {arm!r} is stored for run {run_id}.")
+    if outcome is not None and outcome not in {one.value for one in Outcome}:
+        raise ValueError(f"No such outcome: {outcome!r}.")
+    return arm, outcome
+
+
+def _run_path(run_id: str, query: Mapping[str, str]) -> str:
+    """The path of a run's page with ``query`` behind it: the run one path segment, and each
+    value of the query written as a query writes one, whatever it holds."""
+    return f"/eval/run/{quote(run_id, safe='')}?{urlencode(query)}"
+
+
+def _first(query: Mapping[str, tuple[str, ...]], name: str) -> str | None:
+    """The first value the query gives ``name``, or ``None`` where it gives none; given more
+    than once, it is read once."""
+    found = query.get(name)
+    return None if found is None else found[0]
+
+
+def _under(trial: EvalTrial, arm: str | None, outcome: str | None) -> bool:
+    """Whether the trial is of the arm and ended in the outcome; a filter left out holds
+    every trial."""
+    return (arm is None or trial.arm_id == arm) and (outcome is None or trial.outcome == outcome)
+
+
+def _words(t: Pen, arm: str | None, outcome: str | None) -> dict[str, str]:
+    """What says which arm and which outcome a list of trials is cut down to: nothing for
+    either left out."""
+    return {
+        "of": t(_OF_ARM.format(arm=arm)) if arm is not None else "",
+        "with": t(_WITH_OUTCOME.format(outcome=outcome)) if outcome is not None else "",
+    }
+
+
+def _trials_of(
+    t: Pen,
+    rows: str,
+    stored: int,
+    chosen: int,
+    shown: int,
+    arm: str | None,
+    outcome: str | None,
+    run_id: str,
+) -> str:
+    """A run's trials under their heading: the table, with the line over it that says what it
+    lists wherever that is not all of them — and where more are chosen than are shown, how many
+    of how many, with a link to all of them that keeps the filters. Where a filter leaves none,
+    the words that say so stand instead of a table."""
+    words = _words(t, arm, outcome)
+    if not rows:
+        return _NO_TRIALS if not stored else _NONE_OF.format(**words)
+    said = all_ = ""
+    if shown < chosen:
+        again = {
+            name: value for name, value in (("arm", arm), ("outcome", outcome)) if value is not None
+        }
+        again["all"] = "1"
+        said = _SHOWING.format(shown=shown, total=chosen, **words)
+        all_ = _SHOW_ALL.format(href=t(_run_path(run_id, again)))
+    elif chosen != stored:
+        said = _COUNT.format(count=chosen, trials="trial" if chosen == 1 else "trials", **words)
+    note = _LISTING.format(said=said, all=all_) if said else ""
+    return _TRIALS.format(note=note, table=pages.table_box("trials", "Trials"), rows=rows)
 
 
 def _trial_page(
@@ -942,23 +1041,31 @@ def _printed(t: Pen, catalog: FileCatalog, artifact: EvalArtifact) -> str:
     return f'<h3>{title}</h3>\n<pre id="{name}">{t(text)}</pre>\n'
 
 
-def _arm_row(t: Pen, arm: ArmReport) -> str:
+def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
+    """One arm of the arms table. Its name is a link to the page of the run's trials that are
+    this arm's, and each outcome it counted a link to the ones that ended in it."""
     trials = (
         f"{arm.planned_trials} / {arm.valid_trials} / {arm.finished_trials} / {arm.excluded_trials}"
     )
-    outcomes = ", ".join(f"{name}={count}" for name, count in sorted(arm.outcome_counts.items()))
+    its = f'<a href="{t(_run_path(run_id, {"arm": arm.arm_id}))}">{t(arm.arm_id)}</a>'
+    outcomes = ", ".join(
+        f'<a href="{t(_run_path(run_id, {"arm": arm.arm_id, "outcome": name}))}">'
+        f"{t(name)}={t(count)}</a>"
+        for name, count in sorted(arm.outcome_counts.items())
+    )
     return _ARM_ROW.format(
-        arm=t(arm.arm_id),
+        arm=its,
         harness=t(f"{arm.harness} {arm.harness_version}"),
         model=t(arm.model),
         tasks=t(arm.n_tasks),
         epochs=t(arm.k_epochs),
         trials=t(trials),
-        passed=t(_pct(arm.pass_at_1)),
-        ci=t(_interval(arm.bootstrap_ci)),
-        outcomes=t(outcomes),
-        wall=t(_seconds(arm.mean_wall_seconds)),
-        tokens=t(_count(arm.total_tokens)),
+        dropped=t(len(arm.dropped_tasks)),
+        passed=t(_rate(arm.pass_at_1)),
+        ci=t(_rate_interval(arm.bootstrap_ci)),
+        outcomes=outcomes,
+        wall=t(_measured(_seconds(arm.mean_wall_seconds))),
+        tokens=t(_measured(_count(arm.total_tokens))),
         denied=t(arm.egress_denied),
         cost=t(_arm_cost(arm)),
     )
@@ -1065,10 +1172,16 @@ def _rate_interval(bounds: tuple[float, float] | None) -> str:
 
 
 def _arm_cost(arm: ArmReport) -> str:
-    """An arm's cost as one cell says it: the sum, the two means, and over how many trials."""
+    """An arm's cost as one cell says it: the sum, the two means, and over how many trials —
+    ``not measured`` where none of its trials reported a cost, and for the mean over its passing
+    trials where none of those did."""
     if arm.cost == "unmeasured":
-        return "n/a"
-    passing = f"{arm.mean_cost_usd_passing:.4f}" if arm.mean_cost_usd_passing is not None else "n/a"
+        return NOT_MEASURED
+    passing = (
+        f"{arm.mean_cost_usd_passing:.4f}"
+        if arm.mean_cost_usd_passing is not None
+        else NOT_MEASURED
+    )
     return (
         f"{arm.total_cost_usd:.4f} USD total, {arm.mean_cost_usd:.4f} per trial, "
         f"{passing} per passing trial; {arm.measured_cost_trials} of {arm.finished_trials} "
@@ -1090,7 +1203,7 @@ def _trial_row(t: Pen, catalog: FileCatalog, trial: EvalTrial, cost: float | Non
         status=t(trial.status),
         outcome=t(ended),
         statement=_statement(t, catalog, trial),
-        cost=t("n/a" if cost is None else f"{cost:.4f} USD"),
+        cost=t(NOT_MEASURED if cost is None else f"{cost:.4f} USD"),
         flags=_flag_badges(t, trial),
     )
 
@@ -1110,7 +1223,10 @@ def _statement(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
         if catalog.get_record(trial.task_id) is None:
             return t("none: the task was no record when the trial was planned")
         return t("none: the trial was planned before the ref was kept")
-    href = f"/item/{quote(trial.task_id, safe='')}/statement/{trial.statement_ref}"
+    # a ref is one path segment and is quoted as one; its own colon stays, for a blob is named
+    # `sha256:` and its hash, and the page's links to a statement's text name it so
+    ref = quote(trial.statement_ref, safe=":")
+    href = f"/item/{quote(trial.task_id, safe='')}/statement/{ref}"
     said = f'<a href="{t(href)}"><code>{t(trial.statement_ref)}</code></a>'
     record = catalog.get_record(trial.task_id)
     if record is not None and record.problem_statement_ref != trial.statement_ref:
@@ -1144,15 +1260,40 @@ def _count(value: int | None) -> str:
     return "none" if value is None else str(value)
 
 
+def _measured(written: str) -> str:
+    """An arm's seconds or tokens as the table of arms writes them: "not measured" where the
+    report has none, which the writers above say as "none"."""
+    return NOT_MEASURED if written == "none" else written
+
+
 def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
-    arms = ", ".join(f"{arm.arm_id} ({arm.model})" for arm in store.arms(run.run_id))
+    """One run of the runs table: when it was made, how it stands, each of its arms as a link
+    to the comparison page with that arm chosen, how many trials it holds, and how far they
+    got."""
+    arms = ", ".join(
+        f'<a href="{t(_chosen(f"{run.run_id}:{arm.arm_id}"))}">{t(arm.arm_id)} ({t(arm.model)})</a>'
+        for arm in store.arms(run.run_id)
+    )
+    status = store.run_status(run.run_id)
     return _RUN_ROW.format(
         href=t(quote(run.run_id, safe="")),
         run=t(run.run_id),
+        created=t(_stamped(run.created_at)),
         status=t(run.status),
-        arms=t(arms),
-        trials=_progress(t, store.run_status(run.run_id)),
+        arms=arms,
+        trials=t(sum(status.by_status.values())),
+        progress=_progress(t, status),
     )
+
+
+def _stamped(created: str) -> str:
+    """When a run was made, to the minute, in UTC as the store stamps it."""
+    return datetime.fromisoformat(created).strftime("%Y-%m-%d %H:%M")
+
+
+def _chosen(arm: str) -> str:
+    """The path of the comparison page with ``arm`` — a run's and an arm's id — chosen."""
+    return f"/eval/compare?{urlencode({'arm': arm})}"
 
 
 def _progress(t: Pen, status: RunStatus) -> str:
