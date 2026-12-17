@@ -22,6 +22,7 @@ from test_web_eval_pages import (
     ARM_B,
     CATALOG,
     DAY,
+    HASH,
     RUN,
     _after,
     _compare_path,
@@ -32,6 +33,7 @@ from test_web_eval_run_pages import svgs
 from test_web_eval_trends import FIRST, HARNESS, OTHER_HARNESS, _shown, _wave, opened, waves
 
 from assay.catalog.store import FileCatalog
+from assay.eval.store import EvalArm, EvalStore
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
 _FIXTURES = (paired, priced, site, waves)
@@ -40,6 +42,7 @@ TIDES = "/eval/trends"
 LONE = "sha256:" + "0123456789abcdef" * 4  # the task set and the prompt of a cohort of its own
 TWINS = "twins"  # a run of two arms, on models that fall on one colour of the palette
 OPUS, SONNET = "opus", "sonnet"  # the two models: each falls on colour 2
+GPT = "gpt"  # an arm with no trial, on a model that falls on colour 1
 
 
 def _series(mark: ET.Element) -> str:
@@ -218,5 +221,32 @@ def test_the_scatter_draws_each_arm_in_the_colour_the_chart_above_gives_it_where
         ARM_A: "series-2",
         ARM_B: "series-3",
         THIRD: "series-1",
+    }
+    assert _drawn(page, "<h2>Cost against pass rate</h2>") == {ARM_A: "series-2", ARM_B: "series-3"}
+
+
+def test_an_arm_charted_that_draws_no_point_still_tells_the_others_apart(
+    priced: Site, tmp_path: Path
+) -> None:
+    """An arm charted with no trial has no point and no spot, and its key is named with the
+    charts all the same: opus and sonnet are told apart from it as from arm-c, and each is one
+    colour in the chart and in the scatter."""
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        with catalog.transaction() as conn:
+            for arm, model in ((ARM_A, "opus"), (ARM_B, "sonnet")):
+                conn.execute(
+                    "UPDATE eval_arms SET model = ? WHERE run_id = ? AND arm_id = ?",
+                    (model, PRICED, arm),
+                )
+        EvalStore(catalog).add_arm(
+            EvalArm(PRICED, GPT, HASH, "fake", "1.0", None, None, "gpt-5", "{}")
+        )
+    page = priced.get(_compare_path(*PRICED_ARMS, f"{PRICED}:{GPT}")).text
+
+    # gpt-5 falls on the first colour, where sonnet would be moved to without it
+    assert _drawn(page, "<h2>Pass rate</h2>") == {
+        ARM_A: "series-2",
+        ARM_B: "series-3",
+        THIRD: "series-6",
     }
     assert _drawn(page, "<h2>Cost against pass rate</h2>") == {ARM_A: "series-2", ARM_B: "series-3"}
