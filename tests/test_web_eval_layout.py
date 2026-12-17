@@ -2,10 +2,11 @@
 
 A run's arms table says an arm's cost with a figure to a line, and the note of a cut-off on a
 line of its own. The style sheet lets a chart take more of the page, lets the headings of a
-compare page's table of arms wrap where the columns do not fit, keeps a table's box tall enough
-for a row to stand clear of the heading that stays, and under a narrow window gives the arms
-table's tokens and cost the room their figures need. A test reads the rules; what a browser
-makes of them is said where they were made.
+compare page's table of arms wrap where the columns do not fit, and of no other table of its
+class, keeps a table's box tall enough for a row to stand clear of the heading that stays, and
+under a narrow window gives the arms table's tokens and cost the room their figures need. A
+test reads the sheet as a browser does, in a window of one width or another; what the browser
+makes of it is said where each rule was made.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from test_web_eval_pages import (
     ARM_A,
     ARM_B,
     CATALOG,
+    RUN,
+    _compare_path,
     make_run,
     make_trial,
     review_app,
@@ -112,51 +115,103 @@ def test_the_note_of_a_cut_off_stands_on_a_line_of_its_own_beside_an_arm_s_token
 
 
 _MEDIA = re.compile(r"(@media [^{]+)\{((?:[^{}]+\{[^{}]*\})*[^{}]*)\}", re.S)
+_REM = 16  # a rem in pixels, as the root's font size names it
+# the compare page's table of arms: a pass-rate table with an eighth column, where a run's
+# own has seven
+_COMPARED = '.pass-rate:has(th:nth-child(8)) th[scope="col"]'
 
 
-def _sheets(css: str) -> tuple[str, dict[str, str]]:
-    """A style sheet in two: what stands outside every media query, and the rules of each media
-    query — every block of one condition read together, wherever in the sheet it stands — a
-    rule is read where it stands, and a window picks the rules that apply to it."""
-    found = _MEDIA.findall(re.sub(r"/\*.*?\*/", "", css, flags=re.S))
-    bodies: dict[str, list[str]] = {}
-    for condition, body in found:
-        bodies.setdefault(condition.strip().removeprefix("@media "), []).append(body.strip())
-    return re.sub(_MEDIA, "", css), {named: "\n".join(each) for named, each in bodies.items()}
+def _served(css: str, width: int) -> str:
+    """The style sheet as a browser reads it in a window ``width`` pixels wide: every rule
+    outside a media query, and the rules of each query that holds there, each where it stands
+    in the sheet — so that of two rules of one weight that both hold, the later still wins."""
+    bare = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    kept: list[str] = []
+    at = 0
+    for found in _MEDIA.finditer(bare):
+        kept.append(bare[at : found.start()])
+        if _holds(found[1], width):
+            kept.append(found[2])
+        at = found.end()
+    kept.append(bare[at:])
+    return "".join(kept)
+
+
+def _holds(condition: str, width: int) -> bool:
+    """Whether the sheet's media query ``condition`` holds in a window ``width`` pixels wide.
+    Each that names a width names one edge in rem: a minimum, which holds from the edge up, or
+    a maximum, which holds to it. The sheet's one query of another kind is for a dark colour
+    scheme, and holds nowhere in the light window the sheet is read in."""
+    found = re.fullmatch(r"@media \((min|max)-width: ([0-9.]+)rem\)", condition.strip())
+    if found is None:
+        assert condition.strip() == "@media (prefers-color-scheme: dark)", condition
+        return False
+    edge = float(found[2]) * _REM
+    return width >= edge if found[1] == "min" else width <= edge
+
+
+def test_the_sheet_is_read_as_a_browser_reads_it() -> None:
+    """Of the reader of the style sheet: a rule outside a query holds in every window, one in a
+    query holds where its query does, and of two rules of one weight that both hold the later
+    in the sheet wins, whichever query each stands in."""
+    sheet = (
+        "a { x: outside; }\n"
+        "@media (min-width: 30rem) { a { x: wide; } }\n"
+        "@media (max-width: 30rem) { a { x: narrow; } c { z: here; } }\n"
+        "@media (min-width: 30rem) { a { x: wider; } }\n"
+    )
+    at = [_served(sheet, width) for width in (400, 480, 1280)]
+
+    assert [_value(_declarations(one, "a"), "x") for one in at] == ["narrow", "wider", "wider"]
+    assert [_value(_declarations(one, "c"), "z") for one in at] == ["here", "here", ""]
+    assert _declarations(at[0], "a") != _declarations(sheet, "a"), (
+        "a query that does not hold is left out"
+    )
 
 
 def test_the_style_sheet_s_rules_for_the_eval_pages_layout(site: Site) -> None:
     """A chart is drawn as wide as the page lets it, to a maximum. In a window of 30rem and
-    more the headings of a compare page's table of arms wrap, as a run's arms table's do, and
-    no other table's; under 30rem they do not, where the table scrolls sideways whatever they
-    do and a heading wrapped would take the room of the rows. A run's arms table stands its
-    cells closer together and keeps 11rem for its cost column; under 30rem its tokens and cost
-    columns take 14rem. A table's box is 70vh tall, and 60vh under 30rem."""
+    more the headings of a compare page's table of arms wrap, as a run's arms table's do; the
+    rule names that table by its eighth column, and nothing is said of any other table of its
+    class, so a run's table of pass rate per arm keeps its headings on one line. Under 30rem no
+    pass-rate table's headings wrap, where the table scrolls sideways whatever they do and a
+    heading wrapped would take the room of the rows. A run's arms table stands its cells closer
+    together and keeps 11rem for its cost column; under 30rem its tokens and cost columns take
+    14rem, and a table's box is 60vh tall where in a wider window it is 70vh."""
     css = site.get("/static/app.css").text
-    wide, blocks = _sheets(css)
-    narrow = blocks["(max-width: 30rem)"]
+    wide, narrow = _served(css, 1280), _served(css, 400)
 
     assert _value(_declarations(wide, ".chart"), "max-width") == "40rem"
     assert _declarations(wide, ".chart") == _declarations(css, ".chart"), "no rule but one"
     assert _value(_declarations(wide, 'th[scope="col"]'), "white-space") == "nowrap"
-    assert _declarations(wide, '.pass-rate th[scope="col"]') == ""
-    assert (
-        _value(
-            _declarations(blocks["(min-width: 30rem)"], '.pass-rate th[scope="col"]'), "white-space"
-        )
-        == "normal"
-    )
-    assert _declarations(narrow, '.pass-rate th[scope="col"]') == ""
+    assert _value(_declarations(wide, _COMPARED), "white-space") == "normal"
+    assert _declarations(narrow, _COMPARED) == ""
+    for sheet in (wide, narrow):
+        assert _declarations(sheet, '.pass-rate th[scope="col"]') == ""
     assert _value(_declarations(wide, ".table-wrap"), "max-height") == "70vh"
     assert _value(_declarations(narrow, ".table-wrap"), "max-height") == "60vh"
     for cell in (".arms th", ".arms td"):
-        closer = _declarations(wide, cell)
-        assert (_value(closer, "padding-left"), _value(closer, "padding-right")) == (
-            "0.5rem",
-            "0.5rem",
-        )
-        assert _declarations(narrow, cell) == ""
+        for sheet in (wide, narrow):
+            closer = _declarations(sheet, cell)
+            assert (_value(closer, "padding-left"), _value(closer, "padding-right")) == (
+                "0.5rem",
+                "0.5rem",
+            ), "in every window"
     assert _value(_declarations(wide, ".arms tr > :nth-child(14)"), "min-width") == "11rem"
     assert _declarations(wide, ".arms tr > :nth-child(12)") == ""
     for column in (".arms tr > :nth-child(12)", ".arms tr > :nth-child(14)"):
         assert _value(_declarations(narrow, column), "min-width") == "14rem"
+
+
+def test_a_compare_page_s_table_of_arms_has_an_eighth_column_and_a_run_s_has_not(
+    site: Site,
+) -> None:
+    """The rule that lets headings wrap names the compare page's table of arms by an eighth
+    column: that table has ten, and a run's own table of pass rate per arm has seven, so the
+    rule reaches the one and not the other."""
+    own = site.get(f"/eval/run/{RUN}").text
+    compared = site.get(_compare_path(f"{RUN}:{ARM_A}", f"{RUN}:{ARM_B}")).text
+
+    for page, columns in ((own, 7), (compared, 10)):
+        (table,) = re.findall(r'<table class="pass-rate">.*?</table>', page, re.S)
+        assert len(re.findall(r'<th scope="col">', table)) == columns
