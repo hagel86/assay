@@ -129,7 +129,7 @@ a:hover {
 }
 
 /* the skip link, the first thing in a page's body: out of sight until a keyboard reaches it,
-   and then over the top left of the page, above all else */
+   and then a line of its own above the nav */
 .skip {
   position: absolute;
   width: 1px;
@@ -142,21 +142,17 @@ a:hover {
 }
 
 .skip:focus {
-  position: fixed;
-  top: 0.5rem;
-  left: 0.5rem;
-  z-index: 1;
+  position: static;
+  display: inline-block;
   width: auto;
   height: auto;
-  margin: 0;
+  margin: 0.5rem 0 0;
   padding: 0.25rem 0.75rem;
   overflow: visible;
   clip-path: none;
   white-space: normal;
-  background: var(--page);
+  background: var(--panel);
   border-radius: var(--radius);
-  /* a halo of the page's own colour: what the link lies over shows a step away from it */
-  box-shadow: 0 0 0 12px var(--page);
 }
 
 :focus-visible {
