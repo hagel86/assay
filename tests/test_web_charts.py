@@ -1810,3 +1810,19 @@ def test_a_timeline_s_series_with_a_key_takes_its_shape_and_its_colour_from_it()
         ('<polygon class="mark mark-triangle series-3" points="0,-5 4.8,3.5 -4.8,3.5"/>', "m1"),
         ('<rect class="mark mark-square series-2" x="-4" y="-4" width="8" height="8"/>', "m2"),
     ]
+
+
+def test_the_last_colours_of_the_palette_are_gone_to_as_any_other() -> None:
+    """A key moved off its colour takes the first colour of the palette no key falls on, the
+    eighth as any other: with a key on each of the first six colours and two more on one of
+    them, the two moved take the seventh and the eighth."""
+    six = [_falling_on(number, 1)[0] for number in range(1, 7)]
+    moved = _falling_on(4, 3)[1:]
+    kept = _falling_on(4, 1)[0]
+
+    assert charts.colours([*moved, *six]) == {
+        **dict(zip(six, range(1, 7), strict=True)),
+        moved[0]: 7,
+        moved[1]: 8,
+    }
+    assert kept == six[3]
