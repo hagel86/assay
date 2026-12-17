@@ -2991,3 +2991,93 @@ def test_the_page_holds_the_hatch_pattern_where_only_the_tool_call_bars_are_hatc
     for heading in ("Time", "Tokens", "Cost"):
         assert section(page, heading).count("<svg") == 0, heading
     assert page.count('<pattern id="hatch"') == 1
+
+
+# --- why a Wilson interval is not defined ------------------------------------------------
+
+WILSON_RULE = "Wilson CI counts passes out of tasks that are each one yes or one no"
+THREEFOLD = "threefold-2026-12-11"  # one arm, one task at three epochs: passed, passed, failed
+ERRORS = "errors-2026-12-11"  # one arm whose two finished trials were an infra and a grader error
+UNWAITING = "unwaiting-2026-12-11"  # an arm of another cohort, its one trial never finished
+
+
+def wilson_note(page: str) -> str:
+    """The note under the table of arms that says why a Wilson interval is not defined, as a
+    browser reads it; empty where none stands."""
+    found = re.findall(r'<p class="note">(Wilson CI.*?)</p>', rates(page), re.S)
+    assert len(found) <= 1, "the page says why once"
+    return _text(found[0]) if found else ""
+
+
+@pytest.fixture
+def folded(charted: Site, tmp_path: Path) -> Site:
+    """``charted``, with ``THREEFOLD`` and ``ERRORS``, over the tasks of ``PAIR``."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=7))) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, config, THREEFOLD, (ARM_A,), status="finished")
+        for epoch, outcome in enumerate((Outcome.PASSED, Outcome.PASSED, Outcome.FAILED_TESTS)):
+            make_trial(store, THREEFOLD, ARM_A, TASK_ID, outcome, epoch=epoch)
+        make_run(store, catalog, config, ERRORS, (ARM_A,), status="finished")
+        make_trial(store, ERRORS, ARM_A, TASK_ID, Outcome.INFRA_ERROR)
+        make_trial(store, ERRORS, ARM_A, OTHER, Outcome.GRADER_ERROR)
+    return charted
+
+
+def test_under_the_table_each_arm_whose_wilson_is_not_defined_is_named_with_why(
+    folded: Site,
+) -> None:
+    """A Wilson interval is not defined for an arm with a task that scores between 0 and 1 —
+    one that passes one epoch of two, or two of three —, for an arm whose run finished no
+    trial, and for one with no valid trial. The cell says not defined, and a note under the
+    table names each such arm and says which of these it is."""
+    chosen = [
+        f"{PAIR}:{ARM_A}",
+        f"{EPOCHS}:{ARM_A}",
+        f"{THREEFOLD}:{ARM_A}",
+        f"{PENDING}:{ARM_A}",
+        f"{ERRORS}:{ARM_A}",
+    ]
+    page = folded.get(_compare_path(*chosen)).text
+
+    cells = [one[5] for one in arm_rows(page)]
+    assert re.fullmatch(r"\[[0-9.]+%, [0-9.]+%\]", cells[0]), "defined where every task is 0 or 1"
+    assert cells[1:] == ["not defined"] * 4, "the cells say no more than they did"
+    said = (
+        f"{WILSON_RULE}, so it is not defined for "
+        f"{EPOCHS}:{ARM_A}: one of its tasks scores 1 of 2; "
+        f"{THREEFOLD}:{ARM_A}: one of its tasks scores 2 of 3; "
+        f"{PENDING}:{ARM_A}: no finished trial; {ERRORS}:{ARM_A}: no valid trial."
+    )
+    assert wilson_note(page) == said
+    # under the table, the last thing in its section
+    assert rates(page).endswith(f'</table>\n</div>\n<p class="note">{said}</p>')
+
+
+def test_no_note_stands_where_every_arm_s_task_scores_0_or_1(stored: Site) -> None:
+    """Where each arm charted has a Wilson interval, nothing under the table speaks of it: the
+    column's heading names it, once."""
+    page = stored.get(_compare_path(f"{STORED}:{ARM_A}", f"{STORED}:{ARM_B}")).text
+
+    assert all(re.fullmatch(r"\[[0-9.]+%, [0-9.]+%\]", one[5]) for one in arm_rows(page))
+    assert wilson_note(page) == ""
+    assert page.count("Wilson CI") == 1
+    assert rates(page).endswith("</table>\n</div>")
+
+
+def test_an_arm_that_is_not_charted_is_in_no_note(unlike_too: Site, tmp_path: Path) -> None:
+    """An arm chosen of another cohort is in the table as not charted and has no Wilson cell,
+    though its run finished no trial: the note names charted arms alone."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=7))) as catalog:
+        store = EvalStore(catalog)
+        make_run(
+            store, catalog, config, UNWAITING, (ARM_A,), status="finished", task_set=OTHER_TASKS
+        )
+        make_trial(store, UNWAITING, ARM_A, TASK_ID, None)
+    page = unlike_too.get(
+        _compare_path(f"{PAIR}:{ARM_A}", f"{UNWAITING}:{ARM_A}", f"{PAIR}:{ARM_B}")
+    ).text
+
+    assert arm_rows(page)[1] == [f"{UNWAITING}:{ARM_A}", UNPLOTTED]
+    assert wilson_note(page) == ""

@@ -464,6 +464,11 @@ def cut_off_mark(cut: int, finished: int) -> str:
     return _CUT_OFF.format(cut=cut, finished=finished) if cut else ""
 
 
+def split_tasks(trials: Sequence[EvalTrial]) -> dict[str, Side]:
+    """The tasks of an arm's ``trials`` that score between 0 and 1, by task id."""
+    return {}
+
+
 # --- a cohort over time --------------------------------------------------------------------------
 
 BY_MODEL = "model"  # a series per model, the harness fixed
