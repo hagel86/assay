@@ -336,3 +336,44 @@ def test_the_count_is_of_an_arm_s_finished_trials_and_not_of_its_planned_ones(cu
         (f"{WAITING}: {WAITING_ARM}", f"incomplete; unreliable; {TEN}"),
         (f"{WAITING}: {WAITING_OTHER}", "incomplete"),  # a run still running is incomplete
     ]
+
+
+def test_one_trial_cut_off_is_said_as_one_on_each_page_that_marks_an_arm(tmp_path: Path) -> None:
+    """One trial of an arm cut off by the cap — the common case — is counted as one: beside the
+    arm's tokens and its cost on a run's page, in its Mark on the compare page and in its
+    point's Marks on the trends page. An arm beside it with none cut off is marked with
+    nothing. Kills the mutant that says nothing of a single cut-off."""
+    once = "once-2026-12-17"
+    tasks = NINE_TASKS[:3]
+    eval_config = load_eval_config(write_eval_config(tmp_path))
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as catalog:
+        store = EvalStore(catalog)
+        make_run(store, catalog, eval_config, once, (ARM_A, ARM_B), status="finished")
+        for arm, cut in ((ARM_A, tasks[:1]), (ARM_B, ())):
+            for task in tasks:
+                make_trial(
+                    store,
+                    once,
+                    arm,
+                    task,
+                    Outcome.PASSED,
+                    flags=(FLAG,) if task in cut else (),
+                    **_kept(catalog),
+                )
+    with served(review_app(tmp_path, eval_config)) as site:
+        cells = _arms(site.get(f"/eval/run/{once}").text)
+        compared = arm_rows(site.get(_compare_path(f"{once}:{ARM_A}", f"{once}:{ARM_B}")).text)
+        trends = _rows(site.get(f"/eval/trends?cohort={HASH}:{HASH}").text)
+
+    one = "1 of 3 cut off by the cap"
+    cost = "0.3000 USD total, 0.1000 per trial, 0.1000 per passing trial; 3 of 3 trials had a cost"
+    assert (cells[ARM_A][11], cells[ARM_A][13]) == (
+        f"3300 ({one}; totals are lower bounds)",
+        f"{cost} ({one}; totals are lower bounds)",
+    )
+    assert (cells[ARM_B][11], cells[ARM_B][13]) == ("3300", cost)
+    assert [row[-1] for row in compared] == [one, ""]
+    assert [(row[4], row[-1]) for row in trends if len(row) > 1] == [
+        (f"{once}: {ARM_A}", one),
+        (f"{once}: {ARM_B}", ""),
+    ]
