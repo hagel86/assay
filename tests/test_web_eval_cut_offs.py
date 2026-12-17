@@ -50,6 +50,11 @@ from assay.web.pages import Pen
 CUT = "cut-2026-12-17"  # two arms over the same nine tasks and outcomes; arm-a's three cut off
 TORN = "torn-2026-12-17"  # one arm, two fifths of its trials cut off and a fifth excluded
 TORN_ARM = "torn"  # the one arm of ``TORN``
+# two arms: one over ten tasks, four of its trials cut off and two excluded, none of them
+# measured; one with no trial
+BARE = "bare-2026-12-17"
+BARE_ARM, BARE_OTHER = "bare", "bare-other"
+OTHERS = "sha256:" + "0123456789abcdef" * 4  # the task set and the prompt of ``BARE``'s cohort
 FLAG = "token_budget_exceeded"
 NINE = "3 of 9 cut off by the cap"
 TEN = "4 of 10 cut off by the cap"
@@ -91,24 +96,25 @@ NINE_TASKS = tuple(f"github:acme/gone:{number}" for number in range(1, 10))
 TEN_TASKS = (*NINE_TASKS, "github:acme/gone:10")
 
 
+COUNTED = {"input_tokens": 1000, "output_tokens": 100}  # a thousand tokens in, a hundred out
+
+
 def _kept(catalog: FileCatalog) -> dict[str, Any]:
-    """What each trial of the runs holds: a thousand tokens in and a hundred out, and a log
-    whose line of result says the trial cost 0.10 USD."""
-    return {
-        "input_tokens": 1000,
-        "output_tokens": 100,
-        "agent_log_ref": catalog.put_blob(_stream(_result(0.10))),
-    }
+    """What each trial of ``CUT``'s arms holds: a token count, and a log whose line of result
+    says the trial cost 0.10 USD."""
+    return {**COUNTED, "agent_log_ref": catalog.put_blob(_stream(_result(0.10)))}
 
 
 @pytest.fixture
 def cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
-    """The review app over a catalog that holds two finished runs, each trial of which kept a
-    token count and a cost. ``CUT``: arm-a and arm-b over the same nine tasks with the same
-    outcomes — six passed, one timed out, two failed — arm-a's three first trials cut off by
-    the cap and none of arm-b's. ``TORN``: one arm over ten tasks, four of its trials cut off
-    and two ended in an infra error, which is a fifth of them — over the share a report
-    allows, so its arm is unreliable."""
+    """The review app over a catalog that holds three finished runs. ``CUT``: arm-a and arm-b
+    over the same nine tasks with the same outcomes — six passed, one timed out, two failed —
+    arm-a's three first trials cut off by the cap and none of arm-b's; each trial with a token
+    count and a cost. ``TORN``: one arm over ten tasks, four of its trials cut off and two
+    ended in an infra error, which is a fifth of them — over the share a report allows, so its
+    arm is unreliable; its trials with a token count and no cost. ``BARE``, of another cohort:
+    one arm over the same ten tasks, likewise cut off and unreliable, its trials with neither
+    a count nor a cost, and one arm with no trial."""
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     build(tmp_path / CATALOG)
     eval_config = load_eval_config(write_eval_config(tmp_path))
@@ -137,8 +143,21 @@ def cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
                 task,
                 outcome,
                 flags=(FLAG,) if was_cut else (),
-                **_kept(catalog),
+                **COUNTED,
             )
+        clock.advance(timedelta(days=1))
+        make_run(
+            store,
+            catalog,
+            eval_config,
+            BARE,
+            (BARE_ARM, BARE_OTHER),
+            status="finished",
+            task_set=OTHERS,
+            prompt=OTHERS,
+        )
+        for task, (outcome, was_cut) in zip(TEN_TASKS, TEN_TRIALS, strict=True):
+            make_trial(store, BARE, BARE_ARM, task, outcome, flags=(FLAG,) if was_cut else ())
     with served(review_app(tmp_path, eval_config)) as running:
         yield running
 
@@ -213,14 +232,31 @@ def test_an_arm_s_row_says_how_many_of_its_trials_were_cut_off_in_its_own_count(
     cut: Site,
 ) -> None:
     """The note counts the arm's own trials: of the ten of ``TORN``'s arm four were cut off,
-    and the note says four of ten, in both cells."""
+    and the note says four of ten beside its tokens."""
     cells = _arms(cut.get(f"/eval/run/{TORN}").text)[TORN_ARM]
 
-    assert (cells[11], cells[13]) == (
-        f"11000 ({TEN_NOTE})",
-        "1.0000 USD total, 0.1000 per trial, 0.1000 per passing trial; 10 of 10 trials had a cost"
-        f" ({TEN_NOTE})",
-    )
+    assert cells[11] == f"11000 ({TEN_NOTE})"
+
+
+def test_the_note_stands_beside_a_total_and_not_beside_not_measured(cut: Site) -> None:
+    """The note calls the figure beside it a lower bound, so it stands where a figure does. Of
+    ``TORN``'s arm the tokens were counted and no cost reported: the note stands beside the
+    tokens and the cost cell says not measured and nothing more. Of ``BARE``'s arm nothing was
+    counted: no note stands in its row. The count is said still where a page marks an arm."""
+    torn = _arms(cut.get(f"/eval/run/{TORN}").text)[TORN_ARM]
+    bare = _arms(cut.get(f"/eval/run/{BARE}").text)[BARE_ARM]
+
+    assert (torn[13], bare[11], bare[13]) == ("not measured",) * 3
+    assert "cut off" not in "".join(bare)
+    compared = cut.get(_compare_path(f"{BARE}:{BARE_ARM}", f"{BARE}:{BARE_OTHER}"))
+    assert [one[-1] for one in arm_rows(compared.text)] == [
+        f"unreliable; {TEN}",
+        "no finished trials",
+    ]
+    trends = cut.get(f"/eval/trends?cohort={OTHERS}:{OTHERS}")
+    assert [(one[4], one[-1]) for one in _rows(trends.text) if len(one) > 1] == [
+        (f"{BARE}: {BARE_ARM}", f"unreliable; {TEN}")
+    ]
 
 
 def test_the_compare_page_marks_an_arm_whose_trials_were_cut_off(cut: Site) -> None:
