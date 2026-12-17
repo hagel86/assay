@@ -121,8 +121,15 @@ def test_the_style_sheet_s_rules_for_the_eval_pages_layout(site: Site) -> None:
     assert _value(_declarations(css, ".chart"), "max-width") == "40rem"
     assert _value(_declarations(css, '.pass-rate th[scope="col"]'), "white-space") == "normal"
     assert _value(_declarations(css, 'th[scope="col"]'), "white-space") == "nowrap"
-    assert _value(_declarations(css, ".table-wrap"), "max-height") == "70vh"
-    closer = _declarations(css, ".arms tr > :is(th, td)")
-    assert (_value(closer, "padding-left"), _value(closer, "padding-right")) == ("0.5rem", "0.5rem")
+    assert re.findall(r"max-height:\s*([^;]+);", _declarations(css, ".table-wrap")) == [
+        "70vh",
+        "60vh",
+    ]
+    for cell in (".arms th", ".arms td"):
+        closer = _declarations(css, cell)
+        assert (_value(closer, "padding-left"), _value(closer, "padding-right")) == (
+            "0.5rem",
+            "0.5rem",
+        )
     assert _value(_declarations(css, ".arms tr > :nth-child(14)"), "min-width") == "14rem"
     assert _value(_declarations(css, ".arms tr > :nth-child(12)"), "min-width") == "14rem"

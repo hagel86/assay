@@ -366,6 +366,7 @@ _NO_FINISHED = "no finished trials"
 _WILSON_RULE = "Wilson CI counts passes out of tasks that are each one yes or one no"
 _WILSON_NOTE = '<p class="note">{said}</p>\n'
 _LOWER_BOUNDS = "; totals are lower bounds"  # said with how many of an arm's trials the cap cut off
+_LINE = " <br>"  # the end of a line inside a cell whose figures stand one to a line
 _OTHER_COHORT = "not charted: other cohort"
 # --- trends --------------------------------------------------------------------------------------
 
@@ -2072,7 +2073,8 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
     this arm's, and each outcome it counted a link to the ones that ended in it. Where ``cut``
     of its finished trials were cut off by the token cap, its tokens and its cost say so, and
     that the totals are lower bounds — beside a figure, and not beside not measured: a trial
-    the cap stopped had spent only what it had spent when it stopped."""
+    the cap stopped had spent only what it had spent when it stopped. The tokens and the cost
+    are a figure to a line."""
     trials = (
         f"{arm.planned_trials} / {arm.valid_trials} / {arm.finished_trials} / {arm.excluded_trials}"
     )
@@ -2094,23 +2096,59 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
         ci=t(_rate_interval(arm.bootstrap_ci)),
         outcomes=outcomes,
         wall=t(_measured(_seconds(arm.mean_wall_seconds))),
-        tokens=t(_with_note(_measured(_count(arm.total_tokens)), _cut_note(cut, arm))),
+        tokens=_cell(t, _token_lines(arm, cut)),
         denied=t(arm.egress_denied),
-        cost=t(_with_note(_arm_cost(arm), _cut_note(cut, arm))),
+        cost=_cell(t, _cost_lines(arm, cut)),
     )
 
 
-def _with_note(written: str, note: str) -> str:
-    """An arm's figures with the ``note`` after them, where there are figures. Beside not
-    measured nothing stands: there is no total there to be a lower bound."""
-    return written if written == NOT_MEASURED else written + note
+def _cell(t: Pen, lines: Sequence[str]) -> str:
+    """A cell whose ``lines`` stand one to a line, each written through the pen; read without
+    the line breaks, it says what the lines say in a sentence."""
+    return _LINE.join(t(one) for one in lines)
+
+
+def _token_lines(arm: ArmReport, cut: int) -> list[str]:
+    """The lines of an arm's tokens cell: its tokens, or not measured; where ``cut`` of its
+    finished trials were cut off by the token cap, the note stands on a line of its own after
+    a figure, and not after not measured."""
+    return _with_note(
+        [NOT_MEASURED if arm.total_tokens is None else str(arm.total_tokens)], _cut_note(cut, arm)
+    )
+
+
+def _cost_lines(arm: ArmReport, cut: int) -> list[str]:
+    """The lines of an arm's cost cell: the sum, the two means, and over how many trials, each
+    on a line of its own — ``not measured`` where none of its trials reported a cost, and for
+    the mean over its passing trials where none of those did — and the note of a cut-off as the
+    tokens carry it."""
+    if arm.cost == "unmeasured":
+        return _with_note([NOT_MEASURED], _cut_note(cut, arm))
+    passing = (
+        NOT_MEASURED if arm.mean_cost_usd_passing is None else f"{arm.mean_cost_usd_passing:.4f}"
+    )
+    return _with_note(
+        [
+            f"{arm.total_cost_usd:.4f} USD total,",
+            f"{arm.mean_cost_usd:.4f} per trial,",
+            f"{passing} per passing trial;",
+            f"{arm.measured_cost_trials} of {arm.finished_trials} trials had a cost",
+        ],
+        _cut_note(cut, arm),
+    )
+
+
+def _with_note(lines: list[str], note: str) -> list[str]:
+    """An arm's figures with the ``note`` on a line after them, where there are figures. Beside
+    not measured nothing stands: there is no total there to be a lower bound."""
+    return [*lines, note] if note and lines[0] != NOT_MEASURED else lines
 
 
 def _cut_note(cut: int, arm: ArmReport) -> str:
     """The note beside an arm's tokens and its cost where ``cut`` of its finished trials were
     cut off by the token cap, and nothing where none were."""
     said = cut_off_mark(cut, arm.finished_trials)
-    return f" ({said}{_LOWER_BOUNDS})" if said else ""
+    return f"({said}{_LOWER_BOUNDS})" if said else ""
 
 
 def _versioned(harness: str, version: str) -> str:
