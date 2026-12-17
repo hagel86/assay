@@ -250,13 +250,12 @@ def test_the_note_stands_beside_a_total_and_not_beside_not_measured(cut: Site) -
     assert (torn[13], bare[11], bare[13]) == ("not measured",) * 3
     assert "cut off" not in "".join(bare)
     compared = cut.get(_compare_path(f"{BARE}:{BARE_ARM}", f"{BARE}:{BARE_OTHER}"))
-    assert [one[-1] for one in arm_rows(compared.text)] == [
-        f"unreliable; {TEN}",
-        "no finished trials",
-    ]
+    # the other arm planned no trial, and its run has a report: it is marked with nothing
+    assert [one[-1] for one in arm_rows(compared.text)] == [f"unreliable; {TEN}", ""]
     trends = cut.get(f"/eval/trends?cohort={OTHERS}:{OTHERS}")
     assert [(one[4], one[-1]) for one in _rows(trends.text) if len(one) > 1] == [
-        (f"{BARE}: {BARE_ARM}", f"unreliable; {TEN}")
+        (f"{BARE}: {BARE_ARM}", f"unreliable; {TEN}"),
+        (f"{BARE}: {BARE_OTHER}", ""),
     ]
 
 
