@@ -517,8 +517,8 @@ _NO_PATH = "<the path of the eval config>"
 def plan_page(catalog: FileCatalog, config: EvalConfig, t: Pen) -> Response:
     """What ``config`` would run, without running it: the tasks it selects over the catalog,
     its epochs and the trials they plan, each cap of its budget, an arm per row, the smallest
-    gap of pass rate the run could tell and the power of a five-point one, and the command
-    that would run it, naming the config by the path it was read from where it says one."""
+    gap of pass rate the run could tell and the power of a five-point one, and the command,
+    naming the config by the path it was read from where it says one."""
     selection = select_tasks(catalog, config)
     path = config.given_path
     planned = plan(config, selection)
