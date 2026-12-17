@@ -2703,7 +2703,8 @@ def test_a_trial_s_page_stands_where_the_config_its_run_stored_is_gone(
 ) -> None:
     """A trial's page read no stored config before it said its tool calls, and a run whose stored
     config is gone still had its trial pages. So it still does: a trial whose transcript can be
-    read is counted, and one whose cannot says not measured and why, by the config at hand."""
+    read is counted, and one whose cannot says not measured for the one reason that needs no
+    config — no transcript is stored for it — whatever the config at hand would say of its arm."""
     with FileCatalog(tmp_path / CATALOG) as catalog:
         with catalog.transaction() as conn:
             conn.execute(
@@ -2717,11 +2718,11 @@ def test_a_trial_s_page_stands_where_the_config_its_run_stored_is_gone(
         return calls_fact(page.text)
 
     assert fact(ARM_A, TASK_ID) == ["Tool calls", "≥ 14"]
-    assert fact(ARM_A, OTHER) == [
-        "Tool calls",
-        "not measured: no transcript is stored for this trial",
-    ]
-    assert fact(CLI, TASK_ID) == ["Tool calls", f"not measured: {NO_EVENTS}"]
+    for arm, task in ((ARM_A, OTHER), (CLI, TASK_ID)):
+        assert fact(arm, task) == [
+            "Tool calls",
+            "not measured: no transcript is stored for this trial",
+        ]
 
 
 def test_tool_call_bars_give_mean_and_median_per_arm_with_a_legend(calling: Site) -> None:
