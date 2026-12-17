@@ -555,7 +555,7 @@ assay.web.pages.xǁPenǁ_mark__mutmut_9@95dc0eb2: rstrip reads its argument as a
 assay.web.pages.x_said__mutmut_13@fb1abf46: a refusal's nav marks no link, and the nav reads its mark by truth alone, so False and None say the same
 
 # web.eval_pages
-assay.web.eval_pages.x_answer__mutmut_76@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
+assay.web.eval_pages.x_answer__mutmut_90@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
 assay.web.eval_pages.x__facts__mutmut_3@36856edf: facts is "" when the line first runs, so adding to it and setting it are one
 assay.web.eval_pages.x__stored__mutmut_7@43771d11: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.eval_pages.x__trial_href__mutmut_5@7d85c7af: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
@@ -568,6 +568,8 @@ assay.web.eval_pages.x__statement__mutmut_21@63c7315a: quote never escapes a let
 assay.web.eval_pages.x__trial_page__mutmut_68@90fcf828: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_page__mutmut_204@eac966a5: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_page__mutmut_165@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trend_row__mutmut_37@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__hash_short__mutmut_2@bbe06ed8: a hash is stored as its algorithm's name, one colon and its hex, so the first colon and the last are the same one
 
 assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec lookup ignores case ("utf-8" and "UTF-8" are one codec)
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads

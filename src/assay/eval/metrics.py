@@ -9,7 +9,7 @@ nothing. A page shows what these give beside what the commands print.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from operator import attrgetter
 from typing import Any
 
@@ -29,6 +29,13 @@ from assay.eval.replay import (
     BadTranscript,
     decode_events,
     load_transcript,
+)
+from assay.eval.report import (
+    ArmReport,
+    EmptyReportError,
+    Report,
+    build_report,
+    load_blob_config,
 )
 from assay.eval.store import EvalArm, EvalRun, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.types import EvalConfig
@@ -436,3 +443,184 @@ def _median(values: Sequence[float]) -> float | None:
     if len(ordered) % 2:
         return ordered[middle]
     return (ordered[middle - 1] + ordered[middle]) / 2
+
+
+# --- a cohort over time --------------------------------------------------------------------------
+
+BY_MODEL = "model"  # a series per model, the harness fixed
+BY_HARNESS = "harness"  # a series per harness, the model fixed
+
+
+@dataclass(frozen=True)
+class Moment:
+    """One arm of one run on a trend: when it ran, what it made of its tasks, and what tells
+    it from the arm before it in its series. A moment as made says nothing and is joined to
+    the one before it; ``trends`` has each after the first of its series say how it differs
+    from the one before it, and whether a line joins them."""
+
+    run: EvalRun
+    arm: EvalArm
+    report: ArmReport | None
+    adapter: str | None
+    differences: tuple[str, ...] = ()
+    joined: bool = True
+
+    @property
+    def unfinished(self) -> bool:
+        """Whether the run was not finished, or the arm has a trial it planned and never
+        finished."""
+        return self.report is not None and (
+            self.run.status != FINISHED or self.report.finished_trials < self.report.planned_trials
+        )
+
+    @property
+    def incomplete(self) -> bool:
+        """Whether nothing can be said of the arm yet, or not all of it: its run finished no
+        trial, was not finished, or left some of the arm's trials unfinished."""
+        return self.report is None or self.unfinished
+
+    @property
+    def hollow(self) -> bool:
+        """Whether the point is drawn hollow: it is incomplete, or its arm is unreliable."""
+        return self.incomplete or (self.report is not None and self.report.unreliable)
+
+    @property
+    def marks(self) -> tuple[str, ...]:
+        """What the point is said to be, in words, for the table beside the chart."""
+        if self.report is None:
+            return ("no finished trials",)
+        said = ("incomplete",) if self.unfinished else ()
+        return said + (("unreliable",) if self.report.unreliable else ())
+
+
+@dataclass(frozen=True)
+class Trend:
+    """One series of a trend: the arms of one facet's value across a cohort's runs, in the
+    order the runs were made."""
+
+    name: str
+    moments: tuple[Moment, ...]
+
+
+@dataclass(frozen=True)
+class Trends:
+    """A cohort's runs over time, read by one facet."""
+
+    facet: str
+    fixed: str
+    series: tuple[Trend, ...]
+
+
+def trends(
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    cohort: tuple[str, str],
+    facet: str,
+    fixed: str,
+) -> Trends:
+    """The ``cohort``'s runs — of one task set and one prompt template — over time, read by
+    ``facet``: by model with the harness ``fixed``, or by harness with the model fixed. One
+    series per facet value, holding that value's arm from every run that has one, in the order
+    the runs were made; each arm with its run's report — built as a run's page builds it, over
+    no costs — or with none where its run finished no trial. Each arm after the first of its
+    series says how it differs from those before it, and whether a line joins it to the point
+    before it: nothing joins two whose harness version, adapter, params, budget or epochs
+    differ. No point is dropped."""
+    runs = sorted(
+        (one for one in store.list_runs() if (one.task_set_hash, one.prompt_hash) == cohort),
+        key=lambda one: (one.created_at, one.run_id),
+    )
+    series: dict[str, list[Moment]] = {}
+    for run in runs:
+        try:
+            report: Report | None = build_report(
+                store, run.run_id, catalog=catalog, config=config, costs={}
+            )
+        except EmptyReportError:
+            report = None
+        stored = load_blob_config(catalog, run.config_blob)
+        reported = {one.arm_id: one for one in report.arms} if report is not None else {}
+        for arm in store.arms(run.run_id):
+            if (value := _faceted(arm, facet, fixed)) is None:
+                continue
+            series.setdefault(value, []).append(
+                Moment(run, arm, reported.get(arm.arm_id), _stored_adapter(stored, arm.harness))
+            )
+    return Trends(
+        facet, fixed, tuple(Trend(value, _differing(moments)) for value, moments in series.items())
+    )
+
+
+def _faceted(arm: EvalArm, facet: str, fixed: str) -> str | None:
+    """The series ``arm`` belongs to by ``facet``, the other of its model and its harness being
+    ``fixed``; None where that other is not."""
+    if facet == BY_HARNESS:
+        return arm.harness if arm.model == fixed else None
+    return arm.model if arm.harness == fixed else None
+
+
+def _differing(moments: Sequence[Moment]) -> tuple[Moment, ...]:
+    """The ``moments`` of one series, each after the first saying how it differs from the
+    moments before it, and whether a line joins it to the point before it."""
+    told = []
+    for number, moment in enumerate(moments):
+        # the first is compared with the none before it, and nothing comes of that
+        said = _differences(moments[:number], moment)
+        told.append(
+            replace(
+                moment,
+                differences=tuple(kind if not how else f"{kind} {how}" for kind, how in said),
+                joined=not any(kind in _CUTS for kind, _ in said),
+            )
+        )
+    return tuple(told)
+
+
+def _differences(before: Sequence[Moment], after: Moment) -> tuple[tuple[str, str], ...]:
+    """How ``after`` differs from the moments ``before`` it, each as what differs and how it
+    reads — empty where how is only that it does — in a fixed order. Each thing is taken of
+    the moment itself and of the last before it that has it: a run that finished no trial
+    has no epochs, and one whose stored config cannot be read has no adapter, and neither
+    hides a change between the runs around it."""
+    mine = _fields(after)
+    said: list[tuple[str, str]] = []
+    for kind, is_now in mine.items():
+        was = _last_known(before, kind)
+        if was is not None and is_now is not None and was != is_now:
+            said.append((kind, "" if kind in _WORDLESS else f"{was} → {is_now}"))
+    return tuple(said)
+
+
+def _fields(moment: Moment) -> dict[str, object]:
+    """What one moment is compared by another against, in the order a difference is named
+    in; None where the moment cannot say."""
+    return {
+        "harness version": moment.arm.harness_version,
+        "adapter": moment.adapter,
+        "params": moment.arm.params_json,
+        "budget": moment.run.budget_json,
+        "epochs": _epochs_of(moment),
+        "sandbox backend": moment.run.sandbox_backend,
+        "assay version": moment.run.assay_version,
+    }
+
+
+def _last_known(before: Sequence[Moment], kind: str) -> object:
+    """The ``kind`` of the last of the ``before`` that has it, None where none does."""
+    for one in reversed(before):
+        if (value := _fields(one)[kind]) is not None:
+            return value
+    return None
+
+
+def _epochs_of(moment: Moment) -> int | None:
+    """The epochs the moment's run planned each task over, None where its report is none."""
+    return moment.report.k_epochs if moment.report is not None else None
+
+
+FINISHED = "finished"  # a run's status once it has run its course
+_CUTS = frozenset(
+    {"harness version", "adapter", "params", "budget", "epochs"}
+)  # the differences that cut a series: no line joins across them
+_WORDLESS = frozenset({"params", "budget"})  # said to differ, not how: their texts are long

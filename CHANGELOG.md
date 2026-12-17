@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A trends page in the review app, `/eval/trends`, shows a cohort's runs over the time they were
+  made — the runs of one task set and one prompt template — read by model with a harness held
+  fixed, or by harness with a model held fixed. One series per model or harness: a point per
+  arm of a run at the run's time and its pass@1, the whisker of its interval through it, drawn
+  as SVG by the server in a shape and a colour of its own, the eight there are, and a line from
+  each point to the one before it, cut wherever the harness version, adapter, params, budget or
+  epochs change. A point whose run is incomplete, or whose arm is unreliable, is hollow and
+  never dropped; by harness each point is noted with its harness's version. Under the chart a
+  table, "Pass rate over time", holds one row per point — when the run was made, the model, the
+  harness and its version, a link to the run, the tasks the rate stands on, the rate, its
+  interval, and what tells the point. Beyond eight series the table stands alone and says so.
+  Where eval pages are served, the nav links the page as Trends, after Compare.
+  The style sheet defines four more chart colours, `--chart-5` to `--chart-8`, and the rules a
+  timeline's marks take.
 - A run's page in the review app lists its trials by arm and by outcome — `?arm=` and
   `?outcome=` in its query, with a line over the table that says what it lists — and no more
   than two hundred at a time: past that it says how many it shows of how many, with a link to
@@ -247,6 +261,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The review app's raw report, on a run's page, and its raw comparison, on the compare page,
+  stand in a closed `<details>` under a summary that names them — "What `assay eval report
+  --json` prints" — where each stood open on the page.
 - An unmatched pair's reason in `assay eval compare` names what each run holds, where it named
   the field alone: `unmatched (task-set hashes differ: sha256:… in run-1, sha256:… in rerun)`,
   where it said `unmatched (task-set hashes differ)`. The JSON's `unmatched_reason` carries

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from dataclasses import replace
+from datetime import UTC, datetime
 from operator import attrgetter
 from typing import Any
 from urllib.parse import quote, unquote, urlencode
@@ -22,10 +23,13 @@ from assay.eval.compare import render_json as render_compare_json
 from assay.eval.cost import trial_costs
 from assay.eval.flags import MEANINGS
 from assay.eval.metrics import (
+    BY_HARNESS,
+    BY_MODEL,
     Called,
     Cohort,
     Counted,
     Member,
+    Moment,
     ScoredTask,
     Side,
     Timed,
@@ -35,6 +39,7 @@ from assay.eval.metrics import (
     timed,
     tokens,
     tool_calls,
+    trends,
     unmeasured_by,
 )
 from assay.eval.replay import (
@@ -76,6 +81,7 @@ DEGENERATE = " (degenerate)"  # said of an interval that is one point wide
 _RUNS = """<h1>Runs</h1>
 <p>Read-only: these pages read the catalog the eval config names and write nothing.</p>
 <p><a href="/eval/compare">Compare arms</a></p>
+<p><a href="/eval/trends">Trends</a></p>
 {runs}
 """
 _RUNS_TABLE = """{table}<thead>
@@ -120,8 +126,8 @@ _RUN = """{head}<dl>
 </div>
 <p class="note">{cost_note}</p>
 {pass_rate}{trials}<h2>Report</h2>
-<p>What <code>assay eval report --json</code> prints:</p>
-<pre id="report-json">{json}</pre>
+<details><summary>What <code>assay eval report --json</code> prints</summary>
+<pre id="report-json">{json}</pre></details>
 """
 # a run's pass rate per arm: the chart over the arms that have one, the table of them all
 _PASS_RATE = """<h2>Pass rate</h2>
@@ -205,8 +211,8 @@ _PAIRS = """<h2>Pairs</h2>
 </div>
 """
 _COMPARISON = """<h2>Comparison</h2>
-<p>What <code>assay eval compare --json</code> prints:</p>
-<pre id="compare-json">{json}</pre>
+<details><summary>What <code>assay eval compare --json</code> prints</summary>
+<pre id="compare-json">{json}</pre></details>
 """
 _TASK_DIFF = (
     """<h2>Task diff</h2>
@@ -346,6 +352,46 @@ _NOT_CHARTED = (
 _NOT_OF_PAIR = "not of the pair"
 _NO_FINISHED = "no finished trials"
 _OTHER_COHORT = "not charted: other cohort"
+# --- trends --------------------------------------------------------------------------------------
+
+_TRENDS = """{head}<form method="get" action="/eval/trends">
+<p><label>Cohort <select name="cohort">
+{cohorts}
+</select></label></p>
+<p><label>Facet <select name="facet">
+{facets}
+</select></label> <label>Fixed <select name="fixed">
+{fixed}
+</select></label> <button type="submit">Show</button></p>
+</form>
+{result}"""
+_CHOICE = '<option value="{value}"{chosen}>{words}</option>\n'
+_TREND_TABLE = """{table}
+<thead><tr><th scope="col">Created (UTC)</th><th scope="col">Model</th><th scope="col">Harness</th>
+<th scope="col">Harness version</th><th scope="col">Run and arm</th><th scope="col">Tasks n</th>
+<th scope="col">Pass@1</th><th scope="col">CI</th><th scope="col">Marks</th></tr></thead>
+{groups}
+</table>
+</div>
+"""
+_TREND_GROUP = (
+    '<tbody>\n<tr><th scope="rowgroup" colspan="9">{name} ({count})</th></tr>\n{rows}</tbody>\n'
+)
+_TREND_ROW = (
+    "<tr><td>{created}</td><td>{model}</td><td>{harness}</td><td>{version}</td>"
+    '<th scope="row"><a href="/eval/run/{href}">{run}: {arm}</a></th><td class="num">{tasks}</td>'
+    '<td class="num">{rate}</td><td class="num">{ci}</td><td>{marks}</td></tr>\n'
+)
+_FACETS = ((BY_MODEL, "by model"), (BY_HARNESS, "by harness"))  # each by its name and its words
+_DRAWN = 8  # the series a timeline draws, one shape and colour each
+_COHORT_FIRST = "a cohort first"  # what the fixed select offers before a cohort is chosen
+_STAMP = "%Y-%m-%d %H:%M"  # when a run was made, as its row shows it
+_NO_POINTS = '<p class="note">No points to plot.</p>\n'
+_TOO_MANY = (
+    '<p class="note">{count} series are too many to draw; the table holds every point.</p>\n'
+)
+_TIMELINE = "<h2>Timeline</h2>\n"  # the section a cohort's timeline stands in, after the form
+
 _COHORT = """<h2>Cohort</h2>
 <dl>
 <dt>Task set</dt><dd><code>{task_set}</code></dd>
@@ -400,6 +446,8 @@ def answer(
         return _run_page(store, catalog, config, unquote(parts[3]), asked[1], t)
     if path == "/eval/compare":
         return _compare_page(store, catalog, config, asked[1], t)
+    if path == "/eval/trends":
+        return _trends_page(store, catalog, config, asked[1], t)
     if (
         len(parts) == 8
         and parts[:3] == ["", "eval", "run"]
@@ -1433,6 +1481,228 @@ def _token_row(t: Pen, member: Member, charted: Sequence[Member], one: Counted, 
         n=t(f"{one.n} of {one.finished}"),
         state=t(state),
     )
+
+
+def _trends_page(
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    query: Mapping[str, tuple[str, ...]],
+    t: Pen,
+) -> Response:
+    """The trends page: the runs of one cohort — one task set and one prompt template — over
+    the time they were made, read by one facet. By model, with a harness held fixed, a series
+    per model; by harness, with a model held fixed, a series per harness, each point noted
+    with its harness's version. A point is one arm of one run, drawn at the run's time and its
+    pass@1, hollow where it is incomplete or unreliable, and never dropped; a row of the table
+    under the chart says each in words. With no cohort named the form stands alone; a cohort
+    that is none, or one read by a value no arm holds, says there are no points to plot; with
+    more series than a timeline draws, the table stands alone and says so above itself."""
+    asked = _first(query, "cohort")
+    cohorts = _trend_cohorts(store)
+    by_key: dict[str | None, tuple[tuple[str, str], tuple[EvalRun, ...]]] = {
+        _cohort_key(one[0]): one for one in cohorts
+    }
+    chosen = by_key.get(asked)  # None where no cohort is asked for, as where none is named
+    facet = _first(query, "facet")
+    if facet not in tuple(one[0] for one in _FACETS):
+        facet = BY_MODEL
+    values = _fixed_values(store, chosen[1], facet) if chosen is not None else ()
+    held = _first(query, "fixed") or (values[0] if values else "")
+    offered = values + ((held,) if held and held not in values else ())
+    result = ""
+    if asked is not None:
+        result = _trends_of(t, store, catalog, config, chosen, facet, held)
+    return pages.page(
+        t,
+        200,
+        "Trends",
+        _TRENDS.format(
+            head=_head(t, "Trends"),  # no crumb: the page above is a destination of the nav
+            cohorts="".join(
+                _CHOICE.format(
+                    value=t(_cohort_key(pair)),
+                    chosen=" selected" if _cohort_key(pair) == asked else "",
+                    words=t(f"{_hash_short(pair[0])} / {_hash_short(pair[1])}, {_runs_of(runs)}"),
+                )
+                for pair, runs in cohorts
+            ),
+            facets="".join(
+                _CHOICE.format(
+                    value=one, chosen=" selected" if one == facet else "", words=t(words)
+                )
+                for one, words in _FACETS
+            ),
+            fixed=(
+                "".join(
+                    _CHOICE.format(
+                        value=t(value),
+                        chosen=" selected" if value == held else "",
+                        words=t(value),
+                    )
+                    for value in offered
+                )
+                if chosen is not None
+                else _CHOICE.format(value="", chosen=" selected", words=_COHORT_FIRST)
+            ),
+            result=result,
+        ),
+    )
+
+
+def _cohort_key(cohort: tuple[str, str]) -> str:
+    """A cohort's task set and prompt as the form names it: the two hashes, a colon
+    between."""
+    return ":".join(cohort)
+
+
+def _hash_short(value: str) -> str:
+    """A hash as the cohort menu names it: the first eight of its hex digits."""
+    return value.partition(":")[2][:8]
+
+
+def _trend_cohorts(store: EvalStore) -> list[tuple[tuple[str, str], tuple[EvalRun, ...]]]:
+    """Every cohort there are runs of, by the hashes of its task set and its prompt, each with
+    its runs in the order they were made; the cohort whose first run is the oldest first, and
+    where two are as old, the one whose first run is named first."""
+    by_cohort: dict[tuple[str, str], list[EvalRun]] = {}
+    for run in store.list_runs():
+        by_cohort.setdefault((run.task_set_hash, run.prompt_hash), []).append(run)
+    found = [
+        (cohort, tuple(sorted(runs, key=lambda one: (one.created_at, one.run_id))))
+        for cohort, runs in by_cohort.items()
+    ]
+    return sorted(found, key=lambda one: (one[1][0].created_at, one[1][0].run_id))
+
+
+def _runs_of(runs: Sequence[EvalRun]) -> str:
+    """How many runs a cohort has, in words."""
+    return f"{len(runs)} run" + ("" if len(runs) == 1 else "s")
+
+
+def _fixed_values(store: EvalStore, runs: Sequence[EvalRun], facet: str) -> tuple[str, ...]:
+    """What the facet's other side is among the arms of the ``runs``, each once, in order: the
+    harnesses where the series are models, the models where they are harnesses."""
+    field = "harness" if facet == BY_MODEL else "model"
+    return tuple(sorted({getattr(arm, field) for run in runs for arm in store.arms(run.run_id)}))
+
+
+def _trends_of(
+    t: Pen,
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: EvalConfig,
+    chosen: tuple[tuple[str, str], tuple[EvalRun, ...]] | None,
+    facet: str,
+    held: str,
+) -> str:
+    """What the page shows of a cohort read by a facet, in a section of its own: the note on
+    the token cap where one of its runs set one, the timeline — or the note that there are
+    more series than it draws — and the table of every point, under the timeline's title.
+    Where there is no such cohort, or no arm of it on the facet's other side, the section
+    holds the words that there are no points to plot."""
+    if chosen is None:
+        return _TIMELINE + _NO_POINTS
+    runs = chosen[1]
+    found = trends(store, catalog, config, chosen[0], facet, held)
+    if not found.series:
+        return _TIMELINE + _NO_POINTS
+    drawn = [
+        (one, charts.Track(one.name, tuple(_step_of(each, facet) for each in one.moments)))
+        for one in found.series
+    ]
+    tracks = tuple(track for _, track in drawn)
+    chart = (
+        _TOO_MANY.format(count=len(tracks))
+        if len(tracks) > _DRAWN
+        else charts.timeline(tracks, t, dated=_dated, timed=_timed, id="trends")
+    )
+    capped = any(per_trial_cap(run.budget_json) for run in runs)
+    cap = _CAP_NOTE.format(said=t(_CAP_RULE)) if capped else ""
+    groups = "".join(
+        _TREND_GROUP.format(
+            name=t(track.name),
+            count=len(track.steps),
+            rows="".join(_trend_row(t, moment) for moment in one.moments),
+        )
+        for one, track in drawn
+    )
+    return (
+        _TIMELINE
+        + cap
+        + f"<h3>{t(charts.TIMELINE_TITLE)}</h3>\n"
+        + chart
+        + _TREND_TABLE.format(table=pages.table_box("trends", charts.TIMELINE_TITLE), groups=groups)
+    )
+
+
+NO_POINT = charts.Step(at=0.0, rate=None)  # the step of an arm whose run finished no trial:
+# it has no rate, so a timeline draws nothing of it and says only that in its summary
+
+
+def _step_of(moment: Moment, facet: str) -> charts.Step:
+    """One point of the timeline: its run's time and its pass@1, hollow where it is incomplete
+    or unreliable, joined where nothing of it and the point before it differs, its harness's
+    version noted where the series are harnesses, its interval where its arm has one, and the
+    tasks its rate stands on."""
+    report = moment.report
+    if report is None:
+        return NO_POINT
+    at = _instant(moment.run.created_at)
+    note = moment.arm.harness_version if facet == BY_HARNESS else ""
+    step = charts.Step(
+        at=at,
+        rate=report.pass_at_1,
+        hollow=moment.hollow,
+        joined=moment.joined,
+        note=note,
+        n=report.n_tasks,
+    )
+    if report.bootstrap_ci is not None:
+        step = replace(step, low=report.bootstrap_ci[0], high=report.bootstrap_ci[1])
+    return step
+
+
+def _trend_row(t: Pen, moment: Moment) -> str:
+    """One point's row, each of its cells through the pen: when its run was made, its arm's
+    model, harness and the harness's version, the run and the arm as a link to the run's page,
+    and what its run's report says — the tasks its rate stands on, the rate and its interval —
+    or what stands where there is none; then what tells the point: its marks, and how it
+    differs from the point before it in its series."""
+    report, run, arm = moment.report, moment.run, moment.arm
+    made = datetime.fromisoformat(run.created_at)
+    return _TREND_ROW.format(
+        created=f'<time datetime="{t(made.isoformat())}">{t(made.strftime(_STAMP))}</time>',
+        model=t(arm.model),
+        harness=t(arm.harness),
+        version=t(arm.harness_version),
+        href=t(quote(run.run_id, safe="")),
+        run=t(run.run_id),
+        arm=t(arm.arm_id),
+        tasks=t(str(report.n_tasks)) if report is not None else t(NOT_MEASURED),
+        rate=t(
+            charts.NO_RATE
+            if report is None or report.pass_at_1 is None
+            else _rate(report.pass_at_1)
+        ),
+        ci=t(_rate_interval(report.bootstrap_ci)) if report is not None else t(NOT_MEASURED),
+        marks=t("; ".join(moment.marks + moment.differences)),
+    )
+
+
+def _instant(created: str) -> float:
+    """When a run was made, in seconds since the epoch, as a timeline places its points."""
+    return datetime.fromisoformat(created).timestamp()
+
+
+def _dated(when: float) -> str:
+    """A time on a timeline's scale by its date, in UTC as a run is stamped."""
+    return datetime.fromtimestamp(when, UTC).date().isoformat()
+
+
+def _timed(when: float) -> str:
+    """A time on a timeline's scale by its hour and minute, in UTC."""
+    return datetime.fromtimestamp(when, UTC).strftime("%H:%M")
 
 
 def _task_diff(t: Pen, store: EvalStore, chosen: Sequence[str], pair: tuple[str, str]) -> str:
