@@ -474,7 +474,14 @@ def test_every_scrollable_table_is_a_labelled_focusable_region(
     )
 
 
-KINDS = ("queue", "runs", "arms", "trials", "pairs")  # what a table's class names it by
+KINDS = (
+    "queue",
+    "runs",
+    "arms",
+    "pass-rate",
+    "trials",
+    "pairs",
+)  # what a table's class names it by
 
 
 def named_tables(text: str) -> list[tuple[str | None, str | None]]:
@@ -865,9 +872,12 @@ def test_hostile_values_never_reach_a_page_as_markup(
     ]
     pages = [(asked_by, reply.text) for asked_by, reply in asked]
     for asked_by, page in pages:
-        # what the policy forbids, a script tag of the page's own, and one end of a title
+        # what the policy forbids, a script tag of the page's own, and one end of a title: the
+        # page's own, and the title of each chart's drawing, which alone carries an id
         assert forbidden(page) == [], (asked_by, forbidden(page))
-        assert page.count("<script") == 1 and page.count("</title>") == 1, asked_by
+        assert page.count("<script") == 1, asked_by
+        assert page.count("</title>") == page.count("<title"), asked_by
+        assert page.count("<title") - 1 == page.count('<title id="'), asked_by
         for name, value in names.items():
             assert value not in page, (name, asked_by)
     # each name is on some page — escaped, as the lines above say — so each was given to one

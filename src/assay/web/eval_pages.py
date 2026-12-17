@@ -7,7 +7,7 @@ what ``assay eval compare --json`` prints.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from urllib.parse import quote, unquote
 
 from assay.catalog.blobs import BlobStoreError
@@ -37,6 +37,7 @@ from assay.eval.report import (
     per_trial_cap,
     render_json,
 )
+from assay.eval.stats import dropped_tasks
 from assay.eval.store import (
     EvalArtifact,
     EvalRun,
@@ -47,10 +48,12 @@ from assay.eval.store import (
 )
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
-from assay.web import pages
+from assay.web import charts, pages
 from assay.web.pages import Pen, Response
 
 EDITED = "The task's statement was edited after this trial was planned."
+NOT_MEASURED = "not measured"
+DEGENERATE = " (degenerate)"  # said of an interval that is one point wide
 
 _RUNS = """<h1>Eval runs</h1>
 <p>Read-only: these pages read the catalog the eval config names and write nothing.</p>
@@ -93,10 +96,26 @@ _RUN = """{head}<dl>
 </table>
 </div>
 <p class="note">{cost_note}</p>
-{trials}<h2>Report</h2>
+{pass_rate}{trials}<h2>Report</h2>
 <p>What <code>assay eval report --json</code> prints:</p>
 <pre id="report-json">{json}</pre>
 """
+# a run's pass rate per arm: the chart over the arms that have one, the table of them all
+_PASS_RATE = """<h2>Pass rate</h2>
+<h3>Pass rate per arm</h3>
+{chart}{table}<thead><tr><th scope="col">Arm</th><th scope="col">Tasks</th>
+<th scope="col">Pass</th><th scope="col">CI</th>
+<th scope="col">Valid / finished / planned</th><th scope="col">Dropped tasks</th>
+<th scope="col">Mark</th></tr></thead>
+<tbody>
+{rows}</tbody>
+</table>
+</div>
+"""
+_RATE_ROW = (
+    '<tr><th scope="row">{arm}</th><td class="num">{tasks}</td><td class="num">{passed}</td>'
+    '<td>{ci}</td><td>{trials}</td><td class="num">{dropped}</td><td>{mark}</td></tr>\n'
+)
 _ARM_ROW = (
     "<tr><td>{arm}</td><td>{harness}</td><td>{model}</td><td>{tasks}</td><td>{epochs}</td>"
     "<td>{trials}</td><td>{passed}</td><td>{ci}</td><td>{outcomes}</td><td>{wall}</td>"
@@ -232,7 +251,8 @@ def _run_page(
         report = build_report(store, run_id, catalog=catalog, config=config, costs=costs)
     except EmptyReportError as error:
         note = f'<p class="note">No report: {t(str(error))}.</p>\n'
-        return pages.page(t, 200, title, head + note + listed)
+        unreported = _unreported_pass_rate(t, store, run_id)
+        return pages.page(t, 200, title, head + note + unreported + listed)
     # what the report says of itself, in the order a reader needs it: not all of it is there
     # yet, and then that what is there cannot be trusted
     flags = (_INCOMPLETE if report.incomplete else "") + (_UNRELIABLE if report.unreliable else "")
@@ -253,6 +273,7 @@ def _run_page(
             flags=flags,
             arms_table=pages.table_box("arms", "Arms"),
             arms="".join(_arm_row(t, one) for one in report.arms),
+            pass_rate=_pass_rate(t, report.arms),
             trials=listed,
             cost_note=t(_COST_NOTE),
             json=t(_as_printed(render_json(report))),
@@ -547,6 +568,100 @@ def _arm_row(t: Pen, arm: ArmReport) -> str:
         denied=t(arm.egress_denied),
         cost=t(_arm_cost(arm)),
     )
+
+
+def _pass_rate(t: Pen, arms: Sequence[ArmReport]) -> str:
+    """A run's pass rate per arm: the chart over the arms that have a rate, and under it the
+    table of every arm with what the report says of it."""
+    points = [one for arm in arms if (one := _point(arm)) is not None]
+    rows = [
+        _rate_row(
+            t,
+            arm.arm_id,
+            str(arm.n_tasks),
+            _rate(arm.pass_at_1),
+            _rate_interval(arm.bootstrap_ci),
+            f"{arm.valid_trials} / {arm.finished_trials} / {arm.planned_trials}",
+            str(len(arm.dropped_tasks)),
+            "no valid trials" if arm.pass_at_1 is None else "unreliable" if arm.unreliable else "",
+        )
+        for arm in arms
+    ]
+    return _rate_section(charts.dot_whisker(points, t, id="run"), rows)
+
+
+def _unreported_pass_rate(t: Pen, store: EvalStore, run_id: str) -> str:
+    """The same table for a run whose report could not be built, as it has no finished trial:
+    each arm over the trials the store holds for it, saying so; and no chart."""
+    rows = []
+    for arm in store.arms(run_id):
+        trials = store.trials(run_id, arm_id=arm.arm_id)
+        rows.append(
+            _rate_row(
+                t,
+                arm.arm_id,
+                "0",
+                NOT_MEASURED,
+                NOT_MEASURED,
+                f"0 / 0 / {len(trials)}",
+                str(len(dropped_tasks(trials))),
+                "no finished trials",
+            )
+        )
+    return _rate_section(charts.nothing_to_draw(), rows)
+
+
+def _point(arm: ArmReport) -> charts.Point | None:
+    """The arm as a point to draw, or ``None`` where the report gave it no rate: the report
+    gives an arm its rate and its interval together or neither."""
+    if arm.pass_at_1 is None:
+        return None
+    assert arm.bootstrap_ci is not None  # given with the rate
+    low, high = arm.bootstrap_ci
+    return charts.Point(arm.arm_id, arm.pass_at_1, low, high, arm.n_tasks, arm.unreliable)
+
+
+def _rate_section(chart: str, rows: Sequence[str]) -> str:
+    """The section: the chart, or the line that says there is none to draw, and under it the
+    table of ``rows``."""
+    return _PASS_RATE.format(
+        chart=chart, table=pages.table_box("pass-rate", "Pass rate per arm"), rows="".join(rows)
+    )
+
+
+def _rate_row(
+    t: Pen,
+    arm: str,
+    tasks: str,
+    passed: str,
+    ci: str,
+    trials: str,
+    dropped: str,
+    mark: str,
+) -> str:
+    """One arm of the pass rate table, each of its cells through the pen."""
+    return _RATE_ROW.format(
+        arm=t(arm),
+        tasks=t(tasks),
+        passed=t(passed),
+        ci=t(ci),
+        trials=t(trials),
+        dropped=t(dropped),
+        mark=t(mark),
+    )
+
+
+def _rate(value: float | None) -> str:
+    """A rate as it is written, to one decimal place in percent; ``not measured`` for none."""
+    return NOT_MEASURED if value is None else f"{100 * value:.1f}%"
+
+
+def _rate_interval(bounds: tuple[float, float] | None) -> str:
+    """An interval as it is written, a degenerate one said so; ``not measured`` for none."""
+    if bounds is None:
+        return NOT_MEASURED
+    said = f"[{_rate(bounds[0])}, {_rate(bounds[1])}]"
+    return said + (DEGENERATE if bounds[0] == bounds[1] else "")
 
 
 def _arm_cost(arm: ArmReport) -> str:

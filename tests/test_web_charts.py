@@ -1,0 +1,470 @@
+"""The charts the review app draws: SVG written by the server, a pure function of what it is
+given, with every word of text escaped and nothing inline that the content security policy
+forbids."""
+
+from __future__ import annotations
+
+import html
+import re
+import xml.etree.ElementTree as ET
+
+import pytest
+from test_web_every_page import forbidden
+
+from assay.web import charts
+from assay.web.pages import Pen
+
+T = Pen(())
+TWO = [  # one arm at 0.0, one at 1.0, each with an interval of a tenth wide, over enough tasks
+    charts.Point("arm-a", 0.0, 0.0, 0.1, 10),
+    charts.Point("arm-b", 1.0, 0.9, 1.0, 12),
+]
+NINE = [charts.Point(f"arm-{n}", n / 10, n / 10, n / 10, 3) for n in range(1, 10)]
+
+
+def svg_of(out: str, kind: str = "wide") -> tuple[ET.Element, str]:
+    """The chart's ``kind`` drawing as a tree, and the markup it was read from."""
+    found = re.findall(rf'<svg [^>]*chart-{kind}"[^>]*>.*?</svg>', out, re.S)
+    assert len(found) == 1, out[:300]
+    return ET.fromstring(found[0]), found[0]
+
+
+def tagged(root: ET.Element, klass: str) -> list[ET.Element]:
+    """The elements of ``root`` whose class is ``klass``."""
+    return [one for one in root.iter() if klass in (one.get("class") or "").split()]
+
+
+def attr(element: ET.Element, name: str) -> str:
+    """An attribute the chart wrote on ``element``; one it left out fails the test."""
+    value = element.get(name)
+    assert value is not None, (name, name in element.attrib, element.tag)
+    return value
+
+
+def text_of(element: ET.Element) -> str:
+    """The text the chart wrote in ``element``."""
+    assert element.text is not None, element.tag
+    return element.text
+
+
+def by_id(root: ET.Element, id: str) -> ET.Element:
+    """The element of ``root`` named by ``id``."""
+    found = root.find(f".//*[@id='{id}']")
+    assert found is not None, id
+    return found
+
+
+def read(markup: str, name: str) -> str:
+    """The value of attribute ``name`` on a chart's opening tag."""
+    found = re.search(rf'{name}="([^"]*)"', markup[: markup.index(">")])
+    assert found is not None, (name, markup[:80])
+    return found[1]
+
+
+def smallest_text_px(markup: str) -> float:
+    """How tall a chart's text is in a 360px window: its ``font-size`` times 360 over the width
+    of its ``viewBox``, read off its opening tag. A 400px window holds about that much."""
+    _, _, width, _ = (float(one) for one in read(markup, "viewBox").split())
+    return float(read(markup, "font-size")) * 360 / width
+
+
+def test_dot_whisker_is_an_labelled_image() -> None:
+    """A chart is one image to a reader: named by its title and told by its description. The
+    wide drawing and the narrow one are each an image of their own, each named by its own."""
+    out = charts.dot_whisker(TWO, T)
+
+    assert out.startswith('<svg role="img" aria-labelledby="p-title p-desc" ')
+    assert '<title id="p-title">Pass rate per arm</title>' in out
+    assert '<desc id="p-desc">' in out
+    narrow, _ = svg_of(out, "narrow")
+    assert narrow.get("aria-labelledby") == "p-narrow-title p-narrow-desc"
+    assert text_of(by_id(narrow, "p-narrow-title")) == "Pass rate per arm"
+    assert text_of(by_id(narrow, "p-narrow-desc")) == text_of(by_id(svg_of(out)[0], "p-desc"))
+
+
+def test_chart_text_is_escaped() -> None:
+    """An arm's name is written as text, escaped: markup in it is shown and never read. So is
+    every other word a chart is given."""
+    out = charts.dot_whisker([charts.Point("<b>x", 0.5, 0.4, 0.6, 3)], T, note="<b>y")
+
+    assert "&lt;b&gt;x" in out
+    assert "&lt;b&gt;y" in out
+    assert "<b>" not in out
+
+
+def test_chart_truncates_before_it_escapes() -> None:
+    """A long name is cut while it is still raw text, to 16 characters with a mark where it was
+    cut, so no character reference is cut in half."""
+    out = charts.dot_whisker([charts.Point("<b>" + "y" * 40, 0.5, 0.4, 0.6, 3)], T)
+
+    for kind in ("wide", "narrow"):
+        root, _ = svg_of(out, kind)
+        (label,) = [text_of(one) for one in tagged(root, "chart-label")]
+        assert html.unescape(label) == "<b>" + "y" * 12 + "…", (kind, label)
+    # the whole name is said where there is room for it: in the summary and in the table
+    assert "&lt;b&gt;" + "y" * 40 + " has the highest pass rate" in out
+
+
+def test_chart_has_no_style_attribute_or_style_element() -> None:
+    out = charts.dot_whisker([*TWO, charts.Point("arm-c", 0.5, 0.4, 0.6, 12, hollow=True)], T)
+
+    assert out.count("<svg ") == 2 and "<legend>" not in out
+    assert forbidden(out) == []
+
+
+def test_dot_whisker_plots_each_point_at_its_value() -> None:
+    """A point stands at its value: on the wide drawing the value runs up the page, so an arm
+    at 0.0 sits lower than one at 1.0; on the narrow one it runs across, so 1.0 sits further
+    right. Each ends where its axis ends, and its value is written beside it."""
+    wide, _ = svg_of(charts.dot_whisker(TWO, T))
+    narrow, _ = svg_of(charts.dot_whisker(TWO, T), "narrow")
+
+    bottom, top = (float(attr(one, "cy")) for one in tagged(wide, "point"))
+    assert bottom > top
+    assert (bottom, top) == (192.0, 14.0)
+    left, right = (float(attr(one, "cx")) for one in tagged(narrow, "point"))
+    assert left < right
+    assert (left, right) == (120.0, 344.0)
+    assert [text_of(one) for one in tagged(wide, "chart-value")] == ["0.0%", "100.0%"]
+    assert [text_of(one) for one in tagged(narrow, "chart-value")] == ["0.0%", "100.0%"]
+
+
+def test_whisker_is_drawn_for_a_degenerate_interval() -> None:
+    """One task, or scores that are all equal, give an interval that is one point wide: its
+    whisker is still drawn, as a line of no length with the cap that makes it seen."""
+    wide, _ = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.5, 0.5, 0.5, 1)], T))
+
+    (line,) = tagged(wide, "whisker")
+    assert (attr(line, "y1"), attr(line, "y2")) == ("103", "103")
+    assert [(attr(one, "y1"), attr(one, "y2")) for one in tagged(wide, "cap")] == [
+        ("103", "103")
+    ] * 2
+    (point,) = tagged(wide, "point")
+    assert attr(point, "cy") == "103"
+
+
+def test_dot_whisker_writes_one_chart_and_its_summary() -> None:
+    """The whole of a two-arm chart: where each mark stands, in the colour of its series, and
+    the one line of summary under the drawing."""
+    assert charts.dot_whisker(TWO, T) == (  # noqa: E501 — a chart is written on lines of its own
+        '<svg role="img" aria-labelledby="p-title p-desc" class="chart chart-wide" '
+        'viewBox="0 0 420 250" width="100%" font-size="13">\n'
+        '<title id="p-title">Pass rate per arm</title>\n'
+        '<desc id="p-desc">arm-b has the highest pass rate, 100.0%.</desc>\n'
+        '<line class="grid" x1="44" y1="192" x2="408" y2="192"/>\n'
+        '<text class="tick" x="38" y="196" text-anchor="end">0%</text>\n'
+        '<line class="grid" x1="44" y1="147.5" x2="408" y2="147.5"/>\n'
+        '<text class="tick" x="38" y="151.5" text-anchor="end">25%</text>\n'
+        '<line class="grid" x1="44" y1="103" x2="408" y2="103"/>\n'
+        '<text class="tick" x="38" y="107" text-anchor="end">50%</text>\n'
+        '<line class="grid" x1="44" y1="58.5" x2="408" y2="58.5"/>\n'
+        '<text class="tick" x="38" y="62.5" text-anchor="end">75%</text>\n'
+        '<line class="grid" x1="44" y1="14" x2="408" y2="14"/>\n'
+        '<text class="tick" x="38" y="18" text-anchor="end">100%</text>\n'
+        '<line class="whisker series-1" x1="135" y1="174.2" x2="135" y2="192"/>\n'
+        '<line class="cap series-1" x1="129" y1="174.2" x2="141" y2="174.2"/>\n'
+        '<line class="cap series-1" x1="129" y1="192" x2="141" y2="192"/>\n'
+        '<circle class="point series-1" cx="135" cy="192" r="4.5"/>\n'
+        '<text class="chart-value" x="135" y="166.2" text-anchor="middle">0.0%</text>\n'
+        '<text class="chart-label" x="135" y="204" text-anchor="end" '
+        'transform="rotate(-45 135 204)">arm-a</text>\n'
+        '<line class="whisker series-2" x1="317" y1="14" x2="317" y2="31.8"/>\n'
+        '<line class="cap series-2" x1="311" y1="14" x2="323" y2="14"/>\n'
+        '<line class="cap series-2" x1="311" y1="31.8" x2="323" y2="31.8"/>\n'
+        '<circle class="point series-2" cx="317" cy="14" r="4.5"/>\n'
+        '<text class="chart-value" x="317" y="47.8" text-anchor="middle">100.0%</text>\n'
+        '<text class="chart-label" x="317" y="204" text-anchor="end" '
+        'transform="rotate(-45 317 204)">arm-b</text>\n'
+        "</svg>\n"
+        '<svg role="img" aria-labelledby="p-narrow-title p-narrow-desc" '
+        'class="chart chart-narrow" viewBox="0 0 360 102" width="100%" font-size="12">\n'
+        '<title id="p-narrow-title">Pass rate per arm</title>\n'
+        '<desc id="p-narrow-desc">arm-b has the highest pass rate, 100.0%.</desc>\n'
+        '<line class="grid" x1="120" y1="16" x2="120" y2="76"/>\n'
+        '<text class="tick" x="120" y="96" text-anchor="middle">0%</text>\n'
+        '<line class="grid" x1="176" y1="16" x2="176" y2="76"/>\n'
+        '<text class="tick" x="176" y="96" text-anchor="middle">25%</text>\n'
+        '<line class="grid" x1="232" y1="16" x2="232" y2="76"/>\n'
+        '<text class="tick" x="232" y="96" text-anchor="middle">50%</text>\n'
+        '<line class="grid" x1="288" y1="16" x2="288" y2="76"/>\n'
+        '<text class="tick" x="288" y="96" text-anchor="middle">75%</text>\n'
+        '<line class="grid" x1="344" y1="16" x2="344" y2="76"/>\n'
+        '<text class="tick" x="344" y="96" text-anchor="middle">100%</text>\n'
+        '<text class="chart-label" x="8" y="31" dominant-baseline="middle">arm-a</text>\n'
+        '<line class="whisker series-1" x1="120" y1="31" x2="142.4" y2="31"/>\n'
+        '<line class="cap series-1" x1="120" y1="26" x2="120" y2="36"/>\n'
+        '<line class="cap series-1" x1="142.4" y1="26" x2="142.4" y2="36"/>\n'
+        '<circle class="point series-1" cx="120" cy="31" r="4.5"/>\n'
+        '<text class="chart-value" x="143" y="23" text-anchor="middle">0.0%</text>\n'
+        '<text class="chart-label" x="8" y="61" dominant-baseline="middle">arm-b</text>\n'
+        '<line class="whisker series-2" x1="321.6" y1="61" x2="344" y2="61"/>\n'
+        '<line class="cap series-2" x1="321.6" y1="56" x2="321.6" y2="66"/>\n'
+        '<line class="cap series-2" x1="344" y1="56" x2="344" y2="66"/>\n'
+        '<circle class="point series-2" cx="344" cy="61" r="4.5"/>\n'
+        '<text class="chart-value" x="321" y="53" text-anchor="middle">100.0%</text>\n'
+        "</svg>\n"
+        '<p class="summary">arm-b has the highest pass rate, 100.0%.</p>\n'
+    )
+
+
+def test_a_hollow_point_is_drawn_hollow_and_named_in_a_legend() -> None:
+    """A point that is not reliable is hollow, and the chart says what a hollow point is: a
+    legend names each kind of mark, as a colour alone tells nothing."""
+    out = charts.dot_whisker([charts.Point("arm-a", 0.5, 0.4, 0.6, 12, hollow=True)], T)
+
+    wide, _ = svg_of(out)
+    assert [attr(one, "class") for one in tagged(wide, "point-hollow")] == ["point-hollow series-1"]
+    assert not tagged(wide, "point")
+    assert (
+        out.count(
+            '<ul class="legend">\n'
+            '<li><span class="swatch swatch-1"></span> pass@1</li>\n'
+            '<li><span class="swatch swatch-hollow swatch-1"></span> unreliable</li>\n'
+            "</ul>\n"
+        )
+        == 1
+    )
+
+
+def test_a_chart_of_filled_points_alone_needs_no_legend() -> None:
+    out = charts.dot_whisker(TWO, T)
+
+    assert out.count("<svg ") == 2
+    assert '<ul class="legend">' not in out
+
+
+def test_a_small_sample_is_said_under_ten_tasks() -> None:
+    """With fewer than ten tasks under any point the chart says so, whatever its width; at ten
+    it says nothing."""
+    few = charts.dot_whisker([charts.Point("arm-a", 0.5, 0.4, 0.6, 9)], T)
+
+    assert few.count('<p class="flag">Small sample: fewer than 10 tasks.</p>\n') == 1
+    assert '<p class="flag">Small sample' not in charts.dot_whisker(TWO, T)
+
+
+def test_with_no_point_to_draw_the_chart_says_so_and_draws_nothing() -> None:
+    assert charts.dot_whisker([], T) == '<p class="summary">No points to plot.</p>\n'
+
+
+def test_the_summary_is_the_description_and_takes_a_note() -> None:
+    """The description a reader is told is the line under the drawing, word for word; a note
+    on how the numbers were taken is part of both."""
+    out = charts.dot_whisker(TWO, T, note="dots are each arm's own")
+
+    assert out.count("dots are each arm&#x27;s own") == 3  # two descriptions and the summary
+    (summary,) = re.findall(r'<p class="summary">(.*?)</p>', out, re.S)
+    for kind in ("wide", "narrow"):
+        _, markup = svg_of(out, kind)
+        (desc,) = re.findall(r"<desc[^>]*>(.*?)</desc>", markup, re.S)
+        assert desc == summary
+    assert summary.endswith("100.0%. dots are each arm&#x27;s own")
+
+
+def test_where_arms_tie_for_the_highest_rate_the_summary_names_each_of_them() -> None:
+    """One arm ahead is named as the one with the highest rate; where two or more share the
+    highest rate each is named and the line says they share it, so none of them is read as
+    the one ahead."""
+    tied = [
+        charts.dot_whisker(
+            [
+                charts.Point("arm-a", 0.5, 0.4, 0.6, 12),
+                charts.Point("arm-b", 0.5, 0.3, 0.7, 12),
+            ],
+            T,
+        ),
+        charts.dot_whisker(
+            [
+                charts.Point("arm-a", 1.0, 1.0, 1.0, 12),
+                charts.Point("arm-b", 1.0, 1.0, 1.0, 12),
+                charts.Point("arm-c", 0.0, 0.0, 0.0, 12),
+                charts.Point("arm-d", 1.0, 1.0, 1.0, 12),
+            ],
+            T,
+        ),
+    ]
+
+    assert tied[0].count("arm-a and arm-b share the highest pass rate, 50.0%.") == 3
+    assert tied[1].count("arm-a, arm-b and arm-d share the highest pass rate, 100.0%.") == 3
+
+
+def test_a_series_takes_its_colour_from_the_first_four_in_order_and_round() -> None:
+    six = [charts.Point(f"arm-{n}", n / 10, n / 10, n / 10, 12) for n in range(1, 7)]
+
+    wide, _ = svg_of(charts.dot_whisker(six, T))
+
+    assert [attr(one, "class") for one in tagged(wide, "point")] == [
+        f"point series-{n}" for n in (1, 2, 3, 4, 1, 2)
+    ]
+
+
+def test_a_name_is_cut_to_sixteen_characters_and_shorter_where_arms_are_crowded() -> None:
+    """On the wide drawing the names stand under their points, turned to fit; from five arms on
+    each has less room, and a name is cut shorter there. The narrow drawing has a column of
+    its own for names and holds all sixteen characters."""
+    named = [charts.Point(f"arm-number-{n:02d}", 0.5, 0.4, 0.6, 12) for n in range(1, 6)]
+
+    four, _ = svg_of(charts.dot_whisker(named[:4], T))
+    five, _ = svg_of(charts.dot_whisker(named, T))
+    narrow, _ = svg_of(charts.dot_whisker(named, T), "narrow")
+
+    assert [text_of(one) for one in tagged(four, "chart-label")] == [one.label for one in named[:4]]
+    assert [text_of(one) for one in tagged(five, "chart-label")] == ["arm-numbe…"] * 5
+    assert [text_of(one) for one in tagged(narrow, "chart-label")] == [one.label for one in named]
+
+
+def test_a_value_is_written_under_its_whisker_once_the_whisker_reaches_95() -> None:
+    """Over the whisker is where a value goes, until the whisker's top end comes too near the top
+    of the plot for it: from 95% up it is written under the whisker instead."""
+    just_under = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.9, 0.85, 0.94, 12)], T))[0]
+    at_the_line = svg_of(charts.dot_whisker([charts.Point("arm-b", 0.9, 0.85, 0.95, 12)], T))[0]
+
+    assert attr(tagged(just_under, "chart-value")[0], "y") == "16.68"  # over the top end
+    assert attr(tagged(at_the_line, "chart-value")[0], "y") == "56.7"  # under the bottom end
+
+
+def _box(element: ET.Element, size: float) -> tuple[float, float, float, float]:
+    """Where the text of ``element`` stands, read widely: each of its characters 0.62 of the
+    type's size across — wider than any of ``100.0%`` is in a common face — and its line 0.75
+    of it tall over its baseline. Left, top, right and bottom."""
+    x, y = float(attr(element, "x")), float(attr(element, "y"))
+    half = len(text_of(element)) * 0.62 * size / 2
+    anchor = element.get("text-anchor")
+    left = x - half if anchor == "middle" else x - 2 * half if anchor == "end" else x
+    return left, y - 0.75 * size, left + 2 * half, y
+
+
+def test_a_value_goes_over_its_point_where_its_whisker_runs_the_whole_plot() -> None:
+    """Under the whisker is where a value goes once the whisker reaches 95%, so long as the
+    whisker's bottom end leaves room there: below a tenth it runs the whole plot and neither
+    end has room. The value then goes over the point, on its own column; where the point is
+    itself near the top, under it."""
+    under = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.5, 0.1, 1.0, 12)], T))[0]
+    over = svg_of(charts.dot_whisker([charts.Point("arm-b", 0.5, 0.09, 1.0, 12)], T))[0]
+    near_top = svg_of(charts.dot_whisker([charts.Point("arm-c", 0.96, 0.05, 1.0, 12)], T))[0]
+    at_the_line = svg_of(charts.dot_whisker([charts.Point("arm-d", 0.95, 0.05, 1.0, 12)], T))[0]
+
+    (value,) = tagged(under, "chart-value")
+    assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
+        "226",
+        "190.2",
+        "middle",
+    )
+    (value,) = tagged(over, "chart-value")
+    assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
+        "226",
+        "95",
+        "middle",
+    )
+    (value,) = tagged(near_top, "chart-value")
+    assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
+        "226",
+        "38.12",
+        "middle",
+    )
+    (value,) = tagged(at_the_line, "chart-value")
+    assert (attr(value, "y")) == "39.9"  # 95% itself is near the top: under the point
+
+
+def test_on_the_wide_drawing_no_value_leaves_the_plot_or_reaches_another_arm_s_marks() -> None:
+    """Nine arms, every interval running the whole plot and every rate the same: the most a
+    wide drawing is asked to hold. Each value stands over its own column's point, inside the
+    plot, clear of every other column's whisker, caps and point."""
+    crowded = [charts.Point(f"arm-{n}", 0.5, 0.0, 1.0, 2) for n in range(9)]
+    wide, _ = svg_of(charts.dot_whisker(crowded, T))
+
+    columns = [float(attr(one, "cx")) for one in tagged(wide, "point")]
+    assert columns[-1] > 380  # the last column stands this near the plot's right edge
+    for value, own in zip(tagged(wide, "chart-value"), columns, strict=True):
+        left, _, right, _ = _box(value, 13)
+        assert 44 <= left and right <= 408
+        for other in columns:
+            if other != own:
+                assert right < other - 6 or left > other + 6, (own, other, left, right)
+
+
+def test_on_the_narrow_drawing_a_value_stands_over_its_row() -> None:
+    """The narrow drawing gives its names a column of their own and its plot the rest. A value
+    stands over its row, on its point; where the point is at an end of the plot it is kept
+    inside the plot, beside the point, rather than over a name or off the drawing."""
+    middle = svg_of(charts.dot_whisker([charts.Point("arm-a", 0.7, 0.65, 0.74, 12)], T), "narrow")[
+        0
+    ]
+    ends = svg_of(
+        charts.dot_whisker(
+            [
+                charts.Point("arm-b", 0.0, 0.0, 0.5, 12),
+                charts.Point("arm-c", 1.0, 0.5, 1.0, 12),
+            ],
+            T,
+        ),
+        "narrow",
+    )[0]
+
+    (value,) = tagged(middle, "chart-value")
+    assert (attr(value, "x"), attr(value, "y"), attr(value, "text-anchor")) == (
+        "276.8",
+        "23",
+        "middle",
+    )
+    first, last = tagged(ends, "chart-value")
+    assert (attr(first, "x"), attr(first, "y")) == ("143", "23")
+    assert (attr(last, "x"), attr(last, "y")) == ("321", "53")
+
+
+def test_on_the_narrow_drawing_no_value_stands_over_a_name_or_off_the_plot() -> None:
+    """A name keeps sixteen characters in the column left of the plot, and a point may stand
+    at either end of the plot with its interval over the whole of it: wherever the value goes
+    it stays inside the plot, over its own row and clear of its caps."""
+    anywhere = [
+        charts.Point("abcdefghijklmnop", value, 0.0, 1.0, 2)
+        for value in (0.0, 0.03, 0.2, 0.5, 0.97, 1.0)
+    ]
+    narrow, _ = svg_of(charts.dot_whisker(anywhere, T), "narrow")
+
+    values = tagged(narrow, "chart-value")
+    assert [one.get("text-anchor") for one in values] == ["middle"] * 6
+    for number, value in enumerate(values):
+        left, top, right, bottom = _box(value, 12)
+        row = 31 + 30 * number  # where each row's whisker stands
+        assert 120 <= left and right <= 344
+        assert row - 25 <= top and bottom <= row - 5
+
+
+def test_a_name_of_sixteen_characters_is_whole_and_the_seventeenth_is_cut() -> None:
+    """The cut falls on a name longer than sixteen characters and on no shorter one."""
+    sixteen = charts.dot_whisker([charts.Point("a" * 16, 0.5, 0.4, 0.6, 12)], T)
+    seventeen = charts.dot_whisker([charts.Point("a" * 17, 0.5, 0.4, 0.6, 12)], T)
+
+    assert [text_of(one) for one in tagged(svg_of(seventeen, "narrow")[0], "chart-label")] == [
+        "a" * 15 + "…"
+    ]
+    assert [text_of(one) for one in tagged(svg_of(sixteen, "narrow")[0], "chart-label")] == [
+        "a" * 16
+    ]
+
+
+def test_no_chart_text_renders_under_11px_in_a_360px_window() -> None:
+    """The smallest a chart is drawn is the width of a 400px window's content, about 360px;
+    the text of both of its drawings is at least 11px tall there, with one arm or with nine."""
+    for points in (TWO, NINE):
+        out = charts.dot_whisker(points, T)
+
+        for kind in ("wide", "narrow"):
+            _, markup = svg_of(out, kind)
+            assert smallest_text_px(markup) >= 11, (kind, points[0].label)
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<svg viewBox="0 0 720 250" font-size="12"></svg>',  # 6px when scaled to 360
+        '<svg viewBox="0 0 360 250" font-size="10"></svg>',  # under the floor unscaled
+    ],
+)
+def test_the_eleven_pixel_reading_refuses_a_chart_under_it(markup: str) -> None:
+    assert smallest_text_px(markup) < 11
+
+
+def test_the_eleven_pixel_reading_reads_a_chart_at_the_floor() -> None:
+    assert smallest_text_px('<svg viewBox="0 0 360 250" font-size="11"></svg>') == 11
+    assert smallest_text_px('<svg viewBox="0 0 720 250" font-size="22"></svg>') == 11
