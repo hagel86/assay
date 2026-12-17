@@ -1056,15 +1056,19 @@ def _wilson_note(
 
 
 def _wilson_why(one: ArmReport | None, split: Mapping[str, Side]) -> str:
-    """Why an arm charted has no Wilson interval: its run finished no trial, it has no valid
-    trial, or one of its tasks scores between 0 and 1 — the first of them as task ids are
-    sorted, by its passes over its valid trials."""
-    if one is None:
+    """Why an arm charted has no Wilson interval: no trial of it finished — its run finished
+    none, or its own did not while its run's report stands over its other arms —, it has no
+    valid trial, or one of its tasks scores between 0 and 1 — the first of them as task ids
+    are sorted, by its passes over its valid trials; where none can be found now, though the
+    report gives it no interval, that is said of none in particular."""
+    if one is None or one.finished_trials == 0:
         return "no finished trial"
     if one.pass_at_1 is None:
         return "no valid trial"
-    _, side = min(split.items())
-    return f"one of its tasks scores {side.passed} of {side.valid}"
+    first = min(split.items(), default=None)
+    if first is None:  # a trial finished between the report's reading and this one
+        return "a task of it scores between 0 and 1"
+    return f"one of its tasks scores {first[1].passed} of {first[1].valid}"
 
 
 def _arm_named(member: Member, charted: Sequence[Member]) -> str:
