@@ -156,7 +156,7 @@ a:hover {
   background: var(--page);
   border-radius: var(--radius);
   /* a halo of the page's own colour: what the link lies over shows a step away from it */
-  box-shadow: 0 0 0 8px var(--page);
+  box-shadow: 0 0 0 12px var(--page);
 }
 
 :focus-visible {
