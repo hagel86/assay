@@ -388,7 +388,7 @@ def test_queue_chips_are_a_list_after_the_form_and_not_a_nav(site: Site) -> None
     """The chips stand between the filter form and the table, as a list; the nav is the one
     the page had."""
     page = site.get("/").text
-    body = page[page.index("<main>") :]
+    body = page[page.index('<main id="main" tabindex="-1">') :]
 
     assert page.count("<nav") == 1
     chips_at = body.index('aria-label="Statuses"')
