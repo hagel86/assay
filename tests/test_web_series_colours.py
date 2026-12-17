@@ -2,8 +2,10 @@
 
 On the compare page, on a run's page and on the trends page a model has one colour — or,
 where the arms charted are all of one model, a harness has — whatever order the arms are
-chosen in, whatever other series are drawn with it, and the same on each page. Two series on
-one chart are told apart where the palette allows.
+chosen in and whatever other series are drawn with it: so long as it is alone on the colour it
+falls on, the same on each page. Where two keys fall on one colour the first as text is sorted
+keeps it and the other takes the first colour no key on that chart falls on, which is that
+chart's colour and may be another's elsewhere.
 """
 
 from __future__ import annotations
@@ -155,9 +157,10 @@ def test_arms_of_one_model_are_coloured_by_their_harness_as_trends_does_by_harne
     }
 
 
-def test_a_run_s_page_and_the_compare_page_draw_an_arm_in_one_colour(site: Site) -> None:
+def test_a_run_s_page_and_the_compare_page_draw_an_arm_alike(site: Site) -> None:
     """An arm's point on its run's page takes the colour it takes where that arm is compared
-    with another, whichever is chosen first."""
+    with another, whichever is chosen first: the two charts keep the same company, and m1 and
+    m2 are each alone on its colour."""
     own = _drawn(site.get(f"/eval/run/{RUN}").text, "<h2>Pass rate</h2>")
     compared = [
         _drawn(site.get(_compare_path(*chosen)).text, "<h2>Pass rate</h2>")
@@ -187,8 +190,8 @@ def test_two_models_on_one_colour_of_the_palette_are_told_apart_on_every_page(
     waves: Site, tmp_path: Path
 ) -> None:
     """Two models that fall on one colour of the palette get a colour each: the first as text
-    is sorted keeps it and the other takes the first colour no key on the chart falls on — the
-    same on a run's page, on the compare page and on the trends page of their cohort."""
+    is sorted keeps it and the other takes the first colour no key on the chart falls on. The
+    three charts of their cohort keep the same company, so they say the same of the two."""
     _twins(tmp_path)
     own = _drawn(waves.get(f"/eval/run/{TWINS}").text, "<h2>Pass rate</h2>")
     compared = _drawn(
@@ -250,3 +253,28 @@ def test_an_arm_charted_that_draws_no_point_still_tells_the_others_apart(
         THIRD: "series-6",
     }
     assert _drawn(page, "<h2>Cost against pass rate</h2>") == {ARM_A: "series-2", ARM_B: "series-3"}
+
+
+def test_a_key_moved_off_its_colour_takes_the_colour_its_chart_gives_it(
+    priced: Site, tmp_path: Path
+) -> None:
+    """Two keys that fall on one colour are told apart by the company they are in: the first as
+    text is sorted keeps the colour, and the other takes the first colour no key on that chart
+    falls on. So the other is not one colour between two charts that keep different company.
+    Compared with opus alone, sonnet takes the first colour; with gpt-5 charted too, which falls
+    on it, sonnet takes the third. A key alone on its colour is one colour on every chart."""
+    with FileCatalog(tmp_path / CATALOG) as catalog, catalog.transaction() as conn:
+        for arm, model in ((ARM_A, "opus"), (ARM_B, "sonnet"), (THIRD, "gpt-5")):
+            conn.execute(
+                "UPDATE eval_arms SET model = ? WHERE run_id = ? AND arm_id = ?",
+                (model, PRICED, arm),
+            )
+    pair = _drawn(
+        priced.get(_compare_path(f"{PRICED}:{ARM_A}", f"{PRICED}:{ARM_B}")).text,
+        "<h2>Pass rate</h2>",
+    )
+    three = _drawn(priced.get(_compare_path(*PRICED_ARMS)).text, "<h2>Pass rate</h2>")
+
+    assert pair == {ARM_A: "series-2", ARM_B: "series-1"}
+    assert three == {ARM_A: "series-2", ARM_B: "series-3", THIRD: "series-1"}
+    assert pair[ARM_A] == three[ARM_A], "opus is alone on the second colour in both"

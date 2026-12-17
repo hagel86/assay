@@ -13,17 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an optional hook, `bundle_version`, which gives the version of the harness in a bundle or
   `None`; the default gives `None`, and the generic `cli` adapter keeps it. The `claude_code`
   adapter reads the `version` of the `package.json` at the bundle's root, as the npm package has
-  it, cut of the space about it; where there is no such file, where it is no JSON object or
-  where it names no version or no text a page could show — a lone surrogate, a null character,
-  a line break inside —, none is read, and nothing raises. A run asks for each arm, when it is
-  planned, and records what it reads as the arm's `harness_version`; a `version` the config
-  gives stands over it, and where nothing gives one "" is recorded as it was. An arm's
-  fingerprint still hashes the configured version and none of the bundle's, so no fingerprint,
-  `config_hash`, `prompt_hash` or `task_set_hash` moves. A hook that raises takes the run down
-  before a run or an arm is recorded. The eval pages say "version unknown" for a harness
-  recorded with no version, where they wrote its name with a space after it, and the trends
-  page joins no line across a point whose version is unknown: into one, between two, and out of
-  one the change is named and the series cut.
+  it, cut of the space about it, in whichever of JSON's encodings the file is written; where
+  there is no such file, where it is no regular file — a pipe in its place is not waited for —,
+  where it is no JSON object or where it names no version or no text a page could show — a lone
+  surrogate, a null character, a line break inside —, none is read, and nothing raises. A run
+  asks for each arm, when it is planned, and records what it reads as the arm's
+  `harness_version`; a `version` the config gives stands over it, and where nothing gives one ""
+  is recorded as it was. An arm's fingerprint still hashes the configured version and none of
+  the bundle's, so no fingerprint, `config_hash`, `prompt_hash` or `task_set_hash` moves. A hook
+  that raises takes the run down before a run or an arm is recorded. The eval pages say "version
+  unknown" for a harness recorded with no version, where they wrote its name with a space after
+  it, and the trends page joins no line across a point whose version is unknown: into one,
+  between two, and out of one the change is named and the series cut.
 - The eval pages say of an arm how many of its trials the per-trial token cap cut off. A trial
   the cap stopped carries the flag `token_budget_exceeded`; one that had written a patch is
   graded all the same, so it can pass, and its tokens and its cost are what it had spent when
@@ -444,11 +445,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the arms charted are all of one model, and as the series' name on the trends page, where
   the shape goes with the colour. Where two keys fall on one colour of the eight, the first as
   text is sorted keeps it and each other takes the first colour no key on the chart falls on,
-  and shares only where the palette has none free; the charts of one page tell their keys
-  apart alike, so a run's page, the compare page's chart and its scatter of cost against pass
-  rate draw an arm in one colour. `assay.web.charts.colours` gives each key its colour. Where
-  every arm on a chart is of one model the arms are keyed by harness there, as the trends page
-  keys a series by its name, so an arm is not one colour across charts that key differently.
+  and shares only where the palette has none free. So a key alone on its colour has it on
+  every page, and one moved has the colour its chart gives it, which two charts keeping
+  different company may give differently; the charts of one page tell their keys apart alike,
+  so its chart and its scatter of cost against pass rate draw an arm in one colour.
+  `assay.web.charts.colours` gives each key its colour. Where every arm on a chart is of one
+  model the arms are keyed by harness there, as the trends page keys a series by its name, so
+  an arm is not one colour across charts that key differently.
   The fourth chart colour, `--chart-4`, is a crimson now, where it was an ochre a step from
   the orange: with any two colours able to share a chart, every two of the eight are told
   apart under each of the three kinds of colour-blindness, in both themes.

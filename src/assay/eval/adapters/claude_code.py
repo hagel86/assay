@@ -15,6 +15,7 @@ import json
 import math
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, ClassVar
 
 from assay.config.errors import ConfigError
@@ -312,15 +313,20 @@ def _each(value: object) -> Iterator[dict[str, Any]]:
 
 def _version_in(bundle: str) -> str | None:
     """The ``version`` of the ``package.json`` in ``bundle``, cut of the space about it; None
-    where there is no such file, where it is no JSON object, or where its ``version`` is no
-    text a page could show — not text, blank, or holding a character that is none, as a lone
-    surrogate is. A bundle is whatever was put there: nothing of it raises."""
+    where there is no such file, where it is no regular file — a pipe in its place has nothing
+    to read until something writes to it, and is not waited for —, where it is no JSON object,
+    or where its ``version`` is no text a page could show — not text, blank, or holding a
+    character that is none, as a lone surrogate is. A bundle is whatever was put there:
+    nothing of it raises."""
+    kept = Path(bundle, "package.json")
+    if not kept.is_file():
+        return None
     try:
-        with open(f"{bundle}/package.json", "rb") as kept:
-            held = json.loads(kept.read())
+        with kept.open("rb") as held:
+            read = json.loads(held.read())
     except (OSError, ValueError, RecursionError):
         return None
-    version = held.get("version") if isinstance(held, dict) else None
+    version = read.get("version") if isinstance(read, dict) else None
     if not isinstance(version, str):
         return None
     version = version.strip()
