@@ -713,6 +713,23 @@ def test_the_statement_is_prose_and_a_patch_is_not(site: Site, tmp_path: Path) -
     assert re.search(r"white-space\s*:\s*pre\s*(?:;|$)", textarea_css) is None
 
 
+def test_the_skip_link_is_out_of_sight_but_not_out_of_reach_and_in_view_once_focused(
+    site: Site,
+) -> None:
+    """The style sheet hides the skip link without taking it out of the order a keyboard moves
+    through — it is the first thing a keyboard reaches on a page — and shows it, in the page
+    above the nav, once it has the focus."""
+    css = site.get("/static/app.css").text
+
+    hidden = _declarations(css, ".skip")
+    assert _value(hidden, "position") == "absolute"
+    assert _value(hidden, "clip-path") == "inset(50%)"
+    assert _value(hidden, "display") != "none" and _value(hidden, "visibility") != "hidden"
+    shown = _declarations(css, ".skip:focus")
+    assert _value(shown, "position") == "static"
+    assert _value(shown, "clip-path") == "none" and _value(shown, "overflow") == "visible"
+
+
 def test_a_rejected_pull_is_shown_by_its_decision_with_what_its_runs_printed(site: Site) -> None:
     page = flat(site.get(item(REFUSED)).text)
 
