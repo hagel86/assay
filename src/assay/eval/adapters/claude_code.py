@@ -15,7 +15,6 @@ import json
 import math
 from collections.abc import Iterator
 from dataclasses import replace
-from pathlib import Path
 from typing import Any, ClassVar
 
 from assay.config.errors import ConfigError
@@ -34,7 +33,6 @@ from assay.types import EventKind
 # the event says how much: a whole one could take the transcript past its cap, and an event too
 # big for the cap is left out whole.
 KEPT = 2_000
-_MANIFEST = "package.json"  # where an npm package keeps its name and its version
 _FORMAT = "--output-format"
 _STREAM = "stream-json"
 _VERBOSE = "--verbose"
@@ -81,20 +79,21 @@ class ClaudeCodeAdapter(CliAdapter):
         crashed = failed_exit or (self.spec.usage != "none" and usage is None)
         return AgentReport(usage=usage, events=events, crashed=crashed)
 
-    def bundle_version(self, bundle: Path) -> str | None:
+    def bundle_version(self, bundle: str) -> str | None:
         """The version of Claude Code in ``bundle``: the ``version`` its ``package.json`` names,
         as the npm package has it at its root. None where there is none, where it cannot be
         read, or where it names none a page could show."""
         return _version_in(bundle)
 
 
-def _version_in(bundle: Path) -> str | None:
+def _version_in(bundle: str) -> str | None:
     """The ``version`` of the ``package.json`` in ``bundle``, cut of the space about it; None
     where there is no such file, where it is no JSON object, or where its ``version`` is no
     text a page could show — not text, blank, or holding a character that is none, as a lone
     surrogate is. A bundle is whatever was put there: nothing of it raises."""
     try:
-        held = json.loads((bundle / _MANIFEST).read_bytes())
+        with open(f"{bundle}/package.json", "rb") as kept:
+            held = json.loads(kept.read())
     except (OSError, ValueError, RecursionError):
         return None
     version = held.get("version") if isinstance(held, dict) else None

@@ -222,6 +222,6 @@ def test_an_adapter_reads_no_version_off_a_bundle_unless_it_says_where_one_keeps
     place a version is kept."""
     (tmp_path / "package.json").write_text('{"version": "2.1.3"}', encoding="utf-8")
 
-    assert FakeAdapter().bundle_version(tmp_path) is None
-    assert CliAdapter(_cli_spec()).bundle_version(tmp_path) is None
-    assert CliAdapter(_cli_spec()).bundle_version(tmp_path / "no-such-bundle") is None
+    assert FakeAdapter().bundle_version(str(tmp_path)) is None
+    assert CliAdapter(_cli_spec()).bundle_version(str(tmp_path)) is None
+    assert CliAdapter(_cli_spec()).bundle_version(str(tmp_path / "no-such-bundle")) is None
