@@ -560,7 +560,7 @@ def _compare_page(
             options="".join(group for group, _ in members),
         )
     note = result = ""
-    if arms and len(arms) < 2:
+    if len(arms) < 2:  # none chosen or one: the picker, and what it still needs
         note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
     if len(arms) >= 2:
         try:
