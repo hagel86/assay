@@ -15,6 +15,7 @@ import json
 import math
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, ClassVar
 
 from assay.config.errors import ConfigError
@@ -78,6 +79,10 @@ class ClaudeCodeAdapter(CliAdapter):
         )
         crashed = failed_exit or (self.spec.usage != "none" and usage is None)
         return AgentReport(usage=usage, events=events, crashed=crashed)
+
+    def bundle_version(self, bundle: Path) -> str | None:
+        """The version of Claude Code in ``bundle``."""
+        return None
 
 
 def _written_format(argv: list[str]) -> str | None:

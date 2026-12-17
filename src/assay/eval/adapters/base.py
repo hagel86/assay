@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import ClassVar
 
 from assay.config.redact import looks_like_credential
@@ -73,6 +74,11 @@ class HarnessAdapter(ABC):
 
     @abstractmethod
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport: ...
+
+    def bundle_version(self, bundle: Path) -> str | None:
+        """The version of the harness in ``bundle``, where the adapter knows where a bundle
+        keeps it; None where it does not, as this default does."""
+        return None
 
 
 def check_adapter_contract(adapter: HarnessAdapter, ctx: TrialContext) -> None:

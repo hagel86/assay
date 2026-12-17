@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from test_edit_statement import TASK_ID
 from test_eval_adapters import _cli_spec, _ctx
 from test_eval_replay import _run, _says
@@ -794,3 +796,73 @@ def test_an_answer_that_is_no_text_adds_no_line_and_raises_nothing() -> None:
     assert _said(_stream(_result(result=["not", "text"]))) == [
         ("run_ended", _ENDING.split("\n")[0])
     ]
+
+
+# --- the version off its bundle -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("version", ["2.1.3", " 2.1.3 ", "2.1.3-beta.1"])
+def test_the_version_of_claude_code_is_read_off_its_bundle_s_package_json(
+    tmp_path: Path, version: str
+) -> None:
+    """A run that gives a harness no version asks its adapter for the one in the bundle: the
+    ``version`` of the ``package.json`` at the bundle's root, as the npm package has it, cut of
+    the space about it. No bundle there, or a bundle with no package.json, says none."""
+    bundle = tmp_path / "claude-code"
+    adapter = ClaudeCodeAdapter(_spec())
+
+    assert adapter.bundle_version(bundle) is None, "no bundle there"
+    bundle.mkdir()
+    assert adapter.bundle_version(bundle) is None, "no package.json there"
+    (bundle / "package.json").write_text(
+        json.dumps({"name": "@anthropic-ai/claude-code", "version": version}), encoding="utf-8"
+    )
+    assert adapter.bundle_version(bundle) == version.strip()
+
+
+@pytest.mark.parametrize(
+    ("held", "how"),
+    [
+        (b"not json", "no JSON"),
+        (b"[]", "no object"),
+        (b'{"name": "@anthropic-ai/claude-code"}', "names no version"),
+        (b'{"version": 2}', "a number"),
+        (b'{"version": null}', "nothing"),
+        (b'{"version": "  "}', "blank"),
+        (b'{"version": "\xff\xfe"}', "no UTF-8"),
+        (b'{"version": "1.0", "x": ' + b"[" * 10_000 + b"]" * 10_000 + b"}", "too deep"),
+    ],
+)
+def test_a_package_json_that_names_no_version_gives_none(
+    tmp_path: Path, held: bytes, how: str
+) -> None:
+    """A package.json is whatever was put in the bundle. Where it names no version — it is no
+    JSON, no object, or its ``version`` is no text or is blank — or cannot be read, none is
+    read, and nothing raises."""
+    (tmp_path / "package.json").write_bytes(held)
+
+    assert ClaudeCodeAdapter(_spec()).bundle_version(tmp_path) is None, how
+
+
+def test_a_package_json_that_cannot_be_read_gives_none(tmp_path: Path) -> None:
+    """A package.json that is a directory, as a bundle may have in place of a file, is not
+    one: none is read, and nothing raises."""
+    (tmp_path / "package.json").mkdir()
+
+    assert ClaudeCodeAdapter(_spec()).bundle_version(tmp_path) is None
+
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(held=st.binary(max_size=4096))
+def test_whatever_bytes_a_bundle_s_package_json_holds_a_version_is_read_or_none_is(
+    tmp_path: Path, held: bytes
+) -> None:
+    """A bundle's package.json may hold any bytes: the hook reads a version or none, cuts the
+    space off one it reads, and raises at nothing. Kills the mutants of the reading that give a
+    version back with the space about it, that take a blank one for one, and that let an error
+    out of a file that is no text."""
+    (tmp_path / "package.json").write_bytes(held)
+
+    found = ClaudeCodeAdapter(_spec()).bundle_version(tmp_path)
+
+    assert found is None or (isinstance(found, str) and found == found.strip() and found)
