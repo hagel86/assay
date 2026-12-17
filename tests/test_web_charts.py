@@ -20,6 +20,10 @@ TWO = [  # one arm at 0.0, one at 1.0, each with an interval of a tenth wide, ov
     charts.Point("arm-b", 1.0, 0.9, 1.0, 12),
 ]
 NINE = [charts.Point(f"arm-{n}", n / 10, n / 10, n / 10, 3) for n in range(1, 10)]
+BARS = [  # one arm at 12.5 s over all its trials and 14.0 s over its passing ones, one lower
+    charts.Bar("arm-a", 12.5, 14.0),
+    charts.Bar("arm-b", 5.0, 5.5),
+]
 
 
 def svg_of(out: str, kind: str = "wide") -> tuple[ET.Element, str]:
@@ -468,3 +472,510 @@ def test_the_eleven_pixel_reading_refuses_a_chart_under_it(markup: str) -> None:
 def test_the_eleven_pixel_reading_reads_a_chart_at_the_floor() -> None:
     assert smallest_text_px('<svg viewBox="0 0 360 250" font-size="11"></svg>') == 11
     assert smallest_text_px('<svg viewBox="0 0 720 250" font-size="22"></svg>') == 11
+
+
+# --- two bars per arm -----------------------------------------------------------------------
+
+
+def _seconds(value: float) -> str:
+    return f"{value:.1f} s"
+
+
+def _bars(bars: list[charts.Bar]) -> str:
+    """A bar chart with the words a compare page's time section gives it."""
+    return charts.bars(
+        bars,
+        T,
+        legend=("All finished trials", "Passing trials"),
+        said=_seconds,
+        title="Agent time per trial",
+        empty="No arm measured its agent time.",
+    )
+
+
+def test_bars_draw_two_bars_per_arm_and_name_their_two_series() -> None:
+    """The whole of a two-arm bar chart: a solid bar and a hatched one per arm, each with its
+    value over it — the hatched one's a line above, so the two never touch — the scale behind
+    them, the arms named under them and the two series named in a legend; and the same drawn
+    narrow, a row of two bars per arm."""
+    assert _bars(BARS) == (  # noqa: E501 — a chart is written on lines of its own
+        '<svg role="img" aria-labelledby="p-title p-desc" class="chart chart-wide" '
+        'viewBox="0 0 420 250" width="100%" font-size="13">\n'
+        '<title id="p-title">Agent time per trial</title>\n'
+        '<desc id="p-desc">All finished trials: arm-a 12.5 s, arm-b 5.0 s. '
+        "Passing trials: arm-a 14.0 s, arm-b 5.5 s.</desc>\n"
+        '<line class="grid" x1="56.36" y1="192" x2="408" y2="192"/>\n'
+        '<text class="tick" x="50.36" y="196" text-anchor="end">0.0 s</text>\n'
+        '<line class="grid" x1="56.36" y1="147.5" x2="408" y2="147.5"/>\n'
+        '<text class="tick" x="50.36" y="151.5" text-anchor="end">5.0 s</text>\n'
+        '<line class="grid" x1="56.36" y1="103" x2="408" y2="103"/>\n'
+        '<text class="tick" x="50.36" y="107" text-anchor="end">10.0 s</text>\n'
+        '<line class="grid" x1="56.36" y1="58.5" x2="408" y2="58.5"/>\n'
+        '<text class="tick" x="50.36" y="62.5" text-anchor="end">15.0 s</text>\n'
+        '<line class="grid" x1="56.36" y1="14" x2="408" y2="14"/>\n'
+        '<text class="tick" x="50.36" y="18" text-anchor="end">20.0 s</text>\n'
+        '<rect class="bar bar-solid" x="112.27" y="80.75" width="30" height="111.25"/>\n'
+        '<text class="chart-value" x="127.27" y="74.75" text-anchor="middle">12.5 s</text>\n'
+        '<rect class="bar bar-hatch" x="146.27" y="67.4" width="30" height="124.6"/>\n'
+        '<text class="chart-value" x="161.27" y="45.4" text-anchor="middle">14.0 s</text>\n'
+        '<text class="chart-label" x="144.27" y="204" text-anchor="end" '
+        'transform="rotate(-45 144.27 204)">arm-a</text>\n'
+        '<rect class="bar bar-solid" x="288.09" y="147.5" width="30" height="44.5"/>\n'
+        '<text class="chart-value" x="303.09" y="141.5" text-anchor="middle">5.0 s</text>\n'
+        '<rect class="bar bar-hatch" x="322.09" y="143.05" width="30" height="48.95"/>\n'
+        '<text class="chart-value" x="337.09" y="121.05" text-anchor="middle">5.5 s</text>\n'
+        '<text class="chart-label" x="320.09" y="204" text-anchor="end" '
+        'transform="rotate(-45 320.09 204)">arm-b</text>\n'
+        "</svg>\n"
+        '<svg role="img" aria-labelledby="p-narrow-title p-narrow-desc" '
+        'class="chart chart-narrow" viewBox="0 0 360 214" width="100%" font-size="12">\n'
+        '<title id="p-narrow-title">Agent time per trial</title>\n'
+        '<desc id="p-narrow-desc">All finished trials: arm-a 12.5 s, arm-b 5.0 s. '
+        "Passing trials: arm-a 14.0 s, arm-b 5.5 s.</desc>\n"
+        '<line class="grid" x1="120" y1="16" x2="120" y2="188"/>\n'
+        '<text class="tick" x="120" y="208" text-anchor="middle">0.0 s</text>\n'
+        '<line class="grid" x1="176" y1="16" x2="176" y2="188"/>\n'
+        '<text class="tick" x="176" y="208" text-anchor="middle">5.0 s</text>\n'
+        '<line class="grid" x1="232" y1="16" x2="232" y2="188"/>\n'
+        '<text class="tick" x="232" y="208" text-anchor="middle">10.0 s</text>\n'
+        '<line class="grid" x1="288" y1="16" x2="288" y2="188"/>\n'
+        '<text class="tick" x="288" y="208" text-anchor="middle">15.0 s</text>\n'
+        '<line class="grid" x1="344" y1="16" x2="344" y2="188"/>\n'
+        '<text class="tick" x="337.68" y="208" text-anchor="middle">20.0 s</text>\n'
+        '<text class="chart-label" x="8" y="28">arm-a</text>\n'
+        '<text class="chart-value" x="260" y="46" text-anchor="middle">12.5 s</text>\n'
+        '<rect class="bar bar-solid" x="120" y="52" width="140" height="12"/>\n'
+        '<text class="chart-value" x="276.8" y="80" text-anchor="middle">14.0 s</text>\n'
+        '<rect class="bar bar-hatch" x="120" y="86" width="156.8" height="12"/>\n'
+        '<text class="chart-label" x="8" y="114">arm-b</text>\n'
+        '<text class="chart-value" x="176" y="132" text-anchor="middle">5.0 s</text>\n'
+        '<rect class="bar bar-solid" x="120" y="138" width="56" height="12"/>\n'
+        '<text class="chart-value" x="181.6" y="166" text-anchor="middle">5.5 s</text>\n'
+        '<rect class="bar bar-hatch" x="120" y="172" width="61.6" height="12"/>\n'
+        "</svg>\n"
+        '<ul class="legend">\n'
+        '<li><span class="swatch swatch-solid"></span> All finished trials</li>\n'
+        '<li><span class="swatch swatch-hatch"></span> Passing trials</li>\n'
+        "</ul>\n"
+        '<p class="summary">All finished trials: arm-a 12.5 s, arm-b 5.0 s. '
+        "Passing trials: arm-a 14.0 s, arm-b 5.5 s.</p>\n"
+    )
+
+
+def test_a_bar_chart_names_its_series_as_the_page_escapes_them() -> None:
+    """The legend's words and the arm's name are the page's raw text, escaped on the way out,
+    like every other word a chart is given."""
+    out = charts.bars(
+        [charts.Bar("<b>arm</b>", 1.0, None)],
+        T,
+        legend=("<i>all</i>", "pass & <u>done</u>"),
+        said=_seconds,
+        title="Time <s>here</s>",
+        empty="Nothing <em>measured</em>.",
+    )
+
+    assert "&lt;i&gt;all&lt;/i&gt;" in out and "&lt;u&gt;done&lt;/u&gt;" in out
+    assert "&lt;b&gt;arm&lt;/b&gt; 1.0 s" in out
+    assert '<title id="p-title">Time &lt;s&gt;here&lt;/s&gt;</title>' in out
+    assert "pass &amp; &lt;u&gt;done&lt;/u&gt;: &lt;b&gt;arm&lt;/b&gt; not measured." in out
+    assert "<b>" not in out and "<i>" not in out and "<u>" not in out
+
+
+def test_with_no_arm_measured_a_bar_chart_says_so_and_draws_nothing() -> None:
+    out = charts.bars(
+        [charts.Bar("arm-a", None, None), charts.Bar("arm-b", None, None)],
+        T,
+        legend=("All finished trials", "Passing trials"),
+        said=_seconds,
+        title="Agent time per trial",
+        empty="No arm measured its agent time.",
+    )
+
+    assert out == '<p class="summary">No arm measured its agent time.</p>\n'
+
+
+def test_a_series_an_arm_did_not_measure_draws_no_bar_and_says_so() -> None:
+    """Where an arm measured one series and not the other, it has one bar; where its value
+    would stand it says not measured, and each drawing's description says the same."""
+    half = [charts.Bar("arm-a", 12.5, None), charts.Bar("arm-b", None, 7.0)]
+    wide, _ = svg_of(_bars(half))
+    narrow, _ = svg_of(_bars(half), "narrow")
+
+    assert [attr(one, "class") for one in tagged(wide, "bar")] == ["bar bar-solid", "bar bar-hatch"]
+    assert [attr(one, "class") for one in tagged(narrow, "bar")] == [
+        "bar bar-solid",
+        "bar bar-hatch",
+    ]
+    for drawing in (wide, narrow):
+        assert [text_of(one) for one in tagged(drawing, "chart-value")] == [
+            "12.5 s",
+            "not measured",
+            "not measured",
+            "7.0 s",
+        ]
+        (desc,) = [one for one in drawing if one.tag.endswith("desc")]
+        assert text_of(desc) == (
+            "All finished trials: arm-a 12.5 s, arm-b not measured. "
+            "Passing trials: arm-a not measured, arm-b 7.0 s."
+        )
+    # on the narrow drawing a value that was not measured stands at the plot's left edge, on
+    # its own series' row
+    assert [(attr(one, "x"), attr(one, "y")) for one in tagged(narrow, "chart-value")] == [
+        ("260", "46"),
+        ("120", "80"),
+        ("120", "132"),
+        ("198.4", "166"),
+    ]
+
+
+def test_where_an_arm_measured_neither_series_the_wide_drawing_says_so_once() -> None:
+    """On the wide drawing an arm that measured neither series has one not measured, over the
+    middle of its column, and never past the ends of the plot; the narrow drawing keeps one
+    for each series, each on its own row."""
+    none = [charts.Bar("arm-a", 12.5, 14.0), charts.Bar("arm-b", None, None)]
+    last = "arm-7"
+    seven = [charts.Bar(f"arm-{n}", 10.0, 11.0) for n in range(1, 7)]
+    seven.append(charts.Bar(last, None, None))
+
+    wide, _ = svg_of(_bars(none))
+    assert [
+        (text_of(one), attr(one, "x"), attr(one, "y")) for one in tagged(wide, "chart-value")
+    ] == [
+        ("12.5 s", "127.27", "74.75"),
+        ("14.0 s", "161.27", "45.4"),
+        ("not measured", "320.09", "186"),
+    ]
+    narrow, _ = svg_of(_bars(none), "narrow")
+    assert [
+        (text_of(one), attr(one, "x"), attr(one, "y")) for one in tagged(narrow, "chart-value")
+    ][-2:] == [("not measured", "120", "132"), ("not measured", "120", "166")]
+    # the last of seven columns: the words stay inside the plot, over their own column
+    edge, _ = svg_of(_bars(seven))
+    (said,) = [one for one in tagged(edge, "chart-value") if text_of(one) == "not measured"]
+    assert (attr(said, "x"), attr(said, "y")) == ("359.64", "186")
+    left = 56.36  # where the plot starts: after its widest tick's words, "25.0 s"
+    half = 0.62 * 13 * len("not measured") / 2
+    assert left + (408 - left) / 7 * 6.5 - half <= 359.64 <= left + (408 - left) / 7 * 6.5
+    assert 359.64 + 0.62 * 13 * len("not measured") / 2 <= 408
+    # the first of seven: kept inside the plot on the left as on the right
+    first, _ = svg_of(_bars([seven[-1], *seven[:-1]]))
+    (said,) = [one for one in tagged(first, "chart-value") if text_of(one) == "not measured"]
+    assert (attr(said, "x"), attr(said, "y")) == ("104.72", "186")
+    assert 104.72 - 0.62 * 13 * len("not measured") / 2 >= left
+    # from eight arms on, where every value is turned to read along its bar, still once: the
+    # other arms keep both of theirs
+    eight = [charts.Bar(f"arm-{n}", 10.0, 11.0) for n in range(1, 8)]
+    eight.append(charts.Bar("arm-8", None, None))
+    turned, _ = svg_of(_bars(eight))
+    values = tagged(turned, "chart-value")
+    assert len(values) == 15
+    (said,) = [one for one in values if text_of(one) == "not measured"]
+    assert attr(said, "transform").startswith("rotate(-90 ")
+
+
+def _tokens(bars: list[charts.Bar]) -> str:
+    """A bar chart with the words a compare page's tokens section gives it."""
+    return charts.bars(
+        bars,
+        T,
+        legend=("Mean input", "Mean output"),
+        said=_counted,
+        title="Tokens per trial",
+        empty="No arm measured its tokens.",
+    )
+
+
+def _counted(value: float) -> str:
+    """A mean of token counts as the page writes it: a whole number, its thousands set off."""
+    return f"{value:,.0f}"
+
+
+def test_a_scale_whose_marks_would_read_alike_is_doubled_until_they_read_apart() -> None:
+    """A mean of tokens is written a whole number, and where the top of the scale is under five
+    two of its five marks read alike: an arm that measured only zeroes has three marks reading
+    0 and two reading 1. The top is then doubled until each reads apart, on both drawings, and
+    the bars keep their proportion to it. Where ``said`` writes every value alike the top is
+    doubled three times and no more, that the drawing ends."""
+    for kind in ("wide", "narrow"):
+        zero, _ = svg_of(_tokens([charts.Bar("arm-a", 0.0, 0.0)]), kind)
+        assert [text_of(one) for one in tagged(zero, "tick")] == ["0", "1", "2", "3", "4"]
+        small, _ = svg_of(_tokens([charts.Bar("arm-a", 2.0, 1.0)]), kind)
+        assert [text_of(one) for one in tagged(small, "tick")] == ["0", "1", "2", "4", "5"]
+    wide, _ = svg_of(_tokens([charts.Bar("arm-a", 2.0, 1.0)]))
+    assert [attr(one, "height") for one in tagged(wide, "bar")] == ["71.2", "35.6"]
+    # a time is written to its tenth, so a scale of one reads apart at once and stands
+    seconds, _ = svg_of(_bars([charts.Bar("arm-a", 0.0, 0.0)]))
+    assert [text_of(one) for one in tagged(seconds, "tick")] == [
+        "0.0 s",
+        "0.2 s",
+        "0.5 s",
+        "0.8 s",
+        "1.0 s",
+    ]
+    alike = charts.bars(
+        [charts.Bar("arm-a", 1.0, 0.5)],
+        T,
+        legend=("first", "second"),
+        said=lambda value: "x",
+        title="Alike",
+        empty="none",
+    )
+    wide, _ = svg_of(alike)
+    assert [text_of(one) for one in tagged(wide, "tick")] == ["x"] * 5
+    assert [attr(one, "height") for one in tagged(wide, "bar")] == ["11.125", "5.5625"]
+
+
+def test_where_arms_are_crowded_each_bar_takes_half_its_column_less_the_gap() -> None:
+    """With seven arms a column is 50 wide, and each of its two bars 23 with the 4 between them
+    kept; with two, a bar keeps its 30."""
+    seven = [charts.Bar(f"arm-{n}", 10.0 + n, 9.0 + n) for n in range(1, 8)]
+    wide, _ = svg_of(_bars(seven))
+    two, _ = svg_of(_bars(BARS))
+
+    assert [(attr(one, "x"), attr(one, "width")) for one in tagged(wide, "bar")][:2] == [
+        ("56.36", "23.1171"),
+        ("83.4771", "23.1171"),
+    ]
+    assert {attr(one, "width") for one in tagged(wide, "bar")} == {"23.1171"}
+    assert {attr(one, "width") for one in tagged(two, "bar")} == {"30"}
+
+
+def test_the_two_upright_values_of_an_arm_never_stand_within_a_line_of_each_other() -> None:
+    """Where the two bars of an arm are near enough in height for their values to touch, the
+    value of the taller bar stands a line higher still, and the other stays over its bar; so,
+    while a value stands upright — under eight arms — for any two values, the two of an arm
+    are a line apart at least, and neither leaves the plot. From eight arms on the values are
+    turned, and the two stand as their bars do, apart or not."""
+    taller = svg_of(_bars([charts.Bar("arm-a", 20.0, 19.0)]))[0]
+    lower = svg_of(_bars([charts.Bar("arm-a", 19.0, 20.0)]))[0]
+
+    def lines(root: ET.Element) -> list[tuple[str, str]]:
+        return [(text_of(one), attr(one, "y")) for one in tagged(root, "chart-value")]
+
+    assert lines(taller) == [("20.0 s", "27.6"), ("19.0 s", "50.72")]
+    assert lines(lower) == [("19.0 s", "50.72"), ("20.0 s", "27.6")]
+    # of two bars of one height, the second series' value is the one that stands higher
+    alike = svg_of(_bars([charts.Bar("arm-a", 20.0, 20.0)]))[0]
+    assert lines(alike) == [("20.0 s", "43.6"), ("20.0 s", "27.6")]
+    # far apart, neither moves; and a line apart to the last bit is a line apart
+    apart = svg_of(_bars([charts.Bar("arm-a", 20.0, 2.0)]))[0]
+    assert lines(apart) == [("20.0 s", "43.6"), ("2.0 s", "171.76")]
+    a_line = svg_of(_bars([charts.Bar("arm-a", 0.1, 0.010112359550561806)]))[0]
+    assert lines(a_line) == [("0.1 s", "168.2"), ("0.0 s", "184.2")]
+
+    for first in (0.5, 1, 3, 5, 9, 12, 19, 20, 30, 48):
+        for second in (0.5, 2, 4, 9, 13.5, 18, 21, 33, 47):
+            wide, _ = svg_of(_bars([charts.Bar("arm-a", first, second)]))
+            (one, two) = [float(attr(each, "y")) for each in tagged(wide, "chart-value")]
+            assert 14 <= one <= 186 and 14 <= two <= 186, (first, second, one, two)
+            assert abs(one - two) >= 16, (first, second, one, two)
+
+
+def test_where_arms_are_crowded_a_value_is_turned_up_and_a_name_cut_shorter() -> None:
+    """Under eight arms a value stands upright over its bar; from eight arms on it is turned up
+    to read along the bar, and from five arms on each name is cut to ten characters.
+    A turned value needs the more room over it: the scale gives the tallest bar a third, where
+    an upright value asks an eighth; it reads up from the top of its bar, a little inside the
+    plot's edge; and the two of an arm stand as their bars do, apart or not."""
+    nine = [charts.Bar(f"arm-number-{n:02d}", 12.0 + n, 11.0 + n) for n in range(1, 10)]
+    seven = [charts.Bar(f"arm-number-{n:02d}", 12.0 + n, 11.0 + n) for n in range(1, 8)]
+    eight = nine[:8]
+
+    upright, _ = svg_of(_bars(seven))
+    turned, _ = svg_of(_bars(eight))
+    assert all("transform" not in one.attrib for one in tagged(upright, "chart-value"))
+    assert [text_of(one) for one in tagged(upright, "tick")] == [
+        "0.0 s",
+        "6.2 s",
+        "12.5 s",
+        "18.8 s",
+        "25.0 s",
+    ]  # the tallest bar 18: an eighth over it is 20.16, so the scale is 25
+    assert all(
+        attr(one, "transform").startswith("rotate(-90 ") for one in tagged(turned, "chart-value")
+    )
+    assert [text_of(one) for one in tagged(turned, "tick")] == [
+        "0.0 s",
+        "12.5 s",
+        "25.0 s",
+        "37.5 s",
+        "50.0 s",
+    ]  # the tallest bar 20: a third over it is 26, so the scale is 50
+    assert [
+        (text_of(one), attr(one, "x"), attr(one, "y"), attr(one, "transform"))
+        for one in tagged(turned, "chart-value")[:2]
+    ] == [
+        ("13.0 s", "70.8488", "139.72", "rotate(-90 70.8488 139.72)"),
+        ("12.0 s", "94.8263", "143.28", "rotate(-90 94.8263 143.28)"),
+    ]
+    assert [text_of(one) for one in tagged(svg_of(_bars(nine))[0], "chart-label")] == [
+        "arm-numbe…"
+    ] * 9
+    # a third over the tallest bar, exactly: the tallest 15 is 19.5 with it, so the scale is 20
+    fifteen = [charts.Bar("arm-1", 15.0, 9.0)] + [
+        charts.Bar(f"arm-{n}", 10.0, 9.0) for n in range(2, 9)
+    ]
+    assert [text_of(one) for one in tagged(svg_of(_bars(fifteen))[0], "tick")] == [
+        "0.0 s",
+        "5.0 s",
+        "10.0 s",
+        "15.0 s",
+        "20.0 s",
+    ]
+    # a turned value reads up from the top of its bar and stays inside the plot
+    for value in tagged(turned, "chart-value"):
+        (x, y) = (
+            float(one)
+            for one in attr(value, "transform")
+            .removeprefix("rotate(-90 ")
+            .removesuffix(")")
+            .split()
+        )
+        assert 56.36 <= x <= 408 and y >= 14  # inside the plot, which starts after its ticks
+
+
+@pytest.mark.parametrize(
+    ("count", "wide_said"),
+    [
+        (2, ["arm-0123456789a…", "arm-0123456789ab"]),
+        (4, ["arm-0123456789a…", "arm-0123456789ab", "arm-c", "arm-d"]),
+        (5, ["arm-01234…", "arm-01234…", "arm-c", "arm-d", "arm-e"]),
+    ],
+)
+def test_a_name_keeps_sixteen_characters_to_the_fourth_arm_and_ten_from_the_fifth(
+    count: int, wide_said: list[str]
+) -> None:
+    """On the wide drawing a name of seventeen characters is cut at sixteen to the fourth arm
+    and at ten from the fifth on, and one of sixteen is whole; the narrow drawing has a row to
+    an arm and keeps sixteen however many the arms."""
+    names = ["arm-0123456789abc", "arm-0123456789ab", "arm-c", "arm-d", "arm-e"][:count]
+    arms = [charts.Bar(name, 10.0 + number, 9.0) for number, name in enumerate(names)]
+    wide, _ = svg_of(_bars(arms))
+    narrow, _ = svg_of(_bars(arms), "narrow")
+
+    assert [text_of(one) for one in tagged(wide, "chart-label")] == wide_said
+    assert [text_of(one) for one in tagged(narrow, "chart-label")] == [
+        "arm-0123456789a…",
+        *names[1:],
+    ]
+
+
+def test_on_the_narrow_drawing_a_row_holds_an_arm_s_name_and_a_value_and_a_bar_per_series() -> None:
+    """The narrow drawing whole, for two arms of which one measured one series: its name cut
+    at sixteen, the scale's ticks under the plot, each value a line over its bar's top and the
+    bar running from the plot's left edge to the value."""
+    tall = [charts.Bar("arm-0123456789abc", 20.0, 10.0), charts.Bar("arm-b", 5.0, None)]
+
+    assert svg_of(_bars(tall), "narrow")[1] == (  # noqa: E501 — a chart is written on lines of its own
+        '<svg role="img" aria-labelledby="p-narrow-title p-narrow-desc" '
+        'class="chart chart-narrow" viewBox="0 0 360 214" width="100%" font-size="12">\n'
+        '<title id="p-narrow-title">Agent time per trial</title>\n'
+        '<desc id="p-narrow-desc">All finished trials: arm-0123456789abc 20.0 s, arm-b 5.0 s. '
+        "Passing trials: arm-0123456789abc 10.0 s, arm-b not measured.</desc>\n"
+        '<line class="grid" x1="120" y1="16" x2="120" y2="188"/>\n'
+        '<text class="tick" x="120" y="208" text-anchor="middle">0.0 s</text>\n'
+        '<line class="grid" x1="176" y1="16" x2="176" y2="188"/>\n'
+        '<text class="tick" x="176" y="208" text-anchor="middle">6.2 s</text>\n'
+        '<line class="grid" x1="232" y1="16" x2="232" y2="188"/>\n'
+        '<text class="tick" x="232" y="208" text-anchor="middle">12.5 s</text>\n'
+        '<line class="grid" x1="288" y1="16" x2="288" y2="188"/>\n'
+        '<text class="tick" x="288" y="208" text-anchor="middle">18.8 s</text>\n'
+        '<line class="grid" x1="344" y1="16" x2="344" y2="188"/>\n'
+        '<text class="tick" x="337.68" y="208" text-anchor="middle">25.0 s</text>\n'
+        '<text class="chart-label" x="8" y="28">arm-0123456789a…</text>\n'
+        '<text class="chart-value" x="299.2" y="46" text-anchor="middle">20.0 s</text>\n'
+        '<rect class="bar bar-solid" x="120" y="52" width="179.2" height="12"/>\n'
+        '<text class="chart-value" x="209.6" y="80" text-anchor="middle">10.0 s</text>\n'
+        '<rect class="bar bar-hatch" x="120" y="86" width="89.6" height="12"/>\n'
+        '<text class="chart-label" x="8" y="114">arm-b</text>\n'
+        '<text class="chart-value" x="164.8" y="132" text-anchor="middle">5.0 s</text>\n'
+        '<rect class="bar bar-solid" x="120" y="138" width="44.8" height="12"/>\n'
+        '<text class="chart-value" x="120" y="166">not measured</text>\n'
+        "</svg>"
+    )
+
+
+def test_the_scale_is_the_smallest_round_number_over_the_tallest_bar_s_headroom() -> None:
+    """The scale is the smallest one, two, two and a half, five or ten times a power of ten
+    that stands over the tallest bar's headroom; where the headroom is such a number exactly,
+    that is the scale, and not the next one up."""
+    exact = 17.857142857142854  # an eighth over it is 20, to the last bit
+
+    def ticks(top: float) -> list[str]:
+        wide, _ = svg_of(_bars([charts.Bar("arm-a", top, top)]))
+        return [text_of(one) for one in tagged(wide, "tick")]
+
+    assert ticks(exact) == ["0.0 s", "5.0 s", "10.0 s", "15.0 s", "20.0 s"]
+    assert ticks(17.86) == ["0.0 s", "6.2 s", "12.5 s", "18.8 s", "25.0 s"]
+
+
+def test_a_zero_is_drawn_as_no_bar_and_written_as_zero() -> None:
+    wide, _ = svg_of(_bars([charts.Bar("arm-a", 0.0, 0.0)]))
+
+    assert [(attr(one, "y"), attr(one, "height")) for one in tagged(wide, "bar")] == [
+        ("192", "0"),
+        ("192", "0"),
+    ]
+    assert [text_of(one) for one in tagged(wide, "chart-value")] == ["0.0 s", "0.0 s"]
+
+
+def test_no_bar_text_renders_under_11px_in_a_360px_window() -> None:
+    for markup in re.findall(r"<svg [^>]*>.*?</svg>", _bars(BARS), re.S):
+        assert smallest_text_px(markup) >= 11
+
+
+def test_on_the_narrow_drawing_a_tick_that_would_leave_the_view_stays_inside_it() -> None:
+    """The last tick of the narrow drawing stands at the plot's right edge, where a value of
+    six characters would be cut off by the edge of the view: it is kept inside, to the width
+    of half the value."""
+    narrow, _ = svg_of(_bars([charts.Bar("arm-a", 44.0, 44.0)]), "narrow")  # a scale of 50
+
+    said = {text_of(one): attr(one, "x") for one in tagged(narrow, "tick")}
+    assert said == {
+        "0.0 s": "120",
+        "12.5 s": "176",
+        "25.0 s": "232",
+        "37.5 s": "288",
+        "50.0 s": "337.68",
+    }
+    assert 337.68 + 0.62 * 12 * len("50.0 s") / 2 <= 360
+
+
+def test_the_plot_stands_far_enough_from_the_left_for_its_widest_tick() -> None:
+    """A tick's words end a gap before the plot's left edge. Where the widest of them would not
+    fit between there and the view's left edge — six characters, as a cost in dollars to four
+    decimals is — the plot starts further right for them, and nothing of it is cut off; the view
+    is as wide as ever, so its type is as tall. Where they fit, the plot stands where it does."""
+    dollars = lambda value: f"{value:.4f}"  # noqa: E731 — the words a compare page's cost section gives
+    cost = charts.bars(
+        [charts.Bar("arm-a", 0.1933, 0.1933)],
+        T,
+        legend=("All finished trials", "Passing trials"),
+        said=dollars,
+        title="Cost per trial",
+        empty="No arm's harness reported a cost.",
+    )
+    wide, markup = svg_of(cost)
+    assert attr(wide, "viewBox") == "0 0 420 250"
+    assert smallest_text_px(markup) >= 11
+    (edge,) = {attr(one, "x1") for one in tagged(wide, "grid")}
+    for tick in tagged(wide, "tick"):
+        end, words = float(attr(tick, "x")), text_of(tick)
+        assert end - 0.62 * 13 * len(words) >= 2 - 1e-9, (words, end)  # inside the view
+        assert float(edge) - end >= 4, (words, edge)  # a gap before the plot
+    first = attr(tagged(wide, "bar")[0], "x")
+    assert float(first) >= float(edge)  # the bars stand in the plot
+
+    counted = lambda value: f"{value:.0f}"  # noqa: E731 — four characters at the most
+    plain = svg_of(
+        charts.bars(
+            [charts.Bar("arm-a", 12.0, 14.0)],
+            T,
+            legend=("All finished trials", "Passing trials"),
+            said=counted,
+            title="Tokens per trial",
+            empty="No arm measured its tokens.",
+        )
+    )[0]
+    assert {attr(one, "x1") for one in tagged(plain, "grid")} == {"44"}
+    assert {attr(one, "x") for one in tagged(plain, "tick")} == {"38"}
