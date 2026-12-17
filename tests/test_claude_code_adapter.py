@@ -834,6 +834,8 @@ def test_the_version_of_claude_code_is_read_off_its_bundle_s_package_json(
         (b'{"version": "\\ud800"}', "a lone surrogate"),
         (b'{"version": "2.1\\u00003"}', "a null character"),
         (b'{"version": "2.1\\n3"}', "a line break inside"),
+        (b'{"version": ["2.1.3"]}', "a list"),
+        (b'{"version": ["2.1.3", "2.1.4"]}', "a longer list"),
     ],
 )
 def test_a_package_json_that_names_no_version_gives_none(
@@ -884,8 +886,9 @@ def test_whatever_version_a_bundle_s_package_json_names_it_is_read_whole_or_none
     reads a version that is text a page can show, cut of the space about it and holding no
     character that is none, and none for any other value, and raises at nothing. Kills the
     mutants of the reading that give a version back with the space about it, that take a blank
-    one for one, and that let a lone surrogate or a line break through; the examples kill those
-    that read one off a list and catch one error only."""
+    one for one, and that let a control character through. A lone surrogate and a line break
+    are held by the examples, and so are a list read as a version or its first taken for one,
+    and one error caught alone."""
     (tmp_path / "package.json").write_bytes(
         before + b'{"version": ' + _written(value) + b"}" + after
     )

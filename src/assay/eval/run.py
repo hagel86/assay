@@ -517,8 +517,8 @@ def run_eval(
                 )
                 b_digest = bundle_digest(bundle) if bundle is not None else None
                 # The version is the config's and, where it gives none, what the harness's
-                # adapter reads off its bundle; "" where neither says. The fingerprint above
-                # is over the config's harness, and none of this.
+                # adapter reads off its bundle; "" where neither says. The fingerprint is over
+                # the config's harness, and none of this.
                 version = harness.version
                 if not version and bundle is not None:
                     version = adapters[harness.name].bundle_version(str(bundle)) or ""

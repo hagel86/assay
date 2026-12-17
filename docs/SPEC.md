@@ -283,13 +283,7 @@ class RunHandle:
 
 
 class HarnessAdapter(ABC):
-    """Pure adapter interface (eval harness MVP, EV5).
-
-    An adapter never touches Docker, the network, or files outside what it is handed —
-    saving ``bundle_version``, which reads the bundle it is handed when a run is planned.
-    Sandbox lifecycle, egress enforcement, credential brokering, diff extraction, and
-    grading belong to ``SandboxBackend``, ``patch.py``, and ``Grader``.
-    """
+    """Pure adapter: builds the command and parses process output without I/O."""
 
     kind: ClassVar[str]  # registry name, e.g. "cli"
 
@@ -303,8 +297,9 @@ class HarnessAdapter(ABC):
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
         """Parse process stdout/stderr into optional usage, replay events, and crash flag."""
 
-    def bundle_version(self, bundle: Path) -> str | None:
-        """Read the harness's version off its bundle, or None where the adapter reads none.
+    def bundle_version(self, bundle: str) -> str | None:
+        """The version of the harness in ``bundle``, the path of its bundle directory, where
+        the adapter knows where a bundle keeps it; None where it does not.
 
         The one read an adapter makes, and not of a trial: a run asks for it for each arm
         whose config gives no version, when the run is planned."""
