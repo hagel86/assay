@@ -416,9 +416,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in view and a figure of the cost on one line: a row stands 143 pixels high there, and the
   table no longer scrolls in its box. Under 30rem a run's arms table gives its tokens and cost
   columns 14rem, as it scrolls sideways there whatever its columns take: a row stood 457 pixels
-  high in a window 400 wide, taller than the room under the heading that stays, so that at the
-  end of the table's scroll its last row had its first 100 pixels under the heading — 76 in a
-  window 1280 by 450, and 280 in one 400 by 500. A row stands 143 pixels high there now, and
+  high in a window 400 by 800, taller than the room under the heading that stays, so that at
+  the end of the table's scroll its last row had its first 100 pixels under the heading — 76 in
+  a window 1280 by 450, and 280 in one 400 by 500. A row stands 143 pixels high there now, and
   none stands under its heading. Every rule of a table's box is as it was. A chart is drawn up
   to 40rem wide, where it was 36rem: its text grows with it, and at 40rem it is 20 pixels, the
   size of a section's heading. The compare page's table of arms kept its column headings on one
