@@ -204,8 +204,9 @@ def test_the_arms_table_says_beside_tokens_and_cost_how_many_of_an_arm_s_trials_
     cut: Site, tmp_path: Path
 ) -> None:
     """Beside an arm's tokens and its cost its row says how many of its trials the cap cut off
-    and that the totals are lower bounds. Its rate is what its report gives: a trial the cap
-    cut off that wrote a patch is graded as any other, and counts for its task as it ended."""
+    and that the totals are lower bounds; an arm with no trial cut off says nothing of the cap.
+    Its rate is what its report gives: a trial the cap cut off that wrote a patch is graded as
+    any other, and counts for its task as it ended."""
     page = cut.get(f"/eval/run/{CUT}")
     printed = json.loads(reported(tmp_path / "assay-eval.yaml", "report", CUT))
     by_arm = {one["arm_id"]: one for one in printed["arms"]}
