@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -919,3 +921,19 @@ def test_a_package_json_written_in_another_of_json_s_encodings_is_read_as_well(
     (tmp_path / "package.json").write_bytes(json.dumps({"version": "2.1.3"}).encode(encoding))
 
     assert ClaudeCodeAdapter(_spec()).bundle_version(str(tmp_path)) == "2.1.3"
+
+
+def test_a_package_json_that_is_a_pipe_is_not_waited_on(tmp_path: Path) -> None:
+    """A pipe stands where a file would and has nothing to read until something writes to it.
+    The hook reads no version there and does not wait for a writer, so a run is planned and
+    not hung. Kills the mutant that opens whatever stands there."""
+    os.mkfifo(tmp_path / "package.json")
+    answered: list[str | None] = []
+    asking = threading.Thread(
+        target=lambda: answered.append(ClaudeCodeAdapter(_spec()).bundle_version(str(tmp_path))),
+        daemon=True,
+    )
+    asking.start()
+    asking.join(timeout=5)
+
+    assert answered == [None]
