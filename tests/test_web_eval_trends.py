@@ -555,7 +555,7 @@ def test_the_trends_page_offers_a_form_of_three_selects_and_nothing_else(tides: 
     page = tides.get(TIDES)
 
     assert page.status == 200
-    assert "</nav>\n<main>\n<h1>Trends</h1>\n" in page.text  # no crumb: the way back is the nav's
+    assert '</nav>\n<main id="main" tabindex="-1">\n<h1>Trends</h1>\n' in page.text  # no crumb
     assert '<form method="get" action="/eval/trends">' in page.text
     assert re.findall(r'<select name="([^"]+)">', page.text) == ["cohort", "facet", "fixed"]
     assert _options(page.text, "cohort") == [
@@ -575,7 +575,7 @@ def test_the_trends_page_has_no_crumb(tides: Site, path: str) -> None:
     page = tides.get(path)
 
     assert page.status == 200
-    assert page.text.count("</nav>\n<main>\n<h1>Trends</h1>\n") == 1
+    assert page.text.count('</nav>\n<main id="main" tabindex="-1">\n<h1>Trends</h1>\n') == 1
     _, rest = page.text.split("</nav>\n", 1)
     assert "/eval/compare" not in rest and "Compare arms" not in rest
 

@@ -121,7 +121,7 @@ def test_the_queue_page_links_the_eval_runs_above_the_heading_in_the_nav() -> No
     assert (
         '<a href="/eval/">Evals</a>\n<a href="/eval/compare">Compare</a>\n'
         '<a href="/eval/trends">Trends</a>\n'
-        "</nav>\n<main>\n<h1>Queue</h1>\n"
+        '</nav>\n<main id="main" tabindex="-1">\n<h1>Queue</h1>\n'
         '<form method="get" action="/">'
     ) in whole, whole[:400]
     assert whole.count('<a href="/eval/">Evals</a>') == 1, whole[:400]
@@ -146,7 +146,9 @@ def test_a_said_page_puts_its_title_in_the_frame_and_its_words_in_the_body() -> 
         "</html>\n"
     ), text
     # the way back stands above what the page says, as it does on every page
-    assert '<a href="/">Review</a>\n</nav>\n<main>\n<h1>Not found</h1>' in text, text
+    assert (
+        '<a href="/">Review</a>\n</nav>\n<main id="main" tabindex="-1">\n<h1>Not found</h1>'
+    ) in text, text
 
 
 # --- the answers on the wire ----------------------------------------------------------------------
@@ -387,7 +389,7 @@ def test_queue_chips_are_a_list_after_the_form_and_not_a_nav(site: Site) -> None
     """The chips stand between the filter form and the table, as a list; the nav is the one
     the page had."""
     page = site.get("/").text
-    body = page[page.index("<main>") :]
+    body = page[page.index('<main id="main" tabindex="-1">') :]
 
     assert page.count("<nav") == 1
     chips_at = body.index('aria-label="Statuses"')
