@@ -96,10 +96,11 @@ def test_the_queue_page_links_the_eval_runs_above_the_heading_in_the_nav() -> No
 
     assert body.startswith('<h1>Queue</h1>\n<form method="get" action="/">'), body[:200]
     assert (
-        '<a href="/eval/">Eval runs</a>\n</nav>\n<main>\n<h1>Queue</h1>\n'
+        '<a href="/eval/">Evals</a>\n<a href="/eval/compare">Compare</a>\n'
+        '</nav>\n<main id="main" tabindex="-1">\n<h1>Queue</h1>\n'
         '<form method="get" action="/">'
     ) in whole, whole[:400]
-    assert whole.count('<a href="/eval/">Eval runs</a>') == 1, whole[:400]
+    assert whole.count('<a href="/eval/">Evals</a>') == 1, whole[:400]
     assert '<option value="" selected>every source</option>' in body, body[:600]
     assert '<option value="all" selected>every status</option>' in body, body[:600]
     assert '<tr><td colspan="7">No items.</td></tr>' in body, body
@@ -121,7 +122,9 @@ def test_a_said_page_puts_its_title_in_the_frame_and_its_words_in_the_body() -> 
         "</html>\n"
     ), text
     # the way back stands above what the page says, as it does on every page
-    assert '<a href="/">Review queue</a>\n</nav>\n<main>\n<h1>Not found</h1>' in text, text
+    assert (
+        '<a href="/">Review</a>\n</nav>\n<main id="main" tabindex="-1">\n<h1>Not found</h1>'
+    ) in text, text
 
 
 # --- the answers on the wire ----------------------------------------------------------------------
@@ -229,7 +232,7 @@ def test_run_web_serves_the_eval_pages_of_the_eval_config_it_is_given(
     )
 
     (status, page), (eval_status, eval_page) = asked
-    assert '<a href="/eval/">Eval runs</a>' in page, page[:400]
+    assert '<a href="/eval/">Evals</a>' in page, page[:400]
     assert eval_status == 200, (eval_status, eval_page[:200])
     assert "<h1>Eval runs</h1>" in eval_page, eval_page[:400]
 

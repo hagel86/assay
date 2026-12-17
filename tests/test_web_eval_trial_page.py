@@ -64,7 +64,8 @@ def test_a_trial_s_page_is_titled_with_the_trial_and_links_back_to_its_run(site:
     assert page.status == 200
     assert f"<title>assay review – {heading}</title>" in page.text, page.text[:400]
     assert (
-        '<a href="/">Review queue</a>\n<a href="/eval/">Eval runs</a>\n</nav>\n<main>\n'
+        '<a href="/">Review</a>\n<a href="/eval/">Evals</a>\n'
+        '<a href="/eval/compare">Compare</a>\n</nav>\n<main id="main" tabindex="-1">\n'
         f'<a href="/eval/run/{RUN}">{RUN}</a>\n<h1>{heading}</h1>'
     ) in page.text, page.text[:600]
     assert f'<dt>Run</dt><dd><a href="/eval/run/{RUN}">{RUN}</a></dd>' in page.text
@@ -139,7 +140,8 @@ def test_a_trial_s_links_encode_the_run_the_arm_and_the_task(site: Site, tmp_pat
     assert run_page.status == 200 and trial_page.status == 200
     assert f'<a href="{href}">{TASK_ID}</a>' in run_page.text, run_page.text[:900]
     assert (
-        f'</nav>\n<main>\n<a href="/eval/run/{quote(run_id, safe="")}">{run_id}</a>\n<h1>'
+        f'</nav>\n<main id="main" tabindex="-1">\n'
+        f'<a href="/eval/run/{quote(run_id, safe="")}">{run_id}</a>\n<h1>'
     ) in trial_page.text
     assert f'<dt>Run</dt><dd><a href="/eval/run/{quote(run_id, safe="")}">{run_id}</a></dd>' in (
         trial_page.text

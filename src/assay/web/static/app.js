@@ -3,8 +3,11 @@
 // It does one thing. As a reviewer types a statement, it asks the app what the draft would
 // make — the diff against the statement, and a HINT of where the draft shows the fix — and
 // writes the answer as text, never as markup: each line of the diff in an element of its
-// own, named by its kind. The hint blocks nothing: only the Save button submits, and it is
-// the reviewer's. Nothing here reads or stores a credential.
+// own, named by its kind. What became of the asking is said in one line of its own, the
+// status line, which a screen reader speaks as it changes: the diff and the hints are not
+// spoken as they change, or the whole diff would be read again at every pause. The hint
+// blocks nothing: only the Save button submits, and it is the reviewer's. Nothing here reads
+// or stores a credential.
 
 (function () {
   "use strict";
@@ -16,6 +19,7 @@
   }
   var diff = document.getElementById("diff");
   var hints = document.getElementById("hints");
+  var status = document.getElementById("preview-status");
   var form = draft.form;
   var waiting = null;
   var asking = false;
@@ -42,11 +46,14 @@
       return item;
     });
     hints.replaceChildren.apply(hints, items);
+    status.textContent = "Preview updated.";
   }
 
   function say(text) {
-    diff.textContent = text;
+    // what an earlier draft showed is taken away, and what became of this one is said
+    diff.textContent = "";
     hints.replaceChildren();
+    status.textContent = text;
   }
 
   function preview() {

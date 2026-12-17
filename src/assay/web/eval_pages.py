@@ -57,9 +57,8 @@ _RUNS = """<h1>Eval runs</h1>
 <p><a href="/eval/compare">Compare arms</a></p>
 {runs}
 """
-_RUNS_TABLE = """<div class="table-wrap">
-<table class="runs">
-<thead><tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
+_RUNS_TABLE = """{table}<thead>
+<tr><th>Run</th><th>Status</th><th>Arms</th><th>Trials</th></tr></thead>
 <tbody>
 {rows}</tbody>
 </table>
@@ -85,9 +84,7 @@ _RUN = """{head}<dl>
 <dt>Max excluded share</dt><dd>{share}</dd>
 </dl>
 {flags}<h2>Arms</h2>
-<div class="table-wrap">
-<table class="arms">
-<thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
+{arms_table}<thead><tr><th>Arm</th><th>Harness</th><th>Model</th><th>Tasks</th><th>Epochs</th>
 <th>Planned / valid / finished / excluded</th><th>pass@1</th><th>Bootstrap CI</th>
 <th>Outcomes</th><th>Mean wall</th><th>Tokens</th><th>Egress denied</th><th>Cost</th></tr></thead>
 <tbody>
@@ -113,9 +110,7 @@ _COST_NOTE = (
 _INCOMPLETE = '<p class="flag">The run is incomplete.</p>\n'
 _UNRELIABLE = '<p class="warning">The report is unreliable.</p>\n'
 _TRIALS = """<h2>Trials</h2>
-<div class="table-wrap">
-<table class="trials">
-<thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
+{table}<thead><tr><th>Arm</th><th>Task</th><th>Epoch</th><th>Status</th><th>Outcome</th>
 <th>Statement</th><th>Cost</th><th>Flags</th></tr></thead>
 <tbody>
 {rows}
@@ -148,9 +143,7 @@ _COMPARE = """{head}<form method="get" action="/eval/compare">
 _OPTION = '<option value="{arm}"{selected}{disabled}>{run}: {arm_id} ({model}){hint}</option>\n'
 _GROUP = '<optgroup label="{run}">\n{options}</optgroup>\n'
 _PAIRS = """<h2>Pairs</h2>
-<div class="table-wrap">
-<table class="pairs">
-<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
+{table}<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
 <th>CI</th><th>p (adjusted)</th><th>MDE</th><th>Status</th></tr></thead>
 <tbody>
 {rows}
@@ -206,7 +199,9 @@ def answer(
 def runs_page(store: EvalStore, t: Pen) -> Response:
     """Every run of the catalog with its arms and how far its trials got, the newest first."""
     rows = "".join(_run_row(t, store, run) for run in store.list_runs())
-    shown = _RUNS_TABLE.format(rows=rows) if rows else _NO_RUNS
+    shown = (
+        _RUNS_TABLE.format(table=pages.table_box("runs", "Runs"), rows=rows) if rows else _NO_RUNS
+    )
     return pages.page(t, 200, "Eval runs", _RUNS.format(runs=shown))
 
 
@@ -231,17 +226,16 @@ def _run_page(
     # each trial's log is read once: for its row, and for the report's sums
     costs = trial_costs(catalog, stored)
     trials = "".join(_trial_row(t, catalog, one, costs.get(one.trial_id)) for one in stored)
-    listed = _TRIALS.format(rows=trials) if trials else _NO_TRIALS
+    listed = _TRIALS.format(table=pages.table_box("trials", "Trials"), rows=trials)
+    listed = listed if trials else _NO_TRIALS
     try:
         report = build_report(store, run_id, catalog=catalog, config=config, costs=costs)
     except EmptyReportError as error:
         note = f'<p class="note">No report: {t(str(error))}.</p>\n'
         return pages.page(t, 200, title, head + note + listed)
-    flags = ""
-    if report.incomplete:
-        flags += _INCOMPLETE
-    if report.unreliable:
-        flags += _UNRELIABLE
+    # what the report says of itself, in the order a reader needs it: not all of it is there
+    # yet, and then that what is there cannot be trusted
+    flags = (_INCOMPLETE if report.incomplete else "") + (_UNRELIABLE if report.unreliable else "")
     return pages.page(
         t,
         200,
@@ -257,6 +251,7 @@ def _run_page(
             cap=t(_cap_words(per_trial_cap(run.budget_json), report.sandbox_backend)),
             share=t(_pct(report.max_excluded_share)),
             flags=flags,
+            arms_table=pages.table_box("arms", "Arms"),
             arms="".join(_arm_row(t, one) for one in report.arms),
             trials=listed,
             cost_note=t(_COST_NOTE),
@@ -372,7 +367,11 @@ def _compare_page(
             return pages.said(t, 404, "Not found", str(error))
         else:
             rows = "".join(_pair_row(t, one) for one in compared.comparisons)
-            result = _PAIRS.format(rows=rows, json=t(_as_printed(render_compare_json(compared))))
+            result = _PAIRS.format(
+                table=pages.table_box("pairs", "Pairs"),
+                rows=rows,
+                json=t(_as_printed(render_compare_json(compared))),
+            )
     return pages.page(
         t,
         200,

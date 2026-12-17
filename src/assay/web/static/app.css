@@ -36,6 +36,17 @@
 
   --radius: 6px;
   --gutter: 1.5rem;
+
+  /* what a chart draws: one hue a series, in a fixed order — blue, orange, aqua, yellow — and
+     the line of its grid. Each is the step of its hue that stands at least 3:1 out of the page,
+     as a mark must (WCAG 2, 1.4.11); no two beside each other in that order are alike under any
+     of the three kinds of colour-blindness. A chart writes no word in them: its words are
+     --ink and --muted. */
+  --chart-1: #1187fe;
+  --chart-2: #ec6103;
+  --chart-3: #0da081;
+  --chart-4: #bc8002;
+  --chart-grid: #848e98;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -62,6 +73,12 @@
     --warning-ink: #d29922;
     --warning-bg: #2a2111;
     --warning-line: #7d5a14;
+
+    --chart-1: #0089ff;
+    --chart-2: #ff6911;
+    --chart-3: #1cb896;
+    --chart-4: #d28f0f;
+    --chart-grid: #5f6770;
   }
 }
 
@@ -96,6 +113,12 @@ nav a:hover {
   text-decoration: underline;
 }
 
+/* the link of the page the reader is on */
+nav a[aria-current="page"] {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+}
+
 a {
   color: var(--accent);
   text-underline-offset: 0.15em;
@@ -103,6 +126,33 @@ a {
 
 a:hover {
   text-decoration-thickness: 2px;
+}
+
+/* the skip link, the first thing in a page's body: out of sight until a keyboard reaches it,
+   and then a line of its own above the nav */
+.skip {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip:focus {
+  position: static;
+  display: inline-block;
+  width: auto;
+  height: auto;
+  margin: 0.5rem 0 0;
+  padding: 0.25rem 0.75rem;
+  overflow: visible;
+  clip-path: none;
+  white-space: normal;
+  background: var(--panel);
+  border-radius: var(--radius);
 }
 
 :focus-visible {
@@ -344,6 +394,18 @@ table {
   line-height: 1.4;
 }
 
+/* a table says what it holds in a caption of its own: the caption names the box around it —
+   a region a keyboard enters — so a reader is told which table was reached */
+caption {
+  caption-side: top;
+  padding: 0.45rem 0.75rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+
 th,
 td {
   padding: 0.5rem 0.75rem;
@@ -371,6 +433,11 @@ tbody tr:hover {
 
 tbody tr:last-child > td {
   border-bottom: 0;
+}
+
+/* a row a keyboard reaches into is not left under the heading that stays put */
+tbody tr {
+  scroll-margin-top: 2.5rem;
 }
 
 /* a number, and the heading over it, stands at the right edge of its column */
@@ -562,6 +629,12 @@ section > h2:first-child {
 /* the preview shows itself only once there is something to show */
 #diff:empty {
   display: none;
+}
+
+/* the line that says what became of the preview is left in the page, so that it is spoken
+   when it changes, and takes no room while it has nothing to say */
+#preview-status:empty {
+  margin: 0;
 }
 
 /* the preview's diff, a line at a time: each line is coloured by what it is */

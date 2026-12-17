@@ -29,6 +29,11 @@ from assay.eval.flags import MEANINGS as TRIAL_FLAGS
 from assay.review.queue import HUMAN_BUCKETS, item_severity
 
 STATUSES: tuple[str, ...] = tuple(status.value for status in AdmissionStatus)
+# Each status, and every status at once, as a page says it in words
+STATUS_WORDS: Mapping[str, str] = {
+    "all": "All",
+    **{one: one.replace("_", " ").capitalize() for one in STATUSES},
+}
 # What a badge may name after its group: a severity of COLLECTOR's 0-3 scale, an admission
 # status, a leak flag, a flag of an eval trial. A value outside its group's list is a neutral
 # badge, and a value's text is never part of a class.
@@ -52,15 +57,21 @@ LAYOUT = """<!doctype html>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-{nav}<main>
+<a class="skip" href="#main">Skip to content</a>
+{nav}<main id="main" tabindex="-1">
 {body}
 </main>
 </body>
 </html>
 """
 _NAV = '<nav aria-label="Review app">\n{links}</nav>\n'
-_QUEUE_LINK = '<a href="/">Review queue</a>\n'
-_EVAL_LINK = '<a href="{href}">Eval runs</a>\n'
+_TABLE = (
+    '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="{name}-caption">\n'
+    '<table class="{name}">\n<caption id="{name}-caption">{caption}</caption>\n'
+)
+_QUEUE_LINK = '<a href="/"{here}>Review</a>\n'
+_EVAL_LINK = '<a href="{href}"{here}>Evals</a>\n'
+_COMPARE_LINK = '<a href="/eval/compare"{here}>Compare</a>\n'
 _QUEUE = """<h1>Queue</h1>
 <form method="get" action="/">
 <p><label>Source <select name="source">
@@ -71,9 +82,7 @@ _QUEUE = """<h1>Queue</h1>
 </select></label>
 <button type="submit">Show</button></p>
 </form>
-<div class="table-wrap">
-<table class="queue">
-<thead>
+{table}<thead>
 <tr>
 <th>Task</th><th>Source</th><th>Severity</th><th>Leak flags</th><th>F2P</th><th>P2P</th>
 <th>Merged</th></tr>
@@ -94,7 +103,10 @@ _HEAD = """<h1>{task}</h1>
 <p>{status}, severity {severity}</p>
 <p>source {source}, pull {pull}, merged {merged}</p>
 """
-_NOTE = '<p class="{kind}">{text}</p>\n'
+# a notice and an error are each a live region: the first is spoken as a status, the second —
+# what the reviewer has to act on — as an alert
+_NOTE = '<div role="{role}"><p class="{kind}">{text}</p></div>\n'
+_ROLES: Mapping[str, str] = {"notice": "status", "error": "alert"}
 _STATEMENT = """<section id="statement"><h2>Problem statement</h2>
 <pre class="statement prose">{text}</pre>
 {history}</section>
@@ -199,22 +211,39 @@ RETIRE_HINT = '<section id="closed"><p>To change it, retire it and review it aga
 class Pen:
     """Writes a value into a page: scrubbed of the credential values, then HTML-escaped. A page's
     pen also knows the way on from every page — the eval pages, when ``eval_runs`` is their
-    path — and writes the nav that holds it."""
+    path — and the path asked for, ``current``; it writes the nav that holds the first and
+    marks the second."""
 
-    def __init__(self, secrets: Sequence[str], *, eval_runs: str | None = None) -> None:
+    def __init__(
+        self, secrets: Sequence[str], *, eval_runs: str | None = None, current: str = ""
+    ) -> None:
         self._secrets = tuple(secrets)
         self._eval_runs = eval_runs
+        self._current = current
 
     def __call__(self, value: object) -> str:
         return html.escape(scrub(str(value), self._secrets), quote=True)
 
-    def nav(self) -> str:
-        """The nav every page opens with: the review queue, and the eval runs when there are
-        eval pages to go to."""
-        links = _QUEUE_LINK
+    def nav(self, *, mark: bool) -> str:
+        """The nav every page opens with: the review queue, and the eval runs with the
+        comparison of arms when there are eval pages to go to. With ``mark``, a link that
+        opens the page asked for says so with ``aria-current="page"``, which is how a reader
+        is told where they are; without it — the nav of a page that refuses what was asked —
+        no link says so, as no page was given."""
+        links = _QUEUE_LINK.format(here=self._mark("/") if mark else "")
         if self._eval_runs is not None:
-            links += _EVAL_LINK.format(href=self(self._eval_runs))
+            links += _EVAL_LINK.format(
+                href=self(self._eval_runs), here=self._mark(self._eval_runs) if mark else ""
+            )
+            links += _COMPARE_LINK.format(here=self._mark("/eval/compare") if mark else "")
         return _NAV.format(links=links)
+
+    def _mark(self, href: str) -> str:
+        """What a link to ``href`` says when the page asked for is that page, which is the same
+        page with or without the slash it may end in."""
+        if not self._current or self._current.rstrip("/") != href.rstrip("/"):
+            return ""
+        return ' aria-current="page"'
 
 
 class Form:
@@ -242,18 +271,23 @@ class Response:
     allow: str | None = None
 
 
-def page(t: Pen, status: int, title: str, body: str, *, allow: str | None = None) -> Response:
-    """A page: ``body`` set into the layout under ``title``."""
+def page(
+    t: Pen, status: int, title: str, body: str, *, allow: str | None = None, mark: bool = True
+) -> Response:
+    """A page: ``body`` set into the layout under ``title``. With ``mark`` false its nav marks
+    no link as the page the reader is on."""
     return Response(
         status,
-        LAYOUT.format(title=t(title), nav=t.nav(), body=body).encode("utf-8"),
+        LAYOUT.format(title=t(title), nav=t.nav(mark=mark), body=body).encode("utf-8"),
         allow=allow,
     )
 
 
 def said(t: Pen, status: int, title: str, text: str, *, allow: str | None = None) -> Response:
-    """A page that says one thing and nothing of the catalog."""
-    return page(t, status, title, _SAID.format(title=t(title), text=t(text)), allow=allow)
+    """A page that says one thing and nothing of the catalog: a refusal, whose nav marks no
+    page as the one the reader is on."""
+    body = _SAID.format(title=t(title), text=t(text))
+    return page(t, status, title, body, allow=allow, mark=False)
 
 
 def json_answer(status: int, view: dict[str, object]) -> Response:
@@ -268,6 +302,14 @@ def json_answer(status: int, view: dict[str, object]) -> Response:
 def item_href(task_id: str) -> str:
     """The item's path segment: its task id, escaped for a URL."""
     return quote(task_id, safe="")
+
+
+def table_box(name: str, caption: str) -> str:
+    """What a table opens with: its caption, and the box it scrolls in — a region a keyboard
+    enters, named by the caption's ``id``. ``name`` is the table's own and tells the tables of a
+    page apart; it is a word of the page's, as is ``caption``, which comes escaped when it was
+    given."""
+    return _TABLE.format(name=name, caption=caption)
 
 
 def _listed(t: Pen, items: Sequence[object]) -> str:
@@ -326,6 +368,7 @@ def queue_page(
     statuses = [_option(t, "all", "every status", status)]
     statuses += [_option(t, one, one, status) for one in STATUSES]
     return _QUEUE.format(
+        table=table_box("queue", f"{STATUS_WORDS[status]} items"),
         sources="".join(options),
         statuses="".join(statuses),
         rows=rows or _QUEUE_NONE,
@@ -380,7 +423,7 @@ def item_page(
         merged=t(record.source.merged_at.date().isoformat()),
     )
     if note is not None:
-        body += _NOTE.format(kind=t(note[0]), text=t(note[1]))
+        body += _NOTE.format(kind=t(note[0]), role=_ROLES[note[0]], text=t(note[1]))
     body += _STATEMENT.format(text=t(read(record.problem_statement_ref)), history=history)
     body += _TESTS.format(
         f2p_count=t(len(record.fail_to_pass)),
@@ -478,12 +521,14 @@ _EDITOR = """<section id="editor"><h2>Edit the statement</h2>
 <p><button type="button" id="preview">Preview</button>
 <button type="submit">Save statement</button></p>
 </form>
+<p id="preview-status" role="status"></p>
 <p class="hint">{hint}</p>
 <ul id="hints"></ul>
 <pre id="diff"></pre>
 </section>
 """
-_VERSION = """<h1>{task}</h1>
+_VERSION = """<a href="/item/{href}">{task}</a>
+<h1>{task}</h1>
 <p>{said}</p>
 <pre class="statement prose">{text}</pre>
 <p><a href="/item/{href}">Back to the item</a></p>
@@ -513,5 +558,5 @@ def editor_block(t: Pen, record: TaskRecord, token: str, statement: str, typed: 
 
 
 def version_page(t: Pen, task_id: str, said: str, text: str) -> str:
-    """One text of an item's statement: which it is, and the text."""
+    """One text of an item's statement: which it is — under a crumb to the item — and the text."""
     return _VERSION.format(task=t(task_id), said=t(said), text=t(text), href=t(item_href(task_id)))

@@ -242,6 +242,53 @@ def eval_runs(root: Path, config: EvalConfig) -> None:
         )
 
 
+HOSTILE = 'x"><script>alert(1)</script>&onload=</title>'  # markup no page may hold as markup
+NAMES_OF_HOSTILE_RUN = ("run", "arm", "task", "model", "harness", "version", "ref")
+
+
+def hostile_runs(root: Path, config: EvalConfig) -> dict[str, str]:
+    """A run in the catalog at ``root`` whose every stored name carries ``HOSTILE``: its own, an
+    arm's, the arm's model, harness and harness version, a task's, and — on one trial, planned
+    against a task that is a record — the ref of the statement it was planned against. The
+    names, by what each is. The sandbox backend is not among them: the store takes none but its
+    own two values."""
+    names = {one: f"{one}{HOSTILE}" for one in NAMES_OF_HOSTILE_RUN}
+    with FileCatalog(root, clock=FakeClock(NOW)) as catalog:
+        store = EvalStore(catalog)
+        store.create_run(
+            run_id=names["run"],
+            config_hash=HASH,
+            config_blob=catalog.put_blob(canonical_json(config).encode("utf-8")),
+            task_set_hash=HASH,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(
+            EvalArm(
+                names["run"],
+                names["arm"],
+                HASH,
+                names["harness"],
+                names["version"],
+                None,
+                None,
+                names["model"],
+                "{}",
+            )
+        )
+        planned = make_trial(store, names["run"], names["arm"], TASK_ID, Outcome.PASSED)
+        make_trial(store, names["run"], names["arm"], names["task"], Outcome.FAILED_TESTS)
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_trials SET statement_ref = ? WHERE trial_id = ?",
+                (names["ref"], planned.trial_id),
+            )
+    return names
+
+
 def review_app(root: Path, eval_config: EvalConfig | None) -> WebApp:
     """The app over the review config of ``test_web_app``, with an eval config or without."""
     entry = source_entry("payments-core", "acme/payments-core")
@@ -299,12 +346,12 @@ def test_without_an_eval_config_there_are_no_eval_pages(tmp_path: Path) -> None:
 
 
 def test_the_queue_links_to_the_eval_pages_and_they_list_the_runs(site: Site) -> None:
-    assert '<a href="/eval/">Eval runs</a>' in flat(site.get("/").text)
+    assert '<a href="/eval/">Evals</a>' in flat(site.get("/").text)
     page = site.get("/eval/")
 
     assert page.status == 200
     body = page.text
-    assert '<a href="/">Review queue</a>' in flat(body)
+    assert '<a href="/">Review</a>' in flat(body)
     assert '<a href="/eval/compare">Compare arms</a>' in flat(body)
     table = body[body.index("<tbody>") + len("<tbody>\n") :]
     rows = table[: table.index("</tbody>")].rstrip("\n")
@@ -427,8 +474,9 @@ def test_a_run_page_holds_what_eval_report_prints_and_lays_its_numbers_out(
 
     assert page.status == 200
     for link in (
-        '<a href="/">Review queue</a>',
-        '<a href="/eval/">Eval runs</a>',
+        '<a href="/">Review</a>',
+        '<a href="/eval/">Evals</a>',
+        '<a href="/eval/compare">Compare</a>',
         '<a href="/eval/compare">Compare arms</a>',
     ):
         assert link in page.text
