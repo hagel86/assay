@@ -565,9 +565,9 @@ assay.web.eval_pages.x__run_row__mutmut_30@b2096818: quote never escapes a lette
 assay.web.eval_pages.x__run_path__mutmut_5@2f8d43cc: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__statement__mutmut_15@c8ae4003: quote never escapes a letter, so a safe set of letters adds nothing to one holding the colon alone
 assay.web.eval_pages.x__statement__mutmut_21@63c7315a: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
-assay.web.eval_pages.x__trial_page__mutmut_67@90fcf828: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
-assay.web.eval_pages.x__trial_page__mutmut_203@eac966a5: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
-assay.web.eval_pages.x__trial_page__mutmut_164@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_68@90fcf828: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_204@eac966a5: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trial_page__mutmut_165@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trend_row__mutmut_37@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__hash_short__mutmut_2@bbe06ed8: a hash is stored as its algorithm's name, one colon and its hex, so the first colon and the last are the same one
 
