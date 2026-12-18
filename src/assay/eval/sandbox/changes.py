@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import NoReturn
@@ -149,4 +150,35 @@ def _refused() -> NoReturn:
 
 
 def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
-    raise NotImplementedError
+    """Put ``tree`` under each path of ``moved`` as ``base`` holds it: what the base has is
+    copied back over what is there, its links and its modes alike, and what the base never had
+    is taken away, with all that is under it. A path that is nowhere is passed over.
+
+    What a setup command left in a trial's copy of the tree is then nowhere in the copy, and
+    the patch made of the copy against the base — as it is always made, naming no path — is
+    the agent's alone.
+    """
+    for path in moved:
+        now, was = tree / path, base / path
+        _take_away(now)
+        _put_back(was, now)
+
+
+def _take_away(path: Path) -> None:
+    """What stands at ``path``, link, file or directory with all under it; nothing where
+    nothing does."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _put_back(was: Path, now: Path) -> None:
+    """What the base holds at ``was`` put at ``now``, as it is; nothing where the base holds
+    nothing there."""
+    if was.is_symlink():
+        os.symlink(os.readlink(was), now)
+    elif was.is_dir():
+        shutil.copytree(was, now, symlinks=True)
+    elif was.is_file():
+        shutil.copy2(was, now)

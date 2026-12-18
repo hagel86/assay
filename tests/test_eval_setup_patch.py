@@ -134,19 +134,17 @@ def test_where_nothing_is_left_out_the_tree_is_refused_as_it_was(tmp_path: Path)
 
 
 def test_what_is_left_out_is_neither_read_for_size_nor_for_what_it_holds(tmp_path: Path) -> None:
-    # A generated file past the patch's cap, and a binary one, are nothing to the patch when
-    # they are left out.
+    # A generated file past the patch's cap, and a binary one, are nothing to the patch once
+    # they are put back.
     base = _base(tmp_path / "base")
     final = _base(tmp_path / "final")
     (final / "dist").mkdir()
     (final / "dist" / "bundle.js").write_text("x" * 64 * 1024, encoding="utf-8")
     (final / "dist" / "blob.bin").write_bytes(bytes(range(256)) * 64)
-
-    kept = _patch_of(base, final, "dist", max_kb=1)
-
-    assert kept == Extracted(patch="", files=())
     whole = extract_patch(base, final, max_kb=1)
+
     assert isinstance(whole, Rejected) and whole.code in {"binary_file", "patch_too_large"}
+    assert _patch_of(base, final, "dist", max_kb=1) == Extracted(patch="", files=())
 
 
 def test_a_tracked_file_the_command_took_away_is_not_deleted_by_the_patch(tmp_path: Path) -> None:
@@ -154,9 +152,9 @@ def test_a_tracked_file_the_command_took_away_is_not_deleted_by_the_patch(tmp_pa
     final = _base(tmp_path / "final")
     (final / "old.txt").unlink()
 
-    assert _patch_of(base, final, "old.txt") == Extracted(patch="", files=())
     alone = extract_patch(base, final)
     assert isinstance(alone, Extracted) and alone.files == ("old.txt",)
+    assert _patch_of(base, final, "old.txt") == Extracted(patch="", files=())
 
 
 def test_a_tracked_file_the_command_rewrote_is_the_base_one_in_the_patch(tmp_path: Path) -> None:
@@ -172,9 +170,9 @@ def test_a_mode_the_command_set_on_a_tracked_file_is_not_the_agent_s(tmp_path: P
     final = _base(tmp_path / "final")
     (final / "README.md").chmod(0o755)
 
-    assert _patch_of(base, final, "README.md") == Extracted(patch="", files=())
     alone = extract_patch(base, final)
     assert isinstance(alone, Extracted) and "new mode 100755" in alone.patch
+    assert _patch_of(base, final, "README.md") == Extracted(patch="", files=())
 
 
 def test_what_the_agent_did_beside_what_is_left_out_stays(tmp_path: Path) -> None:
