@@ -1894,7 +1894,7 @@ def _trends_of(
     groups = "".join(
         _TREND_GROUP.format(
             name=t(track.name),
-            count=len(track.steps),
+            count=len(one.moments),  # every point of the series, drawn or left out
             rows="".join(
                 _trend_row(t, moment, _left_out(moment, unreliable)) for moment in one.moments
             ),
