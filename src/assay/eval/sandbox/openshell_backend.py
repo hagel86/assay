@@ -547,18 +547,70 @@ class OpenShellBackend:
         timeout: timedelta,
         max_output_bytes: int,
     ) -> tuple[ExecResult, tuple[str, ...]]:
-        raise NotImplementedError
+        """Run the setup command ``argv`` in the sandbox, before the agent's command, as the
+        agent's is run. Said: how the run ended — the trial reads it — and the outermost paths
+        the command created, changed or removed under the work tree. The tree is the sandbox's
+        own, so it is listed before the command runs and once it has ended, and what the two
+        listings disagree on is what it changed."""
+        # Imported in the methods and not at the module's head: a change there has the mutation
+        # gate judge the whole of this file, and what it holds beside these is as it was.
+        from assay.eval.sandbox.changes import changed, roots
+
+        box = self._standing(handle)
+        before = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
+        result = self.exec(
+            handle, argv, stdin=None, timeout=timeout, max_output_bytes=max_output_bytes
+        )
+        after = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
+        return result, roots(changed(before, after))
+
+    def _listing(self, box: OpenShellHandle, *, seconds: float, cap: int) -> dict[str, str]:
+        """The work tree as the sandbox lists it, for what a command changed there. The
+        listing is small — a line for each file, link and directory — and is let to be as long
+        as the tree's archive may be. One that fails, that is cut off before it was all taken
+        or that is in no form to read is refused: half a listing would read as a tree of fewer
+        files."""
+        from assay.eval.sandbox.changes import read_listing
+        from assay.eval.sandbox.openshell_inside import LIST
+
+        ran = self._helper(box.name, LIST, seconds=seconds, cap=cap)
+        if ran.code != 0:
+            raise self._refusal(ran, "list the work tree")
+        if ran.truncated:
+            raise SandboxError(
+                f"the listing of the work tree came back as more than {cap} bytes: too much to"
+                " take back"
+            )
+        return read_listing(ran.stdout.decode("utf-8", "replace"))
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
-        _ = exclude
-        self._land(self._tree_of(self._standing(handle)), dest)
+        """The work tree put at ``dest``. ``exclude`` names paths, from the tree's root, that
+        are not taken back, with all that is under them."""
+        self._land(self._tree_of(self._standing(handle), exclude), dest)
 
-    def _tree_of(self, box: OpenShellHandle) -> bytes:
-        """The work tree as one archive, as the sandbox writes it. The CLI is let to capture
-        four times the tree's bound and more, for the headers of many small files. An archive
-        cut off before it was all taken is refused, not unpacked."""
+    def _tree_of(self, box: OpenShellHandle, exclude: Sequence[str] = ()) -> bytes:
+        """The work tree as one archive, as the sandbox writes it — without the paths
+        ``exclude`` names, from the tree's root, and what is under them. The CLI is let to
+        capture four times the tree's bound and more, for the headers of many small files. An
+        archive cut off before it was all taken is refused, not unpacked."""
         cap = _TREE_SLACK + 4 * box.spec.limits.max_tree_mb * 1024 * 1024
-        ran = self._helper(box.name, TREE, seconds=_TREE_SECONDS, cap=cap)
+        if exclude:
+            from assay.eval.sandbox.openshell_inside import TREE_HELD
+
+            # The paths named are moved under one holding of the tree's own, which the archive
+            # leaves out. Moved, since the tree is gone with the sandbox; under a name made for
+            # this one archive, since `tar` matches an exclude by pattern, and a path of the
+            # tree could otherwise be named like one left out.
+            holding = f"./.assay-held-{secrets.token_hex(6)}"
+            ran = self._helper(
+                box.name,
+                TREE_HELD,
+                (holding, *(f"./{path}" for path in exclude)),
+                seconds=_TREE_SECONDS,
+                cap=cap,
+            )
+        else:
+            ran = self._helper(box.name, TREE, seconds=_TREE_SECONDS, cap=cap)
         if ran.code != 0:
             raise self._refusal(ran, "take the trial's tree out of the sandbox")
         if ran.truncated:

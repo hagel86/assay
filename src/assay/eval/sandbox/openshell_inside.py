@@ -96,11 +96,29 @@ find . -mindepth 1 -path ./.git -prune -o ! -type d ! -type f -exec sh -c \
 """
 )
 
-# Arguments: a holding, then the paths to be held. A stub: the tree is to come back without
-# them.
+# Arguments: a holding in the work tree, then paths in it. The work tree as an archive without
+# them: each path is moved under the holding, and the archive leaves the holding out. Moved, as
+# the tree is gone with the sandbox, and under one name of the archive's own: `tar` matches an
+# exclude by its pattern, and a path of the tree could otherwise be named like one left out. A
+# path that is no longer there is passed over; one that cannot be moved ends the command, so
+# that the tree is not handed back as though it had been deleted. The shell changes directory
+# and not `tar`: given `-C`, `tar` opens the directory it is named, and a sandbox's root cannot
+# be opened under the strict policy (the gateway, 5 Dec 2026). No bashism.
 TREE_HELD = _script(
     """@MARK@tree-held
-exit 1
+where=/work
+hold="$1"
+shift
+cd "$where" || exit 1
+mkdir -m 700 "$hold" || exit 1
+n=0
+for path in "$@"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        n=$((n + 1))
+        mv "$path" "$hold/$n" || exit 1
+    fi
+done
+tar -cf - --exclude="$hold" .
 """
 )
 

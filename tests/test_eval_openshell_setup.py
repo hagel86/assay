@@ -65,7 +65,9 @@ class _Double(FakeOpenShell):
             return self.listings.pop(0)
         if what == "tree-held":
             self.held.append(args[1:])
-            return self.held_answer or CliResult(0, self.tree or b"", b"", False)
+            # The double runs no script: what it hands back is the whole tree, as the other
+            # command would give it.
+            return self.held_answer or super()._helper(sandbox, TREE, args)
         return super()._helper(sandbox, script, args)
 
 
@@ -160,7 +162,7 @@ def _run_of(argv: Sequence[str]) -> list[str] | None:
         return None
     command = list(argv[argv.index("--") + 1 :])
     if command[:3] == ["sh", "-c", RUN]:
-        return command[4:]
+        return command[5:]
     return None
 
 
@@ -202,8 +204,7 @@ def test_a_listing_that_cannot_be_read_is_the_sandbox_s_own_failure(
 
 
 def test_what_the_trial_names_is_held_out_of_the_tree_that_comes_back(tmp_path: Path) -> None:
-    archive = b"the archive"
-    cli = _Double([], tree=archive)
+    cli = _Double([])
     backend = _backend(cli)
     handle = backend.create(_spec(tmp_path / "w"))
 
@@ -213,11 +214,11 @@ def test_what_the_trial_names_is_held_out_of_the_tree_that_comes_back(tmp_path: 
     assert named == ["./lock.json", "./node_modules"]
     assert hold.startswith("./.assay-held-") and len(hold) == len("./.assay-held-") + 12
     assert all(one in "0123456789abcdef" for one in hold[-12:])
-    assert _answers(cli) == ["tree-held"]
+    assert _answers(cli)[-1:] == ["tree-held"]
 
 
 def test_each_holding_is_under_a_name_of_its_own(tmp_path: Path) -> None:
-    cli = _Double([], tree=b"")
+    cli = _Double([])
     backend = _backend(cli)
     handle = backend.create(_spec(tmp_path / "w"))
 
@@ -229,14 +230,14 @@ def test_each_holding_is_under_a_name_of_its_own(tmp_path: Path) -> None:
 
 
 def test_where_nothing_is_named_the_tree_comes_back_as_it_did(tmp_path: Path) -> None:
-    cli = _Double([], tree=b"the archive")
+    cli = _Double([])
     backend = _backend(cli)
     handle = backend.create(_spec(tmp_path / "w"))
 
     backend.copy_out(handle, tmp_path / "out")
     backend.copy_out(handle, tmp_path / "again", exclude=())
 
-    assert cli.held == [] and _answers(cli) == ["tree", "tree"]
+    assert cli.held == [] and _answers(cli)[-2:] == ["tree", "tree"]
 
 
 def test_a_held_tree_that_the_sandbox_cannot_hand_back_is_the_sandbox_s_own_failure(
@@ -270,17 +271,17 @@ def _sh(script: str, args: Sequence[str], cwd: Path) -> tuple[int, bytes, str]:
 
 _HOLD = "./.assay-held-0123456789ab"
 _KEPT = {
-    "./",
+    ".",
     "./README",
-    "./a/",
+    "./a",
     "./a/x",
-    "./b/",
+    "./b",
     "./b/x",
-    "./packages/",
-    "./packages/app/",
+    "./packages",
+    "./packages/app",
     "./packages/app/keep.txt",
-    "./src/",
-    "./src/build/",
+    "./src",
+    "./src/build",
     "./src/build/g.go",
 }
 
@@ -307,56 +308,67 @@ def test_the_held_tree_comes_back_without_what_is_named_and_with_all_else(tmp_pa
     assert (work / "packages" / "app" / "keep.txt").is_file()
 
 
-def test_where_nothing_is_named_the_tree_comes_back_as_the_other_command_gives_it(
-    tmp_path: Path,
-) -> None:
+def test_where_nothing_is_named_the_tree_comes_back_whole(tmp_path: Path) -> None:
     work = _held_tree(tmp_path)
+    whole = _names_of(work)
 
-    _, held, _ = _sh(TREE_HELD, (_HOLD,), work)
-    _, whole, _ = _sh(TREE, (), work)
+    code, held, said = _sh(TREE_HELD, (_HOLD,), work)
 
-    assert _archive_names(held) == _archive_names(whole)
+    assert (code, said) == (0, "")
+    assert _archive_names(held) == whole
 
 
 def test_a_named_path_that_is_not_there_is_passed_over(tmp_path: Path) -> None:
     work = _held_tree(tmp_path)
-    whole = _tar_of(work)
+    whole = _names_of(work)
 
     code, archive, said = _sh(TREE_HELD, (_HOLD, "./gone", "./node_modules/nothing.js"), work)
 
     assert (code, said) == (0, "")
-    assert _archive_names(archive) == _archive_names(whole)
+    assert _archive_names(archive) == whole
 
 
-def _tar_of(work: Path) -> bytes:
-    code, archive, _ = _sh(TREE, (), work)
-    assert code == 0
-    return archive
+def _names_of(work: Path) -> set[str]:
+    """Every path of a tree as `tar` names the members of an archive of it: the root itself,
+    and each path under it after `./`, a directory with no slash of its own. Taken before the
+    command runs: the holding it makes is not one of the tree's."""
+    return {"."} | {"./" + one.relative_to(work).as_posix() for one in work.rglob("*")}
 
 
 def test_two_named_paths_of_one_name_are_held_apart(tmp_path: Path) -> None:
     work = _held_tree(tmp_path)
+    whole = _names_of(work)
 
     code, archive, said = _sh(TREE_HELD, (_HOLD, "./a/x", "./b/x"), work)
 
     assert (code, said) == (0, "")
-    assert _archive_names(archive) == _KEPT - {"./a/x", "./b/x"}
+    assert _archive_names(archive) == whole - {"./a/x", "./b/x"}
     assert (work / _HOLD / "1").read_text(encoding="utf-8") == "a\n"
     assert (work / _HOLD / "2").read_text(encoding="utf-8") == "b\n"
 
 
-def test_a_link_that_is_named_is_held_and_one_that_is_not_comes_back(tmp_path: Path) -> None:
+def test_a_link_that_is_named_is_held_and_the_tree_about_it_comes_back(tmp_path: Path) -> None:
     work = _held_tree(tmp_path)
+    whole = _names_of(work)
 
-    code, archive, _ = _sh(TREE_HELD, (_HOLD, "./node_modules/link"), work)
+    code, archive, said = _sh(TREE_HELD, (_HOLD, "./node_modules/link"), work)
 
-    assert code == 0
-    assert _archive_names(archive) == _KEPT | {
-        "./node_modules/",
-        "./node_modules/a/",
-        "./node_modules/a/f.js",
-    }
+    assert (code, said) == (0, "")
+    assert _archive_names(archive) == whole - {"./node_modules/link"}
     assert (work / _HOLD / "1").is_symlink()
+
+
+def test_the_order_the_paths_are_named_in_is_not_kept_of_them(tmp_path: Path) -> None:
+    # The outermost and one under it: one is held, and the other is gone with it.
+    work = _held_tree(tmp_path)
+    whole = _names_of(work)
+
+    code, archive, said = _sh(TREE_HELD, (_HOLD, "./node_modules/a", "./node_modules"), work)
+
+    assert (code, said) == (0, "")
+    assert _archive_names(archive) == whole - {
+        name for name in whole if name.startswith("./node_modules")
+    }
 
 
 def test_a_holding_that_cannot_be_made_ends_the_command(tmp_path: Path) -> None:

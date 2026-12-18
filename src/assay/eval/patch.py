@@ -35,8 +35,9 @@ _GIT_SAFE_CONFIG = (
 )
 
 
-def _vet_tree(root: Path) -> Rejected | None:
-    """Walk ``root`` without following symlinks; skip only top-level ``.git``."""
+def _vet_tree(root: Path, skip: frozenset[str] = frozenset()) -> Rejected | None:
+    """Walk ``root`` without following symlinks; skip only top-level ``.git``, and the paths in
+    ``skip``, from ``root``, with all that is under them."""
     stack: list[tuple[Path, int]] = [(root, 0)]
     while stack:
         current, depth = stack.pop()
@@ -47,6 +48,8 @@ def _vet_tree(root: Path) -> Rejected | None:
         for entry in entries:
             name = entry.name
             if depth == 0 and name == ".git":
+                continue
+            if skip and os.path.relpath(entry.path, root).replace(os.sep, "/") in skip:
                 continue
             if "\n" in name or "\r" in name or "\x00" in name or name == "..":
                 return Rejected("unsafe_path", f"unsafe filename {name!r}")
@@ -81,10 +84,26 @@ def _run_git(
     )
 
 
-def _index_tree(git_dir: Path, work_tree: Path, index_file: Path) -> str:
+def _index_tree(
+    git_dir: Path, work_tree: Path, index_file: Path, skip: frozenset[str] = frozenset()
+) -> str:
     extra = {"GIT_INDEX_FILE": str(index_file)}
+    # After `--`: the tree, and what is left out of it, each path taken as written whatever
+    # glob characters it holds.
+    left_out = [f":(exclude,literal){path}" for path in sorted(skip)]
     _run_git(
-        ["--git-dir", str(git_dir), "--work-tree", str(work_tree), "add", "--all", "--force", "."],
+        [
+            "--git-dir",
+            str(git_dir),
+            "--work-tree",
+            str(work_tree),
+            "add",
+            "--all",
+            "--force",
+            "--",
+            ".",
+            *left_out,
+        ],
         extra_env=extra,
     )
     out = _run_git(["--git-dir", str(git_dir), "write-tree"], extra_env=extra)
@@ -99,11 +118,16 @@ def extract_patch(
     max_kb: int = 1024,
     exclude: Sequence[str] = (),
 ) -> Extracted | Rejected:
-    """Extract a vetted unified diff from ``base_tree`` to ``final_tree`` on the host."""
-    _ = exclude
+    """Extract a vetted unified diff from ``base_tree`` to ``final_tree`` on the host.
+
+    ``exclude`` names paths, from each tree's root, that are neither vetted nor in the diff on
+    either side, with all that is under them: what a setup command left in the tree, which is
+    as little the agent's when it is missing as when it is there.
+    """
     base_tree = Path(base_tree).resolve()
     final_tree = Path(final_tree).resolve()
-    vet = _vet_tree(final_tree)
+    skip = frozenset(exclude)
+    vet = _vet_tree(final_tree, skip)
     if vet is not None:
         return vet
 
@@ -112,8 +136,8 @@ def extract_patch(
         git_dir = tmp_path / "repo.git"
         _run_git(["init", "--bare", "--quiet", "--template=", str(git_dir)])
 
-        base_id = _index_tree(git_dir, base_tree, tmp_path / "base.idx")
-        final_id = _index_tree(git_dir, final_tree, tmp_path / "final.idx")
+        base_id = _index_tree(git_dir, base_tree, tmp_path / "base.idx", skip)
+        final_id = _index_tree(git_dir, final_tree, tmp_path / "final.idx", skip)
 
         raw = _run_git(
             [

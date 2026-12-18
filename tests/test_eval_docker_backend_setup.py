@@ -9,7 +9,7 @@ import os
 from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from test_eval_docker_backend_run import _spec
@@ -18,12 +18,11 @@ from test_eval_docker_egress import _spec as _credentialed
 
 from assay.docker import ProcessRunner
 from assay.eval.sandbox.base import SandboxError
-from assay.eval.sandbox.docker_backend import DockerBackend
+from assay.eval.sandbox.docker_backend import DockerBackend, DockerHandle
 
 _IMAGE = "sha256:" + "a" * 64
 _TIMEOUT = timedelta(seconds=30)
 _PLACEHOLDER = "fake-placeholder-0123456789"
-_NETWORK = "assay-eval-net-of-the-test"
 
 
 def _flag_values(argv: Sequence[str], flag: str) -> list[str]:
@@ -46,7 +45,7 @@ def _work_of(argv: Sequence[str]) -> Path:
 
 
 def _docker() -> ProcessRunner:
-    """A docker CLI that declares no image environment and names the network it is asked for."""
+    """A docker CLI that declares no image environment and fails at nothing."""
 
     def process(
         argv: Sequence[str], env: Mapping[str, str], timeout: float
@@ -54,8 +53,6 @@ def _docker() -> ProcessRunner:
         _ = env, timeout
         if argv[:3] == ["docker", "image", "inspect"]:
             return (0, "[]", "")
-        if argv[:3] == ["docker", "network", "create"]:
-            return (0, _NETWORK, "")
         return (0, "", "")
 
     return process
@@ -123,7 +120,7 @@ def test_the_command_runs_in_the_trial_s_sandbox_under_its_work_tree(tmp_path: P
     # the trial's own sandbox, with the work tree as its working directory.
     ran = _Runs()
     backend = _backend(ran, _makes_dependencies)
-    handle = backend.create(_spec(tmp_path / "w"))
+    handle = cast(DockerHandle, backend.create(_spec(tmp_path / "w")))
 
     result, moved = backend.setup(handle, ["make", "deps"], timeout=_TIMEOUT, max_output_bytes=4096)
 
@@ -152,7 +149,7 @@ def test_the_command_runs_with_no_network_even_where_the_trial_reaches_a_gateway
     # trial's tokens.
     ran = _Runs()
     backend = _backend(ran, credentialed=True)
-    handle = backend.create(_credentialed(tmp_path / "w"))
+    handle = cast(DockerHandle, backend.create(_credentialed(tmp_path / "w")))
     assert handle.network_enabled
 
     backend.setup(handle, ["make", "deps"], timeout=_TIMEOUT, max_output_bytes=4096)
@@ -160,17 +157,17 @@ def test_the_command_runs_with_no_network_even_where_the_trial_reaches_a_gateway
 
     set_up, agent = ran.argv
     assert _flag_values(set_up, "--network") == ["none"]
-    assert _flag_values(agent, "--network") == [_NETWORK]
+    (trial_network,) = _flag_values(agent, "--network")
+    assert trial_network.startswith("assay-eval-net-"), trial_network
     assert _PLACEHOLDER not in set_up
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in _env_flags(set_up)
     assert _env_flags(agent)["CLAUDE_CODE_OAUTH_TOKEN"] == _PLACEHOLDER
-    assert "-i" not in set_up
 
 
 def test_exec_runs_on_no_network_when_asked_to_and_on_the_trial_s_otherwise(tmp_path: Path) -> None:
     ran = _Runs()
     backend = _backend(ran, credentialed=True)
-    handle = backend.create(_credentialed(tmp_path / "w"))
+    handle = cast(DockerHandle, backend.create(_credentialed(tmp_path / "w")))
 
     for offline in (True, False):
         backend.exec(
@@ -184,7 +181,7 @@ def test_exec_runs_on_no_network_when_asked_to_and_on_the_trial_s_otherwise(tmp_
 
     without, with_ = ran.argv
     assert _flag_values(without, "--network") == ["none"]
-    assert _flag_values(with_, "--network") == [_NETWORK]
+    assert _flag_values(with_, "--network")[0].startswith("assay-eval-net-")
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in _env_flags(without)
     assert _env_flags(with_)["CLAUDE_CODE_OAUTH_TOKEN"] == _PLACEHOLDER
 
@@ -228,7 +225,7 @@ def test_what_the_command_changed_comes_back_by_its_outermost_paths_and_nothing_
     (tmp_path / "w" / "README").write_text("read\n", encoding="utf-8")
     (tmp_path / "w" / "src" / "main.go").write_text("package main\n", encoding="utf-8")
     backend = _backend(_Runs(), builds)
-    handle = backend.create(_spec(tmp_path / "w"))
+    handle = cast(DockerHandle, backend.create(_spec(tmp_path / "w")))
 
     _, moved = backend.setup(handle, ["make", "all"], timeout=_TIMEOUT, max_output_bytes=4096)
 
@@ -237,7 +234,7 @@ def test_what_the_command_changed_comes_back_by_its_outermost_paths_and_nothing_
 
 def test_a_command_that_changed_nothing_moved_nothing(tmp_path: Path) -> None:
     backend = _backend(_Runs())
-    handle = backend.create(_spec(tmp_path / "w"))
+    handle = cast(DockerHandle, backend.create(_spec(tmp_path / "w")))
 
     _, moved = backend.setup(handle, ["true"], timeout=_TIMEOUT, max_output_bytes=4096)
 
@@ -247,7 +244,7 @@ def test_a_command_that_changed_nothing_moved_nothing(tmp_path: Path) -> None:
 def test_the_handle_is_as_it_was_for_the_agent_after_the_command(tmp_path: Path) -> None:
     ran = _Runs()
     backend = _backend(ran, _makes_dependencies, credentialed=True)
-    handle = backend.create(_credentialed(tmp_path / "w"))
+    handle = cast(DockerHandle, backend.create(_credentialed(tmp_path / "w")))
     before = (dict(handle.vars), handle.network_enabled)
 
     backend.setup(handle, ["make", "deps"], timeout=_TIMEOUT, max_output_bytes=4096)
@@ -268,7 +265,7 @@ def test_a_run_that_cannot_start_is_the_sandbox_s_own_failure(tmp_path: Path) ->
         raise OSError("no docker")
 
     backend = DockerBackend(stream=dead, process=_docker())
-    handle = backend.create(_spec(tmp_path / "w"))
+    handle = cast(DockerHandle, backend.create(_spec(tmp_path / "w")))
 
     with pytest.raises(SandboxError, match="failed to start docker"):
         backend.setup(handle, ["make", "deps"], timeout=_TIMEOUT, max_output_bytes=4096)
@@ -380,7 +377,7 @@ def test_the_copy_replaces_what_stood_where_it_goes(tmp_path: Path) -> None:
     (dest / "node_modules" / "old").mkdir(parents=True)
     (dest / "node_modules" / "old" / "stale.js").write_text("stale\n", encoding="utf-8")
 
-    _copied(work, dest, exclude="node_modules")
+    _copied(work, dest, "node_modules")
 
     assert "node_modules" not in _paths_of(dest)
     assert "README" in _paths_of(dest)

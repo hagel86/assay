@@ -191,20 +191,8 @@ class SandboxBackend(Protocol):
         timeout: timedelta,
         max_output_bytes: int,
         env: Mapping[str, str] | None = None,
-        offline: bool = False,
     ) -> ExecResult: ...
-
-    def setup(
-        self,
-        handle: SandboxHandle,
-        argv: Sequence[str],
-        *,
-        timeout: timedelta,
-        max_output_bytes: int,
-    ) -> tuple[ExecResult, tuple[str, ...]]: ...
-    def copy_out(
-        self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()
-    ) -> None: ...
+    def copy_out(self, handle: SandboxHandle, dest: Path) -> None: ...
     def denials(self, handle: SandboxHandle) -> EgressDenials: ...
     def destroy(self, handle: SandboxHandle) -> None: ...
 
