@@ -362,19 +362,44 @@ def test_each_holding_is_under_a_name_of_its_own(tmp_path: Path) -> None:
     assert first != second
 
 
-def test_a_tree_copied_out_with_paths_held_is_not_copied_out_again_holding_others(
+def test_what_is_held_out_is_gone_with_the_copy_and_no_holding_stays_in_the_tree(
     tmp_path: Path,
 ) -> None:
-    # The first copy's holding is still in the tree: a second copy would hand back what was
-    # left out, under the holding's name.
+    # The tree is gone with the sandbox, and what was left out goes with the copy: a copy
+    # taken again, holding nothing or holding others, hands back neither it nor the holding it
+    # was moved under.
     work = _held_tree(tmp_path)
-    (code, _, _), _ = _sh(TREE_HELD, (_HOLD, "./node_modules"), work), None
+    code, _, _ = _sh(TREE_HELD, (_HOLD, "./node_modules"), work)
     assert code == 0
 
-    code, archive, _ = _sh(TREE_HELD, ("./.assay-held-ba9876543210", "./a"), work)
+    code, again, _ = _sh(TREE_HELD, ("./.assay-held-ba9876543210",), work)
+    names = _archive_names(again)
+    assert code == 0 and {"./README", "./a/x"} <= names
+    assert not [name for name in names if ".assay-held-" in name]
+    assert not [name for name in names if name.startswith("./node_modules")]
+
+    code, again, _ = _sh(TREE_HELD, ("./.assay-held-fedcba987654", "./a"), work)
+    names = _archive_names(again)
+    assert code == 0 and {"./README", "./b/x"} <= names
+    assert "./a/x" not in names
+    assert not [name for name in names if ".assay-held-" in name]
+    assert not [name for name in names if name.startswith("./node_modules")]
+    assert not list(work.glob(".assay-held-*")) and not (work / "node_modules").exists()
+
+
+def test_a_holding_already_in_the_tree_ends_the_command_before_anything_is_moved(
+    tmp_path: Path,
+) -> None:
+    # Not one of this command's: the tree is handed back by nothing and moved by nothing.
+    work = _held_tree(tmp_path)
+    (work / ".assay-held-0123456789ab").mkdir()
+
+    code, archive, _ = _sh(TREE_HELD, ("./.assay-held-fedcba987654", "./a"), work)
 
     assert code != 0
     assert archive == b""
+    assert (work / "a" / "x").is_file()
+    assert [path.name for path in work.glob(".assay-held-*")] == [".assay-held-0123456789ab"]
 
 
 def test_where_nothing_is_named_the_tree_comes_back_as_it_did(tmp_path: Path) -> None:

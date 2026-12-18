@@ -327,6 +327,24 @@ def test_a_left_out_path_that_is_not_one_under_the_tree_is_refused_and_the_trees
     assert (final / "node_modules" / "pkg" / "index.js").is_file()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and takes away what others cannot")
+def test_a_left_out_directory_that_cannot_be_taken_away_is_the_sandbox_s_own_refusal(
+    tmp_path: Path,
+) -> None:
+    # The command made a directory and left it unreadable. Taking it away is the file system's
+    # error, and is said as the sandbox's own, with the path named.
+    base = _base(tmp_path / "base")
+    final = _tree(tmp_path, "final", setup=False, agent=True)
+    (final / "deps" / "pkg").mkdir(parents=True)
+    (final / "deps" / "pkg" / "index.js").write_text("module\n", encoding="utf-8")
+    (final / "deps").chmod(0)
+
+    with pytest.raises(SandboxError, match="cannot put the base back under deps"):
+        as_before(base, final, ("deps",))
+
+    assert describe(final)["deps"] == "u"
+
+
 def test_a_directory_of_a_left_out_path_that_the_agent_made_a_file_is_refused(
     tmp_path: Path,
 ) -> None:
