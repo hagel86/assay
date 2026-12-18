@@ -69,11 +69,11 @@ def describe(root: Path) -> dict[str, str]:
             try:
                 if entry.is_symlink():
                     found[_under(path, root)] = "l" + os.readlink(entry.path)
-                elif entry.is_dir(follow_symlinks=False):
+                elif entry.is_dir():
                     found[_under(path, root)] = "d"
                     stack.append((path, False))
-                elif entry.is_file(follow_symlinks=False):
-                    held = entry.stat(follow_symlinks=False)
+                elif entry.is_file():
+                    held = entry.stat()
                     found[_under(path, root)] = _file(path, held.st_mode)
                 else:
                     found[_under(path, root)] = "o"
@@ -212,9 +212,7 @@ def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
         try:
             _put_back(base / path, now)
         except OSError as error:
-            raise SandboxError(
-                f"cannot put the base back under {path}: {error.strerror or error}"
-            ) from None
+            raise SandboxError(f"cannot put the base back under {path}: {error}") from None
 
 
 def _reached(tree: Path, path: str) -> Path:
