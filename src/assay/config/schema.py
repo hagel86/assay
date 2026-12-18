@@ -19,6 +19,8 @@ from assay import __version__
 from assay.config.duration import parse_duration
 from assay.config.errors import ConfigError as ConfigError  # re-exported: the config's error type
 from assay.config.redact import looks_like_credential, shown
+from assay.config.resources import cpu as _cpu
+from assay.config.resources import memory as _memory
 from assay.config.secrets import SecretRef
 
 PROVIDERS = ("github", "gitlab", "bitbucket_cloud", "bitbucket_dc", "git_http")
@@ -664,8 +666,8 @@ def _policy(value: Any, path: str, r: _Collector) -> RemovePolicy | None:
 
 
 _RESOURCES_SPEC = (
-    _Field("cpu", _string),
-    _Field("memory", _string),
+    _Field("cpu", _cpu),
+    _Field("memory", _memory),
 )
 _ENVIRONMENT_SPEC = (
     _Field("dockerfile", _string),
