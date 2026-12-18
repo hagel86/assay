@@ -598,7 +598,7 @@ assay.eval.run.x_run_eval__mutmut_455@6bdf426d: Python codec lookup is case-inse
 assay.eval.run.x_run_eval__mutmut_585@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
 assay.eval.run.x_run_eval__mutmut_586@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
 assay.eval.run.x_run_eval__mutmut_587@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_680@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
+assay.eval.run.x_run_eval__mutmut_686@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
 
 # web.charts: a codec's name
 assay.web.charts.x__falls_on__mutmut_6@9bae04d8: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
