@@ -128,10 +128,11 @@ done' sh {} + || exit 1
 # is none of this command's, and ends it before anything is moved: it would be handed back with
 # all under it. Once the archive is written the holding is removed, with all under it: the tree
 # is gone with the sandbox, and a copy taken again, holding nothing or holding others, is to
-# carry neither. The exclude is the holding's name alone and not the path it was given as, since
-# a pattern with `./` at its start names no part of a member's name to every tar. The shell
-# changes directory and not `tar`: given `-C`, `tar` opens the directory it is named, and a
-# sandbox's root cannot be opened under the strict policy (the gateway, 5 Dec 2026). No bashism.
+# carry neither. The exclude is the holding's name alone and not the path it was given as:
+# a tar may match a pattern against the parts of a member's name, and not against the whole of
+# it from the root. The shell changes directory and not `tar`: given `-C`, `tar` opens the
+# directory it is named, and a sandbox's root cannot be opened under the strict policy (the
+# gateway, 5 Dec 2026). No bashism.
 TREE_HELD = _script(
     """@MARK@tree-held
 where=/work
