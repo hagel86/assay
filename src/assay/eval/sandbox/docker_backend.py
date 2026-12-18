@@ -210,8 +210,8 @@ def agent_argv(
 
 def _leaving_out(paths: Sequence[str]) -> Callable[[str, list[str]], list[str]]:
     """What ``shutil.copytree`` is to leave out at each directory it reaches: the names that,
-    as paths from the tree's root, are among ``paths``. A brother that begins like one of them
-    is not left out with it."""
+    as paths from the tree's root, are among ``paths`` — none where there are none. A brother
+    that begins like one of them is not left out with it."""
     left_out = set(paths)
     root: list[str] = []
 
@@ -710,12 +710,7 @@ class DockerBackend:
             raise SandboxError("cannot copy_out from destroyed docker sandbox")
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(
-            handle.spec.work_tree,
-            dest,
-            symlinks=True,
-            ignore=_leaving_out(exclude) if exclude else None,
-        )
+        shutil.copytree(handle.spec.work_tree, dest, symlinks=True, ignore=_leaving_out(exclude))
 
     def probe_host_isolation(self, image: str) -> bool:
         """The preflight probe (5.3). True when a trial's container cannot reach this host.
