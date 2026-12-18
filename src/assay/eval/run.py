@@ -702,7 +702,11 @@ def run_eval(
                         )
                         for fut in [fut for fut in finished if fut in done_futs]:
                             finished.remove(fut)
-                            trial = in_flight.pop(fut)
+                            # In flight until its result is at hand. A worker that gives up
+                            # to an interrupt takes the run down from here, and the run puts
+                            # back every trial in flight: this one with the rest, not left
+                            # running with nothing going on.
+                            trial = in_flight[fut]
                             try:
                                 execution = fut.result()
                             except Exception as exc:
@@ -712,6 +716,7 @@ def run_eval(
                                     error_code="worker_error",
                                     agent_log=scrub(str(exc), secrets),
                                 )
+                            del in_flight[fut]
                             record_trial(store, cat, execution, replay=config.replay)
                             guard.record(execution)
                             if stopped_for is None:
