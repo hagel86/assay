@@ -190,3 +190,31 @@ def test_the_setup_a_config_names_is_part_of_what_the_config_is() -> None:
     )
 
     assert len({eval_config_hash(one) for one in (plain, installed, longer)}) == 3
+
+
+def test_a_block_left_to_its_settings_names_no_command() -> None:
+    config = parse_eval_config(_doc({}))
+
+    assert config.setup == ()
+    assert config.setup_for("org/repo") is None
+
+
+def test_a_source_that_is_no_mapping_is_refused_and_the_sources_after_it_are_read() -> None:
+    # One source's entry that cannot be read keeps the rest from being read by nothing.
+    with pytest.raises(ConfigError) as refused:
+        parse_eval_config(
+            _doc(
+                {
+                    "sources": {
+                        "a/app": {"command": _INSTALL},
+                        "b/app": [],
+                        "c/app": {"command": []},
+                    }
+                }
+            )
+        )
+
+    assert refused.value.problems == (
+        "setup.sources.b/app: expected a mapping",
+        "setup.sources.c/app.command: must not be empty",
+    )

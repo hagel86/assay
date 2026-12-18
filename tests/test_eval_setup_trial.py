@@ -8,25 +8,34 @@ no command, the trial is as it always was."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import pytest
 from test_eval_trial import _make_repo_and_task, _pass_log, _setup_trial, _step_ok
 
 from assay.catalog.store import FileCatalog
 from assay.eval import setup
+from assay.eval.adapters.base import AgentReport, Invocation, Usage
 from assay.eval.config import parse_eval_config
 from assay.eval.grader import Grader
-from assay.eval.sandbox.base import ExecResult, SandboxError
-from assay.eval.store import SetupRecord
+from assay.eval.sandbox.base import (
+    BackendUnsupported,
+    ExecResult,
+    SandboxError,
+    SandboxHandle,
+)
+from assay.eval.store import EvalStore, EvalTrial, SetupRecord
 from assay.eval.tasks import EvalTask
+from assay.eval.trees import TreeBuildError, TreeCache
 from assay.eval.trial import TrialOutcome, render_prompt
-from assay.eval.types import EvalConfig, prompt_hash
-from assay.testing.fake_adapter import FakeAdapter
-from assay.testing.fake_sandbox import FakeExecStep
+from assay.eval.types import EvalConfig, ReplaySpec, prompt_hash
+from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
+from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_setup import FakeSetupBackend
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.types import Outcome
@@ -94,8 +103,8 @@ def _agent(seconds: float = 0.2, sees: dict[str, Any] | None = None) -> FakeExec
 
 @dataclass
 class _Ran:
-    """What one trial left: its outcome, the sandbox, the adapter, the store, the task, the
-    config, where its work directory is, and what was kept of it."""
+    """What one trial left: its outcome, the sandbox, the adapter, the task, the config, where
+    its work directory is, and what was kept of it."""
 
     outcome: TrialOutcome
     sandbox: FakeSetupBackend
@@ -105,8 +114,40 @@ class _Ran:
     work: Path
     patch: str | None
     log: str
-    # What the run's store keeps of the trial's setup.
+    # The kinds of artifact kept for the trial, and what the run's store keeps of its setup.
+    artifacts: tuple[str, ...]
     records: tuple[SetupRecord, ...]
+
+
+@contextmanager
+def _trial(
+    tmp_path: Path, command: Sequence[str] | None = _INSTALL
+) -> Iterator[tuple[TreeCache, EvalTask, EvalConfig, EvalStore, FileCatalog, EvalTrial]]:
+    """A trial of the first arm over the task, ready to be run: the trees, the task, the
+    config, the store, its open catalog and the trial's row. The base tree holds a lock
+    file."""
+    trees, task = _make_repo_and_task(tmp_path)
+    (trees.base_tree(task) / "lock.json").write_text(_LOCKED, encoding="utf-8")
+    cfg = _config(tmp_path, command)
+    with FileCatalog(tmp_path / "cat") as cat:
+        store, trial = _setup_trial(cat)
+        yield trees, task, cfg, store, cat, trial
+
+
+def _kept_of(cat: FileCatalog, outcome: TrialOutcome) -> _Kept:
+    """What the catalog holds for the trial: its patch, its agent log and the kinds of its
+    artifacts. None and "" where there is none."""
+    row = outcome.trial
+    patch = cat.get_blob(row.patch_ref).decode("utf-8") if row.patch_ref is not None else None
+    log = cat.get_blob(row.agent_log_ref).decode("utf-8") if row.agent_log_ref is not None else ""
+    return _Kept(patch, log, tuple(one.kind for one in EvalStore(cat).artifacts(row.trial_id)))
+
+
+@dataclass(frozen=True)
+class _Kept:
+    patch: str | None
+    log: str
+    artifacts: tuple[str, ...]
 
 
 def _run(
@@ -116,17 +157,20 @@ def _run(
     steps: Sequence[FakeExecStep],
     secrets: Sequence[str] = (),
     keep: bool = False,
+    sandbox: FakeSetupBackend | None = None,
+    adapter: FakeAdapter | None = None,
+    replay: ReplaySpec | None = None,
+    defaults: bool = False,
 ) -> _Ran:
-    """One trial of the first arm over the task, under the sandbox whose script is ``steps``:
-    the setup command's step first where a command is named, then the agent's. The base tree
-    holds a lock file. The trial's result is recorded, and its patch and agent log read back."""
-    trees, task = _make_repo_and_task(tmp_path)
-    (trees.base_tree(task) / "lock.json").write_text(_LOCKED, encoding="utf-8")
-    cfg = _config(tmp_path, command)
-    with FileCatalog(tmp_path / "cat") as cat:
-        store, trial = _setup_trial(cat)
-        sandbox = FakeSetupBackend(script=list(steps))
-        adapter = FakeAdapter(script=[_step_ok()])
+    """One trial of the first arm over the task, under the sandbox whose script is ``steps``
+    where no ``sandbox`` is given: the setup command's step first where a command is named,
+    then the agent's. Its result is recorded under the ``replay`` policy. With ``defaults``,
+    ``execute_trial`` is asked with neither ``keep_workdirs`` nor ``secrets``, as a caller who
+    leaves both to it does."""
+    with _trial(tmp_path, command) as (trees, task, cfg, store, cat, trial):
+        sandbox = sandbox if sandbox is not None else FakeSetupBackend(script=list(steps))
+        adapter = adapter if adapter is not None else FakeAdapter(script=[_step_ok()])
+        what: dict[str, Any] = {} if defaults else {"keep_workdirs": keep, "secrets": secrets}
         execution = setup.execute_trial(
             trial,
             task,
@@ -137,19 +181,23 @@ def _run(
             Grader(FakeTestRunner([(0, _pass_log())])),
             cfg,
             workdir=tmp_path / "work",
-            keep_workdirs=keep,
-            secrets=secrets,
+            **what,
         )
-        outcome = setup.record_trial(store, cat, execution, replay=cfg.replay)
-        kept = outcome.trial
-        patch = cat.get_blob(kept.patch_ref).decode("utf-8") if kept.patch_ref is not None else None
-        log = (
-            cat.get_blob(kept.agent_log_ref).decode("utf-8")
-            if kept.agent_log_ref is not None
-            else ""
-        )
+        outcome = setup.record_trial(store, cat, execution, replay=replay)
+        kept = _kept_of(cat, outcome)
         records = store.setup_records("run-1")
-    return _Ran(outcome, sandbox, adapter, task, cfg, tmp_path / "work", patch, log, records)
+    return _Ran(
+        outcome,
+        sandbox,
+        adapter,
+        task,
+        cfg,
+        tmp_path / "work",
+        kept.patch,
+        kept.log,
+        kept.artifacts,
+        records,
+    )
 
 
 def _asked(sandbox: FakeSetupBackend) -> list[str]:
@@ -378,7 +426,9 @@ def test_the_time_the_command_took_is_kept_with_the_trial_apart_from_the_agent_s
 def test_the_time_of_a_command_that_did_not_end_well_is_kept_with_nothing_held(
     tmp_path: Path,
 ) -> None:
-    failing = FakeExecStep(ExecResult(1, False, "", "", False, 3.0))
+    # The command changed the tree before it failed. Nothing of that is held out of a patch,
+    # for the trial ended before any was made.
+    failing = FakeExecStep(ExecResult(1, False, "", "no such package\n", False, 3.0), _installs)
 
     ran = _run(tmp_path, steps=[failing, _agent()])
 
@@ -397,3 +447,148 @@ def test_where_the_source_names_no_command_nothing_is_kept_of_a_setup(tmp_path: 
     ran = _run(tmp_path, command=None, steps=[_agent()])
 
     assert ran.records == ()
+
+
+# --- what the stand-ins keep of the backend, the trees and the recording --------------------
+
+
+class _Noting(FakeSetupBackend):
+    """The fake backend, keeping what each copy out of a sandbox was asked to leave out."""
+
+    def __init__(self, script: Sequence[FakeExecStep]) -> None:
+        super().__init__(script=list(script))
+        self.left_out: list[tuple[str, ...]] = []
+
+    def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
+        self.left_out.append(tuple(exclude))
+        super().copy_out(handle, dest, exclude=exclude)
+
+
+def test_the_sandbox_is_asked_to_leave_what_the_command_changed_out_of_the_copy(
+    tmp_path: Path,
+) -> None:
+    # Not taken back over the sandbox's boundary at all, where the backend can leave it out.
+    sandbox = _Noting([_ran(), _agent()])
+
+    _run(tmp_path, steps=(), sandbox=sandbox)
+
+    assert sandbox.left_out == [("deps", "lock.json", "pyproject.toml")]
+
+
+def test_where_the_command_changed_nothing_nothing_is_asked_to_be_left_out(tmp_path: Path) -> None:
+    nothing = FakeExecStep(ExecResult(0, False, "", "", False, 0.1))
+    sandbox = _Noting([nothing, _agent()])
+
+    _run(tmp_path, steps=(), sandbox=sandbox)
+
+    assert sandbox.left_out == [()]
+
+
+def test_the_agent_s_command_is_run_through_the_stand_in_as_it_always_is(tmp_path: Path) -> None:
+    step = FakeAdapterStep(
+        invocation=Invocation(
+            argv=("/bin/fake",), env={"K": "v"}, stdin="p", files={"prompt.txt": b"p"}
+        ),
+        report=AgentReport(usage=Usage(100, 50), events=(), crashed=False),
+    )
+
+    ran = _run(tmp_path, steps=[_ran(), _agent()], adapter=FakeAdapter(script=[step]))
+
+    (executed,) = [what for name, what in ran.sandbox.calls if name == "exec"]
+    assert executed == (("/bin/fake",), "p", timedelta(hours=1), _TWENTY_MIB)
+    assert ran.sandbox.exec_envs[-1] == {"K": "v"}
+    assert ran.outcome.outcome is Outcome.PASSED
+
+
+def test_each_fresh_copy_of_the_tree_has_the_command_run_again_and_three_copies_are_tried_at_most(
+    tmp_path: Path,
+) -> None:
+    # The agent's sandbox fails after each copy: the trial's own attempts, three where a
+    # caller leaves the count to it, each on a fresh copy with the command run on it.
+    lost = FakeExecStep(ExecResult(0, False, "", "", False, 0.1), raise_error=SandboxError("lost"))
+
+    ran = _run(tmp_path, steps=[_ran(), lost] * 3, defaults=True)
+
+    copies = [
+        int(one.name.rsplit("-", 1)[-1]) for one in ran.sandbox.specs if "-setup-" in one.name
+    ]
+    assert copies == [0, 1, 2]
+    assert len(ran.sandbox.specs) == 6
+    assert (ran.outcome.outcome, ran.outcome.error_code) == (
+        Outcome.INFRA_ERROR,
+        "sandbox_infra",
+    )
+    # What is kept is the last copy's.
+    assert ran.records == (
+        SetupRecord(ran.outcome.trial.trial_id, 1.5, ("deps", "lock.json", "pyproject.toml")),
+    )
+
+
+def test_where_a_caller_leaves_the_work_directories_to_the_trial_they_are_taken_away(
+    tmp_path: Path,
+) -> None:
+    ran = _run(tmp_path, steps=[_ran(), _agent()], defaults=True)
+
+    assert ran.outcome.outcome is Outcome.PASSED
+    assert not (ran.work / "trials" / ran.outcome.trial.trial_id).exists()
+
+
+def test_a_backend_that_cannot_run_the_command_refuses_the_trial(tmp_path: Path) -> None:
+    with _trial(tmp_path) as (trees, task, cfg, store, cat, trial):
+        with pytest.raises(BackendUnsupported) as raised:
+            setup.execute_trial(
+                trial,
+                task,
+                cfg.arms[0],
+                FakeAdapter(script=[_step_ok()]),
+                FakeBackend(),
+                trees,
+                Grader(FakeTestRunner([(0, _pass_log())])),
+                cfg,
+                workdir=tmp_path / "work",
+            )
+
+    assert str(raised.value) == "the fake backend cannot run a setup command"
+
+
+class _NoTree:
+    """The trial's trees, whose base tree cannot be built."""
+
+    def base_tree(self, task: EvalTask) -> Path:
+        raise TreeBuildError(f"no such commit for {task.task_id}")
+
+    def copy_for_trial(self, task: EvalTask, dest: Path) -> Path:
+        raise AssertionError("no copy is made of a tree that cannot be built")
+
+
+def test_where_the_base_tree_cannot_be_built_the_command_is_kept_as_one_that_did_not_run(
+    tmp_path: Path,
+) -> None:
+    with _trial(tmp_path) as (trees, task, cfg, store, cat, trial):
+        sandbox = FakeSetupBackend(script=[_ran(), _agent()])
+        execution = setup.execute_trial(
+            trial,
+            task,
+            cfg.arms[0],
+            FakeAdapter(script=[_step_ok()]),
+            sandbox,
+            cast(TreeCache, _NoTree()),
+            Grader(FakeTestRunner([(0, _pass_log())])),
+            cfg,
+            workdir=tmp_path / "work",
+        )
+        outcome = setup.record_trial(store, cat, execution)
+        records = store.setup_records("run-1")
+
+    assert (outcome.outcome, outcome.error_code) == (Outcome.INFRA_ERROR, "tree_build_failed")
+    assert sandbox.calls == []
+    # Nothing ran, and that is what is kept: not a record of some earlier run of the trial.
+    assert records == (SetupRecord(trial.trial_id, None, ()),)
+
+
+def test_the_replay_policy_given_is_the_one_the_trial_is_recorded_under(tmp_path: Path) -> None:
+    none = _run(tmp_path, steps=[_ran(), _agent()], replay=ReplaySpec(store="none"))
+    every = _run(tmp_path / "two", steps=[_ran(), _agent()])
+
+    assert none.artifacts == ()
+    assert every.artifacts == ("agent_stderr", "agent_stdout")
