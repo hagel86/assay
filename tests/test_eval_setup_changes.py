@@ -7,6 +7,8 @@ stand for all of them: what is under one is left out with it."""
 from __future__ import annotations
 
 import os
+import shutil
+import stat
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -14,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from assay.eval.sandbox.base import SandboxError
-from assay.eval.sandbox.changes import changed, describe, read_listing, roots
+from assay.eval.sandbox.changes import as_before, changed, describe, read_listing, roots
 from assay.eval.sandbox.openshell_inside import HELPER_MARK, LIST
 
 _A_SKIP = pytest.mark.skipif(os.geteuid() == 0, reason="root reads and runs what others cannot")
@@ -388,3 +390,145 @@ def test_a_listing_names_the_same_tree_as_the_host_does(tmp_path: Path) -> None:
 
     assert _same_kind(listed) == _same_kind(describe(tree))
     assert listed["link"] == "ld/b.txt"
+
+
+# --- the tree put back as it was ---------------------------------------------------------------
+
+
+def _left_by_setup(tmp_path: Path) -> tuple[Path, Path]:
+    """A base tree, and a copy of it after a setup command wrote over one tracked file, took
+    another away, regenerated a third, marked a fourth to run, and made a tree of its own with
+    a link in it."""
+    base = _tree(
+        tmp_path / "base",
+        **{
+            "README": "read\n",
+            "app.py": "def add(a, b):\n    return a + b\n",
+            "lock.json": "{}",
+            "old.txt": "old\n",
+            "src/gen/a.go": "package gen\n",
+            "src/build/g.go": "package build\n",
+        },
+    )
+    os.symlink("README", base / "docs")
+    tree = tmp_path / "tree"
+    shutil.copytree(base, tree)
+    _tree(
+        tree,
+        **{
+            "lock.json": '{"locked": true}',
+            "old.txt": None,
+            "src/gen/a.go": "package gen // made\n",
+            "node_modules/pkg/index.js": "module\n",
+            "src/build/out.o": "object\n",
+            "vendor/x/.git/config": "[core]\n",
+        },
+    )
+    (tree / "node_modules" / "bin").symlink_to("../pkg/index.js")
+    (tree / "README").chmod(0o755)
+    return base, tree
+
+
+_EVERYTHING = (
+    "README",
+    "docs",
+    "lock.json",
+    "node_modules",
+    "old.txt",
+    "src/build/out.o",
+    "src/gen/a.go",
+    "vendor",
+)
+
+
+def test_what_the_base_held_is_put_back_under_the_paths_a_command_changed(
+    tmp_path: Path,
+) -> None:
+    # After it the tree is the base tree, file by file, link by link and mode by mode.
+    base, tree = _left_by_setup(tmp_path)
+
+    as_before(base, tree, _EVERYTHING)
+
+    assert describe(tree) == describe(base)
+    assert (tree / "lock.json").read_text(encoding="utf-8") == "{}"
+    assert (tree / "old.txt").read_text(encoding="utf-8") == "old\n"
+    assert not (tree / "node_modules").exists()
+    assert not (tree / "vendor").exists()
+    assert (tree / "docs").is_symlink() and os.readlink(tree / "docs") == "README"
+
+
+def test_what_the_base_never_had_is_gone_and_what_was_not_named_stays(tmp_path: Path) -> None:
+    base, tree = _left_by_setup(tmp_path)
+
+    as_before(base, tree, ("node_modules", "src/build/out.o", "vendor"))
+
+    assert not (tree / "node_modules").exists()
+    assert not (tree / "src" / "build" / "out.o").exists()
+    assert (tree / "src" / "build" / "g.go").read_text(encoding="utf-8") == "package build\n"
+    # Not named: left as the command had it.
+    assert (tree / "lock.json").read_text(encoding="utf-8") == '{"locked": true}'
+    assert not (tree / "old.txt").exists()
+    assert bool((tree / "README").stat().st_mode & stat.S_IXUSR)
+
+
+def test_nothing_named_moves_nothing(tmp_path: Path) -> None:
+    _, tree = _left_by_setup(tmp_path)
+    before = describe(tree)
+
+    as_before(tree, tree, ())
+
+    assert describe(tree) == before
+
+
+def test_a_named_path_that_is_not_there_and_the_base_never_had_is_passed_over(
+    tmp_path: Path,
+) -> None:
+    base, tree = _left_by_setup(tmp_path)
+    before = describe(tree)
+
+    as_before(base, tree, ("gone/deeper/still", "app.py/not_a_directory", "src/nothing"))
+
+    assert describe(tree) == before
+
+
+def test_a_link_the_base_held_is_put_back_as_the_link_and_a_link_it_never_had_is_gone(
+    tmp_path: Path,
+) -> None:
+    base = _tree(tmp_path / "base", **{"README": "read\n"})
+    os.symlink("README", base / "docs")
+    tree = tmp_path / "tree"
+    shutil.copytree(base, tree)
+    (tree / "docs").unlink()
+    (tree / "docs").mkdir()
+    (tree / "docs" / "README").write_text("no longer a link\n", encoding="utf-8")
+    (tree / "tool").symlink_to("/usr/bin/env")
+
+    as_before(base, tree, ("docs", "tool"))
+
+    assert os.readlink(tree / "docs") == "README"
+    assert not (tree / "tool").exists() and not (tree / "tool").is_symlink()
+
+
+def test_a_directory_the_command_made_is_taken_away_whole_however_deep(tmp_path: Path) -> None:
+    base = _tree(tmp_path / "base", **{"README": "read\n"})
+    tree = tmp_path / "tree"
+    shutil.copytree(base, tree)
+    _tree(tree, **{"made/deeper/deepest/a.js": "module\n", "made/deeper/b.js": "module\n"})
+
+    as_before(base, tree, ("made",))
+
+    assert sorted(one.relative_to(tree).as_posix() for one in tree.rglob("*")) == ["README"]
+
+
+def test_the_mode_the_base_held_is_what_is_put_back_not_the_command_s(tmp_path: Path) -> None:
+    base = _tree(tmp_path / "base", **{"run.sh": "one\n", "plain.sh": "one\n"})
+    (base / "run.sh").chmod(0o755)
+    tree = tmp_path / "tree"
+    shutil.copytree(base, tree)
+    (tree / "run.sh").chmod(0o644)
+    (tree / "plain.sh").chmod(0o755)
+
+    as_before(base, tree, ("run.sh", "plain.sh"))
+
+    assert (tree / "run.sh").stat().st_mode & stat.S_IXUSR
+    assert not (tree / "plain.sh").stat().st_mode & stat.S_IXUSR

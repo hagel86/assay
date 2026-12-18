@@ -1,8 +1,9 @@
-"""The patch a trial grades where a setup command ran first. What the command made, wrote over
-and took away is left out of it by the paths it changed, and the patch is what it would have
-been had the command never run: the agent's edits alone, each applying to the tree at the base
-commit. Where nothing is named, the patch is made as it always was — and refused as it was, a
-link or a nested `.git` under what the command made being in the tree."""
+"""The patch a trial grades where a setup command ran first. The tree the agent left is put
+back as the base holds it under the paths the command changed, and then the patch is made as it
+always was: what it would have been had the command never run, the agent's edits alone, each
+applying to the tree at the base commit. Where nothing is put back, the patch is made as it
+always was too — and refused as it was, a link or a nested `.git` under what the command made
+being in the tree."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 from assay.eval.patch import Extracted, Rejected, extract_patch
+from assay.eval.sandbox.changes import as_before
 
 _LEFT_OUT = ("lock.json", "node_modules", "old.txt", "src/gen", "vendor/x")
 
@@ -64,6 +66,13 @@ def _tree(tmp_path: Path, name: str, *, setup: bool, agent: bool, nested_git: bo
     return tree
 
 
+def _patch_of(base: Path, final: Path, *moved: str, max_kb: int = 1024) -> Extracted | Rejected:
+    """The patch a trial grades: the tree put back as the base holds it under ``moved``, and the
+    patch of the base against it as it is always made."""
+    as_before(base, final, moved)
+    return extract_patch(base, final, max_kb=max_kb)
+
+
 def _applied(base: Path, patch: str, dest: Path) -> Path:
     """The base tree with ``patch`` applied, as the grader applies it."""
     shutil.copytree(base, dest)
@@ -94,7 +103,7 @@ def test_what_the_setup_command_did_is_not_in_the_patch_and_the_agent_s_work_is(
     base = _base(tmp_path / "base")
     final = _tree(tmp_path, "final", setup=True, agent=True)
 
-    kept = extract_patch(base, final, exclude=_LEFT_OUT)
+    kept = _patch_of(base, final, *_LEFT_OUT)
 
     assert isinstance(kept, Extracted)
     assert kept.files == ("app.py", "src/build/g.go", "src/new.py")
@@ -133,7 +142,7 @@ def test_what_is_left_out_is_neither_read_for_size_nor_for_what_it_holds(tmp_pat
     (final / "dist" / "bundle.js").write_text("x" * 64 * 1024, encoding="utf-8")
     (final / "dist" / "blob.bin").write_bytes(bytes(range(256)) * 64)
 
-    kept = extract_patch(base, final, exclude=("dist",), max_kb=1)
+    kept = _patch_of(base, final, "dist", max_kb=1)
 
     assert kept == Extracted(patch="", files=())
     whole = extract_patch(base, final, max_kb=1)
@@ -145,7 +154,7 @@ def test_a_tracked_file_the_command_took_away_is_not_deleted_by_the_patch(tmp_pa
     final = _base(tmp_path / "final")
     (final / "old.txt").unlink()
 
-    assert extract_patch(base, final, exclude=("old.txt",)) == Extracted(patch="", files=())
+    assert _patch_of(base, final, "old.txt") == Extracted(patch="", files=())
     alone = extract_patch(base, final)
     assert isinstance(alone, Extracted) and alone.files == ("old.txt",)
 
@@ -155,7 +164,7 @@ def test_a_tracked_file_the_command_rewrote_is_the_base_one_in_the_patch(tmp_pat
     final = _base(tmp_path / "final")
     (final / "lock.json").write_text('{"locked": true}', encoding="utf-8")
 
-    assert extract_patch(base, final, exclude=("lock.json",)) == Extracted(patch="", files=())
+    assert _patch_of(base, final, "lock.json") == Extracted(patch="", files=())
 
 
 def test_a_mode_the_command_set_on_a_tracked_file_is_not_the_agent_s(tmp_path: Path) -> None:
@@ -163,7 +172,7 @@ def test_a_mode_the_command_set_on_a_tracked_file_is_not_the_agent_s(tmp_path: P
     final = _base(tmp_path / "final")
     (final / "README.md").chmod(0o755)
 
-    assert extract_patch(base, final, exclude=("README.md",)) == Extracted(patch="", files=())
+    assert _patch_of(base, final, "README.md") == Extracted(patch="", files=())
     alone = extract_patch(base, final)
     assert isinstance(alone, Extracted) and "new mode 100755" in alone.patch
 
@@ -175,7 +184,7 @@ def test_what_the_agent_did_beside_what_is_left_out_stays(tmp_path: Path) -> Non
     (final / "src" / "gen" / "a.go").write_text("package gen // made\n", encoding="utf-8")
     (final / "src" / "gen" / "new.go").write_text("package gen // new\n", encoding="utf-8")
 
-    kept = extract_patch(base, final, exclude=("src/gen/a.go",))
+    kept = _patch_of(base, final, "src/gen/a.go")
 
     assert isinstance(kept, Extracted) and kept.files == ("src/gen/new.go",)
 
@@ -191,10 +200,10 @@ def test_a_left_out_path_holds_only_what_is_under_it_not_what_its_name_begins_li
     (final / "src" / "buildx" / "other.o").write_text("object\n", encoding="utf-8")
     (final / "src" / "build" / "g.go").write_text("package build // fixed\n", encoding="utf-8")
 
-    kept = extract_patch(base, final, exclude=("src/build/out.o",))
+    kept = _patch_of(base, final, "src/build/out.o")
 
     assert isinstance(kept, Extracted) and kept.files == ("src/build/g.go", "src/buildx/other.o")
-    left_whole = extract_patch(base, final, exclude=("src/build",))
+    left_whole = _patch_of(base, final, "src/build")
     assert isinstance(left_whole, Extracted) and left_whole.files == ("src/buildx/other.o",)
 
 
@@ -210,7 +219,7 @@ def test_a_left_out_path_is_taken_as_it_is_written_however_it_spells_glob_charac
     (final / "deps").mkdir()
     (final / "deps" / "aib.js").write_text("new = 1\n", encoding="utf-8")
 
-    kept = extract_patch(base, final, exclude=("dep[s]",))
+    kept = _patch_of(base, final, "dep[s]")
 
     assert isinstance(kept, Extracted) and kept.files == ("deps/aib.js",)
 
@@ -220,7 +229,7 @@ def test_naming_what_is_not_there_makes_the_patch_it_would_have_been(tmp_path: P
     final = _tree(tmp_path, "final", setup=False, agent=True)
 
     for nothing in ((), ("gone", "src/nowhere", "app.py/gone")):
-        assert extract_patch(base, final, exclude=nothing) == extract_patch(base, final)
+        assert _patch_of(base, final, *nothing) == extract_patch(base, final)
 
 
 def test_a_left_out_path_with_a_name_git_quotes_is_left_out(tmp_path: Path) -> None:
@@ -232,7 +241,7 @@ def test_a_left_out_path_with_a_name_git_quotes_is_left_out(tmp_path: Path) -> N
     (final / odd).mkdir()
     (final / odd / "a.js").write_text("module\n", encoding="utf-8")
 
-    kept = extract_patch(base, final, exclude=(odd,))
+    kept = _patch_of(base, final, odd)
 
     assert kept == Extracted(patch="", files=())
     assert isinstance(extract_patch(base, final), Extracted)
@@ -245,7 +254,7 @@ def test_the_agent_s_mode_on_a_file_beside_what_is_left_out_is_kept(tmp_path: Pa
     (final / "node_modules" / "i.js").write_text("module\n", encoding="utf-8")
     (final / "app.py").chmod(0o755)
 
-    kept = extract_patch(base, final, exclude=("node_modules",))
+    kept = _patch_of(base, final, "node_modules")
 
     assert isinstance(kept, Extracted) and "new mode 100755" in kept.patch
     graded = _applied(base, kept.patch, tmp_path / "graded")
@@ -262,6 +271,6 @@ def test_a_link_the_agent_made_is_still_refused_where_only_the_command_s_is_left
     final = _tree(tmp_path, "final", setup=True, agent=True)
     os.symlink("/etc/passwd", final / "src" / "link")
 
-    assert extract_patch(base, final, exclude=_LEFT_OUT) == Rejected(
+    assert _patch_of(base, final, *_LEFT_OUT) == Rejected(
         "symlink", "symlink not allowed: src/link"
     )

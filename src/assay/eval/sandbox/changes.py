@@ -146,3 +146,7 @@ def _listed(path: str) -> str:
 
 def _refused() -> NoReturn:
     raise SandboxError("cannot read the listing of the work tree")
+
+
+def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
+    raise NotImplementedError
