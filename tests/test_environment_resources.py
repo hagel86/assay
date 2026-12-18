@@ -93,6 +93,14 @@ def test_a_memory_that_is_not_text_is_refused() -> None:
     assert problems_of(raised) == ["sources[0].environment.resources.memory: expected a string"]
 
 
+def test_the_smallest_memory_is_one_mebibyte_and_it_is_taken() -> None:
+    # One of a unit is a size over nothing; nothing of a unit is refused.
+    assert _read({"memory": "1Mi"}) == Resources(cpu=None, memory="1Mi")
+    assert limits_of(Resources(memory="1Mi")) == DockerLimits(cpus=None, memory_mb=1)
+    assert _read({"cpu": "0.001"}) == Resources(cpu="0.001", memory=None)
+    assert limits_of(Resources(cpu="0.001")) == DockerLimits(cpus=0.001, memory_mb=None)
+
+
 def test_each_of_the_two_is_said_where_both_are_wrong() -> None:
     with pytest.raises(ConfigError) as raised:
         _read({"cpu": "four", "memory": "16"})
