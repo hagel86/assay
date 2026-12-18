@@ -425,7 +425,9 @@ _BUDGET_DIFFERS = "differs among these arms"
 _CAP_RULES = {"cache_read_tenth": "a token read from the provider's cache counts as a tenth of one"}
 _RULE_NOT_RECORDED = "rule not recorded (made before PR #271)"
 _CAP_RULE_DIFFERS = "The token-cap rule differs"
-_CAP_RULE_UNRECORDED = "The token-cap rule is not recorded (made before PR #271)"
+# Of a run that recorded no rule the note says that and no more: the run was planned before
+# rules were recorded, under whichever rule stood then, and nothing stored says which.
+_CAP_RULE_UNRECORDED = "The token-cap rule is not recorded"
 _CAP_NOTE = '<p class="flag">{said}</p>\n'
 _ROWGROUP = '<tr><th scope="rowgroup" colspan="3">{name} ({count})</th></tr>\n'
 _TASK_GROUP = "<tbody>\n" + _ROWGROUP + "{rows}</tbody>\n"
