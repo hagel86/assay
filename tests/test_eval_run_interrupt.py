@@ -1,20 +1,26 @@
-"""A trial whose worker gave up to an interrupt while other trials ran beside it. The run is
-interrupted, and that trial does not stay ``running``: it is put back as a trial still running
-is, so that nothing is left claiming to be going on, and a resume runs it."""
-
-from __future__ import annotations
+"""A trial whose worker gave up to an interrupt while other trials ran beside it, and an
+interrupt that lands anywhere else in the run's loop. The run is interrupted, and no trial
+it still holds stays ``running``: each is put back as a trial still running is, so that nothing is
+left claiming to be going on, and a resume runs it. A trial whose result was recorded stands."""
 
 import threading
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import pytest
 from test_eval_run import _AnsweringAdapter, _seed_env
 from test_eval_run_outcomes import _BYE, _graded, _passes, _resume, _rows, _said, _status
 
-from assay.eval.run import run_eval
+import assay.eval.run as run_module
+from assay.catalog.store import FileCatalog
+from assay.eval.config import EvalConfig
+from assay.eval.run import RunOutcome, run_eval
 from assay.eval.sandbox.base import ExecResult
-from assay.eval.store import EvalStore
+from assay.eval.store import EvalStore, EvalTrial
+from assay.eval.trees import TreeCache
+from assay.eval.trial import TrialExecution, record_trial
 from assay.testing.fake_sandbox import FakeBackend
 
 
@@ -110,4 +116,179 @@ def test_a_trial_whose_worker_was_interrupted_while_another_ran_beside_it_is_put
     assert sorted((row.arm_id, row.status) for row in rows) == [
         ("arm-a", "pending"),
         ("arm-b", "pending"),
+    ]
+
+
+# --- where else an interrupt can land -----------------------------------------------------------
+
+
+def _raising(monkeypatch: pytest.MonkeyPatch, *, after_recording: bool) -> list[str]:
+    """Make recording a trial's result give up to an interrupt: before anything is written, or
+    after the whole of it is. The trials it was called for are kept."""
+    real = record_trial
+    recorded: list[str] = []
+
+    def recording(
+        store: EvalStore, catalog: FileCatalog, execution: TrialExecution, **what: Any
+    ) -> Any:
+        recorded.append(execution.trial_id)
+        if not after_recording:
+            raise KeyboardInterrupt()
+        real(store, catalog, execution, **what)
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(run_module, "record_trial", recording)
+    return recorded
+
+
+def _ran(cfg: EvalConfig, trees: TreeCache, *, workers: int) -> RunOutcome:
+    """A run of the catalog's two trials, ``workers`` at once, every trial passing."""
+    return run_eval(
+        cfg,
+        epochs=1,
+        workers=workers,
+        adapter_factory=lambda spec: _AnsweringAdapter(spec),
+        sandbox=_passes(2),
+        trees=trees,
+        grader=_graded(2),
+    )
+
+
+def test_an_interrupt_landing_as_a_result_is_recorded_puts_the_trial_back_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two at once, both workers done. The run is recording the first result when the interrupt
+    # comes: that trial, whose result was never written, is put back with the one still waiting.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    recorded = _raising(monkeypatch, after_recording=False)
+
+    out = _ran(cfg, trees, workers=2)
+
+    assert out == _said(3, out.run_id, "interrupted", 2, 0, message=_BYE)
+    assert len(recorded) == 1
+    assert _status(cfg, out.run_id) == "interrupted"
+    assert sorted((row.status, row.outcome) for row in _rows(cfg, out.run_id)) == [
+        ("pending", None),
+        ("pending", None),
+    ]
+
+
+def test_a_result_recorded_whole_stands_when_the_interrupt_comes_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The interrupt lands after the row was written: its score is recorded, and putting the
+    # trial back could only erase it. The other trial, claimed and not recorded, is put back.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    recorded = _raising(monkeypatch, after_recording=True)
+
+    out = _ran(cfg, trees, workers=2)
+
+    assert out == _said(3, out.run_id, "interrupted", 2, 1, message=_BYE)
+    assert len(recorded) == 1
+    assert sorted((row.status, row.outcome) for row in _rows(cfg, out.run_id)) == [
+        ("done", "passed"),
+        ("pending", None),
+    ]
+
+
+class _Submitting(ThreadPoolExecutor):
+    """A pool whose first submission gives up to the interrupt before it is made."""
+
+    def __init__(self, *args: Any, **what: Any) -> None:
+        super().__init__(*args, **what)
+        self.submitted = 0
+
+    def submit(self, *args: Any, **what: Any) -> Any:
+        self.submitted += 1
+        if self.submitted == 1:
+            raise KeyboardInterrupt()
+        return super().submit(*args, **what)
+
+
+def test_an_interrupt_between_a_trial_s_claim_and_its_submission_puts_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The trial is claimed, its row saying running, and the interrupt comes before any worker
+    # has it. It is put back as one a worker was still on.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    monkeypatch.setattr(run_module.concurrent.futures, "ThreadPoolExecutor", _Submitting)
+
+    out = _ran(cfg, trees, workers=2)
+
+    assert out == _said(3, out.run_id, "interrupted", 2, 0, message=_BYE)
+    assert _status(cfg, out.run_id) == "interrupted"
+    assert sorted((row.status, row.outcome) for row in _rows(cfg, out.run_id)) == [
+        ("pending", None),
+        ("pending", None),
+    ]
+
+
+class _Leaving(FakeBackend):
+    """A sandbox whose command for arm-a ends the process it runs in."""
+
+    def exec(self, handle: Any, argv: Sequence[str], **what: Any) -> ExecResult:
+        if handle.spec.allowed_models == ("m1",):
+            raise SystemExit("the worker was asked to end")
+        return ExecResult(0, False, "", "", False, 0.0)
+
+
+def _every_row(cfg: EvalConfig) -> list[EvalTrial]:
+    """The rows of every run of the catalog, as whatever ended the run left them."""
+    with FileCatalog(cfg.catalog_path()) as cat:
+        store = EvalStore(cat)
+        return [row for run in store.list_runs() for row in store.trials(run.run_id)]
+
+
+def test_what_ends_the_run_other_than_an_interrupt_puts_the_trials_back_before_it_leaves(
+    tmp_path: Path,
+) -> None:
+    # Not an interrupt: what leaves is `SystemExit`, and it goes on leaving once every trial
+    # the run still holds is put back, so that none says it is running.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+
+    with pytest.raises(SystemExit, match="the worker was asked to end"):
+        run_eval(
+            cfg,
+            epochs=1,
+            workers=2,
+            adapter_factory=lambda spec: _AnsweringAdapter(spec),
+            sandbox=_Leaving(script=[]),
+            trees=trees,
+            grader=_graded(2),
+        )
+
+    assert sorted((row.status, row.outcome) for row in _every_row(cfg)) == [
+        ("pending", None),
+        ("pending", None),
+    ]
+
+
+def test_an_interrupt_landing_as_a_result_is_recorded_puts_the_trial_back_with_one_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    _raising(monkeypatch, after_recording=False)
+
+    out = _ran(cfg, trees, workers=1)
+
+    assert out == _said(3, out.run_id, "interrupted", 2, 0, message=_BYE)
+    assert _status(cfg, out.run_id) == "interrupted"
+    assert sorted((row.status, row.outcome) for row in _rows(cfg, out.run_id)) == [
+        ("pending", None),
+        ("pending", None),
+    ]
+
+
+def test_a_result_recorded_whole_stands_with_one_worker_when_the_interrupt_comes_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    _raising(monkeypatch, after_recording=True)
+
+    out = _ran(cfg, trees, workers=1)
+
+    assert out == _said(3, out.run_id, "interrupted", 2, 1, message=_BYE)
+    assert sorted((row.status, row.outcome) for row in _rows(cfg, out.run_id)) == [
+        ("done", "passed"),
+        ("pending", None),
     ]
