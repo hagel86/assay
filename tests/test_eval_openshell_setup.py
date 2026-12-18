@@ -38,7 +38,7 @@ _AFTER = (
     "d ./node_modules\n"
     "d ./node_modules/pkg\n"
     "444 6 ./node_modules/pkg/index.js\n"
-    "l ../pkg/index.js\t./node_modules/bin\n"
+    f"l {os.fsencode('../pkg/index.js').hex() + '0a'}\t./node_modules/bin\n"
     "d ./src\n"
     "222 4 ./src/main.go\n"
 )
