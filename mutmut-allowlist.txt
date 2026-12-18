@@ -519,7 +519,6 @@ assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_4@599be41d: SQLite reads a keyw
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_5@5494b4cf: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_7@22816f28: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_9@7995ab48: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_10@128f54c5: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_11@22c7383e: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_12@7eaa8d03: SQLite reads a keyword or a table's name whatever its case
 
