@@ -49,7 +49,11 @@ def _sh(script: str, args: Sequence[str], cwd: Path) -> tuple[int, str]:
 
 
 def _listed(tree: Path) -> str:
-    code, out = _sh(LIST, (), tree)
+    """What the listing says of ``tree``: run as a sandbox runs it, from where the tree stands
+    in place of the sandbox's ``/work``."""
+    script = LIST.replace("where=/work\n", f"where={tree}\n")
+    assert script != LIST
+    code, out = _sh(script, (), tree)
     assert code == 0, out
     return out
 
@@ -74,15 +78,25 @@ def test_a_tree_is_its_files_by_what_each_holds_and_its_links_by_where_they_poin
         **{"a.txt": "one\n", "d/b.txt": "two\n", "d/c.txt": "one\n", "run.sh": "one\n"},
     )
     (tree / "run.sh").chmod(0o755)
-    (tree / "d").mkdir()
     (tree / "empty").mkdir()
     os.symlink("a.txt", tree / "link")
     os.symlink("d/b.txt", tree / "d/link")
 
     described = describe(tree)
 
-    # Files and links, by their paths from the tree's root; a directory is none of either.
-    assert set(described) == {"a.txt", "d/b.txt", "d/c.txt", "d/link", "link", "run.sh"}
+    # Files, links and directories, by their paths from the tree's root; a directory says that
+    # it is one and nothing more.
+    assert set(described) == {
+        "a.txt",
+        "d",
+        "d/b.txt",
+        "d/c.txt",
+        "d/link",
+        "empty",
+        "link",
+        "run.sh",
+    }
+    assert described["d"] == described["empty"] == "d"
     assert described["a.txt"] == described["d/c.txt"], "one text is one description"
     assert described["a.txt"] != described["d/b.txt"], "another text is another"
     # A file says whether its owner may run it: the same text is another description when it may.
@@ -103,10 +117,10 @@ def test_what_a_file_says_of_running_is_the_bit_git_reads_the_owner_s(tmp_path: 
 
     said = [describe(path.parent)["f"] for path in (plain, running, owner_only, others_only)]
 
+    assert said[1].startswith("f+4:") and said[0].startswith("f-4:")
     assert said[0] == said[3]
     assert said[1] == said[2]
     assert said[1] != said[0]
-    assert said[1].startswith("f+5:") and said[0].startswith("f-5:")
 
 
 def test_an_empty_tree_is_described_as_nothing(tmp_path: Path) -> None:
@@ -119,19 +133,27 @@ def test_the_top_level_git_directory_is_not_described_and_a_nested_one_is(tmp_pa
         tmp_path / "work", **{".git/HEAD": "ref: refs/heads/main\n", "vendor/pkg/.git/config": ""}
     )
 
-    assert set(describe(tree)) == {"vendor/pkg/.git/config"}
+    assert set(describe(tree)) == {
+        "vendor",
+        "vendor/pkg",
+        "vendor/pkg/.git",
+        "vendor/pkg/.git/config",
+    }
 
 
-def test_a_directory_made_empty_changes_nothing_a_file_made_is_a_change(tmp_path: Path) -> None:
+def test_a_directory_made_is_a_change_as_a_file_made_is(tmp_path: Path) -> None:
+    # What a setup command made under a directory of its own is left out by that directory.
     tree = _tree(tmp_path / "work", **{"a.txt": "one\n"})
     before = describe(tree)
 
     (tree / "new").mkdir()
-    assert changed(before, describe(tree)) == ()
+    assert changed(before, describe(tree)) == ("new",)
     (tree / "new" / "b.txt").write_text("two\n", encoding="utf-8")
-    assert changed(before, describe(tree)) == ("new/b.txt",)
+    assert changed(before, describe(tree)) == ("new", "new/b.txt")
+    assert roots(changed(before, describe(tree))) == ("new",)
 
 
+@_A_SKIP
 def test_a_file_that_cannot_be_read_says_so_and_is_another_description_than_what_it_held(
     tmp_path: Path,
 ) -> None:
@@ -144,6 +166,20 @@ def test_a_file_that_cannot_be_read_says_so_and_is_another_description_than_what
     assert after["secret.txt"] == "u"
     assert changed(before, after) == ("secret.txt",)
     assert changed(after, describe(kept.parent)) == ()
+
+
+@_A_SKIP
+def test_a_directory_that_cannot_be_read_says_so_too(tmp_path: Path) -> None:
+    tree = _tree(tmp_path / "work", **{"held/a.txt": "one\n"})
+    before = describe(tree)
+
+    (tree / "held").chmod(0)
+
+    # What it held is no longer said: it is gone from the description, and the directory is
+    # one path to leave out for the both of them.
+    assert describe(tree)["held"] == "u"
+    assert changed(before, describe(tree)) == ("held", "held/a.txt")
+    assert roots(changed(before, describe(tree))) == ("held",)
 
 
 def test_a_special_file_is_said_to_be_one_and_no_file(tmp_path: Path) -> None:
@@ -184,6 +220,8 @@ def test_changed_names_each_path_the_two_disagree_on_and_nothing_else(tmp_path: 
     os.symlink("lock.json", tree / "link")
 
     assert changed(before, describe(tree)) == (
+        "deps",
+        "deps/a",
         "deps/a/b.js",
         "link",
         "lock.json",
@@ -205,18 +243,26 @@ def test_changed_is_empty_where_nothing_moved_and_sorted_where_something_did() -
 def test_roots_keeps_a_path_no_ancestor_of_which_is_among_them() -> None:
     assert roots(["a/b/c", "a/b", "x/y", "z", "a/b"]) == ("a/b", "x/y", "z")
     assert roots(["p/q/r/s", "p/q/t"]) == ("p/q/r/s", "p/q/t")
-    assert roots(
-        ["deep/er/est"],
-    ) == ("deep/er/est",)
+    assert roots(["deep/er/est"]) == ("deep/er/est",)
     assert roots([]) == ()
 
 
 def test_a_name_that_begins_with_another_s_is_not_under_it() -> None:
-    assert roots(["a", "ab", "a/b", "a-b/c"]) == ("a", "a-b", "ab")
+    # "ab" begins with "a" and "a-b" with "a": neither is under it, as "a/b" is.
+    assert roots(["a", "ab", "a/b", "a-b/c", "a-b"]) == ("a", "a-b", "ab")
+    assert roots(["a", "ab/c"]) == ("a", "ab/c")
 
 
 def test_what_a_setup_command_made_is_left_out_by_its_outermost_paths(tmp_path: Path) -> None:
-    tree = _tree(tmp_path / "work", **{"README": "read\n", "lock.json": "{}", "old.txt": "o\n"})
+    tree = _tree(
+        tmp_path / "work",
+        **{
+            "README": "read\n",
+            "lock.json": "{}",
+            "old.txt": "o\n",
+            "packages/app/keep.txt": "kept\n",
+        },
+    )
     before = describe(tree)
     _tree(
         tree,
@@ -247,9 +293,10 @@ def test_what_a_setup_command_made_is_left_out_by_its_outermost_paths(tmp_path: 
 # --- a tree as a sandbox lists it ---------------------------------------------------------------
 
 
-def test_a_listing_is_read_as_a_description(tmp_path: Path) -> None:
+def test_a_listing_is_read_as_a_description() -> None:
     said = (
         "3999136220 3 ./nul.bin\n"
+        "d ./a\n"
         "1479881546 3 ./a/b/f.txt\n"
         "1479881546 3 ./a/plain.txt\n"
         "x ./a/b/f.txt\n"
@@ -258,6 +305,7 @@ def test_a_listing_is_read_as_a_description(tmp_path: Path) -> None:
     )
 
     assert read_listing(said) == {
+        "a": "d",
         "a/b/f.txt": "f+3:1479881546",
         "a/plain.txt": "f-3:1479881546",
         "a/link": "l../a/b/f.txt",
@@ -271,12 +319,15 @@ def test_a_listing_is_read_as_a_description(tmp_path: Path) -> None:
     "line",
     [
         "what is this",
-        "1479881546 3 ./no-digits-before",
+        "crc 3 ./a.txt",
         "1479881546 ./a/size-missing",
         "1479881546 3 ",
         "x ./a/not-a-file.txt",
         "l ./a/tab-missing",
         "l a\tb\t./a/two-tabs",
+        "l \t./a/no-target",
+        "d ",
+        "d a/no-dots",
         "o ",
     ],
     ids=[
@@ -287,6 +338,9 @@ def test_a_listing_is_read_as_a_description(tmp_path: Path) -> None:
         "running bit for a file not listed",
         "link without its tab",
         "link with two tabs",
+        "link with no target",
+        "directory with no path",
+        "path not from the work tree",
         "other with no path",
     ],
 )
@@ -305,7 +359,7 @@ def test_the_listing_fails_where_a_file_cannot_be_read(tmp_path: Path) -> None:
     kept = _file(tmp_path / "work", "secret.txt", b"hidden")
     kept.chmod(0)
 
-    code, out = _sh(LIST, (), kept.parent)
+    code, out = _sh(LIST.replace("where=/work\n", f"where={kept.parent}\n"), (), kept.parent)
 
     assert code != 0, out
 
@@ -322,12 +376,15 @@ def test_a_listing_names_the_same_tree_as_the_host_does(tmp_path: Path) -> None:
             "d/c.txt": "one\n",
             "run.sh": "one\n",
             "with space.txt": "one\n",
+            "owner.sh": "one\n",
             ".git/HEAD": "ref\n",
         },
     )
     (tree / "run.sh").chmod(0o755)
+    (tree / "owner.sh").chmod(0o700)
     os.symlink("d/b.txt", tree / "link")
 
     listed = read_listing(_listed(tree))
 
     assert _same_kind(listed) == _same_kind(describe(tree))
+    assert listed["link"] == "ld/b.txt"

@@ -75,11 +75,24 @@ echo "@GROUPS@$(groups_of | sort -u | tr '\\n' ' ')"
 """
 )
 
-# Arguments: none. The work tree listed for what it holds. A stub: the listing is to say
-# what the tree holds.
+# Arguments: none. The work tree listed for what it holds, so that a backend can tell what a
+# command changed there: what `cksum` says of each file; a line for each file whose owner may
+# run it; one for each directory; and one for each link, with where it points, and for each
+# entry that is neither a file, a link nor a directory. The top-level `.git` is left out, as
+# the patch leaves it. A file that cannot be read is no line, so the listing fails rather
+# than say less than the tree holds. No bashism.
 LIST = _script(
     """@MARK@list
-exit 1
+where=/work
+cd "$where" || exit 1
+find . -mindepth 1 -path ./.git -prune -o -type f -exec cksum {} + || exit 1
+find . -mindepth 1 -path ./.git -prune -o -type d -exec sh -c \
+    'for p; do printf "d %s\\n" "$p"; done' sh {} + || exit 1
+find . -mindepth 1 -path ./.git -prune -o -type f -perm -100 -exec sh -c \
+    'for p; do printf "x %s\\n" "$p"; done' sh {} + || exit 1
+find . -mindepth 1 -path ./.git -prune -o ! -type d ! -type f -exec sh -c \
+    'for p; do if [ -L "$p" ]; then printf "l %s\\t%s\\n" "$(readlink "$p")" "$p";
+    else printf "o %s\\n" "$p"; fi; done' sh {} + || exit 1
 """
 )
 
