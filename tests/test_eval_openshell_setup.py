@@ -185,6 +185,29 @@ def _run_of(argv: Sequence[str]) -> list[str] | None:
     return None
 
 
+def test_the_command_may_say_no_more_than_the_trial_lets_it(tmp_path: Path) -> None:
+    cli = _Double([_BEFORE, _AFTER])
+    backend = _backend(cli)
+    handle = backend.create(_spec(tmp_path / "w"))
+
+    backend.setup(handle, ["make", "deps"], timeout=_TIMEOUT, max_output_bytes=4096)
+
+    # Thirty seconds, and the half a minute the CLI is let to come back by itself.
+    assert [one for one in cli.asked if one[0] == "run"] == [("run", 60.0, 4096)]
+
+
+def test_each_listing_is_let_five_minutes_and_sixty_four_mebibytes(tmp_path: Path) -> None:
+    # The time the backend gives the listing, with the half a minute the CLI is let to come
+    # back by itself; and the most the listing may be, before the command and after it.
+    cli = _Double([_BEFORE, _AFTER])
+    backend = _backend(cli)
+    handle = backend.create(_spec(tmp_path / "w"))
+
+    backend.setup(handle, ["make", "deps"], timeout=_TIMEOUT, max_output_bytes=4096)
+
+    assert [one for one in cli.asked if one[0] == "list"] == [("list", 330.0, 64 * 1024 * 1024)] * 2
+
+
 def test_a_run_that_was_cut_off_comes_back_as_one(tmp_path: Path) -> None:
     cli = _Double([_BEFORE, _AFTER], agent=CliResult(None, b"", b"", False))
     backend = _backend(cli)
@@ -226,6 +249,46 @@ def test_a_listing_that_cannot_be_read_is_the_sandbox_s_own_failure(
     with pytest.raises(SandboxError, match="cannot (list|read the listing of) the work tree"):
         after_backend.setup(after, ["make"], timeout=_TIMEOUT, max_output_bytes=1)
     assert cli.agent_commands == [["make"]]
+
+
+def test_a_listing_cut_off_before_it_was_all_taken_is_refused_in_these_words(
+    tmp_path: Path,
+) -> None:
+    # Not read: half a listing would read as a tree of fewer files.
+    cut = CliResult(0, b"1479881546 3 ./a", b"", True)
+    said = (
+        "the listing of the work tree came back as more than 67108864 bytes: too much to take back"
+    )
+    before = _backend(_Double([cut]))
+    with pytest.raises(SandboxError) as raised:
+        before.setup(
+            before.create(_spec(tmp_path / "one")), ["make"], timeout=_TIMEOUT, max_output_bytes=1
+        )
+
+    assert str(raised.value) == said
+
+    cli = _Double([_BEFORE, cut])
+    after = _backend(cli)
+    with pytest.raises(SandboxError) as raised:
+        after.setup(
+            after.create(_spec(tmp_path / "two")), ["make"], timeout=_TIMEOUT, max_output_bytes=1
+        )
+
+    assert str(raised.value) == said
+    assert cli.agent_commands == [["make"]]
+
+
+def test_a_listing_whose_bytes_are_no_text_is_refused_in_these_words(tmp_path: Path) -> None:
+    # Read with a mark in place of what is no text, it would name a path that is not the file's.
+    cli = _Double([CliResult(0, b"1479881546 3 ./caf\xe9\n", b"", False)])
+    backend = _backend(cli)
+    handle = backend.create(_spec(tmp_path / "w"))
+
+    with pytest.raises(SandboxError) as raised:
+        backend.setup(handle, ["make"], timeout=_TIMEOUT, max_output_bytes=1)
+
+    assert str(raised.value) == "cannot read the listing of the work tree"
+    assert cli.agent_commands == []
 
 
 def test_what_the_trial_names_is_held_out_of_the_tree_that_comes_back(tmp_path: Path) -> None:
