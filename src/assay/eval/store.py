@@ -655,10 +655,28 @@ class EvalStore:
             denials=self.denials(run_id),
         )
 
+    def note_setup(self, record: SetupRecord) -> None:
+        """Keep what a trial's setup command said, in place of what was kept for the trial: one
+        run again brings its own, and leaves nothing of the last behind."""
+        with self._catalog.transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO eval_trial_setup (trial_id, seconds, held_json) "
+                "VALUES (?, ?, ?)",
+                (record.trial_id, record.seconds, json.dumps(list(record.held))),
+            )
+
     def setup_records(self, run_id: str) -> tuple[SetupRecord, ...]:
-        # STUB: no trial's setup is kept, and this says none was.
-        _ = run_id
-        return ()
+        """What each trial of the run kept of its setup command, in the order the trials are. A
+        trial whose source names no command kept none, and is not in it."""
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            rows = conn.execute(
+                "SELECT s.trial_id, s.seconds, s.held_json FROM eval_trial_setup s "
+                "JOIN eval_trials t ON t.trial_id = s.trial_id "
+                "WHERE t.run_id = ? ORDER BY t.rowid",
+                (run_id,),
+            ).fetchall()
+        return tuple(SetupRecord(row[0], row[1], tuple(json.loads(row[2]))) for row in rows)
 
     def put_artifact(
         self,

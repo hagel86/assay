@@ -21,7 +21,7 @@ from assay.eval import setup
 from assay.eval.config import parse_eval_config
 from assay.eval.grader import Grader
 from assay.eval.sandbox.base import ExecResult, SandboxError
-from assay.eval.store import EvalStore, SetupRecord
+from assay.eval.store import SetupRecord
 from assay.eval.tasks import EvalTask
 from assay.eval.trial import TrialOutcome, render_prompt
 from assay.eval.types import EvalConfig, prompt_hash
@@ -100,12 +100,13 @@ class _Ran:
     outcome: TrialOutcome
     sandbox: FakeSetupBackend
     adapter: FakeAdapter
-    store: EvalStore
     task: EvalTask
     config: EvalConfig
     work: Path
     patch: str | None
     log: str
+    # What the run's store keeps of the trial's setup.
+    records: tuple[SetupRecord, ...]
 
 
 def _run(
@@ -147,7 +148,8 @@ def _run(
             if kept.agent_log_ref is not None
             else ""
         )
-    return _Ran(outcome, sandbox, adapter, store, task, cfg, tmp_path / "work", patch, log)
+        records = store.setup_records("run-1")
+    return _Ran(outcome, sandbox, adapter, task, cfg, tmp_path / "work", patch, log, records)
 
 
 def _asked(sandbox: FakeSetupBackend) -> list[str]:
@@ -186,10 +188,11 @@ def test_the_command_runs_on_a_fresh_copy_of_the_tree_before_the_agent_s_sandbox
     assert bare.limits == agent.limits
     assert bare.name.endswith("-setup-0") and agent.name.endswith("-0")
     assert agent.work_tree == bare.work_tree
-    assert agent.input_files == {"prompt.txt": render_prompt(ran.config.prompt, ran.task)}
+    # The prompt is the agent's: the sandbox made for the command was given no input file.
+    assert agent.input_files == {"prompt.txt": b"p"}
     # The command as it was named, with the time its source gives it and the trial's cap for
     # what it may say, on no network.
-    ((said,),) = [what for name, what in ran.sandbox.calls if name == "setup"]
+    (said,) = [what for name, what in ran.sandbox.calls if name == "setup"]
     assert said == (_INSTALL, "none", _TEN_MINUTES, _TWENTY_MIB)
 
 
@@ -365,7 +368,7 @@ def test_the_time_the_command_took_is_kept_with_the_trial_apart_from_the_agent_s
 ) -> None:
     ran = _run(tmp_path, steps=[_ran(seconds=1.5), _agent(seconds=0.2)])
 
-    assert ran.store.setup_records("run-1") == (
+    assert ran.records == (
         SetupRecord(ran.outcome.trial.trial_id, 1.5, ("deps", "lock.json", "pyproject.toml")),
     )
     assert ran.outcome.trial.agent_wall_seconds == 0.2
@@ -379,7 +382,7 @@ def test_the_time_of_a_command_that_did_not_end_well_is_kept_with_nothing_held(
 
     ran = _run(tmp_path, steps=[failing, _agent()])
 
-    assert ran.store.setup_records("run-1") == (SetupRecord(ran.outcome.trial.trial_id, 3.0, ()),)
+    assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, 3.0, ()),)
 
 
 def test_the_time_of_a_command_that_could_not_run_is_kept_as_none(tmp_path: Path) -> None:
@@ -387,10 +390,10 @@ def test_the_time_of_a_command_that_could_not_run_is_kept_as_none(tmp_path: Path
 
     ran = _run(tmp_path, steps=[lost, _agent()])
 
-    assert ran.store.setup_records("run-1") == (SetupRecord(ran.outcome.trial.trial_id, None, ()),)
+    assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, None, ()),)
 
 
 def test_where_the_source_names_no_command_nothing_is_kept_of_a_setup(tmp_path: Path) -> None:
     ran = _run(tmp_path, command=None, steps=[_agent()])
 
-    assert ran.store.setup_records("run-1") == ()
+    assert ran.records == ()

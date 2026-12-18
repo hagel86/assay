@@ -3,10 +3,310 @@ in a fresh copy of the base tree before any sandbox of the agent's is made, so t
 can run the repository's own tests. ``execute_trial`` and ``record_trial`` are
 ``assay.eval.trial``'s with the setup command in them; where the task's source names none,
 each is the other, call for call.
+
+What the command changed in the tree is left out of the tree taken back from the agent's
+sandbox, and the base is put back under those paths before the patch is made of it: the patch
+is then the agent's alone, and how it is graded is as it always was. Left out by path, and by
+nothing else: what the agent changed under a path the command changed is not in the patch, and
+a file the command made that the agent moved elsewhere is, under its new name. A setup command
+is then to change no path the agent has work under.
+
+A command that fails, is cut off or cannot run ends the trial as an ``INFRA_ERROR`` by the code
+``setup_failed``, and the agent never runs: a trial is never run on without its setup. The
+command is no agent's: its time is kept apart from the agent's, and it has no gateway to spend
+a token of the trial's through.
 """
 
 from __future__ import annotations
 
-from assay.eval.trial import TrialExecution, TrialOutcome, execute_trial, record_trial
+import dataclasses
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+from typing import cast
 
-__all__ = ["TrialExecution", "TrialOutcome", "execute_trial", "record_trial"]
+from assay.catalog.store import FileCatalog
+from assay.config.redact import scrub
+from assay.eval import trial
+from assay.eval.adapters.base import HarnessAdapter
+from assay.eval.grader import Grader
+from assay.eval.sandbox.base import (
+    BackendUnsupported,
+    EgressDenials,
+    ExecResult,
+    SandboxBackend,
+    SandboxError,
+    SandboxHandle,
+    SandboxLimits,
+    SandboxSpec,
+)
+from assay.eval.sandbox.changes import as_before
+from assay.eval.sandbox.setup import SetupSandbox
+from assay.eval.store import EvalStore, EvalTrial, SetupRecord
+from assay.eval.tasks import EvalTask
+from assay.eval.trees import TreeCache
+from assay.eval.trial import TrialExecution, TrialOutcome
+from assay.eval.types import ArmSpec, EvalConfig, ReplaySpec, SourceSetup
+from assay.types import Outcome
+
+SETUP_FAILED = "setup_failed"
+# The end of what a setup command said that a failed trial keeps, in characters.
+TAIL = 4_000
+
+
+class SetupFailed(Exception):
+    """The trial's setup command did not end as it should: it failed, was cut off, or could not
+    run. ``log`` is what is kept of it in the trial's agent log: no credential in it."""
+
+    def __init__(self, log: str) -> None:
+        super().__init__(log)
+        self.log = log
+
+
+@dataclass(frozen=True)
+class WithSetup(TrialExecution):
+    """A trial's result, with what its setup command said: how long the command took and what
+    it changed. None where no copy of the tree got as far as the command."""
+
+    setup: SetupRecord | None = None
+
+    @classmethod
+    def of(cls, execution: TrialExecution, setup: SetupRecord | None) -> WithSetup:
+        """``execution`` as one of these, carrying ``setup``."""
+        said = {
+            one.name: getattr(execution, one.name) for one in dataclasses.fields(TrialExecution)
+        }
+        return cls(**said, setup=setup)
+
+
+def _why_it_failed(result: ExecResult, command: SourceSetup, secrets: Sequence[str]) -> str | None:
+    """The trial's agent log for a setup command that did not end as it should: what came of
+    the run, how long it took, and the end of what the command said, scrubbed. None where the
+    command ended as it should."""
+    if result.timed_out:
+        head = f"assay: the setup command was cut off at {command.timeout}"
+    elif result.exit_code == 0:
+        return None
+    else:
+        head = f"assay: the setup command exited {result.exit_code}"
+    took = f" after {result.wall_seconds:.2f}s"
+    return f"{head}{took}\n{scrub((result.stdout + result.stderr)[-TAIL:], secrets)}"
+
+
+@dataclass
+class _Tree:
+    """The trial's trees, as ``execute_trial`` reads them. Each fresh copy of the base tree has
+    the task's setup command run on it; what the command changed in the copy, and how long it
+    took, is kept by the copy for the tree taken back from the agent's sandbox."""
+
+    trees: TreeCache
+    sandbox: SetupSandbox
+    command: SourceSetup
+    trial_id: str
+    image: str
+    limits: SandboxLimits
+    # The most the command may say, as the agent's command's.
+    cap: int
+    secrets: Sequence[str]
+    # Of each copy: the base tree it was made of, and what was kept of the command on it.
+    ran: dict[Path, tuple[Path, SetupRecord]] = field(default_factory=dict)
+    copies: int = 0
+
+    def base_tree(self, task: EvalTask) -> Path:
+        return self.trees.base_tree(task)
+
+    def copy_for_trial(self, task: EvalTask, dest: Path) -> Path:
+        """`TreeCache.copy_for_trial`, and then the setup command on the copy. One that does not
+        end as it should raises ``SetupFailed``: nothing of the agent's is made after it."""
+        self.trees.copy_for_trial(task, dest)
+        name = f"assay-eval-{self.trial_id}-setup-{self.copies}"
+        self.copies += 1
+        spec = SandboxSpec(
+            name=name,
+            image=self.image,
+            work_tree=dest,
+            input_files={},
+            bundle=None,
+            env={},
+            limits=self.limits,
+        )
+        try:
+            result, moved = self.sandbox.prepare(
+                spec,
+                self.command.command,
+                timeout=self.command.timeout,
+                max_output_bytes=self.cap,
+            )
+        except SandboxError as error:
+            self.ran[dest] = (
+                self.base_tree(task),
+                SetupRecord(self.trial_id, None, ()),
+            )
+            said = scrub(str(error), self.secrets)
+            raise SetupFailed(f"assay: the setup command could not run: {said}\n") from None
+        ended = _why_it_failed(result, self.command, self.secrets)
+        self.ran[dest] = (
+            self.base_tree(task),
+            SetupRecord(self.trial_id, result.wall_seconds, moved if ended is None else ()),
+        )
+        if ended is not None:
+            raise SetupFailed(ended)
+        return dest
+
+    def kept(self) -> SetupRecord | None:
+        """What was kept of the command on the last copy it ran on; None where it ran on none."""
+        return next((record for _, record in reversed(self.ran.values())), None)
+
+
+class _AfterSetup:
+    """The trial's sandbox backend, as ``execute_trial`` is given it: the backend as it is,
+    except for the tree it takes back of a sandbox whose copy the setup command changed. That
+    tree leaves out what the command changed, and the base is put back under those paths. A
+    sandbox over a copy the command changed nothing in is copied out as the backend copies one."""
+
+    def __init__(self, sandbox: SetupSandbox, tree: _Tree) -> None:
+        self._sandbox = sandbox
+        self._tree = tree
+        # Each sandbox made, and the copy of the tree it was made over.
+        self._made: list[tuple[SandboxHandle, Path]] = []
+
+    def create(self, spec: SandboxSpec) -> SandboxHandle:
+        handle = self._sandbox.create(spec)
+        self._made.append((handle, spec.work_tree))
+        return handle
+
+    def exec(
+        self,
+        handle: SandboxHandle,
+        argv: Sequence[str],
+        *,
+        stdin: str | None,
+        timeout: timedelta,
+        max_output_bytes: int,
+        env: Mapping[str, str] | None = None,
+    ) -> ExecResult:
+        return self._sandbox.exec(
+            handle,
+            argv,
+            stdin=stdin,
+            timeout=timeout,
+            max_output_bytes=max_output_bytes,
+            env=env,
+        )
+
+    def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
+        (work,) = [tree for made, tree in self._made if made is handle]
+        ran = self._tree.ran.get(work)
+        if ran is None or not ran[1].held:
+            self._sandbox.copy_out(handle, dest)
+            return
+        self._sandbox.copy_out(handle, dest, exclude=ran[1].held)
+        as_before(ran[0], dest, ran[1].held)
+
+    def denials(self, handle: SandboxHandle) -> EgressDenials:
+        return self._sandbox.denials(handle)
+
+    def destroy(self, handle: SandboxHandle) -> None:
+        self._sandbox.destroy(handle)
+
+
+def execute_trial(
+    trial_row: EvalTrial,
+    task: EvalTask,
+    arm: ArmSpec,
+    adapter: HarnessAdapter,
+    sandbox: SandboxBackend,
+    trees: TreeCache,
+    grader: Grader,
+    config: EvalConfig,
+    *,
+    workdir: Path,
+    keep_workdirs: bool = False,
+    secrets: Sequence[str] = (),
+    infra_max_attempts: int = 3,
+) -> TrialExecution:
+    """`trial.execute_trial`, with the setup command the config names for the task's source run
+    on each fresh copy of the tree before the agent's sandbox is made. Where the source names
+    none, it is that, call for call.
+
+    The result is a ``WithSetup`` carrying what was kept of the command. A command that does
+    not end as it should ends the trial here as an ``INFRA_ERROR`` by ``setup_failed``, with
+    what came of it in the agent log, and the agent's command never runs.
+    """
+    command = config.setup_for(task.source_id)
+    if command is None:
+        return trial.execute_trial(
+            trial_row,
+            task,
+            arm,
+            adapter,
+            sandbox,
+            trees,
+            grader,
+            config,
+            workdir=workdir,
+            keep_workdirs=keep_workdirs,
+            secrets=secrets,
+            infra_max_attempts=infra_max_attempts,
+        )
+    if not isinstance(sandbox, SetupSandbox):
+        raise BackendUnsupported(f"the {sandbox.name} backend cannot run a setup command")
+    tree = _Tree(
+        trees,
+        sandbox,
+        command,
+        trial_row.trial_id,
+        task.image,
+        SandboxLimits(
+            cpus=config.sandbox.cpus,
+            memory_mb=config.sandbox.memory_mb,
+            pids=config.sandbox.pids,
+            tmp_mb=config.sandbox.tmp_size_mb,
+            max_tree_mb=config.sandbox.max_tree_mb,
+        ),
+        config.sandbox.max_log_mb * 1024 * 1024,
+        secrets,
+    )
+    try:
+        execution = trial.execute_trial(
+            trial_row,
+            task,
+            arm,
+            adapter,
+            # Each stands in for what it wraps, as far as `execute_trial` reads it.
+            cast(SandboxBackend, _AfterSetup(sandbox, tree)),
+            cast(TreeCache, tree),
+            grader,
+            config,
+            workdir=workdir,
+            keep_workdirs=keep_workdirs,
+            secrets=secrets,
+            infra_max_attempts=infra_max_attempts,
+        )
+    except SetupFailed as failed:
+        return WithSetup(
+            trial_id=trial_row.trial_id,
+            outcome=Outcome.INFRA_ERROR,
+            error_code=SETUP_FAILED,
+            agent_log=failed.log,
+            setup=tree.kept(),
+        )
+    return WithSetup.of(execution, tree.kept())
+
+
+def record_trial(
+    store: EvalStore,
+    catalog: FileCatalog,
+    execution: TrialExecution,
+    *,
+    replay: ReplaySpec | None = None,
+) -> TrialOutcome:
+    """`trial.record_trial`, and then what the trial's setup command said kept for the trial,
+    where its source names one: kept whatever came of the command, so that a trial run again
+    leaves nothing of the command's last run behind."""
+    outcome = trial.record_trial(store, catalog, execution, replay=replay)
+    if isinstance(execution, WithSetup):
+        kept = execution.setup or SetupRecord(execution.trial_id, None, ())
+        store.note_setup(kept)
+    return outcome

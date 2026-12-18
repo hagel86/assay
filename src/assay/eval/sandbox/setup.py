@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from assay.eval.sandbox.base import ExecResult, SandboxBackend, SandboxHandle, SandboxSpec
 
@@ -34,6 +34,7 @@ def bare_spec(spec: SandboxSpec) -> SandboxSpec:
     )
 
 
+@runtime_checkable
 class SetupSandbox(SandboxBackend, Protocol):
     """A sandbox backend that runs a setup command, and leaves what a trial names out of the
     copy it takes of the tree."""
