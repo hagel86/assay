@@ -7,7 +7,17 @@ root to what it is: a file by whether its owner may run it, its size and a diges
 holds; a link by where it points; a directory, and any other entry, by being one.
 :func:`changed` names every path the two descriptions do not agree on, and :func:`roots` keeps
 the outermost of them, a path with no ancestor among them: what a trial leaves out, it leaves
-out by roots.
+out by roots — and puts the base back by them (:func:`as_before`).
+
+By path, and by nothing else. The patch made once the base is back is the agent's alone as far
+as those paths go: what the agent changed under one of them is not in the patch, as the base's
+version of it is, and a file the command made that the agent copied or moved elsewhere is in
+the patch under its new name. A setup command is then to change no path the agent has work
+under.
+
+A file is known to a listing by the checksum and the size `cksum` writes of it, a CRC and a
+length: two files may share them by chance, and a command that would make two on purpose is
+none of a trial's, which runs the command the eval names.
 """
 
 from __future__ import annotations
@@ -48,6 +58,8 @@ def describe(root: Path) -> dict[str, str]:
         try:
             entries = list(os.scandir(current))
         except OSError:
+            if top:
+                raise SandboxError("cannot read the work tree") from None
             found[_under(current, root)] = "u"
             continue
         for entry in entries:
@@ -123,19 +135,19 @@ def read_listing(text: str) -> dict[str, str]:
             target, tab, path = rest.partition("\t")
             if not tab or _TARGET.fullmatch(target) is None or "\t" in path:
                 _refused()
-            found[_listed(path)] = "l" + os.fsdecode(bytes.fromhex(target)[:-1])
+            _note(found, _listed(path), "l" + os.fsdecode(bytes.fromhex(target)[:-1]))
         elif kind == "o":
-            found[_listed(rest)] = "o"
+            _note(found, _listed(rest), "o")
         elif kind == "x":
             running.add(_listed(rest))
         elif kind == "d":
-            found[_listed(rest)] = "d"
+            _note(found, _listed(rest), "d")
         else:
             summed = _CHECKSUM.fullmatch(line)
             if summed is None:
                 _refused()
             crc, size, path = summed.groups()
-            found[_listed(path)] = f"f-{size}:{crc}"
+            _note(found, _listed(path), f"f-{size}:{crc}")
     for path in running:
         # A file the listing named, and once: what is not a file's line is no line to say so of.
         if not found.get(path, "").startswith("f-"):
@@ -144,17 +156,31 @@ def read_listing(text: str) -> dict[str, str]:
     return found
 
 
+def _note(found: dict[str, str], path: str, said: str) -> None:
+    """What one line says of ``path``: the first line to, and a second is refused, whatever it
+    says. A path is one thing in a tree, and the line that says its owner may run it is no
+    second word on it: it is read once every line is."""
+    if path in found:
+        _refused()
+    found[path] = said
+
+
 def _listed(path: str) -> str:
     """A path as the listing names it, from the work tree: without the ``./`` it starts with.
-    The listing is the sandbox's to write, so the path is taken only as one under the tree: it
-    starts with ``./``, and none of its parts is empty, ``.`` or ``..``, and it holds no line
-    break or null — as the names the patch reads may not. What a trial then leaves out or puts
-    back stays under the tree."""
-    if not path.startswith("./") or any(part in ("", ".", "..") for part in path[2:].split("/")):
-        _refused()
-    if "\r" in path or "\x00" in path:
+    The listing is the sandbox's to write, so the path is taken only as one under the tree
+    (:func:`_under_the_root`). What a trial then leaves out or puts back stays under the tree."""
+    if not path.startswith("./") or not _under_the_root(path[2:]):
         _refused()
     return path[2:]
+
+
+def _under_the_root(path: str) -> bool:
+    """Whether ``path``, as named from a tree's root, is a path under that root as the patch
+    reads names: every part of it is named, and none is a dot or a doubled one — so it is not
+    the root, above it or absolute — and it holds no line break, no return and no null."""
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return False
+    return not any(one in path for one in "\n\r\x00")
 
 
 def _refused() -> NoReturn:
@@ -167,13 +193,43 @@ def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
     is taken away, with all that is under it. A path that is nowhere is passed over.
 
     What a setup command left in a trial's copy of the tree is then nowhere in the copy, and
-    the patch made of the copy against the base — as it is always made, naming no path — is
-    the agent's alone.
+    the patch made of the copy against the base — as it is always made, naming no path — shows
+    the base's version of each of those paths and the agent's work elsewhere.
+
+    The paths are the sandbox's to say, so each is read before anything is taken away. One
+    that is not a path under the tree (:func:`_under_the_root`) is refused, and so is one above
+    which a link stands in the tree: what would be taken away and put back under it is then
+    elsewhere than in the tree. A path that is nowhere in the tree and nowhere in the base is
+    passed over.
     """
     for path in moved:
-        now, was = tree / path, base / path
+        if not _under_the_root(path):
+            raise SandboxError(
+                f"cannot put the base back under {path!r}: not a path under the tree"
+            )
+        now = _reached(tree, path)
         _take_away(now)
-        _put_back(was, now)
+        try:
+            _put_back(base / path, now)
+        except OSError as error:
+            raise SandboxError(
+                f"cannot put the base back under {path}: {error.strerror or error}"
+            ) from None
+
+
+def _reached(tree: Path, path: str) -> Path:
+    """Where ``path`` is in ``tree``, reached through its directories alone. A link standing
+    above the path in the tree refuses: the tree is not read for links until the patch is made
+    of it, and under a link lies what is no part of the tree."""
+    parts = path.split("/")
+    reached = tree
+    for part in parts[:-1]:
+        reached = reached / part
+        if reached.is_symlink():
+            raise SandboxError(
+                f"cannot put the base back under {path}: a link stands above it in the tree"
+            )
+    return reached / parts[-1]
 
 
 def _take_away(path: Path) -> None:
