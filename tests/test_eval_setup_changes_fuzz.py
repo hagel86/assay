@@ -25,7 +25,7 @@ from assay.eval.sandbox.openshell_inside import LIST
 # What a file may be called and still be named on a line: anything but a slash, a line break,
 # a return or a null — a lone dot and a doubled one name directories, and are refused as parts.
 _NAME = st.text(
-    alphabet=st.characters(exclude_categories=("Cs",), exclude_characters="/\n\r\x00"),
+    alphabet=st.characters(codec="utf-8", exclude_characters="/\n\r\x00"),
     min_size=1,
     max_size=10,
 )
