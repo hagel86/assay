@@ -295,10 +295,11 @@ def test_what_a_setup_command_made_is_left_out_by_its_outermost_paths(tmp_path: 
 # --- a tree as a sandbox lists it ---------------------------------------------------------------
 
 
-def _hex(target: str) -> str:
-    """A link's target as the listing writes it: its bytes in hex, so that a tab, a line break
-    or any other character in it breaks no line."""
-    return os.fsencode(target).hex()
+def _written(target: str) -> str:
+    """A link's target as the listing writes it: its bytes in hex and the line break `readlink`
+    ends them with, so that a tab, a line break or any other character in the target breaks no
+    line."""
+    return os.fsencode(target).hex() + "0a"
 
 
 def test_a_listing_is_read_as_a_description() -> None:
@@ -308,7 +309,7 @@ def test_a_listing_is_read_as_a_description() -> None:
         "1479881546 3 ./a/b/f.txt\n"
         "1479881546 3 ./a/plain.txt\n"
         "x ./a/b/f.txt\n"
-        f"l {_hex('../a/b/f.txt')}\t./a/link\n"
+        f"l {_written('../a/b/f.txt')}\t./a/link\n"
         "o ./a/fifo\n"
     )
 
@@ -346,6 +347,8 @@ def test_a_listing_is_read_as_a_description() -> None:
         "x ./a\rb",
         "l ../a/b\t./a/link",
         "l 1\t./a/link",
+        "l 0a\t./a/link",
+        "l 61\t./a/link",
         "l \t./a/link",
     ],
     ids=[
@@ -369,6 +372,8 @@ def test_a_listing_is_read_as_a_description() -> None:
         "a return in a path",
         "a link's target not in hex",
         "a link's target of odd length",
+        "a link's target of nothing but the line break",
+        "a link's line without the line break readlink ends it with",
         "a link's target empty",
     ],
 )
@@ -558,3 +563,19 @@ def test_the_mode_the_base_held_is_what_is_put_back_not_the_command_s(tmp_path: 
 
     assert (tree / "run.sh").stat().st_mode & stat.S_IXUSR
     assert not (tree / "plain.sh").stat().st_mode & stat.S_IXUSR
+
+
+def test_a_link_whose_target_holds_a_tab_or_a_line_break_is_listed_with_that_target(
+    tmp_path: Path,
+) -> None:
+    # Pinned from the property below it: a target is written as its bytes in hex, so that
+    # neither breaks the line it is written on.
+    tree = _tree(tmp_path / "work", **{"a b.txt": "one\n"})
+    os.symlink("a\tb.txt", tree / "tabbed")
+    os.symlink("a\nb.txt", tree / "broken")
+
+    listed = read_listing(_listed(tree))
+
+    assert listed["tabbed"] == "la\tb.txt"
+    assert listed["broken"] == "la\nb.txt"
+    assert _same_kind(listed) == _same_kind(describe(tree))

@@ -30,6 +30,10 @@ _OWNER_RUNS = 0o100
 
 # A file as `cksum` writes it: its CRC, its size and its name.
 _CHECKSUM = re.compile(r"([0-9]+) ([0-9]+) (.+)")
+# A link's target as the listing writes it: the target's bytes in hex and then the line break
+# `readlink` ends it with — whole bytes, one at least before it — so that a tab, a line break or
+# any other character in the target breaks no line.
+_TARGET = re.compile(r"[0-9a-f]{2}(?:[0-9a-f][0-9a-f])*0a")
 
 
 def describe(root: Path) -> dict[str, str]:
@@ -105,9 +109,10 @@ def _ancestors(path: str) -> Iterator[str]:
 def read_listing(text: str) -> dict[str, str]:
     """The tree a sandbox listed in ``text``, as :func:`describe` would hold it: what ``cksum``
     wrote of each file, a line to itself for each file its owner may run, for each directory,
-    and one line for each link and each other entry. A line in none of these forms, or one
-    naming a path the listing does not, refuses the whole of it: half a listing would read as a
-    tree of fewer files."""
+    and one line for each link — its target in hex — and each other entry. A line in none of
+    these forms, a path that would leave the tree, or one naming a path the listing does not,
+    refuses the whole of it: half a listing would read as a tree of fewer files, and a path
+    beyond the tree is nowhere a trial may leave out or put back."""
     found: dict[str, str] = {}
     running: set[str] = set()
     for line in text.split("\n"):
@@ -116,9 +121,9 @@ def read_listing(text: str) -> dict[str, str]:
         kind, _, rest = line.partition(" ")
         if kind == "l":
             target, tab, path = rest.partition("\t")
-            if not (tab and target and "\t" not in path):
+            if not tab or _TARGET.fullmatch(target) is None or "\t" in path:
                 _refused()
-            found[_listed(path)] = "l" + target
+            found[_listed(path)] = "l" + os.fsdecode(bytes.fromhex(target)[:-1])
         elif kind == "o":
             found[_listed(rest)] = "o"
         elif kind == "x":
@@ -139,8 +144,14 @@ def read_listing(text: str) -> dict[str, str]:
 
 
 def _listed(path: str) -> str:
-    """A path as the listing names it, from the work tree: without the ``./`` it starts with."""
-    if not (path.startswith("./") and len(path) > 2):
+    """A path as the listing names it, from the work tree: without the ``./`` it starts with.
+    The listing is the sandbox's to write, so the path is taken only as one under the tree: it
+    starts with ``./``, and none of its parts is empty, ``.`` or ``..``, and it holds no line
+    break or null — as the names the patch reads may not. What a trial then leaves out or puts
+    back stays under the tree."""
+    if not path.startswith("./") or any(part in ("", ".", "..") for part in path[2:].split("/")):
+        _refused()
+    if "\r" in path or "\x00" in path:
         _refused()
     return path[2:]
 
