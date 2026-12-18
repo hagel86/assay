@@ -39,6 +39,12 @@ def _left_a_line(part: str) -> bool:
     return part in ("", ".", "..")
 
 
+def _a_part(name: str) -> bool:
+    """Whether ``name`` may be one part of a file's path: a lone dot and a doubled one name
+    directories, and one would stand for the tree itself or for what is outside it."""
+    return name not in (".", "..")
+
+
 def _listed_of(tree: Path) -> str:
     """What the backend's listing says of ``tree``, run as a sandbox runs it, from where the
     tree stands in place of the sandbox's ``/work``."""
@@ -120,7 +126,9 @@ def _shapeable(files: dict[str, tuple[bytes, bool]]) -> bool:
 
 @given(
     st.dictionaries(
-        _PATH,
+        # A file's own path: a lone dot and a doubled one name directories, and a file of the
+        # tree is made at no other.
+        st.lists(_NAME.filter(_a_part), min_size=1, max_size=3).map("/".join),
         st.tuples(st.binary(min_size=0, max_size=48), st.booleans()),
         min_size=1,
         max_size=6,
