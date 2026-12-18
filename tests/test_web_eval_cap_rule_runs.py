@@ -50,7 +50,9 @@ KEPT = "kept-2026-12-10"  # a capped run that recorded the rule
 OLD = "old-2026-12-10"  # a capped run that recorded no rule
 LATER = "later-2026-12-11"  # another capped run, made a day after
 SHELL = "shell-2026-12-11"  # a capped run on the backend that counts no tokens
-UNRECORDED = "The token-cap rule is not recorded (made before PR #271)"
+# and no more: a run records none from before runs recorded their rule, whatever rule it ran
+# under — under the rule PR #271 set as under the one before it — so the note cannot date it
+UNRECORDED = "The token-cap rule is not recorded"
 DIFFERS = "The token-cap rule differs"
 TITLED = (
     f'<h3>{charts.TIMELINE_TITLE}</h3>\n<svg role="img"'  # the timeline's title, then its chart
