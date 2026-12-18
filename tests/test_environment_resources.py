@@ -102,8 +102,8 @@ def test_a_number_of_more_digits_than_any_machine_names_is_refused() -> None:
     )
     for cpu, memory in (
         ("1000000", "1000000000000Mi"),
-        ("0.0000001", "1" * 5000 + "Mi"),
-        ("9" * 400, "16Gi"),
+        ("0.0000001", "1000000000000Gi"),
+        ("9" * 400, "1" * 5000 + "Mi"),
     ):
         with pytest.raises(ConfigError) as raised:
             _read({"cpu": cpu, "memory": memory})
