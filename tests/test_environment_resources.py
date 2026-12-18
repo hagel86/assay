@@ -93,6 +93,24 @@ def test_a_memory_that_is_not_text_is_refused() -> None:
     assert problems_of(raised) == ["sources[0].environment.resources.memory: expected a string"]
 
 
+def test_a_number_of_more_digits_than_any_machine_names_is_refused() -> None:
+    # Six digits of processors and of their fraction; twelve of a memory in MiB, a zettabyte and
+    # more. Beyond is no size a machine has, and read on it is no number: a float holds an
+    # infinity of it and a whole number of it is an error of Python's own, not the loader's line.
+    assert _read({"cpu": "999999.999999", "memory": "999999999999Mi"}) == Resources(
+        cpu="999999.999999", memory="999999999999Mi"
+    )
+    for cpu, memory in (
+        ("1000000", "1000000000000Mi"),
+        ("0.0000001", "1" * 5000 + "Mi"),
+        ("9" * 400, "16Gi"),
+    ):
+        with pytest.raises(ConfigError) as raised:
+            _read({"cpu": cpu, "memory": memory})
+
+        assert problems_of(raised) == [_CPU, _MEMORY], (cpu, memory)
+
+
 def test_the_smallest_memory_is_one_mebibyte_and_it_is_taken() -> None:
     # One of a unit is a size over nothing; nothing of a unit is refused.
     assert _read({"memory": "1Mi"}) == Resources(cpu=None, memory="1Mi")
