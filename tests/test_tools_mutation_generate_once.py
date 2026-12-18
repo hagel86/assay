@@ -31,10 +31,13 @@ class _Generator:
 
 @pytest.fixture
 def generate(monkeypatch: pytest.MonkeyPatch) -> _Generator:
+    """The generator as the driver asks for it in this process, with nothing kept from a test
+    before: what the driver keeps is for one run, and each test is one."""
     import mutmut.mutation.file_mutation as where
 
     counted = _Generator(where.mutate_file_contents)
     monkeypatch.setattr(where, "mutate_file_contents", counted)
+    mutation._generated.cache_clear()
     return counted
 
 
@@ -93,30 +96,37 @@ def test_two_changed_files_are_each_asked_for_once(git_repo: GitRepo, generate: 
     assert sorted(generate.asked) == files
 
 
-def test_a_file_whose_content_changed_is_asked_again(
+def test_a_file_is_asked_for_again_once_its_content_changed(
     git_repo: GitRepo, generate: _Generator
 ) -> None:
-    # What is kept is one answer for one content of a file: a file committed again is
-    # generated again, and nothing it held before is answered for it.
+    # What is kept is one answer for one content of a file: asked for the same file again,
+    # nothing is generated; committed again, it is generated once more, and nothing of what it
+    # held before is answered for it.
     _project(git_repo)
     base = _changed(git_repo)
     root = git_repo.path
     files = mutation.changed_files(root, base)
     assert mutation.plan(root, files, mutation.changed_functions(root, base))
+    assert generate.asked == [_FILE]
     git_repo.commit({_FILE: _ADD.replace("a + b", "b * a")})
 
-    mutation.plan(root, files, mutation.changed_functions(root, base))
+    count, parts = mutation.plan(root, files, mutation.changed_functions(root, base))
 
-    assert generate.asked == [_FILE, _FILE, _FILE]
+    assert generate.asked == [_FILE, _FILE]
+    assert count == 1 and parts[0][0].names == ("calc.calc.x_add__mutmut_1",)
     assert Path(root, _FILE).read_text(encoding="utf-8").count("b * a") == 1
 
 
 def test_the_plan_step_of_the_driver_names_the_change_whole_on_one_generation(
-    git_repo: GitRepo, generate: _Generator, capsys: pytest.CaptureFixture[str]
+    git_repo: GitRepo,
+    generate: _Generator,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # What the workflow's plan job runs: the same shards as before, read off one answer.
+    # What the workflow's plan job runs: the shards as it names them, read off one generation.
     _project(git_repo)
     base = _changed(git_repo)
+    monkeypatch.chdir(git_repo.path)
 
     code = mutation.main(["--base", base, "--functions", "--plan"])
 
@@ -124,4 +134,5 @@ def test_the_plan_step_of_the_driver_names_the_change_whole_on_one_generation(
     assert code == 0, said.err
     assert "shards=1" in said.out and '"part":[1]' in said.out
     assert "1 mutants in 1 unit(s), on 1 shard(s)" in said.err
+    assert "shard 1 of 1: 1 mutants: calc.calc.x_add" in said.err
     assert generate.asked == [_FILE]

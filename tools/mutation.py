@@ -93,6 +93,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import functools
 import hashlib
 import json
 import os
@@ -321,6 +322,14 @@ def _mutant_names(root: Path, name: str) -> list[str]:
         raise MutationError(f"{name}: not text ({error})") from error
     except OSError as error:
         raise MutationError(f"{name}: cannot be read ({error})") from error
+    return _generated(name, text)
+
+
+@functools.cache
+def _generated(name: str, text: str) -> list[str]:
+    """The mutants of the file ``name`` holding ``text``, made once for that content in a run.
+    For a large file the generating is the slow step of a plan, and a plan asks twice — which
+    functions have mutants, and how many each — as a shard job does again for its part."""
     try:
         from mutmut.mutation.file_mutation import mutate_file_contents
     except ImportError as error:
