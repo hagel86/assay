@@ -1,0 +1,233 @@
+"""What `assay eval compare` and the report say of a run's setup. Two arms are ranked against
+each other only where their runs' setup is the same: a pair whose runs differ in it is
+unmatched, and the reason names setup with what each run holds. A run recorded before runs
+recorded their setup ran blind, as a run that recorded none did, and pairs with one. The report
+says the setup a run recorded, says of a run that recorded none that none is recorded, and
+says for each arm how long its setup commands took and what they left out of the patch."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_eval_run import _seed_env
+from test_eval_setup_run import _TRIALS, _config, _passes, _run
+
+from assay.catalog.store import FileCatalog
+from assay.eval import setup
+from assay.eval.compare import UNMATCHED, compare, render_json, render_text
+from assay.eval.report import build_report
+from assay.eval.report import render_json as report_json
+from assay.eval.report import render_text as report_text
+from assay.eval.store import EvalArm, EvalStore
+from assay.eval.tasks import select_tasks
+from assay.eval.types import EvalConfig
+
+_A = "sha256:" + "a" * 64
+_B = "sha256:" + "b" * 64
+_SAME = "sha256:" + "c" * 64
+_OTHER = "sha256:" + "d" * 64
+_SAME_SETUP = "  setup: 4.00s total  per trial 1.00s  over 4 trials"
+_LEFT_OUT = "  setup left out of the patch: deps"
+
+
+def _finished(store: EvalStore, run_id: str, *, setup_hash: str | None) -> None:
+    """A finished run of one arm with one passed trial, recording ``setup_hash`` where one is
+    given. Its task-set and prompt hashes are every such run's."""
+    what: dict[str, Any] = {"status": "finished"}
+    if setup_hash is not None:
+        what["setup_hash"] = setup_hash
+    store.create_run(
+        run_id=run_id,
+        config_hash=_SAME,
+        config_blob="{}",
+        task_set_hash=_SAME,
+        prompt_hash=_SAME,
+        seed=11,
+        sandbox_backend="docker",
+        budget_json="{}",
+        assay_version="0.1.0",
+        **what,
+    )
+    store.add_arm(EvalArm(run_id, "a", _SAME, "fake", "1.0", None, None, "m", "{}"))
+    (trial,) = store.plan_trials(run_id, [("a", "t1", 0)])
+    store.finish_trial(trial.trial_id, "passed", agent_wall_seconds=1.0)
+
+
+def _pair(tmp_path: Path, one: str | None, two: str | None) -> Any:
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _finished(store, "one", setup_hash=one)
+        _finished(store, "two", setup_hash=two)
+        (pair,) = compare(store, "one:a", "two:a").comparisons
+    return pair
+
+
+_PAIRS = [
+    pytest.param(_A, _A, True, id="the-same-setup"),
+    pytest.param("none", "none", True, id="none-and-none"),
+    pytest.param(None, "none", True, id="unrecorded-and-none"),
+    pytest.param(_A, "none", False, id="a-setup-and-none"),
+    pytest.param(_A, _B, False, id="two-setups"),
+    pytest.param(None, _A, False, id="unrecorded-and-a-setup"),
+]
+
+
+@pytest.mark.parametrize(("one", "two", "ranked"), _PAIRS)
+def test_two_arms_are_ranked_together_only_where_their_runs_setup_is_the_same(
+    tmp_path: Path, one: str | None, two: str | None, ranked: bool
+) -> None:
+    pair = _pair(tmp_path, one, two)
+
+    assert (pair.verdict != UNMATCHED) is ranked
+    assert (pair.unmatched_reason is None) is ranked
+    assert (pair.n_tasks > 0) is ranked
+
+
+@pytest.mark.parametrize(
+    ("one", "two", "reason"),
+    [
+        pytest.param(_A, _B, f"setup hashes differ: {_A} in one, {_B} in two", id="two-setups"),
+        pytest.param(
+            _A, "none", f"setup hashes differ: {_A} in one, none in two", id="a-setup-and-none"
+        ),
+        pytest.param(
+            None,
+            _A,
+            f"setup hashes differ: not recorded in one, {_A} in two",
+            id="unrecorded-and-a-setup",
+        ),
+    ],
+)
+def test_the_reason_of_an_unmatched_pair_names_setup_with_what_each_run_holds(
+    tmp_path: Path, one: str | None, two: str | None, reason: str
+) -> None:
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _finished(store, "one", setup_hash=one)
+        _finished(store, "two", setup_hash=two)
+        result = compare(store, "one:a", "two:a")
+
+    (pair,) = result.comparisons
+    assert pair.unmatched_reason == reason
+    assert f"  verdict: unmatched ({reason})" in render_text(result).splitlines()
+    assert json.loads(render_json(result))["comparisons"][0]["unmatched_reason"] == reason
+
+
+def test_a_pair_unmatched_for_setup_says_nothing_of_the_tasks_or_the_prompt(tmp_path: Path) -> None:
+    # The tasks and the prompts are the same: setup alone is what keeps them apart.
+    said = _pair(tmp_path, _A, _B).unmatched_reason
+
+    assert said is not None and said.startswith("setup hashes differ: ")
+    assert "task-set" not in said and "prompt" not in said
+
+
+def test_where_the_setup_differs_and_so_does_the_prompt_each_is_named(tmp_path: Path) -> None:
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _finished(store, "one", setup_hash=_A)
+        _finished(store, "two", setup_hash=_B)
+        with cat.transaction() as conn:
+            conn.execute("UPDATE eval_runs SET prompt_hash = ? WHERE run_id = 'two'", (_OTHER,))
+        (pair,) = compare(store, "one:a", "two:a").comparisons
+
+    said = pair.unmatched_reason
+    assert said is not None
+    assert said.split("; ") == [
+        f"prompt-template hashes differ: {_SAME} in one, {_OTHER} in two",
+        f"setup hashes differ: {_A} in one, {_B} in two",
+    ]
+
+
+# --- the report ---------------------------------------------------------------------------------
+
+
+def _tasks(cfg: EvalConfig) -> list[Any]:
+    with FileCatalog(cfg.catalog_path()) as cat:
+        return list(select_tasks(cat, cfg).tasks)
+
+
+def _reported(tmp_path: Path, cfg: EvalConfig, *, setup: bool) -> tuple[Any, str, dict[str, Any]]:
+    """The report of a run of ``cfg``, as it is built, as text and as JSON."""
+    plain, trees = _seed_env(tmp_path, n_tasks=2)
+    out = _run(cfg, trees, _passes(_TRIALS, setup=setup))
+    assert out.run_id is not None
+    with FileCatalog(plain.catalog_path()) as cat:
+        report = build_report(EvalStore(cat), out.run_id)
+    return report, report_text(report), json.loads(report_json(report))
+
+
+def _lines(text: str, start: str) -> list[str]:
+    return [one for one in text.splitlines() if one.startswith(start)]
+
+
+def test_the_report_says_the_setup_a_run_recorded_and_each_arm_s_setup_time(tmp_path: Path) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=2)
+    named = _config(plain, "src1")
+
+    report, text, as_json = _reported(tmp_path, named, setup=True)
+
+    held = setup.hash_of(named, _tasks(named))
+    assert report.setup_hash == held
+    assert f"setup_hash: {held}" in text.splitlines()
+    assert as_json["setup_hash"] == held
+    # Each arm: four trials, each with a setup command that took a second and made `deps`.
+    assert _lines(text, "  setup:") == [_SAME_SETUP, _SAME_SETUP]
+    assert _lines(text, "  setup left out of the patch:") == [_LEFT_OUT, _LEFT_OUT]
+    for arm in as_json["arms"]:
+        assert (arm["setup_seconds_total"], arm["setup_trials"], arm["setup_mean_seconds"]) == (
+            4.0,
+            4,
+            1.0,
+        )
+        assert arm["setup_held"] == ["deps"]
+
+
+def test_the_report_says_none_where_a_run_recorded_none(tmp_path: Path) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=2)
+
+    report, text, as_json = _reported(tmp_path, plain, setup=False)
+
+    assert report.setup_hash == "none"
+    assert "setup_hash: none" in text.splitlines()
+    assert _lines(text, "  setup:") == ["  setup: none", "  setup: none"]
+    assert as_json["setup_hash"] == "none"
+    assert all(arm["setup_seconds_total"] is None for arm in as_json["arms"])
+    assert not _lines(text, "  setup left out of the patch:")
+
+
+def test_the_report_says_of_a_run_that_recorded_no_setup_that_none_is_recorded(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _finished(store, "old", setup_hash=None)
+        report = build_report(store, "old")
+        text = report_text(report)
+        as_json = json.loads(report_json(report))
+
+    assert report.setup_hash is None
+    assert "setup_hash: not recorded" in text.splitlines()
+    assert _lines(text, "  setup:") == ["  setup: not recorded"]
+    assert as_json["setup_hash"] is None
+
+
+def test_where_a_run_had_a_setup_and_an_arm_kept_none_of_one_the_report_says_so(
+    tmp_path: Path,
+) -> None:
+    # The arm's trials ended before their copy of the tree was made: nothing is kept of any
+    # setup for them, and that is said rather than a time made up.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _finished(store, "one", setup_hash=_A)
+        report = build_report(store, "one")
+        text = report_text(report)
+        as_json = json.loads(report_json(report))
+
+    assert _lines(text, "  setup:") == ["  setup: none kept"]
+    assert (as_json["arms"][0]["setup_seconds_total"], as_json["arms"][0]["setup_trials"]) == (
+        None,
+        0,
+    )

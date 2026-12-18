@@ -315,3 +315,12 @@ def note_unused(
                 f"assay: a setup command is named for source {named.source_id!r}, and no selected"
                 " task is from it: no trial runs it"
             )
+
+
+NO_SETUP = "none"
+
+
+def hash_of(config: EvalConfig, tasks: Sequence[EvalTask]) -> str:
+    """STUB: no hash is made of any setup."""
+    _ = config, tasks
+    return ""

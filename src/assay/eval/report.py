@@ -139,6 +139,11 @@ class ArmReport:
     mean_cost_usd: float | None
     mean_cost_usd_passing: float | None
     measured_cost_trials: int
+    # STUB: the arm's setup, read from nowhere.
+    setup_seconds_total: float | None = None
+    setup_trials: int = 0
+    setup_mean_seconds: float | None = None
+    setup_held: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -153,6 +158,8 @@ class Report:
     incomplete: bool
     unreliable: bool
     arms: tuple[ArmReport, ...]
+    # STUB: the setup the run recorded, read from nowhere.
+    setup_hash: str | None = None
 
 
 @dataclass(frozen=True)

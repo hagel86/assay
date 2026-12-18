@@ -51,6 +51,8 @@ class EvalRun:
     # The rule the run's per-trial token cap is counted by, by name; None for a run recorded
     # before it was kept, whatever rule it ran under.
     token_cap_rule: str | None = None
+    # STUB: the hash of the setup commands a run's trials ran, read from nowhere.
+    setup_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -255,6 +257,7 @@ class EvalStore:
         status: str = "running",
         config_hash_no_budget: str | None = None,
         token_cap_rule: str | None = None,
+        setup_hash: str | None = None,  # STUB: taken, and written nowhere
     ) -> EvalRun:
         if status not in _RUN_STATUSES:
             raise EvalStoreError(f"invalid run status: {status!r}")
