@@ -122,15 +122,22 @@ done' sh {} + || exit 1
 # the tree is gone with the sandbox, and under one name of the archive's own: `tar` matches an
 # exclude by its pattern, and a path of the tree could otherwise be named like one left out. A
 # path that is no longer there is passed over; one that cannot be moved ends the command, so
-# that the tree is not handed back as though it had been deleted. The shell changes directory
-# and not `tar`: given `-C`, `tar` opens the directory it is named, and a sandbox's root cannot
-# be opened under the strict policy (the gateway, 5 Dec 2026). No bashism.
+# that the tree is not handed back as though it had been deleted. A holding already in the tree
+# — the last copy's, or an entry of the tree's own so named — ends the command before anything
+# is moved: handed back again, the tree would carry what that copy left out. The shell changes
+# directory and not `tar`: given `-C`, `tar` opens the directory it is named, and a sandbox's
+# root cannot be opened under the strict policy (the gateway, 5 Dec 2026). No bashism.
 TREE_HELD = _script(
     """@MARK@tree-held
 where=/work
 hold="$1"
 shift
 cd "$where" || exit 1
+for held in ./.assay-held-*; do
+    if [ -e "$held" ] || [ -L "$held" ]; then
+        exit 1
+    fi
+done
 mkdir -m 700 "$hold" || exit 1
 n=0
 for path in "$@"; do

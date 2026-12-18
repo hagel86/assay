@@ -549,7 +549,12 @@ class OpenShellBackend:
         agent's is run. Said: how the run ended — the trial reads it — and the outermost paths
         the command created, changed or removed under the work tree. The tree is the sandbox's
         own, so it is listed before the command runs and once it has ended, and what the two
-        listings disagree on is what it changed."""
+        listings disagree on is what it changed.
+
+        The command runs as the agent's does: in the sandbox's own policy, which refuses it the
+        network it refuses the agent, and with the sandbox's credential variable present. What
+        the policy refuses it is logged as the agent's refusals are, and no trial tells one
+        from the other: none runs a setup command."""
         # Imported in the methods and not at the module's head: a change there has the mutation
         # gate judge the whole of this file, and what it holds beside these is as it was.
         from assay.eval.sandbox.changes import changed, roots
@@ -566,7 +571,9 @@ class OpenShellBackend:
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         """The work tree put at ``dest``. ``exclude`` names paths, from the tree's root, that
-        are not taken back, with all that is under them."""
+        are not taken back, with all that is under them. A tree taken back once that way is
+        not taken back again so: the first copy's holding is still in it, and the command ends
+        where it finds one rather than hand back what was left out."""
         self._land(self._tree_of(self._standing(handle), exclude), dest)
 
     def _tree_of(self, box: OpenShellHandle, exclude: Sequence[str] = ()) -> bytes:
@@ -618,7 +625,12 @@ class OpenShellBackend:
                 f"the listing of the work tree came back as more than {cap} bytes: too much to"
                 " take back"
             )
-        return read_listing(ran.stdout.decode("utf-8", "replace"))
+        try:
+            text = ran.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            # A name in no encoding the backend reads is nowhere to be left out or put back by.
+            raise SandboxError("cannot read the listing of the work tree") from None
+        return read_listing(text)
 
     @staticmethod
     def _land(archive: bytes, dest: Path) -> None:
