@@ -1,0 +1,369 @@
+"""An arm that is unreliable on the trends page: left out of the timeline unless the page is
+asked for it, and kept in the table, greyed.
+
+An arm is unreliable when the share of its finished trials that were excluded — infra and
+grader errors — is over the reliability limit. Such a point is to be left out of the timeline,
+with no line running on through where it stood; ``?unreliable=1`` asks for it to be drawn
+hollow, as every point of the kind was drawn before; and its row stays in the table under the
+chart, greyed and saying it is not drawn.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+from test_catalog_store import FakeClock
+from test_edit_statement import TASK_ID
+from test_web_app import Site, _declarations, _value
+from test_web_charts import _at, attr, svg_of, tagged
+from test_web_eval_pages import ARM_A, ARM_B, _after, _text, digest, make_run, make_trial, site
+from test_web_eval_trends import (
+    AT_HAND,
+    EXCLUDED,
+    FAILED,
+    FIRST,
+    HARNESS,
+    LONE,
+    OTHER_TASK,
+    PASSED,
+    TIDES,
+    TREND,
+    _shown,
+    _tide,
+    opened,
+    tides,
+)
+
+from assay.eval.metrics import BY_MODEL
+from assay.types import Outcome
+
+# The fixtures are pytest's to find in this module's globals; named here so that is seen.
+_FIXTURES = (site, tides)
+
+ASKED = "unreliable"  # the query's name; 1 asks for the unreliable points to be drawn
+UNSOUND = "ebb-4"  # a fourth run of the tides, its arm-a unreliable
+NOT_DRAWN = "not-drawn"  # the class of a table row whose point the timeline leaves out
+GREYED = (
+    f".trends tr.{NOT_DRAWN} > td",
+    f".trends tr.{NOT_DRAWN} > th",
+    f".trends tr.{NOT_DRAWN} a",
+)
+SOUND = (PASSED, FAILED)  # an arm that passes one of its two tasks: half, and reliable
+WHOLE = (PASSED, PASSED)  # one that passes both
+SHAKY = (EXCLUDED, PASSED)  # one whose other trial was an infra error: unreliable, at all
+NONE_VALID = (EXCLUDED, FAILED)  # the same at none
+
+
+def _unsound_run(tmp_path: Path) -> None:
+    """A fourth run of the tides, a day after the third: arm-a is unreliable and arm-b passes
+    one of two."""
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        _tide(store, catalog, configs, UNSOUND, SHAKY, SOUND)
+
+
+def _lone(
+    tmp_path: Path, *runs: tuple[str, tuple[Outcome, Outcome], tuple[Outcome, Outcome]]
+) -> None:
+    """A cohort of its own — the LONE task set and prompt — of two arms over two tasks: a
+    finished run for each of the ``runs``, each its id and how the trials of its two arms ended,
+    a day apart, under the site's own config."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        for run_id, first, second in runs:
+            make_run(
+                store,
+                catalog,
+                configs[AT_HAND],
+                run_id,
+                (ARM_A, ARM_B),
+                status="finished",
+                task_set=LONE,
+                prompt=LONE,
+            )
+            for arm, outcomes in ((ARM_A, first), (ARM_B, second)):
+                for task, outcome in zip((TASK_ID, OTHER_TASK), outcomes, strict=True):
+                    make_trial(store, run_id, arm, task, outcome)
+            clock.advance(timedelta(days=1))
+
+
+def _page(site: Site, query: dict[str, str], cohort: str = TREND) -> str:
+    """The trends page of the ``cohort`` read by model with the harness fixed, with ``query``
+    behind it; its text."""
+    asked: dict[str, str] = {"cohort": f"{cohort}:{cohort}", "facet": BY_MODEL, "fixed": HARNESS}
+    return site.get(f"{TIDES}?{urlencode({**asked, **query})}").text
+
+
+def _lines(wide: Any) -> list[tuple[str, str, str, str]]:
+    """Where each line of a timeline runs, from its point to the one before it."""
+    return [
+        (attr(one, "x1"), attr(one, "y1"), attr(one, "x2"), attr(one, "y2"))
+        for one in tagged(wide, "trend")
+    ]
+
+
+def _lines_of_each_series(wide: Any) -> list[list[tuple[str, str, str, str]]]:
+    """Where the lines of each series run, the series in the order the timeline draws them."""
+    found: list[tuple[str, list[tuple[str, str, str, str]]]] = []
+    for one in tagged(wide, "trend"):
+        klass = attr(one, "class")
+        if not found or found[-1][0] != klass:
+            found.append((klass, []))
+        found[-1][1].append((attr(one, "x1"), attr(one, "y1"), attr(one, "x2"), attr(one, "y2")))
+    return [lines for _, lines in found]
+
+
+def _hollow(wide: Any) -> list[tuple[str, str]]:
+    """Where each hollow mark of a timeline stands."""
+    return [
+        _at(one) for one in tagged(wide, "mark") if "point-hollow" in attr(one, "class").split()
+    ]
+
+
+def _row(page: str, point: str) -> tuple[str, list[str]]:
+    """The trends table's row of the ``point`` — a run and its arm, "run: arm": the tag its row
+    opens with, and the text of each of its cells."""
+    table = _after(page, "</thead>").partition("</table>")[0]
+    rows = [
+        (tag, [_text(cell) for cell in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", body, re.S)])
+        for tag, body in re.findall(r"(<tr[^>]*>)(.*?)</tr>", table, re.S)
+    ]
+    (found,) = [one for one in rows if len(one[1]) > 1 and one[1][4] == point]
+    return found
+
+
+def _note(page: str) -> str:
+    """What a trends page holds between its Timeline heading and the chart's title."""
+    return (
+        _after(page, "<h2>Timeline</h2>\n").partition("<h3>")[0].removeprefix("<h2>Timeline</h2>\n")
+    )
+
+
+# --- the timeline -------------------------------------------------------------------------------
+
+
+def test_an_unreliable_point_is_not_drawn_and_no_line_runs_through_where_it_stood(
+    tides: Site, tmp_path: Path
+) -> None:
+    """Of four runs of the series the fourth's arm is unreliable: its point is not drawn, the
+    line of its series stops at the third, and the other series is drawn through all four as it
+    would be without it."""
+    _unsound_run(tmp_path)
+
+    wide, _ = svg_of(_shown(tides))
+
+    # m1 is arm-a — all, half and none over the first three runs, and nothing where the fourth's
+    # one valid task passed — and m2 is arm-b: half, none, all, half
+    assert [_at(one) for one in tagged(wide, "mark")] == [
+        ("56", "14"),
+        ("173.333", "103"),
+        ("290.667", "192"),
+        ("56", "103"),
+        ("173.333", "192"),
+        ("290.667", "14"),
+        ("408", "103"),
+    ]
+    assert _lines(wide) == [
+        ("56", "14", "173.333", "103"),
+        ("173.333", "103", "290.667", "192"),
+        ("56", "103", "173.333", "192"),
+        ("173.333", "192", "290.667", "14"),
+        ("290.667", "14", "408", "103"),
+    ]
+
+
+def test_no_line_joins_the_points_on_either_side_of_an_unreliable_one_left_out(
+    site: Site, tmp_path: Path
+) -> None:
+    """Three runs of a series, the middle one's arm unreliable: the first and the third are
+    drawn, and no line joins them across the second. Asked for, the middle point is drawn and
+    the line runs through it."""
+    _lone(tmp_path, ("sound-1", WHOLE, SOUND), ("unsound", SHAKY, SOUND), ("sound-2", WHOLE, SOUND))
+
+    left_out, _ = svg_of(_page(site, {}, cohort=LONE))
+    drawn, _ = svg_of(_page(site, {ASKED: "1"}, cohort=LONE))
+
+    assert [_at(one) for one in tagged(left_out, "mark")] == [
+        ("56", "14"),
+        ("408", "14"),
+        ("56", "103"),
+        ("232", "103"),
+        ("408", "103"),
+    ]
+    assert _lines(left_out) == [("56", "103", "232", "103"), ("232", "103", "408", "103")]
+    assert _hollow(drawn) == [("232", "14")]
+    assert _lines(drawn)[:2] == [("56", "14", "232", "14"), ("232", "14", "408", "14")]
+
+
+def test_an_unreliable_point_is_drawn_hollow_when_the_page_is_asked_for_it(
+    tides: Site, tmp_path: Path
+) -> None:
+    """With ``unreliable=1`` the point is drawn hollow where it would stand, and the line of its
+    series runs to it; the sound points are filled as before."""
+    _unsound_run(tmp_path)
+
+    wide, _ = svg_of(_page(tides, {ASKED: "1"}))
+
+    assert [_at(one) for one in tagged(wide, "mark")] == [
+        ("56", "14"),
+        ("173.333", "103"),
+        ("290.667", "192"),
+        ("408", "14"),
+        ("56", "103"),
+        ("173.333", "192"),
+        ("290.667", "14"),
+        ("408", "103"),
+    ]
+    assert _hollow(wide) == [("408", "14")]
+    assert _lines(wide) == [
+        ("56", "14", "173.333", "103"),
+        ("173.333", "103", "290.667", "192"),
+        ("290.667", "192", "408", "14"),
+        ("56", "103", "173.333", "192"),
+        ("173.333", "192", "290.667", "14"),
+        ("290.667", "14", "408", "103"),
+    ]
+
+
+def test_where_every_point_is_unreliable_no_chart_stands_and_the_page_says_why(
+    site: Site, tmp_path: Path
+) -> None:
+    """A cohort whose every point is unreliable: no chart stands and the page says that none is
+    drawn; asked for, each point is drawn hollow."""
+    _lone(
+        tmp_path,
+        ("unsound-1", SHAKY, NONE_VALID),
+        ("unsound-2", SHAKY, NONE_VALID),
+    )
+
+    left_out = _page(site, {}, cohort=LONE)
+    wide, _ = svg_of(_page(site, {ASKED: "1"}, cohort=LONE))
+
+    assert "<svg" not in left_out
+    assert (
+        '<p class="summary">No point is drawn: every point of this cohort is unreliable.</p>'
+        in left_out
+    )
+    assert _hollow(wide) == [("56", "14"), ("408", "14"), ("56", "192"), ("408", "192")]
+    assert len(tagged(wide, "mark")) == 4
+
+
+def test_a_point_whose_run_is_not_finished_is_drawn_whatever_the_page_is_asked_for(
+    tides: Site, tmp_path: Path
+) -> None:
+    """A point whose run is not finished is incomplete, not unreliable: it is drawn hollow and
+    joined as before, with the unreliable points asked for or without, and nothing is said of
+    unreliable points where the cohort has none."""
+    with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
+        _tide(store, catalog, configs, "cut-short", SOUND, SOUND, version="2.0", status="running")
+
+    for page in (_shown(tides), _page(tides, {ASKED: "1"})):
+        wide, _ = svg_of(page)
+
+        assert _hollow(wide) == [("408", "103"), ("408", "103")], "the unfinished run's two arms"
+        joined = (("290.667", "192"), ("290.667", "14"))
+        for lines, before in zip(_lines_of_each_series(wide), joined, strict=True):
+            assert lines[-1] == (*before, "408", "103"), "the line runs to the unfinished run"
+        assert "unreliable point" not in page
+
+
+# --- the table ----------------------------------------------------------------------------------
+
+
+def test_the_row_of_an_unreliable_point_stays_in_the_table_greyed_and_saying_so(
+    tides: Site, tmp_path: Path
+) -> None:
+    """The point keeps its row: greyed, its marks saying it is unreliable and not drawn. Asked
+    for, it is drawn and its row is as any other's."""
+    _unsound_run(tmp_path)
+
+    tag, cells = _row(_shown(tides), f"{UNSOUND}: {ARM_A}")
+
+    assert tag == f'<tr class="{NOT_DRAWN}">'
+    assert cells[4:7] == [f"{UNSOUND}: {ARM_A}", "1", "100.0%"]
+    assert cells[-1] == "unreliable; not drawn"
+    assert _row(_shown(tides), f"{UNSOUND}: {ARM_B}")[0] == "<tr>", "a sound arm of the same run"
+    assert _row(_shown(tides), "ebb-3: arm-a")[0] == "<tr>"
+    tag, cells = _row(_page(tides, {ASKED: "1"}), f"{UNSOUND}: {ARM_A}")
+    assert (tag, cells[-1]) == ("<tr>", "unreliable")
+
+
+def test_the_style_sheet_greys_the_row_of_a_point_that_is_not_drawn(tides: Site) -> None:
+    """A row the timeline leaves out takes the muted colour in the style sheet: its cells and
+    the link in it."""
+    css = tides.get("/static/app.css").text
+
+    for selector in GREYED:
+        assert _value(_declarations(css, selector), "color") == "var(--muted)", selector
+
+
+# --- what the page says of it -------------------------------------------------------------------
+
+
+def test_the_page_says_how_many_unreliable_points_are_not_drawn_and_how_to_ask_for_them(
+    tides: Site, tmp_path: Path
+) -> None:
+    """Where points are left out, one note stands under the timeline's heading, before the
+    chart's title: how many, and a link to the page that draws them, keeping the cohort, the
+    facet and the fixed value."""
+    _unsound_run(tmp_path)
+    asked = {"cohort": f"{TREND}:{TREND}", "facet": BY_MODEL, "fixed": HARNESS, ASKED: "1"}
+
+    page = _shown(tides)
+
+    assert _note(page) == (
+        '<p class="note">1 unreliable point is not drawn. '
+        f'<a href="{TIDES}?{urlencode(asked)}">Draw unreliable points</a>.</p>\n'
+    )
+    assert tides.get(f"{TIDES}?{urlencode(asked)}").status == 200
+
+
+def test_two_points_left_out_are_counted_as_two_and_a_cohort_with_none_is_said_nothing_of(
+    site: Site, tides: Site, tmp_path: Path
+) -> None:
+    """Two unreliable points are two; a cohort with none has no note, with its points asked for
+    or without."""
+    _lone(
+        tmp_path, ("unsound-1", SHAKY, SOUND), ("unsound-2", SHAKY, SOUND), ("sound", WHOLE, SOUND)
+    )
+
+    assert "2 unreliable points are not drawn." in _page(site, {}, cohort=LONE)
+    assert "2 unreliable points are drawn hollow." in _page(site, {ASKED: "1"}, cohort=LONE)
+    for page in (_shown(tides), _page(tides, {ASKED: "1"})):
+        assert _note(page) == "" and "unreliable point" not in page
+
+
+def test_asked_for_the_points_the_note_says_so_and_how_to_leave_them_out(
+    tides: Site, tmp_path: Path
+) -> None:
+    """With the points drawn the note says how many are drawn hollow, and links to the page
+    that leaves them out."""
+    _unsound_run(tmp_path)
+    plain = {"cohort": f"{TREND}:{TREND}", "facet": BY_MODEL, "fixed": HARNESS}
+
+    page = _page(tides, {ASKED: "1"})
+
+    assert _note(page) == (
+        '<p class="note">1 unreliable point is drawn hollow. '
+        f'<a href="{TIDES}?{urlencode(plain)}">Leave unreliable points out</a>.</p>\n'
+    )
+
+
+def test_reading_either_page_writes_nothing(tides: Site, tmp_path: Path) -> None:
+    """Reading the trends page — the unreliable points left out and asked for — leaves every
+    byte of the catalog as it was."""
+    _unsound_run(tmp_path)
+    before = digest(tmp_path)
+
+    left_out = tides.get(f"{TIDES}?cohort={TREND}:{TREND}")
+    drawn = tides.get(f"{TIDES}?cohort={TREND}:{TREND}&{ASKED}=1")
+
+    assert left_out.status == drawn.status == 200
+    assert _at(tagged(svg_of(left_out.text)[0], "mark")[3]) == ("56", "103"), (
+        "the fourth of m1 is left out"
+    )
+    assert _at(tagged(svg_of(drawn.text)[0], "mark")[3]) == ("408", "14"), "and asked for, drawn"
+    assert digest(tmp_path) == before
