@@ -18,7 +18,7 @@ import pytest
 
 from assay.eval.patch import Extracted, Rejected, extract_patch
 from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxLimits, SandboxSpec
-from assay.eval.sandbox.changes import as_before
+from assay.eval.sandbox.changes import as_before, describe
 from assay.testing.fake_sandbox import FakeExecStep
 from assay.testing.fake_setup import FakeSetupBackend
 
@@ -290,6 +290,7 @@ def test_a_link_the_agent_left_above_a_left_out_path_is_not_followed(tmp_path: P
     # reach no directory but the tree's own.
     other = _tree(tmp_path, "other", setup=False, agent=False)
     (other / "src" / "gen" / "a.go").write_text("package other\n", encoding="utf-8")
+    held = describe(other)
     base = _base(tmp_path / "base")
     final = _tree(tmp_path, "final", setup=False, agent=True)
     shutil.rmtree(final / "src")
@@ -299,11 +300,7 @@ def test_a_link_the_agent_left_above_a_left_out_path_is_not_followed(tmp_path: P
         with pytest.raises(SandboxError, match="cannot put the base back under src/gen"):
             as_before(base, final, moved)
 
-    assert [str(one.relative_to(other)) for one in other.rglob("*")] == [
-        "src",
-        "src/gen",
-        "src/gen/a.go",
-    ]
+    assert describe(other) == held
     assert (other / "src" / "gen" / "a.go").read_text(encoding="utf-8") == "package other\n"
     assert (final / "src").is_symlink()
 
