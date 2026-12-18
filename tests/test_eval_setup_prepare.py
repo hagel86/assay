@@ -316,3 +316,33 @@ def test_the_fake_backend_takes_the_sandbox_away_when_the_command_cannot_run(
 
     assert backend.active_handles == 0
     assert backend.calls[-1][0] == "destroy"
+
+
+def test_the_record_taken_out_of_a_setup_command_s_run_is_that_one_and_no_other_command_s(
+    tmp_path: Path,
+) -> None:
+    # Where several trials run at once, another command's record may come between a setup
+    # command's own and its end. `setup` keeps the one record of the run, and takes out that one.
+    agent: Any = None
+
+    def meanwhile(work: Path) -> None:
+        # Another trial's command, run before this one's run has ended.
+        _ = work
+        backend.exec(agent, ("/bin/agent",), stdin="prompt", timeout=_TIMEOUT, max_output_bytes=64)
+
+    backend = FakeSetupBackend(
+        script=[
+            FakeExecStep(ExecResult(0, False, "", "", False, 0.1), meanwhile),
+            FakeExecStep(ExecResult(0, False, "", "", False, 0.2)),
+        ]
+    )
+    spec = _spec(tmp_path / "w")
+    agent = backend.create(_spec(tmp_path / "other"))
+    handle = backend.create(spec)
+
+    backend.setup(handle, ["make", "deps"], timeout=_TIMEOUT, max_output_bytes=4096)
+
+    assert backend.calls[2:] == [
+        ("setup", (("make", "deps"), "none", _TIMEOUT, 4096)),
+        ("exec", (("/bin/agent",), "prompt", _TIMEOUT, 64)),
+    ]
