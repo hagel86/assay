@@ -208,8 +208,43 @@ def test_a_tree_whose_root_cannot_be_read_is_refused(tmp_path: Path) -> None:
     tree = _tree(tmp_path / "work", **{"a.txt": "one\n"})
     tree.chmod(0)
 
-    with pytest.raises(SandboxError, match="cannot read the work tree"):
+    with pytest.raises(SandboxError) as raised:
         describe(tree)
+
+    assert str(raised.value) == "cannot read the work tree"
+
+
+@_A_SKIP
+def test_an_entry_that_cannot_be_said_what_it_is_is_said_as_that_and_the_rest_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A link whose target cannot be read, and two directories that cannot be: each is one path
+    # said to be unreadable, and all that stands beside them is read, whatever order the tree
+    # hands them out in — so the first of the two is never the last the description reads.
+    tree = _tree(
+        tmp_path / "work",
+        **{"held-one/x.txt": "one\n", "held-two/y.txt": "two\n", "a/b/c.txt": "three\n"},
+    )
+    os.symlink("nowhere", tree / "link")
+    for held in ("held-one", "held-two"):
+        (tree / held).chmod(0)
+
+    def cannot_read(path: object) -> str:
+        raise OSError(5, "Input/output error", path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "readlink", cannot_read)
+        found = describe(tree)
+
+    assert found == {
+        "a": "d",
+        "a/b": "d",
+        "a/b/c.txt": found["a/b/c.txt"],
+        "held-one": "u",
+        "held-two": "u",
+        "link": "u",
+    }
+    assert found["a/b/c.txt"].startswith("f-6:")
 
 
 def test_a_special_file_is_said_to_be_one_and_no_file(tmp_path: Path) -> None:
@@ -362,6 +397,7 @@ def test_a_listing_is_read_as_a_description() -> None:
         "x ./a/not-a-file.txt",
         "l ./a/tab-missing",
         "l a\tb\t./a/two-tabs",
+        "l 61620a\t./a/with\ttab",
         "l \t./a/no-target",
         "d ",
         "d a/no-dots",
@@ -387,6 +423,7 @@ def test_a_listing_is_read_as_a_description() -> None:
         "running bit for a file not listed",
         "link without its tab",
         "link with two tabs",
+        "a tab in a link's path",
         "link with no target",
         "directory with no path",
         "path not from the work tree",
@@ -432,6 +469,20 @@ def test_a_path_the_listing_names_twice_is_refused(twice: str) -> None:
     # that changed under the passes, or of no tree.
     with pytest.raises(SandboxError, match="cannot read the listing of the work tree"):
         read_listing(twice)
+
+
+def test_an_empty_line_of_a_listing_is_passed_over_and_what_follows_is_read() -> None:
+    assert read_listing("\nd ./a\n\n1479881546 3 ./b.txt\n\n") == {
+        "a": "d",
+        "b.txt": "f-3:1479881546",
+    }
+
+
+def test_the_refusal_of_a_listing_says_exactly_that() -> None:
+    with pytest.raises(SandboxError) as raised:
+        read_listing("what is this\n")
+
+    assert str(raised.value) == "cannot read the listing of the work tree"
 
 
 def test_the_listing_names_itself_as_the_backend_s_commands_do(tmp_path: Path) -> None:
@@ -659,6 +710,20 @@ def test_what_the_base_held_is_put_back_where_the_agent_took_its_directory_away(
     as_before(base, tree, ("src/gen/a.go",))
 
     assert (tree / "src" / "gen" / "a.go").read_text(encoding="utf-8") == "package gen\n"
+    assert describe(tree) == describe(base)
+
+
+def test_a_directory_put_back_keeps_the_links_the_base_held_in_it(tmp_path: Path) -> None:
+    base = _tree(tmp_path / "base", **{"vendor/x/keep.txt": "kept\n"})
+    os.symlink("keep.txt", base / "vendor" / "x" / "link")
+    tree = tmp_path / "tree"
+    shutil.copytree(base, tree, symlinks=True)
+    (tree / "vendor" / "x" / "link").unlink()
+    (tree / "vendor" / "x" / "made.txt").write_text("made\n", encoding="utf-8")
+
+    as_before(base, tree, ("vendor/x",))
+
+    assert os.readlink(tree / "vendor" / "x" / "link") == "keep.txt"
     assert describe(tree) == describe(base)
 
 
