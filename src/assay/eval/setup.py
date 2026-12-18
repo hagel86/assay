@@ -43,7 +43,7 @@ from assay.eval.sandbox.base import (
     SandboxSpec,
 )
 from assay.eval.sandbox.changes import as_before
-from assay.eval.sandbox.setup import SetupSandbox
+from assay.eval.sandbox.setup import SetupSandbox, setup_spec
 from assay.eval.store import EvalStore, EvalTrial, SetupRecord
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeCache
@@ -57,12 +57,8 @@ TAIL = 4_000
 
 
 class SetupFailed(Exception):
-    """The trial's setup command did not end as it should: it failed, was cut off, or could not
-    run. ``log`` is what is kept of it in the trial's agent log: no credential in it."""
-
-    def __init__(self, log: str) -> None:
-        super().__init__(log)
-        self.log = log
+    """The trial's setup command did not end as it should: it failed, was cut off, or could
+    not run. Its message is what is kept of it in the trial's agent log: no credential in it."""
 
 
 @dataclass(frozen=True)
@@ -110,9 +106,12 @@ class _Tree:
     # The most the command may say, as the agent's command's.
     cap: int
     secrets: Sequence[str]
-    # Of each copy: the base tree it was made of, and what was kept of the command on it.
+    # Of each copy the command ran on: the base tree it was made of, and what was kept of the
+    # command on it.
     ran: dict[Path, tuple[Path, SetupRecord]] = field(default_factory=dict)
     copies: int = 0
+    # What was kept of the command on the last copy it ran on; None where it ran on none.
+    kept: SetupRecord | None = None
 
     def base_tree(self, task: EvalTask) -> Path:
         return self.trees.base_tree(task)
@@ -123,15 +122,8 @@ class _Tree:
         self.trees.copy_for_trial(task, dest)
         name = f"assay-eval-{self.trial_id}-setup-{self.copies}"
         self.copies += 1
-        spec = SandboxSpec(
-            name=name,
-            image=self.image,
-            work_tree=dest,
-            input_files={},
-            bundle=None,
-            env={},
-            limits=self.limits,
-        )
+        base = self.base_tree(task)
+        spec = setup_spec(name, self.image, dest, self.limits)
         try:
             result, moved = self.sandbox.prepare(
                 spec,
@@ -140,31 +132,29 @@ class _Tree:
                 max_output_bytes=self.cap,
             )
         except SandboxError as error:
-            self.ran[dest] = (
-                self.base_tree(task),
-                SetupRecord(self.trial_id, None, ()),
-            )
+            self._keep(dest, base, SetupRecord(self.trial_id, None, ()))
             said = scrub(str(error), self.secrets)
             raise SetupFailed(f"assay: the setup command could not run: {said}\n") from None
         ended = _why_it_failed(result, self.command, self.secrets)
-        self.ran[dest] = (
-            self.base_tree(task),
+        self._keep(
+            dest,
+            base,
             SetupRecord(self.trial_id, result.wall_seconds, moved if ended is None else ()),
         )
         if ended is not None:
             raise SetupFailed(ended)
         return dest
 
-    def kept(self) -> SetupRecord | None:
-        """What was kept of the command on the last copy it ran on; None where it ran on none."""
-        return next((record for _, record in reversed(self.ran.values())), None)
+    def _keep(self, dest: Path, base: Path, record: SetupRecord) -> None:
+        self.ran[dest] = (base, record)
+        self.kept = record
 
 
 class _AfterSetup:
     """The trial's sandbox backend, as ``execute_trial`` is given it: the backend as it is,
-    except for the tree it takes back of a sandbox whose copy the setup command changed. That
-    tree leaves out what the command changed, and the base is put back under those paths. A
-    sandbox over a copy the command changed nothing in is copied out as the backend copies one."""
+    except for the tree it takes back of a sandbox. What the setup command changed in the
+    sandbox's copy of the tree is left out of the copy — nothing is where the command changed
+    nothing — and the base is put back under those paths."""
 
     def __init__(self, sandbox: SetupSandbox, tree: _Tree) -> None:
         self._sandbox = sandbox
@@ -198,12 +188,9 @@ class _AfterSetup:
 
     def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
         (work,) = [tree for made, tree in self._made if made is handle]
-        ran = self._tree.ran.get(work)
-        if ran is None or not ran[1].held:
-            self._sandbox.copy_out(handle, dest)
-            return
-        self._sandbox.copy_out(handle, dest, exclude=ran[1].held)
-        as_before(ran[0], dest, ran[1].held)
+        base, kept = self._tree.ran[work]
+        self._sandbox.copy_out(handle, dest, exclude=kept.held)
+        as_before(base, dest, kept.held)
 
     def denials(self, handle: SandboxHandle) -> EgressDenials:
         return self._sandbox.denials(handle)
@@ -235,33 +222,9 @@ def execute_trial(
     not end as it should ends the trial here as an ``INFRA_ERROR`` by ``setup_failed``, with
     what came of it in the agent log, and the agent's command never runs.
     """
-    command = config.setup_for(task.source_id)
-    tree: _Tree | None = None
-    sandbox_of, trees_of = sandbox, trees
-    if command is not None:
-        if not isinstance(sandbox, SetupSandbox):
-            raise BackendUnsupported(f"the {sandbox.name} backend cannot run a setup command")
-        tree = _Tree(
-            trees,
-            sandbox,
-            command,
-            trial.trial_id,
-            task.image,
-            SandboxLimits(
-                cpus=config.sandbox.cpus,
-                memory_mb=config.sandbox.memory_mb,
-                pids=config.sandbox.pids,
-                tmp_mb=config.sandbox.tmp_size_mb,
-                max_tree_mb=config.sandbox.max_tree_mb,
-            ),
-            config.sandbox.max_log_mb * 1024 * 1024,
-            secrets,
-        )
-        # Each stands in for what it wraps, as far as `execute_trial` reads it.
-        sandbox_of = cast(SandboxBackend, _AfterSetup(sandbox, tree))
-        trees_of = cast(TreeCache, tree)
-    try:
-        execution = lifecycle.execute_trial(
+
+    def run(sandbox_of: SandboxBackend, trees_of: TreeCache) -> TrialExecution:
+        return lifecycle.execute_trial(
             trial,
             task,
             arm,
@@ -275,15 +238,40 @@ def execute_trial(
             secrets=secrets,
             infra_max_attempts=infra_max_attempts,
         )
+
+    command = config.setup_for(task.source_id)
+    if command is None:
+        return run(sandbox, trees)
+    if not isinstance(sandbox, SetupSandbox):
+        raise BackendUnsupported(f"the {sandbox.name} backend cannot run a setup command")
+    tree = _Tree(
+        trees,
+        sandbox,
+        command,
+        trial.trial_id,
+        task.image,
+        SandboxLimits(
+            cpus=config.sandbox.cpus,
+            memory_mb=config.sandbox.memory_mb,
+            pids=config.sandbox.pids,
+            tmp_mb=config.sandbox.tmp_size_mb,
+            max_tree_mb=config.sandbox.max_tree_mb,
+        ),
+        config.sandbox.max_log_mb * 1024 * 1024,
+        secrets,
+    )
+    try:
+        # Each stands in for what it wraps, as far as `execute_trial` reads it.
+        after = cast(SandboxBackend, _AfterSetup(sandbox, tree))
+        return WithSetup.of(run(after, cast(TreeCache, tree)), tree.kept)
     except SetupFailed as failed:
         return WithSetup(
             trial_id=trial.trial_id,
             outcome=Outcome.INFRA_ERROR,
             error_code=SETUP_FAILED,
-            agent_log=failed.log,
-            setup=tree.kept() if tree is not None else None,
+            agent_log=str(failed),
+            setup=tree.kept,
         )
-    return execution if tree is None else WithSetup.of(execution, tree.kept())
 
 
 def record_trial(
@@ -298,8 +286,7 @@ def record_trial(
     run again leaves nothing of the command's last run behind."""
     outcome = lifecycle.record_trial(store, catalog, execution, replay=replay)
     if isinstance(execution, WithSetup):
-        kept = execution.setup or SetupRecord(execution.trial_id, None, ())
-        store.note_setup(kept)
+        store.note_setup(execution.setup or SetupRecord(execution.trial_id, None, ()))
     return outcome
 
 

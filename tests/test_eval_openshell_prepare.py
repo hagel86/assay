@@ -64,6 +64,18 @@ class _Double(FakeOpenShell):
         self.does = does
         self.hand_back = hand_back
         self.uploads: list[bytes] = []
+        # The most each command was let to answer.
+        self.caps: list[int] = []
+
+    def __call__(
+        self, argv: Sequence[str], *, stdin: bytes | None, timeout: float, max_output_bytes: int
+    ) -> CliResult:
+        command = argv[argv.index("--") + 1 :] if "--" in argv else []
+        if command[:3] == ["sh", "-c", RUN]:
+            self.caps.append(max_output_bytes)
+        return super().__call__(
+            argv, stdin=stdin, timeout=timeout, max_output_bytes=max_output_bytes
+        )
 
     def _upload(self, args: list[str]) -> CliResult:
         self.uploads.append(Path(args[2]).read_bytes())
@@ -207,6 +219,8 @@ def test_the_command_is_run_in_the_work_tree_as_it_was_given_it(tmp_path: Path) 
     assert ran[ran.index("--timeout") + 1] == "30"
     assert "--env" not in ran
     assert _run_of(ran) == ["make", "deps"]
+    # Let say no more than the trial gave for it.
+    assert cli.caps == [4096]
     # The backend judges nothing: how the run ended is the trial's to read.
     assert (result.exit_code, result.timed_out, result.stdout, result.stderr) == (
         0,
@@ -338,7 +352,7 @@ def test_a_setup_command_is_refused_in_a_sandbox_that_has_a_provider(tmp_path: P
 
     assert str(raised.value) == (
         "a setup command runs in a sandbox with no provider and no network policy: this one has"
-        " both"
+        " a provider"
     )
     assert cli.agent_commands == []
     assert _said(cli) == ["create", "upload", "settle"]

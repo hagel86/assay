@@ -14,24 +14,43 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from assay.eval.sandbox.base import ExecResult, SandboxBackend, SandboxHandle, SandboxSpec
+from assay.eval.sandbox.base import (
+    CredentialBinding,
+    ExecResult,
+    SandboxBackend,
+    SandboxHandle,
+    SandboxLimits,
+    SandboxSpec,
+)
+
+
+def setup_spec(
+    name: str,
+    image: str,
+    work_tree: Path,
+    limits: SandboxLimits,
+    credentials: Sequence[CredentialBinding] = (),
+) -> SandboxSpec:
+    """The spec a setup command's sandbox is made from: a name, the image, the limits and the
+    work tree, and nothing else — no egress, no inputs, no bundle, none of the environment the
+    harness is given. Each credential's variable is in it empty, over anything the image bakes
+    in under its name. A setup command is no harness's and no arm's: it does the same to the
+    tree whatever agent is to work in it."""
+    return SandboxSpec(
+        name=name,
+        image=image,
+        work_tree=work_tree,
+        input_files={},
+        bundle=None,
+        env={binding.env_var: "" for binding in credentials},
+        limits=limits,
+    )
 
 
 def bare_spec(spec: SandboxSpec) -> SandboxSpec:
-    """The spec a setup command's sandbox is made from: the image, the limits and the work
-    tree of ``spec``, and nothing else — no egress, no credential, no inputs, no bundle, none
-    of the environment the harness is given. The credential's variable is in it empty, over
-    anything the image bakes in under its name. A setup command is no harness's and no arm's:
-    it does the same to the tree whatever agent is to work in it."""
-    return SandboxSpec(
-        name=spec.name,
-        image=spec.image,
-        work_tree=spec.work_tree,
-        input_files={},
-        bundle=None,
-        env={binding.env_var: "" for binding in spec.credentials},
-        limits=spec.limits,
-    )
+    """:func:`setup_spec` for ``spec``: its image, limits and work tree, and of its credentials
+    the variables' names alone."""
+    return setup_spec(spec.name, spec.image, spec.work_tree, spec.limits, spec.credentials)
 
 
 @runtime_checkable

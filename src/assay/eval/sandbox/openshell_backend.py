@@ -545,13 +545,14 @@ class OpenShellBackend:
         from assay.eval.sandbox.changes import changed, roots
 
         box = self._standing(handle)
-        if box.spec.egress or box.spec.credentials:
-            # In a sandbox with a provider the command could reach the credential's host, and
-            # the sandbox's credential variable would be in its environment. It runs in none:
-            # `prepare` makes the sandbox it runs in.
+        if box.spec.credentials:
+            # A credential is carried on this backend by a provider, and a sandbox with a
+            # provider is made under a policy with the credential's host in it. In such a one
+            # the command could reach that host, with the sandbox's credential variable in its
+            # environment. It runs in none: `prepare` makes the sandbox it runs in.
             raise SandboxError(
                 "a setup command runs in a sandbox with no provider and no network policy: this"
-                " one has both"
+                " one has a provider"
             )
         before = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
         result = self.exec(
