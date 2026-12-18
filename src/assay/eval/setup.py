@@ -20,7 +20,8 @@ a token of the trial's through.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping, Sequence
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -28,7 +29,7 @@ from typing import cast
 
 from assay.catalog.store import FileCatalog
 from assay.config.redact import scrub
-from assay.eval import trial
+from assay.eval import trial as lifecycle
 from assay.eval.adapters.base import HarnessAdapter
 from assay.eval.grader import Grader
 from assay.eval.sandbox.base import (
@@ -212,7 +213,7 @@ class _AfterSetup:
 
 
 def execute_trial(
-    trial_row: EvalTrial,
+    trial: EvalTrial,
     task: EvalTask,
     arm: ArmSpec,
     adapter: HarnessAdapter,
@@ -226,57 +227,47 @@ def execute_trial(
     secrets: Sequence[str] = (),
     infra_max_attempts: int = 3,
 ) -> TrialExecution:
-    """`trial.execute_trial`, with the setup command the config names for the task's source run
-    on each fresh copy of the tree before the agent's sandbox is made. Where the source names
-    none, it is that, call for call.
+    """`assay.eval.trial.execute_trial`, with the setup command the config names for the
+    task's source run on each fresh copy of the tree before the agent's sandbox is made.
+    Where the source names none, it is that, call for call.
 
     The result is a ``WithSetup`` carrying what was kept of the command. A command that does
     not end as it should ends the trial here as an ``INFRA_ERROR`` by ``setup_failed``, with
     what came of it in the agent log, and the agent's command never runs.
     """
     command = config.setup_for(task.source_id)
-    if command is None:
-        return trial.execute_trial(
-            trial_row,
-            task,
-            arm,
-            adapter,
-            sandbox,
+    tree: _Tree | None = None
+    sandbox_of, trees_of = sandbox, trees
+    if command is not None:
+        if not isinstance(sandbox, SetupSandbox):
+            raise BackendUnsupported(f"the {sandbox.name} backend cannot run a setup command")
+        tree = _Tree(
             trees,
-            grader,
-            config,
-            workdir=workdir,
-            keep_workdirs=keep_workdirs,
-            secrets=secrets,
-            infra_max_attempts=infra_max_attempts,
+            sandbox,
+            command,
+            trial.trial_id,
+            task.image,
+            SandboxLimits(
+                cpus=config.sandbox.cpus,
+                memory_mb=config.sandbox.memory_mb,
+                pids=config.sandbox.pids,
+                tmp_mb=config.sandbox.tmp_size_mb,
+                max_tree_mb=config.sandbox.max_tree_mb,
+            ),
+            config.sandbox.max_log_mb * 1024 * 1024,
+            secrets,
         )
-    if not isinstance(sandbox, SetupSandbox):
-        raise BackendUnsupported(f"the {sandbox.name} backend cannot run a setup command")
-    tree = _Tree(
-        trees,
-        sandbox,
-        command,
-        trial_row.trial_id,
-        task.image,
-        SandboxLimits(
-            cpus=config.sandbox.cpus,
-            memory_mb=config.sandbox.memory_mb,
-            pids=config.sandbox.pids,
-            tmp_mb=config.sandbox.tmp_size_mb,
-            max_tree_mb=config.sandbox.max_tree_mb,
-        ),
-        config.sandbox.max_log_mb * 1024 * 1024,
-        secrets,
-    )
+        # Each stands in for what it wraps, as far as `execute_trial` reads it.
+        sandbox_of = cast(SandboxBackend, _AfterSetup(sandbox, tree))
+        trees_of = cast(TreeCache, tree)
     try:
-        execution = trial.execute_trial(
-            trial_row,
+        execution = lifecycle.execute_trial(
+            trial,
             task,
             arm,
             adapter,
-            # Each stands in for what it wraps, as far as `execute_trial` reads it.
-            cast(SandboxBackend, _AfterSetup(sandbox, tree)),
-            cast(TreeCache, tree),
+            sandbox_of,
+            trees_of,
             grader,
             config,
             workdir=workdir,
@@ -286,13 +277,13 @@ def execute_trial(
         )
     except SetupFailed as failed:
         return WithSetup(
-            trial_id=trial_row.trial_id,
+            trial_id=trial.trial_id,
             outcome=Outcome.INFRA_ERROR,
             error_code=SETUP_FAILED,
             agent_log=failed.log,
-            setup=tree.kept(),
+            setup=tree.kept() if tree is not None else None,
         )
-    return WithSetup.of(execution, tree.kept())
+    return execution if tree is None else WithSetup.of(execution, tree.kept())
 
 
 def record_trial(
@@ -302,11 +293,38 @@ def record_trial(
     *,
     replay: ReplaySpec | None = None,
 ) -> TrialOutcome:
-    """`trial.record_trial`, and then what the trial's setup command said kept for the trial,
-    where its source names one: kept whatever came of the command, so that a trial run again
-    leaves nothing of the command's last run behind."""
-    outcome = trial.record_trial(store, catalog, execution, replay=replay)
+    """`assay.eval.trial.record_trial`, and then what the trial's setup command said kept for
+    the trial, where its source names one: kept whatever came of the command, so that a trial
+    run again leaves nothing of the command's last run behind."""
+    outcome = lifecycle.record_trial(store, catalog, execution, replay=replay)
     if isinstance(execution, WithSetup):
         kept = execution.setup or SetupRecord(execution.trial_id, None, ())
         store.note_setup(kept)
     return outcome
+
+
+def _say(line: str) -> None:
+    print(line, file=sys.stderr)
+
+
+def unsupported(sandbox: SandboxBackend) -> str | None:
+    """Why ``sandbox`` cannot run a setup command, or None where it can: one that is no
+    ``SetupSandbox`` has no ``prepare``, and no trial's setup can run on it."""
+    if isinstance(sandbox, SetupSandbox):
+        return None
+    return f"the {sandbox.name} backend cannot run a setup command"
+
+
+def note_unused(
+    config: EvalConfig, tasks: Sequence[EvalTask], say: Callable[[str], None] = _say
+) -> None:
+    """Say of each setup command the config names for a source no task of ``tasks`` is from,
+    for no trial of the run runs it. Said and not refused: a config may keep a source's command
+    after its tasks have left the selection."""
+    sources = {task.source_id for task in tasks}
+    for named in config.setup:
+        if named.source_id not in sources:
+            say(
+                f"assay: a setup command is named for source {named.source_id!r}, and no selected"
+                " task is from it: no trial runs it"
+            )

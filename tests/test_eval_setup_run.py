@@ -7,6 +7,7 @@ command named for a source no selected task is from is said of, for no trial run
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -28,6 +29,9 @@ _INSTALL = ("make", "deps")
 # Two arms over four tasks, each twice: the trials a seeded catalog plans.
 _TRIALS = 16
 _ARMS = ("arm-a", "arm-b")
+# What the sandbox is asked for each trial: with a setup command, and without one.
+_OF_A_TRIAL = ["create", "setup", "destroy", "create", "exec", "copy_out", "destroy"]
+_AS_ALWAYS = ["create", "exec", "copy_out", "destroy"]
 
 
 def _installed(work: Path) -> None:
@@ -66,6 +70,8 @@ def _run(cfg: EvalConfig, trees: object, sandbox: object, **what: object) -> Run
         sandbox=sandbox,  # type: ignore[arg-type]
         trees=trees,  # type: ignore[arg-type]
         grader=Grader(FakeTestRunner([(0, _pass_log()) for _ in range(n)])),
+        # A resume sweeps what an earlier run left at the Docker daemon; none is asked of it.
+        docker_process=lambda argv, env, timeout: (0, "", ""),
         **what,  # type: ignore[arg-type]
     )
 
@@ -75,29 +81,45 @@ def _kept(run_id: str, cfg: EvalConfig) -> tuple[SetupRecord, ...]:
         return EvalStore(cat).setup_records(run_id)
 
 
-@pytest.mark.parametrize("workers", [1, 3])
 def test_each_trial_of_a_source_with_a_setup_command_has_it_run_before_the_agent(
-    tmp_path: Path, workers: int
+    tmp_path: Path,
 ) -> None:
     plain, trees = _seed_env(tmp_path, n_tasks=4)
     sandbox = _passes(_TRIALS, setup=True)
 
-    out = _run(_config(plain, "src1"), trees, sandbox, workers=workers)
+    out = _run(_config(plain, "src1"), trees, sandbox)
 
     assert (out.exit_code, out.status, out.completed_trials) == (0, "finished", _TRIALS)
     assert out.run_id is not None
     kept = _kept(out.run_id, plain)
-    assert len(kept) == _TRIALS
     assert all((one.seconds, one.held) == (1.0, ("deps",)) for one in kept)
-    asked = [name for name, _ in sandbox.calls]
-    # Each trial: a sandbox for the command, made and gone, and then the agent's.
-    assert asked == ["create", "setup", "destroy", "create", "exec", "copy_out", "destroy"] * (
-        _TRIALS
-    )
     with FileCatalog(plain.catalog_path()) as cat:
         rows = EvalStore(cat).trials(out.run_id)
+    # One record for each trial, and each trial passed with the agent's time its own.
     assert {row.trial_id for row in rows} == {one.trial_id for one in kept}
+    assert len(kept) == _TRIALS
     assert all(row.outcome == "passed" and row.agent_wall_seconds == 0.1 for row in rows)
+    # Each trial: a sandbox for the command, made and gone, and then the agent's.
+    assert [name for name, _ in sandbox.calls] == _OF_A_TRIAL * _TRIALS
+
+
+def test_on_several_workers_each_trial_has_the_command_run_and_its_record_kept(
+    tmp_path: Path,
+) -> None:
+    # Trials take the sandbox's steps in whatever order they come, so every step is the same:
+    # a command that ends well in half a second and changes nothing.
+    plain, trees = _seed_env(tmp_path, n_tasks=4)
+    nothing = FakeExecStep(ExecResult(0, False, "", "", False, 0.5))
+    sandbox = FakeSetupBackend(script=[nothing] * (2 * _TRIALS))
+
+    out = _run(_config(plain, "src1"), trees, sandbox, workers=3)
+
+    assert (out.exit_code, out.completed_trials) == (0, _TRIALS)
+    assert out.run_id is not None
+    kept = _kept(out.run_id, plain)
+    assert len(kept) == _TRIALS
+    assert all((one.seconds, one.held) == (0.5, ()) for one in kept)
+    assert Counter(name for name, _ in sandbox.calls) == Counter(_OF_A_TRIAL * _TRIALS)
 
 
 def test_a_config_that_names_no_setup_command_runs_as_it_always_did(tmp_path: Path) -> None:
@@ -109,9 +131,7 @@ def test_a_config_that_names_no_setup_command_runs_as_it_always_did(tmp_path: Pa
     assert (out.exit_code, out.completed_trials) == (0, _TRIALS)
     assert out.run_id is not None
     assert _kept(out.run_id, plain) == ()
-    assert [name for name, _ in sandbox.calls] == ["create", "exec", "copy_out", "destroy"] * (
-        _TRIALS
-    )
+    assert [name for name, _ in sandbox.calls] == _AS_ALWAYS * _TRIALS
 
 
 def test_a_setup_command_named_for_a_source_no_task_is_from_runs_in_no_trial(
