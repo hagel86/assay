@@ -200,6 +200,79 @@ def test_no_line_joins_the_points_on_either_side_of_an_unreliable_one_left_out(
     assert _lines(drawn)[:2] == [("56", "14", "232", "14"), ("232", "14", "408", "14")]
 
 
+def test_only_the_first_point_after_one_left_out_is_joined_to_nothing(
+    site: Site, tmp_path: Path
+) -> None:
+    """Four runs of a series, the second's arm unreliable: the third is joined to nothing, and
+    the fourth to the third — one point left out cuts the line once."""
+    _lone(
+        tmp_path,
+        ("sound-1", WHOLE, SOUND),
+        ("unsound", SHAKY, SOUND),
+        ("sound-2", WHOLE, SOUND),
+        ("sound-3", WHOLE, SOUND),
+    )
+
+    wide, _ = svg_of(_page(site, {}, cohort=LONE))
+
+    m1, m2 = _lines_of_each_series(wide)
+    assert m1 == [("290.667", "14", "408", "14")]
+    assert m2 == [
+        ("56", "103", "173.333", "103"),
+        ("173.333", "103", "290.667", "103"),
+        ("290.667", "103", "408", "103"),
+    ]
+
+
+def test_a_run_that_finished_no_trial_does_not_join_the_points_beside_one_left_out(
+    site: Site, tmp_path: Path
+) -> None:
+    """A sound run, one whose arm is unreliable and is left out, one that finished no trial and
+    so has no point, and a sound run: the last is joined to nothing. A run with no point of its
+    own hides no cut, and does not heal one either."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        for run_id, outcomes in (
+            ("sound-1", WHOLE),
+            ("unsound", SHAKY),
+            ("bare", None),
+            ("sound-2", WHOLE),
+        ):
+            make_run(
+                store,
+                catalog,
+                configs[AT_HAND],
+                run_id,
+                (ARM_A, ARM_B),
+                status="finished",
+                task_set=LONE,
+                prompt=LONE,
+            )
+            if outcomes is None:  # a trial planned for each arm, none finished
+                store.plan_trials(run_id, [(ARM_A, TASK_ID, 0), (ARM_B, TASK_ID, 0)])
+            else:
+                for arm, ended in ((ARM_A, outcomes), (ARM_B, SOUND)):
+                    for task, outcome in zip((TASK_ID, OTHER_TASK), ended, strict=True):
+                        make_trial(store, run_id, arm, task, outcome)
+            clock.advance(timedelta(days=1))
+
+    wide, _ = svg_of(_page(site, {}, cohort=LONE))
+
+    assert [_at(one) for one in tagged(wide, "mark")] == [
+        ("56", "14"),
+        ("408", "14"),
+        ("56", "103"),
+        ("173.333", "103"),  # the unreliable run's other arm, sound
+        ("408", "103"),
+    ]
+    # one series draws lines and the other none: its two points are kept apart by the one left
+    (drawn,) = _lines_of_each_series(wide)
+    assert drawn == [
+        ("56", "103", "173.333", "103"),
+        ("173.333", "103", "408", "103"),
+    ], "a run with no point joins its neighbours as before"
+
+
 def test_an_unreliable_point_is_drawn_hollow_when_the_page_is_asked_for_it(
     tides: Site, tmp_path: Path
 ) -> None:
