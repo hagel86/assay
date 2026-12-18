@@ -231,8 +231,11 @@ class EvalConfig:
         raise KeyError(arm_id)
 
     def setup_for(self, source_id: str) -> SourceSetup | None:
-        # STUB: the config reads no setup block, and nothing is named.
-        _ = source_id
+        """The setup command the config names for the tasks of source ``source_id``, or None
+        where it names none: their trials run as they always did."""
+        for setup in self.setup:
+            if setup.source_id == source_id:
+                return setup
         return None
 
 

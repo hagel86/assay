@@ -13,7 +13,6 @@ from test_eval_config import _minimal_doc, _write_yaml
 
 from assay.config.errors import ConfigError
 from assay.eval.config import eval_config_hash, load_eval_config, parse_eval_config
-from assay.eval.types import EvalConfig
 
 _INSTALL = ["npm", "ci", "--offline"]
 _NOT_A_TOKEN = "sk-ant-oat01-NOT-A-REAL-TOKEN-0123456789abcdef"
@@ -37,7 +36,7 @@ def test_a_source_s_setup_command_is_read_where_the_setup_block_names_it() -> No
     assert command.timeout == timedelta(minutes=10)
 
 
-def test_a_source_the_block_names_no_command_for_has_none_and_so_has_a_config_without_the_block() -> None:
+def test_a_source_with_no_command_has_none_as_does_a_config_without_the_block() -> None:
     with_block = parse_eval_config(_doc({"sources": {"org/repo": {"command": _INSTALL}}}))
     without = parse_eval_config(_doc())
 
@@ -174,10 +173,11 @@ def test_every_thing_wrong_with_a_block_is_said_at_once() -> None:
             _doc({"sources": {"one/app": {"command": []}, "two/app": {"run": _INSTALL}}})
         )
 
-    assert refused.value.problems == [
+    assert refused.value.problems == (
         "setup.sources.one/app.command: must not be empty",
         "setup.sources.two/app.run: unknown key",
-    ]
+        "setup.sources.two/app.command: expected a list of strings",
+    )
 
 
 def test_the_setup_a_config_names_is_part_of_what_the_config_is() -> None:
