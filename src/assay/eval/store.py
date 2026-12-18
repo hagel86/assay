@@ -121,6 +121,16 @@ class DenialRow:
 
 
 @dataclass(frozen=True)
+class SetupRecord:
+    """What a trial kept of its setup command: how long it took — None where it could not
+    run — and the outermost paths it changed, which were left out of the patch."""
+
+    trial_id: str
+    seconds: float | None
+    held: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class RunStatus:
     run: EvalRun
     by_status: Mapping[str, int]
@@ -644,6 +654,11 @@ class EvalStore:
             total_egress_denied=denied,
             denials=self.denials(run_id),
         )
+
+    def setup_records(self, run_id: str) -> tuple[SetupRecord, ...]:
+        # STUB: no trial's setup is kept, and this says none was.
+        _ = run_id
+        return ()
 
     def put_artifact(
         self,
