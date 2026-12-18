@@ -228,12 +228,30 @@ def test_an_interrupt_between_a_trial_s_claim_and_its_submission_puts_it_back(
 
 
 class _Leaving(FakeBackend):
-    """A sandbox whose command for arm-a ends the process it runs in."""
+    """A sandbox whose command for arm-a ends the process it runs in; the command of arm-b
+    ends once the run has put its trials back, not before."""
+
+    def __init__(self, freed: threading.Event, **what: Any) -> None:
+        super().__init__(**what)
+        self._freed = freed
 
     def exec(self, handle: Any, argv: Sequence[str], **what: Any) -> ExecResult:
         if handle.spec.allowed_models == ("m1",):
             raise SystemExit("the worker was asked to end")
+        assert self._freed.wait(timeout=20), "this trial ended before the run put its trials back"
         return ExecResult(0, False, "", "", False, 0.0)
+
+
+class _PuttingBack(EvalStore):
+    """A store that says when it is asked to put a trial back."""
+
+    def __init__(self, freed: threading.Event, *args: Any, **what: Any) -> None:
+        super().__init__(*args, **what)
+        self._freed = freed
+
+    def requeue_trial(self, trial_id: str) -> None:
+        super().requeue_trial(trial_id)
+        self._freed.set()
 
 
 def _every_row(cfg: EvalConfig) -> list[EvalTrial]:
@@ -247,18 +265,21 @@ def test_what_ends_the_run_other_than_an_interrupt_puts_the_trials_back_before_i
     tmp_path: Path,
 ) -> None:
     # Not an interrupt: what leaves is `SystemExit`, and it goes on leaving once every trial
-    # the run still holds is put back, so that none says it is running.
+    # the run still holds is put back, so that none says it is running. Two at once, and the
+    # trial beside the one that ended the run is still waiting when the run lets go.
     cfg, trees = _seed_env(tmp_path, n_tasks=1)
+    freed = threading.Event()
 
     with pytest.raises(SystemExit, match="the worker was asked to end"):
         run_eval(
             cfg,
             epochs=1,
             workers=2,
-            adapter_factory=lambda spec: _AnsweringAdapter(spec),
-            sandbox=_Leaving(script=[]),
+            store_factory=lambda cat: _PuttingBack(freed, cat),
+            sandbox=_Leaving(freed, script=[]),
             trees=trees,
             grader=_graded(2),
+            adapter_factory=lambda spec: _AnsweringAdapter(spec),
         )
 
     assert sorted((row.status, row.outcome) for row in _every_row(cfg)) == [
@@ -272,15 +293,17 @@ def test_what_ends_the_run_other_than_an_interrupt_puts_the_trial_back_with_one_
 ) -> None:
     cfg, trees = _seed_env(tmp_path, n_tasks=1)
 
+    freed = threading.Event()
+    freed.set()
     with pytest.raises(SystemExit, match="the worker was asked to end"):
         run_eval(
             cfg,
             epochs=1,
             workers=1,
-            adapter_factory=lambda spec: _AnsweringAdapter(spec),
-            sandbox=_Leaving(script=[]),
+            sandbox=_Leaving(freed, script=[]),
             trees=trees,
             grader=_graded(2),
+            adapter_factory=lambda spec: _AnsweringAdapter(spec),
         )
 
     assert sorted((row.status, row.outcome) for row in _every_row(cfg)) == [
