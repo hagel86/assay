@@ -5,6 +5,7 @@ names, as the Docker backend's copy does."""
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 from collections.abc import Sequence
 from datetime import timedelta
@@ -65,7 +66,11 @@ class FakeSetupBackend(FakeBackend):
                 env=None,
             ), roots(changed(before, describe(work)))
         finally:
-            self.calls.pop()  # `exec` kept its own call: it was the setup command's
+            # `exec` kept its own record of the run. It was the setup command's, and the one
+            # above is the record of it: taken out by what it is, for where several trials run
+            # at once another command's record may have come after it.
+            with contextlib.suppress(ValueError):
+                self.calls.remove(("exec", (tuple(argv), None, timeout, max_output_bytes)))
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         assert isinstance(handle, FakeHandle)
