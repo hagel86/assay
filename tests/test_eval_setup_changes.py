@@ -557,6 +557,22 @@ def test_what_the_base_held_is_put_back_where_the_agent_took_its_directory_away(
     assert describe(tree) == describe(base)
 
 
+def test_a_special_file_the_command_made_is_taken_away(tmp_path: Path) -> None:
+    # A fifo and a socket are neither a file nor a directory to the tree, and the patch refuses
+    # them: what the command made is taken away all the same.
+    base = _tree(tmp_path / "base", **{"spool/keep.txt": "kept\n"})
+    tree = tmp_path / "tree"
+    shutil.copytree(base, tree)
+    os.mkfifo(tree / "spool" / "made.pipe")
+    os.mkfifo(tree / "spool" / "made.sock")
+
+    as_before(base, tree, ("spool/made.pipe", "spool/made.sock"))
+
+    assert not os.path.lexists(tree / "spool" / "made.pipe")
+    assert not os.path.lexists(tree / "spool" / "made.sock")
+    assert describe(tree) == describe(base)
+
+
 def test_a_directory_the_command_made_is_taken_away_whole_however_deep(tmp_path: Path) -> None:
     base = _tree(tmp_path / "base", **{"README": "read\n"})
     tree = tmp_path / "tree"

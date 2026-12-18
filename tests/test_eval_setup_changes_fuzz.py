@@ -68,6 +68,23 @@ def test_whatever_a_sandbox_writes_is_read_as_paths_under_the_tree_or_refused(te
 
 @given(_PATH)
 @settings(max_examples=150, deadline=None)
+def test_a_path_said_to_be_runnable_that_the_listing_does_not_name_a_file_is_refused(
+    path: str,
+) -> None:
+    # The line that says a file's owner may run it names a path the listing must have named a
+    # file: one it named a directory, a link, another entry or nothing at all is refused.
+    for written in (
+        f"x ./{path}\n",
+        f"d ./{path}\nx ./{path}\n",
+        f"l {_written('elsewhere')}\t./{path}\nx ./{path}\n",
+        f"o ./{path}\nx ./{path}\n",
+    ):
+        with pytest.raises(SandboxError, match="cannot read the listing of the work tree"):
+            read_listing(written)
+
+
+@given(_PATH)
+@settings(max_examples=150, deadline=None)
 def test_a_path_that_climbs_or_holds_an_empty_or_dotted_part_is_refused(path: str) -> None:
     for written in (
         f"./{path}/../x",
@@ -81,6 +98,12 @@ def test_a_path_that_climbs_or_holds_an_empty_or_dotted_part_is_refused(path: st
     ):
         with pytest.raises(SandboxError, match="cannot read the listing of the work tree"):
             read_listing(f"d {written}\n")
+
+
+def _written(target: str) -> str:
+    """A link's target as the listing writes it: its bytes in hex and the line break `readlink`
+    ends them with."""
+    return target.encode().hex() + "0a"
 
 
 _FIXED = (".git", "link", "empty")  # what the example makes beside the files it draws
