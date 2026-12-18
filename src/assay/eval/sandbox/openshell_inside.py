@@ -1,6 +1,6 @@
 """What runs inside a sandbox for the backend, and what comes back from it (EV19).
 
-The backend sends five scripts in with ``sandbox exec`` and one archive in with ``sandbox
+The backend sends seven scripts in with ``sandbox exec`` and one archive in with ``sandbox
 upload``, and reads the sandbox's log back. Each script's first line names it, so that a
 double can tell the backend's commands from the agent's, and each says what it has to say one
 fact to a line. ``sh`` in a task image is dash: no script has a bashism.
@@ -76,10 +76,15 @@ echo "@GROUPS@$(groups_of | sort -u | tr '\\n' ' ')"
 )
 
 # Arguments: none. The work tree listed for what it holds, so that a backend can tell what a
-# command changed there: what `cksum` says of each file; a line for each file whose owner may
-# run it; one for each directory; and one for each link, with where it points, and for each
-# entry that is neither a file, a link nor a directory. A link's target is written as its bytes
-# in hex, with the line break `readlink` ends it with, since a tab or a line break in the
+# command changed there: what `cksum` says of each file, its checksum and its size; a line for
+# each file whose owner may run it; one for each directory; and one for each link, with where it
+# points, and for each entry that is neither a file, a link nor a directory. A file's name on
+# its line is the one `find` gave and not the one `cksum` wrote, as not every `cksum` writes a
+# name as it is: uutils' writes one holding a backslash or a line break behind a leading
+# backslash, the backslash doubled. The checksums of a batch of files are given back to that
+# batch, one to a file in order; a line fewer than the files, or one more, ends the command, as
+# the one missing would pass the next file's checksum on. A link's target is written as its
+# bytes in hex, with the line break `readlink` ends it with, since a tab or a line break in the
 # target itself would break the line. The top-level `.git` is left out, as the patch leaves it.
 # A file that cannot be read is no line, so the listing fails rather than say less than the
 # tree holds. No bashism.
@@ -87,7 +92,16 @@ LIST = _script(
     """@MARK@list
 where=/work
 cd "$where" || exit 1
-find . -mindepth 1 -path ./.git -prune -o -type f -exec cksum {} + || exit 1
+find . -mindepth 1 -path ./.git -prune -o -type f -exec sh -c \
+    'sums=$(cksum "$@") || exit 1
+    printf "%s\\n" "$sums" | {
+        for p; do
+            read -r crc size _ || exit 1
+            printf "%s %s %s\\n" "${crc#\\\\}" "$size" "$p"
+        done
+        read -r _ && exit 1
+        exit 0
+    }' sh {} + || exit 1
 find . -mindepth 1 -path ./.git -prune -o -type d -exec sh -c \
     'for p; do printf "d %s\\n" "$p"; done' sh {} + || exit 1
 find . -mindepth 1 -path ./.git -prune -o -type f -perm -100 -exec sh -c \
