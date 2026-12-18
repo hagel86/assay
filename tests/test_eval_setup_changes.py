@@ -387,6 +387,23 @@ def test_a_listing_is_read_as_a_description() -> None:
     assert read_listing("") == {}
 
 
+def test_a_path_with_a_space_in_it_and_a_capital_is_read_as_it_is_named() -> None:
+    # The first space of a line says its kind and the rest is the path, whatever the path holds:
+    # a space parts nothing on it.
+    said = (
+        "d ./My Dir\n"
+        "1479881546 3 ./My Dir/a file.txt\n"
+        "x ./My Dir/a file.txt\n"
+        "l 610a\t./My Dir/X link\n"
+    )
+
+    assert read_listing(said) == {
+        "My Dir": "d",
+        "My Dir/a file.txt": "f+3:1479881546",
+        "My Dir/X link": "la",
+    }
+
+
 @pytest.mark.parametrize(
     "line",
     [
