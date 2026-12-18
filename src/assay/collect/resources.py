@@ -3,7 +3,8 @@ source: the processor count and the memory its validations run under."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypeVar, cast
+from collections.abc import Callable
+from typing import TYPE_CHECKING, TypeVar
 
 from assay.config.errors import ConfigError
 from assay.config.resources import cpus_of, mib_of
@@ -35,9 +36,9 @@ def with_limits(runner: _R, source: SourceConfig) -> _R:
     limits = limits_of(source.environment.resources)
     if limits is None:
         return runner
-    giver = getattr(runner, "limited", None)
+    giver: Callable[[DockerLimits], _R] | None = getattr(runner, "limited", None)
     if giver is None:
         raise ConfigError(
             [f"sources[{source.id}].environment.resources: the test runner cannot be given limits"]
         )
-    return cast(_R, giver(limits))
+    return giver(limits)

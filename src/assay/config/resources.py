@@ -6,8 +6,11 @@ from __future__ import annotations
 import re
 from typing import Any, Protocol
 
-_CPU = re.compile(r"[0-9]+(?:\.[0-9]+)?")
-_MEMORY = re.compile(r"([0-9]+)(Mi|Gi|Ti)")
+# Six digits of processors, and of their fraction; twelve of a memory in MiB, a zettabyte and
+# more. No machine names more, and read as more they are no number: a float of a longer text is
+# an infinity, and a whole number of more digits than Python reads is its error, not a refusal.
+_CPU = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6})?")
+_MEMORY = re.compile(r"([0-9]{1,12})(Mi|Gi|Ti)")
 # How many MiB one of each unit of memory names.
 _MIB_OF = {"Mi": 1, "Gi": 1024, "Ti": 1024 * 1024}
 _CPU_MESSAGE = 'expected a positive number, written as "4" or "0.5"'
