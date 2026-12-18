@@ -330,6 +330,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their own. The digest of every collector config changes once more, as `concurrency` lost a
   field that took part in the document's digest and in no source's, so a run interrupted before
   this version cannot be resumed after it.
+- `environment.resources` limits the collector's test containers of a source. `cpu` is a positive
+  number, whole or decimal, written as text, and `memory` a whole number of `Mi`, `Gi` or `Ti`;
+  the loader refuses any other text for either, where it took any string before. Every container
+  the collector starts for the source — its smoke run, its runs of A, B and C and its repeats —
+  runs under them, and a source that names one of the two limits that one alone. Before, the
+  config read the setting and nothing else did, and the containers ran with no limit of
+  processors or of memory; a source that names neither still runs so. Under a runner that cannot
+  be given limits, a source that names either is a config error before its lease is taken. No
+  digest moves: both values are kept as written. A record carries neither, and a trial's sandbox
+  is limited by the eval config's `sandbox.cpus` and `sandbox.memory` as before.
 - The review app's raw report, on a run's page, and its raw comparison, on the compare page,
   stand in a closed `<details>` under a summary that names them — "What `assay eval report
   --json` prints" — where each stood open on the page.
