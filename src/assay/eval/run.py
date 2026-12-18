@@ -665,13 +665,14 @@ def run_eval(
                             agent_log=scrub(str(exc), secrets),
                         )
                     record_trial(store, cat, execution, replay=config.replay)
-                except BaseException as ended:
-                    # The trial is the run's until its result is recorded: an interrupt, or
-                    # anything else that is no error of the trial's, puts it back first.
+                except KeyboardInterrupt:
                     _put_back(store, run_id, (trial,))
-                    if not isinstance(ended, KeyboardInterrupt):
-                        raise
                     return by_user()
+                except BaseException:
+                    # The trial is the run's until its result is recorded: anything else that
+                    # is no error of the trial's puts it back first, and goes on leaving.
+                    _put_back(store, run_id, (trial,))
+                    raise
                 guard.record(execution)
                 if stopped_for is None:
                     stopped_for = _stops_run(execution) or guard.may_start()
@@ -685,6 +686,16 @@ def run_eval(
             # Every trial the run has claimed from the moment it has it: what an ending of the
             # run puts back, passing over those whose result is recorded by then.
             claimed: list[EvalTrial] = []
+
+            def let_go() -> None:
+                """What the run does before an interrupt takes it down, or before anything else
+                that is no error of a trial's goes on leaving: nothing more is waited for, and
+                every trial still held is put back, so that none is left saying it is running
+                with nothing going on."""
+                for fut in in_flight:
+                    fut.cancel()
+                _put_back(store, run_id, claimed)
+
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 try:
                     while True:
@@ -745,17 +756,14 @@ def run_eval(
                             guard.record(execution)
                             if stopped_for is None:
                                 stopped_for = _stops_run(execution) or guard.may_start()
-                except BaseException as ended:
-                    # An interrupt takes the run down from here, and anything else that is no
-                    # `Exception` goes on leaving — both once every trial the run still holds
-                    # is put back, the claimed whose result is not recorded, so that none is
-                    # left running with nothing going on.
-                    for fut in in_flight:
-                        fut.cancel()
-                    _put_back(store, run_id, claimed)
-                    if not isinstance(ended, KeyboardInterrupt):
-                        raise
+                except KeyboardInterrupt:
+                    let_go()
                     return by_user()
+                except BaseException:
+                    # Anything else that is no `Exception` goes on leaving, once every trial
+                    # the run still holds is put back.
+                    let_go()
+                    raise
             # A rejected credential says how every trial left would end, so it comes first.
             if stopped_for is not None and _has_pending(store, run_id):
                 return interrupted(stopped_for)
