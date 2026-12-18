@@ -233,6 +233,18 @@ def test_a_cap_that_no_backend_counts_is_passed_over(paired: Site, tmp_path: Pat
     assert _cap_note(beside) == "" and _cap_note(alone) == ""
 
 
+def test_a_run_met_a_second_time_does_not_end_the_reading_of_the_runs(
+    paired: Site, tmp_path: Path
+) -> None:
+    """Both arms of a run that recorded its rule are chosen, and after them a run that recorded
+    none: the note names the second all the same — the runs are read on past a run met again."""
+    _stored(tmp_path, [(KEPT, (ARM_A, ARM_B), RULE, {}), (OLD, (ARM_A,), None, {})])
+
+    page = paired.get(_compare_path(f"{KEPT}:{ARM_A}", f"{KEPT}:{ARM_B}", f"{OLD}:{ARM_A}")).text
+
+    assert _cap_note(page) == flagged(f"{UNRECORDED} for {OLD}.")
+
+
 def test_a_run_s_id_is_shown_as_text_in_the_cap_note(paired: Site, tmp_path: Path) -> None:
     """A run whose id holds markup is named as text, and never as markup."""
     hostile = f"old{HOSTILE}"
