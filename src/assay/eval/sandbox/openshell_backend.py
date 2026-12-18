@@ -493,6 +493,18 @@ class OpenShellBackend:
             wall_seconds=wall,
         )
 
+    def prepare(
+        self,
+        spec: SandboxSpec,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        """STUB: no sandbox is made of the spec and the command does not run."""
+        _ = spec, argv, timeout, max_output_bytes
+        return ExecResult(None, False, "", "", False, 0.0), ()
+
     def setup(
         self,
         handle: SandboxHandle,

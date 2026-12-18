@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 
-from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxHandle
+from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxHandle, SandboxSpec
 from assay.eval.sandbox.changes import changed, describe, roots
 from assay.eval.sandbox.docker_backend import _leaving_out
 from assay.testing.fake_sandbox import FakeBackend, FakeHandle
@@ -21,6 +21,18 @@ class FakeSetupBackend(FakeBackend):
     next step of the script: what that step's ``mutate`` does to the work tree is what the
     command changed. Each call is kept in ``calls``: ``("setup", (argv, "none", timeout,
     max_output_bytes))``, the network named as the one it ran on."""
+
+    def prepare(
+        self,
+        spec: SandboxSpec,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        """STUB: no sandbox is made of the spec and the command does not run."""
+        _ = spec, argv, timeout, max_output_bytes
+        return ExecResult(None, False, "", "", False, 0.0), ()
 
     def setup(
         self,

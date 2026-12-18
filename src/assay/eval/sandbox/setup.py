@@ -14,12 +14,32 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Protocol
 
-from assay.eval.sandbox.base import ExecResult, SandboxBackend, SandboxHandle
+from assay.eval.sandbox.base import ExecResult, SandboxBackend, SandboxHandle, SandboxSpec
 
 
 class SetupSandbox(SandboxBackend, Protocol):
     """A sandbox backend that runs a setup command, and leaves what a trial names out of the
     copy it takes of the tree."""
+
+    def prepare(
+        self,
+        spec: SandboxSpec,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        """Run the setup command ``argv`` on ``spec``'s work tree before any sandbox of the
+        agent's is made, and answer as ``setup`` does.
+
+        The sandbox the command runs in is made from the spec's image, limits and work tree
+        alone, and is gone when this returns, whatever came of the command: no network, no
+        credential, no gateway, none of the inputs, the bundle or the environment the harness
+        is given. On the Docker backend the tree is the host's, mounted; on the OpenShell
+        backend it is the sandbox's own, and the tree the sandbox hands back stands on the host
+        in place of the one sent. What cannot be run, listed or brought back is the sandbox's
+        own refusal (``SandboxError``); how the command ended is the trial's to read."""
+        ...
 
     def setup(
         self,
