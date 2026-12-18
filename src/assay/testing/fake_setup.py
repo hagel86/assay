@@ -1,18 +1,18 @@
 """A sandbox that can run a setup command, for tests: the fake backend as the Docker one is
 where a setup command runs. The command's step changes the tree the sandbox mounts; what it
 changed is read off that tree, on the host; and the copy of the tree leaves out what a trial
-names."""
+names, as the Docker backend's copy does."""
 
 from __future__ import annotations
 
-import os
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 
 from assay.eval.sandbox.base import ExecResult, SandboxHandle
 from assay.eval.sandbox.changes import changed, describe, roots
+from assay.eval.sandbox.docker_backend import _leaving_out
 from assay.testing.fake_sandbox import FakeBackend, FakeHandle
 
 
@@ -53,24 +53,4 @@ class FakeSetupBackend(FakeBackend):
         self.calls.append(("copy_out", dest))
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(
-            handle.spec.work_tree,
-            dest,
-            symlinks=True,
-            ignore=_leaving_out(exclude) if exclude else None,
-        )
-
-
-def _leaving_out(paths: Sequence[str]) -> Callable[[str, list[str]], list[str]]:
-    """What ``shutil.copytree`` is to leave out at each directory it reaches: the names that,
-    as paths from the tree's root, are among ``paths``."""
-    left_out = set(paths)
-    root: list[str] = []
-
-    def ignore(where: str, names: list[str]) -> list[str]:
-        if not root:
-            root.append(where)
-        under = os.path.relpath(where, root[0])
-        return [one for one in names if (one if under == "." else f"{under}/{one}") in left_out]
-
-    return ignore
+        shutil.copytree(handle.spec.work_tree, dest, symlinks=True, ignore=_leaving_out(exclude))
