@@ -42,10 +42,21 @@ def _file(root: Path, name: str, data: bytes, mode: int = 0o644) -> Path:
     return path
 
 
-def _sh(script: str, args: Sequence[str], cwd: Path) -> tuple[int, str]:
-    """Run one of the backend's scripts under this machine's ``sh``, as a sandbox runs it."""
+def _sh(
+    script: str, args: Sequence[str], cwd: Path, *, first: Path | None = None
+) -> tuple[int, str]:
+    """Run one of the backend's scripts under this machine's ``sh``, as a sandbox runs it. With
+    ``first``, the programs in it stand before the system's own on the PATH."""
+    given = dict(os.environ)
+    if first is not None:
+        given["PATH"] = os.pathsep.join([str(first), given["PATH"]])
     done = subprocess.run(
-        ["sh", "-c", script, "sh", *args], cwd=cwd, capture_output=True, text=True, check=False
+        ["sh", "-c", script, "sh", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=given,
     )
     return done.returncode, done.stdout
 
@@ -53,11 +64,17 @@ def _sh(script: str, args: Sequence[str], cwd: Path) -> tuple[int, str]:
 def _listed(tree: Path) -> str:
     """What the listing says of ``tree``: run as a sandbox runs it, from where the tree stands
     in place of the sandbox's ``/work``."""
-    script = LIST.replace("where=/work\n", f"where={tree}\n")
-    assert script != LIST
+    script = _listing_of(tree)
     code, out = _sh(script, (), tree)
     assert code == 0, out
     return out
+
+
+def _listing_of(tree: Path) -> str:
+    """The listing as a sandbox runs it, from where ``tree`` stands in place of ``/work``."""
+    script = LIST.replace("where=/work\n", f"where={tree}\n")
+    assert script != LIST
+    return script
 
 
 def _same_kind(described: dict[str, str]) -> dict[str, str]:
@@ -392,7 +409,60 @@ def test_the_listing_fails_where_a_file_cannot_be_read(tmp_path: Path) -> None:
     kept = _file(tmp_path / "work", "secret.txt", b"hidden")
     kept.chmod(0)
 
-    code, out = _sh(LIST.replace("where=/work\n", f"where={kept.parent}\n"), (), kept.parent)
+    code, out = _sh(_listing_of(kept.parent), (), kept.parent)
+
+    assert code != 0, out
+
+
+def _cksum_of(where: Path, body: str) -> Path:
+    """A directory whose ``cksum`` is a script of ``body``'s: the system's own is ``$cksum``
+    to it. The directory stands first on the PATH."""
+    where.mkdir(parents=True, exist_ok=True)
+    said = where / "cksum"
+    said.write_text(
+        "#!/bin/sh\n" + body.replace("$cksum", shutil.which("cksum") or "cksum"),
+        encoding="utf-8",
+    )
+    said.chmod(0o755)
+    return where
+
+
+def test_the_listing_names_a_file_by_its_name_however_cksum_writes_the_name(
+    tmp_path: Path,
+) -> None:
+    # Not every cksum writes a name as it is: uutils' writes one holding a backslash or a line
+    # break behind a leading backslash, the backslash doubled. The name a line of the listing
+    # carries is the one find gave the file, never the one cksum wrote.
+    tree = _tree(
+        tmp_path / "work",
+        **{"a\\b.txt": "one\n", "back\\slash": "two\n", "plain.txt": "three\n"},
+    )
+    written = _cksum_of(
+        tmp_path / "bin",
+        r"""
+        for name; do
+            sum=$($cksum < "$name")
+            case $name in
+            *\\*) printf '\\%s %s\n' "$sum" "$(printf '%s' "$name" | sed 's/\\/\\\\/g')" ;;
+            *) printf '%s %s\n' "$sum" "$name" ;;
+            esac
+        done
+        """,
+    )
+
+    code, out = _sh(_listing_of(tree), (), tree, first=written)
+
+    assert code == 0, out
+    assert sorted(read_listing(out)) == ["a\\b.txt", "back\\slash", "plain.txt"]
+
+
+def test_the_listing_fails_where_cksum_leaves_a_file_out(tmp_path: Path) -> None:
+    # A line for every file find named, and no more: one missing would pass the next file's
+    # checksum to it, and half a listing would read as a tree of fewer files.
+    tree = _tree(tmp_path / "work", a="one\n", b="two\n", c="three\n")
+    written = _cksum_of(tmp_path / "bin", '$cksum "$@" | sed \'$d\'' + "\n")
+
+    code, out = _sh(_listing_of(tree), (), tree, first=written)
 
     assert code != 0, out
 
