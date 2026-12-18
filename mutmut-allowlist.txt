@@ -602,3 +602,8 @@ assay.eval.run.x_run_eval__mutmut_673@6b7e7673: wall_stopped is read by its trut
 
 # web.charts: a codec's name
 assay.web.charts.x__falls_on__mutmut_6@9bae04d8: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+assay.eval.sandbox.changes.x__ancestors__mutmut_6@1a3660e2: one part earlier the loop joins no parts, to an empty string: no path, and in no set of paths
+assay.eval.sandbox.changes.x__file__mutmut_12@6ef9888a: hashlib names its digests ASCII case-insensitively ("sha256" and "SHA256" are one)
+assay.eval.sandbox.changes.x_read_listing__mutmut_16@9ee980c0: a link's line split at its last tab instead of its first is refused the same where it holds a second: by the target's hex, or by the tab in the path
+assay.eval.sandbox.changes.x_read_listing__mutmut_85@30a50ebc: a path the listing named no file for is read as what nothing holds, "" or "XXXX": neither begins with "f-", and the listing is refused either way
+assay.eval.sandbox.openshell_inside.x__add_tree__mutmut_6@fdfde638: `recursive=None` is as false as `False` to `tarfile.add`, which adds the one path it is given and nothing under it
