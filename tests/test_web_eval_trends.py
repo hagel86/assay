@@ -23,7 +23,7 @@ from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import TOKEN, TOKEN_ENV, Site, build, served
 from test_web_charts import _at, _time_marks, attr, by_id, svg_of, tagged, text_of
-from test_web_eval_compare_page import CAP_NOTE, THIRD, caption, head_of
+from test_web_eval_compare_page import THIRD, cap_note, caption, head_of
 from test_web_eval_pages import (
     ARM_A,
     ARM_B,
@@ -1048,7 +1048,7 @@ def test_the_cap_note_stands_over_the_trends_where_a_run_of_the_cohort_set_a_cap
 ) -> None:
     """The note on the rule a per-trial token cap is counted by stands over the timeline where
     any run of the cohort set a cap, above its title, and nowhere where none did."""
-    assert f'<p class="flag">{CAP_NOTE}</p>' not in _shown(tides)
+    assert "token-cap rule" not in _shown(tides)
     with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
         _tide(
             store,
@@ -1062,9 +1062,10 @@ def test_the_cap_note_stands_over_the_trends_where_a_run_of_the_cohort_set_a_cap
         )
     page = _shown(tides)
 
-    assert f'<p class="flag">{CAP_NOTE}</p>\n<h3>{charts.TIMELINE_TITLE}</h3>\n<svg role="img"' in (
-        page
-    )
+    assert (
+        f'<p class="flag">{cap_note("capped")}</p>\n<h3>{charts.TIMELINE_TITLE}</h3>\n'
+        '<svg role="img"'
+    ) in page
 
 
 def test_the_page_reads_the_config_a_run_stored_and_no_log(
@@ -1325,7 +1326,7 @@ def test_the_timeline_follows_the_form_and_nothing_follows_the_form_with_no_coho
     shown = _shown(tides)
     follows = f'</form>\n<h2>Timeline</h2>\n<h3>{charts.TIMELINE_TITLE}</h3>\n<svg role="img"'
     assert follows in shown, shown[-400:]
-    assert f'<p class="flag">{CAP_NOTE}</p>' not in shown
+    assert "token-cap rule" not in shown
     assert "</form>\n\n</main>" in tides.get(TIDES).text, "nothing follows the form"
 
 

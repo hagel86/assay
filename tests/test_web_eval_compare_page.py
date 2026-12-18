@@ -609,10 +609,11 @@ def test_pairwise_p_is_labelled_holm_adjusted_with_more_than_two_arms_and_raw_wi
 COHORT = "cohort-2026-12-05"  # two arms over two tasks, its hashes unlike any other run's
 CAPPED = "capped-2026-12-06"  # a run of one arm over the same tasks, its budget setting a cap
 SHELL = "openshell-2026-12-06"  # the same, on another sandbox backend
-CAP_NOTE = (
-    "Token-cap counting changed in PR #271 (cache reads now count a tenth); "
-    "runs are not marked with the rule they used."
-)
+
+
+def cap_note(run: str) -> str:
+    """What a page says of a capped ``run`` that recorded no rule."""
+    return f"The token-cap rule is not recorded (made before PR #271) for {run}."
 
 
 @pytest.fixture
@@ -756,11 +757,11 @@ def test_compare_prints_the_cap_rule_note_when_a_run_has_a_per_trial_cap(differi
     capped = differing.get(_compare_path(f"{PAIR}:{ARM_A}", f"{CAPPED}:{ARM_A}")).text
     uncapped = differing.get(_compare_path(f"{PAIR}:{ARM_A}", f"{SHELL}:{ARM_A}")).text
 
-    assert f'<p class="flag">{CAP_NOTE}</p>\n' in capped
+    assert f'<p class="flag">{cap_note(CAPPED)}</p>\n' in capped
     assert "PR #271" not in uncapped
     # the note is all that stands between the picker and the cohort header; without it nothing
     above, _, _ = capped.partition("<h2>Cohort</h2>")
-    assert above.endswith(f'<p class="flag">{CAP_NOTE}</p>\n')
+    assert above.endswith(f'<p class="flag">{cap_note(CAPPED)}</p>\n')
     above, _, _ = uncapped.partition("<h2>Cohort</h2>")
     assert above.endswith("</form>\n")
 
@@ -787,7 +788,7 @@ def test_the_cap_rule_note_stands_where_only_an_arm_of_another_cohort_set_a_cap(
     page = unlike.get(_compare_path(f"{PAIR}:{ARM_A}", f"{CAPPED}:{ARM_A}")).text
 
     assert "not charted: other cohort" in page, "the capped run is of another cohort"
-    assert f'<p class="flag">{CAP_NOTE}</p>\n<h2>Cohort</h2>' in page
+    assert f'<p class="flag">{cap_note(CAPPED)}</p>\n<h2>Cohort</h2>' in page
 
 
 # --- the arms charted: a table of each, and a chart -------------------------------------------

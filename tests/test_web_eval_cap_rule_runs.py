@@ -121,8 +121,8 @@ def _trend_note(page: str) -> str:
 
 
 def flagged(said: str) -> str:
-    """A note as each page flags it."""
-    return f'<p class="flag">{said}</p>\n'
+    """A note as each page flags it: the words as a page holds them, escaped."""
+    return f'<p class="flag">{shown(said)}</p>\n'
 
 
 def _unknown(rule: str) -> str:
@@ -241,7 +241,7 @@ def test_a_run_s_id_is_shown_as_text_in_the_cap_note(paired: Site, tmp_path: Pat
     page = paired.get(_compare_path(f"{hostile}:{ARM_A}", f"{KEPT}:{ARM_A}")).text
 
     assert HOSTILE not in page, "the id is shown as text and is never read as markup"
-    assert _cap_note(page) == flagged(f"{UNRECORDED} for {shown(hostile)}.")
+    assert _cap_note(page) == flagged(f"{UNRECORDED} for {hostile}.")
 
 
 # --- the trends page ----------------------------------------------------------------------------

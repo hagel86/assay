@@ -419,15 +419,13 @@ _COHORT = """<h2>Cohort</h2>
 _WARNINGS = '<ul class="warnings">\n{items}</ul>\n'
 _WARNING = "<li>{said}</li>\n"
 _BUDGET_DIFFERS = "differs among these arms"
-_CAP_RULE = (
-    "Token-cap counting changed in PR #271 (cache reads now count a tenth); "
-    "runs are not marked with the rule they used."
-)
 # How the per-trial token cap counts, by the name of the rule a run recorded when it was
 # planned. A name stands for one rule for good: a new rule takes a new name, and the old one
 # keeps wording the runs that recorded it.
 _CAP_RULES = {"cache_read_tenth": "a token read from the provider's cache counts as a tenth of one"}
 _RULE_NOT_RECORDED = "rule not recorded (made before PR #271)"
+_CAP_RULE_DIFFERS = "The token-cap rule differs"
+_CAP_RULE_UNRECORDED = "The token-cap rule is not recorded (made before PR #271)"
 _CAP_NOTE = '<p class="flag">{said}</p>\n'
 _ROWGROUP = '<tr><th scope="rowgroup" colspan="3">{name} ({count})</th></tr>\n'
 _TASK_GROUP = "<tbody>\n" + _ROWGROUP + "{rows}</tbody>\n"
@@ -878,7 +876,9 @@ def _compare_page(
             diff = _task_diff(t, store, arms, pair)
             groups = cohorts(store, *arms)
             cohort = _charted(groups, pair)
-            view = _cap_note(t, groups) + _cohort(t, cohort)
+            # the cap note reads every run with an arm chosen, of the cohort charted or of another
+            view = _cap_note(t, [member.run for one in groups for member in one.members])
+            view += _cohort(t, cohort)
             reports = _reports(store, catalog, config, cohort, {})
             # what each arm charted cost in agent time, then in tokens
             measures = _measures(t, store, cohort, reports)
@@ -1189,11 +1189,32 @@ def _dots_note(
     )
 
 
-def _cap_note(t: Pen, groups: Sequence[Cohort]) -> str:
-    """The note on the rule a per-trial token cap is counted by, where a run of any arm
-    chosen set a cap; no rule is recorded with a run, so the note is the page's."""
-    capped = any(per_trial_cap(member.run.budget_json) for one in groups for member in one.members)
-    return _CAP_NOTE.format(said=t(_CAP_RULE)) if capped else ""
+def _cap_note(t: Pen, runs: Sequence[EvalRun]) -> str:
+    """The note on the rule a per-trial token cap is counted by, where the ``runs`` of a page
+    that set a cap do not all hold one recorded rule; nothing where they do. Where two or more
+    rules were recorded, each is said in its own words with the runs that recorded it, in the
+    order met. A run that recorded none is named as such. A cap no backend counts, as on
+    OpenShell, is passed over. A run is named once, where the page meets it first."""
+    seen: set[str] = set()
+    counted: dict[str, list[str]] = {}
+    bare: list[str] = []
+    for run in runs:
+        if run.run_id in seen:
+            continue
+        seen.add(run.run_id)
+        if per_trial_cap(run.budget_json) is None or _counts_no_tokens(run.sandbox_backend):
+            continue
+        if run.token_cap_rule is None:
+            bare.append(run.run_id)
+        else:
+            counted.setdefault(run.token_cap_rule, []).append(run.run_id)
+    said = ""
+    if len(counted) > 1:
+        held = [f"{_cap_rule_words(rule)} ({', '.join(named)})" for rule, named in counted.items()]
+        said = f"{_CAP_RULE_DIFFERS}: {_and(held)}."
+    if bare:
+        said += f"{' ' if said else ''}{_CAP_RULE_UNRECORDED} for {_and(bare)}."
+    return _CAP_NOTE.format(said=t(said)) if said else ""
 
 
 def _cohort(t: Pen, cohort: Cohort) -> str:
@@ -1238,7 +1259,10 @@ def _warnings(t: Pen, members: Sequence[Member]) -> str:
 
 
 def _and(listed: Sequence[str]) -> str:
-    """``listed`` as a sentence joins them: commas, and ``and`` before the last."""
+    """``listed`` as a sentence joins them: the one alone, ``and`` between two, and commas with
+    ``and`` before the last of more."""
+    if len(listed) < 3:
+        return " and ".join(listed)
     return ", ".join(listed[:-1]) + " and " + listed[-1]
 
 
@@ -1798,10 +1822,10 @@ def _trends_of(
     held: str,
 ) -> str:
     """What the page shows of a cohort read by a facet, in a section of its own: the note on
-    the token cap where one of its runs set one, the timeline — or the note that there are
-    more series than it draws — and the table of every point, under the timeline's title.
-    Where there is no such cohort, or no arm of it on the facet's other side, the section
-    holds the words that there are no points to plot."""
+    the token-cap rule where the cohort's capped runs do not all hold one recorded rule, the
+    timeline — or the note that there are more series than it draws — and the table of every
+    point, under the timeline's title. Where there is no such cohort, or no arm of it on the
+    facet's other side, the section holds the words that there are no points to plot."""
     if chosen is None:
         return _TIMELINE + _NO_POINTS
     runs = chosen[1]
@@ -1825,8 +1849,7 @@ def _trends_of(
         if len(tracks) > _DRAWN
         else charts.timeline(tracks, t, dated=_dated, timed=_timed, id="trends")
     )
-    capped = any(per_trial_cap(run.budget_json) for run in runs)
-    cap = _CAP_NOTE.format(said=t(_CAP_RULE)) if capped else ""
+    cap = _cap_note(t, runs)
     groups = "".join(
         _TREND_GROUP.format(
             name=t(track.name),
@@ -2334,12 +2357,24 @@ def _cap_words(cap: int | None, backend: str, rule: str | None) -> str:
     words of is named as that, and none are invented for it."""
     if cap is None:
         return "none"
-    if backend == "openshell":
+    if _counts_no_tokens(backend):
         return f"{cap} (not enforced: this backend counts no tokens)"
     if rule is None:
         return f"{cap} ({_RULE_NOT_RECORDED})"
-    known = _CAP_RULES.get(rule) or f"{rule} is not a token-cap rule this app knows the words of"
-    return f"{cap} ({known})"
+    return f"{cap} ({_cap_rule_words(rule)})"
+
+
+def _counts_no_tokens(backend: str) -> bool:
+    """Whether the sandbox backend ``backend`` counts no tokens, and so holds a run to no
+    per-trial cap: the OpenShell backend meters nothing."""
+    return backend == "openshell"
+
+
+def _cap_rule_words(rule: str) -> str:
+    """How the rule ``rule`` counts a per-trial token cap, in words: the words this app keeps
+    for a rule's name, and for any other name that it is no rule this app knows the words of —
+    none are invented for it."""
+    return _CAP_RULES.get(rule) or f"{rule} is not a token-cap rule this app knows the words of"
 
 
 def _pct(value: float | None) -> str:
