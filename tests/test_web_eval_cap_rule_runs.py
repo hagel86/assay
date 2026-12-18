@@ -17,7 +17,6 @@ from typing import Any
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import Site, shown
-from test_web_eval_compare_page import _compare_path
 from test_web_eval_pages import (
     ARM_A,
     ARM_B,
@@ -25,6 +24,7 @@ from test_web_eval_pages import (
     HOSTILE,
     PAIR,
     _after,
+    _compare_path,
     make_run,
     make_trial,
     paired,
