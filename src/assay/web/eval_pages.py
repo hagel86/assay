@@ -426,8 +426,12 @@ _DRAWN_HOLLOW = (
     '<p class="note">{count} unreliable {point} {be} drawn hollow. '
     '<a href="{href}">Leave unreliable points out</a>.</p>\n'
 )
-_NONE_DRAWN = (
-    '<p class="summary">No point is drawn: every point of this cohort is unreliable.</p>\n'
+_KEPT_IN = (  # asked for where no chart stands, there being more series than a timeline draws
+    '<p class="note">{count} unreliable {point} {be} not left out. '
+    '<a href="{href}">Leave unreliable points out</a>.</p>\n'
+)
+_NONE_DRAWN = (  # of the series read: a cohort read with a value fixed holds one side's arms
+    '<p class="summary">No point is drawn: every point the table holds is unreliable.</p>\n'
 )
 
 _COHORT = """<h2>Cohort</h2>
@@ -1765,7 +1769,8 @@ def _trends_page(
     under the chart says each in words, and none is dropped. With no cohort named the form
     stands alone; a cohort
     that is none, or one read by a value no arm holds, says there are no points to plot; with
-    more series than a timeline draws, the table stands alone and says so above itself."""
+    more series than a timeline draws, the table stands alone and says so above itself, the
+    unreliable points left out of it or kept as the page was asked."""
     asked = _first(query, "cohort")
     cohorts = _trend_cohorts(store)
     by_key: dict[str | None, tuple[tuple[str, str], tuple[EvalRun, ...]]] = {
@@ -1886,10 +1891,12 @@ def _trends_of(
     ]
     # a series with no step to draw — every point of it left out — is not on the timeline
     tracks = tuple(track for _, track in drawn if track.steps)
+    stands = bool(tracks) and len(tracks) <= _DRAWN  # whether a chart is drawn
     if not tracks:
         chart = _NONE_DRAWN
     elif len(tracks) > _DRAWN:
-        chart = _TOO_MANY.format(count=len(tracks))
+        # counted as the table holds them, a series with nothing to draw among them
+        chart = _TOO_MANY.format(count=len(drawn))
     else:
         chart = charts.timeline(tracks, t, dated=_dated, timed=_timed, id="trends")
     left_out = [moment for one in found.series for moment in one.moments if _unsound(moment)]
@@ -1906,7 +1913,7 @@ def _trends_of(
     return (
         _TIMELINE
         + _cap_note(t, runs)
-        + _unreliable_note(t, chosen[0], facet, held, len(left_out), unreliable)
+        + _unreliable_note(t, chosen[0], facet, held, len(left_out), unreliable, stands)
         + f"<h3>{t(charts.TIMELINE_TITLE)}</h3>\n"
         + chart
         + _TREND_TABLE.format(table=pages.table_box("trends", charts.TIMELINE_TITLE), groups=groups)
@@ -1944,16 +1951,24 @@ def _steps_of(moments: Sequence[Moment], facet: str, unreliable: bool) -> tuple[
 
 
 def _unreliable_note(
-    t: Pen, cohort: tuple[str, str], facet: str, held: str, count: int, unreliable: bool
+    t: Pen,
+    cohort: tuple[str, str],
+    facet: str,
+    held: str,
+    count: int,
+    unreliable: bool,
+    stands: bool,
 ) -> str:
     """The note on the ``count`` points of a cohort whose arms are unreliable: how many are
     left out of the timeline, and the way to ask for them — or, where the page was asked for
-    them, how many are drawn hollow, and the way to leave them out. Nothing where there are
-    none."""
+    them, how many are drawn hollow where a chart stands, how many are not left out where none
+    does for the number of series, and either way the way to leave them out. Nothing where there
+    are none."""
     if not count:
         return ""
     one = count == 1
-    return (_DRAWN_HOLLOW if unreliable else _LEFT_OUT).format(
+    said = _LEFT_OUT if not unreliable else _DRAWN_HOLLOW if stands else _KEPT_IN
+    return said.format(
         count=count,
         point="point" if one else "points",
         be="is" if one else "are",
