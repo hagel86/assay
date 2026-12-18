@@ -232,14 +232,13 @@ def _has_pending(store: EvalStore, run_id: str) -> bool:
     return any(r.status == "pending" for r in store.trials(run_id))
 
 
-def _put_back(store: EvalStore, run_id: str, claimed: Sequence[EvalTrial]) -> None:
-    """Put back every trial of ``claimed`` whose result is not recorded: the run was ended
-    while it held them, and none is to be left saying it is running. One recorded is left as
-    it is: its result is the trial's, and putting it back could only erase it."""
-    recorded = {r.trial_id for r in store.trials(run_id) if r.status == "done"}
-    for trial in claimed:
-        if trial.trial_id not in recorded:
-            store.requeue_trial(trial.trial_id)
+def _put_back(store: EvalStore, run_id: str) -> None:
+    """Put back every trial of the run that says it is running: the run was ended while it
+    held them, and none is to be left saying it is going on. One whose result is recorded
+    does not say so, and is left as it is: putting it back could only erase it."""
+    for row in store.trials(run_id):
+        if row.status == "running":
+            store.requeue_trial(row.trial_id)
 
 
 def run_eval(
@@ -637,12 +636,12 @@ def run_eval(
                     if not _has_pending(store, run_id):
                         break
                     return interrupted("stopped at budget.max_wall_hours")
-                trial = store.claim_trial(run_id)
-                if trial is None:
-                    break
-                arm = arm_map[trial.arm_id]
-                task = task_map[trial.task_id]
                 try:
+                    trial = store.claim_trial(run_id)
+                    if trial is None:
+                        break
+                    arm = arm_map[trial.arm_id]
+                    task = task_map[trial.task_id]
                     try:
                         execution = execute_trial(
                             trial,
@@ -666,12 +665,12 @@ def run_eval(
                         )
                     record_trial(store, cat, execution, replay=config.replay)
                 except KeyboardInterrupt:
-                    _put_back(store, run_id, (trial,))
+                    _put_back(store, run_id)
                     return by_user()
                 except BaseException:
                     # The trial is the run's until its result is recorded: anything else that
-                    # is no error of the trial's puts it back first, and goes on leaving.
-                    _put_back(store, run_id, (trial,))
+                    # ends the run here puts it back first, and goes on leaving.
+                    _put_back(store, run_id)
                     raise
                 guard.record(execution)
                 if stopped_for is None:
@@ -683,18 +682,16 @@ def run_eval(
             # of its trials was cut off first is what the count of cut-off trials in a row
             # asks, be it by the provider's limit or by an error of its own.
             finished: list[concurrent.futures.Future[TrialExecution]] = []
-            # Every trial the run has claimed from the moment it has it: what an ending of the
-            # run puts back, passing over those whose result is recorded by then.
-            claimed: list[EvalTrial] = []
 
             def let_go() -> None:
                 """What the run does before an interrupt takes it down, or before anything else
-                that is no error of a trial's goes on leaving: nothing more is waited for, and
-                every trial still held is put back, so that none is left saying it is running
-                with nothing going on."""
+                ends the run here: nothing more is started, and every trial of the run that
+                says it is running is put back, so that none is left saying it is going on
+                with nothing going on. A worker already on its trial runs to the end of it: the
+                pool waits for it as the run leaves."""
                 for fut in in_flight:
                     fut.cancel()
-                _put_back(store, run_id, claimed)
+                _put_back(store, run_id)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 try:
@@ -711,7 +708,6 @@ def run_eval(
                             trial = store.claim_trial(run_id)
                             if trial is None:
                                 break
-                            claimed.append(trial)
                             arm = arm_map[trial.arm_id]
                             task = task_map[trial.task_id]
                             fut = pool.submit(
@@ -760,8 +756,8 @@ def run_eval(
                     let_go()
                     return by_user()
                 except BaseException:
-                    # Anything else that is no `Exception` goes on leaving, once every trial
-                    # the run still holds is put back.
+                    # Anything else that ends the run here, a worker's leaving as an error of
+                    # the run's own, goes on leaving once every trial still held is put back.
                     let_go()
                     raise
             # A rejected credential says how every trial left would end, so it comes first.
