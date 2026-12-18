@@ -18,6 +18,7 @@ import assay.collect.run as collect_run
 from assay.cli import main
 from assay.collect.pipeline import collect_source
 from assay.config import ConfigError, parse_config
+from assay.config.schema import Concurrency
 
 _REFUSED = (
     "concurrency.sources: no longer a setting: nothing ever read it; how many of a source's"
@@ -31,6 +32,21 @@ def test_concurrency_sources_is_refused_and_names_the_setting_to_write_instead()
         parse_config({**document(), "concurrency": {"sources": 4}})
 
     assert problems_of(exc_info) == [_REFUSED]
+
+
+def test_a_concurrency_block_that_is_no_mapping_is_refused_under_its_own_name() -> None:
+    # The block has a parser of its own now, and refuses as the generic one did: what is no
+    # mapping is said to be that, where the block stands.
+    with pytest.raises(ConfigError) as exc_info:
+        parse_config({**document(), "concurrency": 4})
+
+    assert problems_of(exc_info) == ["concurrency: expected a mapping"]
+
+
+def test_a_block_that_holds_nothing_wrong_loads_with_its_defaults() -> None:
+    config = parse_config({**document(), "concurrency": {}})
+
+    assert config.concurrency == Concurrency()
 
 
 def test_the_config_holds_no_sources_under_concurrency(tmp_path: Path) -> None:
