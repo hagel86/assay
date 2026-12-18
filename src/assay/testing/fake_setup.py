@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 
-from assay.eval.sandbox.base import ExecResult, SandboxHandle
+from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxHandle
 from assay.eval.sandbox.changes import changed, describe, roots
 from assay.eval.sandbox.docker_backend import _leaving_out
 from assay.testing.fake_sandbox import FakeBackend, FakeHandle
@@ -30,8 +30,9 @@ class FakeSetupBackend(FakeBackend):
         timeout: timedelta,
         max_output_bytes: int,
     ) -> tuple[ExecResult, tuple[str, ...]]:
-        assert isinstance(handle, FakeHandle), "the fake's own handles alone"
-        assert not handle.destroyed, "cannot run a setup command on a destroyed sandbox"
+        assert isinstance(handle, FakeHandle)
+        if handle.destroyed:
+            raise SandboxError("cannot run a setup command on a destroyed sandbox")
         self.calls.append(("setup", (tuple(argv), "none", timeout, max_output_bytes)))
         work = handle.spec.work_tree
         before = describe(work)
@@ -48,8 +49,9 @@ class FakeSetupBackend(FakeBackend):
             self.calls.pop()  # `exec` kept its own call: it was the setup command's
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
-        assert isinstance(handle, FakeHandle), "the fake's own handles alone"
-        assert not handle.destroyed, "cannot copy_out from destroyed sandbox"
+        assert isinstance(handle, FakeHandle)
+        if handle.destroyed:
+            raise SandboxError("cannot copy_out from destroyed sandbox")
         self.calls.append(("copy_out", dest))
         if dest.exists():
             shutil.rmtree(dest)
