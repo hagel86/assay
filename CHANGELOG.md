@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A sandbox backend can be asked what a command changed in a trial's work tree, and a copy of the
+  tree can leave paths out. `SetupSandbox` (`assay.eval.sandbox.setup`) is `SandboxBackend` with
+  a seventh operation: `setup` runs a command in the trial's sandbox before the agent's and
+  answers with how the run ended and the outermost paths the command created, changed or removed
+  under `/work`. The Docker backend runs it in a container of the sandbox's own on no network,
+  holding no placeholder, and reads what changed off the tree the container mounts; the OpenShell
+  backend lists the tree before the command and once it has ended, since the tree is the
+  sandbox's own. `copy_out` on both takes `exclude`, paths from the tree's root that are not
+  copied with all that is under them — on OpenShell moved under a holding of the tree's own,
+  which the archive leaves out. `assay.eval.sandbox.changes` holds what the two agree on: a tree
+  described by its files (whether their owner may run them, their size and a digest), its links
+  and its directories; the paths two descriptions disagree on; the outermost of them; and
+  `as_before`, which puts a tree back as the base holds it under named paths, so that the patch
+  made of it against the base is the agent's alone. `assay.testing.fake_setup.FakeSetupBackend`
+  is the fake backend with the seventh operation. No trial runs a setup command yet: the eval
+  config names none.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no
