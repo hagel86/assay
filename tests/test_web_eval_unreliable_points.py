@@ -28,6 +28,7 @@ from test_web_eval_trends import (
     FIRST,
     HARNESS,
     LONE,
+    OTHER_HARNESS,
     OTHER_TASK,
     PASSED,
     TIDES,
@@ -47,6 +48,8 @@ _FIXTURES = (site, tides)
 
 ASKED = "unreliable"  # the query's name; 1 asks for the unreliable points to be drawn
 UNSOUND = "ebb-4"  # a fourth run of the tides, its arm-a unreliable
+CROWD = "crowd"  # a run of a cohort of its own, with a series of the page's for each of its arms
+SPLIT = "split"  # a run of one cohort, its two arms on two harnesses
 NOT_DRAWN = "not-drawn"  # the class of a table row whose point the timeline leaves out
 GREYED = (
     f".trends tr.{NOT_DRAWN} > td",
@@ -90,6 +93,53 @@ def _lone(
                 for task, outcome in zip((TASK_ID, OTHER_TASK), outcomes, strict=True):
                     make_trial(store, run_id, arm, task, outcome)
             clock.advance(timedelta(days=1))
+
+
+def _crowd(tmp_path: Path, *ended: tuple[Outcome, Outcome]) -> None:
+    """A cohort of its own — the LONE task set and prompt — of one finished run, ``CROWD``, with
+    an arm for each of ``ended`` — the first on model m1, and so a series of the page's for
+    each — over two tasks, its trials ended as its outcomes say; every arm of the harness the
+    page fixes."""
+    with opened(tmp_path, FakeClock(FIRST)) as (store, catalog, configs):
+        arms = tuple(f"arm-{number}" for number in range(1, len(ended) + 1))
+        make_run(
+            store,
+            catalog,
+            configs[AT_HAND],
+            CROWD,
+            arms,
+            status="finished",
+            task_set=LONE,
+            prompt=LONE,
+        )
+        for arm, outcomes in zip(arms, ended, strict=True):
+            for task, outcome in zip((TASK_ID, OTHER_TASK), outcomes, strict=True):
+                make_trial(store, CROWD, arm, task, outcome)
+
+
+def _split(tmp_path: Path) -> None:
+    """A cohort of its own — the LONE task set and prompt — of one finished run, ``SPLIT``, of
+    two arms on two harnesses: arm-a unreliable, on the harness the page fixes by default, and
+    arm-b sound, on another."""
+    with opened(tmp_path, FakeClock(FIRST)) as (store, catalog, configs):
+        make_run(
+            store,
+            catalog,
+            configs[AT_HAND],
+            SPLIT,
+            (ARM_A, ARM_B),
+            status="finished",
+            task_set=LONE,
+            prompt=LONE,
+        )
+        for arm, outcomes in ((ARM_A, SHAKY), (ARM_B, SOUND)):
+            for task, outcome in zip((TASK_ID, OTHER_TASK), outcomes, strict=True):
+                make_trial(store, SPLIT, arm, task, outcome)
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_arms SET harness = ? WHERE run_id = ? AND arm_id = ?",
+                (OTHER_HARNESS, SPLIT, ARM_B),
+            )
 
 
 def _page(site: Site, query: dict[str, str], cohort: str = TREND) -> str:
@@ -319,7 +369,7 @@ def test_where_every_point_is_unreliable_no_chart_stands_and_the_page_says_why(
 
     assert "<svg" not in left_out
     assert (
-        '<p class="summary">No point is drawn: every point of this cohort is unreliable.</p>'
+        '<p class="summary">No point is drawn: every point the table holds is unreliable.</p>'
         in left_out
     )
     assert _hollow(wide) == [("56", "14"), ("408", "14"), ("56", "192"), ("408", "192")]
@@ -329,9 +379,11 @@ def test_where_every_point_is_unreliable_no_chart_stands_and_the_page_says_why(
 def test_a_point_whose_run_is_not_finished_is_drawn_whatever_the_page_is_asked_for(
     tides: Site, tmp_path: Path
 ) -> None:
-    """A point whose run is not finished is incomplete, not unreliable: it is drawn hollow and
-    joined as before, with the unreliable points asked for or without, and nothing is said of
-    unreliable points where the cohort has none."""
+    """A point whose run is not finished is incomplete, and is not unreliable of that alone: the
+    trials its arm finished here leave it reliable, and it is drawn hollow and joined as before,
+    with the unreliable points asked for or without, and nothing is said of unreliable points
+    where the cohort has none. Where the trials a run finished make its arm unreliable, its
+    point is left out as any unreliable point is, its run finished or not."""
     with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
         _tide(store, catalog, configs, "cut-short", SOUND, SOUND, version="2.0", status="running")
 
@@ -437,6 +489,87 @@ def test_asked_for_the_points_the_note_says_so_and_how_to_leave_them_out(
     assert _note(page) == (
         '<p class="note">1 unreliable point is drawn hollow. '
         f'<a href="{shown(f"{TIDES}?{urlencode(plain)}")}">Leave unreliable points out</a>.</p>\n'
+    )
+
+
+def _lone_read(fixed: str = HARNESS) -> dict[str, str]:
+    """The query that reads the LONE cohort by model, with ``fixed`` held."""
+    return {"cohort": f"{LONE}:{LONE}", "facet": BY_MODEL, "fixed": fixed}
+
+
+def test_eight_series_with_an_unreliable_point_asked_for_are_drawn_and_said_to_be(
+    site: Site, tmp_path: Path
+) -> None:
+    """Eight series, the eighth's point unreliable. Asked for, the chart stands with its eight
+    series and the point hollow among them, and the note says so: it is nine series, not eight,
+    that are too many to draw."""
+    _crowd(tmp_path, *([SOUND] * 7 + [SHAKY]))
+
+    page = _page(site, {ASKED: "1"}, cohort=LONE)
+    wide, _ = svg_of(page)
+
+    assert len(tagged(wide, "mark")) == 8
+    assert len(_hollow(wide)) == 1
+    assert "1 unreliable point is drawn hollow." in page
+    assert "are too many to draw" not in page
+
+
+def test_where_nine_series_are_too_many_for_a_chart_the_point_asked_for_is_said_to_be_kept(
+    site: Site, tmp_path: Path
+) -> None:
+    """Nine series, the ninth of one unreliable point. Left out, the other eight are drawn and
+    the note says the point is not drawn. Asked for, nine would be drawn and nine are too many:
+    no chart stands, and the note says the point is not left out — not that it is drawn hollow
+    — with its row as any other's."""
+    _crowd(tmp_path, *([SOUND] * 8 + [SHAKY]))
+
+    left_out = _page(site, {}, cohort=LONE)
+    asked = _page(site, {ASKED: "1"}, cohort=LONE)
+
+    assert len(tagged(svg_of(left_out)[0], "mark")) == 8
+    assert "1 unreliable point is not drawn." in left_out
+    assert "<svg" not in asked
+    assert "9 series are too many to draw; the table holds every point." in asked
+    assert _note(asked) == (
+        '<p class="note">1 unreliable point is not left out. '
+        f'<a href="{shown(f"{TIDES}?{urlencode(_lone_read())}")}">Leave unreliable points out'
+        "</a>.</p>\n"
+    )
+    assert _row(asked, f"{CROWD}: arm-9")[0] == "<tr>"
+
+
+def test_the_note_on_too_many_series_counts_the_series_the_table_holds(
+    site: Site, tmp_path: Path
+) -> None:
+    """Ten series, the tenth of one unreliable point. Left out, nine could be drawn, and nine are
+    too many: the note counts the ten series the table holds, as its ten headings do — ordered
+    as the page orders them; asked for, the same ten."""
+    _crowd(tmp_path, *([SOUND] * 9 + [SHAKY]))
+    headings = [f"m{number} (1)" for number in range(1, 11)]
+
+    for page in (_page(site, {}, cohort=LONE), _page(site, {ASKED: "1"}, cohort=LONE)):
+        assert "<svg" not in page
+        assert "10 series are too many to draw; the table holds every point." in page
+        assert sorted(one[0] for one in _rows(page) if len(one) == 1) == sorted(headings)
+
+
+def test_where_no_point_is_drawn_the_page_says_it_of_the_series_read_not_of_the_cohort(
+    site: Site, tmp_path: Path
+) -> None:
+    """One run of two arms on two harnesses: arm-a unreliable, arm-b sound. Read by model with
+    arm-a's harness fixed, no point is drawn and the page says so of the points the table holds;
+    the cohort has a sound point all the same, drawn with arm-b's harness fixed."""
+    _split(tmp_path)
+
+    sound = site.get(f"{TIDES}?{urlencode(_lone_read(OTHER_HARNESS))}").text
+    none = site.get(f"{TIDES}?{urlencode(_lone_read())}").text
+
+    assert len(tagged(svg_of(sound)[0], "mark")) == 1
+    assert "No point is drawn" not in sound
+    assert "<svg" not in none
+    assert (
+        '<p class="summary">No point is drawn: every point the table holds is unreliable.</p>'
+        in none
     )
 
 
