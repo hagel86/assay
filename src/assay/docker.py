@@ -406,6 +406,9 @@ class DockerTestRunner:
         made._volumes = {**self._volumes, **volumes}
         return made
 
+    def limited(self, limits: DockerLimits) -> DockerTestRunner:
+        raise NotImplementedError
+
     def run(
         self,
         image_digest: str,
