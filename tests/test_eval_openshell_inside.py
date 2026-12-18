@@ -270,7 +270,8 @@ def test_a_line_that_is_not_the_sandbox_s_own_denial_is_not_read_as_one() -> Non
 
 
 def test_what_the_log_says_before_a_denial_is_passed_over_and_the_denial_read() -> None:
-    # The log holds more than denials, and its first line is rarely one.
+    # The log holds more than denials, and its first line is rarely one; a line in the form of
+    # one whose time is no time a clock keeps is passed over as a line of another kind is.
     when = datetime.fromtimestamp(1796453081.426, tz=UTC)
     denial = (
         "[1796453081.426] [sandbox] [OCSF ] [ocsf] NET:OPEN [MED] DENIED example.com"
@@ -279,3 +280,5 @@ def test_what_the_log_says_before_a_denial_is_passed_over_and_the_denial_read() 
     said = EgressDenial(when, "example.com", 0, "policy_dns_ineligible")
 
     assert denials_in("sandbox started\n" + denial + "\nstill running\n" + denial) == (said, said)
+    no_time = denial.replace("1796453081.426", "9" * 400)
+    assert denials_in(no_time + "\n" + denial + "\n" + no_time) == (said,)
