@@ -481,6 +481,14 @@ tbody tr {
   scroll-margin-top: 2.5rem;
 }
 
+/* a row of the trends table whose point the timeline leaves out — an arm that is unreliable,
+   until the page is asked to draw it: its cells and its link are greyed, and its marks say so */
+.trends tr.not-drawn > td,
+.trends tr.not-drawn > th,
+.trends tr.not-drawn a {
+  color: var(--muted);
+}
+
 /* a number, and the heading over it, stands at the right edge of its column */
 .queue tr > :nth-child(5),
 .queue tr > :nth-child(6),

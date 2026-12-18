@@ -8,7 +8,8 @@ what ``assay eval compare --json`` prints.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from operator import attrgetter
@@ -209,7 +210,14 @@ _COMPARE = """{head}<form method="get" action="/eval/compare">
 <p class="hint">Adding arms changes adjusted p-values.</p>
 </form>
 {note}{result}"""
-_OPTION = '<option value="{arm}"{selected}{disabled}>{run}: {arm_id} ({model}){hint}</option>\n'
+# An arm's option: its run, its id and its model; when the run was made, in UTC to the minute as
+# the runs page says it; how the run stands; how many of the arm's own trials ended in an infra
+# or a grader error, where any did; and, with one arm chosen, how it pairs with that one.
+_OPTION = (
+    '<option value="{arm}"{selected}{disabled}>{run}: {arm_id} ({model}) · {made} · {status}'
+    "{errors}{hint}</option>\n"
+)
+_ERRORS = ((Outcome.INFRA_ERROR, "infra error"), (Outcome.GRADER_ERROR, "grader error"))
 _GROUP = '<optgroup label="{label}">\n{options}</optgroup>\n'
 _PAIRS = """<h2>Pairs</h2>
 {table}<thead><tr><th>A</th><th>B</th><th>Verdict</th><th>Better</th><th>Tasks</th><th>Delta</th>
@@ -394,7 +402,7 @@ _TREND_GROUP = (
     '<tbody>\n<tr><th scope="rowgroup" colspan="9">{name} ({count})</th></tr>\n{rows}</tbody>\n'
 )
 _TREND_ROW = (
-    "<tr><td>{created}</td><td>{model}</td><td>{harness}</td><td>{version}</td>"
+    "{row}<td>{created}</td><td>{model}</td><td>{harness}</td><td>{version}</td>"
     '<th scope="row"><a href="/eval/run/{href}">{run}: {arm}</a></th><td class="num">{tasks}</td>'
     '<td class="num">{rate}</td><td class="num">{ci}</td><td>{marks}</td></tr>\n'
 )
@@ -407,6 +415,20 @@ _TOO_MANY = (
     '<p class="note">{count} series are too many to draw; the table holds every point.</p>\n'
 )
 _TIMELINE = "<h2>Timeline</h2>\n"  # the section a cohort's timeline stands in, after the form
+_UNRELIABLE_QUERY = "unreliable"  # the trends page's query: 1 asks for unreliable points
+_NOT_DRAWN = "not drawn"  # said in the marks of a point the timeline leaves out
+_NOT_DRAWN_ROW = '<tr class="not-drawn">'  # the row of such a point, greyed by the style sheet
+_LEFT_OUT = (
+    '<p class="note">{count} unreliable {point} {be} not drawn. '
+    '<a href="{href}">Draw unreliable points</a>.</p>\n'
+)
+_DRAWN_HOLLOW = (
+    '<p class="note">{count} unreliable {point} {be} drawn hollow. '
+    '<a href="{href}">Leave unreliable points out</a>.</p>\n'
+)
+_NONE_DRAWN = (
+    '<p class="summary">No point is drawn: every point of this cohort is unreliable.</p>\n'
+)
 
 _COHORT = """<h2>Cohort</h2>
 <dl>
@@ -829,6 +851,7 @@ def _compare_page(
     offered: dict[tuple[str, str], list[tuple[str, int]]] = {}
     for run in runs:
         group = ""
+        ended = store.trials(run.run_id)  # each arm's option says what its own trials ended in
         for arm in store.arms(run.run_id):
             ref = f"{run.run_id}:{arm.arm_id}"
             same = against is None or run.run_id == against.run_id or _pairs(against, run)
@@ -839,6 +862,9 @@ def _compare_page(
                 run=t(run.run_id),
                 arm_id=t(arm.arm_id),
                 model=t(arm.model),
+                made=t(f"{_stamped(run.created_at)} UTC"),
+                status=t(run.status),
+                errors=t(_errors_mark(one for one in ended if one.arm_id == arm.arm_id)),
                 hint=""
                 if against is None or run.run_id == against.run_id
                 else f" — {_how_it_differs(against, run)}",
@@ -916,6 +942,19 @@ def _compare_page(
         "Compare arms",
         _COMPARE.format(head=_head(t, "Compare arms"), options=options, note=note, result=result),
     )
+
+
+def _errors_mark(trials: Iterable[EvalTrial]) -> str:
+    """How many of an arm's ``trials`` ended in an infra error and in a grader error, where any
+    did — "2 infra errors, 1 grader error", infra first — as its option says it after the run's
+    facts; nothing where none did."""
+    ended = Counter(one.outcome for one in trials)
+    said = [
+        f"{ended[outcome.value]} {named}" + ("" if ended[outcome.value] == 1 else "s")
+        for outcome, named in _ERRORS
+        if ended[outcome.value]
+    ]
+    return f" · {', '.join(said)}" if said else ""
 
 
 def _charted(groups: Sequence[Cohort], pair: tuple[str, str]) -> Cohort:
@@ -1719,8 +1758,10 @@ def _trends_page(
     the time they were made, read by one facet. By model, with a harness held fixed, a series
     per model; by harness, with a model held fixed, a series per harness, each point noted
     with its harness's version. A point is one arm of one run, drawn at the run's time and its
-    pass@1, hollow where it is incomplete or unreliable, and never dropped; a row of the table
-    under the chart says each in words. With no cohort named the form stands alone; a cohort
+    pass@1, hollow where it is incomplete. A point whose arm is unreliable is left out of the
+    timeline unless the query ``unreliable`` is 1, which draws it hollow; a row of the table
+    under the chart says each in words, and none is dropped. With no cohort named the form
+    stands alone; a cohort
     that is none, or one read by a value no arm holds, says there are no points to plot; with
     more series than a timeline draws, the table stands alone and says so above itself."""
     asked = _first(query, "cohort")
@@ -1737,7 +1778,9 @@ def _trends_page(
     offered = values + ((held,) if held and held not in values else ())
     result = ""
     if asked is not None:
-        result = _trends_of(t, store, catalog, config, chosen, facet, held)
+        result = _trends_of(
+            t, store, catalog, config, chosen, facet, held, _first(query, _UNRELIABLE_QUERY) == "1"
+        )
     return pages.page(
         t,
         200,
@@ -1820,12 +1863,15 @@ def _trends_of(
     chosen: tuple[tuple[str, str], tuple[EvalRun, ...]] | None,
     facet: str,
     held: str,
+    unreliable: bool,
 ) -> str:
     """What the page shows of a cohort read by a facet, in a section of its own: the note on
-    the token-cap rule where the cohort's capped runs do not all hold one recorded rule, the
-    timeline — or the note that there are more series than it draws — and the table of every
-    point, under the timeline's title. Where there is no such cohort, or no arm of it on the
-    facet's other side, the section holds the words that there are no points to plot."""
+    the token-cap rule where the cohort's capped runs do not all hold one recorded rule; a note
+    on the points of unreliable arms, left out of the timeline unless ``unreliable`` says the
+    page was asked for them; the timeline — or the note that there are more series than it
+    draws — and the table of every point, under the timeline's title. Where there is no such
+    cohort, or no arm of it on the facet's other side, the section holds the words that there
+    are no points to plot."""
     if chosen is None:
         return _TIMELINE + _NO_POINTS
     runs = chosen[1]
@@ -1833,38 +1879,93 @@ def _trends_of(
     if not found.series:
         return _TIMELINE + _NO_POINTS
     drawn = [
-        (
-            one,
-            charts.Track(
-                one.name,
-                tuple(_step_of(each, facet) for each in one.moments),
-                key=one.name,
-            ),
-        )
+        (one, charts.Track(one.name, _steps_of(one.moments, facet, unreliable), key=one.name))
         for one in found.series
     ]
-    tracks = tuple(track for _, track in drawn)
-    chart = (
-        _TOO_MANY.format(count=len(tracks))
-        if len(tracks) > _DRAWN
-        else charts.timeline(tracks, t, dated=_dated, timed=_timed, id="trends")
-    )
-    cap = _cap_note(t, runs)
+    # a series with no step to draw — every point of it left out — is not on the timeline
+    tracks = tuple(track for _, track in drawn if track.steps)
+    if not tracks:
+        chart = _NONE_DRAWN
+    elif len(tracks) > _DRAWN:
+        chart = _TOO_MANY.format(count=len(tracks))
+    else:
+        chart = charts.timeline(tracks, t, dated=_dated, timed=_timed, id="trends")
+    left_out = [moment for one in found.series for moment in one.moments if _unsound(moment)]
     groups = "".join(
         _TREND_GROUP.format(
             name=t(track.name),
             count=len(track.steps),
-            rows="".join(_trend_row(t, moment) for moment in one.moments),
+            rows="".join(
+                _trend_row(t, moment, _left_out(moment, unreliable)) for moment in one.moments
+            ),
         )
         for one, track in drawn
     )
     return (
         _TIMELINE
-        + cap
+        + _cap_note(t, runs)
+        + _unreliable_note(t, chosen[0], facet, held, len(left_out), unreliable)
         + f"<h3>{t(charts.TIMELINE_TITLE)}</h3>\n"
         + chart
         + _TREND_TABLE.format(table=pages.table_box("trends", charts.TIMELINE_TITLE), groups=groups)
     )
+
+
+def _unsound(moment: Moment) -> bool:
+    """Whether the moment's arm is unreliable and has a rate to draw: the point the timeline
+    leaves out, where the page was not asked for it. An unreliable arm with no valid trial has
+    no point to leave out, and its row says so in its rate."""
+    report = moment.report
+    return report is not None and report.unreliable and report.pass_at_1 is not None
+
+
+def _left_out(moment: Moment, unreliable: bool) -> bool:
+    """Whether the timeline leaves the moment's point out, as the page is read."""
+    return _unsound(moment) and not unreliable
+
+
+def _steps_of(moments: Sequence[Moment], facet: str, unreliable: bool) -> tuple[charts.Step, ...]:
+    """The timeline's steps for one series: each moment's but an unreliable point's, where the
+    page was not asked for it. No line joins a point across one left out: the first point drawn
+    after one is joined to nothing, whatever it and the runs about it hold alike."""
+    steps: list[charts.Step] = []
+    across = False  # a point was left out since the last one drawn
+    for moment in moments:
+        if _left_out(moment, unreliable):
+            across = True
+            continue
+        step = _step_of(moment, facet)
+        steps.append(replace(step, joined=False) if across and step.rate is not None else step)
+        if step.rate is not None:
+            across = False
+    return tuple(steps)
+
+
+def _unreliable_note(
+    t: Pen, cohort: tuple[str, str], facet: str, held: str, count: int, unreliable: bool
+) -> str:
+    """The note on the ``count`` points of a cohort whose arms are unreliable: how many are
+    left out of the timeline, and the way to ask for them — or, where the page was asked for
+    them, how many are drawn hollow, and the way to leave them out. Nothing where there are
+    none."""
+    if not count:
+        return ""
+    one = count == 1
+    return (_DRAWN_HOLLOW if unreliable else _LEFT_OUT).format(
+        count=count,
+        point="point" if one else "points",
+        be="is" if one else "are",
+        href=t(_asked_again(cohort, facet, held, not unreliable)),
+    )
+
+
+def _asked_again(cohort: tuple[str, str], facet: str, held: str, unreliable: bool) -> str:
+    """The trends page as it stands read — its cohort, its facet and its fixed value — with the
+    unreliable points asked for where ``unreliable`` says so, and left out otherwise."""
+    asked = {"cohort": _cohort_key(cohort), "facet": facet, "fixed": held}
+    if unreliable:
+        asked[_UNRELIABLE_QUERY] = "1"
+    return f"/eval/trends?{urlencode(asked)}"
 
 
 NO_POINT = charts.Step(at=0.0, rate=None)  # the step of an arm whose run finished no trial:
@@ -1895,15 +1996,17 @@ def _step_of(moment: Moment, facet: str) -> charts.Step:
     return step
 
 
-def _trend_row(t: Pen, moment: Moment) -> str:
+def _trend_row(t: Pen, moment: Moment, left_out: bool) -> str:
     """One point's row, each of its cells through the pen: when its run was made, its arm's
     model, harness and the harness's version, the run and the arm as a link to the run's page,
     and what its run's report says — the tasks its rate stands on, the rate and its interval —
-    or what stands where there is none; then what tells the point: its marks, and how it
-    differs from the point before it in its series."""
+    or what stands where there is none; then what tells the point: its marks, that it is not
+    drawn where the timeline leaves it out, and how it differs from the point before it in its
+    series. A row left out of the timeline is greyed."""
     report, run, arm = moment.report, moment.run, moment.arm
     made = datetime.fromisoformat(run.created_at)
     return _TREND_ROW.format(
+        row=_NOT_DRAWN_ROW if left_out else "<tr>",
         created=f'<time datetime="{t(made.isoformat())}">{t(made.strftime(_STAMP))}</time>',
         model=t(arm.model),
         harness=t(arm.harness),
@@ -1918,7 +2021,7 @@ def _trend_row(t: Pen, moment: Moment) -> str:
             else _rate(report.pass_at_1)
         ),
         ci=t(_rate_interval(report.bootstrap_ci)) if report is not None else t(NOT_MEASURED),
-        marks=t("; ".join(moment.marks + moment.differences)),
+        marks=t("; ".join(moment.marks + ((_NOT_DRAWN,) if left_out else ()) + moment.differences)),
     )
 
 

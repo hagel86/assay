@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 
 from test_catalog_store import FakeClock
 from test_edit_statement import TASK_ID
-from test_web_app import Site, _declarations, _value
+from test_web_app import Site, _declarations, _value, shown
 from test_web_charts import _at, attr, svg_of, tagged
 from test_web_eval_pages import ARM_A, ARM_B, _after, _text, digest, make_run, make_trial, site
 from test_web_eval_trends import (
@@ -60,9 +60,10 @@ NONE_VALID = (EXCLUDED, FAILED)  # the same at none
 
 def _unsound_run(tmp_path: Path) -> None:
     """A fourth run of the tides, a day after the third: arm-a is unreliable and arm-b passes
-    one of two."""
+    one of two. Arm-a's harness is the version the third run's was, so nothing but its being
+    unreliable keeps its point from the line of its series."""
     with opened(tmp_path, FakeClock(FIRST + timedelta(days=3))) as (store, catalog, configs):
-        _tide(store, catalog, configs, UNSOUND, SHAKY, SOUND)
+        _tide(store, catalog, configs, UNSOUND, SHAKY, SOUND, version="2.0")
 
 
 def _lone(
@@ -166,9 +167,10 @@ def test_an_unreliable_point_is_not_drawn_and_no_line_runs_through_where_it_stoo
         ("290.667", "14"),
         ("408", "103"),
     ]
+    # m1's line stops at the third run, a version cut keeping it from the second: it would run
+    # on to the fourth's point, were that drawn
     assert _lines(wide) == [
         ("56", "14", "173.333", "103"),
-        ("173.333", "103", "290.667", "192"),
         ("56", "103", "173.333", "192"),
         ("173.333", "192", "290.667", "14"),
         ("290.667", "14", "408", "103"),
@@ -220,7 +222,6 @@ def test_an_unreliable_point_is_drawn_hollow_when_the_page_is_asked_for_it(
     assert _hollow(wide) == [("408", "14")]
     assert _lines(wide) == [
         ("56", "14", "173.333", "103"),
-        ("173.333", "103", "290.667", "192"),
         ("290.667", "192", "408", "14"),
         ("56", "103", "173.333", "192"),
         ("173.333", "192", "290.667", "14"),
@@ -316,7 +317,7 @@ def test_the_page_says_how_many_unreliable_points_are_not_drawn_and_how_to_ask_f
 
     assert _note(page) == (
         '<p class="note">1 unreliable point is not drawn. '
-        f'<a href="{TIDES}?{urlencode(asked)}">Draw unreliable points</a>.</p>\n'
+        f'<a href="{shown(f"{TIDES}?{urlencode(asked)}")}">Draw unreliable points</a>.</p>\n'
     )
     assert tides.get(f"{TIDES}?{urlencode(asked)}").status == 200
 
@@ -348,7 +349,7 @@ def test_asked_for_the_points_the_note_says_so_and_how_to_leave_them_out(
 
     assert _note(page) == (
         '<p class="note">1 unreliable point is drawn hollow. '
-        f'<a href="{TIDES}?{urlencode(plain)}">Leave unreliable points out</a>.</p>\n'
+        f'<a href="{shown(f"{TIDES}?{urlencode(plain)}")}">Leave unreliable points out</a>.</p>\n'
     )
 
 

@@ -270,14 +270,14 @@ def test_an_arm_of_another_run_says_which_of_the_two_it_lacks_and_holds_it_back(
 ) -> None:
     page = other_prompts.get(_compare_path(f"{PAIR}:{ARM_A}")).text
 
-    for run_id, lacks in (
-        (OTHER_TASKS, "another task set"),
-        (OTHER_PROMPT, "another prompt template"),
-        (OTHER_BOTH, "another task set and prompt template"),
+    for run_id, made, lacks in (
+        (OTHER_TASKS, "2026-12-11 09:00 UTC", "another task set"),
+        (OTHER_PROMPT, "2026-12-12 09:00 UTC", "another prompt template"),
+        (OTHER_BOTH, "2026-12-13 09:00 UTC", "another task set and prompt template"),
     ):
         assert (
-            f'<option value="{run_id}:{ARM_A}" disabled>{run_id}: {ARM_A} (m1) — {lacks}</option>\n'
-            in page
+            f'<option value="{run_id}:{ARM_A}" disabled>{run_id}: {ARM_A} (m1)'
+            f" · {made} · finished — {lacks}</option>\n" in page
         )
 
 
@@ -289,14 +289,20 @@ def test_the_form_groups_the_arms_under_their_runs(other_tasks: Site) -> None:
     own = f"task set {_HASH[7:15]} · prompt {_HASH[7:15]} · 5 arms"
     assert list(groups) == [other, own]
     assert groups[other] == (
-        f'<option value="{OTHER_TASKS}:{ARM_A}">{OTHER_TASKS}: {ARM_A} (m1)</option>\n'
+        f'<option value="{OTHER_TASKS}:{ARM_A}">{OTHER_TASKS}: {ARM_A} (m1)'
+        " · 2026-12-11 09:00 UTC · finished</option>\n"
     )
     assert groups[own] == (
-        f'<option value="{RUN}:{ARM_A}">{RUN}: {ARM_A} (m1)</option>\n'
-        f'<option value="{RUN}:{ARM_B}">{RUN}: {ARM_B} (m2)</option>\n'
-        f'<option value="{DAY}:{ARM_A}">{DAY}: {ARM_A} (m1)</option>\n'
-        f'<option value="{PAIR}:{ARM_A}">{PAIR}: {ARM_A} (m1)</option>\n'
-        f'<option value="{PAIR}:{ARM_B}">{PAIR}: {ARM_B} (m2)</option>\n'
+        f'<option value="{RUN}:{ARM_A}">{RUN}: {ARM_A} (m1)'
+        " · 2026-12-10 21:00 UTC · running · 1 infra error</option>\n"
+        f'<option value="{RUN}:{ARM_B}">{RUN}: {ARM_B} (m2)'
+        " · 2026-12-10 21:00 UTC · running · 1 grader error</option>\n"
+        f'<option value="{DAY}:{ARM_A}">{DAY}: {ARM_A} (m1)'
+        " · 2026-12-10 09:00 UTC · finished</option>\n"
+        f'<option value="{PAIR}:{ARM_A}">{PAIR}: {ARM_A} (m1)'
+        " · 2026-12-08 09:00 UTC · finished</option>\n"
+        f'<option value="{PAIR}:{ARM_B}">{PAIR}: {ARM_B} (m2)'
+        " · 2026-12-08 09:00 UTC · finished</option>\n"
     )
 
 
@@ -306,17 +312,24 @@ def test_with_one_arm_chosen_the_arms_that_can_pair_with_it_are_offered_and_the_
     page = other_tasks.get(_compare_path(f"{PAIR}:{ARM_A}")).text
 
     # the same run: nothing to say
-    assert f'<option value="{PAIR}:{ARM_B}">{PAIR}: {ARM_B} (m2)</option>\n' in page
-    assert f'<option value="{PAIR}:{ARM_A}" selected>{PAIR}: {ARM_A} (m1)</option>\n' in page
+    assert (
+        f'<option value="{PAIR}:{ARM_B}">{PAIR}: {ARM_B} (m2)'
+        " · 2026-12-08 09:00 UTC · finished</option>\n" in page
+    )
+    assert (
+        f'<option value="{PAIR}:{ARM_A}" selected>{PAIR}: {ARM_A} (m1)'
+        " · 2026-12-08 09:00 UTC · finished</option>\n" in page
+    )
     # another run over the same tasks and prompt: offered
     assert (
-        f'<option value="{RUN}:{ARM_A}">{RUN}: {ARM_A} (m1) — the same tasks and prompt</option>\n'
-        in (page)
+        f'<option value="{RUN}:{ARM_A}">{RUN}: {ARM_A} (m1)'
+        " · 2026-12-10 21:00 UTC · running · 1 infra error"
+        " — the same tasks and prompt</option>\n" in (page)
     )
     # another run over other tasks: not offered, and it says why
     assert (
         f'<option value="{OTHER_TASKS}:{ARM_A}" disabled>{OTHER_TASKS}: {ARM_A} (m1)'
-        " — another task set</option>\n"
+        " · 2026-12-11 09:00 UTC · finished — another task set</option>\n"
     ) in page
 
 
@@ -345,9 +358,13 @@ def test_an_arm_of_a_run_whose_id_holds_a_colon_is_held_to_its_own_run(
 
     page = paired.get(_compare_path(f"n:x:{ARM_A}")).text
 
-    assert f'<option value="n:x:{ARM_A}" selected>n:x: {ARM_A} (m1)</option>\n' in page
     assert (
-        f'<option value="n:{ARM_A}" disabled>n: {ARM_A} (m1) — another task set</option>\n' in page
+        f'<option value="n:x:{ARM_A}" selected>n:x: {ARM_A} (m1)'
+        " · 2026-12-11 09:00 UTC · finished</option>\n" in page
+    )
+    assert (
+        f'<option value="n:{ARM_A}" disabled>n: {ARM_A} (m1)'
+        " · 2026-12-12 09:00 UTC · finished — another task set</option>\n" in page
     )
 
 
@@ -365,8 +382,10 @@ def test_a_run_with_no_arm_makes_no_group_of_its_own(paired: Site, tmp_path: Pat
     own = f'<optgroup label="task set {_HASH[7:15]} · prompt {_HASH[7:15]} · 5 arms">\n'
     assert own + f'<option value="{RUN}:{ARM_A}">' in page
     assert (
-        f'<option value="{PAIR}:{ARM_A}">{PAIR}: {ARM_A} (m1)</option>\n'
-        f'<option value="{PAIR}:{ARM_B}">{PAIR}: {ARM_B} (m2)</option>\n</optgroup>\n' in page
+        f'<option value="{PAIR}:{ARM_A}">{PAIR}: {ARM_A} (m1)'
+        " · 2026-12-08 09:00 UTC · finished</option>\n"
+        f'<option value="{PAIR}:{ARM_B}">{PAIR}: {ARM_B} (m2)'
+        " · 2026-12-08 09:00 UTC · finished</option>\n</optgroup>\n" in page
     )
 
 
