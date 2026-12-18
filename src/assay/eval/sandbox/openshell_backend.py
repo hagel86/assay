@@ -493,6 +493,35 @@ class OpenShellBackend:
             wall_seconds=wall,
         )
 
+    def setup(
+        self,
+        handle: SandboxHandle,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        """Run the setup command ``argv`` in the sandbox, before the agent's command, as the
+        agent's is run. Said: how the run ended — the trial reads it — and the outermost paths
+        the command created, changed or removed under the work tree. The tree is the sandbox's
+        own, so it is listed before the command runs and once it has ended, and what the two
+        listings disagree on is what it changed. The command runs as the agent's does: in the
+        sandbox's own policy, which refuses it the network it refuses the agent, and with the
+        sandbox's credential variable present. What the policy refuses it is logged as the
+        agent's refusals are, and no trial tells one from the other: none runs a setup command.
+        """
+        # Imported in the methods and not at the module's head: a change there has the mutation
+        # gate judge the whole of this file, and what it holds beside these is as it was.
+        from assay.eval.sandbox.changes import changed, roots
+
+        box = self._standing(handle)
+        before = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
+        result = self.exec(
+            handle, argv, stdin=None, timeout=timeout, max_output_bytes=max_output_bytes
+        )
+        after = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
+        return result, roots(changed(before, after))
+
     def _what_was_said(
         self, box: OpenShellHandle, ran: CliResult, *, cut_off: bool, cap: int
     ) -> tuple[tuple[bytes, bytes], bool]:
@@ -537,43 +566,11 @@ class OpenShellBackend:
         except SandboxError as error:
             _LOG.warning("sandbox %s: %s", box.name, error)
 
-    def setup(
-        self,
-        handle: SandboxHandle,
-        argv: Sequence[str],
-        *,
-        timeout: timedelta,
-        max_output_bytes: int,
-    ) -> tuple[ExecResult, tuple[str, ...]]:
-        """Run the setup command ``argv`` in the sandbox, before the agent's command, as the
-        agent's is run. Said: how the run ended — the trial reads it — and the outermost paths
-        the command created, changed or removed under the work tree. The tree is the sandbox's
-        own, so it is listed before the command runs and once it has ended, and what the two
-        listings disagree on is what it changed.
-
-        The command runs as the agent's does: in the sandbox's own policy, which refuses it the
-        network it refuses the agent, and with the sandbox's credential variable present. What
-        the policy refuses it is logged as the agent's refusals are, and no trial tells one
-        from the other: none runs a setup command."""
-        # Imported in the methods and not at the module's head: a change there has the mutation
-        # gate judge the whole of this file, and what it holds beside these is as it was.
-        from assay.eval.sandbox.changes import changed, roots
-
-        box = self._standing(handle)
-        before = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
-        result = self.exec(
-            handle, argv, stdin=None, timeout=timeout, max_output_bytes=max_output_bytes
-        )
-        after = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
-        return result, roots(changed(before, after))
-
     # -- What comes back --------------------------------------------------------------------
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         """The work tree put at ``dest``. ``exclude`` names paths, from the tree's root, that
-        are not taken back, with all that is under them. A tree taken back once that way is
-        not taken back again so: the first copy's holding is still in it, and the command ends
-        where it finds one rather than hand back what was left out."""
+        are not taken back, with all that is under them."""
         self._land(self._tree_of(self._standing(handle), exclude), dest)
 
     def _tree_of(self, box: OpenShellHandle, exclude: Sequence[str] = ()) -> bytes:
@@ -588,7 +585,9 @@ class OpenShellBackend:
             # The paths named are moved under one holding of the tree's own, which the archive
             # leaves out. Moved, since the tree is gone with the sandbox; under a name made for
             # this one archive, since `tar` matches an exclude by pattern, and a path of the
-            # tree could otherwise be named like one left out.
+            # tree could otherwise be named like one left out. The tree is not taken back again
+            # that way: the first copy's holding would be in it. The command ends where it finds
+            # a holding, and hands back nothing.
             holding = f"./.assay-held-{secrets.token_hex(6)}"
             ran = self._helper(
                 box.name,
