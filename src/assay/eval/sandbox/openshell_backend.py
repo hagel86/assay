@@ -539,7 +539,18 @@ class OpenShellBackend:
 
     # -- What comes back --------------------------------------------------------------------
 
-    def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
+    def setup(
+        self,
+        handle: SandboxHandle,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        raise NotImplementedError
+
+    def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
+        _ = exclude
         self._land(self._tree_of(self._standing(handle)), dest)
 
     def _tree_of(self, box: OpenShellHandle) -> bytes:

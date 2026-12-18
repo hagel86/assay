@@ -96,6 +96,14 @@ find . -mindepth 1 -path ./.git -prune -o ! -type d ! -type f -exec sh -c \
 """
 )
 
+# Arguments: a holding, then the paths to be held. A stub: the tree is to come back without
+# them.
+TREE_HELD = _script(
+    """@MARK@tree-held
+exit 1
+"""
+)
+
 # The work tree as an archive on stdout, the directory itself named ".".
 TREE = _script(
     """@MARK@tree

@@ -587,8 +587,10 @@ class DockerBackend:
         timeout: timedelta,
         max_output_bytes: int,
         env: Mapping[str, str] | None = None,
+        offline: bool = False,
     ) -> ExecResult:
         assert isinstance(handle, DockerHandle)
+        _ = offline
         if handle.destroyed or handle.torn_down:
             raise SandboxError("cannot exec on a docker sandbox that is gone")
         session = handle.session
@@ -650,8 +652,19 @@ class DockerBackend:
             provider_signal=session.provider_signal if session is not None else None,
         )
 
-    def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
+    def setup(
+        self,
+        handle: SandboxHandle,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        raise NotImplementedError
+
+    def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         assert isinstance(handle, DockerHandle)
+        _ = exclude
         if handle.destroyed:
             raise SandboxError("cannot copy_out from destroyed docker sandbox")
         if dest.exists():

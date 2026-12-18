@@ -97,8 +97,10 @@ def extract_patch(
     *,
     allow_binary: bool = False,
     max_kb: int = 1024,
+    exclude: Sequence[str] = (),
 ) -> Extracted | Rejected:
     """Extract a vetted unified diff from ``base_tree`` to ``final_tree`` on the host."""
+    _ = exclude
     base_tree = Path(base_tree).resolve()
     final_tree = Path(final_tree).resolve()
     vet = _vet_tree(final_tree)
