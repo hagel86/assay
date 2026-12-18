@@ -48,6 +48,8 @@ class EvalRun:
     assay_version: str
     # The config's hash with its budget left out: None for runs recorded before it was.
     config_hash_no_budget: str | None = None
+    # STUB: the rule the run's per-trial token cap is counted by, by name; None where none is
+    token_cap_rule: str | None = None
 
 
 @dataclass(frozen=True)
@@ -241,6 +243,7 @@ class EvalStore:
         assay_version: str,
         status: str = "running",
         config_hash_no_budget: str | None = None,
+        token_cap_rule: str | None = None,  # STUB: taken, and written nowhere
     ) -> EvalRun:
         if status not in _RUN_STATUSES:
             raise EvalStoreError(f"invalid run status: {status!r}")
