@@ -669,8 +669,9 @@ def run_eval(
                     return by_user()
                 except BaseException:
                     # The trial is the run's until its result is recorded: anything else that
-                    # ends the run here puts it back first, and goes on leaving.
+                    # ends the run here puts it back first, and says of the run that it failed.
                     _put_back(store, run_id)
+                    store.set_run_status(run_id, "failed")
                     raise
                 guard.record(execution)
                 if stopped_for is None:
@@ -757,8 +758,10 @@ def run_eval(
                     return by_user()
                 except BaseException:
                     # Anything else that ends the run here, a worker's leaving as an error of
-                    # the run's own, goes on leaving once every trial still held is put back.
+                    # the run's own, goes on leaving once every trial still held is put back
+                    # and the run is said to have failed.
                     let_go()
+                    store.set_run_status(run_id, "failed")
                     raise
             # A rejected credential says how every trial left would end, so it comes first.
             if stopped_for is not None and _has_pending(store, run_id):
