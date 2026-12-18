@@ -142,7 +142,9 @@ def _raising(monkeypatch: pytest.MonkeyPatch, *, after_recording: bool) -> list[
     return recorded
 
 
-def _ran(cfg: EvalConfig, trees: TreeCache, *, workers: int) -> tuple[str, RunOutcome]:
+def _ran(
+    cfg: EvalConfig, trees: TreeCache, *, workers: int, **given: Any
+) -> tuple[str, RunOutcome]:
     """A run of the catalog's two trials, ``workers`` at once, every trial passing: the run's
     id and what it answered."""
     out = run_eval(
@@ -153,9 +155,44 @@ def _ran(cfg: EvalConfig, trees: TreeCache, *, workers: int) -> tuple[str, RunOu
         sandbox=_passes(2),
         trees=trees,
         grader=_graded(2),
+        **given,
     )
     assert out.run_id is not None
     return out.run_id, out
+
+
+class _Handing(EvalStore):
+    """A store that gives up to the interrupt as it hands the first trial out — its row
+    already saying running."""
+
+    def __init__(self, *args: Any, **what: Any) -> None:
+        super().__init__(*args, **what)
+        self.handed = 0
+
+    def claim_trial(self, run_id: str, *, trial_id: str | None = None) -> Any:
+        trial = super().claim_trial(run_id, trial_id=trial_id)
+        self.handed += 1
+        if self.handed == 1:
+            raise KeyboardInterrupt()
+        return trial
+
+
+@pytest.mark.parametrize("workers", [2, 1], ids=["two at once", "one worker"])
+def test_an_interrupt_landing_as_a_trial_is_handed_out_puts_it_back(
+    tmp_path: Path, workers: int
+) -> None:
+    # The row says running and the run does not hold the trial yet: it is put back as one the
+    # run held.
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+
+    run_id, out = _ran(cfg, trees, workers=workers, store_factory=_Handing)
+
+    assert out == _said(3, run_id, "interrupted", 2, 0, message=_BYE)
+    assert _status(cfg, run_id) == "interrupted"
+    assert sorted((row.status, row.outcome) for row in _rows(cfg, run_id)) == [
+        ("pending", None),
+        ("pending", None),
+    ]
 
 
 def test_an_interrupt_landing_as_a_result_is_recorded_puts_the_trial_back_too(
