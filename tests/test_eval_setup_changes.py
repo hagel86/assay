@@ -540,6 +540,23 @@ def test_a_link_the_base_held_is_put_back_as_the_link_and_a_link_it_never_had_is
     assert not (tree / "tool").exists() and not (tree / "tool").is_symlink()
 
 
+def test_what_the_base_held_is_put_back_where_the_agent_took_its_directory_away(
+    tmp_path: Path,
+) -> None:
+    # The command changed a file under a directory, and the agent then took the whole
+    # directory away: what the base holds there is put back, the directory made again.
+    base = _tree(tmp_path / "base", **{"src/gen/a.go": "package gen\n", "README": "read\n"})
+    tree = tmp_path / "tree"
+    shutil.copytree(base, tree)
+    (tree / "src" / "gen" / "a.go").write_text("package gen // made\n", encoding="utf-8")
+    shutil.rmtree(tree / "src")
+
+    as_before(base, tree, ("src/gen/a.go",))
+
+    assert (tree / "src" / "gen" / "a.go").read_text(encoding="utf-8") == "package gen\n"
+    assert describe(tree) == describe(base)
+
+
 def test_a_directory_the_command_made_is_taken_away_whole_however_deep(tmp_path: Path) -> None:
     base = _tree(tmp_path / "base", **{"README": "read\n"})
     tree = tmp_path / "tree"
