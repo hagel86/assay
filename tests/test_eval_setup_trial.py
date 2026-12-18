@@ -161,16 +161,21 @@ def _run(
     adapter: FakeAdapter | None = None,
     replay: ReplaySpec | None = None,
     defaults: bool = False,
+    attempts: int | None = None,
 ) -> _Ran:
     """One trial of the first arm over the task, under the sandbox whose script is ``steps``
     where no ``sandbox`` is given: the setup command's step first where a command is named,
     then the agent's. Its result is recorded under the ``replay`` policy. With ``defaults``,
     ``execute_trial`` is asked with neither ``keep_workdirs`` nor ``secrets``, as a caller who
-    leaves both to it does."""
+    leaves both to it does. ``attempts`` is the count of attempts the trial is given, where one
+    is given.
+    """
     with _trial(tmp_path, command) as (trees, task, cfg, store, cat, trial):
         sandbox = sandbox if sandbox is not None else FakeSetupBackend(script=list(steps))
         adapter = adapter if adapter is not None else FakeAdapter(script=[_step_ok()])
         what: dict[str, Any] = {} if defaults else {"keep_workdirs": keep, "secrets": secrets}
+        if attempts is not None:
+            what["infra_max_attempts"] = attempts
         execution = setup.execute_trial(
             trial,
             task,
@@ -509,10 +514,10 @@ def test_each_fresh_copy_of_the_tree_has_the_command_run_again_and_three_copies_
 
     ran = _run(tmp_path, steps=[_ran(), lost] * 3, defaults=True)
 
-    copies = [
-        int(one.name.rsplit("-", 1)[-1]) for one in ran.sandbox.specs if "-setup-" in one.name
-    ]
-    assert copies == [0, 1, 2]
+    # Each on a copy of its own, numbered from the first.
+    assert [
+        one.name.split("-setup-")[-1] for one in ran.sandbox.specs if "-setup-" in one.name
+    ] == ["0", "1", "2"]
     assert len(ran.sandbox.specs) == 6
     assert (ran.outcome.outcome, ran.outcome.error_code) == (
         Outcome.INFRA_ERROR,
@@ -522,6 +527,33 @@ def test_each_fresh_copy_of_the_tree_has_the_command_run_again_and_three_copies_
     assert ran.records == (
         SetupRecord(ran.outcome.trial.trial_id, 1.5, ("deps", "lock.json", "pyproject.toml")),
     )
+
+
+def test_the_count_of_attempts_a_caller_gives_is_the_one_the_trial_is_given(tmp_path: Path) -> None:
+    lost = FakeExecStep(ExecResult(0, False, "", "", False, 0.1), raise_error=SandboxError("lost"))
+
+    ran = _run(tmp_path, steps=[_ran(), lost] * 3, attempts=1)
+
+    assert (ran.outcome.outcome, ran.outcome.error_code) == (
+        Outcome.INFRA_ERROR,
+        "sandbox_infra",
+    )
+    # One copy, and one sandbox of the agent's over it.
+    assert len(ran.sandbox.specs) == 2
+    assert ran.sandbox.specs[0].name.endswith("-setup-0")
+
+
+def test_what_the_agent_prints_is_scrubbed_with_the_secrets_the_trial_is_given(
+    tmp_path: Path,
+) -> None:
+    # The secrets reach the trial's own run through the stand-in, as they always did.
+    canary = "sk-ant-api03-CanarySecret99887766"
+    talking = FakeExecStep(ExecResult(0, False, f"fixed with {canary}\n", "", False, 0.2), _fixes)
+
+    ran = _run(tmp_path, steps=[_ran(), talking], secrets=(canary,))
+
+    assert ran.outcome.outcome is Outcome.PASSED
+    assert canary not in ran.log and "fixed with ***" in ran.log
 
 
 def test_where_a_caller_leaves_the_work_directories_to_the_trial_they_are_taken_away(

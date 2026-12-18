@@ -132,7 +132,7 @@ class _Tree:
                 max_output_bytes=self.cap,
             )
         except SandboxError as error:
-            self._keep(dest, base, SetupRecord(self.trial_id, None, ()))
+            # Nothing is kept of a run that did not begin: the trial ends with none, and says so.
             said = scrub(str(error), self.secrets)
             raise SetupFailed(f"assay: the setup command could not run: {said}\n") from None
         ended = _why_it_failed(result, self.command, self.secrets)
