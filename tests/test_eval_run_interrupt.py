@@ -267,6 +267,28 @@ def test_what_ends_the_run_other_than_an_interrupt_puts_the_trials_back_before_i
     ]
 
 
+def test_what_ends_the_run_other_than_an_interrupt_puts_the_trial_back_with_one_worker(
+    tmp_path: Path,
+) -> None:
+    cfg, trees = _seed_env(tmp_path, n_tasks=1)
+
+    with pytest.raises(SystemExit, match="the worker was asked to end"):
+        run_eval(
+            cfg,
+            epochs=1,
+            workers=1,
+            adapter_factory=lambda spec: _AnsweringAdapter(spec),
+            sandbox=_Leaving(script=[]),
+            trees=trees,
+            grader=_graded(2),
+        )
+
+    assert sorted((row.status, row.outcome) for row in _every_row(cfg)) == [
+        ("pending", None),
+        ("pending", None),
+    ]
+
+
 def test_an_interrupt_landing_as_a_result_is_recorded_puts_the_trial_back_with_one_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
