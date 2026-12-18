@@ -295,6 +295,12 @@ def test_what_a_setup_command_made_is_left_out_by_its_outermost_paths(tmp_path: 
 # --- a tree as a sandbox lists it ---------------------------------------------------------------
 
 
+def _hex(target: str) -> str:
+    """A link's target as the listing writes it: its bytes in hex, so that a tab, a line break
+    or any other character in it breaks no line."""
+    return os.fsencode(target).hex()
+
+
 def test_a_listing_is_read_as_a_description() -> None:
     said = (
         "3999136220 3 ./nul.bin\n"
@@ -302,7 +308,7 @@ def test_a_listing_is_read_as_a_description() -> None:
         "1479881546 3 ./a/b/f.txt\n"
         "1479881546 3 ./a/plain.txt\n"
         "x ./a/b/f.txt\n"
-        "l ../a/b/f.txt\t./a/link\n"
+        f"l {_hex('../a/b/f.txt')}\t./a/link\n"
         "o ./a/fifo\n"
     )
 
@@ -331,6 +337,16 @@ def test_a_listing_is_read_as_a_description() -> None:
         "d ",
         "d a/no-dots",
         "o ",
+        "d ./../elsewhere",
+        "d ./a/../b",
+        "o ./a//b",
+        "x ./a/./b",
+        "d ././a",
+        "d ./a/",
+        "x ./a\rb",
+        "l ../a/b\t./a/link",
+        "l 1\t./a/link",
+        "l \t./a/link",
     ],
     ids=[
         "no form",
@@ -344,6 +360,16 @@ def test_a_listing_is_read_as_a_description() -> None:
         "directory with no path",
         "path not from the work tree",
         "other with no path",
+        "a path that climbs out of the tree",
+        "a path that climbs inside it",
+        "an empty part",
+        "a lone dot for a part",
+        "a doubled dot at the start",
+        "a trailing slash",
+        "a return in a path",
+        "a link's target not in hex",
+        "a link's target of odd length",
+        "a link's target empty",
     ],
 )
 def test_a_line_that_is_in_no_form_of_the_listing_is_refused(line: str) -> None:
