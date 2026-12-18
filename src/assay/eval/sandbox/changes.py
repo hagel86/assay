@@ -185,11 +185,14 @@ def _take_away(path: Path) -> None:
 
 
 def _put_back(was: Path, now: Path) -> None:
-    """What the base holds at ``was`` put at ``now``, as it is; nothing where the base holds
-    nothing there."""
+    """What the base holds at ``was`` put at ``now``, as it is, under its directory made again
+    where the tree has it no longer; nothing where the base holds nothing there."""
+    if not (was.is_symlink() or was.is_dir() or was.is_file()):
+        return
+    now.parent.mkdir(parents=True, exist_ok=True)
     if was.is_symlink():
         os.symlink(os.readlink(was), now)
     elif was.is_dir():
         shutil.copytree(was, now, symlinks=True)
-    elif was.is_file():
+    else:
         shutil.copy2(was, now)
