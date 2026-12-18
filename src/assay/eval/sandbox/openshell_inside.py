@@ -75,6 +75,14 @@ echo "@GROUPS@$(groups_of | sort -u | tr '\\n' ' ')"
 """
 )
 
+# Arguments: none. The work tree listed for what it holds. A stub: the listing is to say
+# what the tree holds.
+LIST = _script(
+    """@MARK@list
+exit 1
+"""
+)
+
 # The work tree as an archive on stdout, the directory itself named ".".
 TREE = _script(
     """@MARK@tree
