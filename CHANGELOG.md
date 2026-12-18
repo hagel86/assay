@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own, on no network and holding no placeholder, and reads what changed off the tree the
   container mounts; the OpenShell backend runs it under the sandbox's own policy and lists the
   tree before the command and once it has ended, since the tree is the sandbox's own, and
-  leaves the named paths out of the archive by moving them under a holding of the tree's own.
+  leaves the named paths out of the archive by moving them under a holding of the tree's own,
+  which goes with the copy.
   `assay.eval.sandbox.changes` holds what the two agree on: a tree described by its files
   (whether their owner may run them, their size and a digest), its links and its directories;
   the paths two descriptions disagree on; the outermost of them; and `as_before`, which puts a

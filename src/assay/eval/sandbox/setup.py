@@ -41,7 +41,7 @@ class SetupSandbox(SandboxBackend, Protocol):
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         """The work tree put at ``dest`` without the paths ``exclude`` names, from the tree's
-        root, and all that is under them. A tree copied out once that way is not copied out
-        again so: a backend may refuse it, as what the first copy left out is then still in
-        the sandbox's own tree."""
+        root, and all that is under them. A later copy of the same tree is the caller's to
+        name them for again: a backend may have taken them out of the sandbox's own tree with
+        the first copy, or have left them there."""
         ...
