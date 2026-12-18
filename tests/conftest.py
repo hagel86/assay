@@ -494,6 +494,18 @@ def clone_caches_under_the_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(clone_cache, "clone_cache_root", under_the_test)
 
 
+@pytest.fixture(autouse=True)
+def no_mutants_kept_from_a_test_before() -> Iterator[None]:
+    """What the mutation run's driver keeps of a file's mutants is for one run, and each test
+    is one: nothing a test before had generated stands behind this one, and nothing of this
+    one's is left for the next."""
+    from tools import mutation
+
+    mutation._generated.cache_clear()
+    yield
+    mutation._generated.cache_clear()
+
+
 @dataclass(frozen=True)
 class GitRepo:
     """A real repository in a temporary directory, built through the git CLI."""
