@@ -5,17 +5,21 @@ recorded and run as the agent's command is; and a sandbox that is gone answers n
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from assay.eval.sandbox.base import (
+    ExecResult,
     SandboxError,
     SandboxHandle,
     SandboxLimits,
     SandboxSpec,
 )
+from assay.testing.fake_sandbox import FakeExecStep
 from assay.testing.fake_setup import FakeSetupBackend
 
 _LIMITS = SandboxLimits(cpus=1.0, memory_mb=512, pids=128, tmp_mb=64, max_tree_mb=50)
@@ -83,6 +87,32 @@ def test_where_nothing_is_named_the_whole_tree_is_copied_out(tmp_path: Path) -> 
     assert os.readlink(out / "top-link") == "a.txt"
 
 
+def test_a_setup_command_is_recorded_and_run_as_the_agent_s_command_is(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    done = ExecResult(
+        exit_code=0, timed_out=False, stdout="", stderr="", truncated=False, wall_seconds=0.0
+    )
+    backend, handle = _backend(work, FakeSetupBackend(script=[FakeExecStep(result=done)]))
+    waited = timedelta(minutes=5)
+    asked: list[tuple[Sequence[str], dict[str, Any]]] = []
+    run = backend.exec
+
+    def through(given: SandboxHandle, argv: Sequence[str], **what: Any) -> ExecResult:
+        asked.append((argv, what))
+        return run(given, argv, **what)
+
+    backend.exec = through  # type: ignore[assignment]
+    backend.setup(handle, ("make", "deps"), timeout=waited, max_output_bytes=4096)
+
+    assert backend.calls[-1:] == [("setup", (("make", "deps"), "none", waited, 4096))]
+    assert asked == [
+        (
+            ("make", "deps"),
+            {"stdin": None, "timeout": waited, "max_output_bytes": 4096, "env": None},
+        )
+    ]
+
+
 def test_a_setup_command_on_a_sandbox_that_is_gone_is_refused_in_these_words(
     tmp_path: Path,
 ) -> None:
@@ -106,3 +136,15 @@ def test_the_tree_of_a_sandbox_that_is_gone_is_not_copied_out(tmp_path: Path) ->
     assert str(raised.value) == "cannot copy_out from destroyed sandbox"
     assert backend.calls[-1:] == [("destroy", "one")]
     assert not (tmp_path / "out").exists()
+
+
+def test_a_destination_that_stands_already_is_replaced_whole(tmp_path: Path) -> None:
+    backend, handle = _backend(tmp_path / "work")
+    out = tmp_path / "out"
+    (out / "stale").mkdir(parents=True)
+    (out / "stale" / "old.txt").write_text("old\n", encoding="utf-8")
+
+    backend.copy_out(handle, out)
+
+    assert _paths_of(out) == _paths_of(tmp_path / "work")
+    assert (out / "a.txt").read_text(encoding="utf-8") == "one\n"

@@ -122,6 +122,48 @@ def test_each_script_of_the_backend_s_names_itself_and_says_what_it_has_to_say()
 # --- The archive ------------------------------------------------------------------------------
 
 
+def test_a_bundle_that_is_no_directory_on_the_host_fails_the_packing_and_is_named(
+    tmp_path: Path,
+) -> None:
+    # A file where the bundle's directory is to be: nothing is written, and the packing says
+    # which of the two it was.
+    archive = tmp_path / "tree.tar"
+    (tmp_path / "bundle").write_text("a file\n", encoding="utf-8")
+
+    with pytest.raises(SandboxError) as raised:
+        pack(archive, _spec(tmp_path / "tree", bundle=tmp_path / "bundle"))
+
+    assert str(raised.value) == f"the bundle is not a directory on this host: {tmp_path / 'bundle'}"
+    assert not archive.exists()
+
+
+def test_each_path_of_the_bundle_is_one_member_of_the_archive_once(tmp_path: Path) -> None:
+    # Each path is added by itself: a directory as a directory, and what is under it by its
+    # own path, not once more under the directory's.
+    work = tmp_path / "tree"
+    work.mkdir()
+    (work / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    bundle = tmp_path / "bundle"
+    (bundle / "bin" / "lib").mkdir(parents=True)
+    for name in ("README", "bin/agent", "bin/lib/one.js", "bin/lib/two.js"):
+        (bundle / name).write_text("x\n", encoding="utf-8")
+    archive = tmp_path / "tree.tar"
+
+    pack(archive, _spec(work, bundle=bundle))
+
+    with tarfile.open(archive) as tar:
+        names = [member.name for member in tar.getmembers()]
+    assert sorted(names) == [
+        "opt/harness/README",
+        "opt/harness/bin",
+        "opt/harness/bin/agent",
+        "opt/harness/bin/lib",
+        "opt/harness/bin/lib/one.js",
+        "opt/harness/bin/lib/two.js",
+        "work/run.sh",
+    ]
+
+
 def test_one_archive_holds_the_tree_the_inputs_and_the_bundle_each_where_it_goes(
     tmp_path: Path,
 ) -> None:
