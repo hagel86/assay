@@ -434,6 +434,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A trial whose worker gave up to an interrupt, while other trials ran beside it, stayed
+  `running` once the run was interrupted: the run put back the trials still in flight and not
+  that one, which it had already taken out of their number to read its result. It is put back
+  with the rest now, and `assay eval status` shows no trial running after an interrupted run.
+  A resume ran such a trial before too, putting back every row left `running`.
 - `assay eval report` printed an arm's line as `harness=claude )` where the version of its
   harness was not recorded, and its JSON held an empty string for the version. The line reads
   `harness=claude version unknown)`, the words the review app's pages use, and the JSON holds
