@@ -17,6 +17,23 @@ from typing import Protocol
 from assay.eval.sandbox.base import ExecResult, SandboxBackend, SandboxHandle, SandboxSpec
 
 
+def bare_spec(spec: SandboxSpec) -> SandboxSpec:
+    """The spec a setup command's sandbox is made from: the image, the limits and the work
+    tree of ``spec``, and nothing else — no egress, no credential, no inputs, no bundle, none
+    of the environment the harness is given. The credential's variable is in it empty, over
+    anything the image bakes in under its name. A setup command is no harness's and no arm's:
+    it does the same to the tree whatever agent is to work in it."""
+    return SandboxSpec(
+        name=spec.name,
+        image=spec.image,
+        work_tree=spec.work_tree,
+        input_files={},
+        bundle=None,
+        env={binding.env_var: "" for binding in spec.credentials},
+        limits=spec.limits,
+    )
+
+
 class SetupSandbox(SandboxBackend, Protocol):
     """A sandbox backend that runs a setup command, and leaves what a trial names out of the
     copy it takes of the tree."""

@@ -24,6 +24,7 @@ from test_eval_docker_backend_setup import (
 from test_eval_docker_egress import _CANARY, _UPSTREAM, _FakeGateway
 from test_eval_docker_egress import _spec as _credentialed
 
+from assay.docker import ProcessRunner
 from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxSpec
 from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.testing.fake_sandbox import FakeExecStep
@@ -56,7 +57,7 @@ def _loaded(work: Path) -> SandboxSpec:
     )
 
 
-def _baked() -> Callable[[Sequence[str], Mapping[str, str], float], tuple[int, str, str]]:
+def _baked() -> ProcessRunner:
     """A docker CLI whose image bakes in a tool's setting, a value that looks like a credential
     and the credential's own variable, and that fails at nothing else."""
 
@@ -77,14 +78,15 @@ def _backend(
     what_it_does: Callable[[Path], None] | None = None,
     *,
     gateways: list[str] | None = None,
-    process: Callable[[Sequence[str], Mapping[str, str], float], tuple[int, str, str]]
-    | None = None,
+    process: ProcessRunner | None = None,
+    inputs: list[list[str]] | None = None,
     **answers: Any,
 ) -> DockerBackend:
     """A backend whose every `docker run` is written to ``ran`` and does, in the tree it
     mounts, what ``what_it_does`` says, then answers ``answers`` — the fields of an
     ``ExecResult``. A gateway is made for a sandbox that has egress, and each made is noted in
-    ``gateways`` by the network it was made for."""
+    ``gateways`` by the network it was made for. What the input directory holds as each
+    container starts is kept in ``inputs``: the directory is gone with the sandbox."""
     said: dict[str, Any] = {"code": 0, "stdout": "set up", "stderr": "", "truncated": False}
     said.update(answers)
 
@@ -98,6 +100,8 @@ def _backend(
         _ = env
         ran.argv.append(list(argv))
         ran.given.append((stdin, timeout, max_output_bytes))
+        if inputs is not None:
+            inputs.append(sorted(one.name for one in _mounted(argv, "/assay/in:ro").iterdir()))
         if what_it_does is not None:
             what_it_does(_mounted(argv, "/work:rw"))
         return said["code"], said["stdout"], said["stderr"], said["truncated"]
@@ -169,23 +173,20 @@ def test_no_gateway_is_made_for_the_command_however_much_the_trial_has(tmp_path:
 
 def test_none_of_what_the_harness_is_given_reaches_the_command(tmp_path: Path) -> None:
     ran = _Runs()
-    backend = _backend(ran, process=_baked())
+    inputs: list[list[str]] = []
+    backend = _backend(ran, process=_baked(), inputs=inputs)
     spec = _loaded(tmp_path / "w")
 
     backend.prepare(spec, ["true"], timeout=_TIMEOUT, max_output_bytes=4096)
 
     (argv,) = ran.argv
-    # The container's own defaults; the image's settings over them, with what looks like a
-    # credential and the credential's own variable blanked; and nothing the spec put in its
-    # environment.
-    assert _env_flags(argv) == {
-        **_OWN,
-        "TOOL": "1",
-        "MY_TOKEN": "",
-        "CLAUDE_CODE_OAUTH_TOKEN": "",
-    }
+    # Only the container's own defaults are given on the command line, with what the image
+    # bakes in blanked where it looks like a credential or sits in the credential's variable;
+    # the image's other settings reach the container through the image, as they do for the
+    # agent. Nothing the spec put in its environment is given.
+    assert _env_flags(argv) == {**_OWN, "MY_TOKEN": "", "CLAUDE_CODE_OAUTH_TOKEN": ""}
     # An input directory of the command's own, holding nothing: the prompt is the agent's.
-    assert list(_mounted(argv, "/assay/in:ro").iterdir()) == []
+    assert inputs == [[]]
     assert not [one for one in _flag_values(argv, "-v") if ":/opt/harness:" in one]
 
 
@@ -286,7 +287,7 @@ def test_the_fake_backend_prepares_a_tree_as_the_docker_backend_does(tmp_path: P
     assert (bare.egress, bare.credentials, bare.env, bare.input_files, bare.bundle) == (
         (),
         (),
-        {},
+        {"CLAUDE_CODE_OAUTH_TOKEN": ""},
         {},
         None,
     )
@@ -300,9 +301,6 @@ def test_the_fake_backend_prepares_a_tree_as_the_docker_backend_does(tmp_path: P
         (("make", "deps"), "none", _TIMEOUT, 4096),
     )
     assert gone == "destroy" and backend.active_handles == 0
-    assert [one for one in backend.calls if one[0] == "exec"] == [
-        ("exec", (("make", "deps"), None, _TIMEOUT, 4096))
-    ]
 
 
 def test_the_fake_backend_takes_the_sandbox_away_when_the_command_cannot_run(

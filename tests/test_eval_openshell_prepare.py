@@ -45,7 +45,8 @@ def _installs(sandbox: FakeSandbox) -> None:
 class _Double(FakeOpenShell):
     """The CLI's double, answering each listing with the next of ``listings``; the command does
     ``does`` to the sandbox's files; and the command that hands the tree back answering
-    ``hand_back``, where one is given, in place of the files it holds."""
+    ``hand_back``, where one is given, in place of the files it holds. Each archive uploaded is
+    kept in ``uploads``."""
 
     def __init__(
         self,
@@ -62,6 +63,11 @@ class _Double(FakeOpenShell):
         ]
         self.does = does
         self.hand_back = hand_back
+        self.uploads: list[bytes] = []
+
+    def _upload(self, args: list[str]) -> CliResult:
+        self.uploads.append(Path(args[2]).read_bytes())
+        return super()._upload(args)
 
     def _helper(self, sandbox: FakeSandbox, script: str, args: list[str]) -> CliResult:
         what = script.splitlines()[0][len(HELPER_MARK) :].strip()
@@ -130,18 +136,24 @@ def test_the_sandbox_is_made_from_the_image_the_limits_and_the_tree_alone(tmp_pa
     backend = _backend(cli)
 
     backend.prepare(
-        _loaded(tmp_path / "w"), ["make", "deps"], timeout=_TIMEOUT, max_output_bytes=4096
+        _loaded(_tree(tmp_path / "w")), ["make", "deps"], timeout=_TIMEOUT, max_output_bytes=4096
     )
 
     (made,) = [one for one in cli.calls if one[:2] == ["sandbox", "create"]]
-    assert "--provider" not in made and "--env" not in made
+    assert "--provider" not in made
+    # The credential's variable goes in empty: over anything the image bakes in under its name.
+    assert [one for one in made if one.startswith("CLAUDE_CODE_OAUTH_TOKEN")] == [
+        "CLAUDE_CODE_OAUTH_TOKEN="
+    ]
+    assert made.count("--env") == 1
     assert made[made.index("--cpu") + 1] == "1"
     assert made[made.index("--memory") + 1] == "512Mi"
     assert made[made.index("--from") + 1] == _DERIVED
     (policy,) = cli.policies.values()
     assert "network_policies" not in policy
-    (uploaded,) = [one for one in cli.calls if one[:2] == ["sandbox", "upload"]]
-    with tarfile.open(fileobj=io.BytesIO(cli.stdins[cli.calls.index(uploaded)] or b"")) as tar:
+    # The tree goes in, and neither the inputs nor the bundle with it.
+    (uploaded,) = cli.uploads
+    with tarfile.open(fileobj=io.BytesIO(uploaded)) as tar:
         tops = {member.name.split("/")[0] for member in tar.getmembers()}
     assert "work" in tops and not {"assay", "opt"} & tops
 
@@ -325,8 +337,8 @@ def test_a_setup_command_is_refused_in_a_sandbox_that_has_a_provider(tmp_path: P
         backend.setup(handle, ["make"], timeout=_TIMEOUT, max_output_bytes=1)
 
     assert str(raised.value) == (
-        "a setup command runs in a sandbox with no provider and no network policy, and this one"
-        " has a provider"
+        "a setup command runs in a sandbox with no provider and no network policy: this one has"
+        " both"
     )
     assert cli.agent_commands == []
     assert _said(cli) == ["create", "upload", "settle"]

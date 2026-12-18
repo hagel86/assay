@@ -13,6 +13,7 @@ from pathlib import Path
 from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxHandle, SandboxSpec
 from assay.eval.sandbox.changes import changed, describe, roots
 from assay.eval.sandbox.docker_backend import _leaving_out
+from assay.eval.sandbox.setup import bare_spec
 from assay.testing.fake_sandbox import FakeBackend, FakeHandle
 
 
@@ -30,9 +31,15 @@ class FakeSetupBackend(FakeBackend):
         timeout: timedelta,
         max_output_bytes: int,
     ) -> tuple[ExecResult, tuple[str, ...]]:
-        """STUB: no sandbox is made of the spec and the command does not run."""
-        _ = spec, argv, timeout, max_output_bytes
-        return ExecResult(None, False, "", "", False, 0.0), ()
+        """The Docker backend's ``prepare``: a sandbox of the spec's image, limits and work tree
+        alone, the command run in it by ``setup``, and the sandbox gone after, whatever came
+        of the command."""
+        bare = bare_spec(spec)
+        handle = self.create(bare)
+        try:
+            return self.setup(handle, argv, timeout=timeout, max_output_bytes=max_output_bytes)
+        finally:
+            self.destroy(handle)
 
     def setup(
         self,

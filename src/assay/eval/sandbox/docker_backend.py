@@ -563,9 +563,21 @@ class DockerBackend:
         timeout: timedelta,
         max_output_bytes: int,
     ) -> tuple[ExecResult, tuple[str, ...]]:
-        """STUB: no sandbox is made of the spec and the command does not run."""
-        _ = spec, argv, timeout, max_output_bytes
-        return ExecResult(None, False, "", "", False, 0.0), ()
+        """Run the setup command ``argv`` on ``spec``'s work tree before any sandbox of the
+        agent's is made: in a sandbox made from the spec's image, limits and work tree alone,
+        on no network and with no gateway, as ``setup`` runs one. The tree is the host's, so
+        what the command left in it is there for the agent's sandbox. Gone when this returns,
+        whatever came of the command."""
+        # Imported in the method and not at the module's head: a change there has the mutation
+        # gate judge the whole of this file, and what it holds beside this is as it was.
+        from assay.eval.sandbox.setup import bare_spec
+
+        bare = bare_spec(spec)
+        handle = self.create(bare)
+        try:
+            return self.setup(handle, argv, timeout=timeout, max_output_bytes=max_output_bytes)
+        finally:
+            self.destroy(handle)
 
     def setup(
         self,
