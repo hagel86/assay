@@ -85,7 +85,9 @@ echo "@GROUPS@$(groups_of | sort -u | tr '\\n' ' ')"
 # batch, one to a file in order; a line fewer than the files, or one more, ends the command, as
 # the one missing would pass the next file's checksum on. A link's target is written as its
 # bytes in hex, with the line break `readlink` ends it with, since a tab or a line break in the
-# target itself would break the line. The top-level `.git` is left out, as the patch leaves it.
+# target itself would break the line; and a link whose own name holds a tab refuses the whole
+# listing, as no line could then say which part is the name. The top-level `.git` is left out,
+# as the patch leaves it.
 # A file that cannot be read is no line, so the listing fails rather than say less than the
 # tree holds. No bashism.
 LIST = _script(
